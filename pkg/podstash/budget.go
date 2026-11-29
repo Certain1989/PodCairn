@@ -1,0 +1,114 @@
+package podstash
+
+import (
+	"errors"
+	"math"
+	"os"
+	"sync"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	maxEpisodeBytes int64 = 2 << 30
+	maxCoverBytes   int64 = 5 << 20
+	maxPassBytes    int64 = 4 << 30
+	maxPassAttempts       = 100
+)
+
+var errBudget = errors.New("acquisition resource budget exhausted")
+
+type diskSpace func() (available, capacity int64, err error)
+
+type passBudget struct {
+	mu                                   sync.Mutex
+	used, transferReserved, diskReserved int64
+	attempts                             int
+	space                                diskSpace
+	dataDir                              string
+}
+
+func newPassBudget(dataDir string) *passBudget { return &passBudget{dataDir: dataDir} }
+
+// One process owns one legacy root. All media, cover and JSON reservations
+// use the same ledger, including concurrent management writes. Actual free
+// space includes previous orphan/temp files; no eviction or cleanup by guess.
+type diskLedger struct {
+	sync.Mutex
+	reserved int64
+}
+
+var sharedDisk diskLedger
+
+func availableDisk(d *os.File) (int64, int64, error) {
+	var fs unix.Statfs_t
+	if unix.Fstatfs(int(d.Fd()), &fs) != nil || fs.Bsize <= 0 || fs.Blocks > math.MaxInt64/uint64(fs.Bsize) || fs.Bavail > fs.Blocks {
+		return 0, 0, errBudget
+	}
+	return int64(fs.Bavail) * fs.Bsize, int64(fs.Blocks) * fs.Bsize, nil
+}
+func diskFits(avail, total, reserved, n int64) bool {
+	floor := max(maxEpisodeBytes, total/20)
+	return n > 0 && total >= avail && avail >= floor && reserved <= avail-floor && n <= avail-floor-reserved
+}
+func reserveSharedDisk(d *os.File, n int64) (func(), error) {
+	return sharedDisk.reserve(func() (int64, int64, error) { return availableDisk(d) }, n)
+}
+func (l *diskLedger) reserve(space diskSpace, n int64) (func(), error) {
+	if !l.TryLock() {
+		return nil, errBudget
+	}
+	defer l.Unlock()
+	avail, total, err := space()
+	if err != nil || !diskFits(avail, total, l.reserved, n) {
+		return nil, errBudget
+	}
+	l.reserved += n
+	var once sync.Once
+	return func() { once.Do(func() { l.Lock(); l.reserved -= n; l.Unlock() }) }, nil
+}
+
+func (b *passBudget) attempt() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.attempts >= maxPassAttempts {
+		return false
+	}
+	b.attempts++
+	return true
+}
+
+func (b *passBudget) reserveDisk(n int64) (func(), error) {
+	if b.space == nil {
+		d, err := openArchiveDir(b.dataDir)
+		if err != nil {
+			return nil, errBudget
+		}
+		defer d.Close()
+		return reserveSharedDisk(d, n)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	avail, total, err := b.space()
+	if err != nil || !diskFits(avail, total, b.diskReserved, n) {
+		return nil, errBudget
+	}
+	b.diskReserved += n
+	var once sync.Once
+	return func() { once.Do(func() { b.mu.Lock(); b.diskReserved -= n; b.mu.Unlock() }) }, nil
+}
+
+// Reserve a worst-case wire-byte allowance before any network I/O. Actual
+// consumed bytes stay charged for this pass; unused capacity is returned.
+func (b *passBudget) reserveTransfer(n int64) (func(int64), error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n <= 0 || n > maxPassBytes-b.used-b.transferReserved {
+		return nil, errBudget
+	}
+	b.transferReserved += n
+	var once sync.Once
+	return func(used int64) {
+		once.Do(func() { b.mu.Lock(); b.transferReserved -= n; b.used += min(max(used, 0), n); b.mu.Unlock() })
+	}, nil
+}

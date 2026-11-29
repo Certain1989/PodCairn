@@ -14,12 +14,13 @@ import (
 // spindown (issue #8). Losing the times on restart costs nothing: the poller
 // runs immediately at startup, so every entry is repopulated within seconds.
 type PollHeartbeat struct {
-	mu    sync.RWMutex
-	times map[string]time.Time
+	mu     sync.RWMutex
+	times  map[string]time.Time
+	failed map[string]bool
 }
 
 func NewPollHeartbeat() *PollHeartbeat {
-	return &PollHeartbeat{times: make(map[string]time.Time)}
+	return &PollHeartbeat{times: make(map[string]time.Time), failed: make(map[string]bool)}
 }
 
 // Mark records that the podcast was polled at time t.
@@ -30,6 +31,7 @@ func (h *PollHeartbeat) Mark(slug string, t time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.times[slug] = t
+	delete(h.failed, slug)
 }
 
 // LastPolled returns when the podcast was last polled in this process, and
@@ -72,6 +74,7 @@ func (h *PollHeartbeat) Retain(keep map[string]struct{}) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	maps.DeleteFunc(h.failed, func(slug string, _ bool) bool { _, ok := keep[slug]; return !ok })
 	maps.DeleteFunc(h.times, func(slug string, _ time.Time) bool {
 		_, ok := keep[slug]
 		return !ok
@@ -86,4 +89,25 @@ func (h *PollHeartbeat) Forget(slug string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.times, slug)
+	delete(h.failed, slug)
+}
+
+func (h *PollHeartbeat) Fail(slug string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.failed == nil {
+		h.failed = make(map[string]bool)
+	}
+	h.failed[slug] = true
+}
+func (h *PollHeartbeat) Failed(slug string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.failed[slug]
 }

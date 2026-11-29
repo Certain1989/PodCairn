@@ -1,6 +1,7 @@
 package podstash
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,13 +37,13 @@ func TestWriteID3Tags(t *testing.T) {
 		Description: "A great episode about testing.",
 	}
 
-	err := TagMP3(mp3Path, meta, ep, "")
+	tagged, err := tagScratch(t, mp3Path, meta, ep)
 	if err != nil {
 		t.Fatalf("TagMP3: %v", err)
 	}
 
 	// Read back and verify.
-	tag, err := id3v2.Open(mp3Path, id3v2.Options{Parse: true})
+	tag, err := id3v2.Open(tagged, id3v2.Options{Parse: true})
 	if err != nil {
 		t.Fatalf("open tagged file: %v", err)
 	}
@@ -64,18 +65,10 @@ func TestWriteID3Tags(t *testing.T) {
 		t.Errorf("Year = %q", tag.Year())
 	}
 
-	// Check comment.
-	comments := tag.GetFrames(tag.CommonID("Comments"))
-	if len(comments) == 0 {
-		t.Error("expected comment frame")
-	} else {
-		cf, ok := comments[0].(id3v2.CommentFrame)
-		if !ok {
-			t.Error("comment frame is wrong type")
-		} else if cf.Text != "A great episode about testing." {
-			t.Errorf("Comment = %q", cf.Text)
-		}
+	if len(tag.GetFrames(tag.CommonID("Comments"))) != 0 {
+		t.Fatal("comment propagated")
 	}
+
 }
 
 func TestWriteID3TagsWithCover(t *testing.T) {
@@ -90,31 +83,21 @@ func TestWriteID3TagsWithCover(t *testing.T) {
 	meta := &PodcastMeta{Title: "Cover Test", Author: "Author"}
 	ep := &EpisodeEntry{Title: "With Cover"}
 
-	err := TagMP3(mp3Path, meta, ep, coverPath)
+	tagged, err := tagScratch(t, mp3Path, meta, ep)
 	if err != nil {
 		t.Fatalf("TagMP3: %v", err)
 	}
 
-	tag, err := id3v2.Open(mp3Path, id3v2.Options{Parse: true})
+	tag, err := id3v2.Open(tagged, id3v2.Options{Parse: true})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	defer tag.Close()
 
-	pics := tag.GetFrames(tag.CommonID("Attached picture"))
-	if len(pics) == 0 {
-		t.Fatal("expected attached picture")
+	if len(tag.GetFrames(tag.CommonID("Attached picture"))) != 0 {
+		t.Fatal("unqualified image propagated")
 	}
-	pf, ok := pics[0].(id3v2.PictureFrame)
-	if !ok {
-		t.Fatal("picture frame is wrong type")
-	}
-	if string(pf.Picture) != string(coverData) {
-		t.Errorf("cover data mismatch: got %d bytes", len(pf.Picture))
-	}
-	if pf.PictureType != id3v2.PTFrontCover {
-		t.Errorf("PictureType = %d, want FrontCover", pf.PictureType)
-	}
+
 }
 
 func TestSkipNonMP3(t *testing.T) {
@@ -125,9 +108,9 @@ func TestSkipNonMP3(t *testing.T) {
 	meta := &PodcastMeta{Title: "Test"}
 	ep := &EpisodeEntry{Title: "Episode"}
 
-	err := TagMP3(m4aPath, meta, ep, "")
-	if err != nil {
-		t.Errorf("expected no error for non-MP3, got: %v", err)
+	_, err := tagScratch(t, m4aPath, meta, ep)
+	if err == nil {
+		t.Fatal("non-MP3 accepted")
 	}
 
 	// Verify file was not modified.
@@ -135,4 +118,24 @@ func TestSkipNonMP3(t *testing.T) {
 	if string(data) != "not an mp3" {
 		t.Error("non-MP3 file should not be modified")
 	}
+}
+
+func tagScratch(t *testing.T, source string, meta *PodcastMeta, ep *EpisodeEntry) (string, error) {
+	t.Helper()
+	src, err := os.Open(source)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	st, err := src.Stat()
+	if err != nil {
+		return "", err
+	}
+	out, err := os.CreateTemp(t.TempDir(), "tagged-*.mp3")
+	if err != nil {
+		return "", err
+	}
+	defer out.Close()
+	err = writeSafeMP3(context.Background(), out, src, st.Size(), meta, ep)
+	return out.Name(), err
 }

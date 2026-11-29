@@ -21,7 +21,7 @@
               {{end}}
             </div>
             <p class="text-light mt-2" style="margin-bottom:0">
-              {{.DownloadedEpisodes}} / {{.TotalEpisodes}} episodes
+              {{if .Held}}Archive held; review required{{else}}{{.DownloadedEpisodes}} / {{.TotalEpisodes}} recorded (unverified){{end}}{{if .Failed}} · last refresh failed{{end}}
               {{if and .Polled (not .LastActivity.IsZero)}}· checked {{formatTime .LastActivity}}{{end}}
               {{if and (not .Polled) (not .LastActivity.IsZero)}}· updated {{formatTime .LastActivity}}{{end}}
             </p>

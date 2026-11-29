@@ -161,12 +161,8 @@ func TestSaveAndLoadIndex(t *testing.T) {
 
 func TestLoadIndexMissing(t *testing.T) {
 	dir := t.TempDir()
-	idx, err := LoadIndex(dir)
-	if err != nil {
-		t.Fatalf("LoadIndex on missing file: %v", err)
-	}
-	if len(idx.Episodes) != 0 {
-		t.Errorf("expected empty index, got %d episodes", len(idx.Episodes))
+	if _, err := LoadIndex(dir); err == nil {
+		t.Fatal("missing index accepted")
 	}
 }
 
@@ -228,15 +224,20 @@ func TestListPodcasts(t *testing.T) {
 		}
 	}
 
-	// Create a directory without meta (should be skipped).
+	// Create a directory without meta (must remain visibly held).
 	os.MkdirAll(filepath.Join(root, "no-meta"), 0755)
 
 	podcasts, err := ListPodcasts(dataDir)
 	if err != nil {
 		t.Fatalf("ListPodcasts: %v", err)
 	}
-	if len(podcasts) != 2 {
-		t.Errorf("got %d podcasts, want 2", len(podcasts))
+	if len(podcasts) != 3 {
+		t.Fatalf("got %d entries, want 3", len(podcasts))
+	}
+	for _, p := range podcasts {
+		if p.Slug == "no-meta" && !p.Invalid {
+			t.Fatal("unknown directory not held")
+		}
 	}
 
 	// Verify slugs are set.
@@ -312,14 +313,8 @@ func TestSkipPatternsRoundTrip(t *testing.T) {
 }
 
 func TestListPodcastsMissingDir(t *testing.T) {
-	dataDir := t.TempDir()
-	// Don't create the podcasts/ subdirectory.
-	podcasts, err := ListPodcasts(dataDir)
-	if err != nil {
-		t.Fatalf("ListPodcasts on missing dir: %v", err)
-	}
-	if len(podcasts) != 0 {
-		t.Errorf("expected 0 podcasts, got %d", len(podcasts))
+	if _, err := ListPodcasts(t.TempDir()); err == nil {
+		t.Fatal("missing archive accepted")
 	}
 }
 

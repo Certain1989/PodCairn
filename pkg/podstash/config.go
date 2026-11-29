@@ -12,33 +12,42 @@ import (
 // Config holds application configuration from environment variables.
 // All configuration is read once at startup via LoadConfig().
 type Config struct {
-	DataDir         string
-	Port            string
-	PollInterval    time.Duration
-	LogFormat       string
-	DownloadWorkers int
-	HTTPTimeout     time.Duration
+	DataDir, Port, LogFormat, LegacyRootID   string
+	PollInterval                             time.Duration
+	DownloadWorkers                          int
+	ManagementMode, ListenAddr, PublicOrigin string
+	AuthUser, AuthHashFile, TrustedProxyIP   string
+	TLSCertFile, TLSKeyFile                  string
 }
 
 // LoadConfig reads configuration from environment variables.
 func LoadConfig() Config {
 	cfg := Config{
 		DataDir:         cmp.Or(os.Getenv("DATA_DIR"), "/data"),
+		LegacyRootID:    os.Getenv("LEGACY_ROOT_ID"),
 		Port:            cmp.Or(os.Getenv("PORT"), "8080"),
 		PollInterval:    60 * time.Minute,
 		LogFormat:       cmp.Or(os.Getenv("LOG_FORMAT"), "text"),
 		DownloadWorkers: 2,
-		HTTPTimeout:     2 * time.Minute,
+		ManagementMode:  cmp.Or(os.Getenv("MANAGEMENT_MODE"), "basic"),
+		PublicOrigin:    os.Getenv("PUBLIC_ORIGIN"),
+		AuthUser:        os.Getenv("AUTH_USER"),
+		AuthHashFile:    os.Getenv("AUTH_HASH_FILE"),
+		TrustedProxyIP:  os.Getenv("TRUSTED_PROXY_IP"),
+		TLSCertFile:     os.Getenv("TLS_CERT_FILE"),
+		TLSKeyFile:      os.Getenv("TLS_KEY_FILE"),
 	}
 
+	cfg.ListenAddr = cmp.Or(os.Getenv("LISTEN_ADDR"), "127.0.0.1:"+cfg.Port)
 	if s := os.Getenv("POLL_INTERVAL"); s != "" {
 		cfg.PollInterval = parseDuration("POLL_INTERVAL", s)
 	}
 	if s := os.Getenv("DOWNLOAD_WORKERS"); s != "" {
 		cfg.DownloadWorkers = parseInt("DOWNLOAD_WORKERS", s)
 	}
-	if s := os.Getenv("HTTP_TIMEOUT"); s != "" {
-		cfg.HTTPTimeout = parseDuration("HTTP_TIMEOUT", s)
+	if os.Getenv("HTTP_TIMEOUT") != "" {
+		fmt.Fprintln(os.Stderr, "HTTP_TIMEOUT is retired; use fixed purpose-specific deadlines")
+		os.Exit(1)
 	}
 
 	return cfg
@@ -46,8 +55,8 @@ func LoadConfig() Config {
 
 func parseDuration(name, s string) time.Duration {
 	d, err := time.ParseDuration(s)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "invalid %s %q: %v\n", name, s, err)
+	if err != nil || d <= 0 {
+		fmt.Fprintf(os.Stderr, "invalid %s\n", name)
 		os.Exit(1)
 	}
 	return d
@@ -56,11 +65,11 @@ func parseDuration(name, s string) time.Duration {
 func parseInt(name, s string) int {
 	v, err := strconv.Atoi(s)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "invalid %s %q: %v\n", name, s, err)
+		fmt.Fprintf(os.Stderr, "invalid %s\n", name)
 		os.Exit(1)
 	}
 	if v < 1 {
-		fmt.Fprintf(os.Stderr, "invalid %s %q: must be >= 1\n", name, s)
+		fmt.Fprintf(os.Stderr, "invalid %s\n", name)
 		os.Exit(1)
 	}
 	return v
