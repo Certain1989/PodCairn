@@ -12,18 +12,6 @@ func main() {
 		var offlineErr error
 		offline := true
 		switch {
-		case len(os.Args) == 4 && os.Args[1] == "plan-clone":
-			var hash string
-			hash, offlineErr = podstash.PlanClone(cfg, os.Args[2], os.Args[3])
-			if offlineErr == nil {
-				fmt.Println(hash)
-			}
-		case len(os.Args) == 5 && os.Args[1] == "apply-clone":
-			offlineErr = podstash.ApplyClone(cfg, os.Args[2], os.Args[3], os.Args[4])
-		case len(os.Args) == 3 && os.Args[1] == "backup-legacy":
-			offlineErr = podstash.BackupLegacy(cfg, os.Args[2])
-		case len(os.Args) == 4 && os.Args[1] == "restore-legacy":
-			offlineErr = podstash.RestoreLegacy(os.Args[2], os.Args[3])
 		case len(os.Args) == 3 && os.Args[1] == "backup":
 			offlineErr = podstash.BackupArchive(cfg, os.Args[2])
 		case len(os.Args) == 3 && os.Args[1] == "restore":
@@ -60,16 +48,6 @@ func main() {
 				return
 			}
 			fmt.Fprintln(os.Stderr, "local management incomplete; archive preserved or held")
-			os.Exit(1)
-		}
-		if len(os.Args) == 2 && os.Args[1] == "provision-root" {
-			cfg := podstash.LoadConfig()
-			id, err := podstash.ProvisionLegacyRoot(cfg.DataDir)
-			if err == nil {
-				fmt.Println(id)
-				return
-			}
-			fmt.Fprintln(os.Stderr, "legacy root provisioning failed")
 			os.Exit(1)
 		}
 		if len(os.Args) == 3 && os.Args[1] == "set-password" && podstash.SetPasswordFile(os.Args[2], os.Stdin) == nil {

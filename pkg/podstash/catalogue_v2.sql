@@ -1,26 +1,9 @@
--- Private catalogue. This migration is executed only by explicit initialization
--- or clone migration, never by a normal open. All foreign keys are restrictive.
+-- Initial private catalogue. Executed only by explicit initialization,
+-- never by a normal open. All foreign keys are restrictive.
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
-    state TEXT NOT NULL CHECK(state IN ('pending','active')),
-    migration_id TEXT REFERENCES migration_records(migration_id)
-) STRICT;
-CREATE TABLE migration_records (
-    migration_id TEXT PRIMARY KEY CHECK(length(migration_id)=32 AND migration_id NOT GLOB '*[^0-9a-f]*'),
-    phase TEXT NOT NULL CHECK(phase IN ('pending','metadata_move','sentinel','active','held')),
-    plan_sha256 TEXT NOT NULL CHECK(length(plan_sha256)=64 AND plan_sha256 NOT GLOB '*[^0-9a-f]*'),
-    backup_manifest BLOB NOT NULL CHECK(length(backup_manifest)<=8388608),
-    restore_proof BLOB NOT NULL CHECK(length(restore_proof)<=8388608)
-) STRICT;
-CREATE TABLE migration_files (
-    migration_id TEXT NOT NULL REFERENCES migration_records(migration_id),
-    relative_path TEXT NOT NULL,
-    source_identity TEXT NOT NULL,
-    source_sha256 TEXT NOT NULL CHECK(length(source_sha256)=64 AND source_sha256 NOT GLOB '*[^0-9a-f]*'),
-    backup_path TEXT NOT NULL,
-    phase TEXT NOT NULL CHECK(phase IN ('planned','backed_up','removed','held')),
-    PRIMARY KEY(migration_id,relative_path)
+    state TEXT NOT NULL CHECK(state IN ('pending','active'))
 ) STRICT;
 CREATE TABLE podcasts (
     podcast_id TEXT PRIMARY KEY CHECK(length(podcast_id)=32 AND podcast_id NOT GLOB '*[^0-9a-f]*'),
@@ -51,7 +34,6 @@ CREATE TABLE podcasts (
     added_at TEXT,
     metadata_history_unknown INTEGER NOT NULL DEFAULT 0 CHECK(metadata_history_unknown IN (0,1)),
     index_history_unknown INTEGER NOT NULL DEFAULT 0 CHECK(index_history_unknown IN (0,1)),
-    legacy_order_unknown INTEGER NOT NULL DEFAULT 0 CHECK(legacy_order_unknown IN (0,1)),
     next_ordinal INTEGER NOT NULL DEFAULT 1 CHECK(next_ordinal BETWEEN 1 AND 4294967296),
     held_reason TEXT,
     CHECK((accepted_source_generation IS NULL AND accepted_generation IS NULL AND snapshot_sha256 IS NULL AND validator_requested IS NULL AND validator_effective IS NULL AND validator_representation IS NULL AND validator_auth_generation IS NULL AND etag IS NULL AND last_modified IS NULL) OR
@@ -73,7 +55,7 @@ CREATE TABLE episodes (
     episode_id TEXT PRIMARY KEY CHECK(length(episode_id)=32 AND episode_id NOT GLOB '*[^0-9a-f]*'),
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
     first_seen TEXT NOT NULL,
-    identity_kind TEXT NOT NULL CHECK(identity_kind IN ('guid','guidless','legacy')),
+    identity_kind TEXT NOT NULL CHECK(identity_kind IN ('guid','guidless')),
     guid TEXT CHECK(length(CAST(guid AS BLOB)) BETWEEN 1 AND 8192),
     exact_locator TEXT,
     first_title TEXT NOT NULL,
@@ -92,11 +74,11 @@ CREATE TABLE episodes (
     ordinal INTEGER CHECK(ordinal BETWEEN 1 AND 4294967295),
     backfill INTEGER NOT NULL DEFAULT 0 CHECK(backfill IN (0,1)),
     format TEXT CHECK(format IN ('mp3','m4a','m4b','mp4','flac','ogg','opus')),
-    tag_status TEXT NOT NULL DEFAULT 'pending' CHECK(tag_status IN ('pending','verified','passthrough','failed','legacy_unknown')),
+    tag_status TEXT NOT NULL DEFAULT 'pending' CHECK(tag_status IN ('pending','verified','passthrough','failed')),
     raw_sha256 TEXT CHECK(length(raw_sha256)=64 AND raw_sha256 NOT GLOB '*[^0-9a-f]*'),
     final_size INTEGER CHECK(final_size>=0),
     final_sha256 TEXT CHECK(length(final_sha256)=64 AND final_sha256 NOT GLOB '*[^0-9a-f]*'),
-    hash_origin TEXT CHECK(hash_origin IN ('acquired_final','legacy_observed','approved_replacement')),
+    hash_origin TEXT CHECK(hash_origin IN ('acquired_final','approved_replacement')),
     verification_status TEXT NOT NULL DEFAULT 'unknown' CHECK(verification_status IN ('unknown','unbaselined','observed_baseline','verified','missing','mismatch','unreadable','unstable','ambiguous','unsupported')),
     checked_at TEXT,
     error_code TEXT,
@@ -108,7 +90,7 @@ CREATE TABLE episodes (
     CHECK((final_sha256 IS NULL)=(hash_origin IS NULL)),
     CHECK(final_sha256 IS NULL OR final_size IS NOT NULL),
     CHECK(verification_status NOT IN ('verified','observed_baseline') OR final_sha256 IS NOT NULL),
-    CHECK(phase!='archived' OR identity_kind='legacy' OR (final_size IS NOT NULL AND final_sha256 IS NOT NULL AND raw_sha256 IS NOT NULL AND format IS NOT NULL AND ordinal IS NOT NULL AND tag_status IN ('verified','passthrough')))
+    CHECK(phase!='archived' OR (final_size IS NOT NULL AND final_sha256 IS NOT NULL AND raw_sha256 IS NOT NULL AND format IS NOT NULL AND ordinal IS NOT NULL AND tag_status IN ('verified','passthrough')))
 ) STRICT;
 CREATE INDEX episode_work ON episodes(podcast_id,phase,ordinal,episode_id);
 CREATE INDEX episode_locator ON episodes(podcast_id,identity_kind,exact_locator);
@@ -119,13 +101,12 @@ CREATE TABLE path_claims (
     stem_key TEXT NOT NULL,
     episode_id TEXT,
     reason TEXT NOT NULL CHECK(reason IN ('owned','unknown','ambiguous','sidecar')),
-    legacy INTEGER NOT NULL DEFAULT 0 CHECK(legacy IN (0,1)),
     PRIMARY KEY(podcast_id,claim_key),
     UNIQUE(podcast_id,episode_id),
     FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id),
     CHECK((reason='owned')=(episode_id IS NOT NULL))
 ) STRICT;
-CREATE UNIQUE INDEX new_owned_stem ON path_claims(podcast_id,stem_key) WHERE reason='owned' AND legacy=0;
+CREATE UNIQUE INDEX new_owned_stem ON path_claims(podcast_id,stem_key) WHERE reason='owned';
 CREATE INDEX claim_stem ON path_claims(podcast_id,stem_key);
 CREATE TABLE path_aliases (
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
@@ -140,7 +121,7 @@ CREATE TABLE observations (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
     episode_id TEXT,
     source_generation INTEGER NOT NULL CHECK(source_generation>=0),
-    kind TEXT NOT NULL CHECK(kind IN ('conflict','unresolved','legacy_claim','unknown_path')),
+    kind TEXT NOT NULL CHECK(kind IN ('conflict','unresolved','unknown_path')),
     fingerprint TEXT NOT NULL CHECK(length(fingerprint)=64 AND fingerprint NOT GLOB '*[^0-9a-f]*'),
     private_data BLOB NOT NULL CHECK(length(private_data)<=131072),
     reason TEXT NOT NULL,
@@ -166,40 +147,6 @@ CREATE TABLE private_locators (
     value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 8192),
     PRIMARY KEY(podcast_id,value)
 ) STRICT;
--- Exact source files and row slices are provenance only, not live state.
-CREATE TABLE legacy_files (
-    file_id TEXT PRIMARY KEY CHECK(length(file_id)=32 AND file_id NOT GLOB '*[^0-9a-f]*'),
-    podcast_id TEXT REFERENCES podcasts(podcast_id),
-    relative_path TEXT NOT NULL,
-    physical_identity TEXT NOT NULL,
-    sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
-    kind TEXT NOT NULL CHECK(kind IN ('meta','index','other')),
-    raw_bytes BLOB NOT NULL CHECK(length(raw_bytes)<=8388608),
-    UNIQUE(relative_path,physical_identity,sha256)
-) STRICT;
-CREATE TABLE legacy_audit (
-    relative_path TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK(status IN ('inspected','held')),
-    reason TEXT NOT NULL
-) STRICT;
-CREATE TABLE legacy_rows (
-    file_id TEXT NOT NULL REFERENCES legacy_files(file_id),
-    row_ordinal INTEGER NOT NULL CHECK(row_ordinal>=0),
-    raw_row BLOB NOT NULL CHECK(length(raw_row)<=8388608),
-    raw_guid TEXT,
-    raw_locator TEXT,
-    raw_identity_kind TEXT,
-    podcast_id TEXT REFERENCES podcasts(podcast_id),
-    episode_id TEXT,
-    disposition TEXT NOT NULL CHECK(disposition IN ('owned','matched','held','unresolved','pending','skipped')),
-    reason TEXT,
-    claim_group TEXT,
-    PRIMARY KEY(file_id,row_ordinal),
-    FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id),
-    CHECK(episode_id IS NULL OR podcast_id IS NOT NULL)
-) STRICT;
-CREATE INDEX legacy_guid ON legacy_rows(podcast_id,raw_guid);
-CREATE INDEX legacy_locator ON legacy_rows(podcast_id,raw_locator);
 CREATE TABLE intents (
     txn_id TEXT PRIMARY KEY CHECK(length(txn_id)=32 AND txn_id NOT GLOB '*[^0-9a-f]*'),
     episode_id TEXT NOT NULL UNIQUE REFERENCES episodes(episode_id),
@@ -250,7 +197,7 @@ CREATE TABLE repair_history (
     episode_id TEXT NOT NULL REFERENCES episodes(episode_id),
     mode TEXT NOT NULL CHECK(mode IN ('exact','replacement')),
     previous_sha256 TEXT CHECK(length(previous_sha256)=64 AND previous_sha256 NOT GLOB '*[^0-9a-f]*'),
-    previous_origin TEXT CHECK(previous_origin IN ('acquired_final','legacy_observed','approved_replacement')),
+    previous_origin TEXT CHECK(previous_origin IN ('acquired_final','approved_replacement')),
     previous_size INTEGER CHECK(previous_size>=0),
     candidate_sha256 TEXT NOT NULL CHECK(length(candidate_sha256)=64 AND candidate_sha256 NOT GLOB '*[^0-9a-f]*'),
     candidate_size INTEGER NOT NULL CHECK(candidate_size>=0),

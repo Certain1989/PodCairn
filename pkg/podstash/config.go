@@ -12,7 +12,7 @@ import (
 // Config holds application configuration from environment variables.
 // All configuration is read once at startup via LoadConfig().
 type Config struct {
-	DataDir, Port, LogFormat, LegacyRootID   string
+	Port, LogFormat                          string
 	ConfigDir, MediaDir                      string
 	PollInterval                             time.Duration
 	DownloadWorkers                          int
@@ -25,8 +25,6 @@ type Config struct {
 func LoadConfig() Config {
 	cfg := Config{
 		ConfigDir: cmp.Or(os.Getenv("CONFIG_DIR"), "/config"), MediaDir: cmp.Or(os.Getenv("MEDIA_DIR"), "/media"),
-		DataDir:         cmp.Or(os.Getenv("DATA_DIR"), "/data"),
-		LegacyRootID:    os.Getenv("LEGACY_ROOT_ID"),
 		Port:            cmp.Or(os.Getenv("PORT"), "8080"),
 		PollInterval:    60 * time.Minute,
 		LogFormat:       cmp.Or(os.Getenv("LOG_FORMAT"), "text"),

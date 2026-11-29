@@ -38,36 +38,35 @@ tasks:
     cmds:
       - go build -o {{.BINARY}} .
 
-  run:
-    desc: Run the server locally
-    env:
-      DATA_DIR: ./temp/data
-      PORT: "8080"
-      POLL_INTERVAL: 5m
-    cmds:
-      - mkdir -p ./temp/data/podcasts
-      - go run .
-
   docker:build:
     desc: Build the Docker image
     cmds:
       - docker build -t {{.IMAGE}}:{{.VERSION}} .
 
-  docker:run:
-    desc: Run the Docker image locally
+  docker:init:
+    desc: Explicitly initialize a fresh, empty local development archive (headless)
     deps: [docker:build]
     cmds:
-      - mkdir -p ./temp/data/podcasts
-      - docker run --rm -p 8080:8080 -u "$(id -u):$(id -g)" -v {{.PWD}}/temp/data:/data {{.IMAGE}}:{{.VERSION}}
+      - mkdir -p -m 0700 ./temp/config
+      - mkdir -p -m 0750 ./temp/media
+      - docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --network none -u "$(id -u):$(id -g)" --mount "type=bind,src={{.PWD}}/temp/config,dst=/config" --mount "type=bind,src={{.PWD}}/temp/media,dst=/media" -e MANAGEMENT_MODE=headless {{.IMAGE}}:{{.VERSION}} init-archive
+    vars:
+      PWD:
+        sh: pwd
+
+  docker:run:
+    desc: Run the initialized local development archive
+    deps: [docker:build]
+    cmds:
+      - docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -u "$(id -u):$(id -g)" --mount "type=bind,src={{.PWD}}/temp/config,dst=/config" --mount "type=bind,src={{.PWD}}/temp/media,dst=/media" {{.IMAGE}}:{{.VERSION}}
     vars:
       PWD:
         sh: pwd
 
   clean:
-    desc: Remove build artifacts
+    desc: Remove the build binary (preserve archive data)
     cmds:
       - rm -f {{.BINARY}}
-      - rm -rf temp/data
 
   check:
     desc: Run fmt, lint, and test

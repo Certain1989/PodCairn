@@ -163,8 +163,8 @@ func openCatalogue(ctx context.Context, dir *os.File, archiveID string, allowPen
 	return c, nil
 }
 
-// initCatalogue is called only during explicit empty-root initialization or
-// approved clone migration. Creation is exclusive, even after a failed init.
+// initCatalogue is called only during explicit empty-root initialization
+// or an explicit native logical restore. Creation is exclusive.
 // An interrupted creation leaves a pending/invalid database for reconciliation.
 func initCatalogue(ctx context.Context, dir *os.File, archiveID string) (*catalogue, error) {
 	if !validRootBinding(archiveID) || !catalogueJournalSafe(dir) {
@@ -328,7 +328,7 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 		`SELECT EXISTS(SELECT 1 FROM episodes e LEFT JOIN intents i ON i.episode_id=e.episode_id WHERE (e.phase IN ('acquiring','prepared') AND (i.txn_id IS NULL OR i.kind!='acquire' OR i.phase!=e.phase)) OR (i.kind='acquire' AND i.phase='published_cleanup' AND e.phase!='archived') OR (i.kind='repair' AND e.phase!='archived') OR (i.kind='acquire' AND i.phase IN ('acquiring','prepared') AND e.phase!=i.phase AND e.phase!='held'))`,
 		`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id LEFT JOIN path_claims p ON p.podcast_id=e.podcast_id AND p.episode_id=e.episode_id WHERE i.final_name IS NOT NULL AND (p.episode_id IS NULL OR p.exact_name!=i.final_name))`,
 		`SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON e.podcast_id=p.podcast_id WHERE e.ordinal>=p.next_ordinal OR e.locator_source_generation>p.source_generation)`,
-		`SELECT EXISTS(SELECT 1 FROM path_claims p JOIN path_claims q ON p.podcast_id=q.podcast_id AND p.stem_key=q.stem_key AND p.claim_key!=q.claim_key WHERE p.reason='owned' AND p.legacy=0)`,
+		`SELECT EXISTS(SELECT 1 FROM path_claims p JOIN path_claims q ON p.podcast_id=q.podcast_id AND p.stem_key=q.stem_key AND p.claim_key!=q.claim_key WHERE p.reason='owned')`,
 	}
 	for _, query := range checks {
 		var bad bool

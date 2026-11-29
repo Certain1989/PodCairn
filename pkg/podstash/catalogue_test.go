@@ -108,6 +108,47 @@ func TestCatalogueRootBindingAndNoImplicitCreate(t *testing.T) {
 	}
 }
 
+func TestFreshInitializationRefusesExistingRoots(t *testing.T) {
+	ctx := context.Background()
+	for _, occupied := range []string{"config", "media"} {
+		t.Run(occupied, func(t *testing.T) {
+			root := t.TempDir()
+			config, media := filepath.Join(root, "config"), filepath.Join(root, "media")
+			catMust(t, os.Mkdir(config, 0700))
+			catMust(t, os.Mkdir(media, 0750))
+			path := filepath.Join(root, occupied, "unknown.json")
+			data := []byte(`{"episodes":[{"filename":"historic.mp3"}]}`)
+			catMust(t, os.WriteFile(path, data, 0600))
+			before, e := os.Stat(path)
+			catMust(t, e)
+			if _, e = initializeEmptyArchive(ctx, config, media, false); !errors.Is(e, errOccupied) {
+				t.Fatalf("init of occupied root: %v", e)
+			}
+			if _, e = acquireArchiveRoots(ctx, config, media, false); e == nil {
+				t.Fatal("opened uninitialized archive")
+			}
+			got, e := os.ReadFile(path)
+			catMust(t, e)
+			after, e := os.Stat(path)
+			catMust(t, e)
+			if !bytes.Equal(got, data) || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+				t.Fatal("existing file changed")
+			}
+			for _, dir := range []string{config, media} {
+				entries, e := os.ReadDir(dir)
+				catMust(t, e)
+				want := 0
+				if filepath.Base(dir) == occupied {
+					want = 1
+				}
+				if len(entries) != want {
+					t.Fatal("unexpected state created")
+				}
+			}
+		})
+	}
+}
+
 func TestCatalogueSchemaConstraintsAndReconnect(t *testing.T) {
 	ctx := context.Background()
 	r, _, _ := syntheticArchive(t)
@@ -133,6 +174,7 @@ func TestCatalogueSchemaConstraintsAndReconnect(t *testing.T) {
 		`UPDATE episodes SET ordinal=2`,
 		`UPDATE episodes SET final_sha256='invalid'`,
 		`UPDATE episodes SET phase='archived'`,
+		`UPDATE episodes SET identity_kind='legacy',guid=NULL`,
 		`UPDATE episodes SET phase='prepared'`,
 		`UPDATE episodes SET podcast_id='unknown'`,
 		`UPDATE podcasts SET generation=-1`,

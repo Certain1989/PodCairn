@@ -12,7 +12,7 @@ import (
 
 // Versioned streaming JSON records. Column order comes from the verified
 // schema, never SQL from the input. INTEGER is lossless and BLOB is base64.
-var logicalTables = []string{"migration_records", "archive", "migration_files", "podcasts", "folder_claims", "folder_aliases", "episodes", "path_claims", "path_aliases", "observations", "accepted_items", "private_locators", "legacy_files", "legacy_audit", "legacy_rows", "intents", "repair_history"}
+var logicalTables = []string{"archive", "podcasts", "folder_claims", "folder_aliases", "episodes", "path_claims", "path_aliases", "observations", "accepted_items", "private_locators", "intents", "repair_history"}
 
 type logicalRecord struct {
 	Kind    string            `json:"kind"`

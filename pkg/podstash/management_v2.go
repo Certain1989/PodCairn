@@ -31,7 +31,7 @@ func summarizeCatalogue(ctx context.Context, c *catalogue, id string, detail boo
 			return e
 		}
 		var observations int
-		if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved','legacy_claim')`, id).Scan(&observations); e != nil {
+		if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved')`, id).Scan(&observations); e != nil {
 			return e
 		}
 		s.held += observations

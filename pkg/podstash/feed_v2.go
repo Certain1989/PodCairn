@@ -164,19 +164,16 @@ type matchedEpisode struct {
 	id, phase, kind, firstTitle, firstLocator, currentLocator, firstPublished, errorCode string
 	length                                                                               int64
 	source                                                                               sql.NullInt64
-	legacyUnknown                                                                        bool
 }
 
 func lookupFeedIdentity(ctx context.Context, tx *sql.Tx, podcast string, ep EpisodeEntry) ([]matchedEpisode, error) {
-	// Historical ambiguous GUID and raw locators stay reserved through
-	// migration. Matching legacy rows can never silently rebind archived data.
-	query := `SELECT episode_id,phase,identity_kind,first_title,coalesce(exact_locator,''),coalesce(current_locator,''),coalesce(first_published,''),coalesce(advisory_length,0),locator_source_generation,coalesce(error_code,''),locator_history_unknown FROM episodes WHERE podcast_id=? AND `
+	query := `SELECT episode_id,phase,identity_kind,first_title,coalesce(exact_locator,''),coalesce(current_locator,''),coalesce(first_published,''),coalesce(advisory_length,0),locator_source_generation,coalesce(error_code,'') FROM episodes WHERE podcast_id=? AND `
 	var args []any
 	if ep.IdentityKind == "guid" {
-		query += `((identity_kind='guid' AND guid=?) OR (identity_kind='legacy' AND (exact_locator=? OR EXISTS(SELECT 1 FROM legacy_rows l WHERE l.episode_id=episodes.episode_id AND l.podcast_id=episodes.podcast_id AND l.raw_guid=?))))`
-		args = []any{podcast, ep.GUID, ep.EnclosureURL, ep.GUID}
+		query += `identity_kind='guid' AND guid=?`
+		args = []any{podcast, ep.GUID}
 	} else {
-		query += `identity_kind IN ('guidless','legacy') AND exact_locator=?`
+		query += `identity_kind='guidless' AND exact_locator=?`
 		args = []any{podcast, ep.EnclosureURL}
 	}
 	query += ` LIMIT 9`
@@ -188,7 +185,7 @@ func lookupFeedIdentity(ctx context.Context, tx *sql.Tx, podcast string, ep Epis
 	var found []matchedEpisode
 	for rows.Next() {
 		var m matchedEpisode
-		if e = rows.Scan(&m.id, &m.phase, &m.kind, &m.firstTitle, &m.firstLocator, &m.currentLocator, &m.firstPublished, &m.length, &m.source, &m.errorCode, &m.legacyUnknown); e != nil {
+		if e = rows.Scan(&m.id, &m.phase, &m.kind, &m.firstTitle, &m.firstLocator, &m.currentLocator, &m.firstPublished, &m.length, &m.source, &m.errorCode); e != nil {
 			return nil, e
 		}
 		found = append(found, m)
@@ -196,11 +193,6 @@ func lookupFeedIdentity(ctx context.Context, tx *sql.Tx, podcast string, ep Epis
 	return found, rows.Err()
 }
 func corroborateCatalogue(m matchedEpisode, ep EpisodeEntry, source int64) bool {
-	// Legacy provenance must be resolved by the migration-specific matcher,
-	// not by treating a URL-shaped fallback GUID as a real upstream GUID.
-	if m.kind == "legacy" {
-		return false
-	}
 	date, _ := time.Parse(time.RFC3339Nano, m.firstPublished)
 	if !date.IsZero() && !ep.PubDate.IsZero() && !date.Equal(ep.PubDate) || m.length > 0 && ep.EnclosureLength > 0 && m.length != ep.EnclosureLength {
 		return false
@@ -308,45 +300,6 @@ func mergeCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scope
 			}
 			if len(found) == 1 {
 				m := found[0]
-				// A legacy pending/skipped row may be promoted only by an
-				// exact independently corroborated current observation. Never
-				// reinterpret an archived or uncertain publication claim.
-				if m.kind == "legacy" && (m.phase == "pending" || m.phase == "skipped") && m.errorCode == "legacy-awaiting-corroboration" && !m.legacyUnknown && !p.metadataUnknown && !p.indexUnknown && p.next <= math.MaxUint32 {
-					date, _ := time.Parse(time.RFC3339Nano, m.firstPublished)
-					var rawGUID, rawKind string
-					var claim bool
-					e = tx.QueryRowContext(ctx, `SELECT coalesce(raw_guid,''),coalesce(raw_identity_kind,'') FROM legacy_rows WHERE episode_id=? AND disposition IN ('pending','skipped')`, m.id).Scan(&rawGUID, &rawKind)
-					if e != nil {
-						return e
-					}
-					if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM path_claims WHERE episode_id=?)`, m.id).Scan(&claim); e != nil {
-						return e
-					}
-					exact := m.firstLocator == ep.EnclosureURL && ep.EnclosureURL != ""
-					guidMatch := ep.IdentityKind == "guid" && rawKind == "guid" && rawGUID == ep.GUID
-					corroborated := !claim && !date.IsZero() && date.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title && (m.length == 0 || ep.EnclosureLength == 0 || m.length == ep.EnclosureLength) && (exact || guidMatch) && (rawKind != "guid" || guidMatch)
-					if corroborated {
-						kind := "guid"
-						var guid any = ep.GUID
-						if ep.IdentityKind == "locator" {
-							kind = "guidless"
-							guid = nil
-						}
-						phase := "pending"
-						if skipped(ep) {
-							phase = "skipped"
-						}
-						backfill := !lastDate.IsZero() && !ep.PubDate.IsZero() && ep.PubDate.Before(lastDate)
-						if _, e = tx.ExecContext(ctx, `UPDATE episodes SET identity_kind=?,guid=?,current_locator=?,locator_source_generation=?,phase=?,availability='present',ordinal=?,backfill=?,error_code=NULL WHERE episode_id=?`, kind, guid, ep.EnclosureURL, p.source, phase, p.next, backfill, m.id); e != nil {
-							return e
-						}
-						if _, e = tx.ExecContext(ctx, `UPDATE legacy_rows SET disposition='matched',reason=NULL WHERE episode_id=?`, m.id); e != nil {
-							return e
-						}
-						p.next++
-						continue
-					}
-				}
 				if ep.EnclosureURL == "" || !corroborateCatalogue(m, ep, p.source) {
 					if e = holdMatchedObservation(ctx, tx, podcast, p.source, found, variants, "identity-uncertain"); e != nil {
 						return e
@@ -369,9 +322,8 @@ func mergeCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scope
 					phase = "skipped"
 				}
 				// All known locators are retained in private_locators before
-				// committing the snapshot. Imported sticky flags remain sticky.
-				lost := false
-				if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,title=?,description=?,published=?,current_locator=?,locator_source_generation=?,locator_history_unknown=max(locator_history_unknown,?),advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('pending','skipped')`, phase, ep.Title, ep.Description, dbTime(ep.PubDate), ep.EnclosureURL, p.source, lost, dbPositive(ep.EnclosureLength), m.id); e != nil {
+				// committing the snapshot. Privacy holds remain sticky.
+				if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,title=?,description=?,published=?,current_locator=?,locator_source_generation=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('pending','skipped')`, phase, ep.Title, ep.Description, dbTime(ep.PubDate), ep.EnclosureURL, p.source, dbPositive(ep.EnclosureLength), m.id); e != nil {
 					return e
 				}
 				continue
@@ -386,7 +338,7 @@ func mergeCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scope
 			// identity when only one variant remains visible. Check exact
 			// raw GUID/locator fields in bounded indexed per-podcast history.
 			var historic bool
-			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM observations WHERE podcast_id=? AND kind IN ('conflict','legacy_claim','unresolved') AND (identity_guid=? OR identity_locator=?))`, podcast, ep.GUID, ep.EnclosureURL).Scan(&historic); e != nil {
+			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved') AND (identity_guid=? OR identity_locator=?))`, podcast, ep.GUID, ep.EnclosureURL).Scan(&historic); e != nil {
 				return e
 			}
 			if historic {

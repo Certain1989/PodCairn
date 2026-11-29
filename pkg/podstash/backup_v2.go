@@ -122,117 +122,35 @@ func mountPhysicalPath(id uint64, path string) (string, error) {
 	}
 	return "", errUnsafePath
 }
-func writeBackup(ctx context.Context, d *os.File, m backupManifest, roots map[string]*os.File) error {
-	if !emptyDir(d) {
-		return errOccupied
-	}
-	m.Trees = map[string]treeInventory{}
-	for name, root := range roots {
-		inv, e := inventoryTree(ctx, root)
-		if e != nil {
-			return e
-		}
-		child, e := mkdirOwned(d, name)
-		if e != nil {
-			return e
-		}
-		e = copyInventoryTree(ctx, root, child, inv, nil)
-		if e == nil {
-			var restored treeInventory
-			restored, e = inventoryTree(ctx, child)
-			if e == nil && !samePortableInventory(inv, restored) {
-				e = errCatalogue
-			}
-		}
-		ce := child.Close()
-		if e != nil || ce != nil {
-			return errors.Join(e, ce)
-		}
-		m.Trees[name] = inv
-	}
-	return privateOutput(d, backupManifestName, func(w io.Writer) error { return json.NewEncoder(w).Encode(m) })
-}
-func readBackup(ctx context.Context, d *os.File, kind string) (backupManifest, string, error) {
+func readBackup(ctx context.Context, d *os.File) (backupManifest, error) {
 	var m backupManifest
 	raw, e := privateInput(d, backupManifestName, 2*maxInventoryManifest)
 	if e != nil {
-		return m, "", e
+		return m, e
 	}
-	if json.Unmarshal(raw, &m) != nil || m.Version != 1 || m.Kind != kind || !validRootBinding(m.ArchiveID) {
-		return m, "", errCatalogue
+	if json.Unmarshal(raw, &m) != nil || m.Version != 1 || m.Kind != "v2" || !validRootBinding(m.ArchiveID) {
+		return m, errCatalogue
 	}
-	names := []string{"legacy"}
-	if kind == "v2" {
-		names = []string{"config", "media"}
-	}
+	names := []string{"config", "media"}
 	if len(m.Trees) != len(names) {
-		return m, "", errCatalogue
+		return m, errCatalogue
 	}
 	for _, name := range names {
 		want, ok := m.Trees[name]
 		if !ok {
-			return m, "", errCatalogue
+			return m, errCatalogue
 		}
 		child, e := openChildDir(d, name)
 		if e != nil {
-			return m, "", e
+			return m, e
 		}
 		got, e := inventoryTree(ctx, child)
 		child.Close()
 		if e != nil || !samePortableInventory(want, got) {
-			return m, "", errCatalogue
+			return m, errCatalogue
 		}
 	}
-	return m, catalogueDigest(raw), nil
-}
-func backupLegacy(ctx context.Context, cfg Config, dir string, requireMount bool) error {
-	r, e := acquireLegacyRoot(cfg.DataDir, requireMount, cfg.LegacyRootID)
-	if e != nil {
-		return e
-	}
-	defer r.Close()
-	d, e := externalRoot(dir, r.dir)
-	if e != nil {
-		return e
-	}
-	defer d.Close()
-	return writeBackup(ctx, d, backupManifest{Version: 1, Kind: "legacy", ArchiveID: r.binding}, map[string]*os.File{"legacy": r.dir})
-}
-func restoreLegacy(ctx context.Context, dir, target string) error {
-	d, e := externalRoot(dir)
-	if e != nil {
-		return e
-	}
-	defer d.Close()
-	m, _, e := readBackup(ctx, d, "legacy")
-	if e != nil {
-		return e
-	}
-	out, e := externalRoot(target, d)
-	if e != nil {
-		return e
-	}
-	defer out.Close()
-	if !emptyDir(out) {
-		return errOccupied
-	}
-	src, e := openChildDir(d, "legacy")
-	if e != nil {
-		return e
-	}
-	defer src.Close()
-	inv, e := inventoryTree(ctx, src)
-	if e != nil {
-		return e
-	}
-	if e = copyInventoryTree(ctx, src, out, inv, nil); e != nil {
-		return e
-	}
-	got, e := inventoryTree(ctx, out)
-	if e != nil || !samePortableInventory(m.Trees["legacy"], got) {
-		return errCatalogue
-	}
-	return nil
+	return m, nil
 }
 func backupArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, requireMount)
@@ -306,7 +224,7 @@ func restoreArchive(ctx context.Context, cfg Config, dir string, requireMount bo
 		return e
 	}
 	defer d.Close()
-	m, _, e := readBackup(ctx, d, "v2")
+	m, e := readBackup(ctx, d)
 	if e != nil {
 		return e
 	}
@@ -393,10 +311,6 @@ func restoreArchive(ctx context.Context, cfg Config, dir string, requireMount bo
 	}
 	return r.config.Sync()
 }
-func BackupLegacy(cfg Config, dir string) error {
-	return backupLegacy(context.Background(), cfg, dir, true)
-}
-func RestoreLegacy(dir, target string) error { return restoreLegacy(context.Background(), dir, target) }
 func BackupArchive(cfg Config, dir string) error {
 	return backupArchive(context.Background(), cfg, dir, true)
 }

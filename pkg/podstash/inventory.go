@@ -224,7 +224,7 @@ func inventoryTree(ctx context.Context, root *os.File) (treeInventory, error) {
 		return out, e
 	}
 	// Determine aliases only after a complete inventory. An out-of-tree
-	// alias is not a portable topology and cannot be qualified for migration.
+	// alias is not a portable topology and cannot be qualified for a portable backup.
 	slices.SortFunc(out.Entries, func(a, b inventoryEntry) int { return strings.Compare(a.Path, b.Path) })
 	first := map[string]string{}
 	counts := map[string]uint64{}
@@ -278,16 +278,6 @@ func samePortableInventory(a, b treeInventory) bool {
 		}
 	}
 	return true
-}
-func samePhysicalRoot(a, b treeInventory) bool {
-	return a.Root.Device == b.Root.Device && a.Root.Inode == b.Root.Inode
-}
-func inventoryFingerprint(v any) (string, error) {
-	data, e := json.Marshal(v)
-	if e != nil || len(data) > 2*maxInventoryManifest {
-		return "", errBudget
-	}
-	return catalogueDigest(data), nil
 }
 func inventoryParent(root *os.File, path string) (*os.File, string, error) {
 	if path == "" || filepath.IsAbs(path) || filepath.Clean(path) != path {

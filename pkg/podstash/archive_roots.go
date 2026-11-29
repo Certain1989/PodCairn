@@ -22,8 +22,7 @@ const (
 )
 
 // Both root descriptors and their stable locks survive for the entire writer
-// lifetime. Configuration always locks before media. Migration must hold the
-// legacy root lock before calling into this layer.
+// lifetime. Configuration always locks before media.
 type archiveRoots struct {
 	config, media, private, staging, recovery *os.File
 	configLock, mediaLock                     *os.File
@@ -234,7 +233,7 @@ func readArchiveID(dir *os.File) (string, error) {
 }
 
 // Normal writer open never creates locks, directories, sentinel or catalogue.
-// It also refuses pending initialization/migration; recovery is explicit.
+// It also refuses pending initialization/restore; recovery is explicit.
 func acquireArchiveRoots(ctx context.Context, configPath, mediaPath string, requireMount bool) (*archiveRoots, error) {
 	r, err := openDistinctRoots(configPath, mediaPath, requireMount)
 	if err != nil {
@@ -297,8 +296,7 @@ func writeArchiveID(dir *os.File, id string) error {
 
 // Explicit initialization for a verified empty pair of roots only. No
 // retry automatically adopts partial state. Pending or partial initialization
-// is preserved, and ordinary startup refuses it. This function is internal
-// until the runtime and migration commands are connected to the catalogue.
+// is preserved, and ordinary startup refuses it.
 func initializeEmptyArchive(ctx context.Context, configPath, mediaPath string, requireMount bool) (*archiveRoots, error) {
 	r, err := openDistinctRoots(configPath, mediaPath, requireMount)
 	if err != nil {

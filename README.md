@@ -20,8 +20,10 @@ file locks. Provision two distinct, non-overlapping bind mounts: `/config`
 Stop and exclude every other writer, including older binaries which do not
 honor the new locks. Explicitly initialize **empty** mounts once, as the
 non-root service UID, with `MANAGEMENT_MODE=headless podstash init-archive`.
-Normal startup never initializes missing state. A wrong sentinel, missing
-catalogue, or pending initialization/restore is an error. The archive ID
+This is the initial supported archive format. There is no conversion or
+import of earlier Podstash data. Existing nonempty roots are refused without
+modification. Normal startup never initializes missing state. A wrong
+sentinel, missing catalogue, or pending initialization/restore is an error. The archive ID
 binds both roots. Never recreate a lock or sentinel to bypass a hold.
 
 Configuration is persisted in private `/config/config.json`; set environment
@@ -78,7 +80,7 @@ Bounds: 200 archive directory entries and queued jobs; 25 feed refreshes and
 100 total network acquisition attempts per pass; 4 GiB transfer budget; 2 GiB per episode, 6 GiB
 worst-case disk reservation and reserve floor max(2 GiB, 5% capacity). Feed
 10 MiB/10,000 items, OPML 2 MiB/200 feeds, cover 5 MiB/4096 per dimension/16M
-pixels, XML depth 64/field 64 KiB/locator 8 KiB, index 8 MiB/100,000 entries,
+pixels, XML depth 64/field 64 KiB/locator 8 KiB,
 metadata 128 KiB, up to 32 regex filters of 1024 bytes each. Management headers
 16 KiB, ordinary form 32 KiB, OPML multipart 2 MiB + 32 KiB; 64 connections,
 16 in-flight requests, two Argon2id hash slots (64 MiB, 3 passes, 2 lanes),
@@ -86,8 +88,7 @@ finite global/client rate limits and 256 client buckets. Hashes are cached only
 for a short bounded interval using process-keyed credential digests. One
 expensive management view and one cover decode may run at a time. Directory
 collision scans are limited to 32,768 entries and are cancellable; oversized
-legacy state is held, never truncated. Index row counts, structure and
-trailing data are checked before typed decoding. Metadata temporary writes
+state is held, never truncated. Metadata temporary writes
 and new archive directories share the disk reservation ledger. Management forms use
 short-lived authenticated session tokens and origin validation.
 
@@ -104,7 +105,9 @@ Uncertain names and interrupted publications are held rather than adopted or
 redownloaded; no archive deletion. A pending publication commits its stable claim and exact prepared inode and digest before linking. A durable cleanup intent survives interruption. Do not remove the marker or reservation to force a retry;
 retain the affected archive for investigation. Portable-name aliases are held. New media is restricted to structurally
 qualified MP3; complex tags and other formats are held. Structural plausibility
-is not audio decode or provenance verification. Historical claims without a qualified baseline are explicitly unverified. Legacy bytes may still contain sensitive data.
+is not audio decode or provenance verification. Every acquired episode has a
+final digest baseline; known metadata risks remain held rather than silently
+exposed.
 
 ## Data layout
 
@@ -124,12 +127,11 @@ is not audio decode or provenance verification. Historical claims without a qual
 ```
 
 Use a read-only media consumer mount with the private subtree independently
-masked. Do not expose migrated media until its legacy metadata and path
-hazards have been separately reviewed. Legacy filenames are not renamed or
-retagged. MP3 is the qualified new-media format; other formats and complex
+masked. Existing owned filenames are not renamed or retagged.
+MP3 is the qualified new-media format; other formats and complex
 unqualified tags remain held. Keep complete stopped backups of both mounts.
 
-## Backup, restore and legacy clone migration
+## Backup and restore
 
 With the writer stopped, use `podstash backup /backup` into an empty private
 external directory. It contains both trees, a content/alias manifest, and
@@ -140,24 +142,6 @@ verifies the copied catalogue, logical export and physical inventory before
 clearing the restore hold. In-flight intent identities remain held after
 copying; no automatic rebinding. External reference files must be provisioned
 separately. A failed operation preserves partial state, not an overwrite retry.
-
-Legacy conversion is explicitly clone-only. With all writers stopped and
-media scanning suspended, mount the bound legacy root at `/data` and supply
-its existing `LEGACY_ROOT_ID`. Use `backup-legacy /backup`, then
-`restore-legacy /backup /clone` and `restore-legacy /backup /proof` into
-separate empty private directories. Mount the clone at `/data`, its
-`podcasts/` child at `/media`, and a distinct empty private `/config`.
-`plan-clone /backup /proof` writes a private inventory/fingerprint outside the
-archive and returns its SHA-256. Inspect the plan, preserved legacy files,
-and restore proof before explicitly invoking
-`apply-clone /backup /proof <plan-sha256>` with headless configuration.
-Changes to any fingerprinted input are refused. Recognized metadata is only
-removed from the clone after backup verification; unknown files and media
-remain untouched. Imported subscriptions start paused. Ambiguous rows are
-held and raw rows retained. The legacy-exposure marker is not a certificate
-that media is safe to share. Incomplete migration is held; do not remove
-markers or use the old writer on a writable v2 tree. Retain the original
-and verified backups, and recover on a separate clone.
 
 ## Docker
 

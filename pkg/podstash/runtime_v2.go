@@ -542,9 +542,9 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 			key, stem := foldName(name), claimStem(name)
 			var exact, reason string
 			var owner sql.NullString
-			e := tx.QueryRowContext(ctx, `SELECT exact_name,reason,episode_id FROM path_claims WHERE podcast_id=? AND (claim_key=? OR (stem_key=? AND reason='owned' AND legacy=0)) ORDER BY claim_key=? DESC LIMIT 1`, id, key, stem, key).Scan(&exact, &reason, &owner)
+			e := tx.QueryRowContext(ctx, `SELECT exact_name,reason,episode_id FROM path_claims WHERE podcast_id=? AND (claim_key=? OR (stem_key=? AND reason='owned')) ORDER BY claim_key=? DESC LIMIT 1`, id, key, stem, key).Scan(&exact, &reason, &owner)
 			if errors.Is(e, sql.ErrNoRows) {
-				if _, e = tx.ExecContext(ctx, `INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,reason,legacy) VALUES(?,?,?,?,'unknown',1)`, id, name, key, stem); e != nil {
+				if _, e = tx.ExecContext(ctx, `INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,reason) VALUES(?,?,?,?,'unknown')`, id, name, key, stem); e != nil {
 					return e
 				}
 				continue
