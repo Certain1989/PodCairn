@@ -1,0 +1,166 @@
+package podstash
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const archiveConfigName = "config.json"
+
+type archiveConfigFile struct {
+	Version         int    `json:"version"`
+	ArchiveID       string `json:"archive_id"`
+	PollInterval    string `json:"poll_interval"`
+	DownloadWorkers int    `json:"download_workers"`
+	LogFormat       string `json:"log_format"`
+	ManagementMode  string `json:"management_mode"`
+	ListenAddr      string `json:"listen_addr"`
+	PublicOrigin    string `json:"public_origin,omitempty"`
+	AuthUser        string `json:"auth_user,omitempty"`
+	AuthHashFile    string `json:"auth_hash_file,omitempty"`
+	TrustedProxyIP  string `json:"trusted_proxy_ip,omitempty"`
+	TLSCertFile     string `json:"tls_cert_file,omitempty"`
+	TLSKeyFile      string `json:"tls_key_file,omitempty"`
+}
+
+func settingsFile(cfg Config, id string) archiveConfigFile {
+	return archiveConfigFile{Version: 1, ArchiveID: id, PollInterval: cfg.PollInterval.String(), DownloadWorkers: cfg.DownloadWorkers, LogFormat: cfg.LogFormat, ManagementMode: cfg.ManagementMode, ListenAddr: cfg.ListenAddr, PublicOrigin: cfg.PublicOrigin, AuthUser: cfg.AuthUser, AuthHashFile: cfg.AuthHashFile, TrustedProxyIP: cfg.TrustedProxyIP, TLSCertFile: cfg.TLSCertFile, TLSKeyFile: cfg.TLSKeyFile}
+}
+func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error) {
+	if s.Version != 1 || s.ArchiveID != id || !validRootBinding(id) {
+		return cfg, errManagementConfig
+	}
+	d, e := time.ParseDuration(s.PollInterval)
+	if e != nil || d < time.Minute || s.DownloadWorkers < 1 || s.DownloadWorkers > 2 || s.LogFormat != "text" && s.LogFormat != "json" {
+		return cfg, errManagementConfig
+	}
+	cfg.PollInterval = d
+	cfg.DownloadWorkers = s.DownloadWorkers
+	cfg.LogFormat = s.LogFormat
+	cfg.ManagementMode = s.ManagementMode
+	cfg.ListenAddr = s.ListenAddr
+	cfg.PublicOrigin = s.PublicOrigin
+	cfg.AuthUser = s.AuthUser
+	cfg.AuthHashFile = s.AuthHashFile
+	cfg.TrustedProxyIP = s.TrustedProxyIP
+	cfg.TLSCertFile = s.TLSCertFile
+	cfg.TLSKeyFile = s.TLSKeyFile
+	// Credential/hash and TLS references must be explicit. A file outside
+	// the private configuration root is an external reference; its bytes
+	// are not implicitly included in a portable recovery bundle.
+	for _, v := range []string{cfg.AuthHashFile, cfg.TLSCertFile, cfg.TLSKeyFile} {
+		if v != "" && (!filepath.IsAbs(v) || filepath.Clean(v) != v) {
+			return cfg, errManagementConfig
+		}
+	}
+	if _, e = managementGate(cfg); e != nil {
+		return cfg, e
+	}
+	return cfg, nil
+}
+func readArchiveConfig(r *archiveRoots, cfg Config) (Config, error) {
+	if pathExistsAt(r.config, metadataHoldName) {
+		return cfg, errMetadataUncertain
+	}
+	f, e := openRegularAt(r.config, archiveConfigName, unix.O_RDONLY, 0)
+	if e != nil {
+		return cfg, errManagementConfig
+	}
+	if !privateRegular(f) {
+		_ = f.Close()
+		return cfg, errManagementConfig
+	}
+	raw, e := readBounded(f, maxMetaJSON)
+	ce := f.Close()
+	if e != nil || ce != nil {
+		return cfg, errManagementConfig
+	}
+	var s archiveConfigFile
+	if strictLegacyJSON(raw, &s) != nil {
+		return cfg, errManagementConfig
+	}
+	return checkedSettings(s, cfg, r.id)
+}
+func writeArchiveConfig(r *archiveRoots, cfg Config, initial bool) error {
+	s := settingsFile(cfg, r.id)
+	if _, e := checkedSettings(s, cfg, r.id); e != nil {
+		return e
+	}
+	raw, e := json.MarshalIndent(s, "", "  ")
+	if e != nil {
+		return e
+	}
+	raw = append(raw, '\n')
+	if initial {
+		f, e := openRegularAt(r.config, archiveConfigName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
+		if e != nil {
+			return e
+		}
+		n, we := f.Write(raw)
+		se, ce := f.Sync(), f.Close()
+		if n != len(raw) || we != nil || se != nil || ce != nil || r.config.Sync() != nil {
+			return errMetadataUncertain
+		}
+		return nil
+	}
+	f, e := openRegularAt(r.config, archiveConfigName, unix.O_RDONLY, 0)
+	if e != nil {
+		return e
+	}
+	ok := privateRegular(f)
+	ce := f.Close()
+	if !ok || ce != nil {
+		return errManagementConfig
+	}
+	return writeLegacyJSON(filepath.Join(anchorDir(r.config), archiveConfigName), raw)
+}
+
+// Provisioning requires operator-confirmed, mounted, empty roots. No normal
+// startup path invokes it. Start with explicit headless settings; configure a
+// protected management mode separately after creating its credentials.
+func InitializeArchive(cfg Config) (string, error) {
+	return initializeArchiveConfig(context.Background(), cfg, true)
+}
+func initializeArchiveConfig(ctx context.Context, cfg Config, requireMount bool) (string, error) {
+	// Validate settings before writing any archive metadata.
+	fakeID := "00000000000000000000000000000000"
+	if _, e := checkedSettings(settingsFile(cfg, fakeID), cfg, fakeID); e != nil {
+		return "", e
+	}
+	r, e := initializeEmptyArchive(ctx, cfg.ConfigDir, cfg.MediaDir, requireMount)
+	if e != nil {
+		return "", e
+	}
+	defer r.Close()
+	if e = writeArchiveConfig(r, cfg, true); e != nil {
+		return "", e
+	}
+	return r.id, nil
+}
+func ConfigureArchive(cfg Config) error {
+	r, e := acquireArchiveRoots(context.Background(), cfg.ConfigDir, cfg.MediaDir, true)
+	if e != nil {
+		return e
+	}
+	defer r.Close()
+	return writeArchiveConfig(r, cfg, false)
+}
+
+// Open v2 only. The legacy writer is not available through normal startup or
+// local management. Missing configuration is never regenerated implicitly.
+func openConfiguredArchive(ctx context.Context, cfg Config, requireMount bool) (*archiveRoots, Config, error) {
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, requireMount)
+	if e != nil {
+		return nil, cfg, e
+	}
+	cfg, e = readArchiveConfig(r, cfg)
+	if e != nil {
+		_ = r.Close()
+		return nil, cfg, e
+	}
+	return r, cfg, nil
+}

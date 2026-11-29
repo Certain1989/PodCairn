@@ -31,7 +31,7 @@ HISTORY = [
     "COPY /podstash /podstash # buildkit",
     "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/ # buildkit",
     "USER nobody",
-    "ENV DATA_DIR=/data",
+    "ENV CONFIG_DIR=/config MEDIA_DIR=/media",
     "ENV POLL_INTERVAL=60m",
     "EXPOSE 8080/tcp",
     'ENTRYPOINT ["/podstash"]',
@@ -157,7 +157,7 @@ def runtime_config(config, arch, revision):
     require(config["config"] == {
         "User": "nobody", "ExposedPorts": {"8080/tcp": {}},
         "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                "DATA_DIR=/data", "POLL_INTERVAL=60m"],
+                "CONFIG_DIR=/config", "MEDIA_DIR=/media", "POLL_INTERVAL=60m"],
         "Entrypoint": ["/podstash"], "WorkingDir": "/",
         "Labels": {"org.opencontainers.image.revision": revision},
     }, "unexpected runtime configuration")

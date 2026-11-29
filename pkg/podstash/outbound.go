@@ -172,6 +172,9 @@ func (c *checkedClient) Do(req *http.Request) (*http.Response, error) {
 }
 
 func (c *checkedClient) do(req *http.Request, total time.Duration) (*http.Response, error) {
+	return c.doScoped(req, total, FeedValidators{})
+}
+func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validators FeedValidators) (*http.Response, error) {
 	if req.Method != http.MethodGet || validateLocator(req.URL) != nil {
 		return nil, errOutboundPolicy
 	}
@@ -194,8 +197,16 @@ func (c *checkedClient) do(req *http.Request, total time.Duration) (*http.Respon
 	req.Host = ""
 	// Construct requests from the URL and purpose, not caller-controlled headers.
 	req.Header = make(http.Header)
-	// The legacy store cannot durably scope validators to the effective URL.
-	// All production feed requests are therefore unconditional.
+	// Only the catalogue caller can supply previously committed direct-scope
+	// validators. checkedRedirect strips them on every redirect.
+	if total == 2*time.Minute {
+		if v := boundedValidator(validators.ETag); v != "" {
+			req.Header.Set("If-None-Match", v)
+		}
+		if v := usableLastModified(validators.LastModified, req.URL.String()); v != "" {
+			req.Header.Set("If-Modified-Since", v)
+		}
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		cancel()

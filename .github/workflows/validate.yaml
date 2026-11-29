@@ -165,31 +165,27 @@ jobs:
           root=$(mktemp -d "$RUNNER_TEMP/archive.XXXXXX")
           cid=""
           trap 'if [ -n "$cid" ]; then docker rm -f "$cid" >/dev/null; fi; sudo rm -rf -- "$root"' EXIT
-          sudo mkdir "$root/podcasts"
+          sudo mkdir "$root/config" "$root/media" "$root/other"
           sudo chown -R 65534:65534 "$root"
-          sudo chmod 0700 "$root" "$root/podcasts"
-          opts=(--network none --read-only --cap-drop ALL --security-opt no-new-privileges --mount "type=bind,src=$root,dst=/data")
-          # Default mode must reject startup without credentials; do not publish an anonymous health endpoint.
-          if docker run --rm "${opts[@]}" podstash:candidate; then
-            echo "unexpected unauthenticated startup" >&2
-            exit 1
-          fi
-          sudo test ! -e "$root/.podstash-writer.lock"
-          root_id=$(docker run --rm "${opts[@]}" podstash:candidate provision-root)
+          sudo chmod 0700 "$root" "$root/config" "$root/media" "$root/other"
+          base=(--network none --read-only --cap-drop ALL --security-opt no-new-privileges)
+          opts=("${base[@]}" --mount "type=bind,src=$root/config,dst=/config" --mount "type=bind,src=$root/media,dst=/media")
+          # Normal startup is never provisioning, even in headless mode.
+          if docker run --rm "${opts[@]}" podstash:candidate; then exit 1; fi
+          sudo test ! -e "$root/config/podstash.sqlite"
+          if docker run --rm "${base[@]}" --mount "type=bind,src=$root/config,dst=/config" -e MANAGEMENT_MODE=headless podstash:candidate init-archive; then exit 1; fi
+          if docker run --rm "${base[@]}" --mount "type=bind,src=$root/config,dst=/config" --mount "type=bind,src=$root/config,dst=/media" -e MANAGEMENT_MODE=headless podstash:candidate init-archive; then exit 1; fi
+          root_id=$(docker run --rm "${opts[@]}" -e MANAGEMENT_MODE=headless podstash:candidate init-archive)
           [[ "$root_id" =~ ^[0-9a-f]{32}$ ]]
-          wrong_id=00000000000000000000000000000000
-          if [ "$root_id" = "$wrong_id" ]; then wrong_id=11111111111111111111111111111111; fi
-          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" -e MANAGEMENT_MODE=headless -e LEGACY_ROOT_ID="$wrong_id" podstash:candidate manage; then
-            echo "unexpected acceptance of incorrect root binding" >&2
-            exit 1
-          fi
-          test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" -e MANAGEMENT_MODE=headless -e LEGACY_ROOT_ID="$root_id" podstash:candidate manage)" = '[]'
+          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${base[@]}" --mount "type=bind,src=$root/config,dst=/config" --mount "type=bind,src=$root/other,dst=/media" podstash:candidate manage; then exit 1; fi
+          test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" podstash:candidate manage)" = '[]'
           # Ephemeral synthetic password, stdin only; never echo or store plaintext.
           password=$(openssl rand -hex 24)
-          printf '%s\n' "$password" | docker run --rm -i "${opts[@]}" podstash:candidate set-password /data/auth.hash
-          cid=$(docker run -d "${opts[@]}" -e MANAGEMENT_MODE=basic -e LEGACY_ROOT_ID="$root_id" -e LISTEN_ADDR=127.0.0.1:8080 \
-            -e AUTH_USER=synthetic -e AUTH_HASH_FILE=/data/auth.hash -e PUBLIC_ORIGIN=https://podstash.invalid \
-            -e TRUSTED_PROXY_IP=127.0.0.1 podstash:candidate)
+          printf '%s\n' "$password" | docker run --rm -i "${opts[@]}" podstash:candidate set-password /config/auth.hash
+          docker run --rm "${opts[@]}" -e MANAGEMENT_MODE=basic -e LISTEN_ADDR=127.0.0.1:8080 \
+            -e AUTH_USER=synthetic -e AUTH_HASH_FILE=/config/auth.hash -e PUBLIC_ORIGIN=https://podstash.invalid \
+            -e TRUSTED_PROXY_IP=127.0.0.1 podstash:candidate configure
+          cid=$(docker run -d "${opts[@]}" podstash:candidate)
           pid=$(docker inspect --format '{{.State.Pid}}' "$cid")
           test "$pid" -gt 0
           test "$(sudo awk '/^Uid:/ {print $2}' "/proc/$pid/status")" = 65534
@@ -201,6 +197,7 @@ jobs:
             sleep 1
           done
           test "$code" = 401
+          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" podstash:candidate manage; then exit 1; fi
           test "$(sudo nsenter --target "$pid" --net curl --silent --max-time 2 -o /dev/null -w '%{http_code}' -H 'Host: podstash.invalid' "$url")" = 403
           # curl reads the synthetic Basic credential from stdin, not argv.
           body=$(printf 'user = "synthetic:%s"\n' "$password" | sudo nsenter --target "$pid" --net curl --config - --silent --fail --max-time 5 "${proxy[@]}" "$url")

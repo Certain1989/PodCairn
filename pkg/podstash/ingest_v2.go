@@ -1,0 +1,232 @@
+package podstash
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+type catalogueJob struct {
+	id, podcast, folder, publisher, reserved string
+	source, generation                       int64
+	ordinal                                  uint32
+	meta                                     PodcastMeta
+	ep                                       EpisodeEntry
+}
+
+// Build a bounded complete redaction context. Never expose a partial context
+// after overflow, and never erase the operational effect of imported flags.
+func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta) error {
+	var unknown bool
+	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1) FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown); e != nil {
+		return e
+	}
+	if unknown {
+		m.MetadataHistoryUnknown = true
+		classifyMetadata(m, nil)
+		return nil
+	}
+	rows, e := q.QueryContext(ctx, `SELECT value FROM private_locators WHERE podcast_id=? ORDER BY value LIMIT ?`, podcast, maxRedactionInputs+1)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	idx := &EpisodeIndex{}
+	n := 0
+	for rows.Next() {
+		var value string
+		if e = rows.Scan(&value); e != nil {
+			return e
+		}
+		n += len(value)
+		if n > maxRedactionBytes || len(idx.Episodes) >= maxRedactionInputs {
+			classifyMetadata(m, nil)
+			return nil
+		}
+		idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: value})
+	}
+	if e = rows.Err(); e != nil {
+		return e
+	}
+	if e = rows.Close(); e != nil {
+		return e
+	}
+	classifyMetadata(m, idx)
+	return nil
+}
+
+func nextCatalogueJob(ctx context.Context, c *catalogue, podcast string) (catalogueJob, error) {
+	var j catalogueJob
+	e := c.read(ctx, func(conn *sql.Conn) error {
+		var pub string
+		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,coalesce(e.published,''),e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=? AND e.phase='pending' AND e.error_code IS NULL AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) ORDER BY e.ordinal LIMIT 1`, podcast).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved); e != nil {
+			return e
+		}
+		j.meta.SourceGeneration = uint64(j.source)
+		j.ep.PubDate, _ = time.Parse(time.RFC3339Nano, pub)
+		return classifyCatalogue(ctx, conn, podcast, &j.meta)
+	})
+	return j, e
+}
+
+func catalogueFilename(ctx context.Context, r *archiveRoots, j catalogueJob) (string, error) {
+	if j.reserved != "" {
+		return j.reserved, nil
+	}
+	date := "undated"
+	if !j.ep.PubDate.IsZero() {
+		date = j.ep.PubDate.UTC().Format("2006-01-02")
+	}
+	base := date + "-" + sanitizeName(publicFilenameTitle(&j.meta, &j.ep), "episode", 100) + "-" + j.id
+	dir, e := openChildDir(r.media, j.folder)
+	if e != nil {
+		return "", e
+	}
+	defer dir.Close()
+	for i := 0; i < 32; i++ {
+		name := base + ".mp3"
+		if i != 0 {
+			name = fmt.Sprintf("%s-%d.mp3", base, i)
+		}
+		if len(name) > 180 {
+			return "", errOccupied
+		}
+		e = checkFinalNames(ctx, dir, name, false)
+		if e != nil {
+			if errors.Is(e, errOccupied) {
+				continue
+			}
+			return "", e
+		}
+		var occupied bool
+		e = r.catalogue.read(ctx, func(c *sql.Conn) error {
+			return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM path_claims WHERE podcast_id=? AND (claim_key=? OR stem_key=?))`, j.podcast, foldName(name), claimStem(name)).Scan(&occupied)
+		})
+		if e != nil {
+			return "", e
+		}
+		if !occupied {
+			return name, nil
+		}
+	}
+	return "", errOccupied
+}
+
+// Actual checked stream, raw hash, exclusively owned scratch and final tag
+// readback. Only a fully prepared final inode enters the publication protocol.
+// Caller holds the podcast's writer exclusion and a worst-case disk budget.
+func ingestCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob) error {
+	id, e := beginAcquisition(ctx, r.catalogue, j.id, j.source, j.generation)
+	if e != nil {
+		return e
+	}
+	err := streamCatalogueEpisode(ctx, r, client, j, id)
+	if err == nil {
+		return nil
+	}
+	// Preserve uncertain commits/namespace operations; recovery must reopen.
+	if errors.Is(err, errCatalogueUncertain) || ctx.Err() != nil {
+		return err
+	}
+	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
+	if e != nil || v.phase != "acquiring" || v.hold != "" {
+		return err
+	}
+	if e = finishAcquisition(ctx, r, id, nil); e != nil {
+		return e
+	}
+	if errors.Is(err, errMediaHeld) || errors.Is(err, errOccupied) {
+		if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='held',error_code='media-or-name-unqualified' WHERE episode_id=? AND phase='pending'`, j.id))
+		}); e != nil {
+			return e
+		}
+	}
+	return err
+}
+func streamCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, id string) error {
+	resp, e := fetchURL(client, j.ep.EnclosureURL, 60*time.Minute)
+	if e != nil {
+		return errOutboundFetch
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return errOutboundFetch
+	}
+	if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" || resp.Uncompressed {
+		return errMediaHeld
+	}
+	if resp.ContentLength > maxEpisodeBytes || j.ep.EnclosureLength > maxEpisodeBytes {
+		return errBodyLimit
+	}
+	ctype := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	if ctype != "" && ctype != "audio/mpeg" && ctype != "audio/mp3" && ctype != "application/octet-stream" {
+		return errMediaHeld
+	}
+	raw, e := createAcquisitionRaw(ctx, r, id)
+	if e != nil {
+		return e
+	}
+	defer raw.Close()
+	h := sha256.New()
+	n, e := io.Copy(io.MultiWriter(raw, h), io.LimitReader(resp.Body, maxEpisodeBytes+1))
+	closeErr := resp.Body.Close()
+	if e != nil || closeErr != nil || n <= 0 {
+		return errBodyRead
+	}
+	if n > maxEpisodeBytes {
+		return errBodyLimit
+	}
+	if resp.ContentLength >= 0 && resp.ContentLength != n || j.ep.EnclosureLength > 0 && j.ep.EnclosureLength != n {
+		return errBodyRead
+	}
+	if raw.Sync() != nil {
+		return errAcquisitionHeld
+	}
+	stage, e := createAcquisitionStage(ctx, r, id)
+	if e != nil {
+		return e
+	}
+	defer stage.Close()
+	tagCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if e = writeQualifiedMP3(tagCtx, stage, raw, n, &j.meta, &j.ep, j.ordinal, j.publisher); e != nil {
+		return e
+	}
+	if stage.Sync() != nil || stage.Close() != nil || raw.Close() != nil {
+		return errAcquisitionHeld
+	}
+	if e = clearAcquisitionRaw(ctx, r, id); e != nil {
+		return e
+	}
+	name, e := catalogueFilename(ctx, r, j)
+	if e != nil {
+		return e
+	}
+	if e = prepareAcquisition(ctx, r, id, name, fmt.Sprintf("%x", h.Sum(nil))); e != nil {
+		return e
+	}
+	return finishAcquisition(ctx, r, id, nil)
+}
+
+// Keep config/journal and media/scratch reservations in the same conservative
+// ledger when they share a physical device. Distinct devices may also use
+// this ledger without risking overcommit (it is deliberately conservative).
+func reserveCatalogueJob(r *archiveRoots) (func(), error) {
+	release, e := reserveSharedDisk(r.media, 3*maxEpisodeBytes)
+	if e != nil {
+		return nil, e
+	}
+	configRelease, e := reserveSharedDisk(r.config, 64<<20)
+	if e != nil {
+		release()
+		return nil, e
+	}
+	return func() { configRelease(); release() }, nil
+}

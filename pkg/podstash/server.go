@@ -24,10 +24,14 @@ var staticFiles embed.FS
 var templateFiles embed.FS
 
 func Run(cfg Config) error {
-	InitLogger(cfg.LogFormat)
-	if cfg.PollInterval < time.Minute || cfg.DownloadWorkers < 1 || cfg.DownloadWorkers > 2 {
-		return errManagementConfig
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	root, cfg, err := openConfiguredArchive(ctx, cfg, true)
+	if err != nil {
+		return err
 	}
+	defer root.Close()
+	InitLogger(cfg.LogFormat)
 	gate, err := managementGate(cfg)
 	if err != nil {
 		return err
@@ -40,17 +44,22 @@ func Run(cfg Config) error {
 		}
 		tlsConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	}
-	root, err := acquireLegacyRoot(cfg.DataDir, true, cfg.LegacyRootID)
+	if err = recoverAcquisitions(ctx, root); err != nil {
+		return err
+	}
+	if err = inventoryRootClaims(ctx, root); err != nil {
+		return err
+	}
+	ids, err := catalogueIDs(ctx, root.catalogue)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
-	if err := CheckDataDirWritable(root.anchor()); err != nil {
-		return err
+	for _, id := range ids {
+		if err = inventoryPodcastClaims(ctx, root, id); err != nil {
+			return err
+		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	app := &App{DataDir: root.anchor(), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), DownloadWorkers: cfg.DownloadWorkers, Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
+	app := &App{Roots: root, DataDir: anchorDir(root.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), DownloadWorkers: cfg.DownloadWorkers, Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	var srv *http.Server
 	var listener net.Listener

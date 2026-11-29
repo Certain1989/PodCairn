@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strconv"
 
 	"github.com/bogem/id3v2/v2"
 )
@@ -163,6 +164,13 @@ func copyMP3Frames(ctx context.Context, dst io.Writer, src io.Reader, length int
 // Write only an allowlisted new tag to an exclusively owned destination. No
 // Tag.Save scratch rename, no remote description/comment or artwork frames.
 func writeSafeMP3(ctx context.Context, dst, src *os.File, size int64, meta *PodcastMeta, ep *EpisodeEntry) error {
+	return writeQualifiedMP3(ctx, dst, src, size, meta, ep, 0, "")
+}
+
+// Nonzero ordinal is the immutable catalogue sequence. Complex frames are
+// held by mp3AudioRange until a qualified preservation path exists; we do
+// not silently discard chapters or artwork merely to publish a file.
+func writeQualifiedMP3(ctx context.Context, dst, src *os.File, size int64, meta *PodcastMeta, ep *EpisodeEntry, ordinal uint32, publisher string) error {
 	start, end, err := mp3AudioRange(src, size)
 	if err != nil {
 		return err
@@ -179,7 +187,20 @@ func writeSafeMP3(ctx context.Context, dst, src *os.File, size int64, meta *Podc
 	tag.SetArtist(artist)
 	tag.SetGenre("Podcast")
 	if !ep.PubDate.IsZero() {
-		tag.SetYear(ep.PubDate.Format("2006"))
+		if ordinal != 0 {
+			tag.AddTextFrame("TDRC", id3v2.EncodingUTF8, ep.PubDate.UTC().Format("2006-01-02"))
+		} else {
+			tag.SetYear(ep.PubDate.Format("2006"))
+		}
+	}
+	if ordinal != 0 {
+		tag.AddTextFrame("TRCK", id3v2.EncodingUTF8, strconv.FormatUint(uint64(ordinal), 10))
+		if artist != "" {
+			tag.AddTextFrame("TPE2", id3v2.EncodingUTF8, artist)
+		}
+		if p := publicText(meta, publisher, ""); p != "" {
+			tag.AddTextFrame("TPUB", id3v2.EncodingUTF8, p)
+		}
 	}
 	if _, err := tag.WriteTo(dst); err != nil {
 		return errMediaHeld
@@ -198,6 +219,20 @@ func writeSafeMP3(ctx context.Context, dst, src *os.File, size int64, meta *Podc
 	}
 	readback, err := id3v2.ParseReader(dst, id3v2.Options{Parse: true})
 	if err != nil {
+		return errMediaHeld
+	}
+	for id, frames := range tag.AllFrames() {
+		actual := readback.GetFrames(id)
+		if len(frames) != 1 || len(actual) != 1 {
+			return errMediaHeld
+		}
+		want, ok := frames[0].(id3v2.TextFrame)
+		got, ok2 := actual[0].(id3v2.TextFrame)
+		if !ok || !ok2 || want.Text != got.Text {
+			return errMediaHeld
+		}
+	}
+	if len(readback.AllFrames()) != len(tag.AllFrames()) {
 		return errMediaHeld
 	}
 	if readback.Title() != tag.Title() || readback.Album() != tag.Album() || readback.Artist() != tag.Artist() || readback.Genre() != tag.Genre() || readback.Year() != tag.Year() || len(readback.GetFrames("COMM")) != 0 || len(readback.GetFrames("APIC")) != 0 {
