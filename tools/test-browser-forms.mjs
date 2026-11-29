@@ -253,8 +253,13 @@ try {
   await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('form[action$="/unsubscribe"]')!==null`, 'in-place resubscribe');
   assert(await evaluate(`document.querySelector('#delete-confirmation summary')?.textContent.includes('Delete podcast') && document.querySelector('form[action$="/delete"] input[name=mode]')?.value==='retire-delete'`), 'direct deletion choice missing');
   await navigate(deletionPath, 'Synthetic archive');
+  assert(await evaluate(`document.querySelectorAll('.episode-table tbody tr').length===1 && document.querySelector('.episode-table tbody tr').cells[1].textContent.trim()==='2026-01-01'`), 'refresh fixture must start with one episode');
   await inline('/refresh');
-  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('feed refreshed')} && document.querySelector('.episode-table').innerText.includes('Episode 2')`, 'refresh stays in place and displays new episode');
+  // The numeric enclosure path components are private. The existing
+  // privacy classifier intentionally renders both titles as 'Episode'.
+  // Require a genuinely new dated pending row, not the unredacted title.
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('feed refreshed')}`, 'refresh completes without navigation');
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && (()=>{const rows=[...document.querySelectorAll('.episode-table tbody tr')];return rows.length===2 && rows[0].cells[0].textContent.trim()==='Episode' && rows[0].cells[1].textContent.trim()==='2026-01-02' && rows[0].cells[2].textContent.trim()==='Pending' && rows[1].cells[1].textContent.trim()==='2026-01-01'})()`, 'refreshed view contains new pending episode with redacted title');
   await evaluate(`document.querySelector('#delete-confirmation').open=true; true`);
   assert(!await evaluate(`document.querySelector('form[action$="/delete"]').checkValidity()`), 'deletion lacks explicit confirmation');
   await evaluate(`document.querySelector('#delete-confirm').value='DELETE'; true`);
