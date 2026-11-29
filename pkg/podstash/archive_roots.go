@@ -313,10 +313,18 @@ func initializeEmptyArchive(ctx context.Context, configPath, mediaPath string, r
 	if err != nil {
 		return nil, err
 	}
-	fail := func(e error) (*archiveRoots, error) { _ = r.Close(); return nil, e }
 	if !emptyDir(r.config) || !emptyDir(r.media) {
-		return fail(errOccupied)
+		_ = r.Close()
+		return nil, errOccupied
 	}
+	return initializeVerifiedEmptyRoots(ctx, r)
+}
+
+// Consumes the validated, empty root descriptors; on success the caller owns
+// both writer locks. The exclusive creations remain the initialization gate.
+func initializeVerifiedEmptyRoots(ctx context.Context, r *archiveRoots) (*archiveRoots, error) {
+	fail := func(e error) (*archiveRoots, error) { _ = r.Close(); return nil, e }
+	var err error
 	r.configLock, err = takeStableArchiveLock(r.config, true)
 	if err != nil {
 		return fail(err)

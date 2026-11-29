@@ -7,7 +7,8 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 {
+	initIfEmpty := len(os.Args) == 2 && os.Args[1] == "--init-if-empty"
+	if len(os.Args) > 1 && !initIfEmpty {
 		cfg := podstash.LoadConfig()
 		var offlineErr error
 		offline := true
@@ -59,7 +60,11 @@ func main() {
 		os.Exit(1)
 	}
 	cfg := podstash.LoadConfig()
-	if err := podstash.Run(cfg); err != nil {
+	run := podstash.Run
+	if initIfEmpty {
+		run = podstash.RunWithInitialization
+	}
+	if err := run(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "podstash startup or shutdown failed")
 		os.Exit(1)
 	}

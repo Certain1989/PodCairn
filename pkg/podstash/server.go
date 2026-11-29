@@ -24,9 +24,19 @@ var staticFiles embed.FS
 var templateFiles embed.FS
 
 func Run(cfg Config) error {
+	return run(cfg, false)
+}
+
+// RunWithInitialization explicitly opts in to provisioning a verified empty
+// archive before starting the ordinary writer. Existing settings still win.
+func RunWithInitialization(cfg Config) error {
+	return run(cfg, true)
+}
+
+func run(cfg Config, initIfEmpty bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	root, cfg, err := openConfiguredArchive(ctx, cfg, true)
+	root, cfg, err := openStartupArchive(ctx, cfg, true, initIfEmpty)
 	if err != nil {
 		return err
 	}

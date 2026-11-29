@@ -208,6 +208,53 @@ jobs:
           test "$body" = '{"status":"ok"}'
           docker stop --time 15 "$cid" >/dev/null
           test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+          docker rm "$cid" >/dev/null
+          cid=""
+
+          # Explicit opt-in startup uses the same mounted-root qualification,
+          # retains the writer locks, and never resets a provisioned archive.
+          sudo mkdir "$root/auto-config" "$root/auto-media"
+          sudo chown 65534:65534 "$root/auto-config" "$root/auto-media"
+          sudo chmod 0700 "$root/auto-config" "$root/auto-media"
+          auto=("${base[@]}" --mount "type=bind,src=$root/auto-config,dst=/config" --mount "type=bind,src=$root/auto-media,dst=/media")
+          if docker run --rm "${auto[@]}" -e MANAGEMENT_MODE=headless podstash:candidate; then exit 1; fi
+          if docker run --rm "${base[@]}" --mount "type=bind,src=$root/auto-config,dst=/config" -e MANAGEMENT_MODE=headless podstash:candidate --init-if-empty; then exit 1; fi
+          if docker run --rm "${base[@]}" --mount "type=bind,src=$root/auto-config,dst=/config" --mount "type=bind,src=$root/auto-config,dst=/media" -e MANAGEMENT_MODE=headless podstash:candidate --init-if-empty; then exit 1; fi
+          sudo test -z "$(sudo ls -A "$root/auto-config")"
+          sudo test -z "$(sudo ls -A "$root/auto-media")"
+          wait_worker() {
+            for attempt in $(seq 1 20); do
+              if docker logs "$cid" 2>&1 | grep -F 'archive worker started' >/dev/null; then
+                test "$(docker inspect --format '{{.State.Running}}' "$cid")" = true
+                return
+              fi
+              test "$(docker inspect --format '{{.State.Running}}' "$cid")" = true || return 1
+              sleep 1
+            done
+            return 1
+          }
+          cid=$(docker run -d "${auto[@]}" -e MANAGEMENT_MODE=headless podstash:candidate --init-if-empty)
+          wait_worker
+          auto_id=$(sudo cat "$root/auto-media/.podstash-private/archive-id")
+          [[ "$auto_id" =~ ^[0-9a-f]{32}$ ]]
+          settings=$(sudo sha256sum "$root/auto-config/config.json")
+          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${auto[@]}" podstash:candidate manage; then exit 1; fi
+          docker stop --time 15 "$cid" >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+          docker rm "$cid" >/dev/null
+          cid=""
+          # Recreating the container with changed env must preserve saved settings.
+          cid=$(docker run -d "${auto[@]}" -e MANAGEMENT_MODE=basic -e POLL_INTERVAL=120m podstash:candidate --init-if-empty)
+          wait_worker
+          test "$(sudo cat "$root/auto-media/.podstash-private/archive-id")" = "$auto_id"
+          test "$(sudo sha256sum "$root/auto-config/config.json")" = "$settings"
+          docker stop --time 15 "$cid" >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+          docker rm "$cid" >/dev/null
+          cid=""
+          if docker run --rm "${base[@]}" --mount "type=bind,src=$root/auto-config,dst=/config" --mount "type=bind,src=$root/other,dst=/media" -e MANAGEMENT_MODE=headless podstash:candidate --init-if-empty; then exit 1; fi
+          sudo test -z "$(sudo ls -A "$root/other")"
+          test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${auto[@]}" podstash:candidate manage)" = '[]'
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

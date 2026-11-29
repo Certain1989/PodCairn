@@ -21,9 +21,13 @@ Stop and exclude every other writer, including older binaries which do not
 honor the new locks. Explicitly initialize **empty** mounts once, as the
 non-root service UID, with `MANAGEMENT_MODE=headless podstash init-archive`.
 This is the initial supported archive format. There is no conversion or
-import of earlier Podstash data. Existing nonempty roots are refused without
-modification. Normal startup never initializes missing state. A wrong
-sentinel, missing catalogue, or pending initialization/restore is an error. The archive ID
+import of earlier Podstash data. Explicit `init-archive` refuses nonempty roots
+without modification. Normal startup without arguments never initializes missing state.
+For an explicitly approved first start, `--init-if-empty` provisions only when
+both validated roots are empty, then starts the writer with both locks held.
+An existing valid archive starts with its saved settings, even with the option.
+A wrong sentinel, missing catalogue, nonempty unrecognized root, or pending
+initialization/restore is an error, not a reason to initialize. The archive ID
 binds both roots. Never recreate a lock or sentinel to bypass a hold.
 
 Configuration is persisted in private `/config/config.json`; set environment
@@ -173,6 +177,58 @@ docker run --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media podstash:local
 ```
+
+### Docker Compose
+
+For an explicitly approved fresh archive, the optional startup argument also
+works in Compose. Create both empty directories yourself, owned by the service
+UID (65534), with mode 0700 for config and 0750 for media. The following headless
+example uses an image built locally from the selected source. For a published
+image substitute its verified immutable registry digest.
+
+```yaml
+services:
+  podstash:
+    image: podstash:local
+    command: ["--init-if-empty"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - type: bind
+        source: ./config
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./media
+        target: /media
+        bind:
+          create_host_path: false
+    environment:
+      MANAGEMENT_MODE: headless
+      POLL_INTERVAL: 60m
+      LOG_FORMAT: json
+```
+
+Run `docker compose up -d` once the intended host filesystems are mounted and
+the directories prepared. The option does not bypass filesystem or archive
+binding validation; a partially initialized archive is held for investigation.
+Docker bind mounts cannot prove that the intended *host* storage is mounted if
+two empty directories exist on a fallback host filesystem. Check actual host
+mounts before first start and remove `command: ["--init-if-empty"]` after
+successful provisioning to retain strict startup on future restarts. Never
+point this option at an existing archive from an older format.
+
+For browser management, supply a complete valid management configuration at
+initialization (external proxy authentication requires the exact private listener
+and trusted proxy IP, HTTPS origin and administrator identity). For Basic Auth,
+initialize headless then create the hash and run `configure` with the writer
+stopped, or securely provision the hash through a separate external reference.
+Do not prepopulate the empty config root for initialization. Do not expose an
+unauthenticated HTTP port. Saved settings take precedence on later starts;
+changing Compose environment variables alone does not reconfigure the archive.
 
 Headless mode exposes no listener. With the scheduler stopped, the same
 mounts, saved binding and UID can be used for local management via `podstash manage`

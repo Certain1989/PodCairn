@@ -139,21 +139,64 @@ func InitializeArchive(cfg Config) (string, error) {
 	return initializeArchiveConfig(context.Background(), cfg, true)
 }
 func initializeArchiveConfig(ctx context.Context, cfg Config, requireMount bool) (string, error) {
-	// Validate settings before writing any archive metadata.
-	fakeID := "00000000000000000000000000000000"
-	if _, e := checkedSettings(settingsFile(cfg, fakeID), cfg, fakeID); e != nil {
+	r, e := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
+	if e != nil {
 		return "", e
 	}
-	r, e := initializeEmptyArchive(ctx, cfg.ConfigDir, cfg.MediaDir, requireMount)
+	if !emptyDir(r.config) || !emptyDir(r.media) {
+		_ = r.Close()
+		return "", errOccupied
+	}
+	r, e = provisionConfiguredRoots(ctx, r, cfg)
 	if e != nil {
 		return "", e
 	}
 	defer r.Close()
-	if e = writeArchiveConfig(r, cfg, true); e != nil {
-		return "", e
-	}
 	return r.id, nil
 }
+
+// Provision only a pair already checked empty, using its retained descriptors.
+// A failed attempt is never retried as an ordinary startup in this invocation.
+func provisionConfiguredRoots(ctx context.Context, r *archiveRoots, cfg Config) (*archiveRoots, error) {
+	fakeID := "00000000000000000000000000000000"
+	if _, e := checkedSettings(settingsFile(cfg, fakeID), cfg, fakeID); e != nil {
+		_ = r.Close()
+		return nil, e
+	}
+	r, e := initializeVerifiedEmptyRoots(ctx, r)
+	if e != nil {
+		return nil, e
+	}
+	if e = writeArchiveConfig(r, cfg, true); e != nil {
+		_ = r.Close()
+		return nil, e
+	}
+	return r, nil
+}
+
+// Only the explicit startup option may provision. Existing or uncertain state
+// takes the normal validated open path, never an initialize-on-error fallback.
+// An empty root paired with any nonempty root is always refused.
+func openStartupArchive(ctx context.Context, cfg Config, requireMount, initIfEmpty bool) (*archiveRoots, Config, error) {
+	if !initIfEmpty {
+		return openConfiguredArchive(ctx, cfg, requireMount)
+	}
+	r, e := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
+	if e != nil {
+		return nil, cfg, e
+	}
+	configEmpty, mediaEmpty := emptyDir(r.config), emptyDir(r.media)
+	if configEmpty && mediaEmpty {
+		r, e = provisionConfiguredRoots(ctx, r, cfg)
+		return r, cfg, e
+	}
+	_ = r.Close()
+	if configEmpty != mediaEmpty {
+		return nil, cfg, errOccupied
+	}
+	return openConfiguredArchive(ctx, cfg, requireMount)
+}
+
 func ConfigureArchive(cfg Config) error {
 	r, e := acquireArchiveRoots(context.Background(), cfg.ConfigDir, cfg.MediaDir, true)
 	if e != nil {
