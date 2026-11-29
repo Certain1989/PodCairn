@@ -478,6 +478,47 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 
 	return privateOutput(d, backupManifestName, func(w io.Writer) error { _, e := w.Write(append(manifestBytes, '\n')); return e })
 }
+
+// Admission covers the entire restore before either target is modified.
+// Account for allocated copies plus the largest later transaction's working
+// space. For logical restore the original database is not copied: bound the
+// new database by max_page_count and allow a full journal plus growth room.
+func restoreSpaceBudget(m backupManifest, logicalBytes int64, logical bool) (config, media, rebuildLimit int64, err error) {
+	inv := m.Trees["config"]
+	var dbSize int64
+	for _, entry := range inv.Entries {
+		if entry.Path == catalogueName && entry.Kind == "file" {
+			dbSize = entry.Size
+		}
+	}
+	if dbSize <= 0 || dbSize > maxInventoryBytes || logicalBytes <= 0 || logicalBytes > maxInventoryBytes {
+		return 0, 0, 0, errBudget
+	}
+	if logical {
+		inv.Entries = slices.DeleteFunc(slices.Clone(inv.Entries), func(v inventoryEntry) bool { return v.Path == catalogueName })
+	}
+	config, err = inventoryReservation(inv)
+	if err != nil {
+		return
+	}
+	media, err = inventoryReservation(m.Trees["media"])
+	if err != nil {
+		return
+	}
+	if logical {
+		rebuildLimit = 4*logicalBytes + (64 << 20)
+		if rebuildLimit > maxInventoryBytes {
+			return 0, 0, 0, errBudget
+		}
+		// At peak a rebuilt DB and its full DELETE journal coexist. The
+		// catalogue writer reserves the journal separately after copy release.
+		config += 2*rebuildLimit + (64 << 20)
+	} else {
+		config += dbSize + (64 << 20)
+	}
+	return
+}
+
 func restoreArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
 	return restoreArchiveMode(ctx, cfg, dir, requireMount, false)
 }
@@ -506,18 +547,9 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	if e != nil {
 		return e
 	}
-	a, e := inventoryReservation(m.Trees["config"])
+	a, b, rebuildLimit, e := restoreSpaceBudget(m, logicalBytes, logical)
 	if e != nil {
 		return e
-	}
-	b, e := inventoryReservation(m.Trees["media"])
-	if e != nil {
-		return e
-	}
-	// A logical rebuild may allocate more than the original DB, including a
-	// rollback journal; bound its input and reserve additional working room.
-	if logical {
-		a += 4*logicalBytes + (64 << 20)
 	}
 	releaseConfig, e := reserveSharedDisk(r.config, a)
 	if e != nil {
@@ -598,7 +630,6 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	releaseConfig()
 	releaseMedia()
 	if logical {
-		rebuildLimit := 4*logicalBytes + (64 << 20)
 		rebuildRelease, e := reserveSharedDisk(r.config, rebuildLimit)
 		if e != nil {
 			return e

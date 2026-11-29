@@ -148,10 +148,12 @@ for a damaged or incomplete bundle. In-flight intent identities remain held
 on either restore path; no automatic rebinding. References inside config are
 mapped to the verified copied private files; external files must be securely
 provisioned separately with the exact backed-up content. Both operations
-reserve disk space on the destination devices before writing. A failed
+reserve disk space on the destination devices before writing, including
+space for the final catalogue transaction and its journal. An unexpected failed
 operation preserves partial state, not an overwrite retry. An uncertain
-catalogue transaction stops the service; restart only to reopen and reconcile
-with the archive's writer locks held. Unknown staging files remain untouched
+catalogue transaction or acquisition whose intent cannot be resolved stops
+the service; restart only to reopen and reconcile with the archive's writer
+locks held. Unknown staging files remain untouched
 and are reported as degraded health without exposing their names.
 
 ## Docker

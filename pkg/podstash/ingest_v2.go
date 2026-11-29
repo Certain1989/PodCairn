@@ -122,11 +122,28 @@ func catalogueFilename(ctx context.Context, r *archiveRoots, j catalogueJob) (st
 // readback. Only a fully prepared final inode enters the publication protocol.
 // Caller holds the podcast's writer exclusion and a worst-case disk budget.
 func ingestCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob) error {
+	return ingestCatalogueEpisodeWithFault(ctx, r, client, j, nil)
+}
+func ingestCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, fault acquisitionFault) (result error) {
 	id, e := beginAcquisition(ctx, r.catalogue, j.id, j.source, j.generation)
 	if e != nil {
 		return e
 	}
-	err := streamCatalogueEpisode(ctx, r, client, j, id)
+	// Every failed acquisition must leave a durably resolved or held intent.
+	// If contention, cancellation or another error prevents proving that state,
+	// stop the writer and let startup reconcile under the exclusive root locks.
+	defer func() {
+		if result == nil {
+			return
+		}
+		v, check := loadAcquisitionIntent(ctx, r.catalogue, id)
+		if errors.Is(check, sql.ErrNoRows) || check == nil && v.hold != "" {
+			return
+		}
+		r.catalogue.requireRecovery()
+		result = errors.Join(result, errCatalogueUncertain)
+	}()
+	err := streamCatalogueEpisodeWithFault(ctx, r, client, j, id, fault)
 	if err == nil {
 		return nil
 	}

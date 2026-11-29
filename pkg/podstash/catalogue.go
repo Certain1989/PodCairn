@@ -28,7 +28,7 @@ const catalogueVersion = 2
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
-	errCatalogueUncertain = errors.New("catalogue transaction uncertain; reopen and reconcile before mutation")
+	errCatalogueUncertain = errors.New("catalogue recovery required; reopen and reconcile before mutation")
 	errRepairUnsupported  = errors.New("repair intent requires supported recovery; held")
 )
 
@@ -37,13 +37,13 @@ var (
 // the caller must reopen and reconcile actual durable state before mutation.
 // No callback may hold a transaction across network or filesystem work.
 type catalogue struct {
-	mu        sync.Mutex
-	db        *sql.DB
-	dir       *os.File // borrowed from the writer's retained root
-	file      *os.File // retain the exact opened catalogue inode
-	archiveID string
-	uncertain bool
-	poisoned  chan struct{}
+	mu           sync.Mutex
+	db           *sql.DB
+	dir          *os.File // borrowed from the writer's retained root
+	file         *os.File // retain the exact opened catalogue inode
+	archiveID    string
+	recoveryOnce sync.Once
+	poisoned     chan struct{}
 }
 
 func catalogueURI(path, mode string) string {
@@ -231,11 +231,14 @@ func (c *catalogue) Close() error {
 // query cursors must be closed inside the callback; a second nested query on
 // the single connection while a cursor is live is prohibited.
 func (c *catalogue) read(ctx context.Context, fn func(*sql.Conn) error) (result error) {
+	if c.recoveryRequired() {
+		return errCatalogueUncertain
+	}
 	if !c.mu.TryLock() {
 		return errWriterBusy
 	}
 	defer c.mu.Unlock()
-	if c.uncertain {
+	if c.recoveryRequired() {
 		return errCatalogueUncertain
 	}
 	if c.db == nil || c.checkFile() != nil {
@@ -259,22 +262,34 @@ func (c *catalogue) read(ctx context.Context, fn func(*sql.Conn) error) (result 
 // read again. SQL error text may contain private fields; callers report typed
 // diagnostics rather than emitting raw errors to logs or HTTP.
 // Called with c.mu held. Wake the service supervisor immediately; no
-// operation can use this handle again even before shutdown completes.
+// new operation can use this handle again even before shutdown completes.
 func (c *catalogue) poison() {
-	if !c.uncertain {
-		c.uncertain = true
-		if c.poisoned != nil {
-			close(c.poisoned)
-		}
+	c.requireRecovery()
+}
+
+// A durable unresolved intent may require restart even when SQLite itself
+// is healthy. Signal without waiting for a contended catalogue mutex.
+func (c *catalogue) requireRecovery() {
+	c.recoveryOnce.Do(func() { close(c.poisoned) })
+}
+func (c *catalogue) recoveryRequired() bool {
+	select {
+	case <-c.poisoned:
+		return true
+	default:
+		return false
 	}
 }
 
 func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result error) {
+	if c.recoveryRequired() {
+		return errCatalogueUncertain
+	}
 	if !c.mu.TryLock() {
 		return errWriterBusy
 	}
 	defer c.mu.Unlock()
-	if c.db == nil || c.uncertain {
+	if c.db == nil || c.recoveryRequired() {
 		return errCatalogueUncertain
 	}
 	if c.checkFile() != nil {
