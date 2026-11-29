@@ -99,9 +99,7 @@ report generation alone does not mean the image has no vulnerabilities.
 
 The synthetic probes under `tools/dependency-probe` run in a separate Go
 module on native Linux amd64 and arm64. They do not link a database or
-password-hashing implementation into Podstash. The initial probe resolution
-uses the Go checksum database; resolved versions and hashes must be reviewed
-and pinned before treating the probes as reproducible qualification.
+password-hashing implementation into Podstash. The separate module pins the resolved versions and authenticated checksums.
 All database paths and credentials in these tests are disposable fixtures.
 
 ## Candidate image artifacts

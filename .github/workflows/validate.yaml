@@ -86,15 +86,17 @@ jobs:
       - name: Build one OCI candidate without a registry
         id: build
         run: |
-          set -eu
+          set -euo pipefail
           revision=$(git rev-parse HEAD)
           test -z "$(git status --porcelain)"
+          python3 tools/test-inspect-oci.py
           docker buildx version
+          docker buildx imagetools inspect moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           docker buildx create --name candidate --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           trap 'docker buildx rm candidate' EXIT
           mkdir "$RUNNER_TEMP/candidate"
           docker buildx build --builder candidate --platform linux/amd64,linux/arm64 --provenance=mode=min \
-            --label "org.opencontainers.image.revision=$revision" \
+            --tag podstash:candidate --label "org.opencontainers.image.revision=$revision" \
             --output "type=oci,dest=$RUNNER_TEMP/candidate/podstash.oci.tar,compression=gzip" \
             --metadata-file "$RUNNER_TEMP/build-metadata.json" .
           index=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build-metadata.json")
@@ -139,7 +141,7 @@ jobs:
           INDEX: ${{ needs.candidate.outputs.index }}
           ARCHIVE_SHA: ${{ needs.candidate.outputs.archive-sha256 }}
         run: |
-          set -eu
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
           echo "$ARCHIVE_SHA  $RUNNER_TEMP/candidate/podstash.oci.tar" | sha256sum -c -
           python3 tools/inspect-oci.py "$RUNNER_TEMP/candidate/podstash.oci.tar" "$INDEX" "$REVISION" --arch "$ARCH" --docker-tar "$RUNNER_TEMP/platform.tar" | tee "$RUNNER_TEMP/inspection.txt"
@@ -151,7 +153,7 @@ jobs:
           test "$(docker image inspect --format '{{.Config.User}}' podstash:candidate)" = nobody
       - name: Smoke in isolated network namespace
         run: |
-          set -eu
+          set -euo pipefail
           cid=$(docker run -d --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /data:rw,nosuid,nodev,noexec,uid=65534,gid=65534,mode=0700 podstash:candidate)
           trap 'docker rm -f "$cid" >/dev/null' EXIT
           pid=$(docker inspect --format '{{.State.Pid}}' "$cid")
@@ -170,7 +172,7 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          set -eu
+          set -euo pipefail
           case "$ARCH" in
             amd64) asset=Linux-64bit; expected=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf ;;
             arm64) asset=Linux-ARM64; expected=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3 ;;

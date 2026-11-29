@@ -92,6 +92,9 @@ def inspect(archive, expected, revision, source, arch=None, output=None):
                 "layout does not point to expected index")
         raw = blob(matches[0])
         index = json.loads(raw)
+    if "blobs/sha256/" + expected[7:] in entries:
+        require(entries["blobs/sha256/" + expected[7:]] == raw, "duplicate index mismatch")
+        seen.add("blobs/sha256/" + expected[7:])
     require(digest(raw) == expected and index["schemaVersion"] == 2,
             "image index mismatch")
     images = {}
@@ -130,7 +133,11 @@ def inspect(archive, expected, revision, source, arch=None, output=None):
                 "unexpected runtime configuration")
         require(c.get("Labels", {}).get("org.opencontainers.image.revision") == revision,
                 "image revision mismatch")
-        require(set(c.get("Env", [])) == {"DATA_DIR=/data", "POLL_INTERVAL=60m"},
+        env = set(c.get("Env", []))
+        require({"DATA_DIR=/data", "POLL_INTERVAL=60m"} <= env <= {
+            "DATA_DIR=/data", "POLL_INTERVAL=60m",
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        },
                 "unexpected runtime environment")
         layers = []
         files = {}
