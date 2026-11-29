@@ -350,12 +350,22 @@ func (s *legacyScheduler) refreshV2(id string, budget *passBudget, expected *leg
 	s.app.Heartbeat.Mark(id, time.Now().UTC())
 	return true
 }
-func (s *legacyScheduler) pollV2() {
+
+// Keep a feed pass's ordered IDs, cursor and budget across scheduler turns.
+// A tick is coalesced while a pass is active, never restarts it mid-scan.
+type nativePollPass struct {
+	ids                   []string
+	start, pos, attempted int
+	budget                *passBudget
+	started               time.Time
+}
+
+func (s *legacyScheduler) startPollV2() *nativePollPass {
 	r := s.app.Roots
 	ids, e := catalogueIDs(s.ctx, r.catalogue)
 	if e != nil {
 		slog.Warn("catalogue unavailable")
-		return
+		return nil
 	}
 	if len(ids) == 0 {
 		clear(s.mediaReady)
@@ -367,45 +377,13 @@ func (s *legacyScheduler) pollV2() {
 		clear(s.mediaState)
 		s.mu.Unlock()
 		s.app.Heartbeat.Retain(map[string]struct{}{})
-		return
+		return nil
 	}
 	keep := map[string]struct{}{}
 	for _, id := range ids {
 		keep[id] = struct{}{}
 	}
 	s.app.Heartbeat.Retain(keep)
-	i := s.cursor % len(ids)
-	ids = append(append([]string(nil), ids[i:]...), ids[:i]...)
-	s.cursor = (s.cursor + min(25, len(ids))) % len(ids)
-	budget := newPassBudget(anchorDir(r.media))
-	attempted := 0
-	for _, id := range ids {
-		if s.ctx.Err() != nil {
-			return
-		}
-		m, e := loadCatalogueMeta(s.ctx, r.catalogue, id)
-		if e != nil || m.Invalid || m.Paused {
-			delete(s.mediaReady, id)
-			continue
-		}
-		if time.Now().Before(s.retries[id].next) {
-			continue
-		}
-		attempted++
-		if s.refreshV2(id, budget, nil) {
-			delete(s.retries, id)
-			s.mediaReady[id] = true
-		} else {
-			delete(s.mediaReady, id)
-			old := s.retries[id]
-			old.failures = min(old.failures+1, 7)
-			old.next = time.Now().Add(min(time.Hour, time.Minute*time.Duration(1<<(old.failures-1))))
-			s.retries[id] = old
-		}
-		if attempted >= 25 {
-			break
-		}
-	}
 	for id := range s.mediaReady {
 		if _, ok := keep[id]; !ok {
 			delete(s.mediaReady, id)
@@ -430,7 +408,50 @@ func (s *legacyScheduler) pollV2() {
 		}
 	}
 	s.mu.Unlock()
-	s.acquireReadyV2(budget)
+	start := s.cursor % len(ids)
+	ids = append(append([]string(nil), ids[start:]...), ids[:start]...)
+	return &nativePollPass{ids: ids, start: start, budget: newPassBudget(anchorDir(r.media)), started: time.Now()}
+}
+
+// At most one feed request per turn, including failed requests. Skipped
+// entries advance the cursor too, so the next pass resumes at the real
+// boundary even if many entries are paused or backed off.
+func (s *legacyScheduler) stepPollV2(p *nativePollPass) bool {
+	r := s.app.Roots
+	for p.pos < len(p.ids) && p.attempted < 25 {
+		if s.ctx.Err() != nil || r.catalogue.recoveryRequired() {
+			return true
+		}
+		id := p.ids[p.pos]
+		p.pos++
+		s.cursor = (p.start + p.pos) % len(p.ids)
+		m, e := loadCatalogueMeta(s.ctx, r.catalogue, id)
+		if e != nil || m.Invalid || m.Paused {
+			delete(s.mediaReady, id)
+			continue
+		}
+		if time.Now().Before(s.retries[id].next) {
+			continue
+		}
+		p.attempted++
+		if s.refreshV2(id, p.budget, nil) {
+			delete(s.retries, id)
+			s.mediaReady[id] = true
+		} else {
+			delete(s.mediaReady, id)
+			s.retries[id] = advanceRetry(s.retries[id])
+		}
+		return p.pos == len(p.ids) || p.attempted == 25
+	}
+	return true
+}
+
+func (s *legacyScheduler) pollV2() {
+	if p := s.startPollV2(); p != nil {
+		for !s.stepPollV2(p) {
+		}
+		s.acquireReadyV2(p.budget)
+	}
 }
 
 func advanceRetry(old retryState) retryState {
@@ -480,139 +501,162 @@ func (s *legacyScheduler) hasQueued() bool {
 // One episode per ready podcast per round, up to the shared pass budget.
 // A failed episode advances the ordinal cursor and backs off its podcast;
 // it cannot permanently block newer eligible episodes. The next pass wraps.
-func (s *legacyScheduler) acquireReadyV2(budget *passBudget) {
+type nativeMediaPass struct {
+	ids                             []string
+	pos                             int
+	progress                        bool
+	blocked, coverDone, inventoried map[string]bool
+	budget                          *passBudget
+}
+
+func (s *legacyScheduler) startMediaV2(budget *passBudget) *nativeMediaPass {
 	r := s.app.Roots
 	if r == nil || r.catalogue.recoveryRequired() || len(s.mediaReady) == 0 {
-		return
+		return nil
 	}
 	ids, e := catalogueIDs(s.ctx, r.catalogue)
 	if e != nil || len(ids) == 0 {
-		return
+		return nil
 	}
 	i := s.mediaRound % len(ids)
 	ids = append(append([]string(nil), ids[i:]...), ids[:i]...)
 	// Rotate each pass even when resource pressure prevents any success.
 	s.mediaRound = (i + 1) % len(ids)
-	blocked := map[string]bool{}
-	coverDone := map[string]bool{}
-	inventoried := map[string]bool{}
+	return &nativeMediaPass{ids: ids, budget: budget, blocked: map[string]bool{}, coverDone: map[string]bool{}, inventoried: map[string]bool{}}
+}
+
+// One ready podcast per turn, keeping the same pass budget and round state
+// across intervening queued jobs and feed polls. No locks survive a turn.
+func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
+	r := s.app.Roots
 	for {
-		progress := false
-		for _, id := range ids {
-			if s.ctx.Err() != nil || r.catalogue.recoveryRequired() || s.hasQueued() {
-				return
-			}
-			if blocked[id] || !s.mediaReady[id] {
-				continue
-			}
-			m, e := loadCatalogueMeta(s.ctx, r.catalogue, id)
-			if e != nil {
-				blocked[id] = true
-				continue
-			}
-			if m.Paused || m.Invalid {
-				delete(s.mediaReady, id)
-				continue
-			}
-			if !coverDone[id] && !time.Now().Before(s.coverRetries[id].next) {
-				done, err := s.acquireCoverV2(id, budget)
-				coverDone[id] = done
-				if err != nil {
-					s.coverRetries[id] = advanceRetry(s.coverRetries[id])
-					slog.Warn("cover acquisition incomplete", "reason", failureReason(err), "podcast", publicID(id))
-				} else if done {
-					delete(s.coverRetries, id)
-				}
-			}
-			if time.Now().Before(s.mediaRetries[id].next) {
-				blocked[id] = true
-				continue
-			}
-			// Avoid reserving worst-case disk space when there is no eligible episode.
-			_, e = nextCatalogueJob(s.ctx, r.catalogue, id)
-			if errors.Is(e, sql.ErrNoRows) {
-				delete(s.mediaRetries, id)
-				delete(s.mediaAfter, id)
-				blocked[id] = true
-				if coverDone[id] {
-					delete(s.mediaReady, id)
-				}
-				continue
-			}
-			if e != nil {
-				blocked[id] = true
-				continue
-			}
-			if !budget.attempt() {
-				return
-			}
-			release, e := reserveCatalogueJob(r)
-			if e != nil {
-				s.setMediaState(id, failureReason(e))
-				logAcquisitionFailure(id, "", e)
-				s.mediaRetries[id] = advanceRetry(s.mediaRetries[id])
-				blocked[id] = true
-				continue
-			}
-			unlock, ok := tryLockPodcast(id)
-			if !ok {
-				release()
-				blocked[id] = true
-				continue
-			}
-			ctx, done := s.begin(id)
-			if !inventoried[id] {
-				e = inventoryPodcastClaims(ctx, r, id)
-				inventoried[id] = e == nil
-			}
-			var j catalogueJob
-			if e == nil {
-				j, e = nextCatalogueJobAfter(ctx, r.catalogue, id, s.mediaAfter[id])
-				if errors.Is(e, sql.ErrNoRows) && s.mediaAfter[id] != 0 {
-					s.mediaAfter[id] = 0
-					j, e = nextCatalogueJob(ctx, r.catalogue, id)
-				}
-			}
-			if e == nil {
-				e = ingestCatalogueEpisode(ctx, r, scopedClient(ctx, s.app.Client, budget), j)
-			}
-			done()
-			unlock()
-			release()
-			if errors.Is(e, sql.ErrNoRows) {
-				delete(s.mediaRetries, id)
-				delete(s.mediaAfter, id)
-				blocked[id] = true
-				if coverDone[id] {
-					delete(s.mediaReady, id)
-				}
-				continue
-			}
-			if j.ordinal != 0 {
-				s.mediaAfter[id] = j.ordinal
-			}
-			if e == nil {
-				delete(s.mediaRetries, id)
-				s.setMediaState(id, "episode-archived")
-				slog.Info("episode archived", "podcast", publicID(id), "episode", j.id)
-				progress = true
-				continue
-			}
-			s.setMediaState(id, failureReason(e))
-			logAcquisitionFailure(id, j.id, e)
-			if errors.Is(e, errCatalogueUncertain) || errors.Is(e, errBudget) {
-				return
-			}
-			// A terminal hold is already recorded; proceed to other ordinals.
-			if j.ordinal != 0 && (errors.Is(e, errMediaHeld) || errors.Is(e, errOccupied)) {
-				progress = true
-				continue
-			}
-			s.mediaRetries[id] = advanceRetry(s.mediaRetries[id])
-			blocked[id] = true
+		if s.ctx.Err() != nil || r.catalogue.recoveryRequired() {
+			return true
 		}
-		if !progress {
-			return
+		if p.pos == len(p.ids) {
+			if !p.progress {
+				return true
+			}
+			p.pos = 0
+			p.progress = false
+		}
+		id := p.ids[p.pos]
+		p.pos++
+		if p.blocked[id] || !s.mediaReady[id] {
+			continue
+		}
+		m, e := loadCatalogueMeta(s.ctx, r.catalogue, id)
+		if e != nil {
+			p.blocked[id] = true
+			return false
+		}
+		if m.Paused || m.Invalid {
+			delete(s.mediaReady, id)
+			return false
+		}
+		if !p.coverDone[id] && !time.Now().Before(s.coverRetries[id].next) {
+			done, err := s.acquireCoverV2(id, p.budget)
+			p.coverDone[id] = done
+			if err != nil {
+				s.coverRetries[id] = advanceRetry(s.coverRetries[id])
+				slog.Warn("cover acquisition incomplete", "reason", failureReason(err), "podcast", publicID(id))
+			} else if done {
+				delete(s.coverRetries, id)
+			}
+		}
+		if time.Now().Before(s.mediaRetries[id].next) {
+			p.blocked[id] = true
+			return false
+		}
+		// Avoid reserving worst-case disk space when there is no eligible episode.
+		_, e = nextCatalogueJob(s.ctx, r.catalogue, id)
+		if errors.Is(e, sql.ErrNoRows) {
+			delete(s.mediaRetries, id)
+			delete(s.mediaAfter, id)
+			p.blocked[id] = true
+			if p.coverDone[id] {
+				delete(s.mediaReady, id)
+			}
+			return false
+		}
+		if e != nil {
+			p.blocked[id] = true
+			return false
+		}
+		if !p.budget.attempt() {
+			return true
+		}
+		release, e := reserveCatalogueJob(r)
+		if e != nil {
+			s.setMediaState(id, failureReason(e))
+			logAcquisitionFailure(id, "", e)
+			s.mediaRetries[id] = advanceRetry(s.mediaRetries[id])
+			p.blocked[id] = true
+			return false
+		}
+		unlock, ok := tryLockPodcast(id)
+		if !ok {
+			release()
+			p.blocked[id] = true
+			return false
+		}
+		ctx, done := s.begin(id)
+		if !p.inventoried[id] {
+			e = inventoryPodcastClaims(ctx, r, id)
+			p.inventoried[id] = e == nil
+		}
+		var j catalogueJob
+		if e == nil {
+			j, e = nextCatalogueJobAfter(ctx, r.catalogue, id, s.mediaAfter[id])
+			if errors.Is(e, sql.ErrNoRows) && s.mediaAfter[id] != 0 {
+				s.mediaAfter[id] = 0
+				j, e = nextCatalogueJob(ctx, r.catalogue, id)
+			}
+		}
+		if e == nil {
+			e = ingestCatalogueEpisode(ctx, r, scopedClient(ctx, s.app.Client, p.budget), j)
+		}
+		done()
+		unlock()
+		release()
+		if errors.Is(e, sql.ErrNoRows) {
+			delete(s.mediaRetries, id)
+			delete(s.mediaAfter, id)
+			p.blocked[id] = true
+			if p.coverDone[id] {
+				delete(s.mediaReady, id)
+			}
+			return false
+		}
+		if j.ordinal != 0 {
+			s.mediaAfter[id] = j.ordinal
+		}
+		if e == nil {
+			delete(s.mediaRetries, id)
+			s.setMediaState(id, "episode-archived")
+			slog.Info("episode archived", "podcast", publicID(id), "episode", j.id)
+			p.progress = true
+			return false
+		}
+		s.setMediaState(id, failureReason(e))
+		logAcquisitionFailure(id, j.id, e)
+		if errors.Is(e, errCatalogueUncertain) || errors.Is(e, errBudget) {
+			return true
+		}
+		// A terminal hold is already recorded; proceed to other ordinals.
+		if j.ordinal != 0 && (errors.Is(e, errMediaHeld) || errors.Is(e, errOccupied)) {
+			p.progress = true
+			return false
+		}
+		s.mediaRetries[id] = advanceRetry(s.mediaRetries[id])
+		p.blocked[id] = true
+		return false
+	}
+}
+
+func (s *legacyScheduler) acquireReadyV2(budget *passBudget) {
+	if p := s.startMediaV2(budget); p != nil {
+		for !s.hasQueued() && !s.stepMediaV2(p) {
 		}
 	}
 }

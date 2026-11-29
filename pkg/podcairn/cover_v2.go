@@ -45,13 +45,38 @@ func (s *legacyScheduler) acquireCoverV2(id string, budget *passBudget) (bool, e
 	return acquireCatalogueCover(ctx, r, scopedClient(ctx, s.app.Client, budget), id, budget)
 }
 
+// The stored image URL alone is not authority to contact it: rotation and
+// settings changes invalidate the accepted feed, but retain old metadata.
+func acceptedArtwork(p feedControl) bool {
+	scope := feedScope{requested: p.locator, effective: p.effective, source: p.source, generation: p.generation}
+	return p.image != "" && !p.metadataUnknown && !p.indexUnknown && p.effective != "" && p.current(scope) && p.accepted(scope)
+}
+
+func currentArtwork(ctx context.Context, q catalogueQuery, id string, expected feedControl) bool {
+	p, e := loadFeedControl(ctx, q, id)
+	return e == nil && ctx.Err() == nil && acceptedArtwork(p) && p.source == expected.source && p.generation == expected.generation && p.locator == expected.locator && p.effective == expected.effective && p.hash == expected.hash && p.image == expected.image
+}
+
 func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClient, id string, budget *passBudget) (done bool, result error) {
-	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	var scope feedControl
+	e := r.catalogue.read(ctx, func(c *sql.Conn) error {
+		var e error
+		scope, e = loadFeedControl(ctx, c, id)
+		return e
+	})
 	if e != nil {
 		return false, e
 	}
-	if m.Paused || m.Invalid || m.ImageURL == "" {
+	if !acceptedArtwork(scope) {
 		return true, nil
+	}
+	stillCurrent := func() bool {
+		return r.catalogue.read(ctx, func(c *sql.Conn) error {
+			if !currentArtwork(ctx, c, id, scope) {
+				return errAcquisitionHeld
+			}
+			return nil
+		}) == nil
 	}
 	folder, e := catalogueFolder(ctx, r.catalogue, id)
 	if e != nil {
@@ -91,10 +116,13 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	if e = checkFinalNames(ctx, target, coverFilename, false); e != nil {
 		return errors.Is(e, errOccupied), e
 	}
+	if !stillCurrent() {
+		return false, errAcquisitionHeld
+	}
 	if !budget.attempt() {
 		return false, errBudget
 	}
-	resp, e := fetchURL(client, m.ImageURL, time.Minute)
+	resp, e := fetchURL(client, scope.image, time.Minute)
 	if e != nil {
 		return false, safeFetchFailure(e)
 	}
@@ -161,8 +189,7 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	if n != len(data) || we != nil || pe != nil || se != nil || ce != nil || r.staging.Sync() != nil {
 		return false, errAcquisitionHeld
 	}
-	current, e := loadCatalogueMeta(ctx, r.catalogue, id)
-	if e != nil || current.Generation != m.Generation || current.SourceGeneration != m.SourceGeneration || current.ImageURL != m.ImageURL || current.Paused || current.Invalid || ctx.Err() != nil {
+	if !stillCurrent() {
 		cleanup = true
 		return false, errAcquisitionHeld
 	}
@@ -190,6 +217,10 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	if ae != nil || be != nil || !os.SameFile(a, b) {
 		return false, errAcquisitionHeld
 	}
+	if !stillCurrent() {
+		cleanup = true
+		return false, errAcquisitionHeld
+	}
 	if e = unix.Linkat(int(r.staging.Fd()), name, int(target.Fd()), coverFilename, 0); e != nil {
 		cleanup = true
 		return false, e
@@ -204,6 +235,9 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 		return false, errAcquisitionHeld
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if !currentArtwork(ctx, tx, id, scope) {
+			return errAcquisitionHeld
+		}
 		_, e := tx.ExecContext(ctx, `INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,reason) VALUES(?,?,?,?,'sidecar')`, id, coverFilename, foldName(coverFilename), claimStem(coverFilename))
 		if e == nil && r.catalogue.version == 3 {
 			_, e = tx.ExecContext(ctx, `INSERT INTO artwork_evidence(podcast_id,claim_key,sha256,size) VALUES(?,?,?,?)`, id, foldName(coverFilename), catalogueDigest(data), len(data))

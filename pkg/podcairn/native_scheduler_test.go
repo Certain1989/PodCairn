@@ -1,0 +1,268 @@
+package podcairn
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func syntheticResponse(req *http.Request, body []byte, contentType string) *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Request: req, ContentLength: int64(len(body)), Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(bytes.NewReader(body))}
+}
+
+func TestNativeArtworkRequiresAcceptedSource(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	var artwork bytes.Buffer
+	catMust(t, png.Encode(&artwork, image.NewRGBA(image.Rect(0, 0, 16, 16))))
+	var fetched []string
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/old-feed":
+			return syntheticResponse(req, nativeTestFeed(1), "application/rss+xml"), nil
+		case "/new-feed", "/third-feed":
+			body := bytes.ReplaceAll(nativeTestFeed(1), []byte("/art.png"), []byte(req.URL.Path+".png"))
+			return syntheticResponse(req, body, "application/rss+xml"), nil
+		default:
+			fetched = append(fetched, req.URL.Path)
+			return syntheticResponse(req, artwork.Bytes(), "image/png"), nil
+		}
+	})
+	id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/old-feed")
+	catMust(t, e)
+	folder, e := catalogueFolder(ctx, r.catalogue, id)
+	catMust(t, e)
+	path := filepath.Join(media, folder, coverFilename)
+	rotate := func(locator string) {
+		t.Helper()
+		catMust(t, editCatalogueMeta(ctx, r, id, func(m *PodcastMeta) bool { m.FeedURL = locator; return true }))
+	}
+	rotate("https://media.invalid/new-feed")
+	if _, e = nextCatalogueJob(ctx, r.catalogue, id); !errors.Is(e, sql.ErrNoRows) {
+		t.Fatal("superseded episode admitted", e)
+	}
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	catMust(t, e)
+	if len(fetched) != 0 {
+		t.Fatal("unaccepted artwork contacted")
+	}
+	if _, e = os.Lstat(path); !os.IsNotExist(e) {
+		t.Fatal("unaccepted artwork published", e)
+	}
+	catalogueCount(t, r.catalogue, "path_claims", 0)
+	catalogueCount(t, r.catalogue, "artwork_evidence", 0)
+	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
+	done, e := acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	catMust(t, e)
+	if !done || len(fetched) != 1 || fetched[0] != "/new-feed.png" {
+		t.Fatal("accepted replacement artwork not acquired")
+	}
+	original, e := os.ReadFile(path)
+	catMust(t, e)
+	catalogueCount(t, r.catalogue, "path_claims", 1)
+	catalogueCount(t, r.catalogue, "artwork_evidence", 1)
+	rotate("https://media.invalid/third-feed")
+	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	catMust(t, e)
+	after, e := os.ReadFile(path)
+	catMust(t, e)
+	if len(fetched) != 1 || !bytes.Equal(original, after) {
+		t.Fatal("archived artwork replaced")
+	}
+	catalogueCount(t, r.catalogue, "path_claims", 1)
+	catalogueCount(t, r.catalogue, "artwork_evidence", 1)
+}
+
+func TestNativeArtworkRechecksScopeAfterResponse(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	var artwork bytes.Buffer
+	catMust(t, png.Encode(&artwork, image.NewRGBA(image.Rect(0, 0, 16, 16))))
+	var id string
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/feed" {
+			return syntheticResponse(req, nativeTestFeed(0), "application/rss+xml"), nil
+		}
+		// Deliberate test seam: invalidate the accepted snapshot during I/O.
+		// The production coordinator holds the podcast lock across the fetch.
+		catMust(t, rotateCatalogueSource(ctx, r.catalogue, id, "https://media.invalid/replacement"))
+		return syntheticResponse(req, artwork.Bytes(), "image/png"), nil
+	})
+	var e error
+	id, e = createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")
+	catMust(t, e)
+	folder, e := catalogueFolder(ctx, r.catalogue, id)
+	catMust(t, e)
+	if done, e := acquireCatalogueCover(ctx, r, client, id, newPassBudget(media)); done || !errors.Is(e, errAcquisitionHeld) {
+		t.Fatal("stale response accepted", done, e)
+	}
+	if _, e = os.Lstat(filepath.Join(media, folder, coverFilename)); !os.IsNotExist(e) {
+		t.Fatal("superseded response published", e)
+	}
+	catalogueCount(t, r.catalogue, "path_claims", 0)
+	catalogueCount(t, r.catalogue, "artwork_evidence", 0)
+	entries, e := os.ReadDir(filepath.Join(media, archivePrivate, archiveStaging))
+	catMust(t, e)
+	if len(entries) != 0 {
+		t.Fatal("owned stage not cleaned")
+	}
+}
+
+// A poll request remains in flight until the test releases it. Ticks become
+// overdue on every turn. Verify queue progress, continuation of an approved
+// deletion, media acquisition and forward feed cursor while the queue remains
+// nonempty. No production timing constants are shortened.
+func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
+	r, _, _, retiring, generation := deletionFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	catMust(t, beginDeletion(ctx, r, retiring, generation, 2))
+	unlock, ok := tryLockPodcast(retiring)
+	if !ok {
+		t.Fatal("cannot hold initial deletion pass")
+	}
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
+	seed := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, nativeTestFeed(3), "application/rss+xml"), nil
+	})
+	var ids []string
+	for i := range 8 {
+		id, e := createCatalogueSubscription(ctx, r, seed, fmt.Sprintf("https://media.invalid/feed-%d", i))
+		catMust(t, e)
+		ids = append(ids, id)
+	}
+	var count atomic.Int32
+	var reject atomic.Bool
+	base := nativeTestClient(t, ctx, &count, &reject)
+	entered := make(chan string)
+	permit := make(chan struct{})
+	client := &checkedClient{ctx: ctx, http: &http.Client{Transport: acquisitionTransport(func(req *http.Request) (*http.Response, error) {
+		if !strings.HasPrefix(req.URL.Path, "/feed-") {
+			return base.http.Transport.RoundTrip(req)
+		}
+		select {
+		case entered <- req.URL.Path:
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+		select {
+		case <-permit:
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+		return syntheticResponse(req, nativeTestFeed(3), "application/rss+xml"), nil
+	})}}
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()}
+	s := newScheduler(ctx, app)
+	app.scheduler = s
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); s.runNative(10*time.Millisecond, 10*time.Millisecond) }()
+	defer func() {
+		cancel()
+		select {
+		case <-stopped:
+		case <-time.After(10 * time.Second):
+			t.Fatal("scheduler did not stop")
+		}
+	}()
+	waitFeed := func() string {
+		t.Helper()
+		select {
+		case path := <-entered:
+			return path
+		case <-time.After(10 * time.Second):
+			t.Fatal("poll did not advance")
+			return ""
+		}
+	}
+	seen := map[string]bool{waitFeed(): true}
+	// The startup deletion pass was deliberately busy. Only continuation
+	// scheduling can finish it after the first feed is released.
+	unlock()
+	unlock = nil
+	jobs := make([]legacyJob, len(ids))
+	for i, id := range ids {
+		jobs[i] = legacyJob{kind: "verify", slug: id}
+	}
+	jobIDs, e := s.enqueue(jobs)
+	catMust(t, e)
+	for i := range 5 {
+		time.Sleep(30 * time.Millisecond) // multiple real ticks while feed is held
+		select {
+		case permit <- struct{}{}:
+		case <-time.After(10 * time.Second):
+			t.Fatal("feed did not release")
+		}
+		path := waitFeed()
+		if seen[path] {
+			t.Fatal("poll pass restarted instead of preserving cursor")
+		}
+		seen[path] = true
+		if state := s.jobStatus(jobIDs[i]); state != "complete" {
+			t.Fatalf("queued verification starved: %s", state)
+		}
+		if !s.hasQueued() {
+			t.Fatal("sustained queue fixture exhausted")
+		}
+		catalogueCount(t, r.catalogue, "deletion_intents", 0)
+		n, e := nativeTestArchived(ctx, r)
+		catMust(t, e)
+		if n < i+1 {
+			t.Fatalf("media continuation starved: %d episodes after %d turns", n, i+1)
+		}
+	}
+}
+
+func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	ctx := context.Background()
+	var fetched []string
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		fetched = append(fetched, req.URL.String())
+		return syntheticResponse(req, nativeTestFeed(0), "application/rss+xml"), nil
+	})
+	for i := range 28 {
+		_, e := createCatalogueSubscription(ctx, r, client, fmt.Sprintf("https://media.invalid/feed-%d", i))
+		catMust(t, e)
+	}
+	ids, e := catalogueIDs(ctx, r.catalogue)
+	catMust(t, e)
+	catMust(t, editCatalogueMeta(ctx, r, ids[0], func(m *PodcastMeta) bool { m.Paused = true; return true }))
+	fetched = nil
+	s := newScheduler(ctx, &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()})
+	p := s.startPollV2()
+	budget := p.budget
+	for i := 1; i <= 25; i++ {
+		done := s.stepPollV2(p)
+		if len(fetched) != i || p.budget != budget || budget.attempts != i || done != (i == 25) {
+			t.Fatal("poll slice lost budget, work limit or cursor")
+		}
+	}
+	if s.cursor != 26 {
+		t.Fatalf("cursor skipped or repeated entries: %d", s.cursor)
+	}
+	m, e := loadCatalogueMeta(ctx, r.catalogue, ids[26])
+	catMust(t, e)
+	next := s.startPollV2()
+	s.stepPollV2(next)
+	if len(fetched) != 26 || fetched[25] != m.FeedURL {
+		t.Fatal("next poll did not resume at first unvisited entry")
+	}
+}
