@@ -225,7 +225,7 @@ func TestUpstreamRepairRejectsStaleAndUnavailable(t *testing.T) {
 }
 
 func TestUpstreamPreviewInterruption(t *testing.T) {
-	for _, step := range []string{"after-preview-intent", "after-raw-create", "after-raw-record-commit", "after-raw-stream", "before-tag-readback", "after-raw-unlink", "after-preview-ready"} {
+	for _, step := range []string{"after-preview-intent", "after-raw-create", "after-raw-record-commit", "after-raw-stream", "before-tag-readback", "after-repair-raw-removal-decision", "before-raw-unlink", "after-raw-unlink", "after-raw-dir-sync", "before-raw-clear-commit", "after-raw-clear-commit", "after-preview-ready"} {
 		t.Run(step, func(t *testing.T) {
 			ctx := context.Background()
 			r, cfg, episode, path, raw, _, item := upstreamRepairFixture(t)
@@ -247,9 +247,15 @@ func TestUpstreamPreviewInterruption(t *testing.T) {
 				catMust(t, recoverAcquisitions(ctx, reopened))
 				repairAbsent(t, path)
 				catalogueCount(t, reopened.catalogue, "repair_history", 0)
-				if step == "after-preview-intent" {
+				switch step {
+				case "after-preview-intent", "after-repair-raw-removal-decision", "before-raw-unlink", "after-raw-unlink", "after-raw-dir-sync", "before-raw-clear-commit":
 					catalogueCount(t, reopened.catalogue, "intents", 0)
-				} else {
+					entries, e := os.ReadDir(filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging))
+					catMust(t, e)
+					if len(entries) != 0 {
+						t.Fatal("proven scratch remains")
+					}
+				default:
 					catalogueCount(t, reopened.catalogue, "intents", 1)
 				}
 				catMust(t, reopened.Close())

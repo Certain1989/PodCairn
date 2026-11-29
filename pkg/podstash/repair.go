@@ -45,6 +45,8 @@ type repairIntent struct {
 	parent, old                                                                                             intentIdentity
 	oldHash                                                                                                 string
 	oldSize                                                                                                 int64
+	rawRemoval                                                                                              bool
+	stageStamp                                                                                              string
 }
 
 func localRepairAuthority() string { return "local:" + strconv.Itoa(os.Geteuid()) }
@@ -94,7 +96,7 @@ func loadRepair(ctx context.Context, c *catalogue, id string) (repairIntent, err
 		return v, errRepairHeld
 	}
 	e = c.read(ctx, func(conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT coalesce(i.repair_mode,''),coalesce(i.repair_source_kind,''),coalesce(i.expected_old_raw_sha256,''),coalesce(i.repair_source_ref,''),coalesce(i.repair_authority,''),coalesce(i.preview_token_sha256,''),coalesce(i.preview_expires_at,''),coalesce(i.approved_sha256,''),coalesce(i.confirmation_fingerprint,''),coalesce(i.expected_old_sha256,''),coalesce(i.expected_old_size,0),i.reserved_bytes,coalesce(i.target_dir_mount,''),coalesce(i.target_dir_device,''),coalesce(i.target_dir_inode,''),coalesce(i.expected_old_origin,''),coalesce(i.old_mount,''),coalesce(i.old_device,''),coalesce(i.old_inode,''),coalesce(i.damaged_sha256,''),coalesce(i.damaged_size,0) FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.txn_id=? AND i.kind='repair'`, id).Scan(&v.mode, &v.sourceKind, &v.oldRaw, &v.sourceRef, &v.authority, &v.token, &v.expires, &v.approved, &v.fingerprint, &v.expected, &v.expectedSize, &v.reserved, &v.parent.mount, &v.parent.device, &v.parent.inode, &v.origin, &v.old.mount, &v.old.device, &v.old.inode, &v.oldHash, &v.oldSize)
+		return conn.QueryRowContext(ctx, `SELECT coalesce(i.repair_mode,''),coalesce(i.repair_source_kind,''),coalesce(i.expected_old_raw_sha256,''),coalesce(i.repair_source_ref,''),coalesce(i.repair_authority,''),coalesce(i.preview_token_sha256,''),coalesce(i.preview_expires_at,''),coalesce(i.approved_sha256,''),coalesce(i.confirmation_fingerprint,''),coalesce(i.expected_old_sha256,''),coalesce(i.expected_old_size,0),i.reserved_bytes,coalesce(i.target_dir_mount,''),coalesce(i.target_dir_device,''),coalesce(i.target_dir_inode,''),coalesce(i.expected_old_origin,''),coalesce(i.old_mount,''),coalesce(i.old_device,''),coalesce(i.old_inode,''),coalesce(i.damaged_sha256,''),coalesce(i.damaged_size,0),i.phase='repair_preview' AND i.cancel_raw_sha256 IS NOT NULL,coalesce(i.cancel_stage_stamp,'') FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.txn_id=? AND i.kind='repair'`, id).Scan(&v.mode, &v.sourceKind, &v.oldRaw, &v.sourceRef, &v.authority, &v.token, &v.expires, &v.approved, &v.fingerprint, &v.expected, &v.expectedSize, &v.reserved, &v.parent.mount, &v.parent.device, &v.parent.inode, &v.origin, &v.old.mount, &v.old.device, &v.old.inode, &v.oldHash, &v.oldSize, &v.rawRemoval, &v.stageStamp)
 	})
 	return v, e
 }
@@ -258,6 +260,17 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 	if !validRepairAuthority(authority) || !validRepairMode(mode) || sourceKind != "backup" && sourceKind != "upstream" || sourceKind == "backup" && repairReplacement(mode) {
 		return report, errSettings
 	}
+	// Fault hooks model an interrupted process only when they actually return
+	// an interruption. Ordinary errors/cancellation still use live cleanup.
+	interrupted := false
+	if fault != nil {
+		inject := fault
+		fault = func(step string) error {
+			err := inject(step)
+			interrupted = interrupted || err != nil
+			return err
+		}
+	}
 	// Reserve disk before taking the podcast job lock. Re-read the exact
 	// target under that lock so admission cannot authorize a stale baseline.
 	initial, e := loadRepairTarget(ctx, r.catalogue, podcast, episode)
@@ -366,15 +379,15 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		if result != nil {
 			// A failed candidate never grants publication authority. Resolve an
 			// positively owned private partial, or hold uncertain scratch.
-			if fault == nil && !r.catalogue.recoveryRequired() {
+			if !interrupted && !r.catalogue.recoveryRequired() {
 				cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), verificationTimeout)
 				defer stop()
-				current, check := loadRepair(cleanupCtx, r.catalogue, id)
+				current, check := loadRepairForCleanup(cleanupCtx, r.catalogue, id)
 				if check == nil && current.phase == "repair_preview" && current.hold == "" && current.hash == "" {
 					if beginRepairCancellation(cleanupCtx, r, current, true, nil) == nil {
 						return
 					}
-					current, check = loadRepair(cleanupCtx, r.catalogue, id)
+					current, check = loadRepairForCleanup(cleanupCtx, r.catalogue, id)
 					if check == nil && current.hold != "" {
 						return
 					}
@@ -437,22 +450,7 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		if e != nil {
 			return report, e
 		}
-		// Before removing raw scratch, prove the same recorded inode and digest.
-		current, check := loadRepair(ctx, r.catalogue, id)
-		scratch, inspect := inspectIntentFile(r.staging, id+".raw")
-		if check != nil || inspect != nil || !scratch.matches(current.rawID) || scratch.links != 1 || scratch.mode != 0600 || scratch.size != rawSize {
-			scratch.close()
-			return report, errRepairHeld
-		}
-		digest, check := digestIntentFile(ctx, scratch)
-		scratch.close()
-		if check != nil || digest != rawHash {
-			return report, errRepairHeld
-		}
 		if e = raw.Close(); e != nil {
-			return report, e
-		}
-		if e = clearAcquisitionRawWithFault(ctx, r, id, fault); e != nil {
 			return report, e
 		}
 	}
@@ -506,22 +504,60 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 	if e != nil || nowParent != parent {
 		return report, errRepairHeld
 	}
-	expires := time.Now().UTC().Add(repairPreviewLifetime).Format(time.RFC3339Nano)
-	ready, e := loadRepair(ctx, r.catalogue, id)
+	// Both scratch files are complete and synced. Journal their exact proof
+	// before raw removal; an interrupted preview can then cancel safely.
+	if sourceKind == "upstream" {
+		if e = removeRepairRaw(ctx, r, id, rawHash, rawSize, h, candidateSize, fault); e != nil {
+			return report, e
+		}
+	}
+	ready, e := loadRepairForCleanup(ctx, r.catalogue, id)
 	if e != nil {
 		return report, e
 	}
+	if sourceKind == "upstream" {
+		if present, check := checkRepairScratch(ctx, r, repairScratch{name: name, id: st.id, proof: repairScratchProof{h, candidateSize, 0640, ready.stageStamp}}); check != nil || !present {
+			if ctx.Err() != nil {
+				return report, ctx.Err()
+			}
+			return report, errRepairHeld
+		}
+	}
+	expires := time.Now().UTC().Add(repairPreviewLifetime).Format(time.RFC3339Nano)
 	ready.hash = h
 	ready.size = candidateSize
 	ready.mode = mode
 	ready.raw = rawHash
 	ready.expires = expires
 	fingerprint := repairTokenDigest(ready, token)
-	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET repair_mode=?,raw_sha256=NULLIF(?,''),prepared_sha256=?,prepared_size=?,prepared_format='mp3',prepared_tag_status='verified',preview_expires_at=?,preview_token_sha256=? WHERE txn_id=? AND kind='repair' AND phase='repair_preview' AND stage_inode=? AND held_reason IS NULL`, mode, rawHash, h, candidateSize, expires, fingerprint, id, st.id.inode))
+	// The ready transition consumes the raw-removal proof and clears the
+	// raw identity in the very same commit that makes confirmation possible.
+	e = retryRepairCatalogue(ctx, func(ctx context.Context) error {
+		// A new occupant must not be mistaken for the already removed raw.
+		if sourceKind == "upstream" {
+			raw, e := inspectIntentFile(r.staging, id+".raw")
+			raw.close()
+			if e != nil || raw != nil {
+				return errRepairHeld
+			}
+		}
+		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET repair_mode=?,raw_sha256=NULLIF(?,''),prepared_sha256=?,prepared_size=?,prepared_format='mp3',prepared_tag_status='verified',preview_expires_at=?,preview_token_sha256=?,raw_mount=NULL,raw_device=NULL,raw_inode=NULL,cancel_stage_sha256=NULL,cancel_stage_size=NULL,cancel_stage_mode=NULL,cancel_stage_stamp=NULL,cancel_raw_sha256=NULL,cancel_raw_size=NULL,cancel_raw_stamp=NULL WHERE txn_id=? AND kind='repair' AND phase='repair_preview' AND stage_inode=? AND held_reason IS NULL AND prepared_sha256 IS NULL AND ((repair_source_kind='backup' AND raw_inode IS NULL AND cancel_raw_sha256 IS NULL) OR (repair_source_kind='upstream' AND raw_inode IS NOT NULL AND cancel_raw_sha256=? AND cancel_raw_size=? AND cancel_stage_sha256=? AND cancel_stage_size=?))`, mode, rawHash, h, candidateSize, expires, fingerprint, id, st.id.inode, rawHash, rawSize, h, candidateSize)); e != nil {
+				return e
+			}
+			if sourceKind == "upstream" {
+				return tripAcquisition(fault, "before-raw-clear-commit")
+			}
+			return nil
+		})
 	})
 	if e != nil {
 		return report, e
+	}
+	if sourceKind == "upstream" {
+		if e = tripAcquisition(fault, "after-raw-clear-commit"); e != nil {
+			return report, e
+		}
 	}
 	if e = tripAcquisition(fault, "after-preview-ready"); e != nil {
 		return report, e

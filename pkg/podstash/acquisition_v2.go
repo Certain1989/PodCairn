@@ -694,14 +694,14 @@ func clearAcquisitionRaw(ctx context.Context, r *archiveRoots, id string) error 
 }
 func clearAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) error {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
-	if e != nil || !scratchPhase(v) || v.hold != "" {
+	if e != nil || (v.kind != "acquire" || v.phase != "acquiring") || v.hold != "" {
 		return errAcquisitionHeld
 	}
 	if e = removeAcquisitionRawWithFault(r, v, fault); e != nil {
 		return e
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET raw_mount=NULL,raw_device=NULL,raw_inode=NULL WHERE txn_id=? AND ((kind='acquire' AND phase='acquiring') OR (kind='repair' AND phase='repair_preview' AND repair_source_kind='upstream'))`, id)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET raw_mount=NULL,raw_device=NULL,raw_inode=NULL WHERE txn_id=? AND kind='acquire' AND phase='acquiring'`, id)); e != nil {
 			return e
 		}
 		return tripAcquisition(fault, "before-raw-clear-commit")
