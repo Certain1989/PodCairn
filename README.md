@@ -37,8 +37,20 @@ configuration. Normal startup reads the saved settings. Paths to external
 credential/TLS files must be absolute and are not automatically backed up.
 
 Management defaults to Basic Auth and fails closed without configuration.
-Create a password hash through protected stdin (no password in arguments,
-environment, or source), using the same non-root UID as the service:
+For a straightforward container deployment, set `AUTH_USER` and `AUTH_PASSWORD`.
+The password must be 12–1024 bytes without CR, LF or NUL. The process derives
+an Argon2id verifier at startup using a fresh salt; neither the plaintext nor
+its verifier is written to archive files, backups or logs. The environment
+password is needed on every start and for backup/restore validation of this
+configuration. Changing `AUTH_PASSWORD` and recreating the container changes
+the password without rewriting the archive configuration. Docker/Portainer
+administrators can inspect container environment variables; protect the Compose
+file, environment and deployment backups. Do not commit real credentials.
+
+Alternatively use `AUTH_HASH_FILE` for operators who prefer an external
+credential verifier. Do not set both credential sources. Create the file through
+protected stdin (no password in arguments or source), using the same non-root
+UID as the service:
 
 ```bash
 # In a trusted terminal; no echo, history entry or plaintext file.
@@ -48,7 +60,10 @@ unset password
 ```
 
 Use a protected, pre-existing directory; the new hash is exclusive and mode
-0600. A reset creates a new hash file and selects it at restart. Basic Auth
+0600. A file-mode reset creates a new hash file and selects it via `configure`
+with the writer stopped. Switching credential sources also requires `configure`.
+An environment password is not a fallback for a missing configured hash file.
+Basic Auth
 requires native TLS or an explicit TLS-terminating trusted proxy. Set the
 proxy's exact IP (`TRUSTED_PROXY_IP`) or a unique, trusted private-network
 hostname (`TRUSTED_PROXY_HOST`), not both. A hostname is resolved by the
@@ -82,7 +97,8 @@ without any management listener.
 | `LISTEN_ADDR` | `127.0.0.1:8080` (or `PORT`); private/loopback or explicit `0.0.0.0`/`[::]` bind for proxy mode |
 | `PUBLIC_ORIGIN` | Required HTTPS origin, no path/query/fragment |
 | `AUTH_USER` | Required single administrator name |
-| `AUTH_HASH_FILE` | Absolute private hash file, required for Basic mode |
+| `AUTH_PASSWORD` | Runtime Basic Auth password, 12–1024 bytes; alternatively use `AUTH_HASH_FILE` |
+| `AUTH_HASH_FILE` | Absolute private hash file, mutually exclusive with `AUTH_PASSWORD` |
 | `TRUSTED_PROXY_IP` | Exact trusted proxy IP; mutually exclusive with hostname |
 | `TRUSTED_PROXY_HOST` | Unique trusted private-network proxy hostname; mutually exclusive with IP |
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | Required for native TLS |
@@ -239,23 +255,25 @@ successful provisioning to retain strict startup on future restarts. Never
 point this option at an existing archive from an older format.
 
 For browser management, supply a complete valid management configuration at
-initialization (external proxy authentication requires a trusted proxy IP or
-hostname, HTTPS origin and administrator identity). For Basic Auth,
-initialize headless then create the hash and run `configure` with the writer
-stopped, or securely provision the hash through a separate external reference.
-Do not prepopulate the empty config root for initialization. Do not expose an
-unauthenticated HTTP port. Saved settings take precedence on later starts;
-changing Compose environment variables alone does not reconfigure the archive.
+initialization (proxy authentication requires a trusted proxy IP or hostname,
+HTTPS origin and administrator identity). With `AUTH_PASSWORD`, Basic Auth
+works directly on first start. For hash-file mode, initialize headless then
+create the hash and run `configure` with the writer stopped, or provision the
+hash through a separate external reference. Do not prepopulate the empty config
+root for initialization. Do not expose an unauthenticated HTTP port. Saved
+settings take precedence on later starts, except the runtime password itself;
+changing other Compose environment variables requires stopped `configure`.
 
 For a TLS-terminating reverse proxy using Docker DNS, use the following
 Compose example and attach Podstash and the authenticated proxy to the same
 dedicated Docker network. Give the proxy the unique network alias
 `trusted-proxy`; configure it
 to reach `podstash:8080` by name, re-resolving on container replacement as
-needed. Do not add a `ports` mapping to Podstash. The proxy must perform real
-administrator authentication and overwrite the headers described above before
-external mode is safe to use. Built-in Basic Auth can instead be configured
-with its protected hash file.
+needed. Do not add a `ports` mapping to Podstash. In the Basic Auth example,
+Podstash authenticates the administrator; the proxy terminates HTTPS and must
+overwrite forwarding headers as described above. If using external mode
+instead, remove `AUTH_PASSWORD` and require real administrator authentication
+at the proxy with the configured identity header.
 
 ```yaml
 services:
@@ -278,10 +296,11 @@ services:
         bind:
           create_host_path: false
     environment:
-      MANAGEMENT_MODE: external
+      MANAGEMENT_MODE: basic
       LISTEN_ADDR: 0.0.0.0:8080
       PUBLIC_ORIGIN: https://podstash.example.invalid
       AUTH_USER: admin
+      AUTH_PASSWORD: "${PODSTASH_PASSWORD:?set PODSTASH_PASSWORD}"
       TRUSTED_PROXY_HOST: trusted-proxy
       POLL_INTERVAL: 60m
       LOG_FORMAT: json
@@ -293,8 +312,10 @@ networks:
     name: podstash-proxy
 ```
 
-The example requires an existing trusted `podstash-proxy` network, usable
-outbound HTTPS for the archive writer, and an appropriately configured proxy.
+Set `PODSTASH_PASSWORD` in your deployment environment or Portainer stack
+variables; never commit its value. The example requires an existing trusted
+`podstash-proxy` network, usable outbound HTTPS for the archive writer, and an
+appropriately configured proxy.
 Do not use a shared untrusted network or publish the backend port; hostname
 trust is not a cryptographic identity check. A DNS outage denies management
 rather than falling back to unauthenticated access. For an existing archive,

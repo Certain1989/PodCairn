@@ -256,7 +256,7 @@ jobs:
           sudo test -z "$(sudo ls -A "$root/other")"
           test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${auto[@]}" podstash:candidate manage)" = '[]'
 
-      - name: Verify Docker DNS proxy trust and revocation
+      - name: Verify Docker DNS proxy trust, revocation and Basic Auth environment provisioning
         run: |
           set -euo pipefail
           root=$(mktemp -d "$RUNNER_TEMP/proxy.XXXXXX")
@@ -271,7 +271,7 @@ jobs:
           }
           trap cleanup EXIT
           docker network create --internal "$network" >/dev/null
-          for role in target peer next; do
+          for role in target peer next basic; do
             sudo mkdir "$root/$role-config" "$root/$role-media"
             sudo chown 65534:65534 "$root/$role-config" "$root/$role-media"
             sudo chmod 0700 "$root/$role-config" "$root/$role-media"
@@ -318,6 +318,55 @@ jobs:
           wait_code "$next" 200
           test "$(request_code "$peer")" = 403
           test "$(request_code "$target")" = 403
+          docker stop --time 15 "$target" >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$target")" = 0
+          docker rm "$target" >/dev/null
+          target=""
+          # Synthetic credentials only. The Basic Auth archive needs no hash
+          # file or preliminary command; changing the runtime password on
+          # recreation must not rewrite the saved config or archive binding.
+          basic=("${base[@]}" --mount "type=bind,src=$root/basic-config,dst=/config" --mount "type=bind,src=$root/basic-media,dst=/media" \
+            -e MANAGEMENT_MODE=basic -e LISTEN_ADDR=0.0.0.0:8080 -e PUBLIC_ORIGIN=https://podstash.invalid \
+            -e AUTH_USER=synthetic -e TRUSTED_PROXY_HOST=synthetic-proxy)
+          if docker run --rm "${basic[@]}" podstash:candidate --init-if-empty; then exit 1; fi
+          sudo test -z "$(sudo ls -A "$root/basic-config")"
+          sudo test -z "$(sudo ls -A "$root/basic-media")"
+          target=$(docker run -d "${basic[@]}" -e AUTH_PASSWORD=synthetic-password-first podstash:candidate --init-if-empty)
+          basic_code() {
+            local pid
+            pid=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$target")
+            sudo nsenter --target "$(docker inspect --format '{{.State.Pid}}' "$1")" --net curl --noproxy '*' --silent --max-time 3 -o /dev/null -w '%{http_code}' \
+              -H 'Host: podstash.invalid' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 192.0.2.1' \
+              -u "synthetic:$2" "http://$pid:8080/healthz"
+          }
+          wait_basic() {
+            local code
+            for attempt in $(seq 1 20); do
+              code=$(basic_code "$1" "$2" || true)
+              if [ "$code" = "$3" ]; then return 0; fi
+              sleep 1
+            done
+            echo "Unexpected synthetic Basic Auth response: $code, expected $3" >&2
+            return 1
+          }
+          wait_basic "$next" synthetic-password-first 200
+          test "$(basic_code "$peer" synthetic-password-first)" = 403
+          test "$(basic_code "$next" synthetic-password-wrong)" = 401
+          test "$(request_code "$next")" = 401
+          saved=$(sudo sha256sum "$root/basic-config/config.json" "$root/basic-media/.podstash-private/archive-id")
+          if sudo grep -q 'synthetic-password-first' "$root/basic-config/config.json"; then exit 1; fi
+          if docker logs "$target" 2>&1 | grep 'synthetic-password-first'; then exit 1; fi
+          docker stop --time 15 "$target" >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$target")" = 0
+          docker rm "$target" >/dev/null
+          target=""
+          if docker run --rm "${basic[@]}" podstash:candidate; then exit 1; fi
+          target=$(docker run -d "${basic[@]}" -e AUTH_PASSWORD=synthetic-password-second podstash:candidate)
+          wait_basic "$next" synthetic-password-second 200
+          test "$(basic_code "$next" synthetic-password-first)" = 401
+          test "$saved" = "$(sudo sha256sum "$root/basic-config/config.json" "$root/basic-media/.podstash-private/archive-id")"
+          if sudo grep -q 'synthetic-password-second' "$root/basic-config/config.json"; then exit 1; fi
+          if docker logs "$target" 2>&1 | grep 'synthetic-password-second'; then exit 1; fi
           docker stop --time 15 "$target" >/dev/null
           test "$(docker inspect --format '{{.State.ExitCode}}' "$target")" = 0
 

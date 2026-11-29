@@ -19,6 +19,8 @@ type Config struct {
 	ManagementMode, ListenAddr, PublicOrigin                 string
 	AuthUser, AuthHashFile, TrustedProxyIP, TrustedProxyHost string
 	TLSCertFile, TLSKeyFile                                  string
+	// Runtime-only verifier; never serialized in archive settings or backups.
+	authPasswordHash *passwordHash
 }
 
 // LoadConfig reads configuration from environment variables.
@@ -37,6 +39,21 @@ func LoadConfig() Config {
 		TrustedProxyHost: os.Getenv("TRUSTED_PROXY_HOST"),
 		TLSCertFile:      os.Getenv("TLS_CERT_FILE"),
 		TLSKeyFile:       os.Getenv("TLS_KEY_FILE"),
+	}
+
+	if password := os.Getenv("AUTH_PASSWORD"); password != "" {
+		if cfg.AuthHashFile != "" {
+			fmt.Fprintln(os.Stderr, "configure only one Basic Auth credential source")
+			os.Exit(1)
+		}
+		secret := []byte(password)
+		hash, err := derivePasswordHash(secret)
+		clear(secret)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "invalid Basic Auth password")
+			os.Exit(1)
+		}
+		cfg.authPasswordHash = &hash
 	}
 
 	cfg.ListenAddr = cmp.Or(os.Getenv("LISTEN_ADDR"), "127.0.0.1:"+cfg.Port)

@@ -59,6 +59,9 @@ func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error)
 	cfg.ListenAddr = s.ListenAddr
 	cfg.PublicOrigin = s.PublicOrigin
 	cfg.AuthUser = s.AuthUser
+	// The saved hash-file reference selects file mode. Basic with no saved
+	// reference requires the runtime environment verifier on every open.
+	// Never copy the environment password or verifier into settingsFile.
 	cfg.AuthHashFile = s.AuthHashFile
 	cfg.TrustedProxyIP = s.TrustedProxyIP
 	cfg.TrustedProxyHost = s.TrustedProxyHost
@@ -135,8 +138,8 @@ func writeArchiveConfig(r *archiveRoots, cfg Config, initial bool) error {
 }
 
 // Provisioning requires operator-confirmed, mounted, empty roots. No normal
-// startup path invokes it. Start with explicit headless settings; configure a
-// protected management mode separately after creating its credentials.
+// implicit startup path invokes it. Complete management settings are validated
+// before provisioning, including the runtime-only environment credential.
 func InitializeArchive(cfg Config) (string, error) {
 	return initializeArchiveConfig(context.Background(), cfg, true)
 }

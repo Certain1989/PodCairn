@@ -44,6 +44,22 @@ func hashPassword(password []byte, salt []byte) []byte {
 	return argon2.IDKey(password, salt, 3, 64*1024, 2, 32)
 }
 
+// derivePasswordHash accepts exactly the same bounded password format for
+// stdin and environment provisioning. Only the derived verifier survives.
+func derivePasswordHash(password []byte) (passwordHash, error) {
+	var h passwordHash
+	if len(password) < 12 || len(password) > maxPasswordBytes || bytes.ContainsAny(password, "\r\n\x00") {
+		return h, errManagementConfig
+	}
+	if _, err := rand.Read(h.salt[:]); err != nil {
+		return h, errManagementConfig
+	}
+	digest := hashPassword(password, h.salt[:])
+	copy(h.digest[:], digest)
+	clear(digest)
+	return h, nil
+}
+
 func readPasswordHash(path string) (passwordHash, error) {
 	var h passwordHash
 	if !filepath.IsAbs(path) {
@@ -95,15 +111,10 @@ func SetPasswordFile(path string, r io.Reader) error {
 	if len(password) > 0 && password[len(password)-1] == '\n' {
 		password = password[:len(password)-1]
 	}
-	if len(password) < 12 || len(password) > maxPasswordBytes || strings.ContainsAny(string(password), "\r\n\x00") {
-		return errManagementConfig
+	h, err := derivePasswordHash(password)
+	if err != nil {
+		return err
 	}
-	var salt [16]byte
-	if _, err := rand.Read(salt[:]); err != nil {
-		return errManagementConfig
-	}
-	digest := hashPassword(password, salt[:])
-	defer clear(digest)
 	dir, err := openAbsoluteDir(filepath.Dir(path))
 	if err != nil {
 		return errManagementConfig
@@ -113,7 +124,7 @@ func SetPasswordFile(path string, r io.Reader) error {
 	if err != nil {
 		return errManagementConfig
 	}
-	_, writeErr := io.WriteString(f, "argon2id-v1:"+hex.EncodeToString(salt[:])+":"+hex.EncodeToString(digest)+"\n")
+	_, writeErr := io.WriteString(f, "argon2id-v1:"+hex.EncodeToString(h.salt[:])+":"+hex.EncodeToString(h.digest[:])+"\n")
 	syncErr := f.Sync()
 	closeErr := f.Close()
 	if writeErr != nil || syncErr != nil || closeErr != nil || dir.Sync() != nil {
@@ -162,6 +173,9 @@ type authGate struct {
 }
 
 func managementGate(cfg Config) (*authGate, error) {
+	if cfg.authPasswordHash != nil && (cfg.ManagementMode != "basic" || cfg.AuthHashFile != "") {
+		return nil, errManagementConfig
+	}
 	if cfg.ManagementMode == "headless" {
 		return nil, nil
 	}
@@ -205,9 +219,13 @@ func managementGate(cfg Config) (*authGate, error) {
 		return nil, errManagementConfig
 	}
 	if cfg.ManagementMode == "basic" {
-		g.password, err = readPasswordHash(cfg.AuthHashFile)
-		if err != nil {
-			return nil, err
+		if cfg.authPasswordHash != nil {
+			g.password = *cfg.authPasswordHash
+		} else {
+			g.password, err = readPasswordHash(cfg.AuthHashFile)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if _, err := rand.Read(g.cacheKey[:]); err != nil {
