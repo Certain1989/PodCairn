@@ -169,7 +169,10 @@ func openConfiguredArchive(ctx context.Context, cfg Config, requireMount bool) (
 	return openConfiguredArchiveMode(ctx, cfg, requireMount, false)
 }
 func openConfiguredArchiveMode(ctx context.Context, cfg Config, requireMount, readOnly bool) (*archiveRoots, Config, error) {
-	r, e := acquireArchiveRootsMode(ctx, cfg.ConfigDir, cfg.MediaDir, requireMount, readOnly)
+	return openConfiguredArchivePolicy(ctx, cfg, requireMount, readOnly, false)
+}
+func openConfiguredArchivePolicy(ctx context.Context, cfg Config, requireMount, readOnly, refuseJournal bool) (*archiveRoots, Config, error) {
+	r, e := acquireArchiveRootsPolicy(ctx, cfg.ConfigDir, cfg.MediaDir, requireMount, readOnly, refuseJournal)
 	if e != nil {
 		return nil, cfg, e
 	}

@@ -193,7 +193,9 @@ history or arguments. `podstash manage import` reads OPML from stdin;
 confirmed export writes credential-bearing OPML to stdout and must be
 redirected to a private destination. A failed new subscription may leave the
 old one paused; inspect its state before resuming it. Native RSS and media
-serving are disabled.
+serving are disabled. `show` returns up to 500 episode entries and, when more
+exist, a `next` cursor; pass it as `after` in a subsequent `show` for the same
+archive. The browser detail page offers the same bounded continuation.
 For a published version use an immutable verified image digest, not a moving tag.
 
 ## Integrity verification
@@ -205,7 +207,9 @@ read; it does not establish upstream correctness or decodability. Missing,
 damaged, unreadable, unstable/ambiguous, held and unchecked/stale observations
 are distinct from ownership. Cards show recorded size, not a live disk scan.
 Fresh means checked within the past seven days. Verification never repairs or
-registers a new baseline.
+registers a new baseline. Offline verification does not run inventory or
+interrupted publication recovery, and refuses to open a catalogue with a
+remaining SQLite journal. Use normal writer startup for reconciliation.
 
 The built-in optional scheduled pass is disabled by default; set `VERIFY_INTERVAL`
 to at least `24h` when initializing/configuring the stopped archive. It runs after
@@ -275,8 +279,13 @@ copied archive or changed identity is not authorization to publish or remove
 files. Approval expires after 15 minutes if not started; durable approved
 operations reconcile on restart rather than using the token again. At most two
 unresolved repair intents and 4 GiB of candidate reservations are permitted;
-upstream preparation also reserves raw scratch capacity. Preserve held staging
-evidence; do not remove it to force retries. A plan or preview is not a repair,
+upstream preparation also reserves raw scratch capacity. Ordinary failed or
+cancelled previews release their reservation only after positively identified
+private scratch is verified, cancellation is durably recorded and cleanup is
+synced. Unknown or changed evidence retains its hold and reservation. Stop
+the writer and preserve a complete protected backup for verified reconciliation
+on a separate clone; do not remove held files or edit catalogue rows to force
+retries. A plan or preview is not a repair,
 and a failed job or command does not imply that publication never started.
 
 ## OPML

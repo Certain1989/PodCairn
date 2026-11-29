@@ -1,6 +1,6 @@
 {{define "integrity"}}
 <div class="archive-integrity">
-  <p><strong>{{.Health}}</strong> · {{.Owned}} owned / {{.Eligible}} eligible catalogue episodes{{if eq .Eligible 0}} (no eligible episodes){{end}}</p>
+  <p><strong>{{.Health}}</strong> · {{.Owned}} owned / {{.Eligible}} eligible of {{.Total}} catalogue episodes{{if eq .Eligible 0}} (no eligible episodes){{end}}{{if ne .SelectionSkipped .Skipped}} · {{.SelectionSkipped}} excluded by selection{{end}}</p>
   <div class="archive-counts">
     <span>Verified <strong>{{.Verified}}</strong></span><span>Pending <strong>{{.Pending}}</strong></span>
     <span>Missing <strong>{{.Missing}}</strong></span><span>Damaged <strong>{{.Damaged}}</strong></span>

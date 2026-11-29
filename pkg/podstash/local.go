@@ -53,6 +53,7 @@ type localRequest struct {
 	Action       string `json:"action"`
 	Archive      string `json:"archive"`
 	Episode      string `json:"episode,omitempty"`
+	After        string `json:"after,omitempty"`
 	Transaction  string `json:"transaction,omitempty"`
 	Token        string `json:"confirmation_token,omitempty"`
 	RepairMode   string `json:"repair_mode,omitempty"`
@@ -76,6 +77,7 @@ type localSummary struct {
 	FilterCount   int            `json:"filter_count"`
 	DownloadAfter *time.Time     `json:"download_after,omitempty"`
 	Episodes      []EpisodeView  `json:"episodes,omitempty"`
+	Next          string         `json:"next,omitempty"`
 	Integrity     *archiveStatus `json:"integrity,omitempty"`
 }
 
@@ -118,6 +120,11 @@ func summarizeLocal(dataDir string, p PodcastMeta, detail bool) localSummary {
 // from stdin. An export requires confirmation and writes credential-bearing
 // bytes only to the deliberate output stream. All other output is redacted.
 func RunLocal(cfg Config, importOPML bool, in io.Reader, out io.Writer) error {
+	return runLocalWithMount(cfg, importOPML, in, out, true)
+}
+
+// The mount flag is false only in isolated filesystem tests.
+func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer, requireMount bool) error {
 	var req localRequest
 	var locators []string
 	if importOPML {
@@ -141,7 +148,7 @@ func RunLocal(cfg Config, importOPML bool, in io.Reader, out io.Writer) error {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	root, cfg, err := openConfiguredArchiveMode(ctx, cfg, true, req.Action == "repair-plan")
+	root, cfg, err := openConfiguredArchivePolicy(ctx, cfg, requireMount, req.Action == "repair-plan", req.Action == "verify")
 	if err != nil {
 		return err
 	}
@@ -149,8 +156,9 @@ func RunLocal(cfg Config, importOPML bool, in io.Reader, out io.Writer) error {
 	if cfg.ManagementMode != "headless" {
 		return errManagementConfig
 	}
-	// Dry-run repair must not perform inventory writes or interrupted repair recovery.
-	if req.Action == "repair-plan" {
+	// Observation-only commands never perform inventory or publication recovery.
+	// Verification may record its own observation but cannot replay a journal.
+	if req.Action == "repair-plan" || req.Action == "verify" {
 		return runCatalogueLocal(ctx, root, newCheckedClient(ctx), req, locators, out)
 	}
 	if err = inventoryRootClaims(ctx, root); err != nil {

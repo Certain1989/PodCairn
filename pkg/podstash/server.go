@@ -117,6 +117,7 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("GET /{$}", app.expensivePage(app.handleHome))
 	mux.HandleFunc("GET /add", app.handleAddPage)
 	mux.HandleFunc("GET /podcasts/{slug}", app.expensivePage(app.handlePodcast))
+	mux.HandleFunc("GET /podcasts/{slug}/episodes/after/{after}", app.expensivePage(app.catalogueDetailPage))
 	mux.HandleFunc("GET /podcasts/{slug}/cover.jpg", app.handleServeCover)
 	mux.HandleFunc("GET /jobs/{id}", app.handleJob)
 	mux.HandleFunc("GET /podcasts/{slug}/repair/{episode}", app.handleRepairPage)

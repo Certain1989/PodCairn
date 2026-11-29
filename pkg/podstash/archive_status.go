@@ -11,11 +11,11 @@ import (
 const verificationFreshness = 7 * 24 * time.Hour
 
 type archiveStatus struct {
-	Owned, Eligible, Verified, Unchecked, Stale, Pending, Missing, Damaged, Unreadable, Ambiguous, Held, Skipped int
-	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths                                  int
-	Bytes                                                                                                        int64
-	LastVerification                                                                                             time.Time
-	Health                                                                                                       string
+	Total, Owned, Eligible, SelectionSkipped, Verified, Unchecked, Stale, Pending, Missing, Damaged, Unreadable, Ambiguous, Held, Skipped int
+	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths                                                           int
+	Bytes                                                                                                                                 int64
+	LastVerification                                                                                                                      time.Time
+	Health                                                                                                                                string
 }
 
 // The same exclusive bucket expression drives detail and aggregate status.
@@ -39,18 +39,21 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	var a archiveStatus
 	cutoff := now.Add(-verificationFreshness).UTC().Format(time.RFC3339Nano)
 	until := now.UTC().Format(time.RFC3339Nano)
-	rows, e := conn.QueryContext(ctx, `SELECT bucket,count(*),coalesce(sum(owned),0),coalesce(sum(bytes),0) FROM (SELECT `+integrityBucket+` AS bucket,e.phase='archived' AS owned,CASE WHEN e.phase='archived' THEN coalesce(e.final_size,0) ELSE 0 END AS bytes`+integrityFrom+`) GROUP BY bucket`, cutoff, until, id)
+	rows, e := conn.QueryContext(ctx, `SELECT bucket,count(*),coalesce(sum(owned),0),coalesce(sum(eligible),0),coalesce(sum(bytes),0) FROM (SELECT `+integrityBucket+` AS bucket,e.phase='archived' AS owned,e.phase!='skipped' AS eligible,CASE WHEN e.phase='archived' THEN coalesce(e.final_size,0) ELSE 0 END AS bytes`+integrityFrom+`) GROUP BY bucket`, cutoff, until, id)
 	if e != nil {
 		return a, e
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var bucket string
-		var n, owned int
+		var n, owned, eligible int
 		var size int64
-		if e = rows.Scan(&bucket, &n, &owned, &size); e != nil {
+		if e = rows.Scan(&bucket, &n, &owned, &eligible, &size); e != nil {
 			return a, e
 		}
+		a.Total += n
+		a.Eligible += eligible
+		a.SelectionSkipped += n - eligible
 		a.Owned += owned
 		a.Bytes += size
 		switch bucket {
@@ -77,9 +80,6 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		default:
 			return a, errCatalogue
 		}
-		if bucket != "Skipped" {
-			a.Eligible += n
-		}
 	}
 	if e = rows.Err(); e != nil {
 		return a, e
@@ -88,7 +88,7 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		return a, e
 	}
 	var last string
-	e = conn.QueryRowContext(ctx, `SELECT coalesce(max(checked_at),''),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase='published_cleanup'),0),coalesce(sum(i.held_reason IS NOT NULL),0)`+integrityFrom, id).Scan(&last, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld)
+	e = conn.QueryRowContext(ctx, `SELECT coalesce(max(checked_at),''),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase IN ('published_cleanup','repair_cancel_cleanup')),0),coalesce(sum(i.held_reason IS NOT NULL),0)`+integrityFrom, id).Scan(&last, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld)
 	if e != nil {
 		return a, e
 	}

@@ -50,6 +50,8 @@ type PodcastDetailView struct {
 	Meta                                               PodcastMeta
 	TotalEpisodes, DownloadedEpisodes, SkippedEpisodes int
 	Episodes                                           []EpisodeView
+	Next                                               string
+	OlderPage                                          bool
 	Integrity                                          *archiveStatus
 }
 type HomeData struct {

@@ -238,6 +238,9 @@ func acquireArchiveRoots(ctx context.Context, configPath, mediaPath string, requ
 	return acquireArchiveRootsMode(ctx, configPath, mediaPath, requireMount, false)
 }
 func acquireArchiveRootsMode(ctx context.Context, configPath, mediaPath string, requireMount, readOnly bool) (*archiveRoots, error) {
+	return acquireArchiveRootsPolicy(ctx, configPath, mediaPath, requireMount, readOnly, false)
+}
+func acquireArchiveRootsPolicy(ctx context.Context, configPath, mediaPath string, requireMount, readOnly, refuseJournal bool) (*archiveRoots, error) {
 	r, err := openDistinctRoots(configPath, mediaPath, requireMount)
 	if err != nil {
 		return nil, err
@@ -256,6 +259,11 @@ func acquireArchiveRootsMode(ctx context.Context, configPath, mediaPath string, 
 	r.id, err = readArchiveID(r.private)
 	if err != nil {
 		return fail(err)
+	}
+	// Both archive locks are held. Refuse even a cold journal for observation-only
+	// verification; normal writer recovery remains unchanged.
+	if refuseJournal && pathExistsAt(r.config, catalogueName+"-journal") {
+		return fail(errCatalogue)
 	}
 	r.catalogue, err = openCatalogueMode(ctx, r.config, r.id, false, readOnly)
 	if err != nil {

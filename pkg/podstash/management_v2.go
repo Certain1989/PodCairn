@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -14,11 +15,21 @@ type catalogueSummary struct {
 	meta                                    PodcastMeta
 	total, archived, skipped, pending, held int
 	rows                                    []EpisodeView
+	next                                    string
 	integrity                               archiveStatus
 }
 
 func summarizeCatalogue(ctx context.Context, c *catalogue, id string, detail bool) (catalogueSummary, error) {
+	return summarizeCataloguePage(ctx, c, id, detail, "")
+}
+
+const episodePageSize = 500
+
+func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail bool, after string) (catalogueSummary, error) {
 	var s catalogueSummary
+	if after != "" && (!detail || !validRootBinding(after)) {
+		return s, errSettings
+	}
 	e := c.read(ctx, func(conn *sql.Conn) error {
 		var e error
 		s.meta, e = catalogueMeta(ctx, conn, id)
@@ -34,25 +45,46 @@ func summarizeCatalogue(ctx context.Context, c *catalogue, id string, detail boo
 			return e
 		}
 		a := s.integrity
-		s.total = a.Eligible + a.Skipped
+		s.total = a.Total
 		s.archived = a.Owned
-		s.skipped = a.Skipped
+		s.skipped = a.SelectionSkipped
 		s.pending = a.Pending
 		s.held = a.Held + a.Ambiguous + a.Unreadable
 		if !detail {
 			return nil
 		}
-		rows, e := conn.QueryContext(ctx, `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),`+integrityBucket+integrityFrom+` ORDER BY e.published DESC,e.episode_id LIMIT 500`, now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id)
+		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),` + integrityBucket + integrityFrom
+		args := []any{now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id}
+		if after != "" {
+			var date string
+			if e := conn.QueryRowContext(ctx, `SELECT coalesce(published,'') FROM episodes WHERE podcast_id=? AND episode_id=?`, id, after).Scan(&date); e != nil {
+				if errors.Is(e, sql.ErrNoRows) {
+					return errSettings
+				}
+				return e
+			}
+			query += ` AND (coalesce(e.published,'')<? OR (coalesce(e.published,'')=? AND e.episode_id>?))`
+			args = append(args, date, date, after)
+		}
+		query += ` ORDER BY coalesce(e.published,'') DESC,e.episode_id LIMIT ?`
+		args = append(args, episodePageSize+1)
+		rows, e := conn.QueryContext(ctx, query, args...)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
+		var last string
 		for rows.Next() {
+			if len(s.rows) == episodePageSize {
+				s.next = last
+				break
+			}
 			var episode, title, date, phase, checked, intent, hold, bucket string
 			var size int64
 			if e = rows.Scan(&episode, &title, &date, &phase, &size, &checked, &intent, &hold, &bucket); e != nil {
 				return e
 			}
+			last = episode
 			t, _ := time.Parse(time.RFC3339Nano, date)
 			c, _ := time.Parse(time.RFC3339Nano, checked)
 			v := EpisodeView{Title: episodeLabel(&s.meta, &EpisodeEntry{Title: title}), State: bucket, PubDate: t, FileSize: size, CheckedAt: c}
@@ -64,7 +96,7 @@ func summarizeCatalogue(ctx context.Context, c *catalogue, id string, detail boo
 				v.RepairState = "Repair preview"
 			case "repair_approved", "repair_exchanged":
 				v.RepairState = "Repair pending"
-			case "published_cleanup":
+			case "published_cleanup", "repair_cancel_cleanup":
 				v.RepairState = "Cleanup pending"
 			case "acquiring", "prepared":
 				v.RepairState = "Acquisition incomplete"
@@ -100,17 +132,28 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 	}
 	app.render(w, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views})
 }
+func (app *App) catalogueDetailPage(w http.ResponseWriter, r *http.Request) {
+	if app.Roots == nil {
+		http.NotFound(w, r)
+		return
+	}
+	app.catalogueDetail(w, r)
+}
 func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 	id, ok := app.resolve(w, r)
 	if !ok {
 		return
 	}
-	s, e := summarizeCatalogue(r.Context(), app.Roots.catalogue, id, true)
+	s, e := summarizeCataloguePage(r.Context(), app.Roots.catalogue, id, true, r.PathValue("after"))
+	if errors.Is(e, errSettings) {
+		http.Error(w, "invalid episode cursor", 400)
+		return
+	}
 	if e != nil {
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
-	app.render(w, "podcast.html", PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Integrity: &s.integrity})
+	app.render(w, "podcast.html", PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity})
 }
 func buildCatalogueOPML(ctx context.Context, c *catalogue) ([]byte, error) {
 	ids, e := catalogueIDs(ctx, c)
@@ -155,8 +198,12 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		return encode(map[string]any{"completed": len(locators), "status": "complete"})
 	}
 	summary := func(id string, detail bool) (localSummary, error) {
-		s, e := summarizeCatalogue(ctx, r.catalogue, id, detail)
-		return localSummary{ID: publicID(id), Title: podcastLabel(&s.meta), Paused: s.meta.Paused, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Integrity: &s.integrity}, e
+		after := ""
+		if detail {
+			after = req.After
+		}
+		s, e := summarizeCataloguePage(ctx, r.catalogue, id, detail, after)
+		return localSummary{ID: publicID(id), Title: podcastLabel(&s.meta), Paused: s.meta.Paused, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Next: s.next, Integrity: &s.integrity}, e
 	}
 	switch req.Action {
 	case "list":

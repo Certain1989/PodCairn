@@ -63,7 +63,7 @@
   </form>
 </details>
 
-<h2 id="episodes">Episodes</h2><p>Showing up to 500 latest entries. Select Repair to examine an owned path before preparing a candidate.</p>
+<h2 id="episodes">Episodes</h2><p>Showing up to 500 entries per page. Select Repair to examine an owned path before preparing a candidate.</p>
 {{if .Episodes}}
 <div class="table episode-table" role="region" aria-label="Episode list" tabindex="0">
   <table>
@@ -91,6 +91,7 @@
     </tbody>
   </table>
 </div>
+{{if or .Next .OlderPage}}<p>{{if .Next}}<a href="/podcasts/{{.Meta.Slug}}/episodes/after/{{.Next}}#episodes">Older episodes</a>{{end}}{{if and .Next .OlderPage}} · {{end}}{{if .OlderPage}}<a href="/podcasts/{{.Meta.Slug}}#episodes">Latest episodes</a>{{end}}</p>{{end}}
 {{else}}
 <p>No episodes yet. Try refreshing the feed.</p>
 {{end}}

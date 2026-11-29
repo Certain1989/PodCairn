@@ -49,7 +49,7 @@ func inspectIntentFile(dir *os.File, name string) (*intentFile, error) {
 		_ = f.Close()
 		return nil, errUnsafePath
 	}
-	return &intentFile{f, intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(s.Dev), 10), strconv.FormatUint(s.Ino, 10)}, s.Size, uint64(s.Nlink), s.Mode & 0777}, nil
+	return &intentFile{f, intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(s.Dev), 10), strconv.FormatUint(s.Ino, 10)}, s.Size, uint64(s.Nlink), s.Mode & 07777}, nil
 }
 func (f *intentFile) close() {
 	if f != nil {
@@ -61,7 +61,11 @@ func (f *intentFile) matches(id intentIdentity) bool { return f != nil && id.ino
 // Bounded streaming digest, with before/after identity and metadata checks.
 // No ownership decision is based on digest alone.
 func digestIntentFile(ctx context.Context, f *intentFile) (string, error) {
-	if f == nil || f.size < 0 || f.size > maxEpisodeBytes {
+	return digestIntentFileBounded(ctx, f, maxEpisodeBytes)
+}
+
+func digestIntentFileBounded(ctx context.Context, f *intentFile, limit int64) (string, error) {
+	if f == nil || f.size < 0 || f.size > limit {
 		return "", errMediaHeld
 	}
 	var a, b unix.Stat_t

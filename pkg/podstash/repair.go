@@ -258,6 +258,30 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 	if !validRepairAuthority(authority) || !validRepairMode(mode) || sourceKind != "backup" && sourceKind != "upstream" || sourceKind == "backup" && repairReplacement(mode) {
 		return report, errSettings
 	}
+	// Reserve disk before taking the podcast job lock. Re-read the exact
+	// target under that lock so admission cannot authorize a stale baseline.
+	initial, e := loadRepairTarget(ctx, r.catalogue, podcast, episode)
+	if e != nil {
+		return report, e
+	}
+	if initial.held || initial.size <= 0 || initial.size > maxEpisodeBytes {
+		return report, errRepairHeld
+	}
+	reserved, disk := initial.size, initial.size
+	if sourceKind == "upstream" {
+		reserved = maxEpisodeBytes
+		disk = 2*maxEpisodeBytes + 1
+	}
+	release, e := reserveSharedDisk(r.staging, disk)
+	if e != nil {
+		return report, e
+	}
+	defer release()
+	configRelease, e := reserveSharedDisk(r.config, 64<<20)
+	if e != nil {
+		return report, e
+	}
+	defer configRelease()
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
 		return report, errWriterBusy
@@ -266,6 +290,9 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 	v, e := loadRepairTarget(ctx, r.catalogue, podcast, episode)
 	if e != nil {
 		return report, e
+	}
+	if v != initial {
+		return report, errRepairHeld
 	}
 	report = repairReport{Episode: episode, Path: v.folder + "/" + v.name, Expected: v.hash, Size: v.size, Status: "held", Source: sourceKind, Mode: mode}
 	d, old, status, e := observeRepairTarget(ctx, r, v, mode, qualify)
@@ -287,8 +314,6 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 	var bs unix.Stat_t
 	var source string
 	var job catalogueJob
-	reserved := v.size
-	disk := v.size
 	if sourceKind == "backup" {
 		bd, bs, source, e = repairBackupEntry(ctx, r, root, v)
 		if e != nil {
@@ -306,19 +331,7 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		if job.generation != v.generation {
 			return report, errRepairHeld
 		}
-		reserved = maxEpisodeBytes
-		disk = 2 * maxEpisodeBytes
 	}
-	release, e := reserveSharedDisk(r.staging, disk)
-	if e != nil {
-		return report, e
-	}
-	defer release()
-	configRelease, e := reserveSharedDisk(r.config, 64<<20)
-	if e != nil {
-		return report, e
-	}
-	defer configRelease()
 	id, e := randomName("")
 	if e != nil {
 		return report, e
@@ -352,14 +365,16 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 	defer func() {
 		if result != nil {
 			// A failed candidate never grants publication authority. Resolve an
-			// empty reservation, or persist a conservative hold for uncertain scratch.
-			if fault == nil && ctx.Err() == nil {
-				current, check := loadRepair(ctx, r.catalogue, id)
+			// positively owned private partial, or hold uncertain scratch.
+			if fault == nil && !r.catalogue.recoveryRequired() {
+				cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), verificationTimeout)
+				defer stop()
+				current, check := loadRepair(cleanupCtx, r.catalogue, id)
 				if check == nil && current.phase == "repair_preview" && current.hold == "" && current.hash == "" {
-					if cancelRepairPreview(ctx, r, current) == nil {
+					if beginRepairCancellation(cleanupCtx, r, current, true, nil) == nil {
 						return
 					}
-					current, check = loadRepair(ctx, r.catalogue, id)
+					current, check = loadRepair(cleanupCtx, r.catalogue, id)
 					if check == nil && current.hold != "" {
 						return
 					}
@@ -656,6 +671,11 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 	if !validRootBinding(id) || !validRootBinding(token) {
 		return errSettings
 	}
+	configRelease, e := reserveSharedDisk(r.config, 64<<20)
+	if e != nil {
+		return e
+	}
+	defer configRelease()
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
 		return errWriterBusy
@@ -680,11 +700,6 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 			return errRepairHeld
 		}
 	}
-	configRelease, e := reserveSharedDisk(r.config, 64<<20)
-	if e != nil {
-		return e
-	}
-	defer configRelease()
 	d, _, e := repairTargetDir(ctx, r, v.folder, v.parent)
 	if e != nil {
 		return e
@@ -731,44 +746,6 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 	return finishExactRepair(ctx, r, id, qualify, fault)
 }
 
-// Before approval, only a verified single-link transaction-owned candidate
-// can be discarded. Partial/unrecorded evidence is held, never guessed away.
-func cancelRepairPreview(ctx context.Context, r *archiveRoots, v repairIntent) error {
-	if v.phase != "repair_preview" || v.hold != "" || !validRepairMode(v.mode) || v.stage != v.id+".mp3" {
-		return errRepairHeld
-	}
-	raw, e := inspectIntentFile(r.staging, v.id+".raw")
-	defer raw.close()
-	if e != nil || raw != nil || v.rawID.inode != "" {
-		return holdRepair(ctx, r, v.id, "repair-raw-uncertain")
-	}
-	s, e := inspectIntentFile(r.staging, v.stage)
-	if e != nil {
-		return holdRepair(ctx, r, v.id, "repair-preview-unreadable")
-	}
-	defer s.close()
-	if s == nil && v.stageID.inode == "" && v.hash == "" { // no exclusive create reached
-	} else if s == nil || v.hash == "" || !validRepairFile(ctx, s, v.stageID, v.hash, v.size, 1) {
-		return holdRepair(ctx, r, v.id, "repair-preview-uncertain")
-	} else {
-		cur, e := inspectIntentFile(r.staging, v.stage)
-		if e != nil || !validRepairFile(ctx, cur, v.stageID, v.hash, v.size, 1) {
-			cur.close()
-			return holdRepair(ctx, r, v.id, "repair-preview-cleanup-changed")
-		}
-		cur.close()
-		if e = unix.Unlinkat(int(r.staging.Fd()), v.stage, 0); e != nil {
-			return holdRepair(ctx, r, v.id, "repair-preview-cleanup-failed")
-		}
-	}
-	if e = r.staging.Sync(); e != nil {
-		return e
-	}
-	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='repair' AND phase='repair_preview' AND held_reason IS NULL`, v.id))
-	})
-}
-
 func recoverRepair(ctx context.Context, r *archiveRoots, id string) error {
 	return recoverRepairWithQualification(ctx, r, id, qualifiedRepairExchange)
 }
@@ -781,6 +758,9 @@ func recoverRepairWithQualification(ctx context.Context, r *archiveRoots, id str
 	}
 	if v.hold != "" {
 		return nil
+	}
+	if v.phase == "repair_cancel_cleanup" {
+		return finishRepairCancellation(ctx, r, v, nil)
 	}
 	if v.phase == "repair_preview" {
 		if v.hash == "" && v.token == "" && v.expires == "" {
