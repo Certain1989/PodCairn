@@ -59,6 +59,21 @@ func TestBrowserRepairReplacement(t *testing.T) {
 	}
 	var before, after bytes.Buffer
 	catMust(t, exportLogical(ctx, r.catalogue, &before))
+	// Keep the episode table independently keyboard-scrollable and settings
+	// inputs labelled; rendering does not authorize any repair operation.
+	detail := get("/podcasts/"+publicID(testPodcastID), session)
+	expect(detail, 200)
+	for _, markup := range []string{
+		`class="table episode-table" role="region" aria-label="Episode list" tabindex="0"`,
+		`<label for="source-url">`, `<input id="source-url"`,
+		`<label for="source-mode">`, `<select id="source-mode"`,
+		`aria-label="Download episodes published after"`,
+		`aria-label="Skip pattern regular expression"`,
+	} {
+		if !strings.Contains(detail.Body.String(), markup) {
+			t.Fatalf("episode view lacks accessibility markup: %s", markup)
+		}
+	}
 	expect(get(scope, session), 200)
 	expect(get(scope+"/plan", session), 405)
 	expect(post("plan", testSession{session.cookie, "invalid"}, url.Values{"source": {"upstream"}, "mode": {"missing-exact"}}), 403)

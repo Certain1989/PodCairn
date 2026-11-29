@@ -1,7 +1,7 @@
 {{define "title"}}{{.Meta.Title}} — podstash{{end}}
 
 {{define "content"}}
-<div class="hstack gap-4 items-start mb-4">
+<div class="hstack gap-4 items-start mb-4 podcast-heading">
   <img src="/podcasts/{{.Meta.Slug}}/cover.jpg" alt="{{.Meta.Title}} cover" style="width:120px;height:120px;object-fit:cover;border-radius:6px;flex-shrink:0">
   <div style="min-width:0">
     <h1 style="margin-top:0">{{.Meta.Title}}</h1>
@@ -24,7 +24,7 @@
     <button type="submit" data-variant="secondary" class="small">{{if .Meta.Paused}}Unpause{{else}}Pause{{end}}</button>
   </form>
 </div>
-<details id="settings"><summary>Change private feed locator</summary><p>Rotation keeps this archive and holds old pending entries until corroborated by the new source. A new subscription pauses this archive and creates a distinct folder.</p><form method="POST" action="/podcasts/{{.Meta.Slug}}/source"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="url" name="url" required><select name="mode"><option value="rotate">Rotate existing source</option><option value="new">New subscription</option></select><label><input type="checkbox" name="confirm" value="yes" required>Confirm source change</label><button type="submit">Save</button></form></details>
+<details id="settings"><summary>Change private feed locator</summary><p>Rotation keeps this archive and holds old pending entries until corroborated by the new source. A new subscription pauses this archive and creates a distinct folder.</p><form method="POST" action="/podcasts/{{.Meta.Slug}}/source"><input type="hidden" name="csrf" value="{{$.CSRF}}"><label for="source-url">New private feed locator</label><input id="source-url" type="url" name="url" required><label for="source-mode">Source change mode</label><select id="source-mode" name="mode"><option value="rotate">Rotate existing source</option><option value="new">New subscription</option></select><label><input type="checkbox" name="confirm" value="yes" required>Confirm source change</label><button type="submit">Save</button></form></details>
 <details class="mb-4">
   <summary>Filters</summary>
 
@@ -32,7 +32,7 @@
   <p class="text-lighter">Only download episodes published after this date. Leave empty to download all.</p>
   <form method="POST" action="/podcasts/{{.Meta.Slug}}/download-after"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <fieldset class="group">
-      <input type="date" name="date" value="{{formatDateValue .Meta.DownloadAfter}}">
+      <input type="date" name="date" aria-label="Download episodes published after" value="{{formatDateValue .Meta.DownloadAfter}}">
       <button type="submit">Set</button>
       {{if .Meta.DownloadAfter}}
       <button type="submit" name="clear" value="1" data-variant="secondary">Clear</button>
@@ -57,7 +57,7 @@
   {{end}}
   <form method="POST" action="/podcasts/{{.Meta.Slug}}/skip"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <fieldset class="group">
-      <input type="text" name="pattern" placeholder="(?i)best\s+of" required>
+      <input type="text" name="pattern" aria-label="Skip pattern regular expression" placeholder="(?i)best\s+of" required>
       <button type="submit">Add</button>
     </fieldset>
   </form>
@@ -65,7 +65,7 @@
 
 <h2 id="episodes">Episodes</h2><p>Showing up to 500 latest entries. Select Repair to examine an owned path before preparing a candidate.</p>
 {{if .Episodes}}
-<div class="table">
+<div class="table episode-table" role="region" aria-label="Episode list" tabindex="0">
   <table>
     <thead>
       <tr>
