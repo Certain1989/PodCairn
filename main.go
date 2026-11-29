@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"github.com/Certain1989/podcairn/pkg/podcairn"
+	"github.com/Certain1989/PodCairn/pkg/podcairn"
 	"os"
 )
 

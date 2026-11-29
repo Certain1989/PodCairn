@@ -12,7 +12,7 @@ spec = importlib.util.spec_from_file_location("inspect_oci", Path(__file__).with
 oci = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(oci)
 REV = "1" * 40
-ORIGIN = "https://github.com/example/podcairn"
+ORIGIN = "https://github.com/example/PodCairn"
 STAMP = "2026-01-01T00:00:00Z"
 PASSWD = b"nobody:x:65534:65534:nobody:/:/sbin/nologin\n"
 CA = b"synthetic CA"
@@ -222,6 +222,11 @@ class Inspection(unittest.TestCase):
         index = archive(self.path, self.root)
         with self.assertRaises(ValueError):
             oci.inspect(self.path, index, REV, self.root, origin="https://github.com/example/other")
+
+    def test_wrong_origin_case(self):
+        index = archive(self.path, self.root)
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root, origin="https://github.com/example/podcairn")
 
     def test_malformed_provenance(self):
         index = archive(self.path, self.root, malformed=True)

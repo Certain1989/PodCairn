@@ -1,4 +1,4 @@
-module github.com/Certain1989/podcairn
+module github.com/Certain1989/PodCairn
 
 go 1.27.0
 

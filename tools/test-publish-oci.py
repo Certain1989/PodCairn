@@ -34,6 +34,7 @@ def counter(name):
 if tool == "python3":
     if args[0:2] == ["-B", "tools/inspect-oci.py"]:
         assert Path(args[2]).read_bytes() == b"synthetic archive"
+        assert args[-2:] == ["--origin", "https://github.com/example/PodCairn"]
         for arch in ("amd64", "arm64"):
             print(arch, "manifest", "sha256:" + "1" * 64, "config", "sha256:" + "2" * 64, "binary", "sha256:" + "3" * 64, "CA", "sha256:" + "4" * 64)
     elif args[0:2] == ["-B", "tools/release-scan-evidence.py"]:
@@ -52,7 +53,7 @@ elif tool == "git":
     elif args[0] == "status":
         pass
     elif args[0] == "remote":
-        print("https://github.com/example/podcairn")
+        print("https://github.com/example/PodCairn")
     elif args[0] == "ls-remote":
         n = counter("refs")
         print(rev + "\trefs/heads/main")
@@ -65,6 +66,7 @@ elif tool == "skopeo":
     elif args[0] == "inspect":
         target = args[-1]
         if target.startswith("docker://"):
+            assert target == "docker://ghcr.io/example/podcairn:v1.0.0"
             if (root / "published").exists():
                 sys.stdout.buffer.write(b"synthetic index")
             else:
@@ -83,6 +85,7 @@ elif tool == "skopeo":
     elif args[0] == "copy":
         src, dst = args[-2:]
         if dst.startswith("docker://"):
+            assert dst == "docker://ghcr.io/example/podcairn:v1.0.0"
             assert src.startswith("oci:") and src.endswith("/layout:verified")
             assert Path(src.removeprefix("oci:").removesuffix(":verified")).is_dir()
             (root / "published").write_text(src)

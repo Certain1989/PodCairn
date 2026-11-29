@@ -2,6 +2,8 @@
 
 **Autonomous podcast archiving.**
 
+[Source repository](https://github.com/Certain1989/PodCairn).
+
 Derived from [Podstash by Lucas Roesler](https://github.com/lucasroesler/podstash), distributed under the original MIT licence.
 
 A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store them on disk. Media remains in ordinary files; the private catalogue is an embedded SQLite database.
