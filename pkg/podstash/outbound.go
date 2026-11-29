@@ -172,6 +172,9 @@ func (c *checkedClient) Do(req *http.Request) (*http.Response, error) {
 }
 
 func (c *checkedClient) do(req *http.Request, total time.Duration) (*http.Response, error) {
+	return c.doScoped(req, total, FeedValidators{})
+}
+func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validators FeedValidators) (*http.Response, error) {
 	if req.Method != http.MethodGet || validateLocator(req.URL) != nil {
 		return nil, errOutboundPolicy
 	}
@@ -194,8 +197,16 @@ func (c *checkedClient) do(req *http.Request, total time.Duration) (*http.Respon
 	req.Host = ""
 	// Construct requests from the URL and purpose, not caller-controlled headers.
 	req.Header = make(http.Header)
-	// The legacy store cannot durably scope validators to the effective URL.
-	// All production feed requests are therefore unconditional.
+	// Only the catalogue caller can supply previously committed direct-scope
+	// validators. checkedRedirect strips them on every redirect.
+	if total == 2*time.Minute {
+		if v := boundedValidator(validators.ETag); v != "" {
+			req.Header.Set("If-None-Match", v)
+		}
+		if v := usableLastModified(validators.LastModified, req.URL.String()); v != "" {
+			req.Header.Set("If-Modified-Since", v)
+		}
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		cancel()
@@ -204,7 +215,7 @@ func (c *checkedClient) do(req *http.Request, total time.Duration) (*http.Respon
 		}
 		return nil, errOutboundFetch
 	}
-	resp.Body = &boundedBody{ReadCloser: resp.Body, cancel: cancel, remaining: wireMax, release: release, idle: 30 * time.Second}
+	resp.Body = &boundedBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, remaining: wireMax, release: release, idle: 30 * time.Second}
 	return resp, nil
 }
 
@@ -212,6 +223,7 @@ func (c *checkedClient) do(req *http.Request, total time.Duration) (*http.Respon
 // Closing a body releases its request context on every exit path.
 type boundedBody struct {
 	io.ReadCloser
+	ctx             context.Context
 	cancel          context.CancelFunc
 	remaining, used int64
 	release         func(int64)
@@ -229,10 +241,12 @@ func (b *boundedBody) Read(p []byte) (int, error) {
 	}
 	timer := time.AfterFunc(b.idle, b.cancel)
 	n, err := b.ReadCloser.Read(p)
-	timer.Stop()
+	expired := !timer.Stop()
 	b.used += int64(n)
 	b.remaining -= int64(n)
-	if err != nil && err != io.EOF {
+	// Cancellation can make the peer close cleanly before the transport
+	// reports the context error. EOF in that case is not a complete body.
+	if expired || b.ctx.Err() != nil || err != nil && err != io.EOF {
 		return n, errBodyRead
 	}
 	return n, err

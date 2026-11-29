@@ -30,12 +30,12 @@ type passBudget struct {
 
 func newPassBudget(dataDir string) *passBudget { return &passBudget{dataDir: dataDir} }
 
-// One process owns one legacy root. All media, cover and JSON reservations
-// use the same ledger, including concurrent management writes. Actual free
+// All allocations on one underlying device share a ledger, even through
+// distinct bind mounts. Independent devices do not compete. Actual free
 // space includes previous orphan/temp files; no eviction or cleanup by guess.
 type diskLedger struct {
 	sync.Mutex
-	reserved int64
+	reserved map[uint64]int64
 }
 
 var sharedDisk diskLedger
@@ -52,20 +52,39 @@ func diskFits(avail, total, reserved, n int64) bool {
 	return n > 0 && total >= avail && avail >= floor && reserved <= avail-floor && n <= avail-floor-reserved
 }
 func reserveSharedDisk(d *os.File, n int64) (func(), error) {
-	return sharedDisk.reserve(func() (int64, int64, error) { return availableDisk(d) }, n)
+	var st unix.Stat_t
+	if unix.Fstat(int(d.Fd()), &st) != nil {
+		return nil, errBudget
+	}
+	return sharedDisk.reserveDevice(uint64(st.Dev), func() (int64, int64, error) { return availableDisk(d) }, n)
 }
 func (l *diskLedger) reserve(space diskSpace, n int64) (func(), error) {
+	return l.reserveDevice(0, space, n)
+}
+func (l *diskLedger) reserveDevice(device uint64, space diskSpace, n int64) (func(), error) {
 	if !l.TryLock() {
 		return nil, errBudget
 	}
 	defer l.Unlock()
 	avail, total, err := space()
-	if err != nil || !diskFits(avail, total, l.reserved, n) {
+	if err != nil || !diskFits(avail, total, l.reserved[device], n) {
 		return nil, errBudget
 	}
-	l.reserved += n
+	if l.reserved == nil {
+		l.reserved = make(map[uint64]int64)
+	}
+	l.reserved[device] += n
 	var once sync.Once
-	return func() { once.Do(func() { l.Lock(); l.reserved -= n; l.Unlock() }) }, nil
+	return func() {
+		once.Do(func() {
+			l.Lock()
+			l.reserved[device] -= n
+			if l.reserved[device] == 0 {
+				delete(l.reserved, device)
+			}
+			l.Unlock()
+		})
+	}, nil
 }
 
 func (b *passBudget) attempt() bool {

@@ -39,48 +39,38 @@ Follow the Go conventions in @conventions/go.md
 
 Single Go package (`pkg/podstash/`) with a thin `main.go` entry point.
 
-**Core flow:** `main.go` → `LoadConfig()` → `Run(cfg)` which sets up the HTTP server, routes, and a background poller that refreshes feeds and downloads episodes on a configurable interval.
+**Core flow:** `main.go` → explicit `init-archive` for empty mounts, then
+`Run(cfg)` opens the existing bound catalogue, reconciles intents, and starts
+the scheduler and optional authenticated management. There is no old-format
+import or automatic reinitialization of missing state.
 
 **Key files:**
-- `server.go` — HTTP server setup, routing, graceful shutdown, background polling
-- `handlers.go` — All HTTP handlers (add/delete/refresh podcasts, OPML import/export, etc.)
-- `feed.go` — RSS feed fetching and XML parsing (handles iTunes namespace, XML 1.1)
-- `download.go` — Episode downloading with bounded concurrency (semaphore), atomic writes
-- `store.go` — Filesystem persistence (JSON meta/index files), per-podcast mutexes, slugification
-- `tags.go` — ID3v2 MP3 tagging
-- `opml.go` — OPML import/export
-- `config.go` — Configuration from environment variables
-- `templates.go` — HTML template loading and helpers
+- `archive_roots.go`, `archive_config.go` — separate mounted roots, locks, configuration and archive binding
+- `catalogue.go`, `catalogue_v2.sql` — private SQLite catalogue, schema and transactions
+- `feed_v2.go`, `runtime_v2.go` — accepted feed snapshots, stable identities, scheduler and source generations
+- `acquisition_v2.go`, `ingest_v2.go` — durable acquisition, no-replace publication and restart recovery
+- `backup_v2.go`, `logical_export.go`, `inventory.go` — coordinated native backup/restore
+- `server.go`, `handlers.go`, `management_v2.go`, `local.go` — protected management and headless commands
+- `outbound.go`, `budget.go`, `tags.go`, `privacy.go` — checked transport, limits and metadata handling
 
-**Data layout on disk:**
-```
-$DATA_DIR/podcasts/{slug}/
-  .podstash.meta.json    # Podcast metadata (feed URL, title, skip patterns, etc.)
-  .podstash.index.json   # Episode index (GUIDs, download status, filenames)
-  cover.jpg              # Cover art
-  2024-03-15-title.mp3   # Downloaded episodes
-```
+**Data layout:** see README.md for `/config` and `/media`, including the private
+catalogue and media-side staging subtree. Never overwrite existing archive
+bytes or adopt unknown files. Keep the archive consumer mount read-only and
+independently mask private staging. Transactions must not span network or
+media work. Preserve bounded admission and short publication exclusion.
 
-**Concurrency patterns:**
-- Per-podcast mutexes for file writes (in `store.go`)
-- Semaphore-bounded download workers
-- Atomic file writes via temp file + rename
-
-**Testing:** Table-driven tests, `t.TempDir()` for isolation, `HTTPClient` interface for mocking HTTP. Test fixtures live in `pkg/podstash/testdata/`.
+**Testing:** Table-driven tests, `t.TempDir()` for isolation, `HTTPClient`
+interface for mocking HTTP, synthetic fixtures only. Validate the full
+regression suite and race detector; container smoke uses separate mounts.
 
 ## Configuration
 
-All via environment variables, loaded once in `config.go`:
-
-| Variable           | Default | Description                     |
-| ------------------ | ------- | ------------------------------- |
-| `DATA_DIR`         | `/data` | Root directory for podcast data |
-| `PORT`             | `8080`  | HTTP listen port                |
-| `POLL_INTERVAL`    | `60m`   | Feed refresh interval           |
-| `DOWNLOAD_WORKERS` | `2`     | Max concurrent downloads        |
-| `HTTP_TIMEOUT`     | `2m`    | HTTP request timeout            |
-| `LOG_FORMAT`       | `text`  | `text` or `json`                |
+See README.md for explicit initialization, persisted configuration, management
+security and supported environment settings. No `DATA_DIR` compatibility
+mode. Missing or inconsistent catalogue state must fail closed.
 
 ## Dependencies
 
-Minimal: `github.com/bogem/id3v2/v2` for MP3 tagging, `golang.org/x/text` for Unicode normalization. Go 1.26+ (pinned development and CI toolchain Go 1.27.4).
+Use the locked Go modules and pinned Go 1.27.4 development/CI toolchain.
+Embedded SQLite, password hashing, ID3v2 tags, and filesystem/name checks use
+qualified dependencies. Prefer the standard library for new work.

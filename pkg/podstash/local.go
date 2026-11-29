@@ -112,9 +112,6 @@ func summarizeLocal(dataDir string, p PodcastMeta, detail bool) localSummary {
 // from stdin. An export requires confirmation and writes credential-bearing
 // bytes only to the deliberate output stream. All other output is redacted.
 func RunLocal(cfg Config, importOPML bool, in io.Reader, out io.Writer) error {
-	if cfg.ManagementMode != "headless" {
-		return errManagementConfig
-	}
 	var req localRequest
 	var locators []string
 	if importOPML {
@@ -134,16 +131,25 @@ func RunLocal(cfg Config, importOPML bool, in io.Reader, out io.Writer) error {
 			return errSettings
 		}
 	}
-	root, err := acquireLegacyRoot(cfg.DataDir, true, cfg.LegacyRootID)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	return runLocalCommand(ctx, root.anchor(), newCheckedClient(ctx), req, locators, out)
+	root, cfg, err := openConfiguredArchive(ctx, cfg, true)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if cfg.ManagementMode != "headless" {
+		return errManagementConfig
+	}
+	if err = inventoryRootClaims(ctx, root); err != nil {
+		return err
+	}
+	if err = recoverAcquisitions(ctx, root); err != nil {
+		return err
+	}
+	return runCatalogueLocal(ctx, root, newCheckedClient(ctx), req, locators, out)
 }
 func runLocalCommand(ctx context.Context, dataDir string, client HTTPClient, req localRequest, locators []string, out io.Writer) error {
 	encode := func(v any) error { return json.NewEncoder(out).Encode(v) }

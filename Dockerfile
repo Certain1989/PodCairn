@@ -12,6 +12,7 @@ ENV GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly GOPROXY=https://proxy.gol
 RUN test "$(go env GOVERSION)" = go1.27.4 && go mod download && go mod verify
 COPY main.go ./
 COPY pkg/podstash/*.go ./pkg/podstash/
+COPY pkg/podstash/catalogue_v2.sql ./pkg/podstash/
 COPY pkg/podstash/static/ ./pkg/podstash/static/
 COPY pkg/podstash/templates/ ./pkg/podstash/templates/
 RUN --network=none CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOPROXY=off go build -trimpath -buildvcs=false -o /podstash .
@@ -22,7 +23,7 @@ COPY --from=builder /etc/passwd /etc/passwd
 COPY --from=builder /podstash /podstash
 COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/
 USER nobody
-ENV DATA_DIR=/data
+ENV CONFIG_DIR=/config MEDIA_DIR=/media
 ENV POLL_INTERVAL=60m
 EXPOSE 8080
 ENTRYPOINT ["/podstash"]

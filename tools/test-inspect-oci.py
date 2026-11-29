@@ -70,7 +70,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             "architecture": arch, "os": "linux", "created": STAMP,
             "config": {"User": "nobody", "Entrypoint": ["/podstash"],
                        "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                               "DATA_DIR=/data", "POLL_INTERVAL=60m"],
+                               "CONFIG_DIR=/config", "MEDIA_DIR=/media", "POLL_INTERVAL=60m"],
                        "WorkingDir": "/", "ExposedPorts": {"8080/tcp": {}},
                        "Labels": {"org.opencontainers.image.revision": REV}},
             "history": [{"created": STAMP, "created_by": command,

@@ -205,6 +205,9 @@ func createSubscription(ctx context.Context, client HTTPClient, dataDir, locator
 }
 
 func (s *legacyScheduler) refresh(slug string, budget *passBudget, expected *legacyJob) bool {
+	if s.app.Roots != nil {
+		return s.refreshV2(slug, budget, expected)
+	}
 	if !budget.attempt() {
 		return false
 	}
@@ -238,7 +241,12 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 	case "refresh":
 		success = s.refresh(job.slug, budget, &job)
 	case "add":
-		_, err := createSubscription(s.ctx, scopedClient(s.ctx, s.app.Client, budget), s.app.DataDir, job.locator)
+		var err error
+		if s.app.Roots != nil {
+			_, err = createCatalogueSubscription(s.ctx, s.app.Roots, scopedClient(s.ctx, s.app.Client, budget), job.locator)
+		} else {
+			_, err = createSubscription(s.ctx, scopedClient(s.ctx, s.app.Client, budget), s.app.DataDir, job.locator)
+		}
 		success = err == nil
 	}
 	state := "failed"
@@ -251,6 +259,10 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 }
 
 func (s *legacyScheduler) poll() {
+	if s.app.Roots != nil {
+		s.pollV2()
+		return
+	}
 	list, err := ListPodcasts(s.app.DataDir)
 	if err != nil {
 		slog.Warn("archive enumeration incomplete")

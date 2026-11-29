@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"html/template"
 	"math"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 )
 
 type App struct {
+	Roots           *archiveRoots
 	DataDir         string
 	Client          HTTPClient
 	Tmpl            map[string]*template.Template
@@ -77,7 +80,13 @@ func resolveArchive(dataDir, id string) (string, error) {
 	return slug, nil
 }
 func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
-	slug, err := resolveArchive(app.DataDir, r.PathValue("slug"))
+	var slug string
+	var err error
+	if app.Roots != nil {
+		slug, err = resolveCatalogue(r.Context(), app.Roots.catalogue, r.PathValue("slug"))
+	} else {
+		slug, err = resolveArchive(app.DataDir, r.PathValue("slug"))
+	}
 	switch err {
 	case nil:
 		return slug, true
@@ -139,6 +148,10 @@ func heldState(ep EpisodeEntry) string {
 	return "Held"
 }
 func (app *App) handleHome(w http.ResponseWriter, r *http.Request) {
+	if app.Roots != nil {
+		app.catalogueHome(w, r)
+		return
+	}
 	list, err := ListPodcasts(app.DataDir)
 	if err != nil {
 		http.Error(w, "archive unavailable", 503)
@@ -187,6 +200,10 @@ func (app *App) handleHome(w http.ResponseWriter, r *http.Request) {
 	app.render(w, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views})
 }
 func (app *App) handlePodcast(w http.ResponseWriter, r *http.Request) {
+	if app.Roots != nil {
+		app.catalogueDetail(w, r)
+		return
+	}
 	slug, ok := app.resolve(w, r)
 	if !ok {
 		return
@@ -250,7 +267,14 @@ func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	m, err := LoadMeta(PodcastDir(app.DataDir, slug))
+	var m *PodcastMeta
+	var err error
+	if app.Roots != nil {
+		v, e := loadCatalogueMeta(r.Context(), app.Roots.catalogue, slug)
+		m, err = &v, e
+	} else {
+		m, err = LoadMeta(PodcastDir(app.DataDir, slug))
+	}
 	if err != nil || m.Paused {
 		http.Error(w, "archive held or paused", 409)
 		return
@@ -262,14 +286,19 @@ func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*Podcas
 	if !ok {
 		return
 	}
-	err := editLegacyMeta(app.DataDir, slug, change)
+	var err error
+	if app.Roots != nil {
+		err = editCatalogueMeta(r.Context(), app.Roots, slug, change)
+	} else {
+		err = editLegacyMeta(app.DataDir, slug, change)
+	}
 	if err != nil {
 		if errors.Is(err, errMetadataUncertain) {
 			app.scheduler.cancelSlug(slug)
 			app.Heartbeat.Forget(slug)
 		}
 		switch {
-		case errors.Is(err, errWriterBusy), errors.Is(err, errLegacyState):
+		case errors.Is(err, errWriterBusy), errors.Is(err, errLegacyState), errors.Is(err, errAcquisitionHeld):
 			http.Error(w, "archive busy or held", 409)
 		case errors.Is(err, errSettings):
 			http.Error(w, "invalid settings", 400)
@@ -338,6 +367,21 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 	}
 	slug, ok := app.resolve(w, r)
 	if !ok {
+		return
+	}
+	if app.Roots != nil {
+		if e := editCatalogueMeta(r.Context(), app.Roots, slug, func(m *PodcastMeta) bool {
+			if m.FeedURL == locator {
+				return false
+			}
+			m.Paused = true
+			return true
+		}); e != nil {
+			http.Error(w, "archive held or busy", 409)
+			return
+		}
+		app.scheduler.cancelSlug(slug)
+		app.enqueue(w, r, []legacyJob{{kind: "add", locator: locator}})
 		return
 	}
 	unlock, ok := tryLockPodcast(slug)
@@ -413,7 +457,13 @@ func buildOPMLExport(ctx context.Context, dataDir string) ([]byte, error) {
 	return ExportOPML(list)
 }
 func (app *App) handleOPMLExport(w http.ResponseWriter, r *http.Request) {
-	data, err := buildOPMLExport(r.Context(), app.DataDir)
+	var data []byte
+	var err error
+	if app.Roots != nil {
+		data, err = buildCatalogueOPML(r.Context(), app.Roots.catalogue)
+	} else {
+		data, err = buildOPMLExport(r.Context(), app.DataDir)
+	}
 	if err != nil {
 		http.Error(w, "complete OPML unavailable", 409)
 		return
@@ -438,6 +488,27 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(s + "\n"))
 }
 func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	if app.Roots != nil {
+		var holds int
+		if e := app.Roots.catalogue.read(r.Context(), func(conn *sql.Conn) error {
+			return conn.QueryRowContext(r.Context(), `SELECT (SELECT count(*) FROM staging_holds) FROM archive WHERE state='active'`).Scan(&holds)
+		}); e != nil {
+			if errors.Is(e, errCatalogueUncertain) {
+				http.Error(w, "recovery required", 503)
+			} else {
+				http.Error(w, "unavailable", 503)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if holds > 0 {
+			fmt.Fprintf(w, "{\"status\":\"degraded\",\"unknown_staging\":%d}\n", holds)
+		} else {
+			_, _ = w.Write([]byte("{\"status\":\"ok\"}\n"))
+		}
+		return
+	}
+
 	d, err := openArchiveDir(filepath.Join(app.DataDir, podcastsDir))
 	if err != nil {
 		http.Error(w, "unavailable", 503)
@@ -456,6 +527,15 @@ func (app *App) handleServeCover(w http.ResponseWriter, r *http.Request) {
 	case app.coverSlots <- struct{}{}:
 		defer func() { <-app.coverSlots }()
 	default:
+		app.fallbackCover(w)
+		return
+	}
+	if app.Roots != nil {
+		if data, e := catalogueCover(r.Context(), app.Roots, slug); e == nil {
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(data)
+			return
+		}
 		app.fallbackCover(w)
 		return
 	}

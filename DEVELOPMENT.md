@@ -18,11 +18,10 @@ task check
 
 ### Build and Run
 
-To quickly start the local server for manual testing, use
-
-```
-task build run
-```
+For synthetic development, create the two empty bind mounts once with
+`task docker:init`, then run `task docker:run` as a non-root host user.
+Initialization refuses occupied roots. This starts headless; for protected
+web management, follow the configuration instructions in README.md.
 
 
 ## Build & Development Commands
@@ -36,10 +35,10 @@ task test:verbose   # Run tests with verbose output
 task lint           # go vet + gofmt check
 task fmt            # Format code
 task build          # Build binary
-task run            # Run locally (DATA_DIR=./temp/data, PORT=8080)
 task docker:build   # Build Docker image
-task docker:run     # Run Docker container locally
-task clean          # Remove binary and temp data
+task docker:init    # Initialize empty development mounts once
+task docker:run     # Run the initialized archive
+task clean          # Remove the binary; retain archive data
 ```
 
 Run a single test:
@@ -78,8 +77,8 @@ Ensure that the branch is up-to-date with `main` then open a Pull Request and in
 
 Validation uses Go directly (formatting, vet, regression and race tests, and
 static builds for Linux amd64 and arm64). Container smoke tests run locally
-on the matching runner architecture with a read-only root filesystem and a
-temporary synthetic data directory, without network access outside the
+on the matching runner architecture with a read-only root filesystem and two
+temporary synthetic bind mounts, without network access outside the
 container. These builds do not log in to or publish to a package registry.
 
 Automatic registry publishing on main and tags is disabled. Publication
@@ -98,8 +97,8 @@ report generation alone does not mean the image has no vulnerabilities.
 ## Isolated dependency qualification
 
 The synthetic probes under `tools/dependency-probe` run in a separate Go
-module on native Linux amd64 and arm64. They do not link a database or
-password-hashing implementation into Podstash. The separate module pins the resolved versions and authenticated checksums.
+module on native Linux amd64 and arm64. They qualify the same driver and password-hashing dependencies used by the
+application. The separate module pins the resolved versions and authenticated checksums.
 All database paths and credentials in these tests are disposable fixtures.
 
 ## Candidate image artifacts

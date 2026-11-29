@@ -1,0 +1,80 @@
+package podstash
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func privateTestDir(t *testing.T, p string) string {
+	t.Helper()
+	catMust(t, os.Mkdir(p, 0700))
+	return p
+}
+func TestLogicalCatalogueRoundtrip(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	var buf, again bytes.Buffer
+	catMust(t, exportLogical(ctx, r.catalogue, &buf))
+	d, e := openAbsoluteDir(privateTestDir(t, filepath.Join(t.TempDir(), "restore")))
+	catMust(t, e)
+	defer d.Close()
+	c, e := initCatalogue(ctx, d, r.id)
+	catMust(t, e)
+	defer c.Close()
+	catMust(t, importLogical(ctx, c, bytes.NewReader(buf.Bytes())))
+	catMust(t, exportLogical(ctx, c, &again))
+	if !bytes.Equal(buf.Bytes(), again.Bytes()) {
+		t.Fatal("logical roundtrip differs")
+	}
+}
+func TestBackupRestoreArchive(t *testing.T) {
+	ctx := context.Background()
+	r, config, media := syntheticArchive(t)
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	catMust(t, writeArchiveConfig(r, cfg, true))
+	seedCatalogue(t, r.catalogue)
+	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0700))
+	catMust(t, os.WriteFile(filepath.Join(media, "Example", "unknown"), []byte("fixture"), 0600))
+	catMust(t, os.Link(filepath.Join(media, "Example", "unknown"), filepath.Join(media, "Example", "alias")))
+	catMust(t, r.Close())
+	base := t.TempDir()
+	backup := privateTestDir(t, filepath.Join(base, "backup"))
+	catMust(t, backupArchive(ctx, cfg, backup, false))
+	cfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
+	cfg.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+	catMust(t, restoreArchive(ctx, cfg, backup, false))
+	rest, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	defer rest.Close()
+	catalogueCount(t, rest.catalogue, "episodes", 1)
+	a, e := os.Stat(filepath.Join(cfg.MediaDir, "Example", "unknown"))
+	catMust(t, e)
+	b, e := os.Stat(filepath.Join(cfg.MediaDir, "Example", "alias"))
+	catMust(t, e)
+	if !os.SameFile(a, b) {
+		t.Fatal("alias lost")
+	}
+}
+
+func TestRestoreRejectsUnsupportedBackupBeforeWriting(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	backup := privateTestDir(t, filepath.Join(base, "backup"))
+	cfg := Config{ConfigDir: privateTestDir(t, filepath.Join(base, "config")), MediaDir: privateTestDir(t, filepath.Join(base, "media"))}
+	catMust(t, os.WriteFile(filepath.Join(backup, backupManifestName), []byte(`{"version":1,"kind":"legacy","archive_id":"00000000000000000000000000000001","trees":{}}`), 0600))
+	if e := restoreArchive(ctx, cfg, backup, false); e == nil {
+		t.Fatal("unsupported backup accepted")
+	}
+	for _, dir := range []string{cfg.ConfigDir, cfg.MediaDir} {
+		entries, e := os.ReadDir(dir)
+		catMust(t, e)
+		if len(entries) != 0 {
+			t.Fatal("unsupported restore created state")
+		}
+	}
+}

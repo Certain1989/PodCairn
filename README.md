@@ -1,6 +1,6 @@
 # podstash
 
-A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store them on disk. No database -- all state is stored as JSON files alongside the downloaded episodes.
+A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store them on disk. Media remains in ordinary files; the private catalogue is an embedded SQLite database.
 
 ## Features
 
@@ -12,21 +12,25 @@ A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store 
 - OPML export for portability
 - Structured logging via `log/slog`
 
-## Running the bounded legacy writer
+## Running the archive writer
 
-Linux with `openat2`, `statx` mount IDs and working local filesystem locks is
-required. Stop and exclude every other writer first, including older binaries
-that do not honor the lock. Mount an explicitly provisioned archive root at
-`/data`, with an existing `podcasts/` directory. The service refuses a missing
-or unmounted root, symlinks, and a second writer. Existing subscriptions must
-have their own valid metadata and index; a missing index is not initialized.
-With the service stopped, verify the intended mounted root and run
-`podstash provision-root` once as the service UID, with the same `DATA_DIR`.
-Keep the returned binding in the deployment configuration as `LEGACY_ROOT_ID`.
-The stable lock file holds that binding; normal startup refuses a different
-or missing binding. Never re-provision a suspect mount to bypass this check.
-Back up the complete stopped archive and keep legacy JSON, media and sidecars
-private. This legacy format is **not** a safe shared media-server mount.
+Use Linux with `openat2`, `statx` mount IDs, local ext4 or XFS, and working
+file locks. Provision two distinct, non-overlapping bind mounts: `/config`
+(private, mode 0700) and `/media` (media files and private transaction stage).
+Stop and exclude every other writer, including older binaries which do not
+honor the new locks. Explicitly initialize **empty** mounts once, as the
+non-root service UID, with `MANAGEMENT_MODE=headless podstash init-archive`.
+This is the initial supported archive format. There is no conversion or
+import of earlier Podstash data. Existing nonempty roots are refused without
+modification. Normal startup never initializes missing state. A wrong
+sentinel, missing catalogue, or pending initialization/restore is an error. The archive ID
+binds both roots. Never recreate a lock or sentinel to bypass a hold.
+
+Configuration is persisted in private `/config/config.json`; set environment
+settings for explicit `init-archive` and `configure` operations. With the
+writer stopped, run `podstash configure` to apply a complete management
+configuration. Normal startup reads the saved settings. Paths to external
+credential/TLS files must be absolute and are not automatically backed up.
 
 Management defaults to Basic Auth and fails closed without configuration.
 Create a password hash through protected stdin (no password in arguments,
@@ -52,8 +56,8 @@ certificate. Headless mode runs the scheduler without any management listener.
 
 | Environment variable | Default / constraint |
 |---|---|
-| `DATA_DIR` | `/data`, actual absolute mount root with `podcasts/` |
-| `LEGACY_ROOT_ID` | Required 32-character binding returned by explicit provisioning |
+| `CONFIG_DIR` | `/config`, private configuration mount |
+| `MEDIA_DIR` | `/media`, separate media mount |
 | `MANAGEMENT_MODE` | `basic`; alternatively `external` or `headless` |
 | `LISTEN_ADDR` | `127.0.0.1:8080` (or `PORT`); exact private/loopback bind for proxy mode |
 | `PUBLIC_ORIGIN` | Required HTTPS origin, no path/query/fragment |
@@ -70,13 +74,13 @@ The old `HTTP_TIMEOUT` setting is retired. Feed/cover/media deadlines are
 Only HTTPS on 443 and globally reachable DNS results are allowed. Local and
 special-purpose addresses, literal IPs, userinfo and downgrade redirects
 are denied. Deploy independent egress filtering. No proxy environment trust.
-Feeds are unconditionally fetched to avoid unsafe legacy validator reuse.
+Feed validators are used only for a durably accepted direct resource scope. Redirects strip conditionals; unknown and rotated scopes require full responses.
 
 Bounds: 200 archive directory entries and queued jobs; 25 feed refreshes and
 100 total network acquisition attempts per pass; 4 GiB transfer budget; 2 GiB per episode, 6 GiB
 worst-case disk reservation and reserve floor max(2 GiB, 5% capacity). Feed
 10 MiB/10,000 items, OPML 2 MiB/200 feeds, cover 5 MiB/4096 per dimension/16M
-pixels, XML depth 64/field 64 KiB/locator 8 KiB, index 8 MiB/100,000 entries,
+pixels, XML depth 64/field 64 KiB/locator 8 KiB,
 metadata 128 KiB, up to 32 regex filters of 1024 bytes each. Management headers
 16 KiB, ordinary form 32 KiB, OPML multipart 2 MiB + 32 KiB; 64 connections,
 16 in-flight requests, two Argon2id hash slots (64 MiB, 3 passes, 2 lanes),
@@ -84,8 +88,7 @@ finite global/client rate limits and 256 client buckets. Hashes are cached only
 for a short bounded interval using process-keyed credential digests. One
 expensive management view and one cover decode may run at a time. Directory
 collision scans are limited to 32,768 entries and are cancellable; oversized
-legacy state is held, never truncated. Index row counts, structure and
-trailing data are checked before typed decoding. Metadata temporary writes
+state is held, never truncated. Metadata temporary writes
 and new archive directories share the disk reservation ledger. Management forms use
 short-lived authenticated session tokens and origin validation.
 
@@ -99,56 +102,79 @@ new descriptive labels if known artwork or other locator history cannot be
 reconstructed, including when a refresh saves observations but fails to save
 metadata. Existing paths and bytes remain unchanged.
 Uncertain names and interrupted publications are held rather than adopted or
-redownloaded; no archive deletion. A pending publication reserves its filename
-in the index before linking, and uncertain metadata replacement leaves a
-durable hold marker. Do not remove the marker or reservation to force a retry;
+redownloaded; no archive deletion. A pending publication commits its stable claim and exact prepared inode and digest before linking. A durable cleanup intent survives interruption. Do not remove the marker or reservation to force a retry;
 retain the affected archive for investigation. Portable-name aliases are held. New media is restricted to structurally
 qualified MP3; complex tags and other formats are held. Structural plausibility
-is not audio decode or provenance verification. Counts are recorded, unverified
-claims, not archive integrity. Legacy bytes may still contain sensitive data.
+is not audio decode or provenance verification. Every acquired episode has a
+final digest baseline; known metadata risks remain held rather than silently
+exposed.
 
 ## Data layout
 
 ```
-$DATA_DIR/
-  podcasts/
-    the-daily/
-      .podstash.meta.json     # podcast metadata (feed URL, title, author, skip patterns)
-      .podstash.index.json    # episode index (GUIDs, download status)
-      cover.jpg               # podcast cover art
-      2024-03-15-episode-title.mp3
-    hardcore-history/
-      .podstash.meta.json
-      .podstash.index.json
-      cover.jpg
-      2024-01-10-episode-name.mp3
+/config/                      # private, never shared
+  config.json
+  podstash.sqlite
+  writer.lock
+/media/
+  .podstash-private/          # never scan or expose
+    archive-id
+    writer.lock
+    staging/
+    recovery/
+  example-podcast/
+    2026-01-01-episode-<stable-id>.mp3
 ```
 
-The legacy JSON format remains unchanged in layout, with additive generation
-and hold fields. Keep the entire archive protected; back it up with the writer
-stopped. Never expose legacy metadata or media to another service without a
-separate privacy/ownership assessment.
+Use a read-only media consumer mount with the private subtree independently
+masked. Existing owned filenames are not renamed or retagged.
+MP3 is the qualified new-media format; other formats and complex
+unqualified tags remain held. Keep complete stopped backups of both mounts.
+
+## Backup and restore
+
+With the writer stopped, use `podstash backup /backup` into an empty private
+external directory. It contains both trees, a content/alias manifest, and
+`catalogue.jsonl` (versioned schema-bound JSON header, typed row records and
+end count; integers lossless, BLOBs base64). Keep this entire bundle private.
+`podstash restore /backup` targets distinct empty config/media mounts and
+preflights the manifest, logical export, full SQLite integrity and reference
+files before copying; verifies copied contents and alias topology, then checks
+the restored catalogue and settings before clearing the restore hold.
+`podstash restore-logical /backup` performs the same checks on a coherent native
+backup and rebuilds the initial schema from its bounded JSONL export on empty
+clone mounts instead of copying the database file. It is not a salvage command
+for a damaged or incomplete bundle. In-flight intent identities remain held
+on either restore path; no automatic rebinding. References inside config are
+mapped to the verified copied private files; external files must be securely
+provisioned separately with the exact backed-up content. Both operations
+reserve disk space on the destination devices before writing, including
+space for the final catalogue transaction and its journal. An unexpected failed
+operation preserves partial state, not an overwrite retry. An uncertain
+catalogue transaction or acquisition whose intent cannot be resolved stops
+the service; restart only to reopen and reconcile with the archive's writer
+locks held. Unknown staging files remain untouched
+and are reported as degraded health without exposing their names.
 
 ## Docker
 
-Build from the selected source checkout. Run as the supplied non-root user,
-with read-only root filesystem, dropped capabilities, no-new-privileges, a
-bounded writable archive mount, and protected configuration/TLS mounts. For
-example, headless operation with an already provisioned synthetic root:
+Build from the selected source checkout. Use the supplied non-root UID,
+read-only root filesystem, dropped capabilities and no-new-privileges.
+For explicitly mounted empty directories owned by the service UID:
 
 ```bash
 docker build -t podstash:local .
-# Verify the mount and stop all writers before provisioning.
-root_id=$(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --mount type=bind,src=/path/to/provisioned-archive,dst=/data \
-  podstash:local provision-root)
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --mount type=bind,src=/path/to/config,dst=/config \
+  --mount type=bind,src=/path/to/media,dst=/media \
+  -e MANAGEMENT_MODE=headless podstash:local init-archive
 docker run --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --mount type=bind,src=/path/to/provisioned-archive,dst=/data \
-  -e MANAGEMENT_MODE=headless -e LEGACY_ROOT_ID="$root_id" podstash:local
+  --mount type=bind,src=/path/to/config,dst=/config \
+  --mount type=bind,src=/path/to/media,dst=/media podstash:local
 ```
 
 Headless mode exposes no listener. With the scheduler stopped, the same
-mount, binding and UID can be used for local management via `podstash manage`
+mounts, saved binding and UID can be used for local management via `podstash manage`
 with bounded JSON on protected stdin. Local filesystem access is the
 authorization boundary; a running writer causes refusal. For example:
 
@@ -156,7 +182,7 @@ authorization boundary; a running writer causes refusal. For example:
 printf '%s\n' '{"action":"list"}' | podstash manage
 ```
 
-Set `MANAGEMENT_MODE=headless`, `DATA_DIR` and `LEGACY_ROOT_ID` as above.
+Use a saved headless management configuration and the same two mounts.
 Actions are `list`, `show`, `add`, `refresh`, `pause`, `resume`, `date`,
 `filter-add`, `filter-remove`, `rotate`, `new` and `export`. Use `archive`
 (the opaque ID from list), `locator`, `date` (YYYY-MM-DD or empty), `pattern`
