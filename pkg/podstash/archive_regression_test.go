@@ -497,3 +497,15 @@ func TestFeedFailedTransactionKeepsAcceptedSnapshot(t *testing.T) {
 		})
 	}
 }
+
+// An orderly EOF from the peer after cancellation must not authorize an
+// incomplete body even if the underlying transport reports no other error.
+func TestCancelledBodyEOFIsNotCompletion(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	b := &boundedBody{ReadCloser: io.NopCloser(strings.NewReader("")), ctx: ctx, cancel: cancel, remaining: 1024, idle: time.Second}
+	defer b.Close()
+	if _, e := readBounded(b, 1024); !errors.Is(e, errBodyRead) {
+		t.Fatalf("cancelled body accepted: %v", e)
+	}
+}

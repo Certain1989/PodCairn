@@ -215,7 +215,7 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 		}
 		return nil, errOutboundFetch
 	}
-	resp.Body = &boundedBody{ReadCloser: resp.Body, cancel: cancel, remaining: wireMax, release: release, idle: 30 * time.Second}
+	resp.Body = &boundedBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, remaining: wireMax, release: release, idle: 30 * time.Second}
 	return resp, nil
 }
 
@@ -223,6 +223,7 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 // Closing a body releases its request context on every exit path.
 type boundedBody struct {
 	io.ReadCloser
+	ctx             context.Context
 	cancel          context.CancelFunc
 	remaining, used int64
 	release         func(int64)
@@ -240,10 +241,12 @@ func (b *boundedBody) Read(p []byte) (int, error) {
 	}
 	timer := time.AfterFunc(b.idle, b.cancel)
 	n, err := b.ReadCloser.Read(p)
-	timer.Stop()
+	expired := !timer.Stop()
 	b.used += int64(n)
 	b.remaining -= int64(n)
-	if err != nil && err != io.EOF {
+	// Cancellation can make the peer close cleanly before the transport
+	// reports the context error. EOF in that case is not a complete body.
+	if expired || b.ctx.Err() != nil || err != nil && err != io.EOF {
 		return n, errBodyRead
 	}
 	return n, err
