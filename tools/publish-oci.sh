@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Local, owner-operated release tool. Never invoked to publish in CI.
+set -euo pipefail
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+[[ $# == 5 || $# == 6 ]] || fail "usage: $0 verify|publish ARCHIVE SHA256 INDEX REVISION [VERSION_TAG]"
+mode=$1
+[[ $mode == verify || $mode == publish ]] || fail "invalid mode"
+archive=$(realpath -- "$2")
+checksum=$3
+index=$4
+revision=$5
+[[ -f $archive && $archive != *:* ]] || fail "invalid archive path"
+[[ $checksum =~ ^[0-9a-f]{64}$ && $index =~ ^sha256:[0-9a-f]{64}$ && $revision =~ ^[0-9a-f]{40}$ ]] || fail "invalid digest or revision"
+[[ $(git rev-parse HEAD) == "$revision" && -z $(git status --porcelain) ]] || fail "checkout is not the exact clean source revision"
+origin=$(git remote get-url origin)
+origin=${origin%.git}
+[[ $origin =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "expected a public HTTPS GitHub origin"
+[[ $(sha256sum "$archive" | cut -d ' ' -f1) == "$checksum" ]] || fail "archive checksum mismatch"
+python3 -B tools/inspect-oci.py "$archive" "$index" "$revision" --origin "$origin"
+skopeo --version
+src="oci-archive:$archive"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+skopeo inspect --raw "$src" > "$work/index.json"
+[[ sha256:$(sha256sum "$work/index.json" | cut -d ' ' -f1) == "$index" ]] || fail "transfer tool resolves a different index"
+# Exercise the transfer path locally without contacting a registry.
+skopeo copy --all --preserve-digests "$src" "oci:$work/layout:verified"
+skopeo inspect --raw "oci:$work/layout:verified" > "$work/copied-index.json"
+cmp "$work/index.json" "$work/copied-index.json" || fail "local copy changed the index"
+if [[ $mode == verify ]]; then
+    [[ $# == 5 ]] || fail "verify does not take a tag"
+    echo "Local transfer verified; no registry write"
+    exit 0
+fi
+[[ $# == 6 && -t 0 && -t 1 ]] || fail "publication requires an interactive owner session and version tag"
+tag=$6
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "only an explicit version tag is allowed"
+[[ $(git rev-parse "refs/tags/$tag^{commit}") == "$revision" ]] || fail "local tag does not identify candidate"
+remote=$(GIT_TERMINAL_PROMPT=0 git ls-remote origin refs/heads/main "refs/tags/$tag" "refs/tags/$tag^{}")
+main=$(awk '$2=="refs/heads/main" {print $1}' <<< "$remote")
+tagsha=$(awk -v ref="refs/tags/$tag^{}" '$2==ref {print $1}' <<< "$remote")
+if [[ -z $tagsha ]]; then
+    tagsha=$(awk -v ref="refs/tags/$tag" '$2==ref {print $1}' <<< "$remote")
+fi
+[[ $main =~ ^[0-9a-f]{40}$ && $tagsha == "$revision" ]] || fail "live main/tag mismatch"
+git merge-base --is-ancestor "$revision" "$main" || fail "candidate is not integrated into live main (fetch first if needed)"
+auth=${PODSTASH_RELEASE_AUTHFILE:?set a restricted owner-provisioned registry auth file}
+[[ -f $auth && ! -L $auth && $(stat -c %u "$auth") == "$(id -u)" && $(stat -c %a "$auth") =~ ^(400|600)$ ]] || fail "auth file must be owner-only"
+target=${origin#https://github.com/}
+target="docker://ghcr.io/${target,,}:$tag"
+if skopeo inspect --raw --authfile "$auth" "$target" > "$work/existing" 2> "$work/error"; then
+    fail "version tag already exists; refusing overwrite"
+fi
+grep -Eiq 'manifest unknown|name unknown' "$work/error" || fail "cannot establish tag absence; refusing publication"
+printf 'Only proceed with explicit release approval for %s, %s, %s.\n' "$revision" "$tag" "$index"
+read -r -p "Type publish $tag $index: " confirm
+[[ $confirm == "publish $tag $index" ]] || fail "publication not confirmed"
+skopeo copy --all --preserve-digests --dest-authfile "$auth" "$src" "$target"
+skopeo inspect --raw --authfile "$auth" "$target" > "$work/published.json"
+cmp "$work/index.json" "$work/published.json" || fail "published index differs; stop and investigate"
+printf 'Published exact index %s at %s\n' "$index" "$target"

@@ -18,7 +18,7 @@ def encoded(obj):
     return json.dumps(obj, separators=(",", ":")).encode()
 
 
-def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False):
+def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False):
     blobs = {}
 
     def put(data, media):
@@ -61,6 +61,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False):
             stmt = put(encoded({
                 "subject": [{"digest": {"sha256": image["digest"][7:]}}],
                 "predicateType": "https://slsa.dev/provenance/v1",
+                "predicate": {"github_event_payload": {"synthetic": True}} if ci_metadata else {},
             }), "application/vnd.in-toto+json")
             att_config = put(encoded({}), "application/vnd.oci.image.config.v1+json")
             att = put(encoded({"schemaVersion": 2, "config": att_config, "layers": [stmt]}),
@@ -120,6 +121,11 @@ class Inspection(unittest.TestCase):
 
     def test_missing_provenance(self):
         index = archive(self.path, self.root, no_provenance=True)
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root)
+
+    def test_ci_event_rejected(self):
+        index = archive(self.path, self.root, ci_metadata=True)
         with self.assertRaises(ValueError):
             oci.inspect(self.path, index, REV, self.root)
 

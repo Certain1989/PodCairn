@@ -36,6 +36,8 @@ jobs:
           test "$(go env GOVERSION)" = go1.27.4
           go mod download
           go mod verify
+          go list -m all
+          go mod graph
       - name: Format and vet
         run: |
           test -z "$(gofmt -l .)"
@@ -89,19 +91,21 @@ jobs:
           set -euo pipefail
           revision=$(git rev-parse HEAD)
           test -z "$(git status --porcelain)"
-          python3 tools/test-inspect-oci.py
+          python3 -B tools/test-inspect-oci.py
           docker buildx version
           docker buildx imagetools inspect moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           docker buildx create --name candidate --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           trap 'docker buildx rm candidate' EXIT
           mkdir "$RUNNER_TEMP/candidate"
-          docker buildx build --builder candidate --platform linux/amd64,linux/arm64 --provenance=mode=min \
+          env -i PATH="$PATH" HOME="$HOME" BUILDX_GIT_CHECK_DIRTY=1 docker buildx build --builder candidate --platform linux/amd64,linux/arm64 --provenance=mode=min \
             --tag podstash:candidate --label "org.opencontainers.image.revision=$revision" \
             --output "type=oci,dest=$RUNNER_TEMP/candidate/podstash.oci.tar,compression=gzip" \
             --metadata-file "$RUNNER_TEMP/build-metadata.json" .
           index=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build-metadata.json")
-          python3 tools/inspect-oci.py "$RUNNER_TEMP/candidate/podstash.oci.tar" "$index" "$revision"
+          origin=$(git remote get-url origin)
+          python3 -B tools/inspect-oci.py "$RUNNER_TEMP/candidate/podstash.oci.tar" "$index" "$revision" --origin "${origin%.git}"
           archive=$(sha256sum "$RUNNER_TEMP/candidate/podstash.oci.tar" | cut -d ' ' -f1)
+          bash tools/publish-oci.sh verify "$RUNNER_TEMP/candidate/podstash.oci.tar" "$archive" "$index" "$revision"
           printf 'revision=%s\nindex=%s\narchive-sha256=%s\n' "$revision" "$index" "$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
@@ -144,7 +148,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
           echo "$ARCHIVE_SHA  $RUNNER_TEMP/candidate/podstash.oci.tar" | sha256sum -c -
-          python3 tools/inspect-oci.py "$RUNNER_TEMP/candidate/podstash.oci.tar" "$INDEX" "$REVISION" --arch "$ARCH" --docker-tar "$RUNNER_TEMP/platform.tar" | tee "$RUNNER_TEMP/inspection.txt"
+          origin=$(git remote get-url origin)
+          python3 -B tools/inspect-oci.py "$RUNNER_TEMP/candidate/podstash.oci.tar" "$INDEX" "$REVISION" --origin "${origin%.git}" --arch "$ARCH" --docker-tar "$RUNNER_TEMP/platform.tar" | tee "$RUNNER_TEMP/inspection.txt"
           expected=$(awk '/^expected loaded config / {print $4}' "$RUNNER_TEMP/inspection.txt")
           docker load -i "$RUNNER_TEMP/platform.tar"
           docker image inspect --format '{{.Id}} {{.Architecture}} {{.Config.User}}' podstash:candidate
@@ -185,7 +190,7 @@ jobs:
           builder=golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf
           docker pull --platform "linux/$ARCH" "$builder"
           docker image inspect --format '{{.Id}} {{.Architecture}}' "$builder"
-          docker run --rm --network none "$builder" sh -c 'apk info -v ca-certificates ca-certificates-bundle; sha256sum /etc/ssl/certs/ca-certificates.crt'
+          docker run --rm --network none "$builder" sh -c 'apk info -v ca-certificates ca-certificates-bundle; sha256sum /etc/ssl/certs/ca-certificates.crt; ldd /usr/local/go/bin/go || true; ldd /bin/sh'
           "$trivy" image --download-db-only
           "$trivy" --version
           for target in podstash:candidate "$builder"; do
@@ -259,6 +264,12 @@ jobs:
           file "$RUNNER_TEMP/probe.test"
           stat --format='probe binary bytes=%s' "$RUNNER_TEMP/probe.test"
           /usr/bin/time -v "$RUNNER_TEMP/probe.test" -test.v -test.count=1 -test.timeout=120s
+          go tool nm "$RUNNER_TEMP/probe.test" > "$RUNNER_TEMP/probe-symbols.txt"
+          if grep -Ei 'modernc.org/libc\..*(regcomp|regexec|iconv|crypt_r)' "$RUNNER_TEMP/probe-symbols.txt"; then
+            echo "Relevant generated libc symbols are linked; review reachability before adoption"
+          else
+            echo "No matched libc regcomp/regexec/iconv/crypt_r symbol in this probe binary"
+          fi
           cmp go.mod "$RUNNER_TEMP/go.mod"
           cmp go.sum "$RUNNER_TEMP/go.sum"
       - name: Scan isolated dependency probes

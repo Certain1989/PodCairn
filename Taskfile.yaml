@@ -2,7 +2,7 @@ version: "3"
 
 vars:
   BINARY: podstash
-  IMAGE: ghcr.io/lucasroesler/podstash
+  IMAGE: podstash
   VERSION:
     sh: git describe --tags --always --dirty 2>/dev/null || echo "dev"
 
@@ -21,7 +21,7 @@ tasks:
     desc: Run linters
     cmds:
       - go vet ./...
-      - gofmt -l . | grep . && echo "Files need formatting (run 'task fmt')" && exit 1 || true
+      - test -z "$(gofmt -l .)"
 
   test:
     desc: Run all tests
@@ -51,14 +51,14 @@ tasks:
   docker:build:
     desc: Build the Docker image
     cmds:
-      - docker build -t {{.IMAGE}}:{{.VERSION}} -t {{.IMAGE}}:latest .
+      - docker build -t {{.IMAGE}}:{{.VERSION}} .
 
   docker:run:
     desc: Run the Docker image locally
     deps: [docker:build]
     cmds:
       - mkdir -p ./temp/data/podcasts
-      - docker run --rm -p 8080:8080 -u "$(id -u):$(id -g)" -v {{.PWD}}/temp/data:/data {{.IMAGE}}:latest
+      - docker run --rm -p 8080:8080 -u "$(id -u):$(id -g)" -v {{.PWD}}/temp/data:/data {{.IMAGE}}:{{.VERSION}}
     vars:
       PWD:
         sh: pwd

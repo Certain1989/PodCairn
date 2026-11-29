@@ -68,10 +68,14 @@ docker run -v /path/to/data:/data -p 8080:8080 podstash
 
 ### Docker Compose
 
+Build from the selected source checkout. For a published version, use the
+separately approved immutable image digest rather than a moving tag.
+
 ```yaml
 services:
   podstash:
-    image: ghcr.io/lucasroesler/podstash:latest
+    build: .
+    image: podstash:local
     container_name: podstash
     restart: unless-stopped
     volumes:

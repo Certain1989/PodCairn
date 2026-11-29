@@ -50,7 +50,7 @@ def put(tar, name, data):
     tar.addfile(entry, io.BytesIO(data))
 
 
-def inspect(archive, expected, revision, source, arch=None, output=None):
+def inspect(archive, expected, revision, source, arch=None, output=None, *, origin=None):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", expected), "invalid index digest")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid source revision")
     require(archive.stat().st_size <= LIMIT, "oversize OCI archive")
@@ -120,6 +120,23 @@ def inspect(archive, expected, revision, source, arch=None, output=None):
                             for x in stmt["subject"]), "attestation subject mismatch")
                 require(stmt["predicateType"].startswith("https://slsa.dev/provenance/"),
                         "unexpected attestation predicate")
+                # Buildx may collect the complete CI event by default. It
+                # is not needed to verify the build, and must not be exported.
+                def ci_metadata(value):
+                    if isinstance(value, dict):
+                        return any(k.lower().startswith("github_") or ci_metadata(v)
+                                   for k, v in value.items())
+                    if isinstance(value, list):
+                        return any(ci_metadata(v) for v in value)
+                    return False
+
+                require(not ci_metadata(stmt), "unexpected CI event metadata")
+                if origin:
+                    vcs = stmt["predicate"]["runDetails"]["metadata"]["buildkit_metadata"]["vcs"]
+                    require(vcs["revision"] == revision and vcs["source"].removesuffix(".git") == origin,
+                            "provenance source mismatch")
+                    require(vcs.get("localdir:context", ".") == "." and
+                            vcs.get("localdir:dockerfile", ".") == ".", "unexpected provenance paths")
                 statements.append(stmt)
             require(statements, "empty provenance")
             attestations[subject] = statements
@@ -131,7 +148,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None):
         c = config["config"]
         require(c["User"] == "nobody" and c["Entrypoint"] == ["/podstash"],
                 "unexpected runtime configuration")
-        require(c.get("Labels", {}).get("org.opencontainers.image.revision") == revision,
+        require(c.get("Labels", {}) == {"org.opencontainers.image.revision": revision},
                 "image revision mismatch")
         env = set(c.get("Env", []))
         require({"DATA_DIR=/data", "POLL_INTERVAL=60m"} <= env <= {
@@ -197,11 +214,14 @@ def main():
     p.add_argument("index_digest")
     p.add_argument("revision")
     p.add_argument("--source", type=Path, default=Path("."))
+    p.add_argument("--origin", required=True)
     p.add_argument("--arch", choices=["amd64", "arm64"])
     p.add_argument("--docker-tar", type=Path)
     a = p.parse_args()
     require(bool(a.arch) == bool(a.docker_tar), "arch and docker-tar must be paired")
-    inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar)
+    require(re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.origin),
+            "expected public HTTPS origin without credentials")
+    inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar, origin=a.origin)
 
 
 if __name__ == "__main__":
