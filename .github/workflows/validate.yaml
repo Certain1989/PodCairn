@@ -212,7 +212,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
           trivy="$RUNNER_TEMP/trivy"
           builder=podstash:builder
-          docker buildx build --platform "linux/$ARCH" --target builder-base --provenance=false --load --tag "$builder" .
+          docker buildx create --name patched-builder --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          trap 'docker buildx rm patched-builder' EXIT
+          docker buildx build --builder patched-builder --platform "linux/$ARCH" --target builder-base --provenance=false --load --tag "$builder" .
           docker image inspect --format '{{.Id}} {{.Architecture}}' "$builder"
           docker run --rm --network none "$builder" sh -ec 'apk list --installed; sha256sum /etc/ssl/certs/ca-certificates.crt; ldd /usr/local/go/bin/go || true; ldd /bin/sh'
           "$trivy" image --download-db-only
@@ -225,6 +227,9 @@ jobs:
             "$trivy" image --image-src docker --skip-db-update --format cyclonedx --output "$RUNNER_TEMP/sbom.json" "$target"
             sha256sum "$RUNNER_TEMP/sbom.json"
             jq '[.components[]? | {name,version,purl}]' "$RUNNER_TEMP/sbom.json"
+            if [ "$target" = "$builder" ]; then
+              jq -e '[.components[]? | select((.name == "libcrypto3" or .name == "libssl3") and .version == "3.5.9-r1" or .name == "zlib" and .version == "1.4-r0") | .name] | sort == ["libcrypto3","libssl3","zlib"]' "$RUNNER_TEMP/sbom.json"
+            fi
           done
       - name: Record exact-artifact scanner freshness
         env:

@@ -4,10 +4,14 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
-import shlex
+import errno
+import pty
+import select
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = Path(__file__).with_name("publish-oci.sh").resolve()
@@ -92,6 +96,50 @@ else:
 '''
 
 
+def run_pty(cmd, cwd, env, answer, timeout=45):
+    # Respond only after the real confirmation prompt; early failures must
+    # terminate without needing input. Avoid external terminal recorders.
+    master, slave = pty.openpty()
+    process = None
+    output = bytearray()
+    try:
+        process = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=slave,
+                                   stdout=slave, stderr=slave,
+                                   start_new_session=True)
+        os.close(slave)
+        slave = None
+        sent = False
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(cmd, timeout, output=bytes(output))
+            ready, _, _ = select.select([master], [], [], remaining)
+            if not ready:
+                raise subprocess.TimeoutExpired(cmd, timeout, output=bytes(output))
+            try:
+                data = os.read(master, 4096)
+            except OSError as exc:
+                if exc.errno != errno.EIO:  # Linux PTY slave has closed.
+                    raise
+                break
+            if not data:
+                break
+            output.extend(data)
+            if not sent and b"Type publish " in output:
+                os.write(master, (answer + "\n").encode())
+                sent = True
+        code = process.wait(timeout=max(0.1, deadline - time.monotonic()))
+        return subprocess.CompletedProcess(cmd, code, output.decode(errors="replace"), "")
+    finally:
+        if process is not None and process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        if slave is not None:
+            os.close(slave)
+        os.close(master)
+
+
 class Publisher(unittest.TestCase):
     def run_case(self, scenario, success):
         with tempfile.TemporaryDirectory() as tmp:
@@ -127,12 +175,10 @@ class Publisher(unittest.TestCase):
                        MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, PODSTASH_RELEASE_AUTHFILE=str(auth),
                        PODSTASH_RELEASE_SCAN_DIR=str(scans),
                        MOCK_CHECKER=str(SCRIPT.with_name("release-scan-evidence.py")))
-            cmd = shlex.join(["bash", str(SCRIPT), "publish", str(archive),
-                              hashlib.sha256(archive.read_bytes()).hexdigest(), INDEX, REV, "v1.0.0"])
+            cmd = ["bash", str(SCRIPT), "publish", str(archive),
+                   hashlib.sha256(archive.read_bytes()).hexdigest(), INDEX, REV, "v1.0.0"]
             answer = "cancel" if scenario == "cancel" else "publish v1.0.0 " + INDEX
-            result = subprocess.run(["script", "-q", "-e", "-c", cmd, "/dev/null"],
-                                    cwd=checkout, env=env, input=answer + "\n",
-                                    text=True, capture_output=True, timeout=15)
+            result = run_pty(cmd, checkout, env, answer)
             self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
             self.assertEqual((root / "published").exists(), success)
             if not success:

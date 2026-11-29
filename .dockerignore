@@ -16,4 +16,5 @@ pkg/podstash/*_test.go
 !pkg/podstash/templates/**
 
 !tools/
+tools/**
 !tools/patch-builder.sh
