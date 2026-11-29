@@ -1,0 +1,20 @@
+# Only production build inputs and required notices enter the build context.
+**
+!Dockerfile
+!go.mod
+!go.sum
+!main.go
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!pkg/
+!pkg/podstash/
+!pkg/podstash/*.go
+pkg/podstash/*_test.go
+!pkg/podstash/static/
+!pkg/podstash/static/**
+!pkg/podstash/templates/
+!pkg/podstash/templates/**
+
+!tools/
+tools/**
+!tools/patch-builder.sh

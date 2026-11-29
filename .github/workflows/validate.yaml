@@ -5,21 +5,335 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '17 5 * * 1'
 
 permissions:
   contents: read
 
+env:
+  GOTOOLCHAIN: local
+  GOWORK: off
+  GOFLAGS: -mod=readonly
+
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
-      - name: Install Task
-        uses: go-task/setup-task@v2
-      - run: task lint
-        name: Lint
-      - run: task test
-        name: Test
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify source and toolchain
+        run: |
+          git rev-parse HEAD
+          go version
+          test "$(go env GOVERSION)" = go1.27.4
+          go mod download
+          go mod verify
+          go list -m all
+          go mod graph
+          printf '%s\n' '91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41  pkg/podstash/static/oat.min.css' '1b2fca2d30c604a4694cae21b9ac56551a260bb2728385c7fdeae76a03b49efc  pkg/podstash/static/oat.min.js' | sha256sum -c -
+      - name: Format and vet
+        run: |
+          test -z "$(gofmt -l .)"
+          GOPROXY=off go vet ./...
+      - name: Test and race
+        run: |
+          GOPROXY=off go test -count=1 -timeout=120s -coverprofile="$RUNNER_TEMP/coverage.out" ./...
+          go tool cover -func="$RUNNER_TEMP/coverage.out"
+          GOPROXY=off go test -race -count=1 -timeout=120s ./...
+      - name: Static builds
+        run: |
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOPROXY=off go build -trimpath -o "$RUNNER_TEMP/podstash-$arch" .
+            go version -m "$RUNNER_TEMP/podstash-$arch"
+            sha256sum "$RUNNER_TEMP/podstash-$arch"
+          done
+          git diff --exit-code
+      - name: Scan source and binaries with pinned Go scanner
+        run: |
+          export GOBIN="$RUNNER_TEMP/scanner"
+          GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          scanner="$GOBIN/govulncheck"
+          go version -m "$scanner"
+          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-before.json"
+          python3 -B "$GITHUB_WORKSPACE/tools/check-db-age.py" "$RUNNER_TEMP/vulndb-before.json"
+          cat "$RUNNER_TEMP/vulndb-before.json"
+          rc=0
+          GOPROXY=off "$scanner" ./... || rc=1
+          for arch in amd64 arm64; do
+            "$scanner" -mode=binary "$RUNNER_TEMP/podstash-$arch" || rc=1
+          done
+          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-after.json"
+          cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
+          exit "$rc"
+
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      revision: ${{ steps.build.outputs.revision }}
+      index: ${{ steps.build.outputs.index }}
+      archive-sha256: ${{ steps.build.outputs.archive-sha256 }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build one OCI candidate without a registry
+        id: build
+        run: |
+          set -euo pipefail
+          revision=$(git rev-parse HEAD)
+          test -z "$(git status --porcelain)"
+          python3 -B tools/test-inspect-oci.py
+          python3 -B tools/test-publish-oci.py
+          docker buildx version
+          docker buildx imagetools inspect moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          docker buildx create --name candidate --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          trap 'docker buildx rm candidate' EXIT
+          mkdir "$RUNNER_TEMP/candidate"
+          env -i PATH="$PATH" HOME="$HOME" BUILDX_GIT_CHECK_DIRTY=1 docker buildx build --builder candidate --platform linux/amd64,linux/arm64 --provenance=mode=min \
+            --tag podstash:candidate --label "org.opencontainers.image.revision=$revision" \
+            --output "type=oci,dest=$RUNNER_TEMP/candidate/podstash.oci.tar,compression=gzip" \
+            --metadata-file "$RUNNER_TEMP/build-metadata.json" .
+          index=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build-metadata.json")
+          origin=$(git remote get-url origin)
+          python3 -B tools/inspect-oci.py "$RUNNER_TEMP/candidate/podstash.oci.tar" "$index" "$revision" --origin "${origin%.git}"
+          archive=$(sha256sum "$RUNNER_TEMP/candidate/podstash.oci.tar" | cut -d ' ' -f1)
+          bash tools/publish-oci.sh verify "$RUNNER_TEMP/candidate/podstash.oci.tar" "$archive" "$index" "$revision"
+          printf 'revision=%s\nindex=%s\narchive-sha256=%s\n' "$revision" "$index" "$archive" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: candidate-oci-${{ steps.build.outputs.revision }}
+          path: ${{ runner.temp }}/candidate/podstash.oci.tar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  image-smoke:
+    needs: candidate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact-id }}
+          path: ${{ runner.temp }}/candidate
+          digest-mismatch: error
+      - name: Verify and load the exact candidate platform
+        env:
+          ARCH: ${{ matrix.arch }}
+          REVISION: ${{ needs.candidate.outputs.revision }}
+          INDEX: ${{ needs.candidate.outputs.index }}
+          ARCHIVE_SHA: ${{ needs.candidate.outputs.archive-sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          echo "$ARCHIVE_SHA  $RUNNER_TEMP/candidate/podstash.oci.tar" | sha256sum -c -
+          origin=$(git remote get-url origin)
+          python3 -B tools/inspect-oci.py "$RUNNER_TEMP/candidate/podstash.oci.tar" "$INDEX" "$REVISION" --origin "${origin%.git}" --arch "$ARCH" --docker-tar "$RUNNER_TEMP/platform.tar" | tee "$RUNNER_TEMP/inspection.txt"
+          expected=$(awk '/^expected loaded config / {print $4}' "$RUNNER_TEMP/inspection.txt")
+          docker load -i "$RUNNER_TEMP/platform.tar"
+          docker image inspect --format '{{.Id}} {{.Architecture}} {{.Config.User}}' podstash:candidate
+          test "$(docker image inspect --format '{{.Id}}' podstash:candidate)" = "$expected"
+          test "$(docker image inspect --format '{{.Architecture}}' podstash:candidate)" = "$ARCH"
+          test "$(docker image inspect --format '{{.Config.User}}' podstash:candidate)" = nobody
+      - name: Smoke in isolated network namespace
+        run: |
+          set -euo pipefail
+          cid=$(docker run -d --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /data:rw,nosuid,nodev,noexec,uid=65534,gid=65534,mode=0700 podstash:candidate)
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          pid=$(docker inspect --format '{{.State.Pid}}' "$cid")
+          test "$pid" -gt 0
+          test "$(sudo awk '/^Uid:/ {print $2}' "/proc/$pid/status")" = 65534
+          for attempt in $(seq 1 20); do
+            if sudo nsenter --target "$pid" --net curl --silent --show-error --fail --max-time 2 http://127.0.0.1:8080/healthz; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$cid"
+          exit 1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Scan exact distributed executable
+        run: |
+          set -euo pipefail
+          cid=$(docker create podstash:candidate)
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/podstash" "$RUNNER_TEMP/distributed"
+          expected=$(awk -v arch="${{ matrix.arch }}" '$1==arch && $2=="manifest" {print $7}' "$RUNNER_TEMP/inspection.txt")
+          test "sha256:$(sha256sum "$RUNNER_TEMP/distributed" | cut -d ' ' -f1)" = "$expected"
+          sha256sum "$RUNNER_TEMP/distributed"
+          export GOBIN="$RUNNER_TEMP/scanner"
+          GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-before.json"
+          python3 -B tools/check-db-age.py "$RUNNER_TEMP/vulndb-before.json"
+          "$GOBIN/govulncheck" -mode=binary "$RUNNER_TEMP/distributed"
+          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-after.json"
+          cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
+
+      - name: Scan local candidate and builder; record SBOM and CA provenance
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          case "$ARCH" in
+            amd64) asset=Linux-64bit; expected=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf ;;
+            arm64) asset=Linux-ARM64; expected=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3 ;;
+            *) exit 1 ;;
+          esac
+          curl -fsSL --retry 3 "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_$asset.tar.gz" -o "$RUNNER_TEMP/trivy.tar.gz"
+          echo "$expected  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
+          trivy="$RUNNER_TEMP/trivy"
+          builder=podstash:builder
+          docker buildx create --name patched-builder --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          trap 'docker buildx rm patched-builder' EXIT
+          docker buildx build --builder patched-builder --platform "linux/$ARCH" --target builder-base --provenance=false --load --tag "$builder" .
+          docker image inspect --format '{{.Id}} {{.Architecture}}' "$builder"
+          docker run --rm --network none "$builder" sh -ec 'apk list --installed; sha256sum /etc/ssl/certs/ca-certificates.crt; ldd /usr/local/go/bin/go || true; ldd /bin/sh'
+          "$trivy" image --download-db-only
+          "$trivy" --version
+          python3 -B tools/check-db-age.py "$HOME/.cache/trivy/db/metadata.json" UpdatedAt
+          for target in podstash:candidate "$builder"; do
+            "$trivy" image --image-src docker --skip-db-update --scanners vuln --format json --output "$RUNNER_TEMP/vulns.json" "$target"
+            jq '[.Results[]? | {Target, Type, Vulnerabilities: [(.Vulnerabilities // [])[] | {VulnerabilityID,PkgName,InstalledVersion,FixedVersion,Severity}]}]' "$RUNNER_TEMP/vulns.json"
+            jq -e '[.Results[]?.Vulnerabilities[]?] | length == 0' "$RUNNER_TEMP/vulns.json"
+            "$trivy" image --image-src docker --skip-db-update --format cyclonedx --output "$RUNNER_TEMP/sbom.json" "$target"
+            sha256sum "$RUNNER_TEMP/sbom.json"
+            jq '[.components[]? | {name,version,purl}]' "$RUNNER_TEMP/sbom.json"
+            if [ "$target" = "$builder" ]; then
+              jq -e '[.components[]? | select((.name == "libcrypto3" or .name == "libssl3") and .version == "3.5.9-r1" or .name == "zlib" and .version == "1.4-r0") | .name] | sort == ["libcrypto3","libssl3","zlib"]' "$RUNNER_TEMP/sbom.json"
+            fi
+          done
+      - name: Record exact-artifact scanner freshness
+        env:
+          ARCH: ${{ matrix.arch }}
+          REVISION: ${{ needs.candidate.outputs.revision }}
+          INDEX: ${{ needs.candidate.outputs.index }}
+          ARCHIVE_SHA: ${{ needs.candidate.outputs.archive-sha256 }}
+        run: |
+          mkdir "$RUNNER_TEMP/scan-evidence"
+          python3 -B tools/release-scan-evidence.py record "$ARCH" "$REVISION" "$INDEX" "$ARCHIVE_SHA" "$RUNNER_TEMP/distributed" "$RUNNER_TEMP/vulndb-before.json" "$HOME/.cache/trivy/db/metadata.json" "$RUNNER_TEMP/scan-evidence/$ARCH.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scan-evidence-${{ matrix.arch }}-${{ needs.candidate.outputs.revision }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scan-evidence/${{ matrix.arch }}.json
+          retention-days: 7
+          if-no-files-found: error
+
+  qualification:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify pinned isolated synthetic probe dependencies
+        env:
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+          GONOSUMDB: ''
+          GOPRIVATE: ''
+        run: |
+          git rev-parse HEAD
+          cp -r tools/dependency-probe "$RUNNER_TEMP/qualification"
+          cd "$RUNNER_TEMP/qualification"
+          go mod download
+          go mod verify
+          cp go.mod go.sum "$RUNNER_TEMP/"
+          echo 'BEGIN PROBE MOD'
+          cat go.mod
+          echo 'END PROBE MOD'
+          echo 'BEGIN PROBE SUM'
+          cat go.sum
+          echo 'END PROBE SUM'
+          go list -m all
+          go mod graph
+          dir=$(go list -m -f '{{.Dir}}' modernc.org/sqlite)
+          expected=$(go mod edit -json "$dir/go.mod" | jq -r '.Require[] | select(.Path == "modernc.org/libc").Version')
+          test "$(go list -m -f '{{.Version}}' modernc.org/libc)" = "$expected"
+          go list -m -f '{{if .Dir}}{{.Path}} {{.Version}} {{.Dir}}{{end}}' all | while read -r module version dir; do
+            if [ -n "$dir" ]; then
+              printf '%s %s\n' "$module" "$version"
+              find "$dir" -maxdepth 1 -type f \( -iname 'license*' -o -iname 'copying*' \) -exec sha256sum {} \;
+            fi
+          done
+      - name: Build and run isolated native probes
+        env:
+          GOPROXY: 'off'
+          CGO_ENABLED: '0'
+        run: |
+          cd "$RUNNER_TEMP/qualification"
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -c -trimpath -o "$RUNNER_TEMP/probe.test" .
+          go version -m "$RUNNER_TEMP/probe.test"
+          file "$RUNNER_TEMP/probe.test"
+          stat --format='probe binary bytes=%s' "$RUNNER_TEMP/probe.test"
+          /usr/bin/time -v "$RUNNER_TEMP/probe.test" -test.v -test.count=1 -test.timeout=120s
+          go tool nm "$RUNNER_TEMP/probe.test" > "$RUNNER_TEMP/probe-symbols.txt"
+          if grep -Ei 'modernc.org/libc\..*(regcomp|regexec|iconv|crypt_r)' "$RUNNER_TEMP/probe-symbols.txt"; then
+            echo "Relevant generated libc symbols are linked; review reachability before adoption"
+          else
+            echo "No matched libc regcomp/regexec/iconv/crypt_r symbol in this probe binary"
+          fi
+          cmp go.mod "$RUNNER_TEMP/go.mod"
+          cmp go.sum "$RUNNER_TEMP/go.sum"
+      - name: Scan isolated dependency probes
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          export GOBIN="$RUNNER_TEMP/scanner"
+          GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          scanner="$GOBIN/govulncheck"
+          go version -m "$scanner"
+          cd "$RUNNER_TEMP/qualification"
+          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-before.json"
+          python3 -B "$GITHUB_WORKSPACE/tools/check-db-age.py" "$RUNNER_TEMP/vulndb-before.json"
+          cat "$RUNNER_TEMP/vulndb-before.json"
+          rc=0
+          GOPROXY=off "$scanner" -test ./... || rc=1
+          "$scanner" -mode=binary "$RUNNER_TEMP/probe.test" || rc=1
+          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-after.json"
+          cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
+          exit "$rc"
+

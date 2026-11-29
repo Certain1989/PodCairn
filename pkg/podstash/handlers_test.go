@@ -915,13 +915,20 @@ func TestRefreshAndDeleteDoNotLeakHeartbeatEntry(t *testing.T) {
 	app, dataDir := testApp(t)
 	app.Heartbeat = NewPollHeartbeat()
 
+	// Exercise the handler race without contacting an external feed.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	app.Client = srv.Client()
+
 	for i := range 200 {
 		slug := fmt.Sprintf("racer-%d", i)
 		dir := PodcastDir(dataDir, slug)
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
-		if err := SaveMeta(dir, &PodcastMeta{FeedURL: "https://example.com/f.xml", Title: slug}); err != nil {
+		if err := SaveMeta(dir, &PodcastMeta{FeedURL: srv.URL, Title: slug}); err != nil {
 			t.Fatalf("SaveMeta: %v", err)
 		}
 

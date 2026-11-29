@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- **Go 1.26+**
+- **Go 1.27.4** (the pinned development and CI toolchain)
 - **[Task](https://taskfile.dev)** — task runner (`go install github.com/go-task/task/v3/cmd/task@latest`)
 
 ## Common Tasks
@@ -73,3 +73,109 @@ Explain *why* in the commit message, not just *what*.
 
 ### Pull Requests
 Ensure that the branch is up-to-date with `main` then open a Pull Request and include a clear description of the purpose of the change. Don't just list what changed, but explain why.
+
+## Build and publication safety
+
+Validation uses Go directly (formatting, vet, regression and race tests, and
+static builds for Linux amd64 and arm64). Container smoke tests run locally
+on the matching runner architecture with a read-only root filesystem and a
+temporary synthetic data directory, without network access outside the
+container. These builds do not log in to or publish to a package registry.
+
+Automatic registry publishing on main and tags is disabled. Publication
+requires a separate, explicitly approved release of the verified candidate;
+a successful source check or merge is not a release.
+
+Review dependency and vulnerability updates weekly, review Go, base image,
+and upstream changes monthly, and address reachable security issues promptly.
+
+The validation workflow uses a pinned Go vulnerability scanner against
+source and both static binaries and a checksum-pinned image scanner
+against the builder and local candidate image. Review findings and
+the recorded software bills of materials before any release; successful
+report generation alone does not mean the image has no vulnerabilities.
+
+## Isolated dependency qualification
+
+The synthetic probes under `tools/dependency-probe` run in a separate Go
+module on native Linux amd64 and arm64. They do not link a database or
+password-hashing implementation into Podstash. The separate module pins the resolved versions and authenticated checksums.
+All database paths and credentials in these tests are disposable fixtures.
+
+## Candidate image artifacts
+
+Validation creates one non-published OCI image archive for Linux amd64 and
+arm64, with minimal BuildKit provenance. The inspection tool checks content
+digests, both platform manifests, runtime file inventory, notices and
+configuration before the archive is uploaded as a short-lived workflow
+artifact. Both native smoke jobs download that same artifact, verify the
+archive and index digests, load the corresponding image config/layers, and
+run and scan it. A Docker image ID is a config digest, not an index digest.
+
+The OCI archive contains public application source-derived binaries and
+notices, not data, configuration from an installation, or credentials.
+No registry login or package publication occurs in validation. Do not
+publish a candidate merely because an artifact exists.
+
+## Manual publication
+
+There is no registry-writing workflow. The maintainer reviews the exact
+OCI index and archive SHA-256, both native runtime checks, current scan
+results and outstanding findings, then separately authorizes the version
+and exact integrated commit. Rebuild/revalidate if the archive expired or
+the accepted source changed; a new digest needs new acceptance.
+
+On a clean checkout of that exact revision, use a maintained Skopeo from
+a trusted distribution and run the nonpublishing local copy check:
+
+```sh
+bash tools/publish-oci.sh verify /path/to/podstash.oci.tar ARCHIVE_SHA256 INDEX_DIGEST REVISION
+```
+
+Only the owner may then create the approved version tag and use the
+interactive `publish` mode with the same arguments plus that tag.
+Provision a restricted, owner-readable-only registry auth file outside
+the checkout (package-write scope only; never in source or logs), and set
+`PODSTASH_RELEASE_AUTHFILE` to its path. Publication checks the live main
+and version tag, refuses an existing registry version, preserves all OCI
+manifest digests and verifies the returned index. The operator must
+ensure there is only one publisher; a registry existence check is not an
+atomic tag reservation. No `latest` tag is written, and no publishing
+credential is available to validation jobs.
+
+The OCI build clears the surrounding CI environment before invoking
+Buildx. The inspector rejects embedded CI event metadata and validates
+the public source URL and exact VCS revision in the provenance.
+
+The publisher stages a private snapshot before validation and transfers only
+the verified local OCI layout. It rechecks live refs and tag absence after
+confirmation and locks the local checkout; use one authorized publisher
+across hosts. For publication, download both exact-run scan-evidence artifacts, verify their
+origin and hashes against the approved successful CI run, and place the two
+JSON receipts in a directory outside the checkout. Set
+`PODSTASH_RELEASE_SCAN_DIR` to that directory. The publisher stages the receipts
+and checks both binary hashes, archive/index/revision, common run/attempt,
+and database age before and after confirmation. Receipts are not signatures
+or authorization; the owner must verify actual CI success and review the
+source, builder and runtime reports. If evidence is stale, rerun qualification
+and obtain explicit approval for the resulting digest. The inspector accepts the exact pinned minimal provenance,
+descriptor/config/history and rootfs metadata shape; changes to the pinned
+builder or CA bundle require reviewing those expectations as well.
+
+### Builder security updates
+
+The official Go 1.27.4 Alpine image remains pinned by its multiarchitecture
+digest. The builder-base stage installs only the three explicit Alpine 3.24
+security updates in `tools/patch-builder.sh`. Each native architecture has
+separately pinned APK SHA-256s; Alpine signatures are checked before offline
+installation. The script fails if other package versions, the CA bundle,
+or passwd change. Both CI smoke runners build and scan the patched builder
+stage on their native platform and fail on reported vulnerabilities. Do not
+float apk upgrades or suppress findings. Remove the overlay when a reviewed
+official pinned digest includes the fixes, requalifying both architectures.
+If the upstream repository no longer serves an exact APK, review and
+qualify replacement pins rather than relaxing authentication.
+
+The vulnerable original base is used only for authenticated package
+acquisition/installation before module acquisition or application build.
+The scratch runtime does not contain these libraries.
