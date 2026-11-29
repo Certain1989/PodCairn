@@ -7,7 +7,7 @@ report the same config digest. Only the scratch image's expected files are
 accepted. This is build tooling, not application runtime code.
 """
 import argparse
-import gzip
+import zlib
 import hashlib
 import io
 import json
@@ -312,11 +312,12 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         for layer, diffid in zip(manifest["layers"], config["rootfs"]["diff_ids"], strict=True):
             descriptor(layer, LAYER)
             compressed = blob(layer)
-            require(compressed[:3] == b"\x1f\x8b\x08" and compressed[3] == 0,
+            require(compressed[:10] == b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff",
                     "unexpected gzip metadata")
-            with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as g:
-                data = g.read(LIMIT + 1)
-            require(len(data) <= LIMIT and digest(data) == diffid, "layer diffID mismatch")
+            decoder = zlib.decompressobj(wbits=31)
+            data = decoder.decompress(compressed, LIMIT + 1)
+            require(decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail
+                    and len(data) <= LIMIT and digest(data) == diffid, "layer diffID mismatch or invalid gzip stream")
             total += len(data)
             require(total <= LIMIT, "aggregate decompressed size exceeded")
             layers.append(data)

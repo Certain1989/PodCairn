@@ -57,7 +57,10 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                     member.size = len(files[name])
                     layer.addfile(member, io.BytesIO(files[name]))
             raw = out.getvalue()
-            layers.append(put(gzip.compress(raw), oci.LAYER))
+            compressed = gzip.compress(raw, compresslevel=6, mtime=0)
+            # Match the pinned exporter header across Python/zlib implementations.
+            compressed = compressed[:9] + bytes([255]) + compressed[10:]
+            layers.append(put(compressed, oci.LAYER))
             diffids.append(oci.digest(raw))
         if bad_diff:
             diffids[0] = oci.digest(b"wrong")
