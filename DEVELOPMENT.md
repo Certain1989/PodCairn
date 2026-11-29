@@ -150,8 +150,14 @@ the public source URL and exact VCS revision in the provenance.
 The publisher stages a private snapshot before validation and transfers only
 the verified local OCI layout. It rechecks live refs and tag absence after
 confirmation and locks the local checkout; use one authorized publisher
-across hosts. Before release, require scan databases no older than seven
-days at publication time, not merely at build time. Refresh and requalify
-if necessary. The inspector accepts the exact pinned minimal provenance,
+across hosts. For publication, download both exact-run scan-evidence artifacts, verify their
+origin and hashes against the approved successful CI run, and place the two
+JSON receipts in a directory outside the checkout. Set
+`PODSTASH_RELEASE_SCAN_DIR` to that directory. The publisher stages the receipts
+and checks both binary hashes, archive/index/revision, common run/attempt,
+and database age before and after confirmation. Receipts are not signatures
+or authorization; the owner must verify actual CI success and review the
+source, builder and runtime reports. If evidence is stale, rerun qualification
+and obtain explicit approval for the resulting digest. The inspector accepts the exact pinned minimal provenance,
 descriptor/config/history and rootfs metadata shape; changes to the pinned
 builder or CA bundle require reviewing those expectations as well.

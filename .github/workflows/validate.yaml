@@ -38,6 +38,7 @@ jobs:
           go mod verify
           go list -m all
           go mod graph
+          printf '%s\n' '91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41  pkg/podstash/static/oat.min.css' '1b2fca2d30c604a4694cae21b9ac56551a260bb2728385c7fdeae76a03b49efc  pkg/podstash/static/oat.min.js' | sha256sum -c -
       - name: Format and vet
         run: |
           test -z "$(gofmt -l .)"
@@ -86,35 +87,6 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Compare inherited UI assets with historical published versions
-        run: |
-          # Acquisition only: never execute downloaded package contents.
-          for version in 0.4.2 0.5.0 0.5.1; do
-            dir=$(mktemp -d)
-            if curl -fsSL --max-time 15 --retry 1 "https://registry.npmjs.org/@knadh/oat/$version" -o "$dir/meta.json" &&
-               curl -fsSL --max-time 15 --retry 1 "https://registry.npmjs.org/@knadh/oat/-/oat-$version.tgz" -o "$dir/oat.tgz"; then
-              python3 -B - "$dir" "$version" <<'PY'
-          import base64, hashlib, json, pathlib, sys, tarfile
-          root, version = pathlib.Path(sys.argv[1]), sys.argv[2]
-          meta = json.loads((root / "meta.json").read_text())
-          assert meta["name"] == "@knadh/oat" and meta["version"] == version
-          raw = (root / "oat.tgz").read_bytes()
-          assert len(raw) < 4 * 1024 * 1024
-          assert meta["dist"]["integrity"] == "sha512-" + base64.b64encode(hashlib.sha512(raw).digest()).decode()
-          with tarfile.open(root / "oat.tgz", "r:gz") as tar:
-              for name in ("oat.min.css", "oat.min.js"):
-                  member = tar.getmember("package/" + name)
-                  assert member.isfile() and member.size < 1024 * 1024
-                  actual = tar.extractfile(member).read()
-                  expected = pathlib.Path("pkg/podstash/static", name).read_bytes()
-                  print(version, name, hashlib.sha256(actual).hexdigest(),
-                        "MATCH" if actual == expected else "DIFFERENT")
-          PY
-            else
-              echo "Historical Oat $version unavailable"
-            fi
-            rm -rf "$dir"
-          done
       - name: Build one OCI candidate without a registry
         id: build
         run: |
@@ -253,6 +225,21 @@ jobs:
             sha256sum "$RUNNER_TEMP/sbom.json"
             jq '[.components[]? | {name,version,purl}]' "$RUNNER_TEMP/sbom.json"
           done
+      - name: Record exact-artifact scanner freshness
+        env:
+          ARCH: ${{ matrix.arch }}
+          REVISION: ${{ needs.candidate.outputs.revision }}
+          INDEX: ${{ needs.candidate.outputs.index }}
+          ARCHIVE_SHA: ${{ needs.candidate.outputs.archive-sha256 }}
+        run: |
+          mkdir "$RUNNER_TEMP/scan-evidence"
+          python3 -B tools/release-scan-evidence.py record "$ARCH" "$REVISION" "$INDEX" "$ARCHIVE_SHA" "$RUNNER_TEMP/distributed" "$RUNNER_TEMP/vulndb-before.json" "$HOME/.cache/trivy/db/metadata.json" "$RUNNER_TEMP/scan-evidence/$ARCH.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scan-evidence-${{ matrix.arch }}-${{ needs.candidate.outputs.revision }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scan-evidence/${{ matrix.arch }}.json
+          retention-days: 7
+          if-no-files-found: error
 
   qualification:
     strategy:

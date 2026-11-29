@@ -1,5 +1,7 @@
 """Exercise the real publisher with synthetic commands and a PTY, never a registry."""
 import hashlib
+import datetime as dt
+import json
 import os
 from pathlib import Path
 import shlex
@@ -26,8 +28,15 @@ def counter(name):
     p.write_text(str(n))
     return n
 if tool == "python3":
-    assert args[0:2] == ["-B", "tools/inspect-oci.py"]
-    assert Path(args[2]).read_bytes() == b"synthetic archive"
+    if args[0:2] == ["-B", "tools/inspect-oci.py"]:
+        assert Path(args[2]).read_bytes() == b"synthetic archive"
+        for arch in ("amd64", "arm64"):
+            print(arch, "manifest", "sha256:" + "1" * 64, "config", "sha256:" + "2" * 64, "binary", "sha256:" + "3" * 64, "CA", "sha256:" + "4" * 64)
+    elif args[0:2] == ["-B", "tools/release-scan-evidence.py"]:
+        import subprocess
+        sys.exit(subprocess.run([sys.executable, os.environ["MOCK_CHECKER"], *args[2:]]).returncode)
+    else:
+        raise AssertionError(args)
 elif tool == "git":
     if args[0] == "rev-parse":
         if args[1] == "--show-toplevel":
@@ -100,8 +109,20 @@ class Publisher(unittest.TestCase):
             auth = (checkout if scenario == "auth" else root) / "auth.json"
             auth.write_text("{}")
             auth.chmod(0o600)
+            scans = root / "scans"
+            scans.mkdir()
+            stamp = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8 if scenario == "stale" else 1)).isoformat().replace("+00:00", "Z")
+            for arch in ("amd64", "arm64"):
+                receipt = {"architecture": arch, "revision": REV, "index": INDEX,
+                           "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+                           "binary_sha256": "3" * 64, "run_id": "123", "run_attempt": "1",
+                           "go_db_modified": stamp, "trivy_db_updated": stamp,
+                           "go_scanner": "v1.10.0", "image_scanner": "v0.76.2"}
+                (scans / (arch + ".json")).write_text(json.dumps(receipt))
             env = dict(os.environ, PATH=str(bin_dir) + ":" + os.environ["PATH"],
-                       MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, PODSTASH_RELEASE_AUTHFILE=str(auth))
+                       MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, PODSTASH_RELEASE_AUTHFILE=str(auth),
+                       PODSTASH_RELEASE_SCAN_DIR=str(scans),
+                       MOCK_CHECKER=str(SCRIPT.with_name("release-scan-evidence.py")))
             cmd = shlex.join(["bash", str(SCRIPT), "publish", str(archive),
                               hashlib.sha256(archive.read_bytes()).hexdigest(), INDEX, REV, "v1.0.0"])
             answer = "cancel" if scenario == "cancel" else "publish v1.0.0 " + INDEX
@@ -127,6 +148,9 @@ class Publisher(unittest.TestCase):
 
     def test_auth_in_checkout(self):
         self.run_case("auth", False)
+
+    def test_stale_scan_receipts(self):
+        self.run_case("stale", False)
 
     def test_cancel(self):
         self.run_case("cancel", False)

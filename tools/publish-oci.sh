@@ -21,7 +21,7 @@ trap 'rm -rf -- "$work"' EXIT
 # Snapshot before checking. Do not reopen the caller's mutable pathname.
 cp -- "$archive" "$work/input.tar"
 [[ $(sha256sum "$work/input.tar" | cut -d ' ' -f1) == "$checksum" ]] || fail "archive checksum mismatch"
-python3 -B tools/inspect-oci.py "$work/input.tar" "$index" "$revision" --origin "$origin"
+python3 -B tools/inspect-oci.py "$work/input.tar" "$index" "$revision" --origin "$origin" | tee "$work/inspection.txt"
 skopeo --version
 src="oci-archive:$work/input.tar"
 skopeo inspect --raw "$src" > "$work/index.json"
@@ -37,6 +37,15 @@ if [[ $mode == verify ]]; then
 fi
 [[ $# == 6 && -t 0 && -t 1 ]] || fail "publication requires an interactive owner session and version tag"
 tag=$6
+scan_dir=${PODSTASH_RELEASE_SCAN_DIR:?set directory containing owner-verified exact CI scan receipts}
+mkdir "$work/scans"
+for arch in amd64 arm64; do
+    cp -- "$scan_dir/$arch.json" "$work/scans/$arch.json"
+done
+check_scans() {
+    python3 -B tools/release-scan-evidence.py check "$work/scans" "$work/inspection.txt" "$revision" "$index" "$checksum"
+}
+check_scans
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "only an explicit version tag is allowed"
 check_refs() {
 [[ $(git rev-parse "refs/tags/$tag^{commit}") == "$revision" ]] || fail "local tag does not identify candidate"
@@ -72,6 +81,7 @@ check_absence
 printf 'Only proceed with explicit release approval for %s, %s, %s.\n' "$revision" "$tag" "$index"
 read -r -p "Type publish $tag $index: " confirm
 [[ $confirm == "publish $tag $index" ]] || fail "publication not confirmed"
+check_scans
 check_refs
 check_absence
 # The final source is the private, already verified local layout.
