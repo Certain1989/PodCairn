@@ -330,3 +330,35 @@ jobs:
           curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-after.json"
           cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
           exit "$rc"
+
+  builder-package-qualification:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Authenticate exact Alpine security update packages
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          builder=golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf
+          docker run --rm --platform "linux/$ARCH" "$builder" sh -ec '
+            test "$(cut -d. -f1,2 /etc/alpine-release)" = 3.24
+            apk --print-arch
+            mkdir /tmp/security-apks
+            cd /tmp/security-apks
+            printf "%s\n" "https://dl-cdn.alpinelinux.org/alpine/v3.24/main" > /tmp/security-repositories
+            apk --repositories-file /tmp/security-repositories --no-cache fetch "libcrypto3=3.5.9-r1" "libssl3=3.5.9-r1" "zlib=1.4-r0"
+            test "$(find . -maxdepth 1 -type f | wc -l)" = 3
+            apk verify ./*.apk
+            sha256sum ./*.apk
+            apk --no-network --repositories-file /dev/null --no-cache add --upgrade ./*.apk
+            apk info -v libcrypto3 libssl3 zlib
+          '
