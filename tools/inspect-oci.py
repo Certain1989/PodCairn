@@ -13,9 +13,29 @@ import io
 import json
 import re
 import tarfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 LIMIT = 64 * 1024 * 1024
+MEMBERS = 64
+INDEX = "application/vnd.oci.image.index.v1+json"
+MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+CONFIG = "application/vnd.oci.image.config.v1+json"
+LAYER = "application/vnd.oci.image.layer.v1.tar+gzip"
+PREDICATE = "https://slsa.dev/provenance/v1"
+BASE = "0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf"
+CA = "sha256:5961c0a3c65459931c023e0075c09733f09aea4ca439cb85bc4a08bb4f3f568b"
+PASSWD = "sha256:31a94f06f17bc3b9085fccab1d0fa6ee9e79c4a1e4d91f617fa5de95863be015"
+HISTORY = [
+    "COPY /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ # buildkit",
+    "COPY /etc/passwd /etc/passwd # buildkit",
+    "COPY /podstash /podstash # buildkit",
+    "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/ # buildkit",
+    "USER nobody",
+    "ENV DATA_DIR=/data",
+    "ENV POLL_INTERVAL=60m",
+    "EXPOSE 8080/tcp",
+    'ENTRYPOINT ["/podstash"]',
+]
 FILES = {
     "podstash",
     "etc/passwd",
@@ -35,13 +55,154 @@ def digest(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+def keys(obj, expected):
+    require(type(obj) is dict and set(obj) == set(expected.split()), "unexpected JSON object shape")
+
+
+def decode(data):
+    def unique(pairs):
+        obj = {}
+        for key, value in pairs:
+            require(key not in obj, "duplicate JSON key")
+            obj[key] = value
+        return obj
+    return json.loads(data, object_pairs_hook=unique,
+                      parse_constant=lambda _: require(False, "invalid JSON constant"))
+
+
+def timestamp(value):
+    require(isinstance(value, str) and re.fullmatch(
+        r"20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z",
+        value), "unexpected timestamp")
+    return value
+
+
+def descriptor(desc, media, extra=""):
+    keys(desc, "mediaType digest size " + extra)
+    require(desc["mediaType"] == media and isinstance(desc["digest"], str)
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", desc["digest"])
+            and type(desc["size"]) is int and 0 <= desc["size"] <= LIMIT,
+            "unexpected descriptor")
+
+
+def index_shape(index):
+    keys(index, "schemaVersion mediaType manifests")
+    require(type(index["schemaVersion"]) is int and index["schemaVersion"] == 2
+            and index["mediaType"] == INDEX and type(index["manifests"]) is list,
+            "unexpected index")
+
+
+def manifest_shape(manifest, attestation=False):
+    keys(manifest, "schemaVersion mediaType config layers" +
+         (" artifactType subject" if attestation else ""))
+    require(type(manifest["schemaVersion"]) is int and manifest["schemaVersion"] == 2
+            and manifest["mediaType"] == MANIFEST and type(manifest["layers"]) is list,
+            "unexpected manifest")
+
+
+def provenance(stmt, subject, arch, revision, origin):
+    # Exact schema of the pinned BuildKit minimal provenance, not a denylist.
+    meta = stmt["predicate"]["runDetails"]["metadata"]
+    invocation = meta["invocationId"]
+    require(isinstance(invocation, str) and re.fullmatch(r"[a-z0-9]{25}", invocation),
+            "unexpected invocation ID")
+    vcs = {"localdir:context": ".", "localdir:dockerfile": ".",
+           "revision": revision, "source": origin}
+    expected = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "predicateType": PREDICATE,
+        "subject": [{"name": "pkg:docker/podstash@candidate?platform=linux%2F" + arch,
+                     "digest": {"sha256": subject[7:]}}],
+        "predicate": {
+            "buildDefinition": {
+                "buildType": "https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md",
+                "resolvedDependencies": [{
+                    "uri": "pkg:docker/golang@1.27.4-alpine?digest=sha256:" + BASE + "&platform=linux%2Famd64",
+                    "digest": {"sha256": BASE},
+                }],
+                "externalParameters": {
+                    "configSource": {"path": "Dockerfile"},
+                    "request": {"frontend": "dockerfile.v0",
+                                "locals": [{"name": "context"}, {"name": "dockerfile"}],
+                                "root": {"configSource": {"path": "Dockerfile"},
+                                         "request": {"args": {"vcs:" + k: v for k, v in vcs.items()}}},
+                                "compatibilityVersion": 30},
+                },
+                "internalParameters": {"builderPlatform": "linux/amd64",
+                                       "dockerfileVersion": "1.29.0",
+                                       "targetPlatform": "linux/" + arch},
+            },
+            "runDetails": {
+                "builder": {"id": ""},
+                "metadata": {
+                    "invocationId": invocation,
+                    "startedOn": timestamp(meta["startedOn"]),
+                    "finishedOn": timestamp(meta["finishedOn"]),
+                    "buildkit_metadata": {"vcs": vcs},
+                    "buildkit_completeness": {"request": False, "resolvedDependencies": False},
+                },
+            },
+        },
+    }
+    # Canonical JSON equality distinguishes bools from integers.
+    require(json.dumps(stmt, sort_keys=True) == json.dumps(expected, sort_keys=True),
+            "unexpected provenance metadata")
+
+
+def runtime_config(config, arch, revision):
+    keys(config, "architecture os config created history rootfs")
+    require(config["architecture"] == arch and config["os"] == "linux",
+            "image config platform mismatch")
+    timestamp(config["created"])
+    require(config["config"] == {
+        "User": "nobody", "ExposedPorts": {"8080/tcp": {}},
+        "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "DATA_DIR=/data", "POLL_INTERVAL=60m"],
+        "Entrypoint": ["/podstash"], "WorkingDir": "/",
+        "Labels": {"org.opencontainers.image.revision": revision},
+    }, "unexpected runtime configuration")
+    keys(config["rootfs"], "type diff_ids")
+    require(config["rootfs"]["type"] == "layers"
+            and type(config["rootfs"]["diff_ids"]) is list
+            and len(config["rootfs"]["diff_ids"]) == 4, "unexpected rootfs")
+    require(type(config["history"]) is list and len(config["history"]) == len(HISTORY),
+            "unexpected image history")
+    for i, (item, command) in enumerate(zip(config["history"], HISTORY, strict=True)):
+        expected = {"created": timestamp(item["created"]), "created_by": command,
+                    "comment": "buildkit.dockerfile.v0"}
+        if i >= 4:
+            expected["empty_layer"] = True
+        require(json.dumps(item, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                "unexpected history metadata")
+
+
 def tarname(name):
-    if name.startswith("./"):
-        name = name[2:]
-    name = name.rstrip("/")
-    require(not name.startswith("/") and ".." not in PurePosixPath(name).parts,
-            "unsafe archive path")
+    # Pinned exporter uses canonical relative POSIX paths.
+    require(isinstance(name, str) and name and
+            all(part not in {"", ".", ".."} for part in name.split("/")),
+            "unsafe or noncanonical archive path")
     return name
+
+
+def member_metadata(member, mode):
+    require(member.uid == member.gid == 0 and member.uname == member.gname == ""
+            and member.mode == mode and not member.pax_headers and not member.linkname
+            and member.devmajor == member.devminor == 0 and
+            type(member.mtime) is int and 0 <= member.mtime <= 4102444800,
+            "unexpected tar metadata")
+
+
+def checked_members(tar):
+    names = set()
+    for member in tar:
+        name = tarname(member.name)
+        require(name not in names and len(names) < MEMBERS, "duplicate or excess tar member")
+        names.add(name)
+        yield name, member
+    require(not tar.pax_headers, "unexpected global tar metadata")
+    # tarfile stops at the first end marker; reject concealed trailing bytes.
+    tar.fileobj.seek(tar.offset)
+    require(not any(tar.fileobj.read()), "nonzero trailing tar bytes")
 
 
 def put(tar, name, data):
@@ -50,21 +211,23 @@ def put(tar, name, data):
     tar.addfile(entry, io.BytesIO(data))
 
 
-def inspect(archive, expected, revision, source, arch=None, output=None, *, origin=None):
+def inspect(archive, expected, revision, source, arch=None, output=None, *, origin):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", expected), "invalid index digest")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid source revision")
     require(archive.stat().st_size <= LIMIT, "oversize OCI archive")
+    require(re.fullmatch(r"https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", origin), "invalid public origin")
     with tarfile.open(archive, "r:") as tar:
         entries = {}
-        for m in tar:
-            name = tarname(m.name)
+        for name, m in checked_members(tar):
             if m.isdir():
-                require(name in {"", ".", "blobs", "blobs/sha256"}, "unexpected OCI directory")
+                require(name in {"blobs", "blobs/sha256"}, "unexpected OCI directory")
+                member_metadata(m, 0o755)
                 continue
             require(m.isfile() and name not in entries and 0 <= m.size <= LIMIT,
                     "invalid or duplicate OCI member")
             require(name in {"index.json", "oci-layout"} or
                     re.fullmatch(r"blobs/sha256/[0-9a-f]{64}", name), "unexpected OCI member")
+            member_metadata(m, 0o644 if name == "index.json" else 0o444)
             data = tar.extractfile(m).read()
             if name.startswith("blobs/"):
                 require(digest(data).split(":")[1] == name.split("/")[-1],
@@ -82,16 +245,25 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         seen.add(name)
         return data
 
-    require(json.loads(entries["oci-layout"])["imageLayoutVersion"] == "1.0.0",
+    require(decode(entries["oci-layout"]) == {"imageLayoutVersion": "1.0.0"},
             "unsupported OCI layout")
     raw = entries["index.json"]
-    index = json.loads(raw)
-    if digest(raw) != expected:
-        matches = [d for d in index["manifests"] if d["digest"] == expected]
-        require(len(matches) == 1 and len(index["manifests"]) == 1,
-                "layout does not point to expected index")
-        raw = blob(matches[0])
-        index = json.loads(raw)
+    index = decode(raw)
+    index_shape(index)
+    require(len(index["manifests"]) == 1, "expected single OCI index reference")
+    outer = index["manifests"][0]
+    descriptor(outer, INDEX, "annotations")
+    require(outer["digest"] == expected, "layout does not point to expected index")
+    annotations = outer["annotations"]
+    require(annotations == {
+        "io.containerd.image.name": "docker.io/library/podstash:candidate",
+        "org.opencontainers.image.created": timestamp(annotations["org.opencontainers.image.created"]),
+        "org.opencontainers.image.ref.name": "candidate",
+    }, "unexpected layout annotations")
+    raw = blob(outer)
+    index = decode(raw)
+    index_shape(index)
+    require(len(index["manifests"]) == 4, "expected two images and two attestations")
     if "blobs/sha256/" + expected[7:] in entries:
         require(entries["blobs/sha256/" + expected[7:]] == raw, "duplicate index mismatch")
         seen.add("blobs/sha256/" + expected[7:])
@@ -99,81 +271,48 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
             "image index mismatch")
     images = {}
     attestations = {}
+    # First inspect images; attestations are bound to exactly one of them.
+    subjects = {}
+    total = 0
     for desc in index["manifests"]:
-        manifest = json.loads(blob(desc))
-        config_raw = blob(manifest["config"])
-        config = json.loads(config_raw)
-        plat = desc.get("platform", {})
-        a = plat.get("architecture")
-        if a == "unknown" and plat.get("os") == "unknown":
-            annotation = desc.get("annotations", {})
-            require(annotation.get("vnd.docker.reference.type") == "attestation-manifest",
-                    "unknown non-attestation descriptor")
-            subject = annotation["vnd.docker.reference.digest"]
-            require(subject not in attestations, "duplicate attestation")
-            statements = []
-            for layer in manifest["layers"]:
-                require(layer["mediaType"] == "application/vnd.in-toto+json",
-                        "unexpected attestation layer")
-                stmt = json.loads(blob(layer))
-                require(any("sha256:" + x.get("digest", {}).get("sha256", "") == subject
-                            for x in stmt["subject"]), "attestation subject mismatch")
-                require(stmt["predicateType"].startswith("https://slsa.dev/provenance/"),
-                        "unexpected attestation predicate")
-                # Buildx may collect the complete CI event by default. It
-                # is not needed to verify the build, and must not be exported.
-                def ci_metadata(value):
-                    if isinstance(value, dict):
-                        return any(k.lower().startswith("github_") or ci_metadata(v)
-                                   for k, v in value.items())
-                    if isinstance(value, list):
-                        return any(ci_metadata(v) for v in value)
-                    return False
-
-                require(not ci_metadata(stmt), "unexpected CI event metadata")
-                if origin:
-                    vcs = stmt["predicate"]["runDetails"]["metadata"]["buildkit_metadata"]["vcs"]
-                    require(vcs["revision"] == revision and vcs["source"].removesuffix(".git") == origin,
-                            "provenance source mismatch")
-                    require(vcs.get("localdir:context", ".") == "." and
-                            vcs.get("localdir:dockerfile", ".") == ".", "unexpected provenance paths")
-                statements.append(stmt)
-            require(statements, "empty provenance")
-            attestations[subject] = statements
+        plat = desc["platform"]
+        keys(plat, "os architecture")
+        platform_arch = plat["architecture"]
+        if plat == {"architecture": "unknown", "os": "unknown"}:
             continue
-        require(plat.get("os") == "linux" and a in {"amd64", "arm64"} and a not in images,
+        descriptor(desc, MANIFEST, "platform")
+        require(plat["os"] == "linux" and platform_arch in {"amd64", "arm64"} and platform_arch not in images,
                 "invalid or duplicate image platform")
-        require(config["os"] == "linux" and config["architecture"] == a,
-                "image config platform mismatch")
-        c = config["config"]
-        require(c["User"] == "nobody" and c["Entrypoint"] == ["/podstash"],
-                "unexpected runtime configuration")
-        require(c.get("Labels", {}) == {"org.opencontainers.image.revision": revision},
-                "image revision mismatch")
-        env = set(c.get("Env", []))
-        require({"DATA_DIR=/data", "POLL_INTERVAL=60m"} <= env <= {
-            "DATA_DIR=/data", "POLL_INTERVAL=60m",
-            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        },
-                "unexpected runtime environment")
+        a = platform_arch
+        manifest = decode(blob(desc))
+        manifest_shape(manifest)
+        descriptor(manifest["config"], CONFIG)
+        config_raw = blob(manifest["config"])
+        config = decode(config_raw)
+        runtime_config(config, a, revision)
+        subjects[desc["digest"]] = (a, {k: desc[k] for k in ("mediaType", "digest", "size")})
         layers = []
         files = {}
         for layer, diffid in zip(manifest["layers"], config["rootfs"]["diff_ids"], strict=True):
+            descriptor(layer, LAYER)
             compressed = blob(layer)
-            require(layer["mediaType"] == "application/vnd.oci.image.layer.v1.tar+gzip",
-                    "unexpected image layer encoding")
+            require(compressed[:3] == b"\\x1f\\x8b\\x08" and compressed[3] == 0,
+                    "unexpected gzip metadata")
             with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as g:
                 data = g.read(LIMIT + 1)
             require(len(data) <= LIMIT and digest(data) == diffid, "layer diffID mismatch")
+            total += len(data)
+            require(total <= LIMIT, "aggregate decompressed size exceeded")
             layers.append(data)
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as fs:
-                for member in fs:
-                    name = tarname(member.name)
+                for name, member in checked_members(fs):
                     if member.isdir():
-                        require(name in DIRS or name in {"", "."}, "unexpected runtime directory")
+                        require(name in DIRS, "unexpected runtime directory")
+                        member_metadata(member, 0o755)
                         continue
                     require(member.isfile() and name in FILES and name not in files,
                             "unexpected runtime file")
+                    member_metadata(member, 0o755 if name == "podstash" else 0o644)
                     files[name] = fs.extractfile(member).read()
         require(set(files) == FILES, "runtime file inventory mismatch")
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
@@ -182,7 +321,8 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         require(files["podstash"].startswith(b"\x7fELF"), "not an ELF binary")
         machine = int.from_bytes(files["podstash"][18:20], "little")
         require(machine == {"amd64": 62, "arm64": 183}[a], "ELF architecture mismatch")
-        require(b"nobody:x:65534:65534:" in files["etc/passwd"], "unexpected runtime user")
+        require(digest(files["etc/passwd"]) == PASSWD and digest(files["etc/ssl/certs/ca-certificates.crt"]) == CA,
+                "unexpected runtime user file or CA bundle")
         print(a, "manifest", desc["digest"], "config", manifest["config"]["digest"],
               "binary", digest(files["podstash"]),
               "CA", digest(files["etc/ssl/certs/ca-certificates.crt"]))
@@ -190,10 +330,33 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         images[a] = (desc["digest"], manifest["config"]["digest"], config_raw, layers)
 
     require(set(images) == {"amd64", "arm64"}, "both architectures required")
+    for desc in index["manifests"]:
+        if desc["platform"] != {"architecture": "unknown", "os": "unknown"}:
+            continue
+        descriptor(desc, MANIFEST, "platform annotations")
+        subject = desc["annotations"]["vnd.docker.reference.digest"]
+        require(desc["annotations"] == {"vnd.docker.reference.digest": subject,
+                                       "vnd.docker.reference.type": "attestation-manifest"}
+                and subject in subjects and subject not in attestations, "unexpected attestation descriptor")
+        subject_arch, subject_descriptor = subjects[subject]
+        manifest = decode(blob(desc))
+        manifest_shape(manifest, True)
+        require(manifest["artifactType"] == "application/vnd.docker.attestation.manifest.v1+json"
+                and manifest["subject"] == subject_descriptor, "attestation manifest subject mismatch")
+        descriptor(manifest["config"], "application/vnd.oci.empty.v1+json", "data")
+        require(manifest["config"]["data"] == "e30=" and blob(manifest["config"]) == b"{}",
+                "unexpected attestation config")
+        require(len(manifest["layers"]) == 1, "expected one provenance statement")
+        layer = manifest["layers"][0]
+        descriptor(layer, "application/vnd.in-toto+json", "annotations")
+        require(layer["annotations"] == {"in-toto.io/predicate-type": PREDICATE},
+                "unexpected provenance annotation")
+        provenance(decode(blob(layer)), subject, subject_arch, revision, origin)
+        attestations[subject] = True
     require(set(attestations) == {v[0] for v in images.values()}, "missing provenance")
     require(seen == {n for n in entries if n.startswith("blobs/")}, "unreferenced OCI blobs")
     print("verified image index", expected, "revision", revision)
-    if arch:
+    if output:
         _, config_digest, config_raw, layers = images[arch]
         config_name = config_digest[7:] + ".json"
         names = [f"layer-{i}.tar" for i in range(len(layers))]

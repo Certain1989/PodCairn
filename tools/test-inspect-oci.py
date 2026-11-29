@@ -12,13 +12,19 @@ spec = importlib.util.spec_from_file_location("inspect_oci", Path(__file__).with
 oci = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(oci)
 REV = "1" * 40
+ORIGIN = "https://github.com/example/podstash"
+STAMP = "2026-01-01T00:00:00Z"
+PASSWD = b"nobody:x:65534:65534:nobody:/:/sbin/nologin\\n"
+CA = b"synthetic CA"
+oci.PASSWD = oci.digest(PASSWD)
+oci.CA = oci.digest(CA)
 
 
 def encoded(obj):
     return json.dumps(obj, separators=(",", ":")).encode()
 
 
-def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False):
+def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False):
     blobs = {}
 
     def put(data, media):
@@ -34,49 +40,98 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
         files = {
             "podstash": bytes(binary),
             "etc/passwd": b"nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin\n",
-            "etc/ssl/certs/ca-certificates.crt": b"synthetic",
+            "etc/ssl/certs/ca-certificates.crt": CA,
             "licenses/LICENSE": (source / "LICENSE").read_bytes(),
             "licenses/THIRD_PARTY_NOTICES.md": (source / "THIRD_PARTY_NOTICES.md").read_bytes(),
         }
         if extra:
             files["unexpected.txt"] = b"synthetic"
-        out = io.BytesIO()
-        with tarfile.open(fileobj=out, mode="w:") as layer:
-            for name, data in files.items():
-                oci.put(layer, name, data)
-        raw = out.getvalue()
-        layer = put(gzip.compress(raw), "application/vnd.oci.image.layer.v1.tar+gzip")
-        config = put(encoded({
-            "architecture": arch, "os": "linux",
+        layers, diffids = [], []
+        for group in [("etc/ssl/certs/ca-certificates.crt",), ("etc/passwd",),
+                      ("podstash",), tuple(n for n in files if n.startswith("licenses/") or n == "unexpected.txt")]:
+            out = io.BytesIO()
+            with tarfile.open(fileobj=out, mode="w:") as layer:
+                for name in group:
+                    member = tarfile.TarInfo(name)
+                    member.mode = (0o4755 if bad_mode else 0o755) if name == "podstash" else 0o644
+                    member.size = len(files[name])
+                    layer.addfile(member, io.BytesIO(files[name]))
+            raw = out.getvalue()
+            layers.append(put(gzip.compress(raw), oci.LAYER))
+            diffids.append(oci.digest(raw))
+        if bad_diff:
+            diffids[0] = oci.digest(b"wrong")
+        cfg = {
+            "architecture": arch, "os": "linux", "created": STAMP,
             "config": {"User": "nobody", "Entrypoint": ["/podstash"],
-                       "Env": ["DATA_DIR=/data", "POLL_INTERVAL=60m"],
+                       "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                               "DATA_DIR=/data", "POLL_INTERVAL=60m"],
+                       "WorkingDir": "/", "ExposedPorts": {"8080/tcp": {}},
                        "Labels": {"org.opencontainers.image.revision": REV}},
-            "rootfs": {"type": "layers", "diff_ids": [oci.digest(b"wrong" if bad_diff else raw)]},
-        }), "application/vnd.oci.image.config.v1+json")
-        image = put(encoded({"schemaVersion": 2, "config": config, "layers": [layer]}),
-                    "application/vnd.oci.image.manifest.v1+json")
+            "history": [{"created": STAMP, "created_by": command,
+                         "comment": "buildkit.dockerfile.v0",
+                         **({"empty_layer": True} if i >= 4 else {})}
+                        for i, command in enumerate(oci.HISTORY)],
+            "rootfs": {"type": "layers", "diff_ids": diffids},
+        }
+        if extra_config:
+            cfg["config"]["Cmd"] = ["synthetic"]
+        config = put(encoded(cfg), oci.CONFIG)
+        image = put(encoded({"schemaVersion": 2, "mediaType": oci.MANIFEST,
+                             "config": config, "layers": layers}), oci.MANIFEST)
+        subject = dict(image)
         image["platform"] = {"os": "linux", "architecture": arch}
         manifests.append(image)
         if not no_provenance:
-            stmt = put(encoded({
-                "subject": [{"digest": {"sha256": image["digest"][7:]}}],
-                "predicateType": "https://slsa.dev/provenance/v1",
-                "predicate": {"github_event_payload": {"synthetic": True}} if ci_metadata else {},
-            }), "application/vnd.in-toto+json")
-            att_config = put(encoded({}), "application/vnd.oci.image.config.v1+json")
-            att = put(encoded({"schemaVersion": 2, "config": att_config, "layers": [stmt]}),
-                      "application/vnd.oci.image.manifest.v1+json")
+            vcs = {"localdir:context": ".", "localdir:dockerfile": ".", "revision": REV, "source": ORIGIN}
+            stmt_obj = {
+                "_type": "https://in-toto.io/Statement/v1", "predicateType": oci.PREDICATE,
+                "subject": [{"name": "pkg:docker/podstash@candidate?platform=linux%2F" + arch,
+                             "digest": {"sha256": image["digest"][7:]}}],
+                "predicate": {
+                    "buildDefinition": {
+                        "buildType": "https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md",
+                        "resolvedDependencies": [{
+                            "uri": "pkg:docker/golang@1.27.4-alpine?digest=sha256:" + oci.BASE + "&platform=linux%2Famd64",
+                            "digest": {"sha256": oci.BASE}}],
+                        "externalParameters": {"configSource": {"path": "Dockerfile"},
+                            "request": {"frontend": "dockerfile.v0", "locals": [{"name": "context"}, {"name": "dockerfile"}],
+                                        "root": {"configSource": {"path": "Dockerfile"},
+                                                 "request": {"args": {"vcs:" + k: v for k, v in vcs.items()}}},
+                                        "compatibilityVersion": 30}},
+                        "internalParameters": {"builderPlatform": "linux/amd64", "dockerfileVersion": "1.29.0",
+                                               "targetPlatform": "linux/" + arch}},
+                    "runDetails": {"builder": {"id": ""}, "metadata": {
+                        "invocationId": "a" * 25, "startedOn": STAMP, "finishedOn": STAMP,
+                        "buildkit_metadata": {"vcs": vcs},
+                        "buildkit_completeness": {"request": False, "resolvedDependencies": False}}}},
+            }
+            if ci_metadata:
+                stmt_obj["predicate"]["buildDefinition"]["internalParameters"]["eventPayload"] = "synthetic"
+            if extra_subject:
+                stmt_obj["subject"].append({"name": "synthetic", "digest": {"sha256": "2" * 64}})
+            stmt = put(encoded(stmt_obj), "application/vnd.in-toto+json")
+            stmt["annotations"] = {"in-toto.io/predicate-type": oci.PREDICATE}
+            att_config = put(b"{}", "application/vnd.oci.empty.v1+json")
+            att_config["data"] = "e30="
+            att = put(encoded({"schemaVersion": 2, "mediaType": oci.MANIFEST,
+                               "artifactType": "application/vnd.docker.attestation.manifest.v1+json",
+                               "subject": subject, "config": att_config, "layers": [stmt]}), oci.MANIFEST)
             att["platform"] = {"os": "unknown", "architecture": "unknown"}
             att["annotations"] = {"vnd.docker.reference.type": "attestation-manifest",
                                   "vnd.docker.reference.digest": image["digest"]}
             manifests.append(att)
-    index = put(encoded({"schemaVersion": 2, "manifests": manifests}),
-                "application/vnd.oci.image.index.v1+json")
+    index = put(encoded({"schemaVersion": 2, "mediaType": oci.INDEX, "manifests": manifests}), oci.INDEX)
+    index["annotations"] = {"io.containerd.image.name": "docker.io/library/podstash:candidate",
+                            "org.opencontainers.image.created": STAMP,
+                            "org.opencontainers.image.ref.name": "candidate"}
     with tarfile.open(path, "w:") as tar:
-        oci.put(tar, "index.json", encoded({"schemaVersion": 2, "manifests": [index]}))
-        oci.put(tar, "oci-layout", encoded({"imageLayoutVersion": "1.0.0"}))
-        for name, data in blobs.items():
-            oci.put(tar, name, data)
+        for name, data in {"index.json": encoded({"schemaVersion": 2, "mediaType": oci.INDEX, "manifests": [index]}),
+                           "oci-layout": encoded({"imageLayoutVersion": "1.0.0"}), **blobs}.items():
+            member = tarfile.TarInfo(name)
+            member.mode = 0o644 if name == "index.json" else 0o444
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
     return index["digest"]
 
 
@@ -92,7 +147,7 @@ class Inspection(unittest.TestCase):
     def test_exact_platform_conversion(self):
         index = archive(self.path, self.root)
         target = self.root / "platform.tar"
-        images = oci.inspect(self.path, index, REV, self.root, "arm64", target)
+        images = oci.inspect(self.path, index, REV, self.root, "arm64", target, origin=ORIGIN)
         with tarfile.open(target) as tar:
             manifest = json.load(tar.extractfile("manifest.json"))[0]
             self.assertEqual(oci.digest(tar.extractfile(manifest["Config"]).read()), images["arm64"][1])
@@ -102,38 +157,62 @@ class Inspection(unittest.TestCase):
     def test_wrong_revision(self):
         index = archive(self.path, self.root)
         with self.assertRaises(ValueError):
-            oci.inspect(self.path, index, "2" * 40, self.root)
+            oci.inspect(self.path, index, "2" * 40, self.root, origin=ORIGIN)
 
     def test_wrong_index(self):
         archive(self.path, self.root)
         with self.assertRaises(ValueError):
-            oci.inspect(self.path, "sha256:" + "0" * 64, REV, self.root)
+            oci.inspect(self.path, "sha256:" + "0" * 64, REV, self.root, origin=ORIGIN)
 
     def test_extra_runtime_file(self):
         index = archive(self.path, self.root, extra=True)
         with self.assertRaises(ValueError):
-            oci.inspect(self.path, index, REV, self.root)
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
     def test_diffid_mismatch(self):
         index = archive(self.path, self.root, bad_diff=True)
         with self.assertRaises(ValueError):
-            oci.inspect(self.path, index, REV, self.root)
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
     def test_missing_provenance(self):
         index = archive(self.path, self.root, no_provenance=True)
         with self.assertRaises(ValueError):
-            oci.inspect(self.path, index, REV, self.root)
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
     def test_ci_event_rejected(self):
         index = archive(self.path, self.root, ci_metadata=True)
         with self.assertRaises(ValueError):
-            oci.inspect(self.path, index, REV, self.root)
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
+    def test_extra_subject(self):
+        index = archive(self.path, self.root, extra_subject=True)
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
+    def test_bad_mode(self):
+        index = archive(self.path, self.root, bad_mode=True)
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
+    def test_extra_config(self):
+        index = archive(self.path, self.root, extra_config=True)
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
+    def test_duplicate_json(self):
+        with self.assertRaises(ValueError):
+            oci.decode(b'{"a":1,"a":2}')
+
+    def test_wrong_origin(self):
+        index = archive(self.path, self.root)
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root, origin="https://github.com/example/other")
 
     def test_changed_notice(self):
         index = archive(self.path, self.root)
         (self.root / "LICENSE").write_text("changed")
         with self.assertRaises(ValueError):
-            oci.inspect(self.path, index, REV, self.root)
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
 
 if __name__ == "__main__":
