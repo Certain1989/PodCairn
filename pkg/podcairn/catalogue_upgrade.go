@@ -2,13 +2,25 @@ package podcairn
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
 	"time"
 )
 
-// Explicit offline upgrade: both archive locks and exact v2 schema are
-// validated before any SQL change. No archive path or media byte is changed.
-// The caller must have created and verified a backup before invoking this.
+const catalogueUpgradeBackup = "catalogue-v2-to-v3"
+
+var (
+	errUpgradeBackup = errors.New("catalogue upgrade backup unavailable or unverified")
+	errUpgradeHeld   = errors.New("catalogue upgrade blocked by unresolved transaction or staging evidence")
+	errUpgradeSchema = errors.New("catalogue schema upgrade failed")
+)
+
+// The offline command is retained for compatibility. Normal startup uses the
+// same backed-up migration while holding both existing writer locks.
 func UpgradeCatalogue(cfg Config) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -20,46 +32,186 @@ func upgradeCatalogue(ctx context.Context, cfg Config, requireMount bool) error 
 		return e
 	}
 	defer r.Close()
+	return upgradeLockedCatalogue(ctx, r)
+}
+
+// A known, visible backup location bounds retained copies to one per schema
+// step. Never overwrite or silently adopt an interrupted or unrelated backup.
+func upgradeBackupDir(parent *os.File, name string) (*os.File, error) {
+	var d *os.File
+	var e error
+	if pathExistsAt(parent, name) {
+		d, e = openChildDir(parent, name)
+	} else {
+		d, e = mkdirOwned(parent, name)
+	}
+	if e != nil {
+		return nil, errUpgradeBackup
+	}
+	a, e := mountIdentity(parent)
+	b, e2 := mountIdentity(d)
+	if !ownedPrivateDir(d) || e != nil || e2 != nil || a != b {
+		d.Close()
+		return nil, errUpgradeBackup
+	}
+	return d, nil
+}
+
+func upgradeDBDigest(ctx context.Context, f *os.File, size int64) ([32]byte, error) {
+	var digest [32]byte
+	st, e := f.Stat()
+	if e != nil || !privateRegular(f) || st.Size() != size || size <= 0 || size > maxInventoryBytes {
+		return digest, errUpgradeBackup
+	}
+	h := sha256.New()
+	n, e := io.Copy(h, backupContextReader{ctx, io.NewSectionReader(f, 0, size)})
+	if e != nil || ctx.Err() != nil || n != size {
+		return digest, errUpgradeBackup
+	}
+	copy(digest[:], h.Sum(nil))
+	return digest, nil
+}
+
+// No scheduler or other catalogue users exist here. The retained root locks,
+// checked file identity, full integrity check and absence of a DELETE journal
+// make a stopped-writer copy consistent. Open the copy independently read-only,
+// check its exact binding/schema/integrity and compare its bytes before SQL.
+func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
+	c := r.catalogue
+	if c.checkFile() != nil || pathExistsAt(r.config, catalogueName+"-journal") || c.fullIntegrity(ctx) != nil || pathExistsAt(r.config, catalogueName+"-journal") {
+		return errUpgradeBackup
+	}
+	st, e := c.file.Stat()
+	if e != nil || st.Size() <= 0 || st.Size() > maxInventoryBytes {
+		return errUpgradeBackup
+	}
+	size := st.Size()
+	want, e := upgradeDBDigest(ctx, c.file, size)
+	if e != nil {
+		return e
+	}
+	backups, e := upgradeBackupDir(r.config, "backups")
+	if e != nil {
+		return e
+	}
+	defer backups.Close()
+	d, e := upgradeBackupDir(backups, catalogueUpgradeBackup)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	if !pathExistsAt(d, catalogueName) {
+		release, e := reserveSharedDisk(d, size+(64<<20))
+		if e != nil {
+			return errUpgradeBackup
+		}
+		e = privateOutput(d, catalogueName, func(w io.Writer) error {
+			n, e := io.Copy(w, backupContextReader{ctx, io.NewSectionReader(c.file, 0, size)})
+			if e != nil || n != size || ctx.Err() != nil {
+				return errUpgradeBackup
+			}
+			return nil
+		})
+		release()
+		if e != nil {
+			return errUpgradeBackup
+		}
+	}
+	copyDB, e := openCatalogueMode(ctx, d, r.id, false, true)
+	if e != nil {
+		return errUpgradeBackup
+	}
+	got, digestErr := upgradeDBDigest(ctx, copyDB.file, size)
+	valid := copyDB.version == c.version && digestErr == nil && got == want && copyDB.fullIntegrity(ctx) == nil && copyDB.checkFile() == nil
+	// Sync the independently verified exact file descriptor even when reusing
+	// a copy left by interrupted startup, then persist the directory entries.
+	syncErr := copyDB.file.Sync()
+	closeErr := copyDB.Close()
+	if !valid || syncErr != nil || closeErr != nil || d.Sync() != nil || backups.Sync() != nil || r.config.Sync() != nil {
+		return errUpgradeBackup
+	}
+	current, e := upgradeDBDigest(ctx, c.file, size)
+	if e != nil || current != want || c.checkFile() != nil || pathExistsAt(r.config, catalogueName+"-journal") {
+		return errUpgradeBackup
+	}
+	return nil
+}
+
+func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 	if r.catalogue.version == catalogueVersion {
 		return nil
 	}
 	if r.catalogue.version != 2 {
 		return errCatalogue
 	}
-	// A physical staging entry without a catalogue claim is also unresolved.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	if e := upgradeCatalogueStep(ctx, r, catalogueMigrationV3); e != nil {
+		return e
+	}
+	slog.Info("catalogue schema upgraded", "from", 2, "to", 3)
+	return nil
+}
+
+// The SQL argument is an internal seam for testing transaction rollback; the
+// only production caller uses the embedded, exact v2-to-v3 migration.
+func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string) error {
+	if r.catalogue.version != 2 || r.catalogue.readOnly {
+		return errCatalogue
+	}
+	// Preserve the existing precondition. No recovery, deletion, media write,
+	// or adoption of unknown staging evidence is performed by the upgrade.
 	for _, name := range []string{archiveStaging, archiveRecovery} {
-		d, err := openChildDir(r.private, name)
-		if err != nil {
-			return err
+		d, e := openChildDir(r.private, name)
+		if e != nil {
+			return errUpgradeHeld
 		}
 		empty := emptyDir(d)
 		d.Close()
 		if !empty {
-			return errAcquisitionHeld
+			return errUpgradeHeld
 		}
 	}
-	if e = r.catalogue.fullIntegrity(ctx); e != nil {
+	var busy bool
+	if e := r.catalogue.read(ctx, func(conn *sql.Conn) error {
+		return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents) OR EXISTS(SELECT 1 FROM staging_holds)`).Scan(&busy)
+	}); e != nil {
+		return errUpgradeSchema
+	}
+	if busy {
+		return errUpgradeHeld
+	}
+	if e := verifyUpgradeBackup(ctx, r); e != nil {
 		return e
 	}
-	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		var busy bool
+	e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents) OR EXISTS(SELECT 1 FROM staging_holds)`).Scan(&busy); e != nil {
 			return e
 		}
 		if busy {
-			return errAcquisitionHeld
+			return errUpgradeHeld
 		}
-		if _, e := tx.ExecContext(ctx, catalogueMigrationV3); e != nil {
+		if _, e := tx.ExecContext(ctx, migration); e != nil {
 			return e
+		}
+		var v int
+		if e := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); e != nil || v != 3 {
+			return errUpgradeSchema
 		}
 		return validateCatalogueQuery(ctx, tx, r.id, false, true)
 	})
 	if e != nil {
-		return e
+		if errors.Is(e, errCatalogueUncertain) {
+			return errCatalogueUncertain
+		}
+		if errors.Is(e, errUpgradeHeld) {
+			return errUpgradeHeld
+		}
+		return errUpgradeSchema
 	}
-	r.catalogue.version = catalogueVersion
-	if e = r.config.Sync(); e != nil {
+	r.catalogue.version = 3
+	if r.config.Sync() != nil || r.catalogue.fullIntegrity(ctx) != nil {
 		return errCatalogueUncertain
 	}
-	return r.catalogue.fullIntegrity(ctx)
+	return nil
 }

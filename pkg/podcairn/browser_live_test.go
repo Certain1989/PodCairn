@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -23,15 +24,84 @@ func TestRealBrowserForms(t *testing.T) {
 	roots, _, episode, _, _, _, _ := upstreamRepairFixture(t)
 	appCtx, appCancel := context.WithCancel(context.Background())
 	defer appCancel()
-	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: newCheckedClient(appCtx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2, coverSlots: make(chan struct{}, 2)}
+	var count atomic.Int32
+	count.Store(1)
+	var reject atomic.Bool
+	client := nativeTestClient(t, appCtx, &count, &reject)
+	deletionID, e := createCatalogueSubscription(appCtx, roots, client, "https://media.invalid/feed")
+	catMust(t, e)
+	job, e := nextCatalogueJob(appCtx, roots.catalogue, deletionID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(appCtx, roots, client, job))
+	_, e = acquireCatalogueCover(appCtx, roots, client, deletionID, newPassBudget(anchorDir(roots.media)))
+	catMust(t, e)
+	deletionFolder, e := catalogueFolder(appCtx, roots.catalogue, deletionID)
+	catMust(t, e)
+	deletionPath := "/podcasts/" + publicID(deletionID)
+	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2, coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(appCtx, app)
 	g := testGate(t, app)
-	h := g.middleware(app.routes())
+	routes := app.routes()
+	var deletionJob atomic.Pointer[string]
+	var deletionPolls atomic.Int32
+	// The wrapper is inside the auth gate so it sees the validated form.
+	// Run only the explicit synthetic episode verification, without contacting
+	// the upstream locators used by the native fallback admission tests.
+	h := g.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Hold the actual catalogue mutex for the first status read after
+		// durable authorization. Let the next GET report progress, then run
+		// the real deletion pass. No simulated status or fake response.
+		if id := deletionJob.Load(); id != nil && r.Method == http.MethodGet && r.URL.Path == "/jobs/"+*id && inlineAction(r) {
+			switch deletionPolls.Add(1) {
+			case 1:
+				roots.catalogue.mu.Lock()
+				routes.ServeHTTP(w, r)
+				roots.catalogue.mu.Unlock()
+				return
+			case 2:
+				routes.ServeHTTP(w, r)
+				app.scheduler.deletionPass()
+				return
+			}
+		}
+		routes.ServeHTTP(w, r)
+		runVerify := strings.HasSuffix(r.URL.Path, "/verify") && r.PostForm.Get("episode") == episode
+		runLifecycle := r.URL.Path == deletionPath+"/refresh" || r.URL.Path == deletionPath+"/delete"
+		if r.Method == http.MethodPost && r.Header.Get("Accept") == "application/json" && (runVerify || runLifecycle) {
+			for {
+				job, ok := app.scheduler.pop()
+				if !ok {
+					break
+				}
+				if job.kind == "verify" && job.episode == episode || job.slug == deletionID && (job.kind == "refresh" || job.kind == "delete") {
+					if job.kind == "refresh" {
+						count.Store(2)
+					}
+					if job.kind == "delete" {
+						// Split the synthetic worker at a real journal boundary
+						// to exercise monitoring beyond the first pass.
+						if e := beginConfirmedDeletion(appCtx, roots, job.slug, job.generation, job.deleteOwned, job.deleteRetire); e != nil {
+							t.Error("synthetic deletion admission failed", e)
+							app.scheduler.finish(job, deletionRefusal(e))
+						} else {
+							app.scheduler.finish(job, "confirmed; deletion continues in bounded passes")
+							id := job.id
+							deletionJob.Store(&id)
+						}
+					} else {
+						app.scheduler.runJob(job)
+					}
+				} else {
+					app.scheduler.finish(job, "failed")
+				}
+			}
+		}
+	}))
 	var posts atomic.Int32
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			n := posts.Add(1)
-			if n <= 5 && r.Header.Get("Origin") != g.origin || n == 6 && r.Header.Get("Origin") != "null" {
+			if n != 6 && r.Header.Get("Origin") != g.origin || n == 6 && r.Header.Get("Origin") != "null" {
 				t.Error("browser generated unexpected origin")
 			}
 		}
@@ -45,6 +115,21 @@ func TestRealBrowserForms(t *testing.T) {
 		r.Out.Host = r.In.Host
 		r.Out.Header.Set("X-Forwarded-Proto", "https")
 		r.Out.Header.Set("X-Forwarded-For", "192.0.2.1")
+	}, ModifyResponse: func(resp *http.Response) error {
+		// Downloads may not emit Network.responseReceived in the page
+		// session. Observe the actual protected HTTP response as well.
+		// Only fixed action classes and status codes, never private URLs,
+		// credentials, response bodies or request fields.
+		if resp.Request.Method == http.MethodPost {
+			action := "management"
+			if resp.Request.URL.Path == "/opml/export" {
+				action = "export"
+			}
+			t.Logf("browser POST %s status=%d", action, resp.StatusCode)
+		} else if resp.StatusCode >= 400 {
+			t.Logf("browser read status=%d", resp.StatusCode)
+		}
+		return nil
 	}}
 	front := httptest.NewUnstartedServer(proxy)
 	g.host = front.Listener.Addr().String()
@@ -60,14 +145,22 @@ func TestRealBrowserForms(t *testing.T) {
 	if browser == "" {
 		t.Fatal("BROWSER_BIN required for actual browser regression")
 	}
-	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, scratch, opml, "/podcasts/"+publicID(testPodcastID), episode)
+	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, scratch, opml, "/podcasts/"+publicID(testPodcastID), episode, deletionPath)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()
 	t.Log(string(output))
 	catMust(t, e)
-	if posts.Load() != 6 || len(app.scheduler.queue) != 2 {
+	if posts.Load() != 20 || len(app.scheduler.queue) != 2 {
 		t.Fatalf("unexpected browser posts=%d queue=%d", posts.Load(), len(app.scheduler.queue))
 	}
+	if deletionPolls.Load() < 3 {
+		t.Fatal("browser did not retry and observe durable deletion completion")
+	}
 	catalogueCount(t, app.Roots.catalogue, "podcasts", 1)
+	entries, e := os.ReadDir(filepath.Join(anchorDir(roots.media), deletionFolder))
+	catMust(t, e)
+	if len(entries) != 0 {
+		t.Fatal("confirmed browser deletion retained files")
+	}
 }

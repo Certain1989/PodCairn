@@ -8,6 +8,7 @@
   <link rel="icon" type="image/svg+xml" sizes="any" href="/static/favicon.svg">
   <style>{{pageStyles}}</style>
   <script src="/static/oat.min.js" defer></script>
+  <script src="/static/management.js" defer></script>
 </head>
 <body>
   <nav data-topnav>
@@ -17,6 +18,7 @@
     <form method="POST" action="/opml/export"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" title="Contains private subscription URLs; store securely">Export sensitive OPML</button></form>
   </nav>
   <main class="container mt-6">
+    <div id="management-feedback" aria-live="polite" aria-atomic="false"></div>
     {{block "content" .}}{{end}}
   </main>
 </body>

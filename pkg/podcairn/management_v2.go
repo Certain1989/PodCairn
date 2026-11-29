@@ -18,6 +18,7 @@ type catalogueSummary struct {
 	next, previous                          string
 	first, last                             int
 	integrity                               archiveStatus
+	deletionBlock                           string
 }
 
 func summarizeCatalogue(ctx context.Context, c *catalogue, id string, detail bool) (catalogueSummary, error) {
@@ -53,6 +54,10 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		s.held = a.Held + a.Ambiguous + a.Unreadable
 		if !detail {
 			return nil
+		}
+		s.deletionBlock, e = deletionEligibility(ctx, conn, c.version, id, s.meta.Invalid)
+		if e != nil {
+			return e
 		}
 		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),` + integrityBucket + integrityFrom
 		args := []any{now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id}
@@ -179,7 +184,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
-	v := PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, FirstRow: s.first, LastRow: s.last, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: app.Roots.catalogue.version == 3 && s.meta.Retired && !s.meta.Invalid}
+	v := PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, FirstRow: s.first, LastRow: s.last, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock}
 	if app.scheduler != nil {
 		v.Acquisition = app.scheduler.mediaStatus(id)
 	}
@@ -364,4 +369,35 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		return errSettings
 	}
 	return encode(map[string]string{"status": "complete"})
+}
+
+// Catalogue-only eligibility hints. The worker still checks the complete
+// namespace, identity, current generation/count and actual bytes before unlink.
+func deletionEligibility(ctx context.Context, q catalogueQuery, version int, id string, held bool) (string, error) {
+	if version != 3 {
+		return "Catalogue version 2: restart the current writer to perform the backed-up automatic schema upgrade. If startup refuses, inspect its upgrade diagnostic.", nil
+	}
+	if held {
+		return "Archive held: reconcile the recorded archive or deletion hold before deleting.", nil
+	}
+	var folder, aliases, intents, staging, artwork, claims bool
+	e := q.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM folder_claims f JOIN podcasts p ON p.podcast_id=f.podcast_id WHERE p.podcast_id=?1 AND f.reason='owned' AND f.exact_name=p.folder_name), EXISTS(SELECT 1 FROM folder_aliases a JOIN folder_claims f ON f.claim_key=a.claim_key WHERE f.podcast_id=?1) OR EXISTS(SELECT 1 FROM path_aliases WHERE podcast_id=?1), EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1), EXISTS(SELECT 1 FROM staging_holds), EXISTS(SELECT 1 FROM path_claims pc WHERE pc.podcast_id=?1 AND pc.reason='sidecar' AND NOT EXISTS(SELECT 1 FROM artwork_evidence a WHERE a.podcast_id=pc.podcast_id AND a.claim_key=pc.claim_key)), EXISTS(SELECT 1 FROM path_claims pc LEFT JOIN episodes e ON e.episode_id=pc.episode_id WHERE pc.podcast_id=?1 AND (pc.reason NOT IN ('owned','sidecar') OR (pc.reason='owned' AND (e.phase IS NOT 'archived' OR e.final_sha256 IS NULL))))`, id).Scan(&folder, &aliases, &intents, &staging, &artwork, &claims)
+	if e != nil {
+		return "", e
+	}
+	switch {
+	case folder:
+		return "Folder ownership is not established; reconcile the archive first.", nil
+	case aliases:
+		return "Ambiguous folder or file names are recorded; resolve the conflict first.", nil
+	case intents:
+		return "An acquisition or repair transaction remains unresolved; complete or reconcile it first.", nil
+	case staging:
+		return "Unresolved private staging evidence exists; reconcile it before deleting archives.", nil
+	case artwork:
+		return "Existing artwork lacks recorded digest evidence; preserve it and reconcile ownership before deletion.", nil
+	case claims:
+		return "Unverified or non-owned paths remain recorded; reconcile the affected paths before deletion.", nil
+	}
+	return "", nil
 }

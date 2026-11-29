@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -188,6 +189,11 @@ func TestExplicitCatalogueUpgradePreservesV2(t *testing.T) {
 	r.catalogue = c
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`UPDATE archive SET state='active'`); return e }))
 	seedCatalogue(t, c)
+	view, e := summarizeCatalogue(ctx, c, testPodcastID, true)
+	catMust(t, e)
+	if !strings.Contains(view.deletionBlock, "Catalogue version 2") {
+		t.Fatal("missing version-specific deletion explanation")
+	}
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	path := filepath.Join(media, "Example", "retained.mp3")
 	catMust(t, os.WriteFile(path, []byte("preserve"), 0640))
