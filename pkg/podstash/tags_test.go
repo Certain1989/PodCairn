@@ -64,18 +64,10 @@ func TestWriteID3Tags(t *testing.T) {
 		t.Errorf("Year = %q", tag.Year())
 	}
 
-	// Check comment.
-	comments := tag.GetFrames(tag.CommonID("Comments"))
-	if len(comments) == 0 {
-		t.Error("expected comment frame")
-	} else {
-		cf, ok := comments[0].(id3v2.CommentFrame)
-		if !ok {
-			t.Error("comment frame is wrong type")
-		} else if cf.Text != "A great episode about testing." {
-			t.Errorf("Comment = %q", cf.Text)
-		}
+	if len(tag.GetFrames(tag.CommonID("Comments"))) != 0 {
+		t.Fatal("comment propagated")
 	}
+
 }
 
 func TestWriteID3TagsWithCover(t *testing.T) {
@@ -101,20 +93,10 @@ func TestWriteID3TagsWithCover(t *testing.T) {
 	}
 	defer tag.Close()
 
-	pics := tag.GetFrames(tag.CommonID("Attached picture"))
-	if len(pics) == 0 {
-		t.Fatal("expected attached picture")
+	if len(tag.GetFrames(tag.CommonID("Attached picture"))) != 0 {
+		t.Fatal("unqualified image propagated")
 	}
-	pf, ok := pics[0].(id3v2.PictureFrame)
-	if !ok {
-		t.Fatal("picture frame is wrong type")
-	}
-	if string(pf.Picture) != string(coverData) {
-		t.Errorf("cover data mismatch: got %d bytes", len(pf.Picture))
-	}
-	if pf.PictureType != id3v2.PTFrontCover {
-		t.Errorf("PictureType = %d, want FrontCover", pf.PictureType)
-	}
+
 }
 
 func TestSkipNonMP3(t *testing.T) {
@@ -126,8 +108,8 @@ func TestSkipNonMP3(t *testing.T) {
 	ep := &EpisodeEntry{Title: "Episode"}
 
 	err := TagMP3(m4aPath, meta, ep, "")
-	if err != nil {
-		t.Errorf("expected no error for non-MP3, got: %v", err)
+	if err == nil {
+		t.Fatal("non-MP3 accepted")
 	}
 
 	// Verify file was not modified.

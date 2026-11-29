@@ -1,0 +1,497 @@
+package podstash
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/argon2"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	maxPasswordBytes   = 1024
+	maxHeaderBytes     = 16 << 10
+	maxFormBytes       = 32 << 10
+	maxImportFormBytes = maxOPMLSize + 32<<10
+	maxAuthClients     = 256
+)
+
+var errManagementConfig = errors.New("management configuration missing or invalid")
+
+// Fixed, qualified parameters. No attacker-controlled PHC cost or allocation.
+type passwordHash struct {
+	salt   [16]byte
+	digest [32]byte
+}
+
+func hashPassword(password []byte, salt []byte) []byte {
+	return argon2.IDKey(password, salt, 3, 64*1024, 2, 32)
+}
+
+func readPasswordHash(path string) (passwordHash, error) {
+	var h passwordHash
+	if !filepath.IsAbs(path) {
+		return h, errManagementConfig
+	}
+	dir, err := openAbsoluteDir(filepath.Dir(path))
+	if err != nil {
+		return h, errManagementConfig
+	}
+	defer dir.Close()
+	f, err := openRegularAt(dir, filepath.Base(path), unix.O_RDONLY, 0)
+	if err != nil {
+		return h, errManagementConfig
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Mode().Perm()&0077 != 0 {
+		return h, errManagementConfig
+	}
+	data, err := readBounded(f, 160)
+	if err != nil {
+		return h, errManagementConfig
+	}
+	parts := strings.Split(strings.TrimSuffix(string(data), "\n"), ":")
+	if len(parts) != 3 || parts[0] != "argon2id-v1" || len(parts[1]) != 32 || len(parts[2]) != 64 {
+		return h, errManagementConfig
+	}
+	if _, err := hex.Decode(h.salt[:], []byte(parts[1])); err != nil {
+		return h, errManagementConfig
+	}
+	if _, err := hex.Decode(h.digest[:], []byte(parts[2])); err != nil {
+		return h, errManagementConfig
+	}
+	return h, nil
+}
+
+// SetPasswordFile reads a password from protected stdin, writes a new private
+// file exclusively, and never prints the plaintext or the hash. To reset,
+// create a different hash file and change the configured file on restart.
+func SetPasswordFile(path string, r io.Reader) error {
+	if !filepath.IsAbs(path) {
+		return errManagementConfig
+	}
+	password, err := readBounded(r, maxPasswordBytes+1)
+	if err != nil {
+		return errManagementConfig
+	}
+	defer clear(password)
+	if len(password) > 0 && password[len(password)-1] == '\n' {
+		password = password[:len(password)-1]
+	}
+	if len(password) < 12 || len(password) > maxPasswordBytes || strings.ContainsAny(string(password), "\r\n\x00") {
+		return errManagementConfig
+	}
+	var salt [16]byte
+	if _, err := rand.Read(salt[:]); err != nil {
+		return errManagementConfig
+	}
+	digest := hashPassword(password, salt[:])
+	defer clear(digest)
+	dir, err := openAbsoluteDir(filepath.Dir(path))
+	if err != nil {
+		return errManagementConfig
+	}
+	defer dir.Close()
+	f, err := openRegularAt(dir, filepath.Base(path), unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
+	if err != nil {
+		return errManagementConfig
+	}
+	_, writeErr := io.WriteString(f, "argon2id-v1:"+hex.EncodeToString(salt[:])+":"+hex.EncodeToString(digest)+"\n")
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if writeErr != nil || syncErr != nil || closeErr != nil || dir.Sync() != nil {
+		return errManagementConfig
+	}
+	return nil
+}
+
+type tokenBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+func (b *tokenBucket) take(now time.Time, capacity, rate float64) bool {
+	if b.last.IsZero() {
+		b.tokens = capacity
+	} else {
+		b.tokens = min(capacity, b.tokens+max(0, now.Sub(b.last).Seconds())*rate)
+	}
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+type clientLimit struct {
+	requests, hashes tokenBucket
+	last             time.Time
+}
+type authGate struct {
+	mode, user, origin, host, csrf string
+	proxy                          netip.Addr
+	password                       passwordHash
+	cacheKey                       [32]byte
+	mu                             sync.Mutex
+	clients                        map[netip.Addr]*clientLimit
+	requests, hashes               tokenBucket
+	verified                       map[[32]byte]time.Time
+	inflight, hashSlots, hashWait  chan struct{}
+	lifecycle                      sync.Mutex
+	stopping                       bool
+	requestsDone                   sync.WaitGroup
+}
+
+func managementGate(cfg Config) (*authGate, error) {
+	if cfg.ManagementMode == "headless" {
+		return nil, nil
+	}
+	if cfg.ManagementMode != "basic" && cfg.ManagementMode != "external" || len(cfg.AuthUser) == 0 || len(cfg.AuthUser) > 128 || strings.ContainsAny(cfg.AuthUser, ":\r\n\x00") {
+		return nil, errManagementConfig
+	}
+	u, err := url.Parse(cfg.PublicOrigin)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.String() != cfg.PublicOrigin {
+		return nil, errManagementConfig
+	}
+	g := &authGate{mode: cfg.ManagementMode, user: cfg.AuthUser, origin: cfg.PublicOrigin, host: u.Host, clients: make(map[netip.Addr]*clientLimit), verified: make(map[[32]byte]time.Time), inflight: make(chan struct{}, 16), hashSlots: make(chan struct{}, 2), hashWait: make(chan struct{}, 8)}
+	if cfg.TrustedProxyIP != "" {
+		g.proxy, err = netip.ParseAddr(cfg.TrustedProxyIP)
+		if err != nil || g.proxy.Zone() != "" || g.proxy.IsUnspecified() || g.proxy.IsMulticast() {
+			return nil, errManagementConfig
+		}
+		g.proxy = g.proxy.Unmap()
+		// Exact trusted peer plus a private/loopback bind. The operator must
+		// restrict access to that proxy and have it overwrite identity headers.
+		host, _, err := net.SplitHostPort(cfg.ListenAddr)
+		ip, e := netip.ParseAddr(host)
+		if err != nil || e != nil || !(ip.IsPrivate() || ip.IsLoopback()) || cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" {
+			return nil, errManagementConfig
+		}
+	} else if cfg.ManagementMode == "external" || cfg.TLSCertFile == "" || cfg.TLSKeyFile == "" {
+		return nil, errManagementConfig
+	}
+	if cfg.ManagementMode == "basic" {
+		g.password, err = readPasswordHash(cfg.AuthHashFile)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if _, err := rand.Read(g.cacheKey[:]); err != nil {
+		return nil, errManagementConfig
+	}
+	var token [32]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return nil, errManagementConfig
+	}
+	g.csrf = hex.EncodeToString(token[:])
+	return g, nil
+}
+
+func singleHeader(h http.Header, name string) (string, bool) {
+	v := h.Values(name)
+	returnValue := ""
+	if len(v) == 1 {
+		returnValue = v[0]
+	}
+	return returnValue, len(v) == 1
+}
+
+func (g *authGate) client(r *http.Request) (netip.Addr, bool) {
+	if !strings.EqualFold(r.Host, g.host) {
+		return netip.Addr{}, false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	peer, err := netip.ParseAddr(host)
+	if err != nil || peer.Zone() != "" {
+		return netip.Addr{}, false
+	}
+	peer = peer.Unmap()
+	if !g.proxy.IsValid() {
+		return peer, r.TLS != nil
+	}
+	if peer != g.proxy {
+		return netip.Addr{}, false
+	}
+	proto, ok := singleHeader(r.Header, "X-Forwarded-Proto")
+	if !ok || proto != "https" {
+		return netip.Addr{}, false
+	}
+	forwarded, ok := singleHeader(r.Header, "X-Forwarded-For")
+	if !ok {
+		return netip.Addr{}, false
+	}
+	ip, err := netip.ParseAddr(forwarded)
+	if err != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
+		return netip.Addr{}, false
+	}
+	return ip.Unmap(), true
+}
+
+func (g *authGate) admit(ip netip.Addr, hash bool) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	limit := g.clients[ip]
+	if limit == nil {
+		for key, v := range g.clients {
+			if now.Sub(v.last) > 10*time.Minute {
+				delete(g.clients, key)
+			}
+		}
+		if len(g.clients) >= maxAuthClients {
+			return false
+		}
+		limit = &clientLimit{}
+		g.clients[ip] = limit
+	}
+	limit.last = now
+	if hash {
+		return g.hashes.take(now, 12, 1) && limit.hashes.take(now, 6, 0.5)
+	}
+	return g.requests.take(now, 128, 32) && limit.requests.take(now, 32, 8)
+}
+
+func (g *authGate) cached(key [32]byte) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return time.Now().Before(g.verified[key])
+}
+func (g *authGate) remember(key [32]byte) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	for k, expiry := range g.verified {
+		if !now.Before(expiry) {
+			delete(g.verified, k)
+		}
+	}
+	if len(g.verified) < 32 {
+		g.verified[key] = now.Add(time.Minute)
+	}
+}
+
+func (g *authGate) authorize(r *http.Request, ip netip.Addr) int {
+	if g.mode == "external" {
+		identity, ok := singleHeader(r.Header, "X-Podstash-User")
+		if ok && subtle.ConstantTimeCompare([]byte(identity), []byte(g.user)) == 1 {
+			return http.StatusOK
+		}
+		return http.StatusUnauthorized
+	}
+	auth, ok := singleHeader(r.Header, "Authorization")
+	if !ok || len(auth) > 2048 {
+		return http.StatusUnauthorized
+	}
+	user, password, ok := r.BasicAuth()
+	if !ok || len(user) > 128 || len(password) > maxPasswordBytes {
+		return http.StatusUnauthorized
+	}
+	mac := hmac.New(sha256.New, g.cacheKey[:])
+	mac.Write([]byte(auth))
+	var key [32]byte
+	copy(key[:], mac.Sum(nil))
+	if g.cached(key) {
+		return http.StatusOK
+	}
+	if !g.admit(ip, true) {
+		return http.StatusTooManyRequests
+	}
+	select {
+	case g.hashWait <- struct{}{}:
+		defer func() { <-g.hashWait }()
+	default:
+		return http.StatusTooManyRequests
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	select {
+	case g.hashSlots <- struct{}{}:
+		defer func() { <-g.hashSlots }()
+	case <-ctx.Done():
+		return http.StatusTooManyRequests
+	}
+	if g.cached(key) {
+		return http.StatusOK
+	}
+	digest := hashPassword([]byte(password), g.password.salt[:])
+	defer clear(digest)
+	if subtle.ConstantTimeCompare(digest, g.password.digest[:])&subtle.ConstantTimeCompare([]byte(user), []byte(g.user)) != 1 {
+		return http.StatusUnauthorized
+	}
+	g.remember(key)
+	return http.StatusOK
+}
+
+func (g *authGate) sameOrigin(r *http.Request) bool {
+	if origin, ok := singleHeader(r.Header, "Origin"); ok {
+		return origin == g.origin
+	} else if len(r.Header.Values("Origin")) != 0 {
+		return false
+	}
+	ref, ok := singleHeader(r.Header, "Referer")
+	if !ok {
+		return false
+	}
+	u, err := url.Parse(ref)
+	return err == nil && u.User == nil && u.Scheme+"://"+u.Host == g.origin
+}
+
+func (g *authGate) stopAndWait() {
+	g.lifecycle.Lock()
+	g.stopping = true
+	g.lifecycle.Unlock()
+	g.requestsDone.Wait()
+}
+func (g *authGate) middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.lifecycle.Lock()
+		if g.stopping {
+			g.lifecycle.Unlock()
+			http.Error(w, "stopping", 503)
+			return
+		}
+		g.requestsDone.Add(1)
+		g.lifecycle.Unlock()
+		defer g.requestsDone.Done()
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		select {
+		case g.inflight <- struct{}{}:
+			defer func() { <-g.inflight }()
+		default:
+			http.Error(w, "busy", http.StatusTooManyRequests)
+			return
+		}
+		size := len(r.Method) + len(r.RequestURI) + len(r.Host) + 32
+		for name, values := range r.Header {
+			for _, v := range values {
+				size += len(name) + len(v) + 4
+			}
+		}
+		if size > maxHeaderBytes {
+			http.Error(w, "headers too large", http.StatusRequestHeaderFieldsTooLarge)
+			return
+		}
+		ip, ok := g.client(r)
+		if !ok {
+			http.Error(w, "management access denied", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		if !g.admit(ip, false) {
+			http.Error(w, "busy", http.StatusTooManyRequests)
+			return
+		}
+		if status := g.authorize(r, ip); status != http.StatusOK {
+			if status == http.StatusUnauthorized && g.mode == "basic" {
+				w.Header().Set("WWW-Authenticate", `Basic realm="podstash", charset="UTF-8"`)
+			}
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
+		// All forwarded/credential headers terminate here; handlers never trust
+		// or echo them. Host/origin and identity were already checked.
+		for name := range r.Header {
+			if strings.HasPrefix(strings.ToLower(name), "x-forwarded-") || strings.EqualFold(name, "Forwarded") || strings.EqualFold(name, "Authorization") || strings.EqualFold(name, "Cookie") || strings.EqualFold(name, "X-Podstash-User") {
+				r.Header.Del(name)
+			}
+		}
+		if r.URL.RawQuery != "" {
+			http.Error(w, "unexpected query", http.StatusBadRequest)
+			return
+		}
+		if r.Method == http.MethodPost {
+			if !g.sameOrigin(r) {
+				http.Error(w, "origin denied", http.StatusForbidden)
+				return
+			}
+			limit := int64(maxFormBytes)
+			if r.URL.Path == "/opml/import" {
+				limit = maxImportFormBytes
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit+1)
+			body, readErr := readBounded(r.Body, limit)
+			if readErr != nil {
+				http.Error(w, "invalid or oversized form", http.StatusRequestEntityTooLarge)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var err error
+			if r.URL.Path == "/opml/import" {
+				err = r.ParseMultipartForm(limit)
+				if r.MultipartForm != nil {
+					defer r.MultipartForm.RemoveAll()
+				}
+			} else {
+				err = r.ParseForm()
+			}
+			if err != nil {
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					http.Error(w, "form too large", http.StatusRequestEntityTooLarge)
+				} else {
+					http.Error(w, "invalid form", http.StatusBadRequest)
+				}
+				return
+			}
+			if len(r.PostForm["csrf"]) != 1 || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(g.csrf)) != 1 {
+				http.Error(w, "CSRF denied", http.StatusForbidden)
+				return
+			}
+		} else if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Bound accepted connections before net/http creates handler goroutines.
+type limitedListener struct {
+	net.Listener
+	slots chan struct{}
+}
+type limitedConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *limitedConn) Close() error { err := c.Conn.Close(); c.once.Do(c.release); return err }
+func (l *limitedListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case l.slots <- struct{}{}:
+			return &limitedConn{Conn: conn, release: func() { <-l.slots }}, nil
+		default:
+			_ = conn.Close()
+		}
+	}
+}

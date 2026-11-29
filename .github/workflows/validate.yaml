@@ -162,19 +162,43 @@ jobs:
       - name: Smoke in isolated network namespace
         run: |
           set -euo pipefail
-          cid=$(docker run -d --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /data:rw,nosuid,nodev,noexec,uid=65534,gid=65534,mode=0700 podstash:candidate)
-          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          root=$(mktemp -d "$RUNNER_TEMP/archive.XXXXXX")
+          cid=""
+          trap 'if [ -n "$cid" ]; then docker rm -f "$cid" >/dev/null; fi; sudo rm -rf -- "$root"' EXIT
+          sudo mkdir "$root/podcasts"
+          sudo chown -R 65534:65534 "$root"
+          sudo chmod 0700 "$root" "$root/podcasts"
+          opts=(--network none --read-only --cap-drop ALL --security-opt no-new-privileges --mount "type=bind,src=$root,dst=/data")
+          # Default mode must reject startup without credentials; do not publish an anonymous health endpoint.
+          if docker run --rm "${opts[@]}" podstash:candidate; then
+            echo "unexpected unauthenticated startup" >&2
+            exit 1
+          fi
+          sudo test ! -e "$root/.podstash-writer.lock"
+          # Ephemeral synthetic password, stdin only; never echo or store plaintext.
+          password=$(openssl rand -hex 24)
+          printf '%s\n' "$password" | docker run --rm -i "${opts[@]}" podstash:candidate set-password /data/auth.hash
+          cid=$(docker run -d "${opts[@]}" -e MANAGEMENT_MODE=basic -e LISTEN_ADDR=127.0.0.1:8080 \
+            -e AUTH_USER=synthetic -e AUTH_HASH_FILE=/data/auth.hash -e PUBLIC_ORIGIN=https://podstash.invalid \
+            -e TRUSTED_PROXY_IP=127.0.0.1 podstash:candidate)
           pid=$(docker inspect --format '{{.State.Pid}}' "$cid")
           test "$pid" -gt 0
           test "$(sudo awk '/^Uid:/ {print $2}' "/proc/$pid/status")" = 65534
+          proxy=(-H 'Host: podstash.invalid' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 192.0.2.1')
+          url=http://127.0.0.1:8080/healthz
           for attempt in $(seq 1 20); do
-            if sudo nsenter --target "$pid" --net curl --silent --show-error --fail --max-time 2 http://127.0.0.1:8080/healthz; then
-              exit 0
-            fi
+            code=$(sudo nsenter --target "$pid" --net curl --silent --max-time 2 -o /dev/null -w '%{http_code}' "${proxy[@]}" "$url" || true)
+            if [ "$code" = 401 ]; then break; fi
             sleep 1
           done
-          docker logs "$cid"
-          exit 1
+          test "$code" = 401
+          test "$(sudo nsenter --target "$pid" --net curl --silent --max-time 2 -o /dev/null -w '%{http_code}' -H 'Host: podstash.invalid' "$url")" = 403
+          # curl reads the synthetic Basic credential from stdin, not argv.
+          body=$(printf 'user = "synthetic:%s"\n' "$password" | sudo nsenter --target "$pid" --net curl --config - --silent --fail --max-time 5 "${proxy[@]}" "$url")
+          unset password
+          test "$body" = '{"status":"ok"}'
+          docker stop --time 15 "$cid" >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

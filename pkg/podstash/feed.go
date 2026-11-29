@@ -1,12 +1,14 @@
 package podstash
 
 import (
+	"compress/gzip"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -67,8 +69,7 @@ func usableLastModified(v, url string) string {
 	if t.After(time.Now()) {
 		// Dropping it costs a full fetch every poll for this feed, so say so:
 		// a stuck clock would otherwise degrade quietly and forever.
-		slog.Warn("ignoring future Last-Modified from feed server",
-			"last_modified", v, "url", url)
+		slog.Warn("ignoring future Last-Modified from feed server")
 		return ""
 	}
 	return v
@@ -120,29 +121,49 @@ func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 						ch.ITunesImage = a.Value
 					}
 				}
-				d.Skip()
+				if err := d.Skip(); err != nil {
+					return err
+				}
 			case t.Name.Space == itunesNS && t.Name.Local == "author":
 				var s string
-				d.DecodeElement(&s, &t)
+				if err := d.DecodeElement(&s, &t); err != nil {
+					return err
+				}
 				ch.ITunesAuthor = s
 			case t.Name.Local == "image" && t.Name.Space == "":
-				d.DecodeElement(&ch.Image, &t)
+				if err := d.DecodeElement(&ch.Image, &t); err != nil {
+					return err
+				}
 			case t.Name.Local == "item":
 				var item RSSItem
-				d.DecodeElement(&item, &t)
+				if err := d.DecodeElement(&item, &t); err != nil {
+					return err
+				}
 				ch.Items = append(ch.Items, item)
 			case t.Name.Local == "title":
-				d.DecodeElement(&ch.Title, &t)
+				if err := d.DecodeElement(&ch.Title, &t); err != nil {
+					return err
+				}
 			case t.Name.Local == "link" && t.Name.Space == "":
-				d.DecodeElement(&ch.Link, &t)
+				if err := d.DecodeElement(&ch.Link, &t); err != nil {
+					return err
+				}
 			case t.Name.Local == "description":
-				d.DecodeElement(&ch.Description, &t)
+				if err := d.DecodeElement(&ch.Description, &t); err != nil {
+					return err
+				}
 			case t.Name.Local == "language":
-				d.DecodeElement(&ch.Language, &t)
+				if err := d.DecodeElement(&ch.Language, &t); err != nil {
+					return err
+				}
 			case t.Name.Local == "lastBuildDate":
-				d.DecodeElement(&ch.LastBuildDate, &t)
+				if err := d.DecodeElement(&ch.LastBuildDate, &t); err != nil {
+					return err
+				}
 			default:
-				d.Skip()
+				if err := d.Skip(); err != nil {
+					return err
+				}
 			}
 		case xml.EndElement:
 			return nil
@@ -176,10 +197,19 @@ type RSSEnclosure struct {
 
 // ParseFeed parses RSS XML bytes into an RSSFeed.
 func ParseFeed(data []byte) (*RSSFeed, error) {
+	if len(data) > maxFeedSize {
+		return nil, errBodyLimit
+	}
 	data = sanitizeXML(data)
+	if err := validateXML(data, "rss", "item", maxFeedItems); err != nil {
+		return nil, err
+	}
 	var feed RSSFeed
 	if err := xml.Unmarshal(data, &feed); err != nil {
-		return nil, fmt.Errorf("parse feed: %w", err)
+		return nil, errXMLBounds
+	}
+	if len(feed.Channel.ImageURL()) > maxLocatorBytes || len(feed.Channel.Link) > maxLocatorBytes {
+		return nil, errXMLBounds
 	}
 	return &feed, nil
 }
@@ -200,7 +230,7 @@ func FetchFeed(client HTTPClient, url string) (*RSSFeed, error) {
 func FetchFeedConditional(client HTTPClient, url string, prev FeedValidators) (*RSSFeed, FeedValidators, error) {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return nil, FeedValidators{}, fmt.Errorf("build feed request: %w", err)
+		return nil, FeedValidators{}, errOutboundPolicy
 	}
 	if prev.ETag != "" {
 		req.Header.Set("If-None-Match", prev.ETag)
@@ -211,7 +241,7 @@ func FetchFeedConditional(client HTTPClient, url string, prev FeedValidators) (*
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, FeedValidators{}, fmt.Errorf("fetch feed: %w", err)
+		return nil, FeedValidators{}, errOutboundFetch
 	}
 	defer resp.Body.Close()
 
@@ -221,6 +251,9 @@ func FetchFeedConditional(client HTTPClient, url string, prev FeedValidators) (*
 	}
 
 	if resp.StatusCode == http.StatusNotModified {
+		if _, checked := client.(*checkedClient); checked || (prev.ETag == "" && prev.LastModified == "") {
+			return nil, FeedValidators{}, errors.New("unexpected not-modified response")
+		}
 		// 304 bodies are empty and the response may omit the validators, so
 		// keep the ones that produced the hit.
 		if next.ETag == "" {
@@ -236,10 +269,23 @@ func FetchFeedConditional(client HTTPClient, url string, prev FeedValidators) (*
 		return nil, FeedValidators{}, fmt.Errorf("fetch feed: status %d", resp.StatusCode)
 	}
 
-	const maxFeedSize = 10 << 20 // 10 MB
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFeedSize))
+	var body = resp.Body
+	if resp.Header.Get("Content-Encoding") == "gzip" && !resp.Uncompressed {
+		gz, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			return nil, FeedValidators{}, errBodyRead
+		}
+		defer gz.Close()
+		body = gz
+	} else if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" && !resp.Uncompressed {
+		return nil, FeedValidators{}, errBodyRead
+	}
+	data, err := readBounded(body, maxFeedSize)
 	if err != nil {
-		return nil, FeedValidators{}, fmt.Errorf("read feed body: %w", err)
+		return nil, FeedValidators{}, err
+	}
+	if err := resp.Body.Close(); err != nil {
+		return nil, FeedValidators{}, errBodyRead
 	}
 	feed, err := ParseFeed(data)
 	if err != nil {
@@ -393,168 +439,227 @@ type rssOutputItem struct {
 	Enclosure   RSSEnclosure `xml:"enclosure"`
 }
 
-// ForceRefreshPodcast refreshes ignoring stored cache validators, so the feed
-// is fetched and parsed in full. Used for refreshes a person explicitly asked
-// for, where a silent 304 would make the action look broken.
-func ForceRefreshPodcast(client HTTPClient, dataDir string, slug string) (int, error) {
-	return refreshPodcast(client, dataDir, slug, true)
+// RefreshPodcast and ForceRefreshPodcast both use a full feed in legacy mode.
+// The existing JSON format cannot establish a durable effective-resource
+// validator scope. An unconditional request is safer than a stale 304.
+func RefreshPodcast(client HTTPClient, dataDir, slug string) (int, error) {
+	return refreshPodcast(context.Background(), client, dataDir, slug)
+}
+func ForceRefreshPodcast(client HTTPClient, dataDir, slug string) (int, error) {
+	return RefreshPodcast(client, dataDir, slug)
 }
 
-// gainedValidator reports whether a 304 response offers a validator the stored
-// metadata lacks entirely. Only that is worth a write: it makes future
-// conditional requests stronger, where swapping one working validator for
-// another does not.
-func gainedValidator(meta *PodcastMeta, next FeedValidators) bool {
-	if meta.ETag == "" && next.ETag != "" {
-		return true
-	}
-	return meta.LastModified == "" && next.LastModified != ""
-}
-
-// RefreshPodcast fetches the RSS feed for a podcast and adds any new episodes
-// to the index. Returns the number of new episodes added.
-//
-// The fetch is conditional: when a usable index and stored validators exist,
-// a server that answers 304 lets this skip the download, the parse, and the
-// index write. Use ForceRefreshPodcast to bypass that.
-func RefreshPodcast(client HTTPClient, dataDir string, slug string) (int, error) {
-	return refreshPodcast(client, dataDir, slug, false)
-}
-
-func refreshPodcast(client HTTPClient, dataDir string, slug string, force bool) (int, error) {
+func refreshPodcast(ctx context.Context, client HTTPClient, dataDir, slug string) (int, error) {
 	dir := PodcastDir(dataDir, slug)
+	unlock := lockPodcast(slug)
+	snapshot, err := LoadMeta(dir)
+	if err == nil {
+		_, err = LoadIndex(dir)
+	}
+	unlock()
+	if err != nil {
+		return 0, errLegacyState
+	}
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if snapshot.Paused {
+		return 0, errMediaHeld
+	}
+	feed, err := FetchFeed(client, snapshot.FeedURL)
+	if err != nil {
+		return 0, err
+	}
 	defer lockPodcast(slug)()
-
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
 	meta, err := LoadMeta(dir)
 	if err != nil {
-		return 0, fmt.Errorf("refresh %s: %w", slug, err)
+		return 0, errLegacyState
 	}
-
-	// Load the index before fetching, because whether it already holds episodes
-	// decides if the conditional fast path is safe.
+	if meta.Paused || meta.Generation != snapshot.Generation || meta.SourceGeneration != snapshot.SourceGeneration || meta.FeedURL != snapshot.FeedURL {
+		return 0, errMediaHeld
+	}
 	idx, err := LoadIndex(dir)
 	if err != nil {
-		return 0, fmt.Errorf("refresh %s: %w", slug, err)
+		return 0, errLegacyState
 	}
-
-	// Send validators only when there is an index worth preserving. A 304 says
-	// the feed is unchanged relative to what we stored, which is worthless when
-	// nothing was stored: the fast path would skip the rebuild and the same
-	// ETag would return 304 on every future poll, stranding the podcast with an
-	// empty index. An empty index is reachable without corruption, since a
-	// podcast is created with one (handlers.go) and SaveMeta persists the ETag
-	// before SaveIndex runs, so a failed index write leaves exactly that state.
-	prev := FeedValidators{}
-	if !force && len(idx.Episodes) > 0 {
-		prev = FeedValidators{ETag: meta.ETag, LastModified: meta.LastModified}
-	}
-
-	feed, validators, err := FetchFeedConditional(client, meta.FeedURL, prev)
-	if errors.Is(err, ErrFeedNotModified) {
-		// The feed is unchanged, so the index is left alone and the poll time
-		// goes to PollHeartbeat, which documents why it is not written here.
-		//
-		// Validators are the exception, but only when the 304 offers a kind we
-		// do not have at all: a server that has gained a strong ETag for a
-		// feed we track only by Last-Modified would otherwise never have it
-		// stored, since this branch is the only one reached while the feed is
-		// quiet, leaving the conditional request permanently weaker.
-		//
-		// A validator whose value merely changed is ignored. The stored one
-		// just earned this 304, so replacing it buys nothing, and origins
-		// behind a CDN commonly answer from different edges that stamp
-		// different ETags for the same content: writing on every value change
-		// would rewrite meta on every poll, which is the behaviour this whole
-		// path exists to avoid. Ignoring it is safe because a validator the
-		// server genuinely stops honouring produces a 200, and that path
-		// replaces both fields wholesale.
-		if gainedValidator(meta, validators) {
-			if meta.ETag == "" {
-				meta.ETag = validators.ETag
-			}
-			if meta.LastModified == "" {
-				meta.LastModified = validators.LastModified
-			}
-			if err := SaveMeta(dir, meta); err != nil {
-				return 0, fmt.Errorf("refresh %s: %w", slug, err)
-			}
-		}
-		return 0, nil
-	}
+	beforeMeta := *meta
+	beforeEpisodes := slices.Clone(idx.Episodes)
+	added, err := mergeLegacyFeed(meta, idx, feed)
 	if err != nil {
-		return 0, fmt.Errorf("refresh %s: %w", slug, err)
+		return 0, err
 	}
+	// Persist accepted observations before metadata. Validators remain unused;
+	// an uncertain save never acknowledges an unseen feed with a later 304.
+	if !reflect.DeepEqual(beforeEpisodes, idx.Episodes) {
+		if err := SaveIndex(dir, idx); err != nil {
+			return 0, errLegacyState
+		}
+	}
+	if !reflect.DeepEqual(beforeMeta, *meta) {
+		if err := SaveMeta(dir, meta); err != nil {
+			return 0, errLegacyState
+		}
+	}
+	return added, nil
+}
 
-	// Update podcast metadata from feed.
-	meta.Title = feed.Channel.Title
-	if a := feed.Channel.Author(); a != "" {
-		meta.Author = a
-	}
-	if desc := feed.Channel.Description; desc != "" {
-		meta.Description = desc
-	}
-	if img := feed.Channel.ImageURL(); img != "" {
-		meta.ImageURL = img
-	}
-	meta.ETag = validators.ETag
-	meta.LastModified = validators.LastModified
+func sameObservation(a, b EpisodeEntry) bool {
+	return a.GUID == b.GUID && a.EnclosureURL == b.EnclosureURL && a.Title == b.Title && a.PubDate.Equal(b.PubDate) && a.EnclosureLength == b.EnclosureLength && a.EnclosureType == b.EnclosureType && a.Description == b.Description
+}
 
-	// Compile skip patterns once for this refresh cycle.
-	skipPatterns := CompileSkipPatterns(meta.SkipPatterns)
-
-	// Build GUID set for O(1) lookups.
-	knownGUIDs := make(map[string]struct{}, len(idx.Episodes))
-	for _, ep := range idx.Episodes {
-		knownGUIDs[ep.GUID] = struct{}{}
+func observe(item RSSItem) (EpisodeEntry, error) {
+	length := int64(0)
+	if item.Enclosure.Length != "" {
+		n, err := strconv.ParseInt(item.Enclosure.Length, 10, 64)
+		if err != nil || n < 0 {
+			return EpisodeEntry{}, errXMLBounds
+		}
+		length = n
 	}
+	guid := item.GUID
+	if guid == "" {
+		guid = item.Enclosure.URL
+	}
+	return EpisodeEntry{GUID: guid, Title: item.Title, PubDate: ParsePubDate(item.PubDate), EnclosureURL: item.Enclosure.URL, EnclosureLength: length, EnclosureType: item.Enclosure.Type, Description: item.Description}, nil
+}
 
-	// Add new episodes.
-	added := 0
+func corroborates(old, observed EpisodeEntry, rotated bool) bool {
+	if old.GUID != observed.GUID {
+		return false
+	}
+	if !old.PubDate.IsZero() && !observed.PubDate.IsZero() && !old.PubDate.Equal(observed.PubDate) {
+		return false
+	}
+	if old.EnclosureLength > 0 && observed.EnclosureLength > 0 && old.EnclosureLength != observed.EnclosureLength {
+		return false
+	}
+	// Rotated legacy locators lack reliable GUID provenance. Require independent
+	// date, title and positive matching length; old unknown lengths stay held.
+	if rotated {
+		return old.Title != "" && old.Title == observed.Title && !old.PubDate.IsZero() && old.PubDate.Equal(observed.PubDate) && old.EnclosureLength > 0 && old.EnclosureLength == observed.EnclosureLength
+	}
+	if old.EnclosureURL == observed.EnclosureURL && old.EnclosureURL != "" {
+		// A legacy unconfirmed row needs more than an exact URL, whose bytes may
+		// be reused. Previously accepted same-generation rows may correct title.
+		if old.ConfirmedGeneration != nil {
+			return true
+		}
+		return old.Title != "" && old.Title == observed.Title && !old.PubDate.IsZero() && old.PubDate.Equal(observed.PubDate)
+	}
+	return old.Title != "" && old.Title == observed.Title && !old.PubDate.IsZero() && old.PubDate.Equal(observed.PubDate)
+}
+
+func mergeLegacyFeed(meta *PodcastMeta, idx *EpisodeIndex, feed *RSSFeed) (int, error) {
+	// Hold simultaneous differing observations; never let feed order select an
+	// identity. Preserve original rows/claims for migration, including conflicts.
+	known := make(map[string][]int, len(idx.Episodes))
+	for i, e := range idx.Episodes {
+		known[e.GUID] = append(known[e.GUID], i)
+	}
+	observed := make(map[string]EpisodeEntry, len(feed.Channel.Items))
+	conflicts := make(map[string]bool)
+	var order []string
 	for _, item := range feed.Channel.Items {
-		guid := item.GUID
-		if guid == "" {
-			guid = item.Enclosure.URL // fallback
+		e, err := observe(item)
+		if err != nil {
+			return 0, err
 		}
-		if guid == "" {
+		if e.GUID == "" {
 			continue
 		}
-		if _, exists := knownGUIDs[guid]; exists {
+		if previous, ok := observed[e.GUID]; ok {
+			if !sameObservation(previous, e) {
+				conflicts[e.GUID] = true
+			}
 			continue
 		}
-
-		ep := EpisodeEntry{
-			GUID:          guid,
-			Title:         item.Title,
-			PubDate:       ParsePubDate(item.PubDate),
-			EnclosureURL:  item.Enclosure.URL,
-			EnclosureType: item.Enclosure.Type,
-			Description:   item.Description,
+		observed[e.GUID] = e
+		order = append(order, e.GUID)
+	}
+	filters := CompileSkipPatterns(meta.SkipPatterns)
+	skipped := func(e EpisodeEntry) bool {
+		return MatchesSkipPattern(filters, e.Title, e.Description) || (meta.DownloadAfter != nil && !e.PubDate.IsZero() && e.PubDate.Before(*meta.DownloadAfter))
+	}
+	added := 0
+	for _, guid := range order {
+		e := observed[guid]
+		positions := known[guid]
+		generation := meta.SourceGeneration
+		if conflicts[guid] || len(positions) > 1 {
+			for _, pos := range positions {
+				idx.Episodes[pos].HeldReason = "identity-conflict"
+			}
+			if len(positions) == 0 {
+				e.HeldReason = "identity-conflict"
+				idx.Episodes = append(idx.Episodes, e)
+				added++
+			}
+			continue
 		}
-
-		// Mark as skipped if filtered by pattern or date.
-		if MatchesSkipPattern(skipPatterns, item.Title, item.Description) {
-			ep.Skipped = true
-		} else if meta.DownloadAfter != nil && !ep.PubDate.IsZero() && ep.PubDate.Before(*meta.DownloadAfter) {
-			ep.Skipped = true
+		if len(positions) == 1 {
+			old := &idx.Episodes[positions[0]]
+			rotated := meta.SourceGeneration != 0 && (old.ConfirmedGeneration == nil || *old.ConfirmedGeneration != meta.SourceGeneration)
+			if !corroborates(*old, e, rotated) {
+				old.HeldReason = "identity-conflict"
+				continue
+			}
+			// Never change any previously claimed or historically ambiguous media row.
+			if old.Filename != "" || !old.DownloadedAt.IsZero() || old.FileSize != 0 {
+				continue
+			}
+			// Holds caused by occupied files or unqualified media must not be reset
+			// automatically by a quiet feed. Identity conflicts may only be resolved
+			// by explicit future reconciliation, not by a later indistinguishable row.
+			if old.HeldReason != "" {
+				continue
+			}
+			old.EnclosureURL = e.EnclosureURL
+			old.EnclosureType = e.EnclosureType
+			if e.EnclosureLength > 0 {
+				old.EnclosureLength = e.EnclosureLength
+			}
+			old.ConfirmedGeneration = &generation
+			// Preserve original title, description and date. Evaluate filters on the
+			// currently observed title/description as well as the retained row.
+			old.Skipped = skipped(e) || skipped(*old)
+			continue
 		}
-
-		idx.Episodes = append(idx.Episodes, ep)
-		knownGUIDs[guid] = struct{}{}
+		e.Skipped = skipped(e)
+		if e.GUID == e.EnclosureURL && (e.PubDate.IsZero() || e.Title == "") {
+			e.HeldReason = "ambiguous-guidless-observation"
+		} else if e.EnclosureURL == "" {
+			e.HeldReason = "missing-enclosure"
+		} else {
+			e.ConfirmedGeneration = &generation
+		}
+		idx.Episodes = append(idx.Episodes, e)
 		added++
 	}
-
-	if added > 0 {
+	if len(idx.Episodes) > maxLegacyEpisodes {
+		return 0, errLegacyState
+	}
+	changed := added > 0
+	if title := feed.Channel.Title; title != meta.Title && title != "" {
+		meta.Title = title
+		changed = true
+	}
+	if a := feed.Channel.Author(); a != "" && a != meta.Author {
+		meta.Author = a
+		changed = true
+	}
+	if desc := feed.Channel.Description; desc != "" && desc != meta.Description {
+		meta.Description = desc
+		changed = true
+	}
+	if image := feed.Channel.ImageURL(); image != "" && image != meta.ImageURL {
+		meta.ImageURL = image
+		changed = true
+	}
+	if changed {
 		meta.LastChangedAt = time.Now().UTC()
 	}
-
-	// Both saves skip the write when the bytes are unchanged, so a 200 that
-	// turns out to carry nothing new still touches no disk.
-	if err := SaveMeta(dir, meta); err != nil {
-		return added, fmt.Errorf("refresh %s: %w", slug, err)
-	}
-	if err := SaveIndex(dir, idx); err != nil {
-		return added, fmt.Errorf("refresh %s: %w", slug, err)
-	}
-
 	return added, nil
 }

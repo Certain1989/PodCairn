@@ -8,6 +8,7 @@
   <div>{{.Error}}</div>
 </div>
 {{end}}
+{{range .Jobs}}<p><a href="/jobs/{{.}}">View job status</a></p>{{end}}
 {{if .Success}}
 <div role="alert" data-variant="success">
   <div>{{.Success}}</div>
@@ -19,6 +20,7 @@
     <div class="card">
       <h2>Add by RSS URL</h2>
       <form method="POST" action="/podcasts">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
         <fieldset data-field>
           <label for="url">Feed URL</label>
           <input type="url" id="url" name="url" placeholder="https://example.com/feed.xml" required>
@@ -31,7 +33,8 @@
   <div class="col col-6">
     <div class="card">
       <h2>Import OPML</h2>
-      <form method="POST" action="/opml" enctype="multipart/form-data">
+      <form method="POST" action="/opml/import" enctype="multipart/form-data">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
         <fieldset data-field>
           <label for="opml">OPML File</label>
           <input type="file" id="opml" name="opml" accept=".opml,.xml" required>

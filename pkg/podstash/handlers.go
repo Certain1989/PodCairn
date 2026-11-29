@@ -2,622 +2,417 @@ package podstash
 
 import (
 	"bytes"
-	"fmt"
+	"crypto/sha256"
+	"encoding/hex"
 	"html/template"
-	"log/slog"
+	"math"
 	"net/http"
-	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// App holds the application dependencies.
 type App struct {
 	DataDir         string
 	Client          HTTPClient
 	Tmpl            map[string]*template.Template
 	DownloadWorkers int
-
-	// Heartbeat records poll times in memory. May be nil, in which case the
-	// home page falls back to each podcast's last change time.
-	Heartbeat *PollHeartbeat
+	Heartbeat       *PollHeartbeat
+	csrf            string
+	scheduler       *legacyScheduler
+	coverSlots      chan struct{}
 }
-
-// PodcastView holds data for rendering a podcast in templates.
 type PodcastView struct {
-	Meta               PodcastMeta
-	TotalEpisodes      int
-	DownloadedEpisodes int
-
-	// LastActivity is what the "checked"/"updated" label renders. Polled is
-	// true when it is a poll time from this process, false when it is the
-	// persisted last-change time, which is all we have before the first poll
-	// after a restart.
-	LastActivity time.Time
-	Polled       bool
+	Meta                              PodcastMeta
+	TotalEpisodes, DownloadedEpisodes int
+	LastActivity                      time.Time
+	Polled, Failed, Held              bool
 }
-
-// PodcastDetailView holds data for the podcast detail page.
+type EpisodeView struct {
+	Title, State string
+	PubDate      time.Time
+	FileSize     int64
+}
 type PodcastDetailView struct {
-	Meta               PodcastMeta
-	FeedURL            string
-	TotalEpisodes      int
-	DownloadedEpisodes int
-	SkippedEpisodes    int
-	Episodes           []EpisodeEntry
+	CSRF                                               string
+	Meta                                               PodcastMeta
+	TotalEpisodes, DownloadedEpisodes, SkippedEpisodes int
+	Episodes                                           []EpisodeView
 }
-
-// HomeData holds data for the home page.
 type HomeData struct {
+	CSRF     string
 	Podcasts []PodcastView
 }
-
-// AddData holds data for the add page.
 type AddData struct {
-	Error   string
-	Success string
+	CSRF, Error, Success string
+	Jobs                 []string
 }
 
-// slugParam extracts and validates the slug path parameter.
-// Returns the slug and true if valid, or writes a 404 and returns false.
-func slugParam(w http.ResponseWriter, r *http.Request) (string, bool) {
-	slug := r.PathValue("slug")
-	if !ValidSlug(slug) {
+func publicID(slug string) string {
+	sum := sha256.Sum256([]byte(slug))
+	return "p-" + hex.EncodeToString(sum[:16])
+}
+func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := r.PathValue("slug")
+	list, err := ListPodcasts(app.DataDir)
+	if err != nil {
+		http.Error(w, "archive unavailable", 503)
+		return "", false
+	}
+	var slug string
+	for _, p := range list {
+		if publicID(p.Slug) == id {
+			if slug != "" {
+				http.Error(w, "ambiguous archive", 409)
+				return "", false
+			}
+			slug = p.Slug
+		}
+	}
+	if slug == "" {
 		http.NotFound(w, r)
 		return "", false
 	}
 	return slug, true
 }
-
+func publicMeta(m PodcastMeta) PodcastMeta {
+	author := safeMetadata(m.Author, "", m.FeedURL, m.ImageURL)
+	if m.SourceGeneration != 0 {
+		author = ""
+	}
+	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns))}
+}
 func (app *App) handleHome(w http.ResponseWriter, r *http.Request) {
-	podcasts, err := ListPodcasts(app.DataDir)
+	list, err := ListPodcasts(app.DataDir)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "archive unavailable", 503)
 		return
 	}
-
-	// Reconcile the heartbeat against the podcasts that actually exist, so a
-	// slug deleted while a mark was in flight cannot linger. The poller does
-	// the same after each pass; this keeps the page itself consistent.
-	app.Heartbeat.RetainPodcasts(podcasts)
-
+	app.Heartbeat.RetainPodcasts(list)
 	var views []PodcastView
-	for _, p := range podcasts {
-		dir := PodcastDir(app.DataDir, p.Slug)
-		idx, _ := LoadIndex(dir)
-		total := len(idx.Episodes)
-		downloaded := 0
-		for _, ep := range idx.Episodes {
-			if ep.Filename != "" {
-				downloaded++
+	for _, p := range list {
+		v := PodcastView{Meta: publicMeta(p), Failed: app.Heartbeat.Failed(p.Slug), Held: p.Invalid}
+		v.LastActivity, v.Polled = app.Heartbeat.LastPolled(p.Slug)
+		if !v.Polled {
+			v.LastActivity = p.LastChangedAt
+		}
+		idx, e := LoadIndex(PodcastDir(app.DataDir, p.Slug))
+		if e != nil {
+			v.Held = true
+		} else {
+			v.TotalEpisodes = len(idx.Episodes)
+			for _, ep := range idx.Episodes {
+				if ep.Filename != "" {
+					v.DownloadedEpisodes++
+				}
 			}
 		}
-		activity, polled := app.Heartbeat.LastPolled(p.Slug)
-		if !polled {
-			activity = p.LastChangedAt
-		}
-		views = append(views, PodcastView{
-			Meta:               p,
-			TotalEpisodes:      total,
-			DownloadedEpisodes: downloaded,
-			LastActivity:       activity,
-			Polled:             polled,
-		})
+		views = append(views, v)
 	}
-
-	app.render(w, "home.html", HomeData{Podcasts: views})
+	app.render(w, "home.html", HomeData{CSRF: app.csrf, Podcasts: views})
 }
-
 func (app *App) handlePodcast(w http.ResponseWriter, r *http.Request) {
-	slug, ok := slugParam(w, r)
+	slug, ok := app.resolve(w, r)
 	if !ok {
 		return
 	}
 	dir := PodcastDir(app.DataDir, slug)
-
-	meta, err := LoadMeta(dir)
+	m, err := LoadMeta(dir)
 	if err != nil {
-		http.NotFound(w, r)
+		http.Error(w, "archive held", 409)
 		return
 	}
-
 	idx, err := LoadIndex(dir)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "archive index missing or invalid; held", 409)
 		return
 	}
-
-	downloaded, skipped := 0, 0
+	v := PodcastDetailView{CSRF: app.csrf, Meta: publicMeta(*m), TotalEpisodes: len(idx.Episodes)}
+	slices.SortFunc(idx.Episodes, func(a, b EpisodeEntry) int { return b.PubDate.Compare(a.PubDate) })
 	for _, ep := range idx.Episodes {
-		if ep.Filename != "" {
-			downloaded++
+		state := "Pending"
+		switch {
+		case ep.Filename != "":
+			state = "Recorded (unverified)"
+			v.DownloadedEpisodes++
+		case ep.HeldReason != "" || ep.ConfirmedGeneration == nil || *ep.ConfirmedGeneration != m.SourceGeneration:
+			state = "Held"
+		case ep.Skipped:
+			state = "Skipped"
+			v.SkippedEpisodes++
 		}
-		if ep.Skipped {
-			skipped++
+		if len(v.Episodes) < 500 {
+			v.Episodes = append(v.Episodes, EpisodeView{episodeLabel(m, &ep), state, ep.PubDate, ep.FileSize})
 		}
 	}
-
-	episodes := slices.Clone(idx.Episodes)
-	slices.SortFunc(episodes, func(a, b EpisodeEntry) int {
-		return b.PubDate.Compare(a.PubDate)
-	})
-
-	app.render(w, "podcast.html", PodcastDetailView{
-		Meta:               *meta,
-		FeedURL:            requestBaseURL(r) + "/podcasts/" + slug + "/feed.xml",
-		TotalEpisodes:      len(idx.Episodes),
-		DownloadedEpisodes: downloaded,
-		SkippedEpisodes:    skipped,
-		Episodes:           episodes,
-	})
+	app.render(w, "podcast.html", v)
 }
-
 func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {
-	app.render(w, "add.html", AddData{})
+	app.render(w, "add.html", AddData{CSRF: app.csrf})
 }
-
-func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
-	feedURL := r.FormValue("url")
-	if feedURL == "" {
-		app.render(w, "add.html", AddData{Error: "Feed URL is required."})
-		return
-	}
-
-	feed, err := FetchFeed(app.Client, feedURL)
+func (app *App) enqueue(w http.ResponseWriter, jobs []legacyJob) {
+	ids, err := app.scheduler.enqueue(jobs)
 	if err != nil {
-		app.render(w, "add.html", AddData{Error: fmt.Sprintf("Failed to fetch feed: %v", err)})
-		return
-	}
-
-	slug := Slugify(feed.Channel.Title)
-	dir := PodcastDir(app.DataDir, slug)
-
-	// Check if already exists.
-	if _, err := os.Stat(filepath.Join(dir, metaFilename)); err == nil {
-		app.render(w, "add.html", AddData{Error: fmt.Sprintf("Podcast %q already exists.", feed.Channel.Title)})
-		return
-	}
-
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		app.render(w, "add.html", AddData{Error: fmt.Sprintf("Failed to create directory: %v", err)})
-		return
-	}
-
-	meta := &PodcastMeta{
-		FeedURL:     feedURL,
-		Title:       feed.Channel.Title,
-		Author:      feed.Channel.Author(),
-		Description: feed.Channel.Description,
-		ImageURL:    feed.Channel.ImageURL(),
-		AddedAt:     time.Now().UTC(),
-	}
-	if err := SaveMeta(dir, meta); err != nil {
-		app.render(w, "add.html", AddData{Error: fmt.Sprintf("Failed to save: %v", err)})
-		return
-	}
-
-	// Save initial empty index and refresh immediately.
-	if err := SaveIndex(dir, &EpisodeIndex{}); err != nil {
-		app.render(w, "add.html", AddData{Error: fmt.Sprintf("Failed to save index: %v", err)})
-		return
-	}
-
-	added, err := RefreshPodcast(app.Client, app.DataDir, slug)
-	if err != nil {
-		slog.Error("initial refresh failed", "podcast", slug, "error", err)
-	} else {
-		slog.Info("initial refresh complete", "podcast", slug, "added", added)
-	}
-
-	http.Redirect(w, r, "/podcasts/"+slug, http.StatusSeeOther)
-}
-
-func (app *App) handleDeletePodcast(w http.ResponseWriter, r *http.Request) {
-	slug, ok := slugParam(w, r)
-	if !ok {
-		return
-	}
-	dir := PodcastDir(app.DataDir, slug)
-
-	defer lockPodcast(slug)()
-
-	if _, err := LoadMeta(dir); err != nil {
-		http.NotFound(w, r)
-		return
-	}
-
-	if err := os.RemoveAll(dir); err != nil {
-		http.Error(w, fmt.Sprintf("Failed to delete: %v", err), http.StatusInternalServerError)
-		return
-	}
-	app.Heartbeat.Forget(slug)
-
-	slog.Info("podcast deleted", "podcast", slug)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
-}
-
-// markRefreshRequested records a user-requested refresh and reports whether the
-// podcast exists. Both happen under the per-podcast lock the delete handler
-// holds, so a delete cannot land between the check and the mark. The lock must
-// be released before the refresh itself runs, because refreshPodcast takes it
-// too, which is why this is separate from the goroutine below.
-//
-// The request is the check, so it is recorded now rather than when the refresh
-// finishes.
-func (app *App) markRefreshRequested(slug string) bool {
-	defer lockPodcast(slug)()
-
-	if _, err := LoadMeta(PodcastDir(app.DataDir, slug)); err != nil {
-		return false
-	}
-	app.Heartbeat.Mark(slug, time.Now().UTC())
-	return true
-}
-
-func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
-	slug, ok := slugParam(w, r)
-	if !ok {
-		return
-	}
-
-	if !app.markRefreshRequested(slug) {
-		http.NotFound(w, r)
-		return
-	}
-
-	go func() {
-		// A person asked for this refresh, so ignore cache validators: a
-		// silent 304 would make the button look broken.
-		added, err := ForceRefreshPodcast(app.Client, app.DataDir, slug)
-		if err != nil {
-			slog.Error("refresh failed", "podcast", slug, "error", err)
-			return
-		}
-		slog.Info("refresh complete", "podcast", slug, "added", added)
-	}()
-
-	referer := r.Header.Get("Referer")
-	if referer == "" {
-		referer = "/"
-	}
-	http.Redirect(w, r, referer, http.StatusSeeOther)
-}
-
-func (app *App) handlePausePodcast(w http.ResponseWriter, r *http.Request) {
-	slug, ok := slugParam(w, r)
-	if !ok {
-		return
-	}
-	dir := PodcastDir(app.DataDir, slug)
-
-	defer lockPodcast(slug)()
-
-	meta, err := LoadMeta(dir)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-
-	meta.Paused = !meta.Paused
-	if err := SaveMeta(dir, meta); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	referer := r.Header.Get("Referer")
-	if referer == "" {
-		referer = "/"
-	}
-	http.Redirect(w, r, referer, http.StatusSeeOther)
-}
-
-func (app *App) handleSetDownloadAfter(w http.ResponseWriter, r *http.Request) {
-	slug, ok := slugParam(w, r)
-	if !ok {
-		return
-	}
-	dir := PodcastDir(app.DataDir, slug)
-
-	defer lockPodcast(slug)()
-
-	meta, err := LoadMeta(dir)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-
-	if r.FormValue("clear") != "" {
-		meta.DownloadAfter = nil
-	} else if dateStr := r.FormValue("date"); dateStr != "" {
-		t, err := time.Parse("2006-01-02", dateStr)
-		if err != nil {
-			http.Error(w, fmt.Sprintf("Invalid date: %v", err), http.StatusBadRequest)
-			return
-		}
-		meta.DownloadAfter = &t
-	}
-
-	if err := SaveMeta(dir, meta); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	http.Redirect(w, r, "/podcasts/"+slug, http.StatusSeeOther)
-}
-
-func (app *App) handleAddSkipPattern(w http.ResponseWriter, r *http.Request) {
-	slug, ok := slugParam(w, r)
-	if !ok {
-		return
-	}
-	dir := PodcastDir(app.DataDir, slug)
-
-	defer lockPodcast(slug)()
-
-	meta, err := LoadMeta(dir)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-
-	pattern := r.FormValue("pattern")
-	if pattern == "" {
-		http.Redirect(w, r, "/podcasts/"+slug, http.StatusSeeOther)
-		return
-	}
-
-	// Validate the regex.
-	if _, err := regexp.Compile(pattern); err != nil {
-		http.Error(w, fmt.Sprintf("Invalid regex: %v", err), http.StatusBadRequest)
-		return
-	}
-
-	meta.SkipPatterns = append(meta.SkipPatterns, pattern)
-	if err := SaveMeta(dir, meta); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	http.Redirect(w, r, "/podcasts/"+slug, http.StatusSeeOther)
-}
-
-func (app *App) handleDeleteSkipPattern(w http.ResponseWriter, r *http.Request) {
-	slug, ok := slugParam(w, r)
-	if !ok {
-		return
-	}
-	dir := PodcastDir(app.DataDir, slug)
-
-	defer lockPodcast(slug)()
-
-	meta, err := LoadMeta(dir)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-
-	idxStr := r.FormValue("index")
-	idx, err := strconv.Atoi(idxStr)
-	if err != nil || idx < 0 || idx >= len(meta.SkipPatterns) {
-		http.Error(w, "Invalid pattern index", http.StatusBadRequest)
-		return
-	}
-
-	meta.SkipPatterns = append(meta.SkipPatterns[:idx], meta.SkipPatterns[idx+1:]...)
-	if err := SaveMeta(dir, meta); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	http.Redirect(w, r, "/podcasts/"+slug, http.StatusSeeOther)
-}
-
-func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
-	file, _, err := r.FormFile("opml")
-	if err != nil {
-		app.render(w, "add.html", AddData{Error: "Failed to read OPML file."})
-		return
-	}
-	defer file.Close()
-
-	urls, err := ParseOPML(file)
-	if err != nil {
-		app.render(w, "add.html", AddData{Error: fmt.Sprintf("Failed to parse OPML: %v", err)})
-		return
-	}
-
-	// Process feeds sequentially — simple, bounded, no goroutine explosion.
-	added := 0
-	for _, feedURL := range urls {
-		feed, err := FetchFeed(app.Client, feedURL)
-		if err != nil {
-			slog.Warn("opml import: feed skipped", "url", feedURL, "error", err)
-			continue
-		}
-
-		slug := Slugify(feed.Channel.Title)
-		dir := PodcastDir(app.DataDir, slug)
-
-		if _, err := os.Stat(filepath.Join(dir, metaFilename)); err == nil {
-			continue // already exists
-		}
-
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			slog.Error("opml import: mkdir failed", "podcast", slug, "error", err)
-			continue
-		}
-		meta := &PodcastMeta{
-			FeedURL:     feedURL,
-			Title:       feed.Channel.Title,
-			Author:      feed.Channel.Author(),
-			Description: feed.Channel.Description,
-			ImageURL:    feed.Channel.ImageURL(),
-			AddedAt:     time.Now().UTC(),
-		}
-		if err := SaveMeta(dir, meta); err != nil {
-			slog.Error("opml import: save failed", "podcast", slug, "error", err)
-			continue
-		}
-		if err := SaveIndex(dir, &EpisodeIndex{}); err != nil {
-			slog.Error("opml import: save index failed", "podcast", slug, "error", err)
-			continue
-		}
-		added++
-		slog.Info("opml import: added", "podcast", slug)
-	}
-
-	// Refreshes happen on the next poll cycle — no fire-and-forget goroutines.
-	app.render(w, "add.html", AddData{
-		Success: fmt.Sprintf("Imported %d of %d feeds. Episodes will download on next poll.", added, len(urls)),
-	})
-}
-
-func (app *App) handleOPMLExport(w http.ResponseWriter, r *http.Request) {
-	podcasts, err := ListPodcasts(app.DataDir)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	data, err := ExportOPML(podcasts)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/xml")
-	w.Header().Set("Content-Disposition", "attachment; filename=podstash.opml")
-	// Ignore error — response already committed, nothing useful to do on write failure.
-	_, _ = w.Write(data)
-}
-
-// handleHealthz reports whether the podcasts directory still stats.
-//
-// Deliberately a stat and not a write: writability is checked once at startup
-// by CheckDataDirWritable, because the probe file's create and unlink dirtied
-// the library directory on every poll of this endpoint (issue #8).
-//
-// A stat is weaker than the write it replaces. It catches a data directory that
-// has disappeared, but not one that went read-only after startup, nor an
-// unmount that leaves the mountpoint directory behind on the underlying
-// filesystem. Those surface through failing downloads and index writes.
-func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	dir := filepath.Join(app.DataDir, podcastsDir)
-
-	if _, err := os.Stat(dir); err != nil {
-		http.Error(w, fmt.Sprintf("data dir not readable: %v", err), http.StatusServiceUnavailable)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	// Ignore error — response already committed, nothing useful to do on write failure.
-	_, _ = w.Write([]byte(`{"status":"ok"}` + "\n"))
-}
-
-// requestBaseURL returns the scheme+host for constructing absolute URLs.
-// Respects X-Forwarded-Proto for deployments behind a reverse proxy.
-func requestBaseURL(r *http.Request) string {
-	scheme := "http"
-	if r.Header.Get("X-Forwarded-Proto") == "https" || r.TLS != nil {
-		scheme = "https"
-	}
-	return scheme + "://" + r.Host
-}
-
-func (app *App) handlePodcastFeed(w http.ResponseWriter, r *http.Request) {
-	slug, ok := slugParam(w, r)
-	if !ok {
-		return
-	}
-	dir := PodcastDir(app.DataDir, slug)
-
-	meta, err := LoadMeta(dir)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-
-	idx, err := LoadIndex(dir)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	data, err := GenerateFeed(meta, idx.Episodes, requestBaseURL(r))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
-	// Ignore error — response already committed, nothing useful to do on write failure.
-	_, _ = w.Write(data)
-}
-
-func (app *App) handleServeCover(w http.ResponseWriter, r *http.Request) {
-	slug, ok := slugParam(w, r)
-	if !ok {
-		return
-	}
-
-	path := filepath.Join(PodcastDir(app.DataDir, slug), coverFilename)
-	if _, err := os.Stat(path); err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	http.ServeFile(w, r, path)
-}
-
-// audioExtensions is the set of file extensions this server will serve as episode files.
-var audioExtensions = map[string]bool{
-	".mp3":  true,
-	".m4a":  true,
-	".ogg":  true,
-	".opus": true,
-	".flac": true,
-	".wav":  true,
-}
-
-func (app *App) handleServeEpisode(w http.ResponseWriter, r *http.Request) {
-	slug, ok := slugParam(w, r)
-	if !ok {
-		return
-	}
-
-	// filepath.Base strips all directory components, preventing path traversal.
-	filename := filepath.Base(r.PathValue("filename"))
-	if filename == "." || filename == ".." {
-		http.NotFound(w, r)
-		return
-	}
-
-	// Only serve known audio file extensions to prevent leaking index/meta files.
-	if !audioExtensions[strings.ToLower(filepath.Ext(filename))] {
-		http.NotFound(w, r)
-		return
-	}
-
-	path := filepath.Join(PodcastDir(app.DataDir, slug), filename)
-	http.ServeFile(w, r, path)
-}
-
-func (app *App) render(w http.ResponseWriter, name string, data any) {
-	t, ok := app.Tmpl[name]
-	if !ok {
-		slog.Error("template not found", "template", name)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
-		return
-	}
-	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, "layout.html", data); err != nil {
-		slog.Error("template render failed", "template", name, "error", err)
-		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		http.Error(w, "queue busy", 503)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	buf.WriteTo(w)
+	w.WriteHeader(http.StatusAccepted)
+	app.render(w, "add.html", AddData{CSRF: app.csrf, Success: "Jobs accepted; results are not yet known.", Jobs: ids})
+}
+func field(r *http.Request, key string) string {
+	v := r.PostForm[key]
+	if len(v) != 1 {
+		return ""
+	}
+	return v[0]
+}
+func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
+	u := field(r, "url")
+	if !validNewLocator(u) {
+		http.Error(w, "invalid HTTPS feed locator", 400)
+		return
+	}
+	app.enqueue(w, []legacyJob{{kind: "add", locator: u}})
+}
+func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
+	slug, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	m, err := LoadMeta(PodcastDir(app.DataDir, slug))
+	if err != nil || m.Paused {
+		http.Error(w, "archive held or paused", 409)
+		return
+	}
+	app.enqueue(w, []legacyJob{{kind: "refresh", slug: slug, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
+}
+func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*PodcastMeta) bool) {
+	slug, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	unlock, ok := tryLockPodcast(slug)
+	if !ok {
+		http.Error(w, "archive busy; retry", 409)
+		return
+	}
+	defer unlock()
+	dir := PodcastDir(app.DataDir, slug)
+	m, err := LoadMeta(dir)
+	if err != nil || m.Generation == math.MaxUint64 {
+		http.Error(w, "archive held", 409)
+		return
+	}
+	if !change(m) {
+		http.Error(w, "invalid settings", 400)
+		return
+	}
+	m.Generation++
+	if SaveMeta(dir, m) != nil {
+		http.Error(w, "settings not confirmed", 500)
+		return
+	}
+	app.scheduler.cancelSlug(slug)
+	if c, ok := app.Client.(*checkedClient); ok {
+		c.http.CloseIdleConnections()
+	}
+	app.Heartbeat.Forget(slug)
+	http.Redirect(w, r, "/podcasts/"+publicID(slug), 303)
+}
+func (app *App) handlePausePodcast(w http.ResponseWriter, r *http.Request) {
+	app.edit(w, r, func(m *PodcastMeta) bool { m.Paused = !m.Paused; return true })
+}
+func (app *App) handleSetDownloadAfter(w http.ResponseWriter, r *http.Request) {
+	app.edit(w, r, func(m *PodcastMeta) bool {
+		if field(r, "clear") == "1" {
+			m.DownloadAfter = nil
+			return true
+		}
+		t, err := time.Parse("2006-01-02", field(r, "date"))
+		if err != nil {
+			return false
+		}
+		m.DownloadAfter = &t
+		return true
+	})
+}
+func (app *App) handleAddSkipPattern(w http.ResponseWriter, r *http.Request) {
+	app.edit(w, r, func(m *PodcastMeta) bool {
+		p := field(r, "pattern")
+		if p == "" {
+			return false
+		}
+		m.SkipPatterns = append(m.SkipPatterns, p)
+		return validFilters(m.SkipPatterns)
+	})
+}
+func (app *App) handleDeleteSkipPattern(w http.ResponseWriter, r *http.Request) {
+	app.edit(w, r, func(m *PodcastMeta) bool {
+		i, err := strconv.Atoi(field(r, "index"))
+		if err != nil || i < 0 || i >= len(m.SkipPatterns) {
+			return false
+		}
+		m.SkipPatterns = slices.Delete(m.SkipPatterns, i, i+1)
+		return true
+	})
+}
+func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
+	locator := field(r, "url")
+	if field(r, "confirm") != "yes" || !validNewLocator(locator) {
+		http.Error(w, "explicit confirmation and valid HTTPS locator required", 400)
+		return
+	}
+	if field(r, "mode") == "rotate" {
+		app.edit(w, r, func(m *PodcastMeta) bool {
+			if m.SourceGeneration == math.MaxUint64 || locator == m.FeedURL {
+				return false
+			}
+			m.SourceGeneration++
+			m.FeedURL = locator
+			m.ImageURL = ""
+			m.ETag = ""
+			m.LastModified = ""
+			return true
+		})
+		return
+	}
+	if field(r, "mode") != "new" {
+		http.Error(w, "invalid source action", 400)
+		return
+	}
+	slug, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	unlock, ok := tryLockPodcast(slug)
+	if !ok {
+		http.Error(w, "archive busy", 409)
+		return
+	}
+	defer unlock()
+	dir := PodcastDir(app.DataDir, slug)
+	m, err := LoadMeta(dir)
+	if err != nil || m.Generation == math.MaxUint64 || m.FeedURL == locator {
+		http.Error(w, "archive held or source unchanged", 409)
+		return
+	}
+	m.Paused = true
+	m.Generation++
+	if SaveMeta(dir, m) != nil {
+		http.Error(w, "pause not confirmed", 500)
+		return
+	}
+	app.scheduler.cancelSlug(slug)
+	app.enqueue(w, []legacyJob{{kind: "add", locator: locator}})
+}
+func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
+	if r.MultipartForm == nil || len(r.MultipartForm.File["opml"]) != 1 {
+		http.Error(w, "one OPML file required", 400)
+		return
+	}
+	f, err := r.MultipartForm.File["opml"][0].Open()
+	if err != nil {
+		http.Error(w, "invalid OPML", 400)
+		return
+	}
+	defer f.Close()
+	urls, err := ParseOPML(f)
+	if err != nil || len(urls) == 0 {
+		http.Error(w, "invalid OPML", 400)
+		return
+	}
+	jobs := make([]legacyJob, 0, len(urls))
+	for _, u := range urls {
+		if !validNewLocator(u) {
+			http.Error(w, "invalid HTTPS locator in OPML", 400)
+			return
+		}
+		jobs = append(jobs, legacyJob{kind: "add", locator: u})
+	}
+	app.enqueue(w, jobs)
+}
+func (app *App) handleOPMLExport(w http.ResponseWriter, r *http.Request) {
+	list, err := ListPodcasts(app.DataDir)
+	if err != nil {
+		http.Error(w, "archive unavailable", 503)
+		return
+	}
+	for i := range list {
+		if list[i].Invalid {
+			http.Error(w, "archive metadata held; complete OPML unavailable", 409)
+			return
+		}
+		list[i].Title = podcastLabel(&list[i])
+	}
+	data, err := ExportOPML(list)
+	if err != nil || len(data) > maxOPMLSize {
+		http.Error(w, "OPML exceeds export bounds", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="podstash-subscriptions.opml"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
+}
+func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+		http.NotFound(w, r)
+		return
+	}
+	s := app.scheduler.jobStatus(id)
+	if s == "" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte(s + "\n"))
+}
+func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	d, err := openArchiveDir(filepath.Join(app.DataDir, podcastsDir))
+	if err != nil {
+		http.Error(w, "unavailable", 503)
+		return
+	}
+	d.Close()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte("{\"status\":\"ok\"}\n"))
+}
+func (app *App) handleServeCover(w http.ResponseWriter, r *http.Request) {
+	slug, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	select {
+	case app.coverSlots <- struct{}{}:
+		defer func() { <-app.coverSlots }()
+	default:
+		app.fallbackCover(w)
+		return
+	}
+	raw, err := readArchiveFile(filepath.Join(PodcastDir(app.DataDir, slug), coverFilename), maxCoverBytes)
+	if err == nil {
+		if data, e := safeCover(raw); e == nil {
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(data)
+			return
+		}
+	}
+	app.fallbackCover(w)
+}
+func (app *App) fallbackCover(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "image/svg+xml")
+	_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><rect width="120" height="120" fill="#666"/><circle cx="60" cy="60" r="30" fill="#aaa"/></svg>`))
+}
+func (app *App) render(w http.ResponseWriter, name string, data any) {
+	var buf bytes.Buffer
+	if err := app.Tmpl[name].ExecuteTemplate(&buf, "layout.html", data); err != nil {
+		http.Error(w, "page unavailable", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(buf.Bytes())
 }

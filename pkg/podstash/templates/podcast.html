@@ -7,7 +7,7 @@
     <h1 style="margin-top:0">{{.Meta.Title}}</h1>
     <p class="text-light" style="margin-top:0">
       {{if .Meta.Author}}<strong>{{.Meta.Author}}</strong> · {{end}}
-      {{.TotalEpisodes}} episodes · {{.DownloadedEpisodes}} downloaded{{if .SkippedEpisodes}} · {{.SkippedEpisodes}} skipped{{end}}
+      {{.TotalEpisodes}} episodes · {{.DownloadedEpisodes}} recorded (unverified){{if .SkippedEpisodes}} · {{.SkippedEpisodes}} skipped{{end}}
       {{if .Meta.Paused}} · <span class="badge" data-variant="warning">Paused</span>{{end}}
     </p>
     {{if .Meta.Description}}<p class="text-lighter">{{truncate .Meta.Description 300}}</p>{{end}}
@@ -15,27 +15,20 @@
 </div>
 
 <div class="hstack gap-1 mt-4 mb-2">
-  <form method="POST" action="/podcasts/{{.Meta.Slug}}/refresh">
+  <form method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button type="submit" data-variant="secondary" class="small">Refresh Feed</button>
   </form>
-  <form method="POST" action="/podcasts/{{.Meta.Slug}}/pause">
+  <form method="POST" action="/podcasts/{{.Meta.Slug}}/pause"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button type="submit" data-variant="secondary" class="small">{{if .Meta.Paused}}Unpause{{else}}Pause{{end}}</button>
   </form>
 </div>
-<div class="mb-4">
-  <label class="text-lighter">Local RSS feed</label>
-  <fieldset class="group">
-    <input type="text" readonly value="{{.FeedURL}}" id="feed-url">
-    <button type="button" onclick="navigator.clipboard.writeText(document.getElementById('feed-url').value)">Copy</button>
-  </fieldset>
-</div>
-
+<details><summary>Change private feed locator</summary><p>Rotation keeps this archive and holds old pending entries until corroborated by the new source. A new subscription pauses this archive and creates a distinct folder.</p><form method="POST" action="/podcasts/{{.Meta.Slug}}/source"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="url" name="url" required><select name="mode"><option value="rotate">Rotate existing source</option><option value="new">New subscription</option></select><label><input type="checkbox" name="confirm" value="yes" required>Confirm source change</label><button type="submit">Save</button></form></details>
 <details class="mb-4">
   <summary>Filters</summary>
 
   <h4>Download after</h4>
   <p class="text-lighter">Only download episodes published after this date. Leave empty to download all.</p>
-  <form method="POST" action="/podcasts/{{.Meta.Slug}}/download-after">
+  <form method="POST" action="/podcasts/{{.Meta.Slug}}/download-after"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <fieldset class="group">
       <input type="date" name="date" value="{{formatDateValue .Meta.DownloadAfter}}">
       <button type="submit">Set</button>
@@ -51,8 +44,8 @@
   <ul>
     {{range $i, $p := .Meta.SkipPatterns}}
     <li class="hstack gap-2 items-center mb-2">
-      <code>{{$p}}</code>
-      <form method="POST" action="/podcasts/{{$.Meta.Slug}}/skip/delete">
+      <code>Private pattern {{$i}}</code>
+      <form method="POST" action="/podcasts/{{$.Meta.Slug}}/skip/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}">
         <input type="hidden" name="index" value="{{$i}}">
         <button type="submit" data-variant="danger" class="small">Remove</button>
       </form>
@@ -60,7 +53,7 @@
     {{end}}
   </ul>
   {{end}}
-  <form method="POST" action="/podcasts/{{.Meta.Slug}}/skip">
+  <form method="POST" action="/podcasts/{{.Meta.Slug}}/skip"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <fieldset class="group">
       <input type="text" name="pattern" placeholder="(?i)best\s+of" required>
       <button type="submit">Add</button>
@@ -68,6 +61,7 @@
   </form>
 </details>
 
+<p>Showing up to 500 latest entries.</p>
 {{if .Episodes}}
 <div class="table">
   <table>
@@ -85,10 +79,7 @@
         <td>{{.Title}}</td>
         <td>{{formatDate .PubDate}}</td>
         <td>
-          {{- if .Skipped}}<span class="badge" data-variant="warning">Skipped</span>
-          {{- else if .Filename}}<span class="badge" data-variant="success">Downloaded</span>
-          {{- else}}<span class="badge">Pending</span>
-          {{- end}}
+          {{.State}}
         </td>
         <td>{{if .FileSize}}{{formatSize .FileSize}}{{else}}—{{end}}</td>
       </tr>

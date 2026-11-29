@@ -1,14 +1,16 @@
 package podstash
 
 import (
+	"bytes"
 	"errors"
+	"image"
+	"image/jpeg"
 	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -87,7 +89,10 @@ func TestEpisodeFilenameNoDate(t *testing.T) {
 }
 
 func TestDownloadEpisode(t *testing.T) {
-	content := []byte("fake mp3 content for testing")
+	content, err := os.ReadFile("testdata/episode.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "audio/mpeg")
 		w.Write(content)
@@ -102,7 +107,7 @@ func TestDownloadEpisode(t *testing.T) {
 		EnclosureURL: srv.URL + "/episode.mp3",
 	}
 
-	err := DownloadEpisode(srv.Client(), dir, ep, nil)
+	err = DownloadEpisode(srv.Client(), dir, ep, nil)
 	if err != nil {
 		t.Fatalf("DownloadEpisode: %v", err)
 	}
@@ -111,9 +116,7 @@ func TestDownloadEpisode(t *testing.T) {
 	if ep.Filename != wantFilename {
 		t.Fatalf("Filename = %q, want %q", ep.Filename, wantFilename)
 	}
-	if ep.FileSize != int64(len(content)) {
-		t.Errorf("FileSize = %d, want %d", ep.FileSize, len(content))
-	}
+
 	if ep.DownloadedAt.IsZero() {
 		t.Error("DownloadedAt should be set")
 	}
@@ -124,8 +127,8 @@ func TestDownloadEpisode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("file not found: %v", err)
 	}
-	if string(data) != string(content) {
-		t.Errorf("file content mismatch")
+	if int64(len(data)) != ep.FileSize || len(data) == 0 {
+		t.Fatal("final size mismatch")
 	}
 
 	// No temp file left behind.
@@ -160,7 +163,7 @@ func TestDownloadEpisodeSkipsExisting(t *testing.T) {
 	}
 }
 
-func TestDownloadEpisodeAdoptsExistingFile(t *testing.T) {
+func TestDownloadEpisodeHoldsExistingFile(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("should not make HTTP request when file exists on disk")
 		w.Write([]byte("data"))
@@ -180,19 +183,19 @@ func TestDownloadEpisodeAdoptsExistingFile(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, filename), []byte("existing content"), 0644)
 
 	err := DownloadEpisode(srv.Client(), dir, ep, nil)
-	if err != nil {
-		t.Fatalf("DownloadEpisode: %v", err)
+	if !errors.Is(err, errOccupied) || ep.Filename != "" || ep.FileSize != 0 {
+		t.Fatal("unknown file adopted")
 	}
-	if ep.Filename != filename {
-		t.Errorf("Filename = %q, want %q", ep.Filename, filename)
-	}
-	if ep.FileSize != int64(len("existing content")) {
-		t.Errorf("FileSize = %d", ep.FileSize)
+	data, _ := os.ReadFile(filepath.Join(dir, filename))
+	if string(data) != "existing content" {
+		t.Fatal("existing bytes changed")
 	}
 }
 
 func TestDownloadCoverImage(t *testing.T) {
-	content := []byte("fake image data")
+	var buf bytes.Buffer
+	_ = jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 10, 10)), nil)
+	content := buf.Bytes()
 	requestCount := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestCount++
@@ -214,13 +217,13 @@ func TestDownloadCoverImage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cover file not found: %v", err)
 	}
-	if string(data) != string(content) {
-		t.Error("cover content mismatch")
+	if _, e := jpeg.Decode(bytes.NewReader(data)); e != nil {
+		t.Fatal(e)
 	}
 
 	// Calling again should skip (file exists) without contacting the server.
 	err = DownloadCoverImage(srv.Client(), dir, srv.URL+"/cover.jpg")
-	if err != nil {
+	if !errors.Is(err, errOccupied) {
 		t.Fatalf("second DownloadCoverImage: %v", err)
 	}
 	if requestCount != 1 {
@@ -236,7 +239,11 @@ func TestDownloadCoverImageEmpty(t *testing.T) {
 }
 
 func TestDownloadPending(t *testing.T) {
-	content := []byte("episode audio data")
+	content, e := os.ReadFile("testdata/episode.mp3")
+	if e != nil {
+		t.Fatal(e)
+	}
+	generation := uint64(0)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "audio/mpeg")
 		w.Write(content)
@@ -256,10 +263,11 @@ func TestDownloadPending(t *testing.T) {
 	SaveIndex(activeDir, &EpisodeIndex{
 		Episodes: []EpisodeEntry{
 			{
-				GUID:         "ep1",
-				Title:        "Pending Episode",
-				PubDate:      time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
-				EnclosureURL: srv.URL + "/ep.mp3",
+				GUID:                "ep1",
+				Title:               "Pending Episode",
+				ConfirmedGeneration: &generation,
+				PubDate:             time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
+				EnclosureURL:        srv.URL + "/ep.mp3",
 			},
 		},
 	})
@@ -360,8 +368,8 @@ func TestDownloadEpisodeHTTPError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for HTTP 500 response")
 	}
-	if !strings.Contains(err.Error(), "500") {
-		t.Errorf("error should mention status code 500, got: %v", err)
+	if err.Error() != "media HTTP status rejected" {
+		t.Fatal("unexpected error")
 	}
 }
 
@@ -375,8 +383,8 @@ func TestDownloadEpisodeEmptyURL(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for empty enclosure URL")
 	}
-	if !strings.Contains(err.Error(), "no enclosure URL") {
-		t.Errorf("error should mention missing URL, got: %v", err)
+	if !errors.Is(err, errMediaHeld) {
+		t.Fatal("missing locator not held")
 	}
 }
 

@@ -59,7 +59,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-## golang.org/x/text and Go runtime and standard library
+## golang.org/x/text, golang.org/x/crypto, golang.org/x/sys and Go runtime and standard library
 
 https://go.dev
 

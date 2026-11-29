@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
+	"golang.org/x/sys/unix"
+	"io"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -18,29 +18,36 @@ import (
 )
 
 const (
-	metaFilename  = ".podstash.meta.json"
-	indexFilename = ".podstash.index.json"
-	podcastsDir   = "podcasts"
-	maxSlugLen    = 80
+	metaFilename      = ".podstash.meta.json"
+	indexFilename     = ".podstash.index.json"
+	podcastsDir       = "podcasts"
+	maxSlugLen        = 80
+	maxMetaJSON       = 1 << 20
+	maxLegacyEpisodes = 100000
+	maxFilterCount    = 32
+	maxFilterBytes    = 1024
 )
 
 var multiHyphenRe = regexp.MustCompile(`-{2,}`)
 
 // PodcastMeta holds podcast-level metadata, stored in .podstash.meta.json.
 type PodcastMeta struct {
-	FeedURL     string    `json:"feed_url"`
-	Title       string    `json:"title"`
-	Author      string    `json:"author"`
-	Description string    `json:"description"`
-	ImageURL    string    `json:"image_url"`
-	AddedAt     time.Time `json:"added_at"`
-	Paused      bool      `json:"paused"`
+	FeedURL          string    `json:"feed_url"`
+	Title            string    `json:"title"`
+	Author           string    `json:"author"`
+	Description      string    `json:"description"`
+	ImageURL         string    `json:"image_url"`
+	AddedAt          time.Time `json:"added_at"`
+	Paused           bool      `json:"paused"`
+	Generation       uint64    `json:"generation,omitzero"`
+	SourceGeneration uint64    `json:"source_generation,omitzero"`
 
 	// LastChangedAt is when the feed last returned something new, not when it
 	// was last polled. A per-poll timestamp would rewrite this file on every
 	// poll even for a dormant feed, which blocks disk spindown (issue #8).
 	// The poll time is tracked in memory by PollHeartbeat instead.
-	LastChangedAt time.Time `json:"last_changed_at,omitzero"`
+	LastChangedAt       time.Time `json:"last_changed_at,omitzero"`
+	LegacyLastCheckedAt time.Time `json:"last_checked_at,omitzero"`
 
 	// SkipPatterns is a list of regex patterns. Episodes whose title or
 	// description matches any pattern are recorded in the index but skipped
@@ -52,28 +59,30 @@ type PodcastMeta struct {
 	// Zero value means no date filter (download all).
 	DownloadAfter *time.Time `json:"download_after,omitzero"`
 
-	// ETag and LastModified are the HTTP cache validators the feed server sent
-	// with the last successful fetch. They are echoed back on the next poll so
-	// an unchanged feed can answer 304 instead of resending the document.
+	// Legacy validators are retained for migration, but never reused by the writer.
 	ETag         string `json:"etag,omitzero"`
 	LastModified string `json:"last_modified,omitzero"`
 
 	// Slug is the directory name, derived from Title. Not stored in JSON.
-	Slug string `json:"-"`
+	Slug    string `json:"-"`
+	Invalid bool   `json:"-"`
 }
 
 // EpisodeEntry represents a single episode in the index.
 type EpisodeEntry struct {
-	GUID          string    `json:"guid"`
-	Title         string    `json:"title"`
-	PubDate       time.Time `json:"pub_date"`
-	EnclosureURL  string    `json:"enclosure_url"`
-	EnclosureType string    `json:"enclosure_type"`
-	Description   string    `json:"description"`
-	Filename      string    `json:"filename,omitzero"`
-	DownloadedAt  time.Time `json:"downloaded_at,omitzero"`
-	FileSize      int64     `json:"file_size,omitzero"`
-	Skipped       bool      `json:"skipped,omitzero"`
+	GUID                string    `json:"guid"`
+	Title               string    `json:"title"`
+	PubDate             time.Time `json:"pub_date"`
+	EnclosureURL        string    `json:"enclosure_url"`
+	EnclosureType       string    `json:"enclosure_type"`
+	Description         string    `json:"description"`
+	Filename            string    `json:"filename,omitzero"`
+	DownloadedAt        time.Time `json:"downloaded_at,omitzero"`
+	FileSize            int64     `json:"file_size,omitzero"`
+	Skipped             bool      `json:"skipped,omitzero"`
+	EnclosureLength     int64     `json:"enclosure_length,omitzero"`
+	ConfirmedGeneration *uint64   `json:"confirmed_source_generation,omitzero"`
+	HeldReason          string    `json:"held_reason,omitzero"`
 }
 
 // EpisodeIndex is the list of all known episodes for a podcast.
@@ -113,7 +122,9 @@ type podcastLock struct {
 // alongside the holder. No current caller can do this, but the failure is
 // silent corruption of exactly what the lock protects, so it is cheaper to
 // make the API misuse-resistant than to rely on every future caller.
-func lockPodcast(slug string) func() {
+func lockPodcast(slug string) func()            { unlock, _ := takePodcastLock(slug, false); return unlock }
+func tryLockPodcast(slug string) (func(), bool) { return takePodcastLock(slug, true) }
+func takePodcastLock(slug string, try bool) (func(), bool) {
 	podcastMutexes.mu.Lock()
 	l, ok := podcastMutexes.m[slug]
 	if !ok {
@@ -122,24 +133,24 @@ func lockPodcast(slug string) func() {
 	}
 	l.waiters++
 	podcastMutexes.mu.Unlock()
-
-	l.mu.Lock()
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			l.mu.Unlock()
-
-			podcastMutexes.mu.Lock()
-			defer podcastMutexes.mu.Unlock()
-			l.waiters--
-			// Only drop the entry once nobody holds or awaits it, so no goroutine
-			// can still be using this instance when a later caller makes a new one.
-			if l.waiters == 0 && podcastMutexes.m[slug] == l {
-				delete(podcastMutexes.m, slug)
-			}
-		})
+	releaseRef := func() {
+		podcastMutexes.mu.Lock()
+		defer podcastMutexes.mu.Unlock()
+		l.waiters--
+		if l.waiters == 0 && podcastMutexes.m[slug] == l {
+			delete(podcastMutexes.m, slug)
+		}
 	}
+	if try {
+		if !l.mu.TryLock() {
+			releaseRef()
+			return nil, false
+		}
+	} else {
+		l.mu.Lock()
+	}
+	var once sync.Once
+	return func() { once.Do(func() { l.mu.Unlock(); releaseRef() }) }, true
 }
 
 // podcastLockCount reports how many per-podcast locks are currently tracked.
@@ -157,12 +168,12 @@ func PodcastDir(dataDir, slug string) string {
 
 // LoadMeta reads the .podstash.meta.json file from the given podcast directory.
 func LoadMeta(dir string) (*PodcastMeta, error) {
-	data, err := os.ReadFile(filepath.Join(dir, metaFilename))
+	data, err := readArchiveFile(filepath.Join(dir, metaFilename), maxMetaJSON)
 	if err != nil {
 		return nil, fmt.Errorf("load meta: %w", err)
 	}
 	var meta PodcastMeta
-	if err := json.Unmarshal(data, &meta); err != nil {
+	if err := strictLegacyJSON(data, &meta); err != nil {
 		return nil, fmt.Errorf("parse meta: %w", err)
 	}
 
@@ -173,14 +184,10 @@ func LoadMeta(dir string) (*PodcastMeta, error) {
 	// meta, which for a quiet feed may not be soon: quiet polls no longer
 	// write.
 	if meta.LastChangedAt.IsZero() {
-		var legacy struct {
-			LastCheckedAt time.Time `json:"last_checked_at"`
-		}
-		// The outer Unmarshal already accepted this document, so a failure here
-		// only means the legacy key is absent or malformed, which leaves
-		// LastCheckedAt at the zero value we would fall back to anyway.
-		_ = json.Unmarshal(data, &legacy)
-		meta.LastChangedAt = legacy.LastCheckedAt
+		meta.LastChangedAt = meta.LegacyLastCheckedAt
+	}
+	if meta.FeedURL == "" || len(meta.FeedURL) > maxLocatorBytes || len(meta.ImageURL) > maxLocatorBytes || !validFilters(meta.SkipPatterns) {
+		return nil, errLegacyState
 	}
 
 	meta.Slug = filepath.Base(dir)
@@ -189,22 +196,38 @@ func LoadMeta(dir string) (*PodcastMeta, error) {
 
 // SaveMeta atomically writes the .podstash.meta.json file.
 func SaveMeta(dir string, meta *PodcastMeta) error {
-	return atomicWriteJSON(filepath.Join(dir, metaFilename), meta)
+	if !validFilters(meta.SkipPatterns) || len(meta.FeedURL) > maxLocatorBytes || len(meta.ImageURL) > maxLocatorBytes {
+		return errLegacyState
+	}
+	data, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil || len(data)+1 > maxMetaJSON {
+		return errLegacyState
+	}
+	return writeLegacyJSON(filepath.Join(dir, metaFilename), append(data, '\n'))
 }
 
 // LoadIndex reads the .podstash.index.json file from the given podcast directory.
 func LoadIndex(dir string) (*EpisodeIndex, error) {
 	path := filepath.Join(dir, indexFilename)
-	data, err := os.ReadFile(path)
+	data, err := readArchiveFile(path, maxLegacyJSON)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return &EpisodeIndex{}, nil
-		}
 		return nil, fmt.Errorf("load index: %w", err)
 	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil || fields["episodes"] == nil {
+		return nil, errLegacyState
+	}
 	var idx EpisodeIndex
-	if err := json.Unmarshal(data, &idx); err != nil {
+	if err := strictLegacyJSON(data, &idx); err != nil {
 		return nil, fmt.Errorf("parse index: %w", err)
+	}
+	if len(idx.Episodes) > maxLegacyEpisodes {
+		return nil, errLegacyState
+	}
+	for _, e := range idx.Episodes {
+		if len(e.EnclosureURL) > maxLocatorBytes || len(e.GUID) > maxXMLField || len(e.Title) > maxXMLField || len(e.Description) > maxXMLField || e.EnclosureLength < 0 || e.FileSize < 0 || e.Filename != "" && !safeComponent(e.Filename) {
+			return nil, errLegacyState
+		}
 	}
 	return &idx, nil
 }
@@ -217,23 +240,29 @@ func SaveIndex(dir string, idx *EpisodeIndex) error {
 // ListPodcasts scans the data directory and loads metadata for all podcasts.
 func ListPodcasts(dataDir string) ([]PodcastMeta, error) {
 	root := filepath.Join(dataDir, podcastsDir)
-	entries, err := os.ReadDir(root)
+	d, err := openArchiveDir(root)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("list podcasts: %w", err)
+		return nil, err
+	}
+	defer d.Close()
+	entries, err := d.ReadDir(maxSubscriptions + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, errLegacyState
+	}
+	if len(entries) > maxSubscriptions {
+		return nil, errLegacyState
 	}
 
 	var podcasts []PodcastMeta
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !e.IsDir() || !ValidSlug(e.Name()) {
 			continue
 		}
 		dir := filepath.Join(root, e.Name())
 		meta, err := LoadMeta(dir)
 		if err != nil {
-			continue // skip directories without valid metadata
+			podcasts = append(podcasts, PodcastMeta{Slug: e.Name(), Title: "Held archive", Invalid: true, Paused: true})
+			continue
 		}
 		podcasts = append(podcasts, *meta)
 	}
@@ -253,8 +282,14 @@ func (idx *EpisodeIndex) HasGUID(guid string) bool {
 // CompileSkipPatterns compiles the skip patterns from a PodcastMeta.
 // Invalid patterns are silently skipped.
 func CompileSkipPatterns(patterns []string) []*regexp.Regexp {
+	if len(patterns) > maxFilterCount {
+		return nil
+	}
 	var compiled []*regexp.Regexp
 	for _, p := range patterns {
+		if len(p) > maxFilterBytes {
+			continue
+		}
 		re, err := regexp.Compile(p)
 		if err != nil {
 			continue
@@ -310,7 +345,7 @@ func ValidSlug(slug string) bool {
 	if slug == "" || slug == "." || slug == ".." {
 		return false
 	}
-	return !strings.ContainsAny(slug, "/\\")
+	return safeComponent(slug)
 }
 
 // CheckDataDirWritable verifies the data directory accepts writes, by creating
@@ -321,18 +356,23 @@ func ValidSlug(slug string) bool {
 // The probe name is unique per call, so a leftover from an earlier run can
 // never make a writable directory look unwritable and abort startup.
 func CheckDataDirWritable(dataDir string) error {
-	f, err := os.CreateTemp(filepath.Join(dataDir, podcastsDir), ".podstash-writecheck-*")
+	d, err := openArchiveDir(filepath.Join(dataDir, podcastsDir))
 	if err != nil {
-		return fmt.Errorf("data dir not writable: %w", err)
+		return err
 	}
-	probe := f.Name()
-	if err := f.Close(); err != nil {
-		// Best effort: the probe exists, so remove it before reporting.
-		_ = os.Remove(probe)
-		return fmt.Errorf("close write probe: %w", err)
+	defer d.Close()
+	name, err := randomName(".podstash-writecheck-")
+	if err != nil {
+		return err
 	}
-	if err := os.Remove(probe); err != nil {
-		return fmt.Errorf("remove write probe: %w", err)
+	f, err := openRegularAt(d, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
+	if err != nil {
+		return errLegacyState
+	}
+	closeErr := f.Close()
+	unlinkErr := unix.Unlinkat(int(d.Fd()), name, 0)
+	if closeErr != nil || unlinkErr != nil {
+		return errLegacyState
 	}
 	return nil
 }
@@ -350,17 +390,83 @@ func atomicWriteJSON(path string, v any) error {
 	}
 	data = append(data, '\n')
 
-	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
+	return writeLegacyJSON(path, data)
+}
+
+func validFilters(patterns []string) bool {
+	if len(patterns) > maxFilterCount {
+		return false
+	}
+	for _, p := range patterns {
+		if len(p) > maxFilterBytes {
+			return false
+		}
+		if _, err := regexp.Compile(p); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// Reject unknown or duplicate legacy fields rather than silently dropping
+// information during a rewrite. C can reconcile held legacy documents.
+func strictLegacyJSON(data []byte, v any) error {
+	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		return errLegacyState
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		return errLegacyState
+	}
+	var extra any
+	if d.Decode(&extra) != io.EOF {
+		return errLegacyState
+	}
+	// Decode once more as a streaming token tree, with bounded depth and
+	// case-insensitive duplicate key rejection (encoding/json matches fields
+	// case-insensitively).
+	d = json.NewDecoder(bytes.NewReader(data))
+	var walk func(int) error
+	walk = func(depth int) error {
+		if depth > 16 {
+			return errLegacyState
+		}
+		tok, err := d.Token()
+		if err != nil {
+			return errLegacyState
+		}
+		switch tok {
+		case json.Delim('{'):
+			keys := map[string]bool{}
+			for d.More() {
+				k, err := d.Token()
+				key, ok := k.(string)
+				if err != nil || !ok {
+					return errLegacyState
+				}
+				key = strings.ToLower(key)
+				if keys[key] || len(keys) >= 128 {
+					return errLegacyState
+				}
+				keys[key] = true
+				if err := walk(depth + 1); err != nil {
+					return err
+				}
+			}
+			_, err = d.Token()
+		case json.Delim('['):
+			for d.More() {
+				if err := walk(depth + 1); err != nil {
+					return err
+				}
+			}
+			_, err = d.Token()
+		}
+		if err != nil {
+			return errLegacyState
+		}
 		return nil
 	}
-
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("rename temp file: %w", err)
-	}
-	return nil
+	return walk(0)
 }
