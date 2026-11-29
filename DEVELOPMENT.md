@@ -161,3 +161,21 @@ source, builder and runtime reports. If evidence is stale, rerun qualification
 and obtain explicit approval for the resulting digest. The inspector accepts the exact pinned minimal provenance,
 descriptor/config/history and rootfs metadata shape; changes to the pinned
 builder or CA bundle require reviewing those expectations as well.
+
+### Builder security updates
+
+The official Go 1.27.4 Alpine image remains pinned by its multiarchitecture
+digest. The builder-base stage installs only the three explicit Alpine 3.24
+security updates in `tools/patch-builder.sh`. Each native architecture has
+separately pinned APK SHA-256s; Alpine signatures are checked before offline
+installation. The script fails if other package versions, the CA bundle,
+or passwd change. Both CI smoke runners build and scan the patched builder
+stage on their native platform and fail on reported vulnerabilities. Do not
+float apk upgrades or suppress findings. Remove the overlay when a reviewed
+official pinned digest includes the fixes, requalifying both architectures.
+If the upstream repository no longer serves an exact APK, review and
+qualify replacement pins rather than relaxing authentication.
+
+The vulnerable original base is used only for authenticated package
+acquisition/installation before module acquisition or application build.
+The scratch runtime does not contain these libraries.

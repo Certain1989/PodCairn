@@ -211,16 +211,17 @@ jobs:
           echo "$expected  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
           trivy="$RUNNER_TEMP/trivy"
-          builder=golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf
-          docker pull --platform "linux/$ARCH" "$builder"
+          builder=podstash:builder
+          docker buildx build --platform "linux/$ARCH" --target builder-base --provenance=false --load --tag "$builder" .
           docker image inspect --format '{{.Id}} {{.Architecture}}' "$builder"
-          docker run --rm --network none "$builder" sh -c 'apk info -v ca-certificates ca-certificates-bundle; sha256sum /etc/ssl/certs/ca-certificates.crt; ldd /usr/local/go/bin/go || true; ldd /bin/sh'
+          docker run --rm --network none "$builder" sh -ec 'apk list --installed; sha256sum /etc/ssl/certs/ca-certificates.crt; ldd /usr/local/go/bin/go || true; ldd /bin/sh'
           "$trivy" image --download-db-only
           "$trivy" --version
           python3 -B tools/check-db-age.py "$HOME/.cache/trivy/db/metadata.json" UpdatedAt
           for target in podstash:candidate "$builder"; do
             "$trivy" image --image-src docker --skip-db-update --scanners vuln --format json --output "$RUNNER_TEMP/vulns.json" "$target"
             jq '[.Results[]? | {Target, Type, Vulnerabilities: [(.Vulnerabilities // [])[] | {VulnerabilityID,PkgName,InstalledVersion,FixedVersion,Severity}]}]' "$RUNNER_TEMP/vulns.json"
+            jq -e '[.Results[]?.Vulnerabilities[]?] | length == 0' "$RUNNER_TEMP/vulns.json"
             "$trivy" image --image-src docker --skip-db-update --format cyclonedx --output "$RUNNER_TEMP/sbom.json" "$target"
             sha256sum "$RUNNER_TEMP/sbom.json"
             jq '[.components[]? | {name,version,purl}]' "$RUNNER_TEMP/sbom.json"
@@ -331,37 +332,3 @@ jobs:
           cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
           exit "$rc"
 
-  builder-package-qualification:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: amd64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
-    steps:
-      - name: Authenticate exact Alpine security update packages
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          builder=golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf
-          docker run --rm --platform "linux/$ARCH" "$builder" sh -ec '
-            test "$(cut -d. -f1,2 /etc/alpine-release)" = 3.24
-            apk --print-arch
-            mkdir /tmp/security-apks
-            cd /tmp/security-apks
-            arch=$(apk --print-arch)
-            case "$arch" in x86_64|aarch64) ;; *) exit 1 ;; esac
-            for package in libcrypto3-3.5.9-r1 libssl3-3.5.9-r1 zlib-1.4-r0; do
-              wget -q -O "$package.apk" "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/$arch/$package.apk"
-            done
-            test "$(find . -maxdepth 1 -type f | wc -l)" = 3
-            apk verify ./*.apk
-            sha256sum ./*.apk
-            apk --no-network --repositories-file /dev/null --no-cache add --upgrade ./*.apk
-            apk info -v libcrypto3 libssl3 zlib
-          '

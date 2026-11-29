@@ -1,5 +1,10 @@
 # Compile on the build platform, targeting the requested runtime platform.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder-base
+COPY tools/patch-builder.sh /tmp/patch-builder.sh
+RUN sh /tmp/patch-builder.sh fetch
+RUN --network=none sh /tmp/patch-builder.sh install && rm /tmp/patch-builder.sh
+
+FROM builder-base AS builder
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
