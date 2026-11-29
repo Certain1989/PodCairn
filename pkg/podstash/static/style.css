@@ -48,3 +48,13 @@ nav[data-topnav] button { max-width: 100%; white-space: normal; }
 label > input[type=checkbox] { flex-shrink: 0; }
 .archive-card-heading h3 { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .archive-card-heading .badge { flex-shrink: 0; }
+
+/* All management controls use the same readable application typography. */
+button, input, select, textarea { font-family: inherit; font-size: 1rem; }
+.add-panels { display: grid; gap: 1rem; }
+.add-panel { min-width: 0; padding: clamp(.75rem, 2vw, 1.5rem); }
+.add-panel form { display: flex; flex-direction: column; align-items: stretch; gap: .6rem; }
+.add-panel button { align-self: flex-start; }
+.add-panel input[type=file] { max-width: 100%; }
+.feed-url { box-sizing: border-box; width: 100%; min-height: 7rem; font: inherit; line-height: 1.5; resize: vertical; overflow-wrap: anywhere; }
+.form-hint { font-size: .95rem; margin: 0; color: var(--text-light, currentColor); overflow-wrap: anywhere; }

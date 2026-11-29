@@ -251,9 +251,7 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob
 		http.Error(w, "queue busy", 503)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusAccepted)
-	app.render(w, "add.html", AddData{CSRF: csrfToken(r), Success: "Jobs accepted; results are not yet known.", Jobs: ids, Cancellable: len(jobs) > 0 && jobs[0].kind == "verify"})
+	app.renderStatus(w, http.StatusAccepted, "add.html", AddData{CSRF: csrfToken(r), Success: "Jobs accepted; results are not yet known.", Jobs: ids, Cancellable: len(jobs) > 0 && jobs[0].kind == "verify"})
 }
 func field(r *http.Request, key string) string {
 	v := r.PostForm[key]
@@ -610,11 +608,18 @@ func (app *App) fallbackCover(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><rect width="120" height="120" fill="#666"/><circle cx="60" cy="60" r="30" fill="#aaa"/></svg>`))
 }
 func (app *App) render(w http.ResponseWriter, name string, data any) {
+	app.renderStatus(w, http.StatusOK, name, data)
+}
+func (app *App) renderStatus(w http.ResponseWriter, status int, name string, data any) {
 	var buf bytes.Buffer
 	if err := app.Tmpl[name].ExecuteTemplate(&buf, "layout.html", data); err != nil {
 		http.Error(w, "page unavailable", 500)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// no-referrer can turn a legitimate HTML form's Origin into null.
+	// Allow referrers only within this origin; never to another origin.
+	w.Header().Set("Referrer-Policy", "same-origin")
+	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }

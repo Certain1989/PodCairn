@@ -3,6 +3,7 @@ package podstash
 import (
 	"fmt"
 	"html/template"
+	"io/fs"
 	"time"
 )
 
@@ -50,11 +51,23 @@ var templateFuncs = template.FuncMap{
 // loadTemplates parses page templates, each combined with the layout.
 // Returns a map of page name to template.
 func loadTemplates() map[string]*template.Template {
+	// Both stylesheets are trusted, compile-time embedded application assets.
+	// Render them in every page so styles do not depend on extra authenticated
+	// requests through the reverse proxy (or on a browser asset cache).
+	oat, err := fs.ReadFile(staticFiles, "static/oat.min.css")
+	if err != nil {
+		panic(err)
+	}
+	style, err := fs.ReadFile(staticFiles, "static/style.css")
+	if err != nil {
+		panic(err)
+	}
+	css := template.CSS(string(oat) + "\n" + string(style))
 	pages := []string{"home.html", "podcast.html", "add.html", "repair.html"}
 	templates := make(map[string]*template.Template)
 
 	for _, page := range pages {
-		t := template.New("").Funcs(templateFuncs)
+		t := template.New("").Funcs(templateFuncs).Funcs(template.FuncMap{"pageStyles": func() template.CSS { return css }})
 		t = template.Must(t.ParseFS(templateFiles, "templates/layout.html", "templates/integrity.html", "templates/"+page))
 		templates[page] = t
 	}

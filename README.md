@@ -273,7 +273,11 @@ Compose example and attach Podstash and the authenticated proxy to the same
 dedicated Docker network. Give the proxy the unique network alias
 `trusted-proxy`; configure it
 to reach `podstash:8080` by name, re-resolving on container replacement as
-needed. Do not add a `ports` mapping to Podstash. In the Basic Auth example,
+needed. Do not add a `ports` mapping to Podstash. Preserve the application's
+`Referrer-Policy: same-origin` on management HTML: overwriting it with
+`no-referrer` can cause browsers to omit the valid form origin. Cross-origin
+referrers remain suppressed, and POSTs still require a valid authenticated
+session, exact origin and CSRF token. In the Basic Auth example,
 Podstash authenticates the administrator; the proxy terminates HTTPS and must
 overwrite forwarding headers as described above. If using external mode
 instead, remove `AUTH_PASSWORD` and require real administrator authentication

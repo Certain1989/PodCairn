@@ -51,6 +51,13 @@ jobs:
           # archive initialization and recovery fixtures substantially slower.
           # Keep the suite bounded without skipping any regression tests.
           GOPROXY=off go test -race -count=1 -timeout=600s ./...
+      - name: Real browser management forms
+        run: |
+          set -euo pipefail
+          export BROWSER_BIN="$(command -v google-chrome || command -v chromium)"
+          "$BROWSER_BIN" --version
+          node --version
+          GOPROXY=off go test -tags=browser -run '^TestRealBrowserForms$' -count=1 -timeout=90s ./pkg/podstash
       - name: Static builds
         run: |
           for arch in amd64 arm64; do

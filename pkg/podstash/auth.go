@@ -444,6 +444,13 @@ func (g *authGate) sessionToken(r *http.Request, ip netip.Addr, now time.Time) s
 	return g.sessionMAC("form", payload, ip)
 }
 
+// Only document navigations need a session. Authenticated asset/cover requests
+// can arrive in parallel and must not replace the cookie for a rendered form.
+func managementDocument(path string) bool {
+	return path == "/" || path == "/add" || strings.HasPrefix(path, "/jobs/") ||
+		(strings.HasPrefix(path, "/podcasts/") && !strings.HasSuffix(path, "/cover.jpg"))
+}
+
 func (g *authGate) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.lifecycle.Lock()
@@ -498,11 +505,15 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		// the bounded form body; the hidden token is checked after parsing.
 		token := g.sessionToken(r, ip, time.Now())
 		if r.Method == http.MethodPost {
-			if token == "" || !g.sameOrigin(r) {
-				http.Error(w, "session or origin denied", 403)
+			if token == "" {
+				http.Error(w, "session missing or expired; reload the management page", http.StatusForbidden)
 				return
 			}
-		} else if (r.Method == http.MethodGet || r.Method == http.MethodHead) && token == "" {
+			if !g.sameOrigin(r) {
+				http.Error(w, "origin denied; use the configured HTTPS address", http.StatusForbidden)
+				return
+			}
+		} else if r.Method == http.MethodGet && token == "" && managementDocument(r.URL.Path) {
 			cookie, t, e := g.newSession(ip, time.Now())
 			if e != nil {
 				http.Error(w, "session unavailable", 503)

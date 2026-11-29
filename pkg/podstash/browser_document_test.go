@@ -1,0 +1,115 @@
+package podstash
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+func browserDocumentApp(t *testing.T) *App {
+	t.Helper()
+	roots, _, _ := syntheticArchive(t)
+	seedCatalogue(t, roots.catalogue)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2, coverSlots: make(chan struct{}, 2)}
+	app.scheduler = newScheduler(ctx, app)
+	return app
+}
+
+func TestManagementBrowserDocuments(t *testing.T) {
+	app := browserDocumentApp(t)
+	g := testGate(t, app)
+	h := g.middleware(app.routes())
+	// Ordinary assets, health requests and HEAD must never replace a form's session.
+	for _, item := range []struct{ method, path string }{{"GET", "/static/style.css"}, {"GET", "/static/oat.min.css"}, {"GET", "/static/oat.min.js"}, {"GET", "/healthz"}, {"GET", "/podcasts/" + publicID(testPodcastID) + "/cover.jpg"}, {"HEAD", "/add"}} {
+		w := request(h, protectedRequest(item.method, item.path, nil))
+		if w.Code != 200 || len(w.Result().Cookies()) != 0 {
+			t.Fatalf("non-document %s %s status=%d cookies=%d", item.method, item.path, w.Code, len(w.Result().Cookies()))
+		}
+	}
+	home := request(h, protectedRequest("GET", "/", nil))
+	cookies := home.Result().Cookies()
+	if home.Code != 200 || len(cookies) != 1 {
+		t.Fatal("document session unavailable")
+	}
+	get := func(path string) *http.Request {
+		r := protectedRequest("GET", path, nil)
+		r.AddCookie(cookies[0])
+		return r
+	}
+	add := request(h, get("/add"))
+	for _, w := range []string{home.Body.String(), add.Body.String()} {
+		if !strings.Contains(w, "<style>") || !strings.Contains(w, ".add-panels") || !strings.Contains(w, ".archive-grid") || strings.Contains(w, `rel="stylesheet"`) {
+			t.Fatal("document lacks shared embedded styles")
+		}
+	}
+	if home.Header().Get("Referrer-Policy") != "same-origin" || add.Header().Get("Referrer-Policy") != "same-origin" || add.Code != 200 || len(add.Result().Cookies()) != 0 || !strings.Contains(add.Body.String(), `<textarea class="feed-url"`) {
+		t.Fatal("add page policy/session/layout")
+	}
+	token := g.sessionToken(get("/add"), netip.MustParseAddr("192.0.2.1"), time.Now())
+	if token == "" || !strings.Contains(add.Body.String(), token) {
+		t.Fatal("form session missing")
+	}
+	s := testSession{cookies[0], token}
+	// Never accept null, absent, foreign or duplicate origins even with a valid session/token.
+	for _, origin := range []string{"null", "", "https://other.invalid"} {
+		r := postRequest("/podcasts", s, url.Values{"url": {"https://add.invalid/feed"}})
+		if origin == "" {
+			r.Header.Del("Origin")
+		} else {
+			r.Header.Set("Origin", origin)
+		}
+		if w := request(h, r); w.Code != 403 {
+			t.Fatal("invalid origin accepted")
+		}
+	}
+	r := postRequest("/podcasts", s, url.Values{"url": {"https://add.invalid/feed"}})
+	r.Header.Add("Origin", g.origin)
+	if w := request(h, r); w.Code != 403 {
+		t.Fatal("duplicate origin accepted")
+	}
+	if w := request(h, postRequest("/podcasts", testSession{cookies[0], "wrong"}, url.Values{"url": {"https://add.invalid/feed"}})); w.Code != 403 {
+		t.Fatal("incorrect token accepted")
+	}
+	if len(app.scheduler.queue) != 0 {
+		t.Fatal("denied form enqueued work")
+	}
+	r = postRequest("/podcasts", s, url.Values{"url": {"https://add.invalid/feed?token=" + strings.Repeat("x", 300)}})
+	accepted := request(h, r)
+	if accepted.Code != 202 || accepted.Header().Get("Referrer-Policy") != "same-origin" || !strings.Contains(accepted.Body.String(), "Jobs accepted") || strings.Contains(accepted.Body.String(), strings.Repeat("x", 300)) {
+		t.Fatal("valid add or response policy failed")
+	}
+	var b bytes.Buffer
+	m := multipart.NewWriter(&b)
+	catMust(t, m.WriteField("csrf", token))
+	f, e := m.CreateFormFile("opml", "synthetic.opml")
+	catMust(t, e)
+	_, e = io.WriteString(f, `<opml><body><outline xmlUrl="https://import.invalid/feed"/></body></opml>`)
+	catMust(t, e)
+	catMust(t, m.Close())
+	r = protectedRequest("POST", "/opml/import", &b)
+	r.Header.Set("Content-Type", m.FormDataContentType())
+	r.AddCookie(cookies[0])
+	if w := request(h, r); w.Code != 202 || w.Header().Get("Referrer-Policy") != "same-origin" {
+		t.Fatal("valid import failed")
+	}
+	r = postRequest("/opml/export", s, nil)
+	r.Header.Del("Origin")
+	r.Header.Set("Referer", g.origin+"/add")
+	exported := request(h, r)
+	if exported.Code != 200 || exported.Header().Get("Referrer-Policy") != "no-referrer" || !strings.Contains(exported.Header().Get("Content-Disposition"), "attachment") || !strings.Contains(exported.Body.String(), "https://example.invalid/feed") {
+		t.Fatal("valid export failed")
+	}
+	if len(app.scheduler.queue) != 2 {
+		t.Fatal("unexpected queue state")
+	}
+	catalogueCount(t, app.Roots.catalogue, "podcasts", 1)
+}
