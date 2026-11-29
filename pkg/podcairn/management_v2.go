@@ -375,7 +375,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 // namespace, identity, current generation/count and actual bytes before unlink.
 func deletionEligibility(ctx context.Context, q catalogueQuery, version int, id string, held bool) (string, error) {
 	if version != 3 {
-		return "Catalogue version 2: permanent deletion requires an offline catalogue upgrade after a verified backup (upgrade-catalogue --confirmed-backup).", nil
+		return "Catalogue version 2: restart the current writer to perform the backed-up automatic schema upgrade. If startup refuses, inspect its upgrade diagnostic.", nil
 	}
 	if held {
 		return "Archive held: reconcile the recorded archive or deletion hold before deleting.", nil

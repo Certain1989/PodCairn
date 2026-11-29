@@ -184,6 +184,9 @@ func openRuntimeArchive(ctx context.Context, cfg Config, requireMount bool) (*ar
 	if e == nil {
 		_, e = managementTLSConfig(cfg)
 	}
+	if e == nil {
+		e = upgradeLockedCatalogue(ctx, r)
+	}
 	if e == nil && settingsFile(cfg, r.id) != s {
 		changed := false
 		for _, present := range cfg.deploymentOverrides {

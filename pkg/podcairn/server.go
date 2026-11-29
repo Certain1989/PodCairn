@@ -88,6 +88,12 @@ func (e *startupFailure) Unwrap() error { return e.cause }
 func startupError(phase string, cause error) error {
 	category := "operation failed; state preserved or held"
 	switch {
+	case errors.Is(cause, errUpgradeBackup):
+		category = "catalogue upgrade backup failed; check free space and restricted config/backups/catalogue-v2-to-v3; preserve existing backup files"
+	case errors.Is(cause, errUpgradeHeld):
+		category = "catalogue upgrade blocked by unresolved acquisition/repair or staging evidence; reconcile with the compatible writer before upgrading"
+	case errors.Is(cause, errUpgradeSchema):
+		category = "catalogue upgrade failed; preserve the pre-upgrade backup and investigate before retrying"
 	case errors.Is(cause, errUnsafePath):
 		category = "unsafe or inaccessible archive roots or paths"
 	case errors.Is(cause, errOccupied):

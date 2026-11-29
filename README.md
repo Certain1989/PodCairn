@@ -498,9 +498,11 @@ catalogue if its folder is empty and it has no path claims, held state,
 acquisition or repair intents. The directory and reserved name are retained;
 no filesystem objects are deleted.
 
-On catalogue version 3, an unsubscribed archive can also be deleted explicitly.
-The confirmation binds the current generation and owned episode count. Before
-unlinking anything, PodCairn records a durable plan for exact claimed files,
+On catalogue version 3, either an active or an unsubscribed archive can be
+deleted explicitly. Direct deletion of an active subscription commits retirement
+and the deletion plan together. The confirmation binds the current generation
+and owned episode count. Before unlinking anything, PodCairn records a durable
+plan for exact claimed files,
 directory and inode identities, sizes and expected digests. It checks the
 namespace, verifies bytes immediately before each unlink, and synchronizes the
 directory before recording progress. Previously approved work can resume in
@@ -511,13 +513,24 @@ The empty directory and reserved name are retained after successful removal.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue version 3. Existing version 2 archives continue
-to work without automatic migration, with full deletion unavailable. To enable
-it, stop the writer, make and verify a complete backup of both roots, and run
-`podcairn upgrade-catalogue --confirmed-backup` with the same configured roots
-and writer identity. The offline command validates the binding, exact existing
-schema and absence of unresolved acquisition/repair intents before upgrading.
-It changes no archived media or names. Do not run an older writer afterward.
+Fresh archives use catalogue version 3. Normal startup automatically upgrades
+an existing, valid version 2 catalogue under both exclusive archive locks,
+before scheduling or opening the management listener. A consistent, byte-for-byte
+verified version 2 database backup is retained in the private config directory
+at `backups/catalogue-v2-to-v3/podcairn.sqlite` (0600; directories 0700).
+The copy is independently checked for schema, archive binding and integrity.
+The additive schema change runs in a transaction; the resulting catalogue is
+validated before service startup. No media, names, or deletion approvals change.
+An exact existing backup may be reused after interruption; a conflicting or
+incomplete backup is preserved and startup refuses. Unresolved acquisition or
+repair intents or private staging/recovery evidence also block the upgrade;
+reconcile these using the compatible version 2 writer before updating.
+Check startup diagnostics and disk space if the upgrade fails. Do not run an
+older writer against an upgraded catalogue. Retain independent verified backups
+of both roots; the automatic database-only backup is not a complete archive
+backup. The former offline `upgrade-catalogue --confirmed-backup` command
+remains available and now also creates or verifies the same database backup;
+it is not required during a normal update.
 
 Adding or refreshing a feed schedules acquisition promptly. The native
 coordinator drains eligible backlogs in fair bounded passes, continues pending
