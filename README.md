@@ -138,10 +138,21 @@ external directory. It contains both trees, a content/alias manifest, and
 `catalogue.jsonl` (versioned schema-bound JSON header, typed row records and
 end count; integers lossless, BLOBs base64). Keep this entire bundle private.
 `podstash restore /backup` targets distinct empty config/media mounts and
-verifies the copied catalogue, logical export and physical inventory before
-clearing the restore hold. In-flight intent identities remain held after
-copying; no automatic rebinding. External reference files must be provisioned
-separately. A failed operation preserves partial state, not an overwrite retry.
+preflights the manifest, logical export, full SQLite integrity and reference
+files before copying; verifies copied contents and alias topology, then checks
+the restored catalogue and settings before clearing the restore hold.
+`podstash restore-logical /backup` performs the same checks on a coherent native
+backup and rebuilds the initial schema from its bounded JSONL export on empty
+clone mounts instead of copying the database file. It is not a salvage command
+for a damaged or incomplete bundle. In-flight intent identities remain held
+on either restore path; no automatic rebinding. References inside config are
+mapped to the verified copied private files; external files must be securely
+provisioned separately with the exact backed-up content. Both operations
+reserve disk space on the destination devices before writing. A failed
+operation preserves partial state, not an overwrite retry. An uncertain
+catalogue transaction stops the service; restart only to reopen and reconcile
+with the archive's writer locks held. Unknown staging files remain untouched
+and are reported as degraded health without exposing their names.
 
 ## Docker
 

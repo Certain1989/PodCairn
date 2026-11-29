@@ -235,3 +235,9 @@ BEGIN SELECT RAISE(ABORT,'immutable repair history'); END;
 CREATE TRIGGER immutable_repair_delete BEFORE DELETE ON repair_history
 BEGIN SELECT RAISE(ABORT,'immutable repair history'); END;
 PRAGMA user_version=2;
+
+-- Unknown staging names are evidence, never deletion authority.
+CREATE TABLE staging_holds (
+    basename TEXT PRIMARY KEY CHECK(length(CAST(basename AS BLOB)) BETWEEN 1 AND 255),
+    reason TEXT NOT NULL CHECK(reason='unknown-scratch')
+) STRICT;

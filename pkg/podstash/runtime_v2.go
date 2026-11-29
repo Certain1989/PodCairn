@@ -264,7 +264,14 @@ func createCatalogueSubscription(ctx context.Context, r *archiveRoots, client HT
 	if unix.Mkdirat(int(r.media.Fd()), name, 0750) != nil || r.media.Sync() != nil {
 		return "", errAcquisitionHeld
 	}
-	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+	e = commitCatalogueFeed(ctx, r.catalogue, id, feedScope{requested: locator, effective: effective, validators: validators}, feed, func(tx *sql.Tx) error {
+		var occupied bool
+		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE source_url=?) OR (SELECT count(*) FROM podcasts)>=?`, locator, maxSubscriptions).Scan(&occupied); e != nil {
+			return e
+		}
+		if occupied {
+			return errOccupied
+		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at) VALUES(?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UTC().Format(time.RFC3339Nano)); e != nil {
 			return e
 		}
@@ -275,9 +282,6 @@ func createCatalogueSubscription(ctx context.Context, r *archiveRoots, client HT
 	})
 	if e != nil {
 		return "", e
-	}
-	if e = mergeCatalogueFeed(ctx, r.catalogue, id, feedScope{requested: locator, effective: effective, validators: validators}, feed); e != nil {
-		return id, e
 	}
 	return id, nil
 }
@@ -455,6 +459,40 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 
 // Only observed unknown root names are added. Never delete or free a claim
 // on disappearance, and preserve exact aliases separately.
+// Check the reserved folder at each publication, including recovery. A
+// differently spelled portable alias is never an alternate owner.
+func checkFolderName(ctx context.Context, root *os.File, folder string) error {
+	if !safeComponent(folder) {
+		return errUnsafePath
+	}
+	d, e := openArchiveDir(anchorDir(root))
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	entries, e := d.ReadDir(maxDirectoryEntries + 1)
+	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
+		return errBudget
+	}
+	found := false
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if foldName(entry.Name()) != foldName(folder) {
+			continue
+		}
+		if entry.Name() != folder || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			return errUnsafePath
+		}
+		found = true
+	}
+	if !found {
+		return errUnsafePath
+	}
+	return nil
+}
+
 func inventoryRootClaims(ctx context.Context, r *archiveRoots) error {
 	d, e := openArchiveDir(anchorDir(r.media))
 	if e != nil {
@@ -518,6 +556,14 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 	folder, e := catalogueFolder(ctx, r.catalogue, id)
 	if e != nil {
 		return e
+	}
+	if e = checkFolderName(ctx, r.media, folder); e != nil {
+		if !errors.Is(e, errUnsafePath) {
+			return e
+		}
+		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, id))
+		})
 	}
 	d, e := openChildDir(r.media, folder)
 	if e != nil {

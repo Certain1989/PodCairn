@@ -43,6 +43,7 @@ type catalogue struct {
 	file      *os.File // retain the exact opened catalogue inode
 	archiveID string
 	uncertain bool
+	poisoned  chan struct{}
 }
 
 func catalogueURI(path, mode string) string {
@@ -155,7 +156,7 @@ func openCatalogue(ctx context.Context, dir *os.File, archiveID string, allowPen
 		_ = f.Close()
 		return nil, errCatalogue
 	}
-	c := &catalogue{db: db, dir: dir, file: f, archiveID: archiveID}
+	c := &catalogue{db: db, dir: dir, file: f, archiveID: archiveID, poisoned: make(chan struct{})}
 	if err := c.validate(ctx, allowPending); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -234,7 +235,10 @@ func (c *catalogue) read(ctx context.Context, fn func(*sql.Conn) error) (result 
 		return errWriterBusy
 	}
 	defer c.mu.Unlock()
-	if c.db == nil || c.uncertain || c.checkFile() != nil {
+	if c.uncertain {
+		return errCatalogueUncertain
+	}
+	if c.db == nil || c.checkFile() != nil {
 		return errCatalogue
 	}
 	conn, err := checkedCatalogueConn(ctx, c.db)
@@ -254,6 +258,17 @@ func (c *catalogue) read(ctx context.Context, fn func(*sql.Conn) error) (result 
 // (Rollback after Commit is not sufficient), and this handle cannot write or
 // read again. SQL error text may contain private fields; callers report typed
 // diagnostics rather than emitting raw errors to logs or HTTP.
+// Called with c.mu held. Wake the service supervisor immediately; no
+// operation can use this handle again even before shutdown completes.
+func (c *catalogue) poison() {
+	if !c.uncertain {
+		c.uncertain = true
+		if c.poisoned != nil {
+			close(c.poisoned)
+		}
+	}
+}
+
 func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result error) {
 	if !c.mu.TryLock() {
 		return errWriterBusy
@@ -282,7 +297,7 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 	}
 	defer func() {
 		if e := conn.Close(); e != nil && !errors.Is(e, sql.ErrConnDone) {
-			c.uncertain = true
+			c.poison()
 			result = errCatalogueUncertain
 		}
 	}()
@@ -299,14 +314,14 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 		var se *sqlite.Error
 		fatal := errors.As(err, &se) && (se.Code()&255 == 10 || se.Code()&255 == 13 || se.Code()&255 == 11)
 		if fatal || rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
-			c.uncertain = true
+			c.poison()
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 			return errors.Join(errCatalogueUncertain, err)
 		}
 		return err
 	}
 	if err = tx.Commit(); err != nil {
-		c.uncertain = true
+		c.poison()
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		return errCatalogueUncertain
 	}
@@ -376,38 +391,43 @@ func expectedSchemaDigest(ctx context.Context) (string, error) {
 }
 
 func (c *catalogue) validate(ctx context.Context, allowPending bool) error {
-	return c.read(ctx, func(conn *sql.Conn) error {
-		var version int
-		var id, state string
-		if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || version != catalogueVersion {
-			return errCatalogue
-		}
-		got, err := schemaDigest(ctx, conn)
-		if err != nil {
-			return err
-		}
-		want, err := expectedSchemaDigest(ctx)
-		if err != nil || got != want {
-			return errCatalogue
-		}
-		if conn.QueryRowContext(ctx, "SELECT archive_id,state FROM archive WHERE singleton=1").Scan(&id, &state) != nil || id != c.archiveID || (!allowPending && state != "active") {
-			return errCatalogue
-		}
-		var result string
-		if conn.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&result) != nil || result != "ok" {
-			return errCatalogue
-		}
-		rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
-		if err != nil {
-			return errCatalogue
-		}
-		bad := rows.Next()
-		closeErr := rows.Close()
-		if bad || rows.Err() != nil || closeErr != nil {
-			return errCatalogue
-		}
-		return checkCatalogueInvariants(ctx, conn)
-	})
+	return c.read(ctx, func(conn *sql.Conn) error { return validateCatalogueQuery(ctx, conn, c.archiveID, allowPending, false) })
+}
+func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID string, allowPending, full bool) error {
+	var version int
+	var id, state string
+	if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || version != catalogueVersion {
+		return errCatalogue
+	}
+	got, err := schemaDigest(ctx, conn)
+	if err != nil {
+		return err
+	}
+	want, err := expectedSchemaDigest(ctx)
+	if err != nil || got != want {
+		return errCatalogue
+	}
+	if conn.QueryRowContext(ctx, "SELECT archive_id,state FROM archive WHERE singleton=1").Scan(&id, &state) != nil || id != archiveID || (!allowPending && state != "active") {
+		return errCatalogue
+	}
+	var result string
+	check := "PRAGMA quick_check(1)"
+	if full {
+		check = "PRAGMA integrity_check(1)"
+	}
+	if conn.QueryRowContext(ctx, check).Scan(&result) != nil || result != "ok" {
+		return errCatalogue
+	}
+	rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		return errCatalogue
+	}
+	bad := rows.Next()
+	closeErr := rows.Close()
+	if bad || rows.Err() != nil || closeErr != nil {
+		return errCatalogue
+	}
+	return checkCatalogueInvariants(ctx, conn)
 }
 
 // Classification never lets an unsupported repair fall through to acquiring
@@ -427,3 +447,8 @@ func acquisitionRecoveryPhase(kind, phase string) (string, error) {
 }
 
 func catalogueDigest(b []byte) string { h := sha256.Sum256(b); return fmt.Sprintf("%x", h) }
+
+// Full offline recovery integrity check, including indexes and constraints.
+func (c *catalogue) fullIntegrity(ctx context.Context) error {
+	return c.read(ctx, func(conn *sql.Conn) error { return validateCatalogueQuery(ctx, conn, c.archiveID, false, true) })
+}

@@ -171,6 +171,9 @@ func writeSafeMP3(ctx context.Context, dst, src *os.File, size int64, meta *Podc
 // held by mp3AudioRange until a qualified preservation path exists; we do
 // not silently discard chapters or artwork merely to publish a file.
 func writeQualifiedMP3(ctx context.Context, dst, src *os.File, size int64, meta *PodcastMeta, ep *EpisodeEntry, ordinal uint32, publisher string) error {
+	return writeQualifiedMP3WithFault(ctx, dst, src, size, meta, ep, ordinal, publisher, nil)
+}
+func writeQualifiedMP3WithFault(ctx context.Context, dst, src *os.File, size int64, meta *PodcastMeta, ep *EpisodeEntry, ordinal uint32, publisher string, fault acquisitionFault) error {
 	start, end, err := mp3AudioRange(src, size)
 	if err != nil {
 		return err
@@ -202,8 +205,14 @@ func writeQualifiedMP3(ctx context.Context, dst, src *os.File, size int64, meta 
 			tag.AddTextFrame("TPUB", id3v2.EncodingUTF8, p)
 		}
 	}
+	if e := tripAcquisition(fault, "before-tag-write"); e != nil {
+		return e
+	}
 	if _, err := tag.WriteTo(dst); err != nil {
 		return errMediaHeld
+	}
+	if e := tripAcquisition(fault, "after-tag-prefix"); e != nil {
+		return e
 	}
 	if err := copyMP3Frames(ctx, &limitWriter{w: dst, remaining: maxEpisodeBytes - int64(tag.Size())}, io.NewSectionReader(src, start, end-start), end-start); err != nil {
 		return err
@@ -212,8 +221,10 @@ func writeQualifiedMP3(ctx context.Context, dst, src *os.File, size int64, meta 
 	if err != nil || st.Size() > maxEpisodeBytes {
 		return errMediaHeld
 	}
-	// B checks the written allowlist through the bounded tag reader. C adds
-	// complete final metadata/ordinal qualification.
+	// Read back the complete required tag allowlist before publication.
+	if e := tripAcquisition(fault, "before-tag-readback"); e != nil {
+		return e
+	}
 	if _, err := dst.Seek(0, io.SeekStart); err != nil {
 		return errMediaHeld
 	}

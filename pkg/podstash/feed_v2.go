@@ -228,6 +228,12 @@ func holdMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, sou
 // in one transaction. This function does not perform network or filesystem
 // work. Caller serializes control and publication for this podcast.
 func mergeCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scope feedScope, feed *RSSFeed) error {
+	return commitCatalogueFeed(ctx, c, podcast, scope, feed, nil)
+}
+
+// For a new subscription, create its row and folder claim in the same
+// transaction as the first accepted snapshot and full redaction context.
+func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scope feedScope, feed *RSSFeed, create func(*sql.Tx) error) error {
 	if !validNewLocator(scope.requested) || !validNewLocator(scope.effective) {
 		return errOutboundPolicy
 	}
@@ -235,26 +241,33 @@ func mergeCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scope
 	if e != nil {
 		return e
 	}
-	var before feedControl
-	e = c.read(ctx, func(conn *sql.Conn) error { var e error; before, e = loadFeedControl(ctx, conn, podcast); return e })
-	if e != nil {
-		return e
-	}
-	if !before.current(scope) {
-		return errAcquisitionHeld
-	}
 	etag := boundedValidator(scope.validators.ETag)
 	lm := usableLastModified(scope.validators.LastModified, scope.requested)
-	if before.accepted(scope) && before.hash == hash {
-		// Only a previously absent validator may be gained on a quiet poll.
-		if (before.etag != "" || etag == "") && (before.lastModified != "" || lm == "") {
-			return nil
+	if create == nil {
+		var before feedControl
+		e = c.read(ctx, func(conn *sql.Conn) error { var e error; before, e = loadFeedControl(ctx, conn, podcast); return e })
+		if e != nil {
+			return e
 		}
-		return c.write(ctx, func(tx *sql.Tx) error {
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET etag=coalesce(etag,?),last_modified=coalesce(last_modified,?) WHERE podcast_id=? AND source_generation=? AND generation=? AND snapshot_sha256=?`, dbText(etag), dbText(lm), podcast, scope.source, scope.generation, hash))
-		})
+		if !before.current(scope) {
+			return errAcquisitionHeld
+		}
+		if before.accepted(scope) && before.hash == hash {
+			// Only a previously absent validator may be gained on a quiet poll.
+			if (before.etag != "" || etag == "") && (before.lastModified != "" || lm == "") {
+				return nil
+			}
+			return c.write(ctx, func(tx *sql.Tx) error {
+				return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET etag=coalesce(etag,?),last_modified=coalesce(last_modified,?) WHERE podcast_id=? AND source_generation=? AND generation=? AND snapshot_sha256=?`, dbText(etag), dbText(lm), podcast, scope.source, scope.generation, hash))
+			})
+		}
 	}
 	return c.write(ctx, func(tx *sql.Tx) error {
+		if create != nil {
+			if e := create(tx); e != nil {
+				return e
+			}
+		}
 		p, e := loadFeedControl(ctx, tx, podcast)
 		if e != nil {
 			return e
@@ -338,7 +351,13 @@ func mergeCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scope
 			// identity when only one variant remains visible. Check exact
 			// raw GUID/locator fields in bounded indexed per-podcast history.
 			var historic bool
-			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved') AND (identity_guid=? OR identity_locator=?))`, podcast, ep.GUID, ep.EnclosureURL).Scan(&historic); e != nil {
+			query := `SELECT EXISTS(SELECT 1 FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved') AND identity_guid=?)`
+			value := ep.GUID
+			if ep.IdentityKind == "locator" {
+				query = `SELECT EXISTS(SELECT 1 FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved') AND identity_guid IS NULL AND identity_locator=?)`
+				value = ep.EnclosureURL
+			}
+			if e = tx.QueryRowContext(ctx, query, podcast, value).Scan(&historic); e != nil {
 				return e
 			}
 			if historic {

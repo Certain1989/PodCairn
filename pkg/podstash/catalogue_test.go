@@ -246,6 +246,11 @@ func TestCatalogueBusyCommitRequiresReopen(t *testing.T) {
 		t.Fatalf("busy commit: %v", err)
 	}
 	t.Log("busy returned in", time.Since(start))
+	select {
+	case <-r.catalogue.poisoned:
+	default:
+		t.Fatal("failed commit did not signal supervisor")
+	}
 	if err := r.catalogue.write(ctx, func(tx *sql.Tx) error { t.Fatal("poisoned handle executed"); return nil }); !errors.Is(err, errCatalogueUncertain) {
 		t.Fatal(err)
 	}

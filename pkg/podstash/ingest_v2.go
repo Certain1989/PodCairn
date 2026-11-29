@@ -21,7 +21,7 @@ type catalogueJob struct {
 }
 
 // Build a bounded complete redaction context. Never expose a partial context
-// after overflow, and never erase the operational effect of imported flags.
+// after overflow, and never erase the operational effect of unknown context.
 func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta) error {
 	var unknown bool
 	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1) FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown); e != nil {
@@ -151,6 +151,9 @@ func ingestCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPCli
 	return err
 }
 func streamCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, id string) error {
+	return streamCatalogueEpisodeWithFault(ctx, r, client, j, id, nil)
+}
+func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, id string, fault acquisitionFault) error {
 	resp, e := fetchURL(client, j.ep.EnclosureURL, 60*time.Minute)
 	if e != nil {
 		return errOutboundFetch
@@ -169,13 +172,17 @@ func streamCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPCli
 	if ctype != "" && ctype != "audio/mpeg" && ctype != "audio/mp3" && ctype != "application/octet-stream" {
 		return errMediaHeld
 	}
-	raw, e := createAcquisitionRaw(ctx, r, id)
+	raw, e := createAcquisitionRawWithFault(ctx, r, id, fault)
 	if e != nil {
 		return e
 	}
 	defer raw.Close()
 	h := sha256.New()
-	n, e := io.Copy(io.MultiWriter(raw, h), io.LimitReader(resp.Body, maxEpisodeBytes+1))
+	var w io.Writer = io.MultiWriter(raw, h)
+	if fault != nil {
+		w = &firstWriteFault{w: w, fault: fault}
+	}
+	n, e := io.Copy(w, io.LimitReader(resp.Body, maxEpisodeBytes+1))
 	closeErr := resp.Body.Close()
 	if e != nil || closeErr != nil || n <= 0 {
 		return errBodyRead
@@ -186,38 +193,62 @@ func streamCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPCli
 	if resp.ContentLength >= 0 && resp.ContentLength != n || j.ep.EnclosureLength > 0 && j.ep.EnclosureLength != n {
 		return errBodyRead
 	}
+	if e = tripAcquisition(fault, "after-raw-stream"); e != nil {
+		return e
+	}
 	if raw.Sync() != nil {
 		return errAcquisitionHeld
 	}
-	stage, e := createAcquisitionStage(ctx, r, id)
+	if e = tripAcquisition(fault, "after-raw-file-sync"); e != nil {
+		return e
+	}
+	stage, e := createAcquisitionStageWithFault(ctx, r, id, fault)
 	if e != nil {
 		return e
 	}
 	defer stage.Close()
 	tagCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if e = writeQualifiedMP3(tagCtx, stage, raw, n, &j.meta, &j.ep, j.ordinal, j.publisher); e != nil {
+	if e = writeQualifiedMP3WithFault(tagCtx, stage, raw, n, &j.meta, &j.ep, j.ordinal, j.publisher, fault); e != nil {
 		return e
 	}
-	if stage.Sync() != nil || stage.Close() != nil || raw.Close() != nil {
+	if e = tripAcquisition(fault, "after-tag-readback"); e != nil {
+		return e
+	}
+	if stage.Sync() != nil {
 		return errAcquisitionHeld
 	}
-	if e = clearAcquisitionRaw(ctx, r, id); e != nil {
+	if e = tripAcquisition(fault, "after-tag-file-sync"); e != nil {
+		return e
+	}
+	if stage.Close() != nil {
+		return errAcquisitionHeld
+	}
+	if e = tripAcquisition(fault, "after-tag-close"); e != nil {
+		return e
+	}
+	if raw.Close() != nil {
+		return errAcquisitionHeld
+	}
+	if e = tripAcquisition(fault, "after-raw-close"); e != nil {
+		return e
+	}
+	if e = clearAcquisitionRawWithFault(ctx, r, id, fault); e != nil {
 		return e
 	}
 	name, e := catalogueFilename(ctx, r, j)
 	if e != nil {
 		return e
 	}
-	if e = prepareAcquisition(ctx, r, id, name, fmt.Sprintf("%x", h.Sum(nil))); e != nil {
+	if e = prepareAcquisitionWithFault(ctx, r, id, name, fmt.Sprintf("%x", h.Sum(nil)), fault); e != nil {
 		return e
 	}
-	return finishAcquisition(ctx, r, id, nil)
+	return finishAcquisition(ctx, r, id, fault)
 }
 
 // Keep config/journal and media/scratch reservations in the same conservative
-// ledger when they share a physical device. Distinct devices may also use
-// this ledger without risking overcommit (it is deliberately conservative).
+// ledger when they share a physical device. Independent devices have
+// independent capacity and reserved counters.
 func reserveCatalogueJob(r *archiveRoots) (func(), error) {
 	release, e := reserveSharedDisk(r.media, 3*maxEpisodeBytes)
 	if e != nil {
@@ -229,4 +260,28 @@ func reserveCatalogueJob(r *archiveRoots) (func(), error) {
 		return nil, e
 	}
 	return func() { configRelease(); release() }, nil
+}
+
+// Used only by explicit interruption tests; production passes a nil hook.
+type firstWriteFault struct {
+	w     io.Writer
+	fault acquisitionFault
+	hit   bool
+}
+
+func (w *firstWriteFault) Write(p []byte) (int, error) {
+	if w.hit {
+		return w.w.Write(p)
+	}
+	w.hit = true
+	// Stop after a real partial write, even for tiny fixture media.
+	n, e := w.w.Write(p[:min(len(p), 128)])
+	if e != nil {
+		return n, e
+	}
+	if e = tripAcquisition(w.fault, "during-raw-stream"); e != nil {
+		return n, e
+	}
+	m, e := w.w.Write(p[n:])
+	return n + m, e
 }

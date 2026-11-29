@@ -44,10 +44,10 @@ func Run(cfg Config) error {
 		}
 		tlsConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	}
-	if err = recoverAcquisitions(ctx, root); err != nil {
+	if err = inventoryRootClaims(ctx, root); err != nil {
 		return err
 	}
-	if err = inventoryRootClaims(ctx, root); err != nil {
+	if err = recoverAcquisitions(ctx, root); err != nil {
 		return err
 	}
 	ids, err := catalogueIDs(ctx, root.catalogue)
@@ -86,6 +86,9 @@ func Run(cfg Config) error {
 	slog.Info("archive worker started")
 	select {
 	case <-ctx.Done():
+	case <-root.catalogue.poisoned:
+		err = errCatalogueUncertain
+		slog.Error("catalogue recovery required; stopping writer")
 	case err = <-failed:
 		if errors.Is(err, http.ErrServerClosed) {
 			err = nil

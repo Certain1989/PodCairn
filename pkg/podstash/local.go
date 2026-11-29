@@ -143,10 +143,10 @@ func RunLocal(cfg Config, importOPML bool, in io.Reader, out io.Writer) error {
 	if cfg.ManagementMode != "headless" {
 		return errManagementConfig
 	}
-	if err = recoverAcquisitions(ctx, root); err != nil {
+	if err = inventoryRootClaims(ctx, root); err != nil {
 		return err
 	}
-	if err = inventoryRootClaims(ctx, root); err != nil {
+	if err = recoverAcquisitions(ctx, root); err != nil {
 		return err
 	}
 	return runCatalogueLocal(ctx, root, newCheckedClient(ctx), req, locators, out)

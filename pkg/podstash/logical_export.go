@@ -6,13 +6,14 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 )
 
 // Versioned streaming JSON records. Column order comes from the verified
 // schema, never SQL from the input. INTEGER is lossless and BLOB is base64.
-var logicalTables = []string{"archive", "podcasts", "folder_claims", "folder_aliases", "episodes", "path_claims", "path_aliases", "observations", "accepted_items", "private_locators", "intents", "repair_history"}
+var logicalTables = []string{"archive", "podcasts", "folder_claims", "folder_aliases", "episodes", "path_claims", "path_aliases", "observations", "accepted_items", "private_locators", "intents", "repair_history", "staging_holds"}
 
 type logicalRecord struct {
 	Kind    string            `json:"kind"`
@@ -50,79 +51,83 @@ const maxLogicalRows int64 = 2000000
 const maxLogicalRecord = 16 << 20
 
 func exportLogical(ctx context.Context, c *catalogue, w io.Writer) error {
-	return c.read(ctx, func(conn *sql.Conn) error {
-		schema, e := schemaDigest(ctx, conn)
+	return c.read(ctx, func(conn *sql.Conn) error { return exportLogicalQuery(ctx, conn, w) })
+}
+func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) error {
+	schema, e := schemaDigest(ctx, conn)
+	if e != nil {
+		return e
+	}
+	enc := json.NewEncoder(w)
+	if e = enc.Encode(logicalRecord{Kind: "header", Version: catalogueVersion, Schema: schema}); e != nil {
+		return e
+	}
+	var count int64
+	for _, table := range logicalTables {
+		cols, e := logicalColumns(ctx, conn, table)
 		if e != nil {
 			return e
 		}
-		enc := json.NewEncoder(w)
-		if e = enc.Encode(logicalRecord{Kind: "header", Version: catalogueVersion, Schema: schema}); e != nil {
+		names := make([]string, len(cols))
+		for i, col := range cols {
+			names[i] = col.name
+		}
+		rows, e := conn.QueryContext(ctx, "SELECT "+strings.Join(names, ",")+" FROM "+table+" ORDER BY "+strings.Join(names, ","))
+		if e != nil {
 			return e
 		}
-		var count int64
-		for _, table := range logicalTables {
-			cols, e := logicalColumns(ctx, conn, table)
-			if e != nil {
+		for rows.Next() {
+			if ctx.Err() != nil || count >= maxLogicalRows {
+				rows.Close()
+				return errBudget
+			}
+			count++
+			values := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range values {
+				ptrs[i] = &values[i]
+			}
+			if e = rows.Scan(ptrs...); e != nil {
+				rows.Close()
 				return e
 			}
-			names := make([]string, len(cols))
-			for i, col := range cols {
-				names[i] = col.name
-			}
-			rows, e := conn.QueryContext(ctx, "SELECT "+strings.Join(names, ",")+" FROM "+table+" ORDER BY "+strings.Join(names, ","))
-			if e != nil {
-				return e
-			}
-			for rows.Next() {
-				if ctx.Err() != nil || count >= maxLogicalRows {
-					rows.Close()
-					return errBudget
-				}
-				count++
-				values := make([]any, len(cols))
-				ptrs := make([]any, len(cols))
-				for i := range values {
-					ptrs[i] = &values[i]
-				}
-				if e = rows.Scan(ptrs...); e != nil {
+			rec := logicalRecord{Kind: "row", Table: table, Values: make([]json.RawMessage, len(cols))}
+			for i, v := range values {
+				raw, e := json.Marshal(v)
+				if e != nil {
 					rows.Close()
 					return e
 				}
-				rec := logicalRecord{Kind: "row", Table: table, Values: make([]json.RawMessage, len(cols))}
-				for i, v := range values {
-					raw, e := json.Marshal(v)
-					if e != nil {
-						rows.Close()
-						return e
-					}
-					rec.Values[i] = raw
-				}
-				raw, e := json.Marshal(rec)
-				if e != nil || len(raw) > maxLogicalRecord {
-					rows.Close()
-					return errBudget
-				}
-				if _, e = w.Write(append(raw, '\n')); e != nil {
-					rows.Close()
-					return e
-				}
+				rec.Values[i] = raw
 			}
-			e = rows.Err()
-			ce := rows.Close()
-			if e != nil {
+			raw, e := json.Marshal(rec)
+			if e != nil || len(raw) > maxLogicalRecord {
+				rows.Close()
+				return errBudget
+			}
+			if _, e = w.Write(append(raw, '\n')); e != nil {
+				rows.Close()
 				return e
-			}
-			if ce != nil {
-				return ce
 			}
 		}
-		return enc.Encode(logicalRecord{Kind: "end", Count: count})
-	})
+		e = rows.Err()
+		ce := rows.Close()
+		if e != nil {
+			return e
+		}
+		if ce != nil {
+			return ce
+		}
+	}
+	return enc.Encode(logicalRecord{Kind: "end", Count: count})
 }
 
 // Only a new pending catalogue may receive an import. The restore caller
 // must hold original in-flight identities before activating a copied archive.
 func importLogical(ctx context.Context, c *catalogue, reader io.Reader) error {
+	return importLogicalBounded(ctx, c, reader, 64<<20)
+}
+func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, maxDatabaseBytes int64) error {
 	s := bufio.NewScanner(reader)
 	s.Buffer(make([]byte, 64<<10), maxLogicalRecord+1)
 	read := func() (logicalRecord, error) {
@@ -147,6 +152,17 @@ func importLogical(ctx context.Context, c *catalogue, reader io.Reader) error {
 		return errCatalogue
 	}
 	return c.write(ctx, func(tx *sql.Tx) error {
+		var pageSize, pages int64
+		if e := tx.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); e != nil || pageSize <= 0 || maxDatabaseBytes < pageSize {
+			return errBudget
+		}
+		if e := tx.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); e != nil || pages > maxDatabaseBytes/pageSize {
+			return errBudget
+		}
+		var capPages int64
+		if e := tx.QueryRowContext(ctx, fmt.Sprintf("PRAGMA max_page_count=%d", maxDatabaseBytes/pageSize)).Scan(&capPages); e != nil || capPages > maxDatabaseBytes/pageSize {
+			return errBudget
+		}
 		var state string
 		var podcasts int
 		if tx.QueryRowContext(ctx, "SELECT state FROM archive").Scan(&state) != nil || state != "pending" || tx.QueryRowContext(ctx, "SELECT count(*) FROM podcasts").Scan(&podcasts) != nil || podcasts != 0 {

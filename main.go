@@ -16,6 +16,8 @@ func main() {
 			offlineErr = podstash.BackupArchive(cfg, os.Args[2])
 		case len(os.Args) == 3 && os.Args[1] == "restore":
 			offlineErr = podstash.RestoreArchive(cfg, os.Args[2])
+		case len(os.Args) == 3 && os.Args[1] == "restore-logical":
+			offlineErr = podstash.RestoreLogicalArchive(cfg, os.Args[2])
 		default:
 			offline = false
 		}

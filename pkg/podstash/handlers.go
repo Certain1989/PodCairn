@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"html/template"
 	"math"
 	"net/http"
@@ -488,17 +489,26 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 }
 func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if app.Roots != nil {
+		var holds int
 		if e := app.Roots.catalogue.read(r.Context(), func(conn *sql.Conn) error {
-			var n int
-			return conn.QueryRowContext(r.Context(), `SELECT singleton FROM archive WHERE state='active'`).Scan(&n)
+			return conn.QueryRowContext(r.Context(), `SELECT (SELECT count(*) FROM staging_holds) FROM archive WHERE state='active'`).Scan(&holds)
 		}); e != nil {
-			http.Error(w, "unavailable", 503)
+			if errors.Is(e, errCatalogueUncertain) {
+				http.Error(w, "recovery required", 503)
+			} else {
+				http.Error(w, "unavailable", 503)
+			}
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte("{\"status\":\"ok\"}\n"))
+		if holds > 0 {
+			fmt.Fprintf(w, "{\"status\":\"degraded\",\"unknown_staging\":%d}\n", holds)
+		} else {
+			_, _ = w.Write([]byte("{\"status\":\"ok\"}\n"))
+		}
 		return
 	}
+
 	d, err := openArchiveDir(filepath.Join(app.DataDir, podcastsDir))
 	if err != nil {
 		http.Error(w, "unavailable", 503)
