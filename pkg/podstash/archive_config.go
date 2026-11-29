@@ -164,11 +164,18 @@ func initializeArchiveConfig(ctx context.Context, cfg Config, requireMount bool)
 // A failed attempt is never retried as an ordinary startup in this invocation.
 func provisionConfiguredRoots(ctx context.Context, r *archiveRoots, cfg Config) (*archiveRoots, error) {
 	fakeID := "00000000000000000000000000000000"
-	if _, e := checkedSettings(settingsFile(cfg, fakeID), cfg, fakeID); e != nil {
+	checked, e := checkedSettings(settingsFile(cfg, fakeID), cfg, fakeID)
+	if e == nil {
+		e = validateInitialListener(ctx, checked)
+	}
+	if e == nil {
+		_, e = managementTLSConfig(checked)
+	}
+	if e != nil {
 		_ = r.Close()
 		return nil, e
 	}
-	r, e := initializeVerifiedEmptyRoots(ctx, r)
+	r, e = initializeVerifiedEmptyRoots(ctx, r)
 	if e != nil {
 		return nil, e
 	}

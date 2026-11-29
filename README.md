@@ -25,6 +25,10 @@ import of earlier Podstash data. Explicit `init-archive` refuses nonempty roots
 without modification. Normal startup without arguments never initializes missing state.
 For an explicitly approved first start, `--init-if-empty` provisions only when
 both validated roots are empty, then starts the writer with both locks held.
+Before creating state, initialization checks management settings, listener
+address/port resolution and any required native TLS keypair. Actual socket
+availability or external credential files can still change before startup;
+a later runtime failure preserves the initialized archive rather than resetting it.
 An existing valid archive starts with its saved settings, even with the option.
 A wrong sentinel, missing catalogue, nonempty unrecognized root, or pending
 initialization/restore is an error, not a reason to initialize. The archive ID

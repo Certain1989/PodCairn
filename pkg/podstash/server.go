@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
@@ -33,6 +34,46 @@ func RunWithInitialization(cfg Config) error {
 	return run(cfg, true)
 }
 
+// Check listener configuration without reserving a socket. Availability of
+// a local address/port can change; an actual bind is still required at startup.
+func validateInitialListener(ctx context.Context, cfg Config) error {
+	if cfg.ManagementMode == "headless" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(cfg.ListenAddr)
+	if err != nil {
+		return errManagementConfig
+	}
+	lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, err = net.DefaultResolver.LookupPort(lookup, "tcp", port); err != nil {
+		return errManagementConfig
+	}
+	if host != "" {
+		if _, err = netip.ParseAddr(host); err != nil {
+			// Native TLS also supports a local hostname. Proxy mode already
+			// requires a literal private, loopback or wildcard address.
+			if ips, e := net.DefaultResolver.LookupIPAddr(lookup, host); e != nil || len(ips) == 0 {
+				return errManagementConfig
+			}
+		}
+	}
+	return nil
+}
+
+// Use the same keypair loader for initial preflight and the actual listener.
+// External TLS files can change between checks, so startup checks them again.
+func managementTLSConfig(cfg Config) (*tls.Config, error) {
+	if cfg.ManagementMode == "headless" || cfg.TrustedProxyIP != "" || cfg.TrustedProxyHost != "" {
+		return nil, nil
+	}
+	pair, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+	if err != nil {
+		return nil, errManagementConfig
+	}
+	return &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}, nil
+}
+
 func run(cfg Config, initIfEmpty bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -46,13 +87,9 @@ func run(cfg Config, initIfEmpty bool) error {
 	if err != nil {
 		return err
 	}
-	var tlsConfig *tls.Config
-	if gate != nil && !gate.proxied() {
-		pair, e := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
-		if e != nil {
-			return errManagementConfig
-		}
-		tlsConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	tlsConfig, err := managementTLSConfig(cfg)
+	if err != nil {
+		return err
 	}
 	if err = inventoryRootClaims(ctx, root); err != nil {
 		return err

@@ -331,6 +331,14 @@ jobs:
           if docker run --rm "${basic[@]}" podstash:candidate --init-if-empty; then exit 1; fi
           sudo test -z "$(sudo ls -A "$root/basic-config")"
           sudo test -z "$(sudo ls -A "$root/basic-media")"
+          # Deterministically invalid management settings must fail before
+          # provisioning either root, not leave an unusable saved archive.
+          if docker run --rm "${basic[@]}" -e AUTH_PASSWORD=synthetic-password-first -e LISTEN_ADDR=0.0.0.0:65536 podstash:candidate --init-if-empty; then exit 1; fi
+          sudo test -z "$(sudo ls -A "$root/basic-config")"
+          sudo test -z "$(sudo ls -A "$root/basic-media")"
+          if docker run --rm "${basic[@]}" -e AUTH_PASSWORD=synthetic-password-first -e TRUSTED_PROXY_HOST= -e TLS_CERT_FILE=/missing-cert.pem -e TLS_KEY_FILE=/missing-key.pem podstash:candidate --init-if-empty; then exit 1; fi
+          sudo test -z "$(sudo ls -A "$root/basic-config")"
+          sudo test -z "$(sudo ls -A "$root/basic-media")"
           target=$(docker run -d "${basic[@]}" -e AUTH_PASSWORD=synthetic-password-first podstash:candidate --init-if-empty)
           basic_code() {
             local pid

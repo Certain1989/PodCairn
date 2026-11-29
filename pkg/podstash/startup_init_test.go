@@ -3,6 +3,12 @@ package podstash
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sync"
@@ -211,5 +217,85 @@ func TestStartupInitializationConcurrent(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("expected exactly one initialized writer, got %d", count)
+	}
+}
+
+// Synthetic keypairs live outside the empty archive roots, like separately
+// provisioned native TLS material. Never bind a listener in this unit test.
+func startupTLSFixture(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	catMust(t, err)
+	now := time.Now()
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), DNSNames: []string{"podstash.invalid"}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
+	catMust(t, err)
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	catMust(t, err)
+	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	catMust(t, os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600))
+	catMust(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0600))
+	return certPath, keyPath
+}
+
+func TestStartupInvalidInitialManagement(t *testing.T) {
+	ctx := context.Background()
+	for _, scenario := range []string{"proxy-port", "proxy-address", "native-port", "native-missing", "native-malformed", "native-mismatched"} {
+		t.Run(scenario, func(t *testing.T) {
+			good := environmentBasicConfig(t)
+			if scenario != "proxy-port" && scenario != "proxy-address" {
+				good.TrustedProxyIP = ""
+				good.ListenAddr = "127.0.0.1:8443"
+				good.TLSCertFile, good.TLSKeyFile = startupTLSFixture(t)
+			}
+			bad := good
+			switch scenario {
+			case "proxy-port", "native-port":
+				bad.ListenAddr = "127.0.0.1:65536"
+			case "proxy-address":
+				bad.ListenAddr = "127.0.0.1"
+			case "native-missing":
+				bad.TLSCertFile = filepath.Join(t.TempDir(), "absent.pem")
+			case "native-malformed":
+				bad.TLSCertFile = filepath.Join(t.TempDir(), "invalid.pem")
+				catMust(t, os.WriteFile(bad.TLSCertFile, []byte("not a certificate"), 0600))
+			case "native-mismatched":
+				_, bad.TLSKeyFile = startupTLSFixture(t)
+			}
+			if r, _, err := openStartupArchive(ctx, bad, false, true); err == nil {
+				_ = r.Close()
+				t.Fatal("invalid first-start settings provisioned an archive")
+			}
+			assertEmptyStartupDir(t, good.ConfigDir)
+			assertEmptyStartupDir(t, good.MediaDir)
+			if _, err := initializeArchiveConfig(ctx, bad, false); err == nil {
+				t.Fatal("invalid explicit initialization accepted")
+			}
+			assertEmptyStartupDir(t, good.ConfigDir)
+			assertEmptyStartupDir(t, good.MediaDir)
+			r, saved, err := openStartupArchive(ctx, good, false, true)
+			catMust(t, err)
+			id := r.id
+			seedCatalogue(t, r.catalogue)
+			catMust(t, r.Close())
+			configPath := filepath.Join(good.ConfigDir, archiveConfigName)
+			before, err := os.ReadFile(configPath)
+			catMust(t, err)
+			// Even invalid new environment settings are ignored for an existing
+			// archive, which must retain its valid saved listener and binding.
+			r, savedAgain, err := openStartupArchive(ctx, bad, false, true)
+			catMust(t, err)
+			defer r.Close()
+			if r.id != id || savedAgain.ListenAddr != saved.ListenAddr || savedAgain.TLSCertFile != saved.TLSCertFile || savedAgain.TLSKeyFile != saved.TLSKeyFile {
+				t.Fatal("existing archive or saved settings changed")
+			}
+			catalogueCount(t, r.catalogue, "episodes", 1)
+			after, err := os.ReadFile(configPath)
+			catMust(t, err)
+			if !bytes.Equal(before, after) {
+				t.Fatal("saved configuration rewritten")
+			}
+		})
 	}
 }
