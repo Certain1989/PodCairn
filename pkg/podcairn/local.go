@@ -69,6 +69,7 @@ type localSummary struct {
 	ID            string         `json:"id"`
 	Title         string         `json:"title"`
 	Paused        bool           `json:"paused"`
+	Retired       bool           `json:"retired,omitempty"`
 	Held          bool           `json:"held"`
 	Recorded      int            `json:"recorded_unverified"`
 	Pending       int            `json:"pending"`

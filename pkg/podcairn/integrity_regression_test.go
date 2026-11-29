@@ -378,7 +378,7 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
-	const n = 505
+	const n = 1105
 	missingID := fmt.Sprintf("%032x", 100+n-3)
 	damagedID := fmt.Sprintf("%032x", 100+n-2)
 	largeID := fmt.Sprintf("%032x", 100+n-1)
@@ -419,17 +419,14 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 	}))
 	first, e := summarizeCataloguePage(ctx, r.catalogue, testPodcastID, true, "")
 	catMust(t, e)
-	if len(first.rows) != 500 || first.next == "" {
+	if len(first.rows) != episodePageSize || first.next == "" || first.first != 1 || first.last != episodePageSize {
 		t.Fatal("missing continuation")
 	}
-	second, e := summarizeCataloguePage(ctx, r.catalogue, testPodcastID, true, first.next)
-	catMust(t, e)
-	if len(second.rows) != 6 || second.next != "" {
-		t.Fatalf("wrong tail %d %s", len(second.rows), second.next)
-	}
 	ids := map[string]bool{}
-	for _, page := range [][]EpisodeView{first.rows, second.rows} {
-		for _, v := range page {
+	page := first
+	var cursor, tailCursor, prior string
+	for {
+		for _, v := range page.rows {
 			if v.ID == "" {
 				continue
 			}
@@ -438,14 +435,19 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 			}
 			ids[v.ID] = true
 		}
-	}
-	if len(ids) != n || !ids[missingID] || !ids[damagedID] || !ids[largeID] {
-		t.Fatal("missing archived target")
-	}
-	for _, v := range first.rows {
-		if v.ID == missingID || v.ID == damagedID || v.ID == largeID {
-			t.Fatal("not testing old targets")
+		if page.next == "" {
+			tailCursor = cursor
+			break
 		}
+		prior, cursor = cursor, page.next
+		page, e = summarizeCataloguePage(ctx, r.catalogue, testPodcastID, true, cursor)
+		catMust(t, e)
+		if page.previous != prior {
+			t.Fatal("wrong previous cursor")
+		}
+	}
+	if len(page.rows) != 6 || page.last != n+1 || page.first != 1101 || len(ids) != n || !ids[missingID] || !ids[damagedID] || !ids[largeID] {
+		t.Fatal("missing archived target or incorrect displayed range")
 	}
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 	app.scheduler = newScheduler(ctx, app)
@@ -453,7 +455,7 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 	session := sessionFor(t, g)
 	h := g.middleware(app.routes())
 	scope := "/podcasts/" + publicID(testPodcastID)
-	w := request(h, protectedRequest("GET", scope+"/episodes/after/"+first.next, nil))
+	w := request(h, protectedRequest("GET", scope+"/episodes/after/"+tailCursor, nil))
 	if w.Code != 200 {
 		t.Fatal(w.Code)
 	}
@@ -470,7 +472,7 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 		t.Fatal("unknown cursor accepted", w.Code)
 	}
 	var out bytes.Buffer
-	catMust(t, runCatalogueLocal(ctx, r, nil, localRequest{Action: "show", Archive: publicID(testPodcastID), After: first.next}, nil, &out))
+	catMust(t, runCatalogueLocal(ctx, r, nil, localRequest{Action: "show", Archive: publicID(testPodcastID), After: tailCursor}, nil, &out))
 	var local localSummary
 	catMust(t, json.Unmarshal(out.Bytes(), &local))
 	if len(local.Episodes) != 6 || local.Next != "" {

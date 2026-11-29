@@ -30,7 +30,7 @@ func Run(cfg Config) error {
 }
 
 // RunWithInitialization explicitly opts in to provisioning a verified empty
-// archive before starting the ordinary writer. Existing settings still win.
+// archive before starting the ordinary writer. Explicit deployment overrides apply.
 func RunWithInitialization(cfg Config) error {
 	return run(cfg, true)
 }
@@ -228,6 +228,9 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /podcasts/{slug}/refresh", app.handleRefreshPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/verify", app.handleVerifyPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/pause", app.handlePausePodcast)
+	mux.HandleFunc("POST /podcasts/{slug}/unsubscribe", app.handleUnsubscribe)
+	mux.HandleFunc("POST /podcasts/{slug}/resubscribe", app.handleResubscribe)
+	mux.HandleFunc("POST /podcasts/{slug}/remove-empty", app.handleRemoveEmpty)
 	mux.HandleFunc("POST /podcasts/{slug}/download-after", app.handleSetDownloadAfter)
 	mux.HandleFunc("POST /podcasts/{slug}/skip", app.handleAddSkipPattern)
 	mux.HandleFunc("POST /podcasts/{slug}/skip/delete", app.handleDeleteSkipPattern)

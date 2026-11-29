@@ -23,6 +23,7 @@ type feedScope struct {
 }
 type catalogueFilters struct {
 	Version       int        `json:"version"`
+	Retired       bool       `json:"retired,omitempty"`
 	SkipPatterns  []string   `json:"skip_patterns,omitempty"`
 	DownloadAfter *time.Time `json:"download_after,omitempty"`
 }

@@ -1,0 +1,119 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"io"
+	"net/http"
+	"strconv"
+
+	"golang.org/x/sys/unix"
+)
+
+// Retirement is part of the existing versioned subscription settings. Paused
+// is persisted as well, so the acquisition predicate never selects a retired
+// podcast. Retired subscriptions retain every identity, claim and media file.
+func setRetirement(m *PodcastMeta, retired bool) bool {
+	if m.Retired == retired {
+		return false
+	}
+	m.Retired, m.Paused = retired, retired
+	return true
+}
+
+func (app *App) handleUnsubscribe(w http.ResponseWriter, r *http.Request) {
+	if app.Roots == nil {
+		http.NotFound(w, r)
+		return
+	}
+	app.edit(w, r, func(m *PodcastMeta) bool { return setRetirement(m, true) })
+}
+func (app *App) handleResubscribe(w http.ResponseWriter, r *http.Request) {
+	if app.Roots == nil {
+		http.NotFound(w, r)
+		return
+	}
+	app.edit(w, r, func(m *PodcastMeta) bool { return setRetirement(m, false) })
+}
+
+// Empty-only removal does not delete any filesystem object. Even the empty
+// directory name remains reserved. This avoids a cross-filesystem transaction
+// and permits removing a never-acquired test subscription without disturbing
+// archive ownership or modifying the immutable-owned-claim triggers.
+func removeEmptySubscription(ctx context.Context, r *archiveRoots, id string, generation uint64) error {
+	unlock, ok := tryLockPodcast(id)
+	if !ok {
+		return errWriterBusy
+	}
+	defer unlock()
+	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	if e != nil {
+		return e
+	}
+	if !m.Retired || !m.Paused || m.Generation != generation || m.Invalid {
+		return errSettings
+	}
+	folder, e := catalogueFolder(ctx, r.catalogue, id)
+	if e != nil {
+		return e
+	}
+	if e = checkFolderName(ctx, r.media, folder); e != nil {
+		return e
+	}
+	d, e := openChildDir(r.media, folder)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	rootMount, e := mountIdentity(r.media)
+	dirMount, de := mountIdentity(d)
+	var st unix.Stat_t
+	if e != nil || de != nil || rootMount != dirMount || unix.Fstat(int(d.Fd()), &st) != nil || st.Uid != uint32(unix.Geteuid()) {
+		return errUnsafePath
+	}
+	names, e := d.Readdirnames(1)
+	if e != io.EOF || len(names) != 0 {
+		return errOccupied
+	}
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		var eligible bool
+		e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts p JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE p.podcast_id=? AND p.generation=? AND p.paused=1 AND json_extract(p.filters,'$.retired')=1 AND p.held_reason IS NULL AND f.exact_name=? AND f.reason='owned' AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key) AND NOT EXISTS(SELECT 1 FROM path_claims c WHERE c.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=p.podcast_id AND (e.phase NOT IN ('pending','skipped') OR e.final_sha256 IS NOT NULL OR EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM repair_history h WHERE h.episode_id=e.episode_id))) AND NOT EXISTS(SELECT 1 FROM staging_holds))`, id, generation, folder).Scan(&eligible)
+		if e != nil {
+			return e
+		}
+		if !eligible {
+			return errAcquisitionHeld
+		}
+		for _, q := range []string{`DELETE FROM accepted_items WHERE podcast_id=?`, `DELETE FROM observations WHERE podcast_id=?`, `DELETE FROM private_locators WHERE podcast_id=?`, `DELETE FROM episodes WHERE podcast_id=?`} {
+			if _, e = tx.ExecContext(ctx, q, id); e != nil {
+				return e
+			}
+		}
+		if e = exactlyOne(tx.ExecContext(ctx, `UPDATE folder_claims SET podcast_id=NULL,reason='unknown' WHERE podcast_id=? AND reason='owned'`, id)); e != nil {
+			return e
+		}
+		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM podcasts WHERE podcast_id=? AND generation=?`, id, generation))
+	})
+}
+func (app *App) handleRemoveEmpty(w http.ResponseWriter, r *http.Request) {
+	if app.Roots == nil {
+		http.NotFound(w, r)
+		return
+	}
+	id, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	gen, e := strconv.ParseUint(field(r, "generation"), 10, 64)
+	if e != nil || field(r, "confirm") != "remove-empty" {
+		http.Error(w, "explicit removal confirmation required", 400)
+		return
+	}
+	if e = removeEmptySubscription(r.Context(), app.Roots, id, gen); e != nil {
+		http.Error(w, "Only retired, empty, unheld subscriptions without owned paths can be removed. No media was deleted.", 409)
+		return
+	}
+	app.scheduler.cancelSlug(id)
+	app.Heartbeat.Forget(id)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}

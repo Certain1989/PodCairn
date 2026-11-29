@@ -250,11 +250,14 @@ jobs:
           test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
           docker rm "$cid" >/dev/null
           cid=""
-          # Recreating the container with changed env must preserve saved settings.
-          cid=$(docker run -d "${auto[@]}" -e MANAGEMENT_MODE=basic -e POLL_INTERVAL=120m podcairn:candidate --init-if-empty)
+          # An invalid explicit override must not change saved configuration.
+          if docker run --rm "${auto[@]}" -e MANAGEMENT_MODE=basic podcairn:candidate --init-if-empty; then exit 1; fi
+          test "$(sudo sha256sum "$root/auto-config/config.json")" = "$settings"
+          # Valid explicit deployment settings apply to the same bound archive.
+          cid=$(docker run -d "${auto[@]}" -e MANAGEMENT_MODE=headless -e POLL_INTERVAL=120m podcairn:candidate --init-if-empty)
           wait_worker
           test "$(sudo cat "$root/auto-media/.podcairn-private/archive-id")" = "$auto_id"
-          test "$(sudo sha256sum "$root/auto-config/config.json")" = "$settings"
+          test "$(sudo jq -r .poll_interval "$root/auto-config/config.json")" = 2h0m0s
           docker stop --time 15 "$cid" >/dev/null
           test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
           docker rm "$cid" >/dev/null

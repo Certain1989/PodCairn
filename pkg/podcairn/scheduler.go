@@ -34,6 +34,8 @@ func (j legacyJob) key() string {
 	return fmt.Sprintf("refresh:%s:%d:%d", j.slug, j.generation, j.sourceGeneration)
 }
 
+type jobNavigation struct{ back, kind string }
+
 type legacyScheduler struct {
 	app                                *App
 	ctx                                context.Context
@@ -41,6 +43,7 @@ type legacyScheduler struct {
 	queue                              []legacyJob
 	keys                               map[string]string
 	status                             map[string]string
+	navigation                         map[string]jobNavigation
 	completed                          []string
 	repairViews                        map[string]repairJobView
 	runningRepairID                    string
@@ -52,6 +55,14 @@ type legacyScheduler struct {
 	runningVerifyID, runningVerifySlug string
 	runningVerifyCancel                context.CancelFunc
 	retries, mediaRetries              map[string]retryState
+	// Owned exclusively by the scheduler goroutine; bounded by subscriptions.
+	mediaReady   map[string]bool
+	mediaAfter   map[string]uint32
+	coverRetries map[string]retryState
+	mediaRound   int
+	mediaDue     bool
+	// Management readers see only fixed diagnostic categories.
+	mediaState map[string]string
 }
 
 type retryState struct {
@@ -60,7 +71,7 @@ type retryState struct {
 }
 
 func newScheduler(ctx context.Context, app *App) *legacyScheduler {
-	return &legacyScheduler{app: app, ctx: ctx, keys: make(map[string]string), status: make(map[string]string), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), mediaRetries: make(map[string]retryState)}
+	return &legacyScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string)}
 }
 
 // Admit an entire bounded batch or none. Coalesce matching queued/active
@@ -112,6 +123,15 @@ func (s *legacyScheduler) enqueue(jobs []legacyJob) ([]string, error) {
 		s.queue = append(s.queue, job)
 		s.keys[job.key()] = job.id
 		s.status[job.id] = "queued"
+		info := jobNavigation{back: "/", kind: "Subscription"}
+		if job.kind == "refresh" || job.kind == "verify" {
+			info.back = "/podcasts/" + publicID(job.slug)
+			info.kind = "Feed refresh"
+			if job.kind == "verify" {
+				info.kind = "Verification"
+			}
+		}
+		s.navigation[job.id] = info
 		if job.isRepair() {
 			s.repairViews[job.id] = repairJobView{spec: job.repair, podcast: job.slug, episode: job.episode, operation: job.kind}
 		}
@@ -163,6 +183,7 @@ func (s *legacyScheduler) finishLocked(job legacyJob, state string) {
 	s.completed = append(s.completed, job.id)
 	if len(s.completed) > maxQueuedJobs {
 		delete(s.status, s.completed[0])
+		delete(s.navigation, s.completed[0])
 		delete(s.repairViews, s.completed[0])
 		s.completed = s.completed[1:]
 	}
@@ -171,6 +192,15 @@ func (s *legacyScheduler) jobStatus(id string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.status[id]
+}
+func (s *legacyScheduler) jobInfo(id string) jobNavigation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	info := s.navigation[id]
+	if info.back == "" {
+		info.back = "/"
+	}
+	return info
 }
 func (s *legacyScheduler) cancelSlug(slug string) {
 	s.mu.Lock()
@@ -295,6 +325,7 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 	}
 	budget := newPassBudget(s.app.DataDir)
 	success := false
+	var readyID string
 	switch job.kind {
 	case "verify":
 		if s.app.Roots == nil {
@@ -316,10 +347,15 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 		return
 	case "refresh":
 		success = s.refresh(job.slug, budget, &job)
+		if success {
+			readyID = job.slug
+		} else if s.app.Roots != nil {
+			delete(s.mediaReady, job.slug)
+		}
 	case "add":
 		var err error
 		if s.app.Roots != nil {
-			_, err = createCatalogueSubscription(s.ctx, s.app.Roots, scopedClient(s.ctx, s.app.Client, budget), job.locator)
+			readyID, err = createCatalogueSubscription(s.ctx, s.app.Roots, scopedClient(s.ctx, s.app.Client, budget), job.locator)
 		} else {
 			_, err = createSubscription(s.ctx, scopedClient(s.ctx, s.app.Client, budget), s.app.DataDir, job.locator)
 		}
@@ -331,7 +367,16 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 	} else if s.ctx.Err() != nil {
 		state = "cancelled"
 	}
+	if success && job.kind == "add" && readyID != "" {
+		s.mu.Lock()
+		s.navigation[job.id] = jobNavigation{back: "/podcasts/" + publicID(readyID), kind: "Subscription"}
+		s.mu.Unlock()
+	}
 	s.finish(job, state)
+	if s.app.Roots != nil && success && readyID != "" {
+		s.mediaReady[readyID] = true
+		s.mediaDue = true
+	}
 }
 
 func (s *legacyScheduler) poll() {
@@ -485,6 +530,11 @@ func (s *legacyScheduler) run(interval time.Duration) {
 	s.poll()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	// Feed polling and draining accepted backlog are different workloads.
+	// Each continuation has a fresh bounded budget, never overlaps a pass,
+	// and does not repeatedly refetch feed XML to make progress.
+	mediaTicker := time.NewTicker(time.Minute)
+	defer mediaTicker.Stop()
 	for s.ctx.Err() == nil {
 		select {
 		case <-s.ctx.Done():
@@ -498,12 +548,21 @@ func (s *legacyScheduler) run(interval time.Duration) {
 			s.runJob(job)
 			continue
 		}
+		if s.app.Roots != nil && s.mediaDue {
+			s.mediaDue = false
+			s.acquireReadyV2(newPassBudget(anchorDir(s.app.Roots.media)))
+			continue
+		}
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
 			s.poll()
 		case <-s.wake:
+		case <-mediaTicker.C:
+			if s.app.Roots != nil && len(s.mediaReady) > 0 {
+				s.mediaDue = true
+			}
 		}
 	}
 }

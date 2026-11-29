@@ -15,7 +15,8 @@ type catalogueSummary struct {
 	meta                                    PodcastMeta
 	total, archived, skipped, pending, held int
 	rows                                    []EpisodeView
-	next                                    string
+	next, previous                          string
+	first, last                             int
 	integrity                               archiveStatus
 }
 
@@ -23,7 +24,7 @@ func summarizeCatalogue(ctx context.Context, c *catalogue, id string, detail boo
 	return summarizeCataloguePage(ctx, c, id, detail, "")
 }
 
-const episodePageSize = 500
+const episodePageSize = 100
 
 func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail bool, after string) (catalogueSummary, error) {
 	var s catalogueSummary
@@ -55,6 +56,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		}
 		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),` + integrityBucket + integrityFrom
 		args := []any{now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id}
+		s.first = 1
 		if after != "" {
 			var date string
 			if e := conn.QueryRowContext(ctx, `SELECT coalesce(published,'') FROM episodes WHERE podcast_id=? AND episode_id=?`, id, after).Scan(&date); e != nil {
@@ -62,6 +64,19 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 					return errSettings
 				}
 				return e
+			}
+			// Count the current cursor's rank; navigation itself is keyset-based.
+			// Only a fixed page-sized offset is used to recover the prior cursor.
+			const before = ` FROM episodes WHERE podcast_id=? AND (coalesce(published,'')>? OR (coalesce(published,'')=? AND episode_id<=?))`
+			var preceding int
+			if e := conn.QueryRowContext(ctx, "SELECT count(*)"+before, id, date, date, after).Scan(&preceding); e != nil {
+				return e
+			}
+			s.first = preceding + 1
+			if preceding > episodePageSize {
+				if e := conn.QueryRowContext(ctx, "SELECT episode_id"+before+` ORDER BY coalesce(published,'') ASC,episode_id DESC LIMIT 1 OFFSET ?`, id, date, date, after, episodePageSize).Scan(&s.previous); e != nil {
+					return e
+				}
 			}
 			query += ` AND (coalesce(e.published,'')<? OR (coalesce(e.published,'')=? AND e.episode_id>?))`
 			args = append(args, date, date, after)
@@ -106,6 +121,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 			}
 			s.rows = append(s.rows, v)
 		}
+		s.last = s.first + len(s.rows) - 1
 		return rows.Err()
 	})
 	return s, e
@@ -116,7 +132,7 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
-	var views []PodcastView
+	var views, retired []PodcastView
 	for _, id := range ids {
 		s, e := summarizeCatalogue(r.Context(), app.Roots.catalogue, id, false)
 		if e != nil {
@@ -124,13 +140,20 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v := PodcastView{Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, Held: s.integrity.Health == "Degraded", Failed: app.Heartbeat.Failed(id), Integrity: &s.integrity}
+		if app.scheduler != nil {
+			v.Acquisition = app.scheduler.mediaStatus(id)
+		}
 		v.LastActivity, v.Polled = app.Heartbeat.LastPolled(id)
 		if !v.Polled {
 			v.LastActivity = s.meta.LastChangedAt
 		}
-		views = append(views, v)
+		if s.meta.Retired {
+			retired = append(retired, v)
+		} else {
+			views = append(views, v)
+		}
 	}
-	app.render(w, r, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views})
+	app.render(w, r, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views, Retired: retired})
 }
 func (app *App) catalogueDetailPage(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil {
@@ -153,7 +176,11 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
-	app.render(w, r, "podcast.html", PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity})
+	v := PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, FirstRow: s.first, LastRow: s.last, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity}
+	if app.scheduler != nil {
+		v.Acquisition = app.scheduler.mediaStatus(id)
+	}
+	app.render(w, r, "podcast.html", v)
 }
 func buildCatalogueOPML(ctx context.Context, c *catalogue) ([]byte, error) {
 	ids, e := catalogueIDs(ctx, c)
@@ -165,6 +192,9 @@ func buildCatalogueOPML(ctx context.Context, c *catalogue) ([]byte, error) {
 		m, e := loadCatalogueMeta(ctx, c, id)
 		if e != nil || m.Invalid {
 			return nil, errCatalogue
+		}
+		if m.Retired {
+			continue
 		}
 		e = c.read(ctx, func(conn *sql.Conn) error { return classifyCatalogue(ctx, conn, id, &m) })
 		if e != nil {
@@ -203,7 +233,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 			after = req.After
 		}
 		s, e := summarizeCataloguePage(ctx, r.catalogue, id, detail, after)
-		return localSummary{ID: publicID(id), Title: podcastLabel(&s.meta), Paused: s.meta.Paused, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Next: s.next, Integrity: &s.integrity}, e
+		return localSummary{ID: publicID(id), Title: podcastLabel(&s.meta), Paused: s.meta.Paused, Retired: s.meta.Retired, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Next: s.next, Integrity: &s.integrity}, e
 	}
 	switch req.Action {
 	case "list":
@@ -268,10 +298,15 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		if e = refreshCatalogue(ctx, r, scopedClient(ctx, client, budget), id, nil); e != nil {
 			return e
 		}
-	case "pause", "resume", "date", "filter-add", "filter-remove", "rotate", "new":
+	case "pause", "resume", "unsubscribe", "resubscribe", "date", "filter-add", "filter-remove", "rotate", "new":
 		e = editCatalogueMeta(ctx, r, id, func(m *PodcastMeta) bool {
 			switch req.Action {
+			case "unsubscribe", "resubscribe":
+				return setRetirement(m, req.Action == "unsubscribe")
 			case "pause", "resume":
+				if m.Retired {
+					return false
+				}
 				m.Paused = req.Action == "pause"
 				return true
 			case "date":

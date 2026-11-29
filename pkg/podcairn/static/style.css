@@ -66,3 +66,22 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .add-panel input[type=file] { max-width: 100%; }
 .feed-url { box-sizing: border-box; width: 100%; min-height: 7rem; font: inherit; line-height: 1.5; resize: vertical; overflow-wrap: anywhere; }
 .form-hint { font-size: .95rem; margin: 0; color: var(--text-light, currentColor); overflow-wrap: anywhere; }
+
+/* Buttons and navigational anchors share geometry; retain native semantics. */
+.archive-actions button, .archive-actions .action-link {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.6rem;
+  padding: .55rem .9rem;
+  font: inherit;
+  line-height: 1.25;
+  border: 1px solid var(--border);
+  border-radius: .35rem;
+  background: var(--secondary);
+  color: var(--secondary-foreground, currentColor);
+  text-decoration: none;
+}
+.archive-actions button:hover, .archive-actions .action-link:hover { border-color: currentColor; }
+.episode-pagination { margin: .8rem 0; }

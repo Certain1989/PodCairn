@@ -1,0 +1,243 @@
+package podcairn
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type acquisitionTransport func(*http.Request) (*http.Response, error)
+
+func (f acquisitionTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func nativeTestFeed(count int) []byte {
+	var b strings.Builder
+	b.WriteString(`<rss version="2.0"><channel><title>Synthetic archive</title><image><url>https://media.invalid/art.png</url></image>`)
+	for i := 1; i <= count; i++ {
+		fmt.Fprintf(&b, `<item><guid>synthetic-%d</guid><title>Episode %d</title><pubDate>%s</pubDate><enclosure url="https://media.invalid/audio/%d" length="1" type="audio/mpeg"/></item>`, i, i, time.Date(2026, 1, i, 0, 0, 0, 0, time.UTC).Format(time.RFC1123Z), i)
+	}
+	b.WriteString(`</channel></rss>`)
+	return []byte(b.String())
+}
+func nativeTestClient(t *testing.T, ctx context.Context, count *atomic.Int32, reject *atomic.Bool) *checkedClient {
+	t.Helper()
+	raw, e := os.ReadFile("testdata/episode.mp3")
+	catMust(t, e)
+	img := image.NewRGBA(image.Rect(0, 0, 24, 24))
+	img.Set(10, 10, color.RGBA{R: 200, A: 255})
+	var art bytes.Buffer
+	catMust(t, png.Encode(&art, img))
+	return &checkedClient{ctx: ctx, http: &http.Client{Transport: acquisitionTransport(func(req *http.Request) (*http.Response, error) {
+		var body []byte
+		ctype := "audio/mpeg"
+		status := 200
+		switch req.URL.Path {
+		case "/feed":
+			body = nativeTestFeed(int(count.Load()))
+			ctype = "application/rss+xml"
+		case "/art.png":
+			body = art.Bytes()
+			ctype = "image/png"
+		default:
+			body = raw
+			if reject.Load() && req.URL.Path == "/audio/1" {
+				status = 503
+				body = nil
+			}
+		}
+		return &http.Response{StatusCode: status, Request: req, Header: http.Header{"Content-Type": {ctype}}, ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})}}
+}
+func nativeTestArchived(ctx context.Context, r *archiveRoots) (int, error) {
+	var n int
+	e := r.catalogue.read(ctx, func(c *sql.Conn) error {
+		return c.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE phase='archived'`).Scan(&n)
+	})
+	return n, e
+}
+func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
+	r, _, media := syntheticArchive(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var count atomic.Int32
+	count.Store(3)
+	var reject atomic.Bool
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: nativeTestClient(t, ctx, &count, &reject), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
+	s := newScheduler(ctx, app)
+	app.scheduler = s
+	done := make(chan struct{})
+	go func() { defer close(done); s.run(time.Hour) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("scheduler did not stop")
+		}
+	}()
+	ids, e := s.enqueue([]legacyJob{{kind: "add", locator: "https://media.invalid/feed"}})
+	catMust(t, e)
+	wait := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(12 * time.Second)
+		for time.Now().Before(deadline) {
+			if n, e := nativeTestArchived(ctx, r); e == nil && n == want {
+				var intents int
+				if e := r.catalogue.read(ctx, func(c *sql.Conn) error { return c.QueryRowContext(ctx, `SELECT count(*) FROM intents`).Scan(&intents) }); e == nil && intents == 0 {
+					return
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("backlog did not reach %d", want)
+	}
+	wait(3)
+	if s.jobStatus(ids[0]) != "complete" {
+		t.Fatal("subscription job status")
+	}
+	podcasts, e := catalogueIDs(ctx, r.catalogue)
+	catMust(t, e)
+	if len(podcasts) != 1 {
+		t.Fatal("subscription count")
+	}
+	id := podcasts[0]
+	folder, e := catalogueFolder(ctx, r.catalogue, id)
+	catMust(t, e)
+	cover, e := os.ReadFile(filepath.Join(media, folder, coverFilename))
+	catMust(t, e)
+	im, e := jpeg.Decode(bytes.NewReader(cover))
+	catMust(t, e)
+	if im.Bounds().Dx() != 24 {
+		t.Fatal("cover not reencoded")
+	}
+	// A manual refresh brings in a new episode without waiting for the hour.
+	count.Store(4)
+	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	_, e = s.enqueue([]legacyJob{{kind: "refresh", slug: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
+	catMust(t, e)
+	wait(4)
+	cancel()
+	<-done
+	catalogueCount(t, r.catalogue, "intents", 0)
+	catalogueCount(t, r.catalogue, "path_claims", 5)
+	if entries, e := os.ReadDir(filepath.Join(media, archivePrivate, archiveStaging)); e != nil || len(entries) != 0 {
+		t.Fatalf("staging not empty: %d", len(entries))
+	}
+	// Verify the recorded file size and digest against actual archived bytes.
+	catMust(t, r.catalogue.read(context.Background(), func(c *sql.Conn) error {
+		rows, e := c.QueryContext(context.Background(), `SELECT exact_name,final_size,final_sha256 FROM path_claims p JOIN episodes e ON p.episode_id=e.episode_id`)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name, hash string
+			var size int64
+			if e = rows.Scan(&name, &size, &hash); e != nil {
+				return e
+			}
+			data, e := os.ReadFile(filepath.Join(media, folder, name))
+			if e != nil {
+				return e
+			}
+			if int64(len(data)) != size || catalogueDigest(data) != hash {
+				return fmt.Errorf("archive evidence mismatch")
+			}
+		}
+		return rows.Err()
+	}))
+}
+func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	ctx := context.Background()
+	var count atomic.Int32
+	count.Store(3)
+	var reject atomic.Bool
+	reject.Store(true)
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: nativeTestClient(t, ctx, &count, &reject), Heartbeat: NewPollHeartbeat()}
+	s := newScheduler(ctx, app)
+	app.scheduler = s
+	ids, e := s.enqueue([]legacyJob{{kind: "add", locator: "https://media.invalid/feed"}})
+	catMust(t, e)
+	job, ok := s.pop()
+	if !ok {
+		t.Fatal("job absent")
+	}
+	s.runJob(job)
+	if s.jobStatus(ids[0]) != "complete" {
+		t.Fatal("catalogue add failed")
+	}
+	s.acquireReadyV2(newPassBudget(app.DataDir))
+	podcasts, e := catalogueIDs(ctx, r.catalogue)
+	catMust(t, e)
+	id := podcasts[0]
+	n, e := nativeTestArchived(ctx, r)
+	catMust(t, e)
+	if n != 0 || s.mediaState[id] != "http-status" || s.mediaRetries[id].failures != 1 {
+		t.Fatal("transient failure not recorded")
+	}
+	// Advance the scheduler's test-only retry clock, not the production bound.
+	retry := s.mediaRetries[id]
+	retry.next = time.Now().Add(-time.Second)
+	s.mediaRetries[id] = retry
+	s.acquireReadyV2(newPassBudget(app.DataDir))
+	n, e = nativeTestArchived(ctx, r)
+	catMust(t, e)
+	if n != 2 {
+		t.Fatalf("failed first episode blocked later episodes: %d", n)
+	}
+	reject.Store(false)
+	retry = s.mediaRetries[id]
+	retry.next = time.Now().Add(-time.Second)
+	s.mediaRetries[id] = retry
+	s.acquireReadyV2(newPassBudget(app.DataDir))
+	n, e = nativeTestArchived(ctx, r)
+	catMust(t, e)
+	if n != 3 {
+		t.Fatal("deferred episode not retried")
+	}
+}
+func TestNativeAcquisitionRejectsIncompleteHTTP(t *testing.T) {
+	for _, size := range []int64{2, -1} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			ctx := context.Background()
+			r, _, media := syntheticArchive(t)
+			seedCatalogue(t, r.catalogue)
+			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+			raw, e := os.ReadFile("testdata/episode.mp3")
+			catMust(t, e)
+			item := sampleItem("length-negative", "Synthetic episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/audio")
+			item.Enclosure.Length = "1"
+			catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(item)))
+			job, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			c := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Request: req, ContentLength: size, Header: http.Header{"Content-Type": {"audio/mpeg"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
+			})
+			if e = ingestCatalogueEpisode(ctx, r, c, job); e == nil {
+				t.Fatal("unproven length accepted")
+			}
+			n, e := nativeTestArchived(ctx, r)
+			catMust(t, e)
+			if n != 0 {
+				t.Fatal("false archived state")
+			}
+			catalogueCount(t, r.catalogue, "intents", 0)
+		})
+	}
+}

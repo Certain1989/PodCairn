@@ -21,6 +21,8 @@ type Config struct {
 	TLSCertFile, TLSKeyFile                                  string
 	// Runtime-only verifier; never serialized in archive settings or backups.
 	authPasswordHash *passwordHash
+	// Presence, not zero values, distinguishes deployment overrides from defaults.
+	deploymentOverrides map[string]bool
 }
 
 // LoadConfig reads configuration from environment variables.
@@ -41,7 +43,17 @@ func LoadConfig() Config {
 		TLSKeyFile:       os.Getenv("TLS_KEY_FILE"),
 	}
 
-	if password := os.Getenv("AUTH_PASSWORD"); password != "" {
+	cfg.deploymentOverrides = make(map[string]bool)
+	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "AUTH_HASH_FILE", "AUTH_PASSWORD", "TRUSTED_PROXY_IP", "TRUSTED_PROXY_HOST", "TLS_CERT_FILE", "TLS_KEY_FILE", "LISTEN_ADDR", "PORT", "POLL_INTERVAL", "VERIFY_INTERVAL", "DOWNLOAD_WORKERS", "LOG_FORMAT"} {
+		_, cfg.deploymentOverrides[key] = os.LookupEnv(key)
+	}
+	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "LISTEN_ADDR", "PORT", "POLL_INTERVAL", "VERIFY_INTERVAL", "DOWNLOAD_WORKERS", "LOG_FORMAT"} {
+		if cfg.deploymentOverrides[key] && os.Getenv(key) == "" {
+			fmt.Fprintf(os.Stderr, "empty %s\n", key)
+			os.Exit(1)
+		}
+	}
+	if password, present := os.LookupEnv("AUTH_PASSWORD"); present {
 		if cfg.AuthHashFile != "" {
 			fmt.Fprintln(os.Stderr, "configure only one Basic Auth credential source")
 			os.Exit(1)

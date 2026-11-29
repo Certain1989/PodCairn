@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"modernc.org/sqlite"
@@ -237,6 +238,37 @@ func (c *catalogue) Close() error {
 	return err
 }
 
+// The coordinator may wait briefly for a short catalogue view to finish.
+// HTTP/offline callers retain immediate admission. Never hold a transaction
+// over network or filesystem operations; an expensive view still causes
+// the worker to yield after a bounded interval.
+type schedulerCatalogueContext struct{}
+
+func (c *catalogue) lockFor(ctx context.Context) bool {
+	if c.mu.TryLock() {
+		return true
+	}
+	if ctx.Value(schedulerCatalogueContext{}) != true {
+		return false
+	}
+	deadline := time.NewTimer(250 * time.Millisecond)
+	defer deadline.Stop()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			return false
+		case <-tick.C:
+			if c.mu.TryLock() {
+				return true
+			}
+		}
+	}
+}
+
 // Read access also checks the file identity and per-connection settings. All
 // query cursors must be closed inside the callback; a second nested query on
 // the single connection while a cursor is live is prohibited.
@@ -244,7 +276,7 @@ func (c *catalogue) read(ctx context.Context, fn func(*sql.Conn) error) (result 
 	if c.recoveryRequired() {
 		return errCatalogueUncertain
 	}
-	if !c.mu.TryLock() {
+	if !c.lockFor(ctx) {
 		return errWriterBusy
 	}
 	defer c.mu.Unlock()
@@ -298,7 +330,7 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 	if c.recoveryRequired() {
 		return errCatalogueUncertain
 	}
-	if !c.mu.TryLock() {
+	if !c.lockFor(ctx) {
 		return errWriterBusy
 	}
 	defer c.mu.Unlock()

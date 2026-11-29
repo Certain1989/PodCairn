@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -63,10 +64,14 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 }
 
 func nextCatalogueJob(ctx context.Context, c *catalogue, podcast string) (catalogueJob, error) {
+	return nextCatalogueJobAfter(ctx, c, podcast, 0)
+}
+
+func nextCatalogueJobAfter(ctx context.Context, c *catalogue, podcast string, after uint32) (catalogueJob, error) {
 	var j catalogueJob
 	e := c.read(ctx, func(conn *sql.Conn) error {
 		var pub string
-		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,coalesce(e.published,''),e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=? AND e.phase='pending' AND e.error_code IS NULL AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) ORDER BY e.ordinal LIMIT 1`, podcast).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved); e != nil {
+		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,coalesce(e.published,''),e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=? AND e.phase='pending' AND e.error_code IS NULL AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND e.ordinal>? ORDER BY e.ordinal LIMIT 1`, podcast, after).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved); e != nil {
 			return e
 		}
 		j.meta.SourceGeneration = uint64(j.source)
@@ -265,21 +270,21 @@ func (w *firstWriteFault) Write(p []byte) (int, error) {
 func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, id string, fault acquisitionFault) (*os.File, int64, string, error) {
 	resp, e := fetchURL(client, j.ep.EnclosureURL, 60*time.Minute)
 	if e != nil {
-		return nil, 0, "", errOutboundFetch
+		return nil, 0, "", safeFetchFailure(e)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, 0, "", errOutboundFetch
+		return nil, 0, "", &mediaHTTPFailure{status: resp.StatusCode}
 	}
 	if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" || resp.Uncompressed {
-		return nil, 0, "", errMediaHeld
+		return nil, 0, "", errMediaEncoding
 	}
 	if resp.ContentLength > maxEpisodeBytes || j.ep.EnclosureLength > maxEpisodeBytes {
 		return nil, 0, "", errBodyLimit
 	}
 	ctype := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
 	if ctype != "" && ctype != "audio/mpeg" && ctype != "audio/mp3" && ctype != "application/octet-stream" {
-		return nil, 0, "", errMediaHeld
+		return nil, 0, "", errMediaType
 	}
 	raw, e := createAcquisitionRawWithFault(ctx, r, id, fault)
 	if e != nil {
@@ -304,8 +309,18 @@ func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient
 	if n > maxEpisodeBytes {
 		return nil, 0, "", errBodyLimit
 	}
-	if resp.ContentLength >= 0 && resp.ContentLength != n || j.ep.EnclosureLength > 0 && j.ep.EnclosureLength != n {
-		return nil, 0, "", errBodyRead
+	if resp.ContentLength >= 0 && resp.ContentLength != n {
+		return nil, 0, "", errMediaLength
+	}
+	// RSS enclosure size is advisory, not HTTP message framing. When a
+	// complete, explicitly sized response disagrees, record the discrepancy
+	// and still require the ordinary structural/tag/readback checks. Without
+	// a transport length, retain the conservative mismatch refusal.
+	if j.ep.EnclosureLength > 0 && j.ep.EnclosureLength != n {
+		if resp.ContentLength < 0 {
+			return nil, 0, "", errMediaLength
+		}
+		slog.Warn("media enclosure size differs from complete response", "reason", "advisory-length-mismatch", "podcast", publicID(j.podcast), "episode", j.id)
 	}
 	if e = tripAcquisition(fault, "after-raw-stream"); e != nil {
 		return nil, 0, "", e
