@@ -503,6 +503,20 @@ func (app *App) handleOPMLExport(w http.ResponseWriter, r *http.Request) {
 }
 func (app *App) handleCancelVerify(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if validRootBinding(id) && app.scheduler != nil {
+		if view, _, found := app.scheduler.repairView(id); found {
+			if view.spec.authority != browserRepairAuthority(csrfToken(r)) {
+				http.NotFound(w, r)
+				return
+			}
+			if !app.scheduler.cancelRepairJob(id, browserRepairAuthority(csrfToken(r))) {
+				http.Error(w, "repair job cannot be stopped", 409)
+				return
+			}
+			http.Redirect(w, r, "/jobs/"+id, 303)
+			return
+		}
+	}
 	if !validRootBinding(id) || app.scheduler == nil || !app.scheduler.cancelVerify(id) {
 		http.Error(w, "verification job unavailable", 409)
 		return
@@ -513,6 +527,10 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
 		http.NotFound(w, r)
+		return
+	}
+	if view, state, found := app.scheduler.repairView(id); found {
+		app.handleRepairJobView(w, r, id, view, state)
 		return
 	}
 	s := app.scheduler.jobStatus(id)

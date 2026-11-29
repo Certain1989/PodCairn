@@ -34,3 +34,5 @@ a.card-link:hover .card {
 .archive-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-top: auto; }
 .archive-actions form { margin: 0; }
 .archive-actions a:focus-visible, .archive-actions button:focus-visible, a.card-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
+.repair-digest { overflow-wrap: anywhere; word-break: break-word; }

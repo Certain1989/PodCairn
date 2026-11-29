@@ -34,6 +34,7 @@
       <form method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Refresh</button></form>
       <form method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify</button></form>
       <form method="POST" action="/podcasts/{{.Meta.Slug}}/pause"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button></form>
+      <a href="/podcasts/{{.Meta.Slug}}#episodes">Repair</a>
       <a href="/podcasts/{{.Meta.Slug}}#settings">Settings</a>
     </div>{{end}}
   </article>

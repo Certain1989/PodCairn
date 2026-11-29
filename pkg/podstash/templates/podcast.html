@@ -63,7 +63,7 @@
   </form>
 </details>
 
-<p>Showing up to 500 latest entries.</p>
+<h2 id="episodes">Episodes</h2><p>Showing up to 500 latest entries. Select Repair to examine an owned path before preparing a candidate.</p>
 {{if .Episodes}}
 <div class="table">
   <table>
@@ -83,7 +83,7 @@
         <td>
           {{.State}}{{if .RepairState}} · {{.RepairState}}{{end}}
           {{if .ID}}<p><small>Last verification: {{formatTime .CheckedAt}}</small></p>
-          <form method="POST" action="/podcasts/{{$.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="episode" value="{{.ID}}"><button type="submit" data-variant="secondary" aria-label="Verify episode {{.Title}}">Verify</button></form>{{end}}
+          <form method="POST" action="/podcasts/{{$.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="episode" value="{{.ID}}"><button type="submit" data-variant="secondary" aria-label="Verify episode {{.Title}}">Verify</button></form><a href="/podcasts/{{$.Meta.Slug}}/repair/{{.ID}}">Repair</a>{{end}}
         </td>
         <td>{{if .FileSize}}{{formatSize .FileSize}}{{else}}—{{end}}</td>
       </tr>

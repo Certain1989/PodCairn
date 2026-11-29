@@ -175,13 +175,15 @@ CREATE TABLE intents (
     expected_old_sha256 TEXT CHECK(length(expected_old_sha256)=64 AND expected_old_sha256 NOT GLOB '*[^0-9a-f]*'),
     expected_old_size INTEGER CHECK(expected_old_size>=0),
     expected_old_origin TEXT CHECK(expected_old_origin IN ('acquired_final','approved_replacement')),
+    expected_old_raw_sha256 TEXT CHECK(length(expected_old_raw_sha256)=64 AND expected_old_raw_sha256 NOT GLOB '*[^0-9a-f]*'),
     damaged_sha256 TEXT CHECK(length(damaged_sha256)=64 AND damaged_sha256 NOT GLOB '*[^0-9a-f]*'),
     damaged_size INTEGER CHECK(damaged_size>=0),
     old_mount TEXT,
     old_device TEXT,
     old_inode TEXT,
     preview_expires_at TEXT,
-    repair_mode TEXT CHECK(repair_mode IN ('missing-exact','damaged-exact')),
+    repair_mode TEXT CHECK(repair_mode IN ('missing-exact','damaged-exact','missing-replacement','damaged-replacement')),
+    repair_source_kind TEXT CHECK(repair_source_kind IN ('backup','upstream')),
     repair_source_ref TEXT CHECK(length(repair_source_ref)=64 AND repair_source_ref NOT GLOB '*[^0-9a-f]*'),
     repair_authority TEXT,
     preview_token_sha256 TEXT CHECK(length(preview_token_sha256)=64 AND preview_token_sha256 NOT GLOB '*[^0-9a-f]*'),
@@ -199,12 +201,18 @@ CREATE TABLE intents (
     CHECK((old_mount IS NULL AND old_device IS NULL AND old_inode IS NULL) OR (old_mount IS NOT NULL AND old_device IS NOT NULL AND old_inode IS NOT NULL)),
     CHECK((kind='acquire' AND phase IN ('acquiring','prepared','published_cleanup')) OR (kind='repair' AND phase IN ('repair_preview','repair_approved','repair_exchanged','published_cleanup'))),
     CHECK(kind!='acquire' OR phase='acquiring' OR (stage_inode IS NOT NULL AND final_name IS NOT NULL AND prepared_size IS NOT NULL AND prepared_sha256 IS NOT NULL AND prepared_format IS NOT NULL AND prepared_tag_status IS NOT NULL AND raw_sha256 IS NOT NULL)),
-    CHECK(kind!='repair' OR (repair_mode IS NOT NULL AND repair_source_ref IS NOT NULL AND repair_authority IS NOT NULL AND target_dir_mount IS NOT NULL AND target_dir_device IS NOT NULL AND target_dir_inode IS NOT NULL AND expected_old_sha256 IS NOT NULL AND expected_old_size IS NOT NULL AND expected_old_size>0 AND expected_old_origin IS NOT NULL AND final_name IS NOT NULL AND reserved_bytes=expected_old_size)),
+    CHECK(kind!='repair' OR (repair_mode IS NOT NULL AND repair_source_kind IS NOT NULL AND expected_old_raw_sha256 IS NOT NULL AND repair_source_ref IS NOT NULL AND repair_authority IS NOT NULL AND target_dir_mount IS NOT NULL AND target_dir_device IS NOT NULL AND target_dir_inode IS NOT NULL AND expected_old_sha256 IS NOT NULL AND expected_old_size IS NOT NULL AND expected_old_size>0 AND expected_old_origin IS NOT NULL AND final_name IS NOT NULL AND reserved_bytes BETWEEN 1 AND 2147483648 AND (repair_source_kind!='backup' OR reserved_bytes=expected_old_size))),
     CHECK(kind!='repair' OR phase!='repair_preview' OR (approved_sha256 IS NULL AND confirmation_fingerprint IS NULL)),
     CHECK(kind!='repair' OR phase='repair_preview' OR (approved_sha256 IS NOT NULL AND confirmation_fingerprint IS NOT NULL AND stage_inode IS NOT NULL AND prepared_sha256 IS NOT NULL AND prepared_size IS NOT NULL AND preview_token_sha256 IS NOT NULL AND preview_expires_at IS NOT NULL)),
-    CHECK(kind!='repair' OR (prepared_sha256 IS NULL OR (prepared_sha256=expected_old_sha256 AND prepared_size IS NOT NULL AND prepared_size=expected_old_size)) AND (approved_sha256 IS NULL OR approved_sha256=expected_old_sha256)),
-    CHECK(kind!='repair' OR repair_mode!='missing-exact' OR (phase!='repair_exchanged' AND old_inode IS NULL AND damaged_sha256 IS NULL AND damaged_size IS NULL)),
-    CHECK(kind!='repair' OR repair_mode!='damaged-exact' OR (old_inode IS NOT NULL AND damaged_sha256 IS NOT NULL AND damaged_size IS NOT NULL AND (damaged_sha256!=expected_old_sha256 OR damaged_size!=expected_old_size)))
+    CHECK(kind!='repair' OR (prepared_sha256 IS NULL OR (prepared_size BETWEEN 1 AND reserved_bytes AND ((repair_mode IN ('missing-exact','damaged-exact') AND prepared_sha256=expected_old_sha256 AND prepared_size=expected_old_size) OR (repair_mode IN ('missing-replacement','damaged-replacement') AND repair_source_kind='upstream' AND raw_sha256 IS NOT NULL AND (prepared_sha256!=expected_old_sha256 OR prepared_size!=expected_old_size))))) AND (approved_sha256 IS NULL OR approved_sha256=prepared_sha256)),
+    CHECK(kind!='repair' OR (prepared_sha256 IS NULL)=(prepared_size IS NULL)),
+    CHECK(kind!='repair' OR prepared_sha256 IS NULL OR (stage_inode IS NOT NULL AND preview_token_sha256 IS NOT NULL AND preview_expires_at IS NOT NULL AND prepared_format IS 'mp3' AND prepared_tag_status IS 'verified')),
+    CHECK(kind!='repair' OR phase='repair_preview' OR raw_inode IS NULL),
+    CHECK(kind!='repair' OR repair_source_kind!='upstream' OR prepared_sha256 IS NULL OR (raw_sha256 IS NOT NULL AND raw_inode IS NULL)),
+    CHECK(kind!='repair' OR repair_source_kind!='backup' OR raw_sha256 IS NULL),
+    CHECK(kind!='repair' OR repair_source_kind!='backup' OR repair_mode IN ('missing-exact','damaged-exact')),
+    CHECK(kind!='repair' OR repair_mode NOT IN ('missing-exact','missing-replacement') OR (phase!='repair_exchanged' AND old_inode IS NULL AND damaged_sha256 IS NULL AND damaged_size IS NULL)),
+    CHECK(kind!='repair' OR repair_mode NOT IN ('damaged-exact','damaged-replacement') OR (old_inode IS NOT NULL AND damaged_sha256 IS NOT NULL AND damaged_size IS NOT NULL AND (damaged_sha256!=expected_old_sha256 OR damaged_size!=expected_old_size)))
 ) STRICT;
 CREATE INDEX repair_preview_expiry ON intents(preview_expires_at) WHERE kind='repair' AND phase='repair_preview' AND held_reason IS NULL;
 CREATE TABLE repair_history (
@@ -212,18 +220,22 @@ CREATE TABLE repair_history (
     txn_id TEXT NOT NULL UNIQUE CHECK(length(txn_id)=32 AND txn_id NOT GLOB '*[^0-9a-f]*'),
     episode_id TEXT NOT NULL REFERENCES episodes(episode_id),
     mode TEXT NOT NULL CHECK(mode IN ('exact','replacement')),
-    previous_sha256 TEXT CHECK(length(previous_sha256)=64 AND previous_sha256 NOT GLOB '*[^0-9a-f]*'),
-    previous_origin TEXT CHECK(previous_origin IN ('acquired_final','approved_replacement')),
-    previous_size INTEGER CHECK(previous_size>=0),
+    previous_sha256 TEXT NOT NULL CHECK(length(previous_sha256)=64 AND previous_sha256 NOT GLOB '*[^0-9a-f]*'),
+    previous_origin TEXT NOT NULL CHECK(previous_origin IN ('acquired_final','approved_replacement')),
+    previous_size INTEGER NOT NULL CHECK(previous_size>0),
+    previous_raw_sha256 TEXT NOT NULL CHECK(length(previous_raw_sha256)=64 AND previous_raw_sha256 NOT GLOB '*[^0-9a-f]*'),
+    candidate_raw_sha256 TEXT CHECK(length(candidate_raw_sha256)=64 AND candidate_raw_sha256 NOT GLOB '*[^0-9a-f]*'),
     candidate_sha256 TEXT NOT NULL CHECK(length(candidate_sha256)=64 AND candidate_sha256 NOT GLOB '*[^0-9a-f]*'),
-    candidate_size INTEGER NOT NULL CHECK(candidate_size>=0),
+    candidate_size INTEGER NOT NULL CHECK(candidate_size>0),
     source_kind TEXT NOT NULL CHECK(source_kind IN ('backup','upstream')),
-    private_source_ref TEXT,
+    private_source_ref TEXT NOT NULL CHECK(length(private_source_ref)=64 AND private_source_ref NOT GLOB '*[^0-9a-f]*'),
     damaged_sha256 TEXT CHECK(length(damaged_sha256)=64 AND damaged_sha256 NOT GLOB '*[^0-9a-f]*'),
     damaged_size INTEGER CHECK(damaged_size>=0),
     outcome TEXT NOT NULL,
     completed_at TEXT NOT NULL,
-    CHECK((previous_sha256 IS NULL)=(previous_origin IS NULL))
+    CHECK((source_kind='backup')=(candidate_raw_sha256 IS NULL)),
+    CHECK((damaged_sha256 IS NULL)=(damaged_size IS NULL)),
+    CHECK((mode='exact' AND outcome='restored' AND previous_sha256=candidate_sha256 AND previous_size=candidate_size) OR (mode='replacement' AND outcome='replaced' AND source_kind='upstream' AND (previous_sha256!=candidate_sha256 OR previous_size!=candidate_size)))
 ) STRICT;
 -- Preserve ownership and provenance. Repairs change digest via an audited
 -- transaction but never reassign the identity or path.

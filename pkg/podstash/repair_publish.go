@@ -56,14 +56,14 @@ func inspectRepairTopology(ctx context.Context, r *archiveRoots, d *os.File, v r
 		return validRepairFile(ctx, a, v.stageID, v.hash, v.size, links)
 	}
 	damaged := func(a *intentFile) bool { return validRepairFile(ctx, a, v.old, v.oldHash, v.oldSize, 1) }
-	if v.mode == "missing-exact" {
+	if !repairDamaged(v.mode) {
 		if f == nil && candidate(s, 1) {
 			return proved("pre")
 		}
 		if candidate(f, 2) && candidate(s, 2) {
 			return proved("post")
 		}
-	} else if v.mode == "damaged-exact" {
+	} else if repairDamaged(v.mode) {
 		if v.old == v.stageID || v.old.inode == "" {
 			return "", s, f, errRepairHeld
 		}
@@ -80,7 +80,8 @@ func inspectRepairTopology(ctx context.Context, r *archiveRoots, d *os.File, v r
 	return "", s, f, errRepairHeld
 }
 
-// All successful repairs retain exact acquisition provenance. Publication
+// Exact repairs retain acquisition provenance; replacements retain the old
+// provenance in immutable history and record the new qualified baseline. Publication
 // and immutable history become durable together before removing scratch.
 func commitExactRepair(ctx context.Context, r *archiveRoots, v repairIntent) error {
 	rid, e := randomName("")
@@ -88,23 +89,32 @@ func commitExactRepair(ctx context.Context, r *archiveRoots, v repairIntent) err
 		return e
 	}
 	var oldHash, oldSize any
-	if v.mode == "damaged-exact" {
+	if repairDamaged(v.mode) {
 		oldHash, oldSize = v.oldHash, v.oldSize
 	}
+	mode, outcome, newOrigin, newRaw := "exact", "restored", v.origin, v.oldRaw
+	if repairReplacement(v.mode) {
+		mode, outcome, newOrigin, newRaw = "replacement", "replaced", "approved_replacement", v.raw
+	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=? AND hash_origin=?`, time.Now().UTC().Format(time.RFC3339Nano), v.episode, v.expected, v.expectedSize, v.origin)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=?,final_sha256=?,final_size=?,hash_origin=?,raw_sha256=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=? AND hash_origin=? AND raw_sha256=?`, time.Now().UTC().Format(time.RFC3339Nano), v.hash, v.size, newOrigin, newRaw, v.episode, v.expected, v.expectedSize, v.origin, v.oldRaw)); e != nil {
 			return e
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO repair_history(repair_id,txn_id,episode_id,mode,previous_sha256,previous_origin,previous_size,candidate_sha256,candidate_size,source_kind,private_source_ref,damaged_sha256,damaged_size,outcome,completed_at) VALUES(?,?,?,'exact',?,?,?,?,?,'backup',?,?,?,'restored',?)`, rid, v.id, v.episode, v.expected, v.origin, v.expectedSize, v.hash, v.size, v.sourceRef, oldHash, oldSize, time.Now().UTC().Format(time.RFC3339Nano)); e != nil {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO repair_history(repair_id,txn_id,episode_id,mode,previous_sha256,previous_origin,previous_size,previous_raw_sha256,candidate_raw_sha256,candidate_sha256,candidate_size,source_kind,private_source_ref,damaged_sha256,damaged_size,outcome,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, rid, v.id, v.episode, mode, v.expected, v.origin, v.expectedSize, v.oldRaw, dbText(v.raw), v.hash, v.size, v.sourceKind, v.sourceRef, oldHash, oldSize, outcome, time.Now().UTC().Format(time.RFC3339Nano)); e != nil {
 			return e
 		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='published_cleanup',final_mount=?,final_device=?,final_inode=? WHERE txn_id=? AND kind='repair' AND phase=? AND held_reason IS NULL`, v.stageID.mount, v.stageID.device, v.stageID.inode, v.id, v.phase))
 	})
 }
+
 func verifyRepairHistory(ctx context.Context, c *catalogue, v repairIntent) error {
+	mode, outcome := "exact", "restored"
+	if repairReplacement(v.mode) {
+		mode, outcome = "replacement", "replaced"
+	}
 	return c.read(ctx, func(conn *sql.Conn) error {
 		var valid bool
-		e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN repair_history h ON h.txn_id=i.txn_id AND h.episode_id=i.episode_id WHERE i.txn_id=? AND i.kind='repair' AND i.phase='published_cleanup' AND i.held_reason IS NULL AND i.final_mount=i.stage_mount AND i.final_device=i.stage_device AND i.final_inode=i.stage_inode AND h.mode='exact' AND h.previous_sha256=i.expected_old_sha256 AND h.previous_size=i.expected_old_size AND h.previous_origin=? AND h.candidate_sha256=i.approved_sha256 AND h.candidate_size=i.prepared_size AND h.source_kind='backup' AND h.private_source_ref=i.repair_source_ref AND h.damaged_sha256 IS i.damaged_sha256 AND h.damaged_size IS i.damaged_size AND h.outcome='restored')`, v.id, v.origin).Scan(&valid)
+		e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN repair_history h ON h.txn_id=i.txn_id AND h.episode_id=i.episode_id WHERE i.txn_id=? AND i.kind='repair' AND i.phase='published_cleanup' AND i.held_reason IS NULL AND i.final_mount=i.stage_mount AND i.final_device=i.stage_device AND i.final_inode=i.stage_inode AND h.mode=? AND h.previous_sha256=i.expected_old_sha256 AND h.previous_size=i.expected_old_size AND h.previous_origin=? AND h.candidate_sha256=i.approved_sha256 AND h.candidate_size=i.prepared_size AND h.source_kind=i.repair_source_kind AND h.previous_raw_sha256=i.expected_old_raw_sha256 AND h.candidate_raw_sha256 IS i.raw_sha256 AND h.private_source_ref=i.repair_source_ref AND h.damaged_sha256 IS i.damaged_sha256 AND h.damaged_size IS i.damaged_size AND h.outcome=?)`, v.id, mode, v.origin, outcome).Scan(&valid)
 		if e != nil {
 			return e
 		}
@@ -127,8 +137,8 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 		return errRepairHeld
 	}
 	hold := func(reason string) error { return holdRepair(ctx, r, id, reason) }
-	damaged := v.mode == "damaged-exact"
-	if (!damaged && v.mode != "missing-exact") || v.stage != id+".mp3" || v.approved != v.expected || v.hash != v.expected || v.size != v.expectedSize || v.fingerprint != v.token || v.token == "" || v.authority != localRepairAuthority() || (v.phase != "repair_approved" && v.phase != "published_cleanup" && !(damaged && v.phase == "repair_exchanged")) {
+	damaged := repairDamaged(v.mode)
+	if !repairRawAbsent(r, v) || !validRepairCandidate(v) || v.stage != id+".mp3" || v.approved != v.hash || v.fingerprint != v.token || v.token == "" || (v.phase != "repair_approved" && v.phase != "published_cleanup" && !(damaged && v.phase == "repair_exchanged")) {
 		return hold("repair-evidence-invalid")
 	}
 	if e = repairBaseline(ctx, r.catalogue, v); e != nil {

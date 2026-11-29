@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -171,54 +172,11 @@ func streamCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPCli
 	return streamCatalogueEpisodeWithFault(ctx, r, client, j, id, nil)
 }
 func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, id string, fault acquisitionFault) error {
-	resp, e := fetchURL(client, j.ep.EnclosureURL, 60*time.Minute)
-	if e != nil {
-		return errOutboundFetch
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return errOutboundFetch
-	}
-	if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" || resp.Uncompressed {
-		return errMediaHeld
-	}
-	if resp.ContentLength > maxEpisodeBytes || j.ep.EnclosureLength > maxEpisodeBytes {
-		return errBodyLimit
-	}
-	ctype := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
-	if ctype != "" && ctype != "audio/mpeg" && ctype != "audio/mp3" && ctype != "application/octet-stream" {
-		return errMediaHeld
-	}
-	raw, e := createAcquisitionRawWithFault(ctx, r, id, fault)
+	raw, n, rawHash, e := receiveCatalogueRaw(ctx, r, client, j, id, fault)
 	if e != nil {
 		return e
 	}
 	defer raw.Close()
-	h := sha256.New()
-	var w io.Writer = io.MultiWriter(raw, h)
-	if fault != nil {
-		w = &firstWriteFault{w: w, fault: fault}
-	}
-	n, e := io.Copy(w, io.LimitReader(resp.Body, maxEpisodeBytes+1))
-	closeErr := resp.Body.Close()
-	if e != nil || closeErr != nil || n <= 0 {
-		return errBodyRead
-	}
-	if n > maxEpisodeBytes {
-		return errBodyLimit
-	}
-	if resp.ContentLength >= 0 && resp.ContentLength != n || j.ep.EnclosureLength > 0 && j.ep.EnclosureLength != n {
-		return errBodyRead
-	}
-	if e = tripAcquisition(fault, "after-raw-stream"); e != nil {
-		return e
-	}
-	if raw.Sync() != nil {
-		return errAcquisitionHeld
-	}
-	if e = tripAcquisition(fault, "after-raw-file-sync"); e != nil {
-		return e
-	}
 	stage, e := createAcquisitionStageWithFault(ctx, r, id, fault)
 	if e != nil {
 		return e
@@ -257,7 +215,7 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	if e != nil {
 		return e
 	}
-	if e = prepareAcquisitionWithFault(ctx, r, id, name, fmt.Sprintf("%x", h.Sum(nil)), fault); e != nil {
+	if e = prepareAcquisitionWithFault(ctx, r, id, name, rawHash, fault); e != nil {
 		return e
 	}
 	return finishAcquisition(ctx, r, id, fault)
@@ -301,4 +259,63 @@ func (w *firstWriteFault) Write(p []byte) (int, error) {
 	}
 	m, e := w.w.Write(p[n:])
 	return n + m, e
+}
+
+// Both acquisition and repair use the same bounded, checked media stream.
+func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, id string, fault acquisitionFault) (*os.File, int64, string, error) {
+	resp, e := fetchURL(client, j.ep.EnclosureURL, 60*time.Minute)
+	if e != nil {
+		return nil, 0, "", errOutboundFetch
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, 0, "", errOutboundFetch
+	}
+	if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" || resp.Uncompressed {
+		return nil, 0, "", errMediaHeld
+	}
+	if resp.ContentLength > maxEpisodeBytes || j.ep.EnclosureLength > maxEpisodeBytes {
+		return nil, 0, "", errBodyLimit
+	}
+	ctype := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	if ctype != "" && ctype != "audio/mpeg" && ctype != "audio/mp3" && ctype != "application/octet-stream" {
+		return nil, 0, "", errMediaHeld
+	}
+	raw, e := createAcquisitionRawWithFault(ctx, r, id, fault)
+	if e != nil {
+		return nil, 0, "", e
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			_ = raw.Close()
+		}
+	}()
+	h := sha256.New()
+	var w io.Writer = io.MultiWriter(raw, h)
+	if fault != nil {
+		w = &firstWriteFault{w: w, fault: fault}
+	}
+	n, e := io.Copy(w, io.LimitReader(resp.Body, maxEpisodeBytes+1))
+	closeErr := resp.Body.Close()
+	if e != nil || closeErr != nil || n <= 0 {
+		return nil, 0, "", errBodyRead
+	}
+	if n > maxEpisodeBytes {
+		return nil, 0, "", errBodyLimit
+	}
+	if resp.ContentLength >= 0 && resp.ContentLength != n || j.ep.EnclosureLength > 0 && j.ep.EnclosureLength != n {
+		return nil, 0, "", errBodyRead
+	}
+	if e = tripAcquisition(fault, "after-raw-stream"); e != nil {
+		return nil, 0, "", e
+	}
+	if raw.Sync() != nil {
+		return nil, 0, "", errAcquisitionHeld
+	}
+	if e = tripAcquisition(fault, "after-raw-file-sync"); e != nil {
+		return nil, 0, "", e
+	}
+	complete = true
+	return raw, n, fmt.Sprintf("%x", h.Sum(nil)), nil
 }

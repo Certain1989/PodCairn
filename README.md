@@ -223,40 +223,61 @@ The catalogue schema is checked against the exact embedded schema at open and
 restore. Provision only a fresh archive for this schema; earlier incompatible
 provisional schemas are refused rather than automatically converted.
 
-### Controlled exact repair (offline)
+### Controlled repair
 
-Stop the writer. In headless management mode, set `REPAIR_BACKUP_DIR` to an
-operator-provisioned private native backup root, separate from both archive
-roots. The backup must belong to this archive and the selected entry must
-match its recorded final digest and size. Repair is never scheduled.
-Use `podstash manage` with protected JSON stdin/stdout and the opaque archive
-and episode IDs from `show`:
+Repair is never scheduled. The authenticated management UI offers per-episode
+repair through a read-only plan, a private candidate preview, and an explicit
+confirmation. All mutations use CSRF-protected POSTs and the existing bounded
+job coordinator. Reports and approval are bound to the same browser session;
+refresh job status to see the result. A session change or service restart may
+require waiting for an unapproved preview to expire. Approved durable work
+reconciles on restart. Paths that cannot be displayed under the current privacy
+context cannot be confirmed in the browser.
+
+Alternatively stop the writer, use headless management mode, and submit
+protected JSON through `podstash manage` using the opaque archive and episode
+IDs from `show`:
 
 - `repair-plan`: read-only examination, no recovery or catalogue writes.
 - `repair-preview`: prepare and verify a private candidate; returns transaction,
-  digest, expiry and a private one-use confirmation token.
-- `repair-confirm`: submit the same IDs, `transaction`, `confirmation_token`, mode and
-  `confirm: true` before expiry. Review the preview before confirming.
+  digest, size, mode, expiry and a private one-use confirmation token.
+- `repair-confirm`: submit the same IDs, `transaction`, `confirmation_token`,
+  the **returned** mode and `confirm: true` before expiry. Review the preview
+  before confirming.
 - `repair-cancel`: submit the same IDs and `transaction` to discard a proven
   unapproved candidate, or hold uncertain evidence for reconciliation.
+
+Select `repair_source: "backup"` (default) for an operator-provisioned private
+native backup root at `REPAIR_BACKUP_DIR`, separate from both archive roots.
+The backup must belong to this archive and the entry must match the recorded
+final digest and size. The backup itself is not changed. Select `repair_source:
+"upstream"` to consider the current accepted, corroborated enclosure for this
+episode. A plan does not promise that upstream media remains available. Preview
+uses the same checked transport, limits and qualified MP3 preparation as normal
+acquisition; arbitrary source URLs and paths are not accepted.
 
 Use `repair_mode: "missing-exact"` (default) for a missing owned path, or
 explicitly `repair_mode: "damaged-exact"` for a damaged owned path. The latter
 requires a same-mount ext4/XFS filesystem and atomic Linux exchange; no
-unlink-first fallback is provided. The superseded damaged inode stays private
-until final bytes and durable repair history are proved. Exact repair retains
-original acquisition provenance. The backup itself is not changed.
+unlink-first fallback is provided. Exact repair retains original acquisition
+provenance. An upstream preview whose final bytes differ returns
+`missing-replacement` or `damaged-replacement` instead. These modes require
+separate explicit approval; they establish a new verified baseline while
+retaining the previous and candidate digests and provenance in repair history.
+New qualified tags are written deterministically; an older archived file may
+have different final bytes even if the upstream audio is unchanged. No existing
+media is retagged in place. The superseded damaged inode stays private until
+final bytes and durable repair history are proved.
 
 Keep the same service UID and physical mount identities from preview through
 confirmation and recovery (including the container mount namespace). A
 copied archive or changed identity is not authorization to publish or remove
 files. Approval expires after 15 minutes if not started; durable approved
 operations reconcile on restart rather than using the token again. At most two
-unresolved repair intents and 4 GiB of candidate reservations are permitted. Preserve held
-staging evidence; do not remove it to force retries. A plan or preview is not
-a repair, and a failed command does not imply that publication never started.
-This draft exposes exact native-backup repair only; upstream candidates,
-nonmatching replacements and browser repair controls are not enabled.
+unresolved repair intents and 4 GiB of candidate reservations are permitted;
+upstream preparation also reserves raw scratch capacity. Preserve held staging
+evidence; do not remove it to force retries. A plan or preview is not a repair,
+and a failed job or command does not imply that publication never started.
 
 ## OPML
 

@@ -50,7 +50,7 @@ var templateFuncs = template.FuncMap{
 // loadTemplates parses page templates, each combined with the layout.
 // Returns a map of page name to template.
 func loadTemplates() map[string]*template.Template {
-	pages := []string{"home.html", "podcast.html", "add.html"}
+	pages := []string{"home.html", "podcast.html", "add.html", "repair.html"}
 	templates := make(map[string]*template.Template)
 
 	for _, page := range pages {

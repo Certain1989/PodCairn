@@ -18,9 +18,13 @@ type legacyJob struct {
 	id, kind, slug, locator, episode string
 	generation, sourceGeneration     uint64
 	verifyCtx                        context.Context
+	repair                           repairJobSpec
 }
 
 func (j legacyJob) key() string {
+	if j.isRepair() {
+		return j.repairKey()
+	}
 	if j.kind == "verify" {
 		return "verify:" + j.slug + ":" + j.episode
 	}
@@ -38,6 +42,9 @@ type legacyScheduler struct {
 	keys                               map[string]string
 	status                             map[string]string
 	completed                          []string
+	repairViews                        map[string]repairJobView
+	runningRepairID                    string
+	runningRepairCancel                context.CancelFunc
 	active                             map[string]context.CancelFunc
 	wake                               chan struct{}
 	cursor                             int
@@ -53,7 +60,7 @@ type retryState struct {
 }
 
 func newScheduler(ctx context.Context, app *App) *legacyScheduler {
-	return &legacyScheduler{app: app, ctx: ctx, keys: make(map[string]string), status: make(map[string]string), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), mediaRetries: make(map[string]retryState)}
+	return &legacyScheduler{app: app, ctx: ctx, keys: make(map[string]string), status: make(map[string]string), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), mediaRetries: make(map[string]retryState)}
 }
 
 // Admit an entire bounded batch or none. Coalesce matching queued/active
@@ -65,6 +72,12 @@ func (s *legacyScheduler) enqueue(jobs []legacyJob) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	newKeys := map[string]string{}
+	repairCount := 0
+	for id := range s.repairViews {
+		if s.status[id] == "queued" || s.status[id] == "running" {
+			repairCount++
+		}
+	}
 	var fresh []legacyJob
 	var ids []string
 	for _, job := range jobs {
@@ -76,6 +89,12 @@ func (s *legacyScheduler) enqueue(jobs []legacyJob) ([]string, error) {
 		if id, ok := newKeys[key]; ok {
 			ids = append(ids, id)
 			continue
+		}
+		if job.isRepair() {
+			if repairCount >= 2 {
+				return nil, errQueueBusy
+			}
+			repairCount++
 		}
 		if len(s.queue)+len(fresh) >= maxQueuedJobs {
 			return nil, errQueueBusy
@@ -93,6 +112,9 @@ func (s *legacyScheduler) enqueue(jobs []legacyJob) ([]string, error) {
 		s.queue = append(s.queue, job)
 		s.keys[job.key()] = job.id
 		s.status[job.id] = "queued"
+		if job.isRepair() {
+			s.repairViews[job.id] = repairJobView{spec: job.repair, podcast: job.slug, episode: job.episode, operation: job.kind}
+		}
 	}
 	select {
 	case s.wake <- struct{}{}:
@@ -110,7 +132,10 @@ func (s *legacyScheduler) pop() (legacyJob, bool) {
 	s.queue[0] = legacyJob{}
 	s.queue = s.queue[1:]
 	s.status[job.id] = "running"
-	if job.kind == "verify" {
+	if job.isRepair() {
+		job.verifyCtx, s.runningRepairCancel = context.WithCancel(s.ctx)
+		s.runningRepairID = job.id
+	} else if job.kind == "verify" {
 		job.verifyCtx, s.runningVerifyCancel = context.WithCancel(s.ctx)
 		s.runningVerifyID, s.runningVerifySlug = job.id, job.slug
 	}
@@ -122,6 +147,11 @@ func (s *legacyScheduler) finish(job legacyJob, state string) {
 	s.finishLocked(job, state)
 }
 func (s *legacyScheduler) finishLocked(job legacyJob, state string) {
+	if job.id == s.runningRepairID && s.runningRepairCancel != nil {
+		s.runningRepairCancel()
+		s.runningRepairCancel = nil
+		s.runningRepairID = ""
+	}
 	if job.id == s.runningVerifyID && s.runningVerifyCancel != nil {
 		s.runningVerifyCancel()
 		s.runningVerifyCancel = nil
@@ -133,6 +163,7 @@ func (s *legacyScheduler) finishLocked(job legacyJob, state string) {
 	s.completed = append(s.completed, job.id)
 	if len(s.completed) > maxQueuedJobs {
 		delete(s.status, s.completed[0])
+		delete(s.repairViews, s.completed[0])
 		s.completed = s.completed[1:]
 	}
 }
@@ -258,6 +289,10 @@ func (s *legacyScheduler) refresh(slug string, budget *passBudget, expected *leg
 }
 
 func (s *legacyScheduler) runJob(job legacyJob) {
+	if job.isRepair() {
+		s.runRepairJob(job)
+		return
+	}
 	budget := newPassBudget(s.app.DataDir)
 	success := false
 	switch job.kind {
@@ -490,6 +525,31 @@ func (s *legacyScheduler) cancelVerify(id string) bool {
 		s.queue = s.queue[:len(s.queue)-1]
 		s.finishLocked(job, "cancelled")
 		return true
+	}
+	return false
+}
+
+// Never cancel an approved or confirmation job. A cancelled preparation may
+// leave partial private evidence held for restart, not publication authority.
+func (s *legacyScheduler) cancelRepairJob(id, authority string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.repairViews[id]
+	if !ok || v.spec.authority != authority || (v.operation != "repair-plan" && v.operation != "repair-preview") {
+		return false
+	}
+	if id == s.runningRepairID && s.runningRepairCancel != nil {
+		s.runningRepairCancel()
+		return true
+	}
+	for i, job := range s.queue {
+		if job.id == id && job.isRepair() {
+			copy(s.queue[i:], s.queue[i+1:])
+			s.queue[len(s.queue)-1] = legacyJob{}
+			s.queue = s.queue[:len(s.queue)-1]
+			s.finishLocked(job, "cancelled")
+			return true
+		}
 	}
 	return false
 }

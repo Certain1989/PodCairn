@@ -612,9 +612,13 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 func createAcquisitionRaw(ctx context.Context, r *archiveRoots, id string) (*os.File, error) {
 	return createAcquisitionRawWithFault(ctx, r, id, nil)
 }
+func scratchPhase(v acquisitionIntent) bool {
+	return v.kind == "acquire" && v.phase == "acquiring" || v.kind == "repair" && v.phase == "repair_preview"
+}
+
 func createAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) (*os.File, error) {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
-	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" || v.rawID.inode != "" {
+	if e != nil || !scratchPhase(v) || v.hold != "" || v.rawID.inode != "" {
 		return nil, errAcquisitionHeld
 	}
 	name := id + ".raw"
@@ -640,7 +644,7 @@ func createAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id stri
 		return fail(errAcquisitionHeld)
 	}
 	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET raw_mount=?,raw_device=?,raw_inode=? WHERE txn_id=? AND kind='acquire' AND phase='acquiring' AND raw_inode IS NULL AND held_reason IS NULL`, st.id.mount, st.id.device, st.id.inode, id)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET raw_mount=?,raw_device=?,raw_inode=? WHERE txn_id=? AND ((kind='acquire' AND phase='acquiring') OR (kind='repair' AND phase='repair_preview' AND repair_source_kind='upstream')) AND raw_inode IS NULL AND held_reason IS NULL`, st.id.mount, st.id.device, st.id.inode, id)); e != nil {
 			return e
 		}
 		return tripAcquisition(fault, "before-raw-record-commit")
@@ -686,14 +690,14 @@ func clearAcquisitionRaw(ctx context.Context, r *archiveRoots, id string) error 
 }
 func clearAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) error {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
-	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" {
+	if e != nil || !scratchPhase(v) || v.hold != "" {
 		return errAcquisitionHeld
 	}
 	if e = removeAcquisitionRawWithFault(r, v, fault); e != nil {
 		return e
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET raw_mount=NULL,raw_device=NULL,raw_inode=NULL WHERE txn_id=? AND kind='acquire' AND phase='acquiring'`, id)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET raw_mount=NULL,raw_device=NULL,raw_inode=NULL WHERE txn_id=? AND ((kind='acquire' AND phase='acquiring') OR (kind='repair' AND phase='repair_preview' AND repair_source_kind='upstream'))`, id)); e != nil {
 			return e
 		}
 		return tripAcquisition(fault, "before-raw-clear-commit")
@@ -738,13 +742,13 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) error {
 			if e = rows.Scan(&name, &stage.mount, &stage.device, &stage.inode, &id, &raw.mount, &raw.device, &raw.inode, &kind, &phase, &mode, &old.mount, &old.device, &old.inode); e != nil {
 				return e
 			}
-			if kind == "repair" && mode == "damaged-exact" && (phase == "repair_exchanged" || phase == "published_cleanup") {
+			if kind == "repair" && repairDamaged(mode) && (phase == "repair_exchanged" || phase == "published_cleanup") {
 				stage = old
 			}
 			if stage.inode != "" {
 				known[name] = stage
 			}
-			if kind == "acquire" && raw.inode != "" {
+			if raw.inode != "" {
 				known[id+".raw"] = raw
 			}
 		}

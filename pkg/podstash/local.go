@@ -50,17 +50,18 @@ func rotateSource(m *PodcastMeta, locator string) bool {
 // exclusive writer lock. The operating system's access to that root and stdin
 // is the authorization boundary; this command is never an HTTP route.
 type localRequest struct {
-	Action      string `json:"action"`
-	Archive     string `json:"archive"`
-	Episode     string `json:"episode,omitempty"`
-	Transaction string `json:"transaction,omitempty"`
-	Token       string `json:"confirmation_token,omitempty"`
-	RepairMode  string `json:"repair_mode,omitempty"`
-	Locator     string `json:"locator"`
-	Pattern     string `json:"pattern"`
-	Index       *int   `json:"index"`
-	Date        string `json:"date"`
-	Confirm     bool   `json:"confirm"`
+	Action       string `json:"action"`
+	Archive      string `json:"archive"`
+	Episode      string `json:"episode,omitempty"`
+	Transaction  string `json:"transaction,omitempty"`
+	Token        string `json:"confirmation_token,omitempty"`
+	RepairMode   string `json:"repair_mode,omitempty"`
+	RepairSource string `json:"repair_source,omitempty"`
+	Locator      string `json:"locator"`
+	Pattern      string `json:"pattern"`
+	Index        *int   `json:"index"`
+	Date         string `json:"date"`
+	Confirm      bool   `json:"confirm"`
 }
 
 type localSummary struct {

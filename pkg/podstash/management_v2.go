@@ -198,7 +198,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 	}
 	switch req.Action {
 	case "repair-plan", "repair-preview", "repair-confirm", "repair-cancel":
-		report, e := runLocalRepair(ctx, r, id, req)
+		report, e := runLocalRepair(ctx, r, client, id, req)
 		if e != nil {
 			_ = encode(report)
 			return e

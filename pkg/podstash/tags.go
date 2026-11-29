@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sort"
 	"strconv"
 
 	"github.com/bogem/id3v2/v2"
@@ -208,7 +209,7 @@ func writeQualifiedMP3WithFault(ctx context.Context, dst, src *os.File, size int
 	if e := tripAcquisition(fault, "before-tag-write"); e != nil {
 		return e
 	}
-	if _, err := tag.WriteTo(dst); err != nil {
+	if err := writeDeterministicTag(dst, tag); err != nil {
 		return errMediaHeld
 	}
 	if e := tripAcquisition(fault, "after-tag-prefix"); e != nil {
@@ -248,6 +249,52 @@ func writeQualifiedMP3WithFault(ctx context.Context, dst, src *os.File, size int
 	}
 	if readback.Title() != tag.Title() || readback.Album() != tag.Album() || readback.Artist() != tag.Artist() || readback.Genre() != tag.Genre() || readback.Year() != tag.Year() || len(readback.GetFrames("COMM")) != 0 || len(readback.GetFrames("APIC")) != 0 {
 		return errMediaHeld
+	}
+	return nil
+}
+
+// The library serializes frames from maps. Canonical ordering of the exact
+// serialized frames makes future final hashes reproducible without changing
+// the frame payloads, tag policy, or any existing archived bytes.
+func writeDeterministicTag(dst io.Writer, tag *id3v2.Tag) error {
+	if tag.Size() < 10 || tag.Size() > maxTagBytes || tag.Version() != 4 {
+		return errMediaHeld
+	}
+	var buf bytes.Buffer
+	n, e := tag.WriteTo(&buf)
+	if e != nil || n != int64(tag.Size()) || buf.Len() != tag.Size() {
+		return errMediaHeld
+	}
+	data := buf.Bytes()
+	if !bytes.Equal(data[:6], []byte{'I', 'D', '3', 4, 0, 0}) {
+		return errMediaHeld
+	}
+	size, ok := syncSafe(data[6:10])
+	if !ok || size != int64(len(data)-10) {
+		return errMediaHeld
+	}
+	var frames [][]byte
+	for remaining := data[10:]; len(remaining) > 0; {
+		if len(remaining) < 10 || len(frames) >= 16 || remaining[8] != 0 || remaining[9] != 0 {
+			return errMediaHeld
+		}
+		length, ok := syncSafe(remaining[4:8])
+		if !ok || length <= 0 || length > int64(len(remaining)-10) {
+			return errMediaHeld
+		}
+		frames = append(frames, remaining[:10+length])
+		remaining = remaining[10+length:]
+	}
+	sort.Slice(frames, func(i, j int) bool { return bytes.Compare(frames[i][:4], frames[j][:4]) < 0 })
+	for i := 1; i < len(frames); i++ {
+		if bytes.Equal(frames[i-1][:4], frames[i][:4]) {
+			return errMediaHeld
+		}
+	}
+	for _, part := range append([][]byte{data[:10]}, frames...) {
+		if n, e := dst.Write(part); e != nil || n != len(part) {
+			return errMediaHeld
+		}
 	}
 	return nil
 }
