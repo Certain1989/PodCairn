@@ -34,7 +34,26 @@
   </form>{{end}}
 </div>
 {{if .Integrity}}<details id="subscription"><summary>Subscription management</summary>{{if .Meta.Retired}}<p>Acquisition is stopped. Existing media and metadata remain intact.</p><form method="POST" action="/podcasts/{{.Meta.Slug}}/resubscribe"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Resubscribe</button></form>{{if .CanDelete}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="owned" value="{{.DownloadedEpisodes}}"><p><strong>Permanent deletion:</strong> remove this subscription, its recorded episodes ({{.DownloadedEpisodes}} acquired), and owned artwork. Unexpected, changed or unverified files cause refusal or a hold. Previously removed files cannot be recovered without a backup. The empty directory name remains reserved.</p><label>Type DELETE to confirm <input name="confirm" type="text" required autocomplete="off"></label><button type="submit" data-variant="danger">Delete podcast and media</button></form>{{else if .DownloadedEpisodes}}<p>Permanent deletion requires catalogue version 3 and no unresolved hold.</p>{{end}}{{if not .DownloadedEpisodes}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/remove-empty"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><p>Remove an empty subscription and its catalogue entries. No files will be deleted; the folder name remains reserved. Refuses if any files, owned paths or pending transactions exist.</p><label><input type="checkbox" name="confirm" value="remove-empty" required>Confirm empty subscription removal</label><button type="submit" data-variant="danger">Remove empty subscription</button></form>{{end}}{{else}}<p>Unsubscribe stops acquisition and removes this podcast from the active list without deleting media or metadata.</p><form method="POST" action="/podcasts/{{.Meta.Slug}}/unsubscribe"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Unsubscribe</button></form>{{end}}</details>{{end}}
-<details id="settings"><summary>Change private feed locator</summary><p>Rotation keeps this archive and holds old pending entries until corroborated by the new source. A new subscription pauses this archive and creates a distinct folder.</p><form method="POST" action="/podcasts/{{.Meta.Slug}}/source"><input type="hidden" name="csrf" value="{{$.CSRF}}"><label for="source-url">New private feed locator</label><input id="source-url" type="url" name="url" required><label for="source-mode">Source change mode</label><select id="source-mode" name="mode"><option value="rotate">Rotate existing source</option><option value="new">New subscription</option></select><label><input type="checkbox" name="confirm" value="yes" required>Confirm source change</label><button type="submit">Save</button></form></details>
+<details id="settings">
+  <summary>Change private feed locator</summary>
+  <p>Rotation keeps this archive and holds old pending entries until corroborated by the new source. A new subscription pauses this archive and creates a distinct folder.</p>
+  <form class="source-change-form" method="POST" action="/podcasts/{{.Meta.Slug}}/source">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <div class="source-change-field">
+      <label for="source-url">New private feed locator</label>
+      <input id="source-url" type="url" name="url" required>
+    </div>
+    <div class="source-change-field">
+      <label for="source-mode">Source change mode</label>
+      <select id="source-mode" name="mode">
+        <option value="rotate">Rotate existing source</option>
+        <option value="new">New subscription</option>
+      </select>
+    </div>
+    <label class="source-change-confirm"><input type="checkbox" name="confirm" value="yes" required><span>Confirm source change</span></label>
+    <div class="source-change-actions"><button type="submit">Save</button></div>
+  </form>
+</details>
 <details class="mb-4">
   <summary>Filters</summary>
 

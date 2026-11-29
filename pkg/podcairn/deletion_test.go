@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -210,4 +212,36 @@ func TestExplicitCatalogueUpgradePreservesV2(t *testing.T) {
 	if string(b) != "preserve" {
 		t.Fatal("media changed")
 	}
+}
+
+func TestDeletionManagementAuthorization(t *testing.T) {
+	app := browserDocumentApp(t)
+	g := testGate(t, app)
+	h := g.middleware(app.routes())
+	s := sessionFor(t, g)
+	path := "/podcasts/" + publicID(testPodcastID) + "/delete"
+	if w := request(h, protectedRequest("GET", path, nil)); w.Code != 405 {
+		t.Fatalf("delete GET status %d", w.Code)
+	}
+	if w := request(h, protectedRequest("POST", path, nil)); w.Code != 403 {
+		t.Fatalf("delete missing session status %d", w.Code)
+	}
+	if w := request(h, postRequest(path, s, nil)); w.Code != 400 {
+		t.Fatalf("delete without explicit confirmation status %d", w.Code)
+	}
+	m, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, testPodcastID)
+	catMust(t, e)
+	v := url.Values{"confirm": {"DELETE"}, "generation": {strconv.FormatUint(m.Generation, 10)}, "owned": {"0"}}
+	r := postRequest(path, s, v)
+	r.Header.Set("Origin", "https://other.invalid")
+	if w := request(h, r); w.Code != 403 {
+		t.Fatalf("delete wrong origin status %d", w.Code)
+	}
+	if w := request(h, postRequest(path, s, v)); w.Code != 409 {
+		t.Fatalf("delete active subscription status %d", w.Code)
+	}
+	if len(app.scheduler.queue) != 0 {
+		t.Fatal("denied deletion was queued")
+	}
+	catalogueCount(t, app.Roots.catalogue, "deletion_intents", 0)
 }

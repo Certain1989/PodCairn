@@ -85,3 +85,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 .archive-actions button:hover, .archive-actions .action-link:hover { border-color: currentColor; }
 .episode-pagination { margin: .8rem 0; }
+
+/* Expanded settings are a full form, not an inline confirmation control. */
+.source-change-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.source-change-field { display: grid; gap: .35rem; min-width: 0; }
+.source-change-field input, .source-change-field select { box-sizing: border-box; width: 100%; min-width: 0; }
+.source-change-confirm { display: flex; align-items: center; gap: .5rem; margin: 0; }
+.source-change-confirm span { overflow-wrap: anywhere; }
+.source-change-actions { display: flex; justify-content: flex-end; }
+.source-change-actions button { max-width: 100%; }
+@media (max-width: 480px) {
+  .source-change-actions button { width: 100%; }
+}

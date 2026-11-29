@@ -32,7 +32,6 @@ HISTORY = [
     "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/ # buildkit",
     "USER nobody",
     "ENV CONFIG_DIR=/config MEDIA_DIR=/media",
-    "ENV POLL_INTERVAL=60m",
     "EXPOSE 8080/tcp",
     'ENTRYPOINT ["/podcairn"]',
 ]
@@ -157,7 +156,7 @@ def runtime_config(config, arch, revision):
     require(config["config"] == {
         "User": "nobody", "ExposedPorts": {"8080/tcp": {}},
         "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                "CONFIG_DIR=/config", "MEDIA_DIR=/media", "POLL_INTERVAL=60m"],
+                "CONFIG_DIR=/config", "MEDIA_DIR=/media"],
         "Entrypoint": ["/podcairn"], "WorkingDir": "/",
         "Labels": {"org.opencontainers.image.revision": revision},
     }, "unexpected runtime configuration")

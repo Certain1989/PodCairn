@@ -116,7 +116,7 @@ func TestProtectedRouteInventory(t *testing.T) {
 			t.Fatalf("anonymous %s: %d", path, w.Code)
 		}
 	}
-	for _, path := range []string{"/podcasts", p + "/pause", p + "/refresh", p + "/download-after", p + "/skip", p + "/skip/delete", p + "/source", "/opml/import", "/opml/export", p + "/delete"} {
+	for _, path := range []string{"/podcasts", p + "/pause", p + "/refresh", p + "/download-after", p + "/skip", p + "/skip/delete", p + "/source", "/opml/import", "/opml/export", p + "/delete", p + "/unsubscribe", p + "/resubscribe", p + "/remove-empty"} {
 		r := protectedRequest("POST", path, nil)
 		r.Header.Del("Authorization")
 		if w := request(h, r); w.Code != 401 {
@@ -138,8 +138,8 @@ func TestProtectedRouteInventory(t *testing.T) {
 			t.Fatal("media route enabled")
 		}
 	}
-	if w := request(h, postRequest(p+"/delete", session, nil)); w.Code != 404 {
-		t.Fatal("destructive route enabled")
+	if w := request(h, postRequest(p+"/delete", session, nil)); w.Code != 409 {
+		t.Fatal("deletion must refuse unsupported catalogue")
 	}
 	if _, err := LoadIndex(PodcastDir(dir, "test")); err != nil {
 		t.Fatal("archive lost")
