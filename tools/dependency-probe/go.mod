@@ -1,4 +1,4 @@
-module example.invalid/podstash/dependency-qualification
+module example.invalid/podcairn/dependency-qualification
 
 go 1.27.0
 

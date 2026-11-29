@@ -1,0 +1,824 @@
+package podcairn
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
+)
+
+// This layer is used only under the dual-root writer locks. The caller must
+// serialize source edits and publication; recovery runs before scheduling.
+// An interrupted operation retains its intent, never deletes a final name.
+var errAcquisitionHeld = errors.New("acquisition requires reconciliation")
+
+type intentIdentity struct{ mount, device, inode string }
+type intentFile struct {
+	file  *os.File
+	id    intentIdentity
+	size  int64
+	links uint64
+	mode  uint32
+}
+
+func inspectIntentFile(dir *os.File, name string) (*intentFile, error) {
+	if !safeComponent(name) {
+		return nil, errUnsafePath
+	}
+	fd, err := unix.Openat2(int(dir.Fd()), name, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_NONBLOCK | unix.O_NOFOLLOW | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV})
+	if errors.Is(err, unix.ENOENT) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errUnsafePath
+	}
+	f := os.NewFile(uintptr(fd), name)
+	var s unix.Stat_t
+	m, e := mountIdentity(f)
+	if e != nil || unix.Fstat(fd, &s) != nil || s.Mode&unix.S_IFMT != unix.S_IFREG || s.Nlink < 1 || s.Nlink > 2 || s.Uid != uint32(os.Geteuid()) {
+		_ = f.Close()
+		return nil, errUnsafePath
+	}
+	return &intentFile{f, intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(s.Dev), 10), strconv.FormatUint(s.Ino, 10)}, s.Size, uint64(s.Nlink), s.Mode & 07777}, nil
+}
+func (f *intentFile) close() {
+	if f != nil {
+		_ = f.file.Close()
+	}
+}
+func (f *intentFile) matches(id intentIdentity) bool { return f != nil && id.inode != "" && f.id == id }
+
+// Bounded streaming digest, with before/after identity and metadata checks.
+// No ownership decision is based on digest alone.
+func digestIntentFile(ctx context.Context, f *intentFile) (string, error) {
+	return digestIntentFileBounded(ctx, f, maxEpisodeBytes)
+}
+
+func digestIntentFileBounded(ctx context.Context, f *intentFile, limit int64) (string, error) {
+	if f == nil || f.size < 0 || f.size > limit {
+		return "", errMediaHeld
+	}
+	var a, b unix.Stat_t
+	if unix.Fstat(int(f.file.Fd()), &a) != nil {
+		return "", errAcquisitionHeld
+	}
+	h := sha256.New()
+	r := io.NewSectionReader(f.file, 0, f.size)
+	buf := make([]byte, 64<<10)
+	var read int64
+	for {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		n, e := r.Read(buf)
+		if n > 0 {
+			read += int64(n)
+			_, _ = h.Write(buf[:n])
+		}
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			return "", errAcquisitionHeld
+		}
+	}
+	if read != f.size || unix.Fstat(int(f.file.Fd()), &b) != nil || a.Dev != b.Dev || a.Ino != b.Ino || a.Size != f.size || a.Size != b.Size || a.Mtim != b.Mtim || a.Ctim != b.Ctim || a.Nlink != b.Nlink || a.Mode != b.Mode {
+		return "", errAcquisitionHeld
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+type acquisitionIntent struct {
+	id, episode, podcast, folder, kind, phase, stage, final, hash, raw, format, tag, hold, episodePhase string
+	stageID, rawID                                                                                      intentIdentity
+	size, source, generation                                                                            int64
+	currentSource, currentGeneration                                                                    int64
+	paused                                                                                              bool
+	podcastHold                                                                                         string
+}
+
+func loadAcquisitionIntent(ctx context.Context, c *catalogue, id string) (acquisitionIntent, error) {
+	var v acquisitionIntent
+	err := c.read(ctx, func(conn *sql.Conn) error {
+		return conn.QueryRowContext(ctx, `SELECT i.txn_id,i.episode_id,e.podcast_id,p.folder_name,i.kind,i.phase,i.staged_basename,coalesce(i.final_name,''),coalesce(i.prepared_sha256,''),coalesce(i.raw_sha256,''),coalesce(i.prepared_format,''),coalesce(i.prepared_tag_status,''),coalesce(i.held_reason,''),e.phase,coalesce(i.stage_mount,''),coalesce(i.stage_device,''),coalesce(i.stage_inode,''),coalesce(i.raw_mount,''),coalesce(i.raw_device,''),coalesce(i.raw_inode,''),coalesce(i.prepared_size,0),i.source_generation,i.generation,p.source_generation,p.generation,p.paused,coalesce(p.held_reason,'') FROM intents i JOIN episodes e ON e.episode_id=i.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE i.txn_id=?`, id).Scan(&v.id, &v.episode, &v.podcast, &v.folder, &v.kind, &v.phase, &v.stage, &v.final, &v.hash, &v.raw, &v.format, &v.tag, &v.hold, &v.episodePhase, &v.stageID.mount, &v.stageID.device, &v.stageID.inode, &v.rawID.mount, &v.rawID.device, &v.rawID.inode, &v.size, &v.source, &v.generation, &v.currentSource, &v.currentGeneration, &v.paused, &v.podcastHold)
+	})
+	return v, err
+}
+func exactlyOne(r sql.Result, e error) error {
+	if e != nil {
+		return e
+	}
+	n, e := r.RowsAffected()
+	if e != nil || n != 1 {
+		return errCatalogue
+	}
+	return nil
+}
+
+// Begin before any file creation. Retain a previous reservation on retry.
+func beginAcquisition(ctx context.Context, c *catalogue, episode string, source, generation int64) (string, error) {
+	return beginAcquisitionWithFault(ctx, c, episode, source, generation, nil)
+}
+func beginAcquisitionWithFault(ctx context.Context, c *catalogue, episode string, source, generation int64, fault acquisitionFault) (string, error) {
+	id, err := randomName("")
+	if err != nil {
+		return "", errCatalogue
+	}
+	err = c.write(ctx, func(tx *sql.Tx) error {
+		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='acquiring' WHERE episode_id=? AND phase='pending' AND ordinal IS NOT NULL AND current_locator IS NOT NULL AND locator_source_generation=? AND locator_history_unknown=0 AND error_code IS NULL AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0 AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1))`, episode, source, source, generation)); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO intents(txn_id,episode_id,kind,phase,source_generation,generation,staged_basename,final_name) VALUES(?,?,'acquire','acquiring',?,?,?,(SELECT exact_name FROM path_claims WHERE episode_id=?))`, id, episode, source, generation, id+".mp3", episode)
+		if err != nil {
+			return err
+		}
+		return tripAcquisition(fault, "before-acquiring-commit")
+	})
+	if err != nil {
+		return "", err
+	}
+	if e := tripAcquisition(fault, "after-acquiring-commit"); e != nil {
+		return id, e
+	}
+	return id, nil
+}
+
+// Record physical ownership immediately after exclusive create, before writes.
+// A crash in the gap intentionally leaves an unknown file, not a cleanup target.
+func createAcquisitionStage(ctx context.Context, r *archiveRoots, id string) (*os.File, error) {
+	return createAcquisitionStageWithFault(ctx, r, id, nil)
+}
+func createAcquisitionStageWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) (*os.File, error) {
+	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
+	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" || v.stageID.inode != "" {
+		return nil, errAcquisitionHeld
+	}
+	if e = tripAcquisition(fault, "before-stage-create"); e != nil {
+		return nil, e
+	}
+	f, e := openRegularAt(r.staging, v.stage, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0600)
+	if e != nil {
+		return nil, errAcquisitionHeld
+	}
+	fail := func(e error) (*os.File, error) { _ = f.Close(); return nil, e }
+	if e = tripAcquisition(fault, "after-stage-create"); e != nil {
+		return fail(e)
+	}
+	st, e := inspectIntentFile(r.staging, v.stage)
+	if e != nil || st == nil {
+		return fail(errAcquisitionHeld)
+	}
+	defer st.close()
+	a, e := f.Stat()
+	b, eb := st.file.Stat()
+	if e != nil || eb != nil || !os.SameFile(a, b) || st.links != 1 || st.mode != 0600 {
+		return fail(errAcquisitionHeld)
+	}
+	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET stage_mount=?,stage_device=?,stage_inode=? WHERE txn_id=? AND kind='acquire' AND phase='acquiring' AND stage_inode IS NULL AND held_reason IS NULL`, st.id.mount, st.id.device, st.id.inode, id)); e != nil {
+			return e
+		}
+		return tripAcquisition(fault, "before-stage-record-commit")
+	})
+	if e != nil {
+		return fail(e)
+	}
+	if e = tripAcquisition(fault, "after-stage-record-commit"); e != nil {
+		return fail(e)
+	}
+	return f, nil
+}
+
+func claimStem(s string) string { return foldName(strings.TrimSuffix(s, filepath.Ext(s))) }
+
+// Scan bounded directory inventory. Exact existing final is allowed only for
+// reconciliation, never for a new link; case/stem aliases always hold.
+func checkFinalNames(ctx context.Context, dir *os.File, name string, allowExact bool) error {
+	if !safeComponent(name) {
+		return errUnsafePath
+	}
+	d, e := openArchiveDir(anchorDir(dir))
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	scanned := 0
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if scanned >= maxDirectoryEntries {
+			return errBudget
+		}
+		es, e := d.ReadDir(min(256, maxDirectoryEntries-scanned))
+		scanned += len(es)
+		for _, x := range es {
+			n := x.Name()
+			if allowExact && n == name {
+				continue
+			}
+			if foldName(n) == foldName(name) || claimStem(n) == claimStem(name) {
+				return errOccupied
+			}
+		}
+		if e == io.EOF {
+			return nil
+		}
+		if e != nil {
+			return errUnsafePath
+		}
+	}
+}
+
+func holdAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent, reason string) error {
+	e := c.write(ctx, func(tx *sql.Tx) error {
+		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason=? WHERE txn_id=? AND kind='acquire'`, reason, v.id)); err != nil {
+			return err
+		}
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN phase='archived' THEN phase ELSE 'held' END,error_code=? WHERE episode_id=?`, reason, v.episode))
+	})
+	if e != nil {
+		return e
+	}
+	return errAcquisitionHeld
+}
+
+// The tagger owns this stage inode (no path replacement). This function is
+// called only after successful bounded stream, raw digest and tag readback.
+// Reserve an immutable name before preparation; no alternate name after a
+// reservation. The prepared digest is of the synced final bytes, not the raw.
+func prepareAcquisition(ctx context.Context, r *archiveRoots, id, name, raw string) error {
+	return prepareAcquisitionWithFault(ctx, r, id, name, raw, nil)
+}
+func prepareAcquisitionWithFault(ctx context.Context, r *archiveRoots, id, name, raw string, fault acquisitionFault) error {
+	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
+	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" || v.podcastHold != "" || v.paused || v.source != v.currentSource || v.generation != v.currentGeneration || v.final != "" && v.final != name {
+		return errAcquisitionHeld
+	}
+	if v.rawID.inode != "" || pathExistsAt(r.staging, id+".raw") {
+		return errAcquisitionHeld
+	}
+	if !safeComponent(name) || filepath.Ext(name) != ".mp3" || !strings.HasSuffix(strings.TrimSuffix(name, ".mp3"), v.episode) && !strings.Contains(name, "-"+v.episode+"-") {
+		return errAcquisitionHeld
+	}
+	if e = checkFolderName(ctx, r.media, v.folder); e != nil {
+		return holdAcquisition(ctx, r.catalogue, v, "folder-name-ambiguous")
+	}
+	dir, e := openChildDir(r.media, v.folder)
+	if e != nil {
+		return e
+	}
+	defer dir.Close()
+	if e = checkFinalNames(ctx, dir, name, false); e != nil {
+		return holdAcquisition(ctx, r.catalogue, v, "occupied-or-conflicting-name")
+	}
+	st, e := inspectIntentFile(r.staging, v.stage)
+	if e != nil || !st.matches(v.stageID) || st.links != 1 {
+		st.close()
+		return holdAcquisition(ctx, r.catalogue, v, "stage-identity-uncertain")
+	}
+	defer st.close()
+	if e = tripAcquisition(fault, "before-final-chmod"); e != nil {
+		return e
+	}
+	if st.file.Chmod(0640) != nil {
+		return errAcquisitionHeld
+	}
+	if e = tripAcquisition(fault, "after-final-chmod"); e != nil {
+		return e
+	}
+	if st.file.Sync() != nil {
+		return errAcquisitionHeld
+	}
+	if e = tripAcquisition(fault, "after-final-file-sync"); e != nil {
+		return e
+	}
+	if r.staging.Sync() != nil {
+		return errAcquisitionHeld
+	}
+	if e = tripAcquisition(fault, "after-prepared-staging-sync"); e != nil {
+		return e
+	}
+	// Reopen after chmod/sync, including identity and expected final mode.
+	st2, e := inspectIntentFile(r.staging, v.stage)
+	if e != nil || !st2.matches(v.stageID) || st2.links != 1 || st2.mode != 0640 {
+		st2.close()
+		return errAcquisitionHeld
+	}
+	defer st2.close()
+	hash, e := digestIntentFile(ctx, st2)
+	if e != nil {
+		return e
+	}
+	size := st2.size
+	if e = tripAcquisition(fault, "before-final-close"); e != nil {
+		return e
+	}
+	if e = st2.file.Close(); e != nil {
+		return errAcquisitionHeld
+	}
+	if e = tripAcquisition(fault, "after-final-close"); e != nil {
+		return e
+	}
+	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if v.final == "" {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,episode_id,reason) VALUES(?,?,?,?,?,'owned')`, v.podcast, name, foldName(name), claimStem(name), v.episode); e != nil {
+				return e
+			}
+		}
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='prepared' WHERE episode_id=? AND phase='acquiring' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0 AND p.held_reason IS NULL)`, v.episode, v.source, v.generation)); e != nil {
+			return e
+		}
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='prepared',final_name=?,prepared_size=?,prepared_sha256=?,prepared_format='mp3',prepared_tag_status='verified',raw_sha256=? WHERE txn_id=? AND kind='acquire' AND phase='acquiring' AND held_reason IS NULL`, name, size, hash, raw, id)); e != nil {
+			return e
+		}
+		return tripAcquisition(fault, "before-prepared-commit")
+	})
+	if e != nil {
+		return e
+	}
+	return tripAcquisition(fault, "after-prepared-commit")
+}
+
+// Fault injection names are also used by restart tests. Errors leave durable
+// state at the last completed boundary, rather than rolling back filesystem
+// publication by deleting a final file.
+type acquisitionFault func(string) error
+
+func tripAcquisition(f acquisitionFault, step string) error {
+	if f != nil {
+		return f(step)
+	}
+	return nil
+}
+
+func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) error {
+	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
+	if e != nil {
+		return e
+	}
+	if _, e = acquisitionRecoveryPhase(v.kind, v.phase); e != nil {
+		return e
+	}
+	if v.hold != "" {
+		return errAcquisitionHeld
+	}
+	if v.podcastHold != "" {
+		return holdAcquisition(ctx, r.catalogue, v, "podcast-held")
+	}
+	if e = checkFolderName(ctx, r.media, v.folder); e != nil {
+		return holdAcquisition(ctx, r.catalogue, v, "folder-name-ambiguous")
+	}
+	dir, e := openChildDir(r.media, v.folder)
+	if e != nil {
+		return holdAcquisition(ctx, r.catalogue, v, "folder-unavailable")
+	}
+	defer dir.Close()
+	hold := func(reason string) error { return holdAcquisition(ctx, r.catalogue, v, reason) }
+	stage, e := inspectIntentFile(r.staging, v.stage)
+	if e != nil {
+		return hold("stage-unreadable")
+	}
+	defer stage.close()
+	var final *intentFile
+	if v.final != "" {
+		final, e = inspectIntentFile(dir, v.final)
+		if e != nil {
+			return hold("final-unreadable")
+		}
+		defer final.close()
+		if e = checkFinalNames(ctx, dir, v.final, final != nil); e != nil {
+			return hold("final-name-ambiguous")
+		}
+	}
+	if v.phase == "acquiring" || v.phase == "prepared" && stage == nil && final == nil {
+		if v.phase == "acquiring" {
+			if e = removeAcquisitionRaw(r, v); e != nil {
+				return hold("raw-scratch-uncertain")
+			}
+		}
+		if final != nil {
+			return hold("unprepared-final")
+		}
+		if stage != nil {
+			if !stage.matches(v.stageID) || stage.links != 1 {
+				return hold("unknown-partial")
+			}
+			if e = tripAcquisition(fault, "before-partial-unlink"); e != nil {
+				return e
+			}
+			if unix.Unlinkat(int(r.staging.Fd()), v.stage, 0) != nil {
+				return hold("partial-unlink-failed")
+			}
+		}
+		if r.staging.Sync() != nil {
+			return errAcquisitionHeld
+		}
+		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='acquire' AND phase=? AND held_reason IS NULL`, id, v.phase)); e != nil {
+				return e
+			}
+			return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0) THEN 'pending' ELSE 'held' END WHERE episode_id=? AND phase=?`, v.source, v.generation, v.episode, v.phase))
+		})
+	}
+	// Both aliases must prove the prepared physical identity, digest, mode and
+	// exact link topology. Final-only recovery does not accept equal bytes from
+	// a different inode. Unknown extra hardlinks are not ours to unlink.
+	valid := func(f *intentFile, links uint64) bool {
+		if !f.matches(v.stageID) || f.links != links || f.mode != 0640 || f.size != v.size {
+			return false
+		}
+		h, e := digestIntentFile(ctx, f)
+		return e == nil && h == v.hash
+	}
+	links := uint64(1)
+	if stage != nil && final != nil {
+		links = 2
+	}
+	if stage != nil && !valid(stage, links) || final != nil && !valid(final, links) {
+		return hold("prepared-identity-or-digest-mismatch")
+	}
+	if v.phase == "published_cleanup" && final == nil {
+		return hold("archived-final-missing")
+	}
+	if v.phase == "prepared" {
+		if v.paused || v.source != v.currentSource || v.generation != v.currentGeneration {
+			return hold("stale-generation")
+		}
+		if final == nil {
+			if stage == nil {
+				return hold("prepared-stage-missing")
+			}
+			if e = checkFolderName(ctx, r.media, v.folder); e != nil {
+				return hold("folder-name-ambiguous")
+			}
+			if e = tripAcquisition(fault, "before-link"); e != nil {
+				return e
+			}
+			if e = unix.Linkat(int(r.staging.Fd()), v.stage, int(dir.Fd()), v.final, 0); e != nil {
+				return hold("link-failed")
+			}
+			if e = tripAcquisition(fault, "after-link"); e != nil {
+				return e
+			}
+			final, e = inspectIntentFile(dir, v.final)
+			if e != nil || !valid(final, 2) {
+				final.close()
+				return hold("linked-final-uncertain")
+			}
+			defer final.close()
+		}
+		if e = tripAcquisition(fault, "before-target-sync"); e != nil {
+			return e
+		}
+		if dir.Sync() != nil {
+			return errAcquisitionHeld
+		}
+		if e = tripAcquisition(fault, "after-target-sync"); e != nil {
+			return e
+		}
+		if e = checkFolderName(ctx, r.media, v.folder); e != nil {
+			return hold("folder-name-ambiguous")
+		}
+		if e = tripAcquisition(fault, "before-archive-commit"); e != nil {
+			return e
+		}
+		e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format=?,tag_status=?,raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='verified',error_code=NULL WHERE episode_id=? AND phase='prepared' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0 AND p.held_reason IS NULL)`, v.format, v.tag, v.raw, v.size, v.hash, v.episode, v.source, v.generation)); e != nil {
+				return e
+			}
+			return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='published_cleanup',final_mount=?,final_device=?,final_inode=? WHERE txn_id=? AND kind='acquire' AND phase='prepared'`, v.stageID.mount, v.stageID.device, v.stageID.inode, id))
+		})
+		if e != nil {
+			return e
+		}
+		if e = tripAcquisition(fault, "after-archive-commit"); e != nil {
+			return e
+		}
+	}
+	// Re-open after commit to prove current alias ownership. Never unlink stage
+	// on a merely matching filename; final inode is never touched.
+	if stage != nil {
+		cur, e := inspectIntentFile(r.staging, v.stage)
+		if e != nil || !valid(cur, 2) {
+			cur.close()
+			return hold("cleanup-stage-uncertain")
+		}
+		cur.close()
+		if e = tripAcquisition(fault, "before-stage-unlink"); e != nil {
+			return e
+		}
+		if unix.Unlinkat(int(r.staging.Fd()), v.stage, 0) != nil {
+			return hold("cleanup-unlink-failed")
+		}
+		if e = tripAcquisition(fault, "after-stage-unlink"); e != nil {
+			return e
+		}
+	}
+	if e = tripAcquisition(fault, "before-stage-sync"); e != nil {
+		return e
+	}
+	if r.staging.Sync() != nil {
+		return errAcquisitionHeld
+	}
+	if e = tripAcquisition(fault, "after-stage-sync"); e != nil {
+		return e
+	}
+	if e = tripAcquisition(fault, "before-cleanup-commit"); e != nil {
+		return e
+	}
+	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='acquire' AND phase='published_cleanup' AND held_reason IS NULL`, id))
+	})
+	if e != nil {
+		return e
+	}
+	return tripAcquisition(fault, "after-cleanup-commit")
+}
+
+// Recover in bounded pages, before scheduling. Holds remain durable and do not
+// prevent unrelated episodes from being examined. Repair intents are routed
+// to their own recovery protocol, never treated as acquisitions.
+func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
+	cursor := ""
+	for {
+		type entry struct{ id, kind, phase, hold string }
+		var page []entry
+		err := r.catalogue.read(ctx, func(c *sql.Conn) error {
+			rows, e := c.QueryContext(ctx, `SELECT txn_id,kind,phase,coalesce(held_reason,'') FROM intents WHERE txn_id>? ORDER BY txn_id LIMIT 64`, cursor)
+			if e != nil {
+				return e
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var v entry
+				if e = rows.Scan(&v.id, &v.kind, &v.phase, &v.hold); e != nil {
+					return e
+				}
+				page = append(page, v)
+			}
+			return rows.Err()
+		})
+		if err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return inventoryStagingHolds(ctx, r)
+		}
+		for _, v := range page {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			cursor = v.id
+			if v.hold != "" {
+				continue
+			}
+			if v.kind == "repair" {
+				err = recoverRepair(ctx, r, v.id)
+				if err != nil {
+					if !errors.Is(err, errRepairHeld) {
+						return err
+					}
+					current, e := loadRepair(ctx, r.catalogue, v.id)
+					if e != nil || current.hold == "" {
+						return err
+					}
+				}
+				continue
+			}
+			if err = finishAcquisition(ctx, r, v.id, nil); err != nil {
+				if !errors.Is(err, errAcquisitionHeld) {
+					return err
+				}
+				// Distinguish recorded holds from transient sync/IO failures.
+				current, e := loadAcquisitionIntent(ctx, r.catalogue, v.id)
+				if e != nil || current.hold == "" {
+					return err
+				}
+			}
+		}
+	}
+}
+
+// Raw scratch has its own durable physical identity. A crash between the
+// exclusive creation and the recording transaction leaves an unknown file,
+// which is deliberately held rather than unlinked.
+func createAcquisitionRaw(ctx context.Context, r *archiveRoots, id string) (*os.File, error) {
+	return createAcquisitionRawWithFault(ctx, r, id, nil)
+}
+func scratchPhase(v acquisitionIntent) bool {
+	return v.kind == "acquire" && v.phase == "acquiring" || v.kind == "repair" && v.phase == "repair_preview"
+}
+
+func createAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) (*os.File, error) {
+	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
+	if e != nil || !scratchPhase(v) || v.hold != "" || v.rawID.inode != "" {
+		return nil, errAcquisitionHeld
+	}
+	name := id + ".raw"
+	if e = tripAcquisition(fault, "before-raw-create"); e != nil {
+		return nil, e
+	}
+	f, e := openRegularAt(r.staging, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0600)
+	if e != nil {
+		return nil, errAcquisitionHeld
+	}
+	fail := func(e error) (*os.File, error) { _ = f.Close(); return nil, e }
+	if e = tripAcquisition(fault, "after-raw-create"); e != nil {
+		return fail(e)
+	}
+	st, e := inspectIntentFile(r.staging, name)
+	if e != nil || st == nil {
+		return fail(errAcquisitionHeld)
+	}
+	defer st.close()
+	a, e := f.Stat()
+	b, eb := st.file.Stat()
+	if e != nil || eb != nil || !os.SameFile(a, b) || st.links != 1 || st.mode != 0600 {
+		return fail(errAcquisitionHeld)
+	}
+	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET raw_mount=?,raw_device=?,raw_inode=? WHERE txn_id=? AND ((kind='acquire' AND phase='acquiring') OR (kind='repair' AND phase='repair_preview' AND repair_source_kind='upstream')) AND raw_inode IS NULL AND held_reason IS NULL`, st.id.mount, st.id.device, st.id.inode, id)); e != nil {
+			return e
+		}
+		return tripAcquisition(fault, "before-raw-record-commit")
+	}); e != nil {
+		return fail(e)
+	}
+	if e = tripAcquisition(fault, "after-raw-record-commit"); e != nil {
+		return fail(e)
+	}
+	return f, nil
+}
+func removeAcquisitionRaw(r *archiveRoots, v acquisitionIntent) error {
+	return removeAcquisitionRawWithFault(r, v, nil)
+}
+func removeAcquisitionRawWithFault(r *archiveRoots, v acquisitionIntent, fault acquisitionFault) error {
+	name := v.id + ".raw"
+	f, e := inspectIntentFile(r.staging, name)
+	if e != nil {
+		return errAcquisitionHeld
+	}
+	defer f.close()
+	if f != nil {
+		if !f.matches(v.rawID) || f.links != 1 || f.mode != 0600 {
+			return errAcquisitionHeld
+		}
+		if e = tripAcquisition(fault, "before-raw-unlink"); e != nil {
+			return e
+		}
+		if unix.Unlinkat(int(r.staging.Fd()), name, 0) != nil {
+			return errAcquisitionHeld
+		}
+		if e = tripAcquisition(fault, "after-raw-unlink"); e != nil {
+			return e
+		}
+	}
+	if r.staging.Sync() != nil {
+		return errAcquisitionHeld
+	}
+	return tripAcquisition(fault, "after-raw-dir-sync")
+}
+func clearAcquisitionRaw(ctx context.Context, r *archiveRoots, id string) error {
+	return clearAcquisitionRawWithFault(ctx, r, id, nil)
+}
+func clearAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) error {
+	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
+	if e != nil || (v.kind != "acquire" || v.phase != "acquiring") || v.hold != "" {
+		return errAcquisitionHeld
+	}
+	if e = removeAcquisitionRawWithFault(r, v, fault); e != nil {
+		return e
+	}
+	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET raw_mount=NULL,raw_device=NULL,raw_inode=NULL WHERE txn_id=? AND kind='acquire' AND phase='acquiring'`, id)); e != nil {
+			return e
+		}
+		return tripAcquisition(fault, "before-raw-clear-commit")
+	})
+	if e != nil {
+		return e
+	}
+	return tripAcquisition(fault, "after-raw-clear-commit")
+}
+
+// Inventory unknown scratch after intent reconciliation. Keep evidence even
+// if the file later disappears; names and inode values never leave config.
+func inventoryStagingHolds(ctx context.Context, r *archiveRoots) error {
+	d, e := openArchiveDir(anchorDir(r.staging))
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	entries, e := d.ReadDir(maxDirectoryEntries + 1)
+	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
+		return errBudget
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	known := map[string]intentIdentity{}
+	recorded := map[string]bool{}
+	e = r.catalogue.read(ctx, func(conn *sql.Conn) error {
+		rows, e := conn.QueryContext(ctx, `SELECT staged_basename,coalesce(stage_mount,''),coalesce(stage_device,''),coalesce(stage_inode,''),txn_id,coalesce(raw_mount,''),coalesce(raw_device,''),coalesce(raw_inode,''),kind,phase,coalesce(repair_mode,''),coalesce(old_mount,''),coalesce(old_device,''),coalesce(old_inode,'') FROM intents LIMIT ?`, maxDirectoryEntries+1)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		n := 0
+		for rows.Next() {
+			n++
+			if n > maxDirectoryEntries {
+				return errBudget
+			}
+			var name, id, kind, phase, mode string
+			var stage, raw, old intentIdentity
+			if e = rows.Scan(&name, &stage.mount, &stage.device, &stage.inode, &id, &raw.mount, &raw.device, &raw.inode, &kind, &phase, &mode, &old.mount, &old.device, &old.inode); e != nil {
+				return e
+			}
+			if kind == "repair" && repairDamaged(mode) && (phase == "repair_exchanged" || phase == "published_cleanup") {
+				stage = old
+			}
+			if stage.inode != "" {
+				known[name] = stage
+			}
+			if raw.inode != "" {
+				known[id+".raw"] = raw
+			}
+		}
+		if e = rows.Err(); e != nil {
+			return e
+		}
+		if e = rows.Close(); e != nil {
+			return e
+		}
+		rows, e = conn.QueryContext(ctx, `SELECT basename FROM staging_holds LIMIT ?`, maxDirectoryEntries+1)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			if e = rows.Scan(&name); e != nil {
+				return e
+			}
+			recorded[name] = true
+			if len(recorded) > maxDirectoryEntries {
+				return errBudget
+			}
+		}
+		return rows.Err()
+	})
+	if e != nil {
+		return e
+	}
+	var unknown []string
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		name := entry.Name()
+		if !safeComponent(name) || !utf8.ValidString(name) {
+			return errUnsafePath
+		}
+		if recorded[name] {
+			continue
+		}
+		if id, ok := known[name]; ok {
+			f, e := inspectIntentFile(r.staging, name)
+			matches := e == nil && f.matches(id)
+			f.close()
+			if matches {
+				continue
+			}
+		}
+		unknown = append(unknown, name)
+	}
+	if len(recorded)+len(unknown) > 0 {
+		slog.Warn("unknown staging evidence held", "count", len(recorded)+len(unknown))
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	if len(recorded)+len(unknown) > maxDirectoryEntries {
+		return errBudget
+	}
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		for _, name := range unknown {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO staging_holds VALUES(?,'unknown-scratch') ON CONFLICT DO NOTHING`, name); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+}

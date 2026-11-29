@@ -2,7 +2,7 @@
 # Rebuild the official pinned builder with only the exact Alpine fixes.
 # Acquire signed files in a network-enabled step; install offline.
 set -eu
-dir=/tmp/podstash-builder-apks
+dir=/tmp/podcairn-builder-apks
 test "$(cut -d. -f1,2 /etc/alpine-release)" = 3.24
 arch=$(apk --print-arch)
 case "$arch" in

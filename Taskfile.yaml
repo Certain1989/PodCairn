@@ -1,8 +1,8 @@
 version: "3"
 
 vars:
-  BINARY: podstash
-  IMAGE: podstash
+  BINARY: podcairn
+  IMAGE: podcairn
   VERSION:
     sh: git describe --tags --always --dirty 2>/dev/null || echo "dev"
 

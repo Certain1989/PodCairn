@@ -2,22 +2,23 @@ package main
 
 import (
 	"fmt"
-	"github.com/lucasroesler/podstash/pkg/podstash"
+	"github.com/Certain1989/PodCairn/pkg/podcairn"
 	"os"
 )
 
 func main() {
-	if len(os.Args) > 1 {
-		cfg := podstash.LoadConfig()
+	initIfEmpty := len(os.Args) == 2 && os.Args[1] == "--init-if-empty"
+	if len(os.Args) > 1 && !initIfEmpty {
+		cfg := podcairn.LoadConfig()
 		var offlineErr error
 		offline := true
 		switch {
 		case len(os.Args) == 3 && os.Args[1] == "backup":
-			offlineErr = podstash.BackupArchive(cfg, os.Args[2])
+			offlineErr = podcairn.BackupArchive(cfg, os.Args[2])
 		case len(os.Args) == 3 && os.Args[1] == "restore":
-			offlineErr = podstash.RestoreArchive(cfg, os.Args[2])
+			offlineErr = podcairn.RestoreArchive(cfg, os.Args[2])
 		case len(os.Args) == 3 && os.Args[1] == "restore-logical":
-			offlineErr = podstash.RestoreLogicalArchive(cfg, os.Args[2])
+			offlineErr = podcairn.RestoreLogicalArchive(cfg, os.Args[2])
 		default:
 			offline = false
 		}
@@ -30,7 +31,7 @@ func main() {
 		}
 
 		if len(os.Args) == 2 && os.Args[1] == "init-archive" {
-			id, err := podstash.InitializeArchive(podstash.LoadConfig())
+			id, err := podcairn.InitializeArchive(cfg)
 			if err == nil {
 				fmt.Println(id)
 				return
@@ -39,28 +40,32 @@ func main() {
 			os.Exit(1)
 		}
 		if len(os.Args) == 2 && os.Args[1] == "configure" {
-			if podstash.ConfigureArchive(podstash.LoadConfig()) == nil {
+			if podcairn.ConfigureArchive(cfg) == nil {
 				return
 			}
 			fmt.Fprintln(os.Stderr, "archive settings not confirmed")
 			os.Exit(1)
 		}
 		if os.Args[1] == "manage" && (len(os.Args) == 2 || len(os.Args) == 3 && os.Args[2] == "import") {
-			if podstash.RunLocal(podstash.LoadConfig(), len(os.Args) == 3, os.Stdin, os.Stdout) == nil {
+			if podcairn.RunLocal(cfg, len(os.Args) == 3, os.Stdin, os.Stdout) == nil {
 				return
 			}
 			fmt.Fprintln(os.Stderr, "local management incomplete; archive preserved or held")
 			os.Exit(1)
 		}
-		if len(os.Args) == 3 && os.Args[1] == "set-password" && podstash.SetPasswordFile(os.Args[2], os.Stdin) == nil {
+		if len(os.Args) == 3 && os.Args[1] == "set-password" && podcairn.SetPasswordFile(os.Args[2], os.Stdin) == nil {
 			return
 		}
 		fmt.Fprintln(os.Stderr, "password setup failed or invalid command")
 		os.Exit(1)
 	}
-	cfg := podstash.LoadConfig()
-	if err := podstash.Run(cfg); err != nil {
-		fmt.Fprintln(os.Stderr, "podstash startup or shutdown failed")
+	cfg := podcairn.LoadConfig()
+	run := podcairn.Run
+	if initIfEmpty {
+		run = podcairn.RunWithInitialization
+	}
+	if err := run(cfg); err != nil {
+		fmt.Fprintln(os.Stderr, podcairn.StartupDiagnostic(err))
 		os.Exit(1)
 	}
 }

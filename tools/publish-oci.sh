@@ -37,7 +37,7 @@ if [[ $mode == verify ]]; then
 fi
 [[ $# == 6 && -t 0 && -t 1 ]] || fail "publication requires an interactive owner session and version tag"
 tag=$6
-scan_dir=${PODSTASH_RELEASE_SCAN_DIR:?set directory containing owner-verified exact CI scan receipts}
+scan_dir=${PODCAIRN_RELEASE_SCAN_DIR:?set directory containing owner-verified exact CI scan receipts}
 mkdir "$work/scans"
 for arch in amd64 arm64; do
     cp -- "$scan_dir/$arch.json" "$work/scans/$arch.json"
@@ -59,14 +59,14 @@ fi
 git merge-base --is-ancestor "$revision" "$main" || fail "candidate is not integrated into live main (fetch first if needed)"
 }
 check_refs
-auth=${PODSTASH_RELEASE_AUTHFILE:?set a restricted owner-provisioned registry auth file}
+auth=${PODCAIRN_RELEASE_AUTHFILE:?set a restricted owner-provisioned registry auth file}
 [[ -f $auth && ! -L $auth && $(stat -c %u "$auth") == "$(id -u)" && $(stat -c %a "$auth") =~ ^(400|600)$ ]] || fail "auth file must be owner-only"
 auth=$(realpath -- "$auth")
 checkout=$(realpath -- "$(git rev-parse --show-toplevel)")
 case "$auth" in "$checkout"|"$checkout"/*) fail "auth file must be outside checkout";; esac
 # Serialize publishers sharing this checkout. Other hosts must be excluded
 # operationally; the registry does not offer atomic tag reservation.
-lock=$(git rev-parse --git-common-dir)/podstash-publish.lock
+lock=$(git rev-parse --git-common-dir)/podcairn-publish.lock
 exec 9>"$lock"
 flock -n 9 || fail "another local publisher holds the lock"
 target=${origin#https://github.com/}

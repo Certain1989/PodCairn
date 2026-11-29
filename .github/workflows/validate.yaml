@@ -38,7 +38,7 @@ jobs:
           go mod verify
           go list -m all
           go mod graph
-          printf '%s\n' '91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41  pkg/podstash/static/oat.min.css' '1b2fca2d30c604a4694cae21b9ac56551a260bb2728385c7fdeae76a03b49efc  pkg/podstash/static/oat.min.js' | sha256sum -c -
+          printf '%s\n' '91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41  pkg/podcairn/static/oat.min.css' '1b2fca2d30c604a4694cae21b9ac56551a260bb2728385c7fdeae76a03b49efc  pkg/podcairn/static/oat.min.js' | sha256sum -c -
       - name: Format and vet
         run: |
           test -z "$(gofmt -l .)"
@@ -47,13 +47,23 @@ jobs:
         run: |
           GOPROXY=off go test -count=1 -timeout=120s -coverprofile="$RUNNER_TEMP/coverage.out" ./...
           go tool cover -func="$RUNNER_TEMP/coverage.out"
-          GOPROXY=off go test -race -count=1 -timeout=120s ./...
+          # Race instrumentation of the embedded SQLite engine makes repeated
+          # archive initialization and recovery fixtures substantially slower.
+          # Keep the suite bounded without skipping any regression tests.
+          GOPROXY=off go test -race -count=1 -timeout=600s ./...
+      - name: Real browser management forms
+        run: |
+          set -euo pipefail
+          export BROWSER_BIN="$(command -v google-chrome || command -v chromium)"
+          "$BROWSER_BIN" --version
+          node --version
+          GOPROXY=off go test -tags=browser -run '^TestRealBrowserForms$' -count=1 -timeout=120s ./pkg/podcairn
       - name: Static builds
         run: |
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOPROXY=off go build -trimpath -o "$RUNNER_TEMP/podstash-$arch" .
-            go version -m "$RUNNER_TEMP/podstash-$arch"
-            sha256sum "$RUNNER_TEMP/podstash-$arch"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOPROXY=off go build -trimpath -o "$RUNNER_TEMP/podcairn-$arch" .
+            go version -m "$RUNNER_TEMP/podcairn-$arch"
+            sha256sum "$RUNNER_TEMP/podcairn-$arch"
           done
           git diff --exit-code
       - name: Scan source and binaries with pinned Go scanner
@@ -68,7 +78,7 @@ jobs:
           rc=0
           GOPROXY=off "$scanner" ./... || rc=1
           for arch in amd64 arm64; do
-            "$scanner" -mode=binary "$RUNNER_TEMP/podstash-$arch" || rc=1
+            "$scanner" -mode=binary "$RUNNER_TEMP/podcairn-$arch" || rc=1
           done
           curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-after.json"
           cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
@@ -101,20 +111,20 @@ jobs:
           trap 'docker buildx rm candidate' EXIT
           mkdir "$RUNNER_TEMP/candidate"
           env -i PATH="$PATH" HOME="$HOME" BUILDX_GIT_CHECK_DIRTY=1 docker buildx build --builder candidate --platform linux/amd64,linux/arm64 --provenance=mode=min \
-            --tag podstash:candidate --label "org.opencontainers.image.revision=$revision" \
-            --output "type=oci,dest=$RUNNER_TEMP/candidate/podstash.oci.tar,compression=gzip" \
+            --tag podcairn:candidate --label "org.opencontainers.image.revision=$revision" \
+            --output "type=oci,dest=$RUNNER_TEMP/candidate/podcairn.oci.tar,compression=gzip" \
             --metadata-file "$RUNNER_TEMP/build-metadata.json" .
           index=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build-metadata.json")
           origin=$(git remote get-url origin)
-          python3 -B tools/inspect-oci.py "$RUNNER_TEMP/candidate/podstash.oci.tar" "$index" "$revision" --origin "${origin%.git}"
-          archive=$(sha256sum "$RUNNER_TEMP/candidate/podstash.oci.tar" | cut -d ' ' -f1)
-          bash tools/publish-oci.sh verify "$RUNNER_TEMP/candidate/podstash.oci.tar" "$archive" "$index" "$revision"
+          python3 -B tools/inspect-oci.py "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$index" "$revision" --origin "${origin%.git}"
+          archive=$(sha256sum "$RUNNER_TEMP/candidate/podcairn.oci.tar" | cut -d ' ' -f1)
+          bash tools/publish-oci.sh verify "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$archive" "$index" "$revision"
           printf 'revision=%s\nindex=%s\narchive-sha256=%s\n' "$revision" "$index" "$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
           name: candidate-oci-${{ steps.build.outputs.revision }}
-          path: ${{ runner.temp }}/candidate/podstash.oci.tar
+          path: ${{ runner.temp }}/candidate/podcairn.oci.tar
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -150,15 +160,15 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
-          echo "$ARCHIVE_SHA  $RUNNER_TEMP/candidate/podstash.oci.tar" | sha256sum -c -
+          echo "$ARCHIVE_SHA  $RUNNER_TEMP/candidate/podcairn.oci.tar" | sha256sum -c -
           origin=$(git remote get-url origin)
-          python3 -B tools/inspect-oci.py "$RUNNER_TEMP/candidate/podstash.oci.tar" "$INDEX" "$REVISION" --origin "${origin%.git}" --arch "$ARCH" --docker-tar "$RUNNER_TEMP/platform.tar" | tee "$RUNNER_TEMP/inspection.txt"
+          python3 -B tools/inspect-oci.py "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$INDEX" "$REVISION" --origin "${origin%.git}" --arch "$ARCH" --docker-tar "$RUNNER_TEMP/platform.tar" | tee "$RUNNER_TEMP/inspection.txt"
           expected=$(awk '/^expected loaded config / {print $4}' "$RUNNER_TEMP/inspection.txt")
           docker load -i "$RUNNER_TEMP/platform.tar"
-          docker image inspect --format '{{.Id}} {{.Architecture}} {{.Config.User}}' podstash:candidate
-          test "$(docker image inspect --format '{{.Id}}' podstash:candidate)" = "$expected"
-          test "$(docker image inspect --format '{{.Architecture}}' podstash:candidate)" = "$ARCH"
-          test "$(docker image inspect --format '{{.Config.User}}' podstash:candidate)" = nobody
+          docker image inspect --format '{{.Id}} {{.Architecture}} {{.Config.User}}' podcairn:candidate
+          test "$(docker image inspect --format '{{.Id}}' podcairn:candidate)" = "$expected"
+          test "$(docker image inspect --format '{{.Architecture}}' podcairn:candidate)" = "$ARCH"
+          test "$(docker image inspect --format '{{.Config.User}}' podcairn:candidate)" = nobody
       - name: Smoke in isolated network namespace
         run: |
           set -euo pipefail
@@ -171,25 +181,25 @@ jobs:
           base=(--network none --read-only --cap-drop ALL --security-opt no-new-privileges)
           opts=("${base[@]}" --mount "type=bind,src=$root/config,dst=/config" --mount "type=bind,src=$root/media,dst=/media")
           # Normal startup is never provisioning, even in headless mode.
-          if docker run --rm "${opts[@]}" podstash:candidate; then exit 1; fi
-          sudo test ! -e "$root/config/podstash.sqlite"
-          if docker run --rm "${base[@]}" --mount "type=bind,src=$root/config,dst=/config" -e MANAGEMENT_MODE=headless podstash:candidate init-archive; then exit 1; fi
-          if docker run --rm "${base[@]}" --mount "type=bind,src=$root/config,dst=/config" --mount "type=bind,src=$root/config,dst=/media" -e MANAGEMENT_MODE=headless podstash:candidate init-archive; then exit 1; fi
-          root_id=$(docker run --rm "${opts[@]}" -e MANAGEMENT_MODE=headless podstash:candidate init-archive)
+          if docker run --rm "${opts[@]}" podcairn:candidate; then exit 1; fi
+          sudo test ! -e "$root/config/podcairn.sqlite"
+          if docker run --rm "${base[@]}" --mount "type=bind,src=$root/config,dst=/config" -e MANAGEMENT_MODE=headless podcairn:candidate init-archive; then exit 1; fi
+          if docker run --rm "${base[@]}" --mount "type=bind,src=$root/config,dst=/config" --mount "type=bind,src=$root/config,dst=/media" -e MANAGEMENT_MODE=headless podcairn:candidate init-archive; then exit 1; fi
+          root_id=$(docker run --rm "${opts[@]}" -e MANAGEMENT_MODE=headless podcairn:candidate init-archive)
           [[ "$root_id" =~ ^[0-9a-f]{32}$ ]]
-          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${base[@]}" --mount "type=bind,src=$root/config,dst=/config" --mount "type=bind,src=$root/other,dst=/media" podstash:candidate manage; then exit 1; fi
-          test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" podstash:candidate manage)" = '[]'
+          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${base[@]}" --mount "type=bind,src=$root/config,dst=/config" --mount "type=bind,src=$root/other,dst=/media" podcairn:candidate manage; then exit 1; fi
+          test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" podcairn:candidate manage)" = '[]'
           # Ephemeral synthetic password, stdin only; never echo or store plaintext.
           password=$(openssl rand -hex 24)
-          printf '%s\n' "$password" | docker run --rm -i "${opts[@]}" podstash:candidate set-password /config/auth.hash
+          printf '%s\n' "$password" | docker run --rm -i "${opts[@]}" podcairn:candidate set-password /config/auth.hash
           docker run --rm "${opts[@]}" -e MANAGEMENT_MODE=basic -e LISTEN_ADDR=127.0.0.1:8080 \
-            -e AUTH_USER=synthetic -e AUTH_HASH_FILE=/config/auth.hash -e PUBLIC_ORIGIN=https://podstash.invalid \
-            -e TRUSTED_PROXY_IP=127.0.0.1 podstash:candidate configure
-          cid=$(docker run -d "${opts[@]}" podstash:candidate)
+            -e AUTH_USER=synthetic -e AUTH_HASH_FILE=/config/auth.hash -e PUBLIC_ORIGIN=https://podcairn.invalid \
+            -e TRUSTED_PROXY_IP=127.0.0.1 podcairn:candidate configure
+          cid=$(docker run -d "${opts[@]}" podcairn:candidate)
           pid=$(docker inspect --format '{{.State.Pid}}' "$cid")
           test "$pid" -gt 0
           test "$(sudo awk '/^Uid:/ {print $2}' "/proc/$pid/status")" = 65534
-          proxy=(-H 'Host: podstash.invalid' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 192.0.2.1')
+          proxy=(-H 'Host: podcairn.invalid' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 192.0.2.1')
           url=http://127.0.0.1:8080/healthz
           for attempt in $(seq 1 20); do
             code=$(sudo nsenter --target "$pid" --net curl --silent --max-time 2 -o /dev/null -w '%{http_code}' "${proxy[@]}" "$url" || true)
@@ -197,14 +207,183 @@ jobs:
             sleep 1
           done
           test "$code" = 401
-          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" podstash:candidate manage; then exit 1; fi
-          test "$(sudo nsenter --target "$pid" --net curl --silent --max-time 2 -o /dev/null -w '%{http_code}' -H 'Host: podstash.invalid' "$url")" = 403
+          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" podcairn:candidate manage; then exit 1; fi
+          test "$(sudo nsenter --target "$pid" --net curl --silent --max-time 2 -o /dev/null -w '%{http_code}' -H 'Host: podcairn.invalid' "$url")" = 403
           # curl reads the synthetic Basic credential from stdin, not argv.
           body=$(printf 'user = "synthetic:%s"\n' "$password" | sudo nsenter --target "$pid" --net curl --config - --silent --fail --max-time 5 "${proxy[@]}" "$url")
           unset password
           test "$body" = '{"status":"ok"}'
           docker stop --time 15 "$cid" >/dev/null
           test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+          docker rm "$cid" >/dev/null
+          cid=""
+
+          # Explicit opt-in startup uses the same mounted-root qualification,
+          # retains the writer locks, and never resets a provisioned archive.
+          sudo mkdir "$root/auto-config" "$root/auto-media"
+          sudo chown 65534:65534 "$root/auto-config" "$root/auto-media"
+          sudo chmod 0700 "$root/auto-config" "$root/auto-media"
+          auto=("${base[@]}" --mount "type=bind,src=$root/auto-config,dst=/config" --mount "type=bind,src=$root/auto-media,dst=/media")
+          if docker run --rm "${auto[@]}" -e MANAGEMENT_MODE=headless podcairn:candidate; then exit 1; fi
+          if docker run --rm "${base[@]}" --mount "type=bind,src=$root/auto-config,dst=/config" -e MANAGEMENT_MODE=headless podcairn:candidate --init-if-empty; then exit 1; fi
+          if docker run --rm "${base[@]}" --mount "type=bind,src=$root/auto-config,dst=/config" --mount "type=bind,src=$root/auto-config,dst=/media" -e MANAGEMENT_MODE=headless podcairn:candidate --init-if-empty; then exit 1; fi
+          sudo test -z "$(sudo ls -A "$root/auto-config")"
+          sudo test -z "$(sudo ls -A "$root/auto-media")"
+          wait_worker() {
+            for attempt in $(seq 1 20); do
+              if docker logs "$cid" 2>&1 | grep -F 'archive worker started' >/dev/null; then
+                test "$(docker inspect --format '{{.State.Running}}' "$cid")" = true
+                return
+              fi
+              test "$(docker inspect --format '{{.State.Running}}' "$cid")" = true || return 1
+              sleep 1
+            done
+            return 1
+          }
+          cid=$(docker run -d "${auto[@]}" -e MANAGEMENT_MODE=headless podcairn:candidate --init-if-empty)
+          wait_worker
+          auto_id=$(sudo cat "$root/auto-media/.podcairn-private/archive-id")
+          [[ "$auto_id" =~ ^[0-9a-f]{32}$ ]]
+          settings=$(sudo sha256sum "$root/auto-config/config.json")
+          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${auto[@]}" podcairn:candidate manage; then exit 1; fi
+          docker stop --time 15 "$cid" >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+          docker rm "$cid" >/dev/null
+          cid=""
+          # Recreating the container with changed env must preserve saved settings.
+          cid=$(docker run -d "${auto[@]}" -e MANAGEMENT_MODE=basic -e POLL_INTERVAL=120m podcairn:candidate --init-if-empty)
+          wait_worker
+          test "$(sudo cat "$root/auto-media/.podcairn-private/archive-id")" = "$auto_id"
+          test "$(sudo sha256sum "$root/auto-config/config.json")" = "$settings"
+          docker stop --time 15 "$cid" >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
+          docker rm "$cid" >/dev/null
+          cid=""
+          if docker run --rm "${base[@]}" --mount "type=bind,src=$root/auto-config,dst=/config" --mount "type=bind,src=$root/other,dst=/media" -e MANAGEMENT_MODE=headless podcairn:candidate --init-if-empty; then exit 1; fi
+          sudo test -z "$(sudo ls -A "$root/other")"
+          test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${auto[@]}" podcairn:candidate manage)" = '[]'
+
+      - name: Verify Docker DNS proxy trust, revocation and Basic Auth environment provisioning
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/proxy.XXXXXX")
+          network="podcairn-proxy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          target=""; peer=""; next=""
+          cleanup() {
+            for id in "$target" "$peer" "$next"; do
+              if [ -n "$id" ]; then docker rm -f "$id" >/dev/null || true; fi
+            done
+            docker network rm "$network" >/dev/null || true
+            sudo rm -rf -- "$root"
+          }
+          trap cleanup EXIT
+          docker network create --internal "$network" >/dev/null
+          for role in target peer next basic; do
+            sudo mkdir "$root/$role-config" "$root/$role-media"
+            sudo chown 65534:65534 "$root/$role-config" "$root/$role-media"
+            sudo chmod 0700 "$root/$role-config" "$root/$role-media"
+          done
+          base=(--network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges)
+          target=$(docker run -d "${base[@]}" --mount "type=bind,src=$root/target-config,dst=/config" --mount "type=bind,src=$root/target-media,dst=/media" \
+            -e MANAGEMENT_MODE=external -e LISTEN_ADDR=0.0.0.0:8080 -e PUBLIC_ORIGIN=https://podcairn.invalid \
+            -e AUTH_USER=synthetic -e TRUSTED_PROXY_HOST=synthetic-proxy podcairn:candidate --init-if-empty)
+          addr() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
+          request_code() {
+            local pid
+            pid=$(docker inspect --format '{{.State.Pid}}' "$1")
+            sudo nsenter --target "$pid" --net curl --noproxy '*' --silent --max-time 2 -o /dev/null -w '%{http_code}' \
+              -H 'Host: podcairn.invalid' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 192.0.2.1' \
+              -H 'X-PodCairn-User: synthetic' "http://$(addr "$target"):8080/healthz"
+          }
+          wait_code() {
+            local code
+            for attempt in $(seq 1 20); do
+              code=$(request_code "$1" || true)
+              if [ "$code" = "$2" ]; then return 0; fi
+              sleep 1
+            done
+            echo "Unexpected synthetic proxy response: $code, expected $2" >&2
+            return 1
+          }
+          # Even correct forged headers are denied before the proxy exists.
+          wait_code "$target" 403
+          peer=$(docker run -d "${base[@]}" --network-alias synthetic-proxy \
+            --mount "type=bind,src=$root/peer-config,dst=/config" --mount "type=bind,src=$root/peer-media,dst=/media" \
+            -e MANAGEMENT_MODE=headless podcairn:candidate --init-if-empty)
+          wait_code "$peer" 200
+          test "$(request_code "$target")" = 403
+          # Withdraw the trusted alias, but keep the old peer on the network.
+          docker network disconnect "$network" "$peer"
+          docker network connect "$network" "$peer"
+          wait_code "$peer" 403
+          # The replacement uses the same trusted DNS name and a different
+          # currently assigned address. Old peers must remain unauthorized.
+          next=$(docker run -d "${base[@]}" --network-alias synthetic-proxy \
+            --mount "type=bind,src=$root/next-config,dst=/config" --mount "type=bind,src=$root/next-media,dst=/media" \
+            -e MANAGEMENT_MODE=headless podcairn:candidate --init-if-empty)
+          test "$(addr "$next")" != "$(addr "$peer")"
+          wait_code "$next" 200
+          test "$(request_code "$peer")" = 403
+          test "$(request_code "$target")" = 403
+          docker stop --time 15 "$target" >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$target")" = 0
+          docker rm "$target" >/dev/null
+          target=""
+          # Synthetic credentials only. The Basic Auth archive needs no hash
+          # file or preliminary command; changing the runtime password on
+          # recreation must not rewrite the saved config or archive binding.
+          basic=("${base[@]}" --mount "type=bind,src=$root/basic-config,dst=/config" --mount "type=bind,src=$root/basic-media,dst=/media" \
+            -e MANAGEMENT_MODE=basic -e LISTEN_ADDR=0.0.0.0:8080 -e PUBLIC_ORIGIN=https://podcairn.invalid \
+            -e AUTH_USER=synthetic -e TRUSTED_PROXY_HOST=synthetic-proxy)
+          if docker run --rm "${basic[@]}" podcairn:candidate --init-if-empty; then exit 1; fi
+          sudo test -z "$(sudo ls -A "$root/basic-config")"
+          sudo test -z "$(sudo ls -A "$root/basic-media")"
+          # Deterministically invalid management settings must fail before
+          # provisioning either root, not leave an unusable saved archive.
+          if docker run --rm "${basic[@]}" -e AUTH_PASSWORD=synthetic-password-first -e LISTEN_ADDR=0.0.0.0:65536 podcairn:candidate --init-if-empty; then exit 1; fi
+          sudo test -z "$(sudo ls -A "$root/basic-config")"
+          sudo test -z "$(sudo ls -A "$root/basic-media")"
+          if docker run --rm "${basic[@]}" -e AUTH_PASSWORD=synthetic-password-first -e TRUSTED_PROXY_HOST= -e TLS_CERT_FILE=/missing-cert.pem -e TLS_KEY_FILE=/missing-key.pem podcairn:candidate --init-if-empty; then exit 1; fi
+          sudo test -z "$(sudo ls -A "$root/basic-config")"
+          sudo test -z "$(sudo ls -A "$root/basic-media")"
+          target=$(docker run -d "${basic[@]}" -e AUTH_PASSWORD=synthetic-password-first podcairn:candidate --init-if-empty)
+          basic_code() {
+            local pid
+            pid=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$target")
+            sudo nsenter --target "$(docker inspect --format '{{.State.Pid}}' "$1")" --net curl --noproxy '*' --silent --max-time 3 -o /dev/null -w '%{http_code}' \
+              -H 'Host: podcairn.invalid' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 192.0.2.1' \
+              -u "synthetic:$2" "http://$pid:8080/healthz"
+          }
+          wait_basic() {
+            local code
+            for attempt in $(seq 1 20); do
+              code=$(basic_code "$1" "$2" || true)
+              if [ "$code" = "$3" ]; then return 0; fi
+              sleep 1
+            done
+            echo "Unexpected synthetic Basic Auth response: $code, expected $3" >&2
+            return 1
+          }
+          wait_basic "$next" synthetic-password-first 200
+          test "$(basic_code "$peer" synthetic-password-first)" = 403
+          test "$(basic_code "$next" synthetic-password-wrong)" = 401
+          test "$(request_code "$next")" = 401
+          saved=$(sudo sha256sum "$root/basic-config/config.json" "$root/basic-media/.podcairn-private/archive-id")
+          if sudo grep -q 'synthetic-password-first' "$root/basic-config/config.json"; then exit 1; fi
+          if docker logs "$target" 2>&1 | grep 'synthetic-password-first'; then exit 1; fi
+          docker stop --time 15 "$target" >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$target")" = 0
+          docker rm "$target" >/dev/null
+          target=""
+          if docker run --rm "${basic[@]}" podcairn:candidate; then exit 1; fi
+          target=$(docker run -d "${basic[@]}" -e AUTH_PASSWORD=synthetic-password-second podcairn:candidate)
+          wait_basic "$next" synthetic-password-second 200
+          test "$(basic_code "$next" synthetic-password-first)" = 401
+          test "$saved" = "$(sudo sha256sum "$root/basic-config/config.json" "$root/basic-media/.podcairn-private/archive-id")"
+          if sudo grep -q 'synthetic-password-second' "$root/basic-config/config.json"; then exit 1; fi
+          if docker logs "$target" 2>&1 | grep 'synthetic-password-second'; then exit 1; fi
+          docker stop --time 15 "$target" >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$target")" = 0
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -213,9 +392,9 @@ jobs:
       - name: Scan exact distributed executable
         run: |
           set -euo pipefail
-          cid=$(docker create podstash:candidate)
+          cid=$(docker create podcairn:candidate)
           trap 'docker rm "$cid" >/dev/null' EXIT
-          docker cp "$cid:/podstash" "$RUNNER_TEMP/distributed"
+          docker cp "$cid:/podcairn" "$RUNNER_TEMP/distributed"
           expected=$(awk -v arch="${{ matrix.arch }}" '$1==arch && $2=="manifest" {print $7}' "$RUNNER_TEMP/inspection.txt")
           test "sha256:$(sha256sum "$RUNNER_TEMP/distributed" | cut -d ' ' -f1)" = "$expected"
           sha256sum "$RUNNER_TEMP/distributed"
@@ -241,7 +420,7 @@ jobs:
           echo "$expected  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
           trivy="$RUNNER_TEMP/trivy"
-          builder=podstash:builder
+          builder=podcairn:builder
           docker buildx create --name patched-builder --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           trap 'docker buildx rm patched-builder' EXIT
           docker buildx build --builder patched-builder --platform "linux/$ARCH" --target builder-base --provenance=false --load --tag "$builder" .
@@ -250,7 +429,7 @@ jobs:
           "$trivy" image --download-db-only
           "$trivy" --version
           python3 -B tools/check-db-age.py "$HOME/.cache/trivy/db/metadata.json" UpdatedAt
-          for target in podstash:candidate "$builder"; do
+          for target in podcairn:candidate "$builder"; do
             "$trivy" image --image-src docker --skip-db-update --scanners vuln --format json --output "$RUNNER_TEMP/vulns.json" "$target"
             jq '[.Results[]? | {Target, Type, Vulnerabilities: [(.Vulnerabilities // [])[] | {VulnerabilityID,PkgName,InstalledVersion,FixedVersion,Severity}]}]' "$RUNNER_TEMP/vulns.json"
             jq -e '[.Results[]?.Vulnerabilities[]?] | length == 0' "$RUNNER_TEMP/vulns.json"

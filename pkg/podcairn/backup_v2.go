@@ -1,0 +1,719 @@
+package podcairn
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"golang.org/x/sys/unix"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const backupManifestName = "manifest.json"
+const logicalExportName = "catalogue.jsonl"
+const restoreMarker = ".restore-pending"
+
+type backupManifest struct {
+	Version            int                      `json:"version"`
+	Kind               string                   `json:"kind"`
+	ArchiveID          string                   `json:"archive_id"`
+	Trees              map[string]treeInventory `json:"trees"`
+	LogicalSHA256      string                   `json:"logical_sha256,omitempty"`
+	ConfigRoot         string                   `json:"config_root"`
+	ReferenceHashes    map[string]string        `json:"reference_hashes,omitempty"`
+	ExternalReferences []string                 `json:"external_references,omitempty"`
+}
+
+func privateOutput(dir *os.File, name string, write func(io.Writer) error) error {
+	f, e := openRegularAt(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
+	if e != nil {
+		return e
+	}
+	e = write(f)
+	return errors.Join(e, f.Sync(), f.Close(), dir.Sync())
+}
+func privateInput(dir *os.File, name string, max int64) ([]byte, error) {
+	f, e := openRegularAt(dir, name, unix.O_RDONLY, 0)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	if !privateRegular(f) {
+		return nil, errUnsafePath
+	}
+	return readBounded(f, max)
+}
+func externalRoot(path string, roots ...*os.File) (*os.File, error) {
+	d, e := openAbsoluteDir(path)
+	if e != nil {
+		return nil, e
+	}
+	fail := func() (*os.File, error) { d.Close(); return nil, errUnsafePath }
+	if !ownedPrivateDir(d) {
+		return fail()
+	}
+	// Reject same or overlapping directories, even through bind aliases.
+	id, e := mountIdentity(d)
+	if e != nil {
+		return fail()
+	}
+	ids := []uint64{id}
+	for _, r := range roots {
+		m, e := mountIdentity(r)
+		if e != nil {
+			return fail()
+		}
+		ids = append(ids, m)
+	}
+	sources, e := mountSources(ids...)
+	if e != nil {
+		return fail()
+	}
+	absolute := func(f *os.File) (string, error) { return os.Readlink(anchorDir(f)) }
+	p, e := absolute(d)
+	if e != nil {
+		return fail()
+	}
+	for i, r := range roots {
+		q, e := absolute(r)
+		if e != nil || pathWithin(p, q) || pathWithin(q, p) {
+			return fail()
+		}
+		a, b := sources[id], sources[ids[i+1]]
+		if a.device == b.device { // physical paths within underlying mount
+			// mount root plus relative path from the mount point is resolved below
+			pa, e := mountPhysicalPath(id, p)
+			pb, e2 := mountPhysicalPath(ids[i+1], q)
+			if e != nil || e2 != nil || pathWithin(pa, pb) || pathWithin(pb, pa) {
+				return fail()
+			}
+		}
+	}
+	return d, nil
+}
+func mountPhysicalPath(id uint64, path string) (string, error) {
+	data, e := os.ReadFile("/proc/self/mountinfo")
+	if e != nil || len(data) > 2<<20 {
+		return "", errUnsafePath
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 6 {
+			continue
+		}
+		v, _ := strconv.ParseUint(fields[0], 10, 64)
+		if v != id {
+			continue
+		}
+		unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+		root, point := unescape.Replace(fields[3]), unescape.Replace(fields[4])
+		if !pathWithin(point, path) {
+			return "", errUnsafePath
+		}
+		rel, e := filepath.Rel(point, path)
+		if e != nil {
+			return "", e
+		}
+		return filepath.Join(root, rel), nil
+	}
+	return "", errUnsafePath
+}
+func readBackup(ctx context.Context, d *os.File) (backupManifest, error) {
+	var m backupManifest
+	raw, e := privateInput(d, backupManifestName, 2*maxInventoryManifest)
+	if e != nil {
+		return m, e
+	}
+	if json.Unmarshal(raw, &m) != nil || m.Version != 1 || !filepath.IsAbs(m.ConfigRoot) || filepath.Clean(m.ConfigRoot) != m.ConfigRoot || m.Kind != "v2" || !validRootBinding(m.ArchiveID) {
+		return m, errCatalogue
+	}
+	names := []string{"config", "media"}
+	if len(m.Trees) != len(names) {
+		return m, errCatalogue
+	}
+	for _, name := range names {
+		want, ok := m.Trees[name]
+		if !ok {
+			return m, errCatalogue
+		}
+		child, e := openChildDir(d, name)
+		if e != nil {
+			return m, e
+		}
+		got, e := inventoryTree(ctx, child)
+		child.Close()
+		if e != nil || !samePortableInventory(want, got) {
+			return m, errCatalogue
+		}
+	}
+	return m, nil
+}
+
+// Reserve conservatively for allocated file blocks, directories, metadata,
+// and bounded export. Count aliases as full copies (overestimates space).
+func inventoryReservation(inv treeInventory) (int64, error) {
+	var total int64 = 64 << 20
+	for _, v := range inv.Entries {
+		if v.Size < 0 || v.Size > maxInventoryBytes || total > maxInventoryBytes-v.Size-8192 {
+			return 0, errBudget
+		}
+		total += v.Size + 8192
+	}
+	return total, nil
+}
+
+type backupContextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r backupContextReader) Read(p []byte) (int, error) {
+	if e := r.ctx.Err(); e != nil {
+		return 0, e
+	}
+	return r.r.Read(p)
+}
+
+type boundedCounter struct{ n, limit int64 }
+
+func (w *boundedCounter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.limit-w.n {
+		return 0, errBudget
+	}
+	w.n += int64(len(p))
+	return len(p), nil
+}
+func verifyLogicalEvidence(ctx context.Context, d *os.File, expected string) (int64, error) {
+	f, e := openRegularAt(d, logicalExportName, unix.O_RDONLY, 0)
+	if e != nil {
+		return 0, e
+	}
+	defer f.Close()
+	if !privateRegular(f) {
+		return 0, errUnsafePath
+	}
+	st, e := f.Stat()
+	if e != nil || st.Size() <= 0 || st.Size() > maxInventoryBytes {
+		return 0, errBudget
+	}
+	h := sha256.New()
+	n, e := io.Copy(h, io.LimitReader(backupContextReader{ctx, f}, maxInventoryBytes+1))
+	if e != nil || ctx.Err() != nil || n != st.Size() || fmt.Sprintf("%x", h.Sum(nil)) != expected {
+		return 0, errCatalogue
+	}
+	return n, nil
+}
+
+// External credentials are never copied implicitly. References inside the
+// original private config tree are mapped to its verified backup/restore copy.
+// Validate bounded exact contents, including TLS key permissions, before use.
+func referenceDigest(path string, secret bool) (string, error) {
+	d, e := openAbsoluteDir(filepath.Dir(path))
+	if e != nil {
+		return "", errManagementConfig
+	}
+	defer d.Close()
+	f, e := openRegularAt(d, filepath.Base(path), unix.O_RDONLY, 0)
+	if e != nil {
+		return "", errManagementConfig
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil || secret && st.Mode().Perm()&0077 != 0 {
+		return "", errManagementConfig
+	}
+	data, e := readBounded(f, 1<<20)
+	if e != nil {
+		return "", errManagementConfig
+	}
+	return catalogueDigest(data), nil
+}
+func mapBackupSettings(s archiveConfigFile, cfg Config, m backupManifest, configRoot string, compare bool) (archiveConfigFile, error) {
+	refs := []*string{&s.AuthHashFile, &s.TLSCertFile, &s.TLSKeyFile}
+	var external []string
+	hashes := map[string]string{}
+	for i, p := range refs {
+		if *p == "" {
+			continue
+		}
+		original := *p
+		if !filepath.IsAbs(original) || filepath.Clean(original) != original {
+			return s, errManagementConfig
+		}
+		if pathWithin(m.ConfigRoot, original) {
+			rel, e := filepath.Rel(m.ConfigRoot, original)
+			if e != nil || rel == "." {
+				return s, errManagementConfig
+			}
+			*p = filepath.Join(configRoot, rel)
+		} else {
+			external = append(external, original)
+		}
+		h, e := referenceDigest(*p, i != 1)
+		if e != nil {
+			return s, e
+		}
+		hashes[original] = h
+	}
+	if compare {
+		if !slices.Equal(external, m.ExternalReferences) || len(hashes) != len(m.ReferenceHashes) {
+			return s, errManagementConfig
+		}
+		for p, h := range hashes {
+			if m.ReferenceHashes[p] != h {
+				return s, errManagementConfig
+			}
+		}
+	}
+	settings, e := checkedSettings(s, cfg, m.ArchiveID)
+	if e != nil {
+		return s, e
+	}
+	if settings.TLSCertFile != "" || settings.TLSKeyFile != "" {
+		if _, e = tls.LoadX509KeyPair(settings.TLSCertFile, settings.TLSKeyFile); e != nil {
+			return s, errManagementConfig
+		}
+	}
+	return s, nil
+}
+func backupReferences(s archiveConfigFile, m *backupManifest) error {
+	m.ReferenceHashes = map[string]string{}
+	for i, p := range []string{s.AuthHashFile, s.TLSCertFile, s.TLSKeyFile} {
+		if p == "" {
+			continue
+		}
+		h, e := referenceDigest(p, i != 1)
+		if e != nil {
+			return e
+		}
+		m.ReferenceHashes[p] = h
+		if !pathWithin(m.ConfigRoot, p) {
+			m.ExternalReferences = append(m.ExternalReferences, p)
+		}
+	}
+	return nil
+}
+func readBackupSettings(d *os.File) (archiveConfigFile, error) {
+	var s archiveConfigFile
+	raw, e := privateInput(d, archiveConfigName, maxMetaJSON)
+	if e != nil || strictLegacyJSON(raw, &s) != nil {
+		return s, errManagementConfig
+	}
+	return s, nil
+}
+func preflightBackupConfig(ctx context.Context, d *os.File, cfg Config, m backupManifest) (archiveConfigFile, int64, error) {
+	var s archiveConfigFile
+	n, e := verifyLogicalEvidence(ctx, d, m.LogicalSHA256)
+	if e != nil {
+		return s, 0, e
+	}
+	c, e := openChildDir(d, "config")
+	if e != nil {
+		return s, 0, e
+	}
+	defer c.Close()
+	if pathExistsAt(c, catalogueName+"-journal") || pathExistsAt(c, catalogueName+"-wal") || pathExistsAt(c, catalogueName+"-shm") || pathExistsAt(c, restoreMarker) {
+		return s, 0, errCatalogue
+	}
+	// Open only the verified backup database read-only with no recovery
+	// journal permitted. A coherent backup must match its logical export.
+	f, e := openRegularAt(c, catalogueName, unix.O_RDONLY, 0)
+	if e != nil {
+		return s, 0, e
+	}
+	defer f.Close()
+	if !privateRegular(f) || !catalogueHeaderOK(f) {
+		return s, 0, errCatalogue
+	}
+	u := url.URL{Scheme: "file", Path: filepath.Join(anchorDir(c), catalogueName), RawQuery: "mode=ro&immutable=1"}
+	db, e := sql.Open("sqlite", u.String())
+	if e != nil {
+		return s, 0, errCatalogue
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if e = validateCatalogueQuery(ctx, db, m.ArchiveID, false, true); e != nil {
+		return s, 0, e
+	}
+	h := sha256.New()
+	counter := &boundedCounter{limit: n}
+	if e = exportLogicalQuery(ctx, db, io.MultiWriter(h, counter)); e != nil || counter.n != n || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
+		return s, 0, errCatalogue
+	}
+	// Validate the independently stored media binding before target creation.
+	media, e := openChildDir(d, "media")
+	if e != nil {
+		return s, 0, e
+	}
+	defer media.Close()
+	private, e := openChildDir(media, archivePrivate)
+	if e != nil {
+		return s, 0, e
+	}
+	defer private.Close()
+	id, e := readArchiveID(private)
+	if e != nil || id != m.ArchiveID {
+		return s, 0, errCatalogue
+	}
+
+	s, e = readBackupSettings(c)
+	if e != nil {
+		return s, 0, e
+	}
+	root, e := os.Readlink(anchorDir(c))
+	if e != nil {
+		return s, 0, e
+	}
+	_, e = mapBackupSettings(s, cfg, m, root, true)
+	return s, n, e
+}
+
+func backupArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, requireMount)
+	if e != nil {
+		return e
+	}
+	defer r.Close()
+	d, e := externalRoot(dir, r.config, r.media)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	if !emptyDir(d) {
+		return errOccupied
+	}
+	m := backupManifest{Version: 1, Kind: "v2", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
+	if _, e = readArchiveConfig(r, cfg); e != nil {
+		return e
+	}
+	settings, e := readBackupSettings(r.config)
+	if e != nil {
+		return e
+	}
+	if e = backupReferences(settings, &m); e != nil {
+		return e
+	}
+	if _, e = mapBackupSettings(settings, cfg, m, cfg.ConfigDir, true); e != nil {
+		return e
+	}
+	if e = r.catalogue.fullIntegrity(ctx); e != nil {
+		return e
+	}
+	// Measure exact export length before opening any destination file. Locks
+	// prevent a writer from changing the catalogue or either inventory.
+	count := &boundedCounter{limit: maxInventoryBytes}
+	h := sha256.New()
+	if e = exportLogical(ctx, r.catalogue, io.MultiWriter(count, h)); e != nil {
+		return e
+	}
+	m.LogicalSHA256 = fmt.Sprintf("%x", h.Sum(nil))
+	for name, root := range map[string]*os.File{"config": r.config, "media": r.media} {
+		inv, e := inventoryTree(ctx, root)
+		if e != nil {
+			return e
+		}
+		m.Trees[name] = inv
+	}
+	a, e := inventoryReservation(m.Trees["config"])
+	if e != nil {
+		return e
+	}
+	b, e := inventoryReservation(m.Trees["media"])
+	if e != nil {
+		return e
+	}
+	manifestBytes, e := json.Marshal(m)
+	if e != nil || len(manifestBytes)+1 > 2*maxInventoryManifest {
+		return errBudget
+	}
+	release, e := reserveSharedDisk(d, a+b+count.n+int64(len(manifestBytes))+8192)
+	if e != nil {
+		return e
+	}
+	defer release()
+	h.Reset()
+	out := &boundedCounter{limit: count.n}
+	if e = privateOutput(d, logicalExportName, func(w io.Writer) error { return exportLogical(ctx, r.catalogue, io.MultiWriter(out, h, w)) }); e != nil || out.n != count.n || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
+		return errCatalogue
+	}
+	if e = r.catalogue.Close(); e != nil {
+		return e
+	}
+	r.catalogue = nil
+	if pathExistsAt(r.config, catalogueName+"-journal") {
+		return errCatalogue
+	}
+	for name, root := range map[string]*os.File{"config": r.config, "media": r.media} {
+		inv := m.Trees[name]
+		child, e := mkdirOwned(d, name)
+		if e != nil {
+			return e
+		}
+		e = copyInventoryTree(ctx, root, child, inv, nil)
+		if e == nil {
+			var got treeInventory
+			got, e = inventoryTree(ctx, child)
+			if e == nil && !samePortableInventory(inv, got) {
+				e = errCatalogue
+			}
+		}
+		ce := child.Close()
+		if e != nil || ce != nil {
+			return errors.Join(e, ce)
+		}
+	}
+	// Revalidate externally provisioned references before writing the manifest.
+	if _, e = mapBackupSettings(settings, cfg, m, cfg.ConfigDir, true); e != nil {
+		return e
+	}
+
+	return privateOutput(d, backupManifestName, func(w io.Writer) error { _, e := w.Write(append(manifestBytes, '\n')); return e })
+}
+
+// Admission covers the entire restore before either target is modified.
+// Account for allocated copies plus the largest later transaction's working
+// space. For logical restore the original database is not copied: bound the
+// new database by max_page_count and allow a full journal plus growth room.
+func restoreSpaceBudget(m backupManifest, logicalBytes int64, logical bool) (config, media, rebuildLimit int64, err error) {
+	inv := m.Trees["config"]
+	var dbSize int64
+	for _, entry := range inv.Entries {
+		if entry.Path == catalogueName && entry.Kind == "file" {
+			dbSize = entry.Size
+		}
+	}
+	if dbSize <= 0 || dbSize > maxInventoryBytes || logicalBytes <= 0 || logicalBytes > maxInventoryBytes {
+		return 0, 0, 0, errBudget
+	}
+	if logical {
+		inv.Entries = slices.DeleteFunc(slices.Clone(inv.Entries), func(v inventoryEntry) bool { return v.Path == catalogueName })
+	}
+	config, err = inventoryReservation(inv)
+	if err != nil {
+		return
+	}
+	media, err = inventoryReservation(m.Trees["media"])
+	if err != nil {
+		return
+	}
+	if logical {
+		rebuildLimit = 4*logicalBytes + (64 << 20)
+		if rebuildLimit > maxInventoryBytes {
+			return 0, 0, 0, errBudget
+		}
+		// At peak a rebuilt DB and its full DELETE journal coexist. The
+		// catalogue writer reserves the journal separately after copy release.
+		config += 2*rebuildLimit + (64 << 20)
+	} else {
+		config += dbSize + (64 << 20)
+	}
+	return
+}
+
+func restoreArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
+	return restoreArchiveMode(ctx, cfg, dir, requireMount, false)
+}
+func restoreArchiveMode(ctx context.Context, cfg Config, dir string, requireMount, logical bool) error {
+	return restoreArchiveWithFault(ctx, cfg, dir, requireMount, logical, nil)
+}
+func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requireMount, logical bool, fault acquisitionFault) error {
+	r, e := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
+	if e != nil {
+		return e
+	}
+	defer r.Close()
+	d, e := externalRoot(dir, r.config, r.media)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	m, e := readBackup(ctx, d)
+	if e != nil {
+		return e
+	}
+	if !emptyDir(r.config) || !emptyDir(r.media) {
+		return errOccupied
+	}
+	settings, logicalBytes, e := preflightBackupConfig(ctx, d, cfg, m)
+	if e != nil {
+		return e
+	}
+	a, b, rebuildLimit, e := restoreSpaceBudget(m, logicalBytes, logical)
+	if e != nil {
+		return e
+	}
+	releaseConfig, e := reserveSharedDisk(r.config, a)
+	if e != nil {
+		return e
+	}
+	defer releaseConfig()
+	releaseMedia, e := reserveSharedDisk(r.media, b)
+	if e != nil {
+		return e
+	}
+	defer releaseMedia()
+	// Acquire the exclusive new config lock before creating a pending marker.
+	// A competing initializer must not acquire a marker in its own archive.
+	r.configLock, e = takeStableArchiveLock(r.config, true)
+	if e != nil {
+		return e
+	}
+	if e = privateOutput(r.config, restoreMarker, func(w io.Writer) error { _, e := io.WriteString(w, m.ArchiveID); return e }); e != nil {
+		return e
+	}
+	if e = tripAcquisition(fault, "restore-marker"); e != nil {
+		return e
+	}
+	r.private, e = mkdirOwned(r.media, archivePrivate)
+	if e != nil {
+		return e
+	}
+	r.mediaLock, e = takeStableArchiveLock(r.private, true)
+	if e != nil {
+		return e
+	}
+	for name, root := range map[string]*os.File{"config": r.config, "media": r.media} {
+		src, e := openChildDir(d, name)
+		if e != nil {
+			return e
+		}
+		inv, e := inventoryTree(ctx, src)
+		if logical && name == "config" {
+			inv.Entries = slices.DeleteFunc(inv.Entries, func(v inventoryEntry) bool { return v.Path == catalogueName })
+		}
+		if e == nil {
+			e = copyInventoryTree(ctx, src, root, inv, map[string]bool{archiveLock: true, archivePrivate: true, archivePrivate + "/" + archiveLock: true})
+		}
+		src.Close()
+		if e != nil {
+			return e
+		}
+		got, e := inventoryTree(ctx, root)
+		if e != nil {
+			return e
+		}
+		if name == "config" {
+			for i, v := range got.Entries {
+				if v.Path == restoreMarker {
+					got.Entries = append(got.Entries[:i], got.Entries[i+1:]...)
+					break
+				}
+			}
+		}
+		want := m.Trees[name]
+		if logical && name == "config" {
+			want.Entries = slices.DeleteFunc(slices.Clone(want.Entries), func(v inventoryEntry) bool { return v.Path == catalogueName })
+		}
+		if !samePortableInventory(want, got) {
+			return errCatalogue
+		}
+		if e = tripAcquisition(fault, "restore-copy-"+name); e != nil {
+			return e
+		}
+	}
+	id, e := readArchiveID(r.private)
+	if e != nil || id != m.ArchiveID {
+		return errCatalogue
+	}
+	r.id = id
+	// Copy reservations cover allocations now reflected in free space. The
+	// catalogue wrapper separately reserves its journal/write growth.
+	releaseConfig()
+	releaseMedia()
+	if logical {
+		rebuildRelease, e := reserveSharedDisk(r.config, rebuildLimit)
+		if e != nil {
+			return e
+		}
+		defer rebuildRelease()
+		r.catalogue, e = initCatalogue(ctx, r.config, id)
+		if e != nil {
+			return e
+		}
+		f, e := openRegularAt(d, logicalExportName, unix.O_RDONLY, 0)
+		if e != nil {
+			return e
+		}
+		e = importLogicalBounded(ctx, r.catalogue, io.LimitReader(f, logicalBytes+1), rebuildLimit)
+		ce := f.Close()
+		if e != nil || ce != nil {
+			return errors.Join(e, ce)
+		}
+		rebuildRelease()
+	} else {
+		r.catalogue, e = openCatalogue(ctx, r.config, id, false)
+		if e != nil {
+			return e
+		}
+	}
+	if e = r.catalogue.validate(ctx, false); e != nil {
+		return e
+	}
+	if e = r.catalogue.fullIntegrity(ctx); e != nil {
+		return e
+	}
+	h := sha256.New()
+	if e = exportLogical(ctx, r.catalogue, h); e != nil || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
+		return errCatalogue
+	}
+	f, e := openRegularAt(d, logicalExportName, unix.O_RDONLY, 0)
+	if e != nil {
+		return e
+	}
+	h.Reset()
+	_, e = io.Copy(h, io.LimitReader(backupContextReader{ctx, f}, maxInventoryBytes+1))
+	ce := f.Close()
+	if e != nil || ce != nil || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
+		return errCatalogue
+	}
+	// Physical identities cannot survive a copied restore. Keep all original
+	// intents and claims, but require explicit reconciliation before mutation.
+	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
+		return e
+	}); e != nil {
+		return e
+	}
+	mapped, e := mapBackupSettings(settings, cfg, m, cfg.ConfigDir, true)
+	if e != nil {
+		return e
+	}
+	if mapped != settings {
+		checked, e := checkedSettings(mapped, cfg, id)
+		if e != nil {
+			return e
+		}
+		if e = writeArchiveConfig(r, checked, false); e != nil {
+			return e
+		}
+	}
+	if _, e = readArchiveConfig(r, cfg); e != nil {
+		return e
+	}
+	if e = tripAcquisition(fault, "restore-validated"); e != nil {
+		return e
+	}
+	if e = unix.Unlinkat(int(r.config.Fd()), restoreMarker, 0); e != nil {
+		return e
+	}
+	return r.config.Sync()
+}
+func BackupArchive(cfg Config, dir string) error {
+	return backupArchive(context.Background(), cfg, dir, true)
+}
+func RestoreArchive(cfg Config, dir string) error {
+	return restoreArchive(context.Background(), cfg, dir, true)
+}
+
+func RestoreLogicalArchive(cfg Config, dir string) error {
+	return restoreArchiveMode(context.Background(), cfg, dir, true, true)
+}

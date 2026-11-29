@@ -12,7 +12,7 @@ spec = importlib.util.spec_from_file_location("inspect_oci", Path(__file__).with
 oci = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(oci)
 REV = "1" * 40
-ORIGIN = "https://github.com/example/podstash"
+ORIGIN = "https://github.com/example/PodCairn"
 STAMP = "2026-01-01T00:00:00Z"
 PASSWD = b"nobody:x:65534:65534:nobody:/:/sbin/nologin\n"
 CA = b"synthetic CA"
@@ -38,7 +38,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
         binary[:4] = b"\x7fELF"
         binary[18:20] = machine.to_bytes(2, "little")
         files = {
-            "podstash": bytes(binary),
+            "podcairn": bytes(binary),
             "etc/passwd": PASSWD,
             "etc/ssl/certs/ca-certificates.crt": CA,
             "licenses/LICENSE": (source / "LICENSE").read_bytes(),
@@ -48,12 +48,12 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             files["unexpected.txt"] = b"synthetic"
         layers, diffids = [], []
         for group in [("etc/ssl/certs/ca-certificates.crt",), ("etc/passwd",),
-                      ("podstash",), tuple(n for n in files if n.startswith("licenses/") or n == "unexpected.txt")]:
+                      ("podcairn",), tuple(n for n in files if n.startswith("licenses/") or n == "unexpected.txt")]:
             out = io.BytesIO()
             with tarfile.open(fileobj=out, mode="w:") as layer:
                 for name in group:
                     member = tarfile.TarInfo(name)
-                    member.mode = (0o4755 if bad_mode else 0o755) if name == "podstash" else 0o644
+                    member.mode = (0o4755 if bad_mode else 0o755) if name == "podcairn" else 0o644
                     member.size = len(files[name])
                     layer.addfile(member, io.BytesIO(files[name]))
             raw = out.getvalue()
@@ -68,7 +68,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             diffids[0] = oci.digest(b"wrong")
         cfg = {
             "architecture": arch, "os": "linux", "created": STAMP,
-            "config": {"User": "nobody", "Entrypoint": ["/podstash"],
+            "config": {"User": "nobody", "Entrypoint": ["/podcairn"],
                        "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                                "CONFIG_DIR=/config", "MEDIA_DIR=/media", "POLL_INTERVAL=60m"],
                        "WorkingDir": "/", "ExposedPorts": {"8080/tcp": {}},
@@ -91,7 +91,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             vcs = {"localdir:context": ".", "localdir:dockerfile": ".", "revision": REV, "source": ORIGIN}
             stmt_obj = {
                 "_type": "https://in-toto.io/Statement/v1", "predicateType": oci.PREDICATE,
-                "subject": [{"name": "pkg:docker/podstash@candidate?platform=linux%2F" + arch,
+                "subject": [{"name": "pkg:docker/podcairn@candidate?platform=linux%2F" + arch,
                              "digest": {"sha256": image["digest"][7:]}}],
                 "predicate": {
                     "buildDefinition": {
@@ -129,7 +129,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                                   "vnd.docker.reference.digest": image["digest"]}
             manifests.append(att)
     index = put(encoded({"schemaVersion": 2, "mediaType": oci.INDEX, "manifests": manifests}), oci.INDEX)
-    index["annotations"] = {"io.containerd.image.name": "docker.io/library/podstash:candidate",
+    index["annotations"] = {"io.containerd.image.name": "docker.io/library/podcairn:candidate",
                             "org.opencontainers.image.created": STAMP,
                             "org.opencontainers.image.ref.name": "candidate"}
     if extra_annotation:
@@ -222,6 +222,11 @@ class Inspection(unittest.TestCase):
         index = archive(self.path, self.root)
         with self.assertRaises(ValueError):
             oci.inspect(self.path, index, REV, self.root, origin="https://github.com/example/other")
+
+    def test_wrong_origin_case(self):
+        index = archive(self.path, self.root)
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root, origin="https://github.com/example/podcairn")
 
     def test_malformed_provenance(self):
         index = archive(self.path, self.root, malformed=True)
