@@ -1,13 +1,15 @@
-# Builder runs on the host platform; Go cross-compiles for the target.
-# No QEMU needed anywhere — the runtime image is scratch (no package manager).
+# Compile on the build platform, targeting the requested runtime platform.
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
-ENV GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly
-RUN go mod download && go mod verify
-COPY . .
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -o /podstash .
+ENV GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOVCS=*:off
+RUN test "$(go env GOVERSION)" = go1.27.4 && go mod download && go mod verify
+COPY main.go ./
+COPY pkg/podstash/*.go ./pkg/podstash/
+COPY pkg/podstash/static/ ./pkg/podstash/static/
+COPY pkg/podstash/templates/ ./pkg/podstash/templates/
+RUN --network=none CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOPROXY=off go build -trimpath -buildvcs=false -o /podstash .
 
 FROM scratch
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/

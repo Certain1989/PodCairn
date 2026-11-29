@@ -103,3 +103,18 @@ password-hashing implementation into Podstash. The initial probe resolution
 uses the Go checksum database; resolved versions and hashes must be reviewed
 and pinned before treating the probes as reproducible qualification.
 All database paths and credentials in these tests are disposable fixtures.
+
+## Candidate image artifacts
+
+Validation creates one non-published OCI image archive for Linux amd64 and
+arm64, with minimal BuildKit provenance. The inspection tool checks content
+digests, both platform manifests, runtime file inventory, notices and
+configuration before the archive is uploaded as a short-lived workflow
+artifact. Both native smoke jobs download that same artifact, verify the
+archive and index digests, load the corresponding image config/layers, and
+run and scan it. A Docker image ID is a config digest, not an index digest.
+
+The OCI archive contains public application source-derived binaries and
+notices, not data, configuration from an installation, or credentials.
+No registry login or package publication occurs in validation. Do not
+publish a candidate merely because an artifact exists.
