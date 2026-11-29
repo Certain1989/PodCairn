@@ -47,9 +47,10 @@ jobs:
         run: |
           GOPROXY=off go test -count=1 -timeout=120s -coverprofile="$RUNNER_TEMP/coverage.out" ./...
           go tool cover -func="$RUNNER_TEMP/coverage.out"
-          # Race-instrumented native backup/restore and integrity tests need
-          # a larger bounded suite deadline; every test still runs.
-          GOPROXY=off go test -race -count=1 -timeout=240s ./...
+          # Race instrumentation of the embedded SQLite engine makes repeated
+          # archive initialization and recovery fixtures substantially slower.
+          # Keep the suite bounded without skipping any regression tests.
+          GOPROXY=off go test -race -count=1 -timeout=600s ./...
       - name: Static builds
         run: |
           for arch in amd64 arm64; do
