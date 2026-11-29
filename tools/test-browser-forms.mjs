@@ -21,6 +21,7 @@ const chrome = spawn(browser, [
 ], {stdio: ['ignore', 'ignore', 'pipe'], detached: true});
 // Never log raw Chrome diagnostics. Report bounded startup state instead.
 let stderrBytes = 0, exited = false, exitCode, eventError, socket, sequence = 0;
+const responseStatuses = [];
 chrome.stderr.on('data', chunk => { stderrBytes += chunk.length; });
 const pending = new Map(), listeners = new Map();
 const failPending = (error) => {
@@ -101,9 +102,30 @@ try {
   // Never forward synthetic credentials to any other origin; block page
   // requests outside the local test server. Do not synthesize Origin/Cookie.
   const authAttempts = new Map();
+  // Pace this unusually dense synthetic sequence below the real per-client
+  // request budget (8/s). Do not bypass the gate or retry refused POSTs.
+  // Staggering local assets also avoids artificial simultaneous catalogue
+  // reads during back-to-back test actions. Keep all real browser requests.
+  let requestQueue = Promise.resolve();
   listeners.set('Fetch.requestPaused', async (event, sid) => {
-    const method = new URL(event.request.url).origin === origin ? 'Fetch.continueRequest' : 'Fetch.failRequest';
-    await send(method, {requestId: event.requestId, ...(method === 'Fetch.failRequest' ? {errorReason: 'BlockedByClient'} : {})}, sid);
+    if (new URL(event.request.url).origin !== origin) {
+      await send('Fetch.failRequest', {requestId: event.requestId, errorReason: 'BlockedByClient'}, sid);
+      return;
+    }
+    const release = requestQueue.then(async () => {
+      await send('Fetch.continueRequest', {requestId: event.requestId}, sid);
+      await delay(160);
+    });
+    requestQueue = release;
+    await release;
+  });
+  // Record only bounded status codes and fixed resource classes, never
+  // URLs, headers, response bodies, form data or browser credentials.
+  listeners.set('Network.responseReceived', event => {
+    if (new URL(event.response.url).origin !== origin) return;
+    const kind = ['Document','Fetch','XHR','Script','Image','Other'].includes(event.type) ? event.type : 'Other';
+    responseStatuses.push(`${kind}:${event.response.status}`);
+    if (responseStatuses.length > 32) responseStatuses.shift();
   });
   listeners.set('Fetch.authRequired', async (event, sid) => {
     const attempts = (authAttempts.get(event.requestId) || 0) + 1;
@@ -113,6 +135,7 @@ try {
   });
   await page('Page.enable');
   await page('Runtime.enable');
+  await page('Network.enable');
   await page('Fetch.enable', {handleAuthRequests: true});
   await send('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath: downloads});
   await page('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'dark'}]});
@@ -218,7 +241,6 @@ try {
     await waitFor(`location.pathname === '/podcasts' && document.body.innerText.includes(${JSON.stringify(message)})`, label);
   }
   await rejectForm('wrong CSRF', () => evaluate(`document.querySelector('form[action="/podcasts"] input[name=csrf]').value='wrong'; true`), 'CSRF denied');
-  await page('Network.enable');
   await rejectForm('missing session', () => page('Network.deleteCookies', {name: '__Host-podcairn-session', url: origin+'/'}), 'session missing or expired');
   await rejectForm('null origin', () => evaluate(`(() => {const m=document.createElement('meta');m.name='referrer';m.content='no-referrer';document.head.append(m);return true})()`), 'origin denied');
   // Progressive enhancement uses the same real browser-generated CSRF,
@@ -226,10 +248,15 @@ try {
   await navigate('/', 'Podcasts');
   const feedbackText = message => `document.querySelector('#management-feedback')?.textContent.includes(${JSON.stringify(message)})`;
   const inline = (suffix, selector = 'button[type=submit]') => evaluate(`(() => { const f=[...document.querySelectorAll('form[data-inline]')].find(x=>x.getAttribute('action').endsWith(${JSON.stringify(suffix)})); if(!f) throw Error('inline form missing'); f.requestSubmit(f.querySelector(${JSON.stringify(selector)})); return true; })()`);
-  await inline('/pause');
-  await waitFor(`location.pathname==='/' && document.querySelector('form[action$="/pause"] button')?.textContent.trim()==='Resume'`, 'inline home pause');
-  await inline('/pause');
-  await waitFor(`location.pathname==='/' && document.querySelector('form[action$="/pause"] button')?.textContent.trim()==='Pause'`, 'inline home resume');
+  const pausePath = detail + '/pause';
+  const pauseButton = `document.querySelector('form[action="'+${JSON.stringify(pausePath)}+'"] button')`;
+  assert(await evaluate(`${pauseButton}?.textContent.trim()==='Pause'`), 'home pause fixture must start active');
+  await inline(pausePath);
+  await waitFor(`location.pathname==='/' && ${pauseButton}?.textContent.trim()==='Resume' && ${feedbackText('saved')}`, 'inline home pause');
+  await waitFor(`[...document.images].every(img=>img.complete)`, 'home pause updated artwork settled');
+  await inline(pausePath);
+  await waitFor(`location.pathname==='/' && ${pauseButton}?.textContent.trim()==='Pause' && ${feedbackText('saved')}`, 'inline home resume');
+  await waitFor(`[...document.images].every(img=>img.complete)`, 'home resume updated artwork settled');
   await navigate(detail, 'Example');
   await evaluate(`document.querySelector('#filters').open=true; document.querySelector('#settings').open=true; document.querySelector('#source-url').value='https://draft.invalid/feed'; document.querySelector('#source-url').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('input[name=date]').value='2026-01-01'; true`);
   // Submit a setting without losing the unsubmitted private source draft.
@@ -285,7 +312,7 @@ try {
   console.log('Real browser: native fallback plus in-place pause, settings, verification, cancellation, subscription and import, with preserved drafts and authentication denials.');
   console.log('Real browser: responsive typography, native RSS and OPML forms, authenticated download, and session/origin/CSRF denials passed.');
 } catch (err) {
-  console.error(`Browser diagnostic: exited=${exited}, status=${exitCode ?? 'running'}, stderrBytes=${stderrBytes}, commands=${sequence}`);
+  console.error(`Browser diagnostic: exited=${exited}, status=${exitCode ?? 'running'}, stderrBytes=${stderrBytes}, commands=${sequence}, recent HTTP statuses=${responseStatuses.join(',')}`);
   throw err;
 } finally {
   // Terminate the isolated process group (including wrapper children), and
