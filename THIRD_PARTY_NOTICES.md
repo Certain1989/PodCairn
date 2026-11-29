@@ -81,3 +81,21 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## Mozilla CA certificates (Alpine ca-certificates-bundle 20261020-r0)
+
+The unmodified PEM bundle is copied from the pinned Alpine Go builder.
+Alpine identifies the package as MPL-2.0 AND MIT. The Mozilla certificate
+source data is covered by the Mozilla Public License 2.0:
+https://www.mozilla.org/MPL/2.0/.
+
+Corresponding source and packaging recipe:
+https://pkgs.alpinelinux.org/package/v3.24/main/x86_64/ca-certificates-bundle
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable/main/ca-certificates
+https://hg.mozilla.org/projects/nss/file/tip/lib/ckfw/builtins/certdata.txt
+
+The package recipe identifies the precise source version and upstream
+source archive. The conversion utilities are not shipped in the scratch
+image. The certificate data and applicable notices retain their upstream
+license; the application remains MIT. Review the corresponding source
+availability for this exact package before registry distribution.

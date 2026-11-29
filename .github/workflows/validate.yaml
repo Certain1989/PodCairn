@@ -62,6 +62,7 @@ jobs:
           scanner="$GOBIN/govulncheck"
           go version -m "$scanner"
           curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-before.json"
+          python3 -B "$GITHUB_WORKSPACE/tools/check-db-age.py" "$RUNNER_TEMP/vulndb-before.json"
           cat "$RUNNER_TEMP/vulndb-before.json"
           rc=0
           GOPROXY=off "$scanner" ./... || rc=1
@@ -173,6 +174,27 @@ jobs:
           docker logs "$cid"
           exit 1
 
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Scan exact distributed executable
+        run: |
+          set -euo pipefail
+          cid=$(docker create podstash:candidate)
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/podstash" "$RUNNER_TEMP/distributed"
+          expected=$(awk -v arch="${{ matrix.arch }}" '$1==arch && $2=="manifest" {print $7}' "$RUNNER_TEMP/inspection.txt")
+          test "sha256:$(sha256sum "$RUNNER_TEMP/distributed" | cut -d ' ' -f1)" = "$expected"
+          sha256sum "$RUNNER_TEMP/distributed"
+          export GOBIN="$RUNNER_TEMP/scanner"
+          GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-before.json"
+          python3 -B tools/check-db-age.py "$RUNNER_TEMP/vulndb-before.json"
+          "$GOBIN/govulncheck" -mode=binary "$RUNNER_TEMP/distributed"
+          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-after.json"
+          cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
+
       - name: Scan local candidate and builder; record SBOM and CA provenance
         env:
           ARCH: ${{ matrix.arch }}
@@ -193,6 +215,7 @@ jobs:
           docker run --rm --network none "$builder" sh -c 'apk info -v ca-certificates ca-certificates-bundle; sha256sum /etc/ssl/certs/ca-certificates.crt; ldd /usr/local/go/bin/go || true; ldd /bin/sh'
           "$trivy" image --download-db-only
           "$trivy" --version
+          python3 -B tools/check-db-age.py "$HOME/.cache/trivy/db/metadata.json" UpdatedAt
           for target in podstash:candidate "$builder"; do
             "$trivy" image --image-src docker --skip-db-update --scanners vuln --format json --output "$RUNNER_TEMP/vulns.json" "$target"
             jq '[.Results[]? | {Target, Type, Vulnerabilities: [(.Vulnerabilities // [])[] | {VulnerabilityID,PkgName,InstalledVersion,FixedVersion,Severity}]}]' "$RUNNER_TEMP/vulns.json"
@@ -282,6 +305,7 @@ jobs:
           go version -m "$scanner"
           cd "$RUNNER_TEMP/qualification"
           curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-before.json"
+          python3 -B "$GITHUB_WORKSPACE/tools/check-db-age.py" "$RUNNER_TEMP/vulndb-before.json"
           cat "$RUNNER_TEMP/vulndb-before.json"
           rc=0
           GOPROXY=off "$scanner" -test ./... || rc=1

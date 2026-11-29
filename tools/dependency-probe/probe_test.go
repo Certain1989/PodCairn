@@ -1,6 +1,7 @@
 package qualification
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"database/sql"
@@ -245,8 +246,31 @@ func TestJournalDeletionIOError(t *testing.T) {
 	journal := p + "-journal"
 	must(t, os.Rename(journal, journal+".saved"))
 	must(t, os.Mkdir(journal, 0700))
-	code(t, tx.Commit(), ioerr)
+	commitErr := tx.Commit()
+	code(t, commitErr, ioerr)
 	discard(t, c)
+	must(t, db.Close())
+	// This is a synthetic single-writer harness, not production scheduling.
+	// The uncertain commit permanently closes the writer for this run.
+	held := commitErr != nil
+	errHeld := errors.New("uncertain commit: write hold")
+	write := func() error {
+		if held {
+			return errHeld
+		}
+		_, err := db.ExecContext(ctx, "INSERT INTO parent VALUES(3,'forbidden')")
+		return err
+	}
+	saved, err := os.ReadFile(journal + ".saved")
+	must(t, err)
+	damaged, err := os.ReadFile(p)
+	must(t, err)
+	if len(saved) == 0 || len(damaged) == 0 {
+		t.Fatal("missing fault evidence")
+	}
+	if !errors.Is(write(), errHeld) {
+		t.Fatal("uncertain writer did not reject mutation")
+	}
 	// No repair or subsequent write: inspect using a separately opened
 	// read-only connection without journal-mode changes.
 	u := url.URL{Scheme: "file", Path: p, RawQuery: "mode=ro"}
@@ -255,7 +279,32 @@ func TestJournalDeletionIOError(t *testing.T) {
 	defer reopened.Close()
 	var n int
 	err = reopened.QueryRowContext(ctx, "SELECT count(*) FROM parent").Scan(&n)
-	t.Logf("post-error read only: count=%d err=%v; writer remains held", n, err)
+	code(t, err, ioerr)
+	must(t, reopened.Close())
+	after, err := os.ReadFile(p)
+	must(t, err)
+	afterJournal, err := os.ReadFile(journal + ".saved")
+	must(t, err)
+	if !bytes.Equal(after, damaged) || !bytes.Equal(afterJournal, saved) {
+		t.Fatal("held database or saved journal changed")
+	}
+	// Restore the original journal only on a separate disposable copy.
+	recovery := filepath.Join(t.TempDir(), "recovery.sqlite")
+	must(t, os.WriteFile(recovery, damaged, 0600))
+	must(t, os.WriteFile(recovery+"-journal", saved, 0600))
+	recovered := open(t, recovery, "rw")
+	r := conn(t, recovered)
+	checkSettings(t, r)
+	var integrity string
+	must(t, r.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity))
+	if integrity != "ok" {
+		t.Fatal(integrity)
+	}
+	count(t, r, "parent", 1)
+	if !errors.Is(write(), errHeld) {
+		t.Fatal("copy recovery released original writer")
+	}
+	t.Log("uncertain original held; disposable journal recovery verified")
 }
 
 func TestArgon2id(t *testing.T) {

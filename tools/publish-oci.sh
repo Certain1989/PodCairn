@@ -15,12 +15,15 @@ revision=$5
 origin=$(git remote get-url origin)
 origin=${origin%.git}
 [[ $origin =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "expected a public HTTPS GitHub origin"
-[[ $(sha256sum "$archive" | cut -d ' ' -f1) == "$checksum" ]] || fail "archive checksum mismatch"
-python3 -B tools/inspect-oci.py "$archive" "$index" "$revision" --origin "$origin"
-skopeo --version
-src="oci-archive:$archive"
+umask 077
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
+# Snapshot before checking. Do not reopen the caller's mutable pathname.
+cp -- "$archive" "$work/input.tar"
+[[ $(sha256sum "$work/input.tar" | cut -d ' ' -f1) == "$checksum" ]] || fail "archive checksum mismatch"
+python3 -B tools/inspect-oci.py "$work/input.tar" "$index" "$revision" --origin "$origin"
+skopeo --version
+src="oci-archive:$work/input.tar"
 skopeo inspect --raw "$src" > "$work/index.json"
 [[ sha256:$(sha256sum "$work/index.json" | cut -d ' ' -f1) == "$index" ]] || fail "transfer tool resolves a different index"
 # Exercise the transfer path locally without contacting a registry.
@@ -36,6 +39,7 @@ fi
 tag=$6
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "only an explicit version tag is allowed"
 [[ $(git rev-parse "refs/tags/$tag^{commit}") == "$revision" ]] || fail "local tag does not identify candidate"
+check_refs() {
 remote=$(GIT_TERMINAL_PROMPT=0 git ls-remote origin refs/heads/main "refs/tags/$tag" "refs/tags/$tag^{}")
 main=$(awk '$2=="refs/heads/main" {print $1}' <<< "$remote")
 tagsha=$(awk -v ref="refs/tags/$tag^{}" '$2==ref {print $1}' <<< "$remote")
@@ -44,17 +48,36 @@ if [[ -z $tagsha ]]; then
 fi
 [[ $main =~ ^[0-9a-f]{40}$ && $tagsha == "$revision" ]] || fail "live main/tag mismatch"
 git merge-base --is-ancestor "$revision" "$main" || fail "candidate is not integrated into live main (fetch first if needed)"
+}
+check_refs
 auth=${PODSTASH_RELEASE_AUTHFILE:?set a restricted owner-provisioned registry auth file}
 [[ -f $auth && ! -L $auth && $(stat -c %u "$auth") == "$(id -u)" && $(stat -c %a "$auth") =~ ^(400|600)$ ]] || fail "auth file must be owner-only"
+auth=$(realpath -- "$auth")
+checkout=$(git rev-parse --show-toplevel)
+case "$auth" in "$checkout"|"$checkout"/*) fail "auth file must be outside checkout";; esac
+# Serialize publishers sharing this checkout. Other hosts must be excluded
+# operationally; the registry does not offer atomic tag reservation.
+lock=$(git rev-parse --git-common-dir)/podstash-publish.lock
+exec 9>"$lock"
+flock -n 9 || fail "another local publisher holds the lock"
 target=${origin#https://github.com/}
 target="docker://ghcr.io/${target,,}:$tag"
+check_absence() {
 if skopeo inspect --raw --authfile "$auth" "$target" > "$work/existing" 2> "$work/error"; then
     fail "version tag already exists; refusing overwrite"
 fi
 grep -Eiq 'manifest unknown|name unknown' "$work/error" || fail "cannot establish tag absence; refusing publication"
+}
+check_absence
 printf 'Only proceed with explicit release approval for %s, %s, %s.\n' "$revision" "$tag" "$index"
 read -r -p "Type publish $tag $index: " confirm
 [[ $confirm == "publish $tag $index" ]] || fail "publication not confirmed"
+check_refs
+check_absence
+# The final source is the private, already verified local layout.
+src="oci:$work/layout:verified"
+skopeo inspect --raw "$src" > "$work/final-index.json"
+cmp "$work/index.json" "$work/final-index.json" || fail "staged index changed"
 skopeo copy --all --preserve-digests --dest-authfile "$auth" "$src" "$target"
 skopeo inspect --raw --authfile "$auth" "$target" > "$work/published.json"
 cmp "$work/index.json" "$work/published.json" || fail "published index differs; stop and investigate"
