@@ -137,3 +137,68 @@ jobs:
             sha256sum "$RUNNER_TEMP/sbom.json"
             jq '[.components[]? | {name,version,purl}]' "$RUNNER_TEMP/sbom.json"
           done
+
+  qualification:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Resolve isolated synthetic probe dependencies
+        env:
+          GOFLAGS: '-mod=mod'
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+          GONOSUMDB: ''
+          GOPRIVATE: ''
+        run: |
+          git rev-parse HEAD
+          cp -r tools/dependency-probe "$RUNNER_TEMP/qualification"
+          cd "$RUNNER_TEMP/qualification"
+          go mod tidy
+          go mod download
+          go mod verify
+          echo 'BEGIN PROBE MOD'
+          cat go.mod
+          echo 'END PROBE MOD'
+          echo 'BEGIN PROBE SUM'
+          cat go.sum
+          echo 'END PROBE SUM'
+          go list -m all
+          go mod graph
+          dir=$(go list -m -f '{{.Dir}}' modernc.org/sqlite)
+          expected=$(go mod edit -json "$dir/go.mod" | jq -r '.Require[] | select(.Path == "modernc.org/libc").Version')
+          test "$(go list -m -f '{{.Version}}' modernc.org/libc)" = "$expected"
+          go list -m -f '{{if .Dir}}{{.Path}} {{.Version}} {{.Dir}}{{end}}' all | while read -r module version dir; do
+            if [ -n "$dir" ]; then
+              printf '%s %s\n' "$module" "$version"
+              find "$dir" -maxdepth 1 -type f \( -iname 'license*' -o -iname 'copying*' \) -exec sha256sum {} \;
+            fi
+          done
+      - name: Build and run isolated native probes
+        env:
+          GOPROXY: 'off'
+          CGO_ENABLED: '0'
+        run: |
+          cd "$RUNNER_TEMP/qualification"
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -c -trimpath -o "$RUNNER_TEMP/probe.test" .
+          go version -m "$RUNNER_TEMP/probe.test"
+          file "$RUNNER_TEMP/probe.test"
+          stat --format='probe binary bytes=%s' "$RUNNER_TEMP/probe.test"
+          /usr/bin/time -v "$RUNNER_TEMP/probe.test" -test.v -test.count=1 -test.timeout=120s

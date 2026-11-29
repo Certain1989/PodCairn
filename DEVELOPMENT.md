@@ -94,3 +94,12 @@ source and both static binaries and a checksum-pinned image scanner
 against the builder and local candidate image. Review findings and
 the recorded software bills of materials before any release; successful
 report generation alone does not mean the image has no vulnerabilities.
+
+## Isolated dependency qualification
+
+The synthetic probes under `tools/dependency-probe` run in a separate Go
+module on native Linux amd64 and arm64. They do not link a database or
+password-hashing implementation into Podstash. The initial probe resolution
+uses the Go checksum database; resolved versions and hashes must be reviewed
+and pinned before treating the probes as reproducible qualification.
+All database paths and credentials in these tests are disposable fixtures.
