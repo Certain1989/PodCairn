@@ -42,6 +42,7 @@ type catalogue struct {
 	dir          *os.File // borrowed from the writer's retained root
 	file         *os.File // retain the exact opened catalogue inode
 	archiveID    string
+	readOnly     bool
 	recoveryOnce sync.Once
 	poisoned     chan struct{}
 }
@@ -52,8 +53,9 @@ func catalogueURI(path, mode string) string {
 	return u.String()
 }
 
-func cataloguePool(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", catalogueURI(path, "rw"))
+func cataloguePool(path string) (*sql.DB, error) { return cataloguePoolMode(path, "rw") }
+func cataloguePoolMode(path, mode string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", catalogueURI(path, mode))
 	if err != nil {
 		return nil, errCatalogue
 	}
@@ -116,7 +118,7 @@ func catalogueJournalSafe(dir *os.File) bool {
 }
 
 func (c *catalogue) checkFile() error {
-	if !catalogueJournalSafe(c.dir) {
+	if !catalogueJournalSafe(c.dir) || c.readOnly && pathExistsAt(c.dir, catalogueName+"-journal") {
 		return errCatalogue
 	}
 	f, err := openRegularAt(c.dir, catalogueName, unix.O_RDONLY, 0)
@@ -136,14 +138,22 @@ func (c *catalogue) checkFile() error {
 // function is called and until after Close. The expected binding comes from
 // the independently validated media sentinel, not the database itself.
 func openCatalogue(ctx context.Context, dir *os.File, archiveID string, allowPending bool) (*catalogue, error) {
-	if !validRootBinding(archiveID) || !catalogueJournalSafe(dir) {
+	return openCatalogueMode(ctx, dir, archiveID, allowPending, false)
+}
+func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allowPending, readOnly bool) (*catalogue, error) {
+	// A dry run cannot implicitly replay a hot journal or change the DB.
+	if !validRootBinding(archiveID) || !catalogueJournalSafe(dir) || readOnly && pathExistsAt(dir, catalogueName+"-journal") {
 		return nil, errCatalogue
 	}
 	st, err := dir.Stat()
 	if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
 		return nil, errCatalogue
 	}
-	f, err := openRegularAt(dir, catalogueName, unix.O_RDWR, 0)
+	flags, mode := unix.O_RDWR, "rw"
+	if readOnly {
+		flags, mode = unix.O_RDONLY, "ro"
+	}
+	f, err := openRegularAt(dir, catalogueName, flags, 0)
 	if err != nil {
 		return nil, errCatalogue
 	}
@@ -151,12 +161,12 @@ func openCatalogue(ctx context.Context, dir *os.File, archiveID string, allowPen
 		_ = f.Close()
 		return nil, errCatalogue
 	}
-	db, err := cataloguePool(filepath.Join(fdPrefix+strconv.Itoa(int(dir.Fd())), catalogueName))
+	db, err := cataloguePoolMode(filepath.Join(fdPrefix+strconv.Itoa(int(dir.Fd())), catalogueName), mode)
 	if err != nil {
 		_ = f.Close()
 		return nil, errCatalogue
 	}
-	c := &catalogue{db: db, dir: dir, file: f, archiveID: archiveID, poisoned: make(chan struct{})}
+	c := &catalogue{db: db, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, poisoned: make(chan struct{})}
 	if err := c.validate(ctx, allowPending); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -282,6 +292,9 @@ func (c *catalogue) recoveryRequired() bool {
 }
 
 func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result error) {
+	if c.readOnly {
+		return errCatalogue
+	}
 	if c.recoveryRequired() {
 		return errCatalogueUncertain
 	}

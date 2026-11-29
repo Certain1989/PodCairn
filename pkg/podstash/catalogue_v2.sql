@@ -174,12 +174,20 @@ CREATE TABLE intents (
     final_inode TEXT,
     expected_old_sha256 TEXT CHECK(length(expected_old_sha256)=64 AND expected_old_sha256 NOT GLOB '*[^0-9a-f]*'),
     expected_old_size INTEGER CHECK(expected_old_size>=0),
+    expected_old_origin TEXT CHECK(expected_old_origin IN ('acquired_final','approved_replacement')),
     damaged_sha256 TEXT CHECK(length(damaged_sha256)=64 AND damaged_sha256 NOT GLOB '*[^0-9a-f]*'),
     damaged_size INTEGER CHECK(damaged_size>=0),
     old_mount TEXT,
     old_device TEXT,
     old_inode TEXT,
     preview_expires_at TEXT,
+    repair_mode TEXT CHECK(repair_mode IN ('missing-exact','damaged-exact')),
+    repair_source_ref TEXT CHECK(length(repair_source_ref)=64 AND repair_source_ref NOT GLOB '*[^0-9a-f]*'),
+    repair_authority TEXT,
+    preview_token_sha256 TEXT CHECK(length(preview_token_sha256)=64 AND preview_token_sha256 NOT GLOB '*[^0-9a-f]*'),
+    target_dir_mount TEXT,
+    target_dir_device TEXT,
+    target_dir_inode TEXT,
     reserved_bytes INTEGER NOT NULL DEFAULT 0 CHECK(reserved_bytes>=0),
     approved_sha256 TEXT CHECK(length(approved_sha256)=64 AND approved_sha256 NOT GLOB '*[^0-9a-f]*'),
     confirmation_fingerprint TEXT UNIQUE CHECK(length(confirmation_fingerprint)=64 AND confirmation_fingerprint NOT GLOB '*[^0-9a-f]*'),
@@ -191,8 +199,14 @@ CREATE TABLE intents (
     CHECK((old_mount IS NULL AND old_device IS NULL AND old_inode IS NULL) OR (old_mount IS NOT NULL AND old_device IS NOT NULL AND old_inode IS NOT NULL)),
     CHECK((kind='acquire' AND phase IN ('acquiring','prepared','published_cleanup')) OR (kind='repair' AND phase IN ('repair_preview','repair_approved','repair_exchanged','published_cleanup'))),
     CHECK(kind!='acquire' OR phase='acquiring' OR (stage_inode IS NOT NULL AND final_name IS NOT NULL AND prepared_size IS NOT NULL AND prepared_sha256 IS NOT NULL AND prepared_format IS NOT NULL AND prepared_tag_status IS NOT NULL AND raw_sha256 IS NOT NULL)),
-    CHECK(kind!='repair' OR phase='repair_preview' OR (approved_sha256 IS NOT NULL AND confirmation_fingerprint IS NOT NULL))
+    CHECK(kind!='repair' OR (repair_mode IS NOT NULL AND repair_source_ref IS NOT NULL AND repair_authority IS NOT NULL AND target_dir_mount IS NOT NULL AND target_dir_device IS NOT NULL AND target_dir_inode IS NOT NULL AND expected_old_sha256 IS NOT NULL AND expected_old_size IS NOT NULL AND expected_old_size>0 AND expected_old_origin IS NOT NULL AND final_name IS NOT NULL AND reserved_bytes=expected_old_size)),
+    CHECK(kind!='repair' OR phase!='repair_preview' OR (approved_sha256 IS NULL AND confirmation_fingerprint IS NULL)),
+    CHECK(kind!='repair' OR phase='repair_preview' OR (approved_sha256 IS NOT NULL AND confirmation_fingerprint IS NOT NULL AND stage_inode IS NOT NULL AND prepared_sha256 IS NOT NULL AND prepared_size IS NOT NULL AND preview_token_sha256 IS NOT NULL AND preview_expires_at IS NOT NULL)),
+    CHECK(kind!='repair' OR (prepared_sha256 IS NULL OR (prepared_sha256=expected_old_sha256 AND prepared_size IS NOT NULL AND prepared_size=expected_old_size)) AND (approved_sha256 IS NULL OR approved_sha256=expected_old_sha256)),
+    CHECK(kind!='repair' OR repair_mode!='missing-exact' OR (phase!='repair_exchanged' AND old_inode IS NULL AND damaged_sha256 IS NULL AND damaged_size IS NULL)),
+    CHECK(kind!='repair' OR repair_mode!='damaged-exact' OR (old_inode IS NOT NULL AND damaged_sha256 IS NOT NULL AND damaged_size IS NOT NULL AND (damaged_sha256!=expected_old_sha256 OR damaged_size!=expected_old_size)))
 ) STRICT;
+CREATE INDEX repair_preview_expiry ON intents(preview_expires_at) WHERE kind='repair' AND phase='repair_preview' AND held_reason IS NULL;
 CREATE TABLE repair_history (
     repair_id TEXT PRIMARY KEY CHECK(length(repair_id)=32 AND repair_id NOT GLOB '*[^0-9a-f]*'),
     txn_id TEXT NOT NULL UNIQUE CHECK(length(txn_id)=32 AND txn_id NOT GLOB '*[^0-9a-f]*'),

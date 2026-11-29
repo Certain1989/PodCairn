@@ -50,14 +50,17 @@ func rotateSource(m *PodcastMeta, locator string) bool {
 // exclusive writer lock. The operating system's access to that root and stdin
 // is the authorization boundary; this command is never an HTTP route.
 type localRequest struct {
-	Action  string `json:"action"`
-	Archive string `json:"archive"`
-	Episode string `json:"episode,omitempty"`
-	Locator string `json:"locator"`
-	Pattern string `json:"pattern"`
-	Index   *int   `json:"index"`
-	Date    string `json:"date"`
-	Confirm bool   `json:"confirm"`
+	Action      string `json:"action"`
+	Archive     string `json:"archive"`
+	Episode     string `json:"episode,omitempty"`
+	Transaction string `json:"transaction,omitempty"`
+	Token       string `json:"confirmation_token,omitempty"`
+	RepairMode  string `json:"repair_mode,omitempty"`
+	Locator     string `json:"locator"`
+	Pattern     string `json:"pattern"`
+	Index       *int   `json:"index"`
+	Date        string `json:"date"`
+	Confirm     bool   `json:"confirm"`
 }
 
 type localSummary struct {
@@ -137,13 +140,17 @@ func RunLocal(cfg Config, importOPML bool, in io.Reader, out io.Writer) error {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	root, cfg, err := openConfiguredArchive(ctx, cfg, true)
+	root, cfg, err := openConfiguredArchiveMode(ctx, cfg, true, req.Action == "repair-plan")
 	if err != nil {
 		return err
 	}
 	defer root.Close()
 	if cfg.ManagementMode != "headless" {
 		return errManagementConfig
+	}
+	// Dry-run repair must not perform inventory writes or interrupted repair recovery.
+	if req.Action == "repair-plan" {
+		return runCatalogueLocal(ctx, root, newCheckedClient(ctx), req, locators, out)
 	}
 	if err = inventoryRootClaims(ctx, root); err != nil {
 		return err

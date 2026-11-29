@@ -235,6 +235,9 @@ func readArchiveID(dir *os.File) (string, error) {
 // Normal writer open never creates locks, directories, sentinel or catalogue.
 // It also refuses pending initialization/restore; recovery is explicit.
 func acquireArchiveRoots(ctx context.Context, configPath, mediaPath string, requireMount bool) (*archiveRoots, error) {
+	return acquireArchiveRootsMode(ctx, configPath, mediaPath, requireMount, false)
+}
+func acquireArchiveRootsMode(ctx context.Context, configPath, mediaPath string, requireMount, readOnly bool) (*archiveRoots, error) {
 	r, err := openDistinctRoots(configPath, mediaPath, requireMount)
 	if err != nil {
 		return nil, err
@@ -254,7 +257,7 @@ func acquireArchiveRoots(ctx context.Context, configPath, mediaPath string, requ
 	if err != nil {
 		return fail(err)
 	}
-	r.catalogue, err = openCatalogue(ctx, r.config, r.id, false)
+	r.catalogue, err = openCatalogueMode(ctx, r.config, r.id, false, readOnly)
 	if err != nil {
 		return fail(err)
 	}

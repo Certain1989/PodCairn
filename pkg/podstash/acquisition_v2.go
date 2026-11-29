@@ -61,7 +61,7 @@ func (f *intentFile) matches(id intentIdentity) bool { return f != nil && id.ino
 // Bounded streaming digest, with before/after identity and metadata checks.
 // No ownership decision is based on digest alone.
 func digestIntentFile(ctx context.Context, f *intentFile) (string, error) {
-	if f == nil || f.size <= 0 || f.size > maxEpisodeBytes {
+	if f == nil || f.size < 0 || f.size > maxEpisodeBytes {
 		return "", errMediaHeld
 	}
 	var a, b unix.Stat_t
@@ -71,12 +71,14 @@ func digestIntentFile(ctx context.Context, f *intentFile) (string, error) {
 	h := sha256.New()
 	r := io.NewSectionReader(f.file, 0, f.size)
 	buf := make([]byte, 64<<10)
+	var read int64
 	for {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		n, e := r.Read(buf)
 		if n > 0 {
+			read += int64(n)
 			_, _ = h.Write(buf[:n])
 		}
 		if e == io.EOF {
@@ -86,7 +88,7 @@ func digestIntentFile(ctx context.Context, f *intentFile) (string, error) {
 			return "", errAcquisitionHeld
 		}
 	}
-	if r.Size() != f.size || unix.Fstat(int(f.file.Fd()), &b) != nil || a.Dev != b.Dev || a.Ino != b.Ino || a.Size != f.size || a.Size != b.Size || a.Mtim != b.Mtim || a.Ctim != b.Ctim || a.Nlink != b.Nlink || a.Mode != b.Mode {
+	if read != f.size || unix.Fstat(int(f.file.Fd()), &b) != nil || a.Dev != b.Dev || a.Ino != b.Ino || a.Size != f.size || a.Size != b.Size || a.Mtim != b.Mtim || a.Ctim != b.Ctim || a.Nlink != b.Nlink || a.Mode != b.Mode {
 		return "", errAcquisitionHeld
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
@@ -541,8 +543,8 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 }
 
 // Recover in bounded pages, before scheduling. Holds remain durable and do not
-// prevent unrelated episodes from being examined. Unsupported repair intents
-// are never treated as acquisitions; their stage and final names are untouched.
+// prevent unrelated episodes from being examined. Repair intents are routed
+// to their own recovery protocol, never treated as acquisitions.
 func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 	cursor := ""
 	for {
@@ -578,12 +580,15 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 				continue
 			}
 			if v.kind == "repair" {
-				// The archive remains readable but repair ownership is held.
-				// No mutation or cleanup of its files is attempted by this version.
-				if err = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-					return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason='repair-unsupported' WHERE txn_id=? AND kind='repair' AND held_reason IS NULL`, v.id))
-				}); err != nil {
-					return err
+				err = recoverRepair(ctx, r, v.id)
+				if err != nil {
+					if !errors.Is(err, errRepairHeld) {
+						return err
+					}
+					current, e := loadRepair(ctx, r.catalogue, v.id)
+					if e != nil || current.hold == "" {
+						return err
+					}
 				}
 				continue
 			}
@@ -717,7 +722,7 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) error {
 	known := map[string]intentIdentity{}
 	recorded := map[string]bool{}
 	e = r.catalogue.read(ctx, func(conn *sql.Conn) error {
-		rows, e := conn.QueryContext(ctx, `SELECT staged_basename,coalesce(stage_mount,''),coalesce(stage_device,''),coalesce(stage_inode,''),txn_id,coalesce(raw_mount,''),coalesce(raw_device,''),coalesce(raw_inode,''),kind FROM intents LIMIT ?`, maxDirectoryEntries+1)
+		rows, e := conn.QueryContext(ctx, `SELECT staged_basename,coalesce(stage_mount,''),coalesce(stage_device,''),coalesce(stage_inode,''),txn_id,coalesce(raw_mount,''),coalesce(raw_device,''),coalesce(raw_inode,''),kind,phase,coalesce(repair_mode,''),coalesce(old_mount,''),coalesce(old_device,''),coalesce(old_inode,'') FROM intents LIMIT ?`, maxDirectoryEntries+1)
 		if e != nil {
 			return e
 		}
@@ -728,10 +733,13 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) error {
 			if n > maxDirectoryEntries {
 				return errBudget
 			}
-			var name, id, kind string
-			var stage, raw intentIdentity
-			if e = rows.Scan(&name, &stage.mount, &stage.device, &stage.inode, &id, &raw.mount, &raw.device, &raw.inode, &kind); e != nil {
+			var name, id, kind, phase, mode string
+			var stage, raw, old intentIdentity
+			if e = rows.Scan(&name, &stage.mount, &stage.device, &stage.inode, &id, &raw.mount, &raw.device, &raw.inode, &kind, &phase, &mode, &old.mount, &old.device, &old.inode); e != nil {
 				return e
+			}
+			if kind == "repair" && mode == "damaged-exact" && (phase == "repair_exchanged" || phase == "published_cleanup") {
+				stage = old
 			}
 			if stage.inode != "" {
 				known[name] = stage

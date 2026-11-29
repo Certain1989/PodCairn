@@ -166,7 +166,10 @@ func ConfigureArchive(cfg Config) error {
 // Open v2 only. The legacy writer is not available through normal startup or
 // local management. Missing configuration is never regenerated implicitly.
 func openConfiguredArchive(ctx context.Context, cfg Config, requireMount bool) (*archiveRoots, Config, error) {
-	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, requireMount)
+	return openConfiguredArchiveMode(ctx, cfg, requireMount, false)
+}
+func openConfiguredArchiveMode(ctx context.Context, cfg Config, requireMount, readOnly bool) (*archiveRoots, Config, error) {
+	r, e := acquireArchiveRootsMode(ctx, cfg.ConfigDir, cfg.MediaDir, requireMount, readOnly)
 	if e != nil {
 		return nil, cfg, e
 	}

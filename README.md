@@ -223,6 +223,41 @@ The catalogue schema is checked against the exact embedded schema at open and
 restore. Provision only a fresh archive for this schema; earlier incompatible
 provisional schemas are refused rather than automatically converted.
 
+### Controlled exact repair (offline)
+
+Stop the writer. In headless management mode, set `REPAIR_BACKUP_DIR` to an
+operator-provisioned private native backup root, separate from both archive
+roots. The backup must belong to this archive and the selected entry must
+match its recorded final digest and size. Repair is never scheduled.
+Use `podstash manage` with protected JSON stdin/stdout and the opaque archive
+and episode IDs from `show`:
+
+- `repair-plan`: read-only examination, no recovery or catalogue writes.
+- `repair-preview`: prepare and verify a private candidate; returns transaction,
+  digest, expiry and a private one-use confirmation token.
+- `repair-confirm`: submit the same IDs, `transaction`, `confirmation_token`, mode and
+  `confirm: true` before expiry. Review the preview before confirming.
+- `repair-cancel`: submit the same IDs and `transaction` to discard a proven
+  unapproved candidate, or hold uncertain evidence for reconciliation.
+
+Use `repair_mode: "missing-exact"` (default) for a missing owned path, or
+explicitly `repair_mode: "damaged-exact"` for a damaged owned path. The latter
+requires a same-mount ext4/XFS filesystem and atomic Linux exchange; no
+unlink-first fallback is provided. The superseded damaged inode stays private
+until final bytes and durable repair history are proved. Exact repair retains
+original acquisition provenance. The backup itself is not changed.
+
+Keep the same service UID and physical mount identities from preview through
+confirmation and recovery (including the container mount namespace). A
+copied archive or changed identity is not authorization to publish or remove
+files. Approval expires after 15 minutes if not started; durable approved
+operations reconcile on restart rather than using the token again. At most two
+unresolved repair intents and 4 GiB of candidate reservations are permitted. Preserve held
+staging evidence; do not remove it to force retries. A plan or preview is not
+a repair, and a failed command does not imply that publication never started.
+This draft exposes exact native-backup repair only; upstream candidates,
+nonmatching replacements and browser repair controls are not enabled.
+
 ## OPML
 
 Import subscriptions from another podcast app:

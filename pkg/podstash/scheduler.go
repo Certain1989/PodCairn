@@ -302,6 +302,15 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 func (s *legacyScheduler) poll() {
 	if s.app.Roots != nil {
 		started := time.Now()
+		// Only expired unapproved previews are cleaned here. No publication.
+		ctx, cancel := context.WithTimeout(s.ctx, min(max(s.pollInterval, time.Second), verificationTimeout))
+		if e := expireRepairPreviews(ctx, s.app.Roots, started); e != nil {
+			slog.Warn("repair preview cleanup incomplete")
+		}
+		cancel()
+		if s.app.Roots.catalogue.recoveryRequired() {
+			return
+		}
 		s.pollV2()
 		if s.ctx.Err() == nil && !s.app.Roots.catalogue.recoveryRequired() && s.verifyInterval != 0 {
 			remaining := s.pollInterval - time.Since(started)
