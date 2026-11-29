@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -164,6 +165,7 @@ type authGate struct {
 	cacheKey                      [32]byte
 	mu                            sync.Mutex
 	clients                       map[netip.Addr]*clientLimit
+	lastDenial                    map[string]time.Time
 	requests, hashes              tokenBucket
 	verified                      map[[32]byte]time.Time
 	inflight, hashSlots, hashWait chan struct{}
@@ -244,37 +246,61 @@ func singleHeader(h http.Header, name string) (string, bool) {
 }
 
 func (g *authGate) client(r *http.Request) (netip.Addr, bool) {
+	ip, reason := g.clientReason(r)
+	return ip, reason == ""
+}
+func (g *authGate) clientReason(r *http.Request) (netip.Addr, string) {
 	if !strings.EqualFold(r.Host, g.host) {
-		return netip.Addr{}, false
+		return netip.Addr{}, "host-origin-mismatch"
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return netip.Addr{}, false
+		return netip.Addr{}, "invalid-peer"
 	}
 	peer, err := netip.ParseAddr(host)
 	if err != nil || peer.Zone() != "" {
-		return netip.Addr{}, false
+		return netip.Addr{}, "invalid-peer"
 	}
 	peer = peer.Unmap()
 	if !g.proxied() {
-		return peer, r.TLS != nil
+		if r.TLS == nil {
+			return netip.Addr{}, "tls-required"
+		}
+		return peer, ""
 	}
 	if !g.trustedProxy(peer) {
-		return netip.Addr{}, false
+		return netip.Addr{}, "untrusted-proxy-peer"
 	}
 	proto, ok := singleHeader(r.Header, "X-Forwarded-Proto")
 	if !ok || proto != "https" {
-		return netip.Addr{}, false
+		return netip.Addr{}, "invalid-forwarded-proto"
 	}
 	forwarded, ok := singleHeader(r.Header, "X-Forwarded-For")
 	if !ok {
-		return netip.Addr{}, false
+		return netip.Addr{}, "invalid-forwarded-client"
 	}
 	ip, err := netip.ParseAddr(forwarded)
 	if err != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
-		return netip.Addr{}, false
+		return netip.Addr{}, "invalid-forwarded-client"
 	}
-	return ip.Unmap(), true
+	return ip.Unmap(), ""
+}
+
+// At most one diagnostic per fixed category per minute, independent of
+// untrusted input cardinality. No client/host/header values are logged.
+func (g *authGate) noteDenial(reason string) {
+	g.mu.Lock()
+	now := time.Now()
+	if g.lastDenial == nil {
+		g.lastDenial = make(map[string]time.Time)
+	}
+	if now.Sub(g.lastDenial[reason]) < time.Minute {
+		g.mu.Unlock()
+		return
+	}
+	g.lastDenial[reason] = now
+	g.mu.Unlock()
+	slog.Warn("management access denied", "reason", reason)
 }
 
 func (g *authGate) admit(ip netip.Addr, hash bool) bool {
@@ -487,8 +513,9 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			http.Error(w, "headers too large", http.StatusRequestHeaderFieldsTooLarge)
 			return
 		}
-		ip, ok := g.client(r)
-		if !ok {
+		ip, reason := g.clientReason(r)
+		if reason != "" {
+			g.noteDenial(reason)
 			http.Error(w, "management access denied", http.StatusForbidden)
 			return
 		}

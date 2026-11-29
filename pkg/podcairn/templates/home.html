@@ -30,17 +30,19 @@
       </div>
     </a>
     {{if .Integrity}}{{template "integrity" .Integrity}}
+    {{if .Acquisition}}<p role="status">Last acquisition: {{.Acquisition}}</p>{{end}}
     <div class="archive-actions">
-      <form method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Refresh</button></form>
-      <form method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify</button></form>
+      <form method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Refresh</button></form>
+      <form method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify</button></form>
       <form method="POST" action="/podcasts/{{.Meta.Slug}}/pause"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button></form>
-      <a href="/podcasts/{{.Meta.Slug}}#episodes">Repair</a>
-      <a href="/podcasts/{{.Meta.Slug}}#settings">Settings</a>
+      <a class="action-link" href="/podcasts/{{.Meta.Slug}}#episodes">Repair</a>
+      <a class="action-link" href="/podcasts/{{.Meta.Slug}}#settings">Settings</a>
     </div>{{end}}
   </article>
   {{end}}
 </div>
 {{else}}
-<p>No podcasts yet. <a href="/add">Add one</a> or <a href="/add">import OPML</a>.</p>
+<p>No active podcasts. <a href="/add">Add one</a> or <a href="/add">import OPML</a>.</p>
 {{end}}
+{{if .Retired}}<h2>Unsubscribed archives</h2><p>Acquisition stopped; media and catalogue retained.</p><div class="archive-grid">{{range .Retired}}<article class="card archive-card"><h3><a href="/podcasts/{{.Meta.Slug}}">{{.Meta.Title}}</a></h3>{{if .Integrity}}{{template "integrity" .Integrity}}{{end}}{{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}<div class="archive-actions"><a class="action-link" href="/podcasts/{{.Meta.Slug}}#subscription">Manage archive</a></div></article>{{end}}</div>{{end}}
 {{end}}

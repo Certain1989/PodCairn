@@ -1,0 +1,455 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strconv"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// The operator confirms removal of a retired subscription, generation and
+// owned episode count. No filesystem mutation is allowed until the exact
+// directory, claim, expected digest and inode plan is committed. A restart
+// may continue that plan, never infer authority from an absent pathname.
+const deletionPassFiles = 100
+const deletionPassBytes int64 = 4 << 30
+
+type deletionFile struct {
+	key, name, episode, hash, phase string
+	size                            int64
+	identity                        intentIdentity
+}
+type deletionPlan struct {
+	id, folder, phase, held string
+	generation              uint64
+	identity                intentIdentity
+	files                   []deletionFile
+}
+
+func directoryIdentity(d *os.File) (intentIdentity, error) {
+	var st unix.Stat_t
+	mount, e := mountIdentity(d)
+	if e != nil || unix.Fstat(int(d.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != uint32(os.Geteuid()) {
+		return intentIdentity{}, errUnsafePath
+	}
+	return intentIdentity{strconv.FormatUint(mount, 10), strconv.FormatUint(uint64(st.Dev), 10), strconv.FormatUint(uint64(st.Ino), 10)}, nil
+}
+func deletionDirectory(ctx context.Context, r *archiveRoots, p deletionPlan) (*os.File, error) {
+	if e := checkFolderName(ctx, r.media, p.folder); e != nil {
+		return nil, e
+	}
+	d, e := verificationOpen(r.media, p.folder, unix.O_DIRECTORY)
+	if e != nil {
+		return nil, e
+	}
+	id, e := directoryIdentity(d)
+	root, e2 := mountIdentity(r.media)
+	if e != nil || e2 != nil || id.mount != strconv.FormatUint(root, 10) || p.identity.inode != "" && id != p.identity {
+		d.Close()
+		return nil, errUnsafePath
+	}
+	return d, nil
+}
+func checkDeletionInventory(ctx context.Context, d *os.File, p deletionPlan) error {
+	entries, e := d.ReadDir(maxDirectoryEntries + 1)
+	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
+		return errBudget
+	}
+	expected := make(map[string]string, len(p.files))
+	for _, f := range p.files {
+		if !safeComponent(f.name) {
+			return errUnsafePath
+		}
+		expected[f.name] = f.phase
+	}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		phase, ok := expected[entry.Name()]
+		if !ok || phase == "removed" || !entry.Type().IsRegular() {
+			return errOccupied
+		}
+		delete(expected, entry.Name())
+	}
+	for _, phase := range expected {
+		if phase == "pending" {
+			return errAcquisitionHeld
+		}
+	}
+	return nil
+}
+func loadDeletionPlan(ctx context.Context, c *catalogue, id string) (deletionPlan, error) {
+	var p deletionPlan
+	p.id = id
+	if c.version != 3 {
+		return p, errSettings
+	}
+	e := c.read(ctx, func(q *sql.Conn) error {
+		if e := q.QueryRowContext(ctx, `SELECT p.folder_name,d.generation,d.folder_mount,d.folder_device,d.folder_inode,d.phase,coalesce(d.held_reason,'') FROM deletion_intents d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE d.podcast_id=?`, id).Scan(&p.folder, &p.generation, &p.identity.mount, &p.identity.device, &p.identity.inode, &p.phase, &p.held); e != nil {
+			return e
+		}
+		rows, e := q.QueryContext(ctx, `SELECT claim_key,exact_name,coalesce(episode_id,''),sha256,size,file_mount,file_device,file_inode,phase FROM deletion_files WHERE podcast_id=? ORDER BY claim_key LIMIT ?`, id, maxDirectoryEntries+1)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var f deletionFile
+			if e = rows.Scan(&f.key, &f.name, &f.episode, &f.hash, &f.size, &f.identity.mount, &f.identity.device, &f.identity.inode, &f.phase); e != nil {
+				return e
+			}
+			p.files = append(p.files, f)
+			if len(p.files) > maxDirectoryEntries {
+				return errBudget
+			}
+		}
+		return rows.Err()
+	})
+	return p, e
+}
+
+// Caller holds the podcast lock. The entire namespace and every claim are
+// checked before recording approval; actual bytes are checked immediately
+// before each unlink. An unexpected name or unverifiable path stops the plan.
+func planDeletion(ctx context.Context, r *archiveRoots, id string, generation uint64, expectedOwned int) (deletionPlan, error) {
+	p := deletionPlan{id: id, generation: generation, phase: "files"}
+	if r.catalogue.version != 3 || expectedOwned < 0 || expectedOwned > maxDirectoryEntries {
+		return p, errSettings
+	}
+	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var eligible bool
+		var owned int
+		e := q.QueryRowContext(ctx, `SELECT p.folder_name,(SELECT count(*) FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.phase='archived'),(p.generation=? AND p.paused=1 AND json_extract(p.filters,'$.retired')=1 AND p.held_reason IS NULL AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM staging_holds)) FROM podcasts p JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE p.podcast_id=?`, generation, id).Scan(&p.folder, &owned, &eligible)
+		if e != nil {
+			return e
+		}
+		if !eligible || owned != expectedOwned {
+			return errSettings
+		}
+		rows, e := q.QueryContext(ctx, `SELECT pc.claim_key,pc.exact_name,coalesce(pc.episode_id,''),pc.reason,coalesce(e.phase,''),coalesce(e.final_sha256,a.sha256,''),coalesce(e.final_size,a.size,-1) FROM path_claims pc LEFT JOIN episodes e ON e.episode_id=pc.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=pc.podcast_id AND a.claim_key=pc.claim_key WHERE pc.podcast_id=? ORDER BY pc.claim_key LIMIT ?`, id, maxDirectoryEntries+1)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		count := 0
+		for rows.Next() {
+			var f deletionFile
+			var reason, phase string
+			if e = rows.Scan(&f.key, &f.name, &f.episode, &reason, &phase, &f.hash, &f.size); e != nil {
+				return e
+			}
+			if !safeComponent(f.name) || f.key != foldName(f.name) || len(f.hash) != 64 || f.size <= 0 || f.size > maxEpisodeBytes {
+				return errAcquisitionHeld
+			}
+			switch reason {
+			case "owned":
+				if f.episode == "" || phase != "archived" {
+					return errAcquisitionHeld
+				}
+				count++
+			case "sidecar":
+				if f.episode != "" || f.name != coverFilename || f.size > maxCoverBytes {
+					return errAcquisitionHeld
+				}
+			default:
+				return errAcquisitionHeld
+			}
+			f.phase = "pending"
+			p.files = append(p.files, f)
+			if len(p.files) > maxDirectoryEntries {
+				return errBudget
+			}
+		}
+		if e = rows.Err(); e != nil {
+			return e
+		}
+		if count != owned {
+			return errAcquisitionHeld
+		}
+		return nil
+	})
+	if e != nil {
+		return p, e
+	}
+	d, e := deletionDirectory(ctx, r, p)
+	if e != nil {
+		return p, e
+	}
+	defer d.Close()
+	p.identity, e = directoryIdentity(d)
+	if e != nil {
+		return p, e
+	}
+	if e = checkDeletionInventory(ctx, d, p); e != nil {
+		return p, e
+	}
+	for i := range p.files {
+		if ctx.Err() != nil {
+			return p, ctx.Err()
+		}
+		f := &p.files[i]
+		v, e := inspectIntentFile(d, f.name)
+		if e != nil || v == nil || v.links != 1 || v.size != f.size || v.mode != 0640 {
+			v.close()
+			return p, errAcquisitionHeld
+		}
+		f.identity = v.id
+		v.close()
+	}
+	return p, nil
+}
+func commitDeletionPlan(ctx context.Context, c *catalogue, p deletionPlan) error {
+	return c.write(ctx, func(tx *sql.Tx) error {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason='deletion-in-progress' WHERE podcast_id=? AND generation=? AND paused=1 AND json_extract(filters,'$.retired')=1 AND held_reason IS NULL`, p.id, p.generation)); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx, `INSERT INTO deletion_intents(podcast_id,generation,folder_mount,folder_device,folder_inode,phase,approved_at) VALUES(?,?,?,?,?,'files',?)`, p.id, p.generation, p.identity.mount, p.identity.device, p.identity.inode, time.Now().UTC().Format(time.RFC3339Nano)); e != nil {
+			return e
+		}
+		for _, f := range p.files {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO deletion_files(podcast_id,claim_key,exact_name,episode_id,sha256,size,file_mount,file_device,file_inode,phase) VALUES(?,?,?,?,?,?,?,?,?,'pending')`, p.id, f.key, f.name, dbText(f.episode), f.hash, f.size, f.identity.mount, f.identity.device, f.identity.inode); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+}
+func holdDeletion(ctx context.Context, c *catalogue, id string, err error) error {
+	if ctx.Err() != nil || errors.Is(err, errCatalogueUncertain) || errors.Is(err, errWriterBusy) || errors.Is(err, errBudget) {
+		return err
+	}
+	e := c.write(ctx, func(tx *sql.Tx) error {
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='identity-or-namespace-unverified' WHERE podcast_id=? AND held_reason IS NULL`, id))
+	})
+	if e != nil {
+		return e
+	}
+	return errAcquisitionHeld
+}
+func deletionPhase(ctx context.Context, c *catalogue, p deletionPlan, f deletionFile, from, to string) error {
+	return c.write(ctx, func(tx *sql.Tx) error {
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_files SET phase=? WHERE podcast_id=? AND claim_key=? AND phase=? AND EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=? AND d.phase='files' AND d.held_reason IS NULL)`, to, p.id, f.key, from, p.id))
+	})
+}
+func unlinkDeletionFile(ctx context.Context, r *archiveRoots, d *os.File, p deletionPlan, f deletionFile, fault acquisitionFault) error {
+	v, e := inspectIntentFile(d, f.name)
+	if e != nil {
+		return e
+	}
+	if v == nil {
+		if f.phase != "unlinking" {
+			return errAcquisitionHeld
+		}
+		if d.Sync() != nil {
+			return errAcquisitionHeld
+		}
+		return deletionPhase(ctx, r.catalogue, p, f, "unlinking", "removed")
+	}
+	defer v.close()
+	if !v.matches(f.identity) || v.links != 1 || v.size != f.size || v.mode != 0640 {
+		return errAcquisitionHeld
+	}
+	var before, after unix.Stat_t
+	if unix.Fstat(int(v.file.Fd()), &before) != nil {
+		return errAcquisitionHeld
+	}
+	digest, e := digestIntentFile(ctx, v)
+	if e != nil {
+		return e
+	}
+	if digest != f.hash {
+		return errAcquisitionHeld
+	}
+	if f.phase == "pending" {
+		if e = deletionPhase(ctx, r.catalogue, p, f, "pending", "unlinking"); e != nil {
+			return e
+		}
+	}
+	if e = tripAcquisition(fault, "deletion-unlinking"); e != nil {
+		return e
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// Reopen from the anchored media root and check the pathname still names
+	// the same validated folder and exact verified inode. No recursive unlink.
+	current, e := deletionDirectory(ctx, r, p)
+	if e != nil {
+		return e
+	}
+	defer current.Close()
+	now, e := inspectIntentFile(current, f.name)
+	if e != nil || !now.matches(f.identity) || now.links != 1 || unix.Fstat(int(now.file.Fd()), &after) != nil || !statStable(before, after) {
+		now.close()
+		return errAcquisitionHeld
+	}
+	now.close()
+	if e = unix.Unlinkat(int(current.Fd()), f.name, 0); e != nil {
+		return e
+	}
+	if e = tripAcquisition(fault, "deletion-unlinked"); e != nil {
+		return e
+	}
+	if current.Sync() != nil {
+		return errAcquisitionHeld
+	}
+	if e = tripAcquisition(fault, "deletion-dir-synced"); e != nil {
+		return e
+	}
+	return deletionPhase(ctx, r.catalogue, p, f, "unlinking", "removed")
+}
+func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan) error {
+	d, e := deletionDirectory(ctx, r, p)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	if !emptyDir(d) {
+		return errOccupied
+	}
+	if d.Sync() != nil {
+		return errAcquisitionHeld
+	}
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_intents SET phase='catalogue' WHERE podcast_id=? AND phase='files' AND held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_files WHERE podcast_id=? AND phase!='removed')`, p.id, p.id)); e != nil {
+			return e
+		}
+		for _, q := range []string{
+			`DELETE FROM repair_history WHERE episode_id IN (SELECT episode_id FROM episodes WHERE podcast_id=?)`,
+			`DELETE FROM artwork_evidence WHERE podcast_id=?`, `DELETE FROM path_claims WHERE podcast_id=?`,
+			`DELETE FROM accepted_items WHERE podcast_id=?`, `DELETE FROM observations WHERE podcast_id=?`,
+			`DELETE FROM private_locators WHERE podcast_id=?`, `DELETE FROM episodes WHERE podcast_id=?`,
+			`DELETE FROM deletion_files WHERE podcast_id=?`,
+		} {
+			if _, e := tx.ExecContext(ctx, q, p.id); e != nil {
+				return e
+			}
+		}
+		// Leave the empty physical directory and its name reservation intact.
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE folder_claims SET podcast_id=NULL,reason='unknown' WHERE podcast_id=? AND reason='owned'`, p.id)); e != nil {
+			return e
+		}
+		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM deletion_intents WHERE podcast_id=? AND phase='catalogue'`, p.id)); e != nil {
+			return e
+		}
+		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM podcasts WHERE podcast_id=? AND generation=? AND held_reason='deletion-in-progress'`, p.id, p.generation))
+	})
+}
+
+// Process a bounded amount of previously approved work, on the serialized
+// coordinator. Unknown/changed files cause a durable hold, not another unlink.
+func processDeletion(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) (bool, error) {
+	unlock, ok := tryLockPodcast(id)
+	if !ok {
+		return false, errWriterBusy
+	}
+	defer unlock()
+	p, e := loadDeletionPlan(ctx, r.catalogue, id)
+	if e != nil {
+		return false, e
+	}
+	if p.held != "" || p.phase != "files" {
+		return false, errAcquisitionHeld
+	}
+	d, e := deletionDirectory(ctx, r, p)
+	if e != nil {
+		return false, holdDeletion(ctx, r.catalogue, id, e)
+	}
+	defer d.Close()
+	if e = checkDeletionInventory(ctx, d, p); e != nil {
+		return false, holdDeletion(ctx, r.catalogue, id, e)
+	}
+	n := 0
+	var bytes int64
+	for _, f := range p.files {
+		if f.phase == "removed" {
+			continue
+		}
+		if n >= deletionPassFiles || bytes+f.size > deletionPassBytes {
+			return false, nil
+		}
+		if e = unlinkDeletionFile(ctx, r, d, p, f, fault); e != nil {
+			// A test-injected interruption models abrupt process loss, not a
+			// classified real-world identity failure. Leave the journal as-is.
+			if fault != nil {
+				return false, e
+			}
+			return false, holdDeletion(ctx, r.catalogue, id, e)
+		}
+		n++
+		bytes += f.size
+	}
+	if e = finalizeDeletion(ctx, r, p); e != nil {
+		return false, holdDeletion(ctx, r.catalogue, id, e)
+	}
+	return true, nil
+}
+func beginDeletion(ctx context.Context, r *archiveRoots, id string, generation uint64, owned int) error {
+	unlock, ok := tryLockPodcast(id)
+	if !ok {
+		return errWriterBusy
+	}
+	defer unlock()
+	p, e := planDeletion(ctx, r, id, generation, owned)
+	if e != nil {
+		return e
+	}
+	return commitDeletionPlan(ctx, r.catalogue, p)
+}
+func nextDeletion(ctx context.Context, c *catalogue) (string, error) {
+	if c.version != 3 {
+		return "", sql.ErrNoRows
+	}
+	var id string
+	e := c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT podcast_id FROM deletion_intents WHERE held_reason IS NULL ORDER BY approved_at,podcast_id LIMIT 1`).Scan(&id)
+	})
+	return id, e
+}
+func (s *legacyScheduler) deletionPass() {
+	if s.app.Roots == nil || s.app.Roots.catalogue.recoveryRequired() {
+		return
+	}
+	id, e := nextDeletion(s.ctx, s.app.Roots.catalogue)
+	if e != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
+	defer cancel()
+	done, e := processDeletion(ctx, s.app.Roots, id, nil)
+	if e != nil {
+		slog.Warn("deletion incomplete", "reason", failureReason(e), "podcast", publicID(id))
+		return
+	}
+	if done {
+		s.app.Heartbeat.Forget(id)
+		slog.Info("confirmed subscription deletion completed", "podcast", publicID(id))
+	}
+}
+
+// A compact durable status; do not expose private filenames or raw errors.
+func deletionStatus(ctx context.Context, c *catalogue, id string) string {
+	if c.version != 3 {
+		return ""
+	}
+	var held bool
+	var total, removed int
+	e := c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT d.held_reason IS NOT NULL,(SELECT count(*) FROM deletion_files f WHERE f.podcast_id=d.podcast_id),(SELECT count(*) FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.phase='removed') FROM deletion_intents d WHERE d.podcast_id=?`, id).Scan(&held, &total, &removed)
+	})
+	if e != nil {
+		return "Deletion status unavailable"
+	}
+	if held {
+		return fmt.Sprintf("Deletion held — %d of %d files removed; preserve remaining files and journal", removed, total)
+	}
+	return fmt.Sprintf("Deletion in progress — %d of %d files removed", removed, total)
+}

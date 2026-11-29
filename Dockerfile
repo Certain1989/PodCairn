@@ -12,7 +12,7 @@ ENV GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly GOPROXY=https://proxy.gol
 RUN test "$(go env GOVERSION)" = go1.27.4 && go mod download && go mod verify
 COPY main.go ./
 COPY pkg/podcairn/*.go ./pkg/podcairn/
-COPY pkg/podcairn/catalogue_v2.sql ./pkg/podcairn/
+COPY pkg/podcairn/catalogue_v2.sql pkg/podcairn/catalogue_v3.sql ./pkg/podcairn/
 COPY pkg/podcairn/static/ ./pkg/podcairn/static/
 COPY pkg/podcairn/templates/ ./pkg/podcairn/templates/
 RUN --network=none CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOPROXY=off go build -trimpath -buildvcs=false -o /podcairn .
@@ -24,6 +24,5 @@ COPY --from=builder /podcairn /podcairn
 COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/
 USER nobody
 ENV CONFIG_DIR=/config MEDIA_DIR=/media
-ENV POLL_INTERVAL=60m
 EXPOSE 8080
 ENTRYPOINT ["/podcairn"]

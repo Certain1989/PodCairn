@@ -36,6 +36,8 @@ type PodcastView struct {
 	LastActivity                      time.Time
 	Polled, Failed, Held              bool
 	Integrity                         *archiveStatus
+	Deletion                          string
+	Acquisition                       string
 }
 type EpisodeView struct {
 	Title, State string
@@ -50,16 +52,27 @@ type PodcastDetailView struct {
 	Meta                                               PodcastMeta
 	TotalEpisodes, DownloadedEpisodes, SkippedEpisodes int
 	Episodes                                           []EpisodeView
-	Next                                               string
+	Next, Previous                                     string
+	FirstRow, LastRow                                  int
+	Acquisition                                        string
 	OlderPage                                          bool
+	CanDelete                                          bool
+	Deletion                                           string
 	Integrity                                          *archiveStatus
 }
 type HomeData struct {
 	CSRF     string
 	Podcasts []PodcastView
+	Retired  []PodcastView
 }
 type JobData struct {
-	CSRF, State string
+	CSRF, State, Back, ID, Kind string
+	Cancellable                 bool
+}
+type AcceptedData struct {
+	CSRF, Back, Kind string
+	Jobs             []string
+	Cancellable      bool
 }
 type AddData struct {
 	CSRF, Error, Success string
@@ -127,7 +140,7 @@ func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
 }
 func publicMeta(m PodcastMeta) PodcastMeta {
 	author := publicText(&m, m.Author, "")
-	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns))}
+	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns))}
 }
 
 // Read an internally consistent pair for redaction. A concurrent generation
@@ -254,7 +267,22 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob
 		http.Error(w, "queue busy", 503)
 		return
 	}
-	app.renderStatus(w, r, http.StatusAccepted, "add.html", AddData{CSRF: csrfToken(r), Success: "Jobs accepted; results are not yet known.", Jobs: ids, Cancellable: len(jobs) > 0 && jobs[0].kind == "verify"})
+	if len(jobs) > 0 && (jobs[0].kind == "refresh" || jobs[0].kind == "verify" || jobs[0].kind == "delete") {
+		back := "/podcasts/" + publicID(jobs[0].slug)
+		if field(r, "from") == "home" {
+			back = "/"
+		}
+		kind := "Feed refresh"
+		if jobs[0].kind == "verify" {
+			kind = "Verification"
+		} else if jobs[0].kind == "delete" {
+			kind = "Confirmed deletion"
+			back = "/"
+		}
+		app.renderStatus(w, r, http.StatusAccepted, "accepted.html", AcceptedData{CSRF: csrfToken(r), Back: back, Kind: kind, Jobs: ids, Cancellable: jobs[0].kind == "verify"})
+		return
+	}
+	app.renderStatus(w, r, http.StatusAccepted, "add.html", AddData{CSRF: csrfToken(r), Success: "Jobs accepted; results are not yet known.", Jobs: ids})
 }
 func field(r *http.Request, key string) string {
 	v := r.PostForm[key]
@@ -346,7 +374,13 @@ func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*Podcas
 	http.Redirect(w, r, "/podcasts/"+publicID(slug), 303)
 }
 func (app *App) handlePausePodcast(w http.ResponseWriter, r *http.Request) {
-	app.edit(w, r, func(m *PodcastMeta) bool { m.Paused = !m.Paused; return true })
+	app.edit(w, r, func(m *PodcastMeta) bool {
+		if m.Retired {
+			return false
+		}
+		m.Paused = !m.Paused
+		return true
+	})
 }
 func (app *App) handleSetDownloadAfter(w http.ResponseWriter, r *http.Request) {
 	app.edit(w, r, func(m *PodcastMeta) bool {
@@ -543,7 +577,8 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Add("Vary", "Accept")
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
-		app.render(w, r, "job.html", JobData{CSRF: csrfToken(r), State: s})
+		info := app.scheduler.jobInfo(id)
+		app.render(w, r, "job.html", JobData{CSRF: csrfToken(r), State: s, Back: info.back, Kind: info.kind, ID: id, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

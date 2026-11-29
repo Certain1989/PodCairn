@@ -17,6 +17,7 @@ var errQueueBusy = errors.New("management job queue busy")
 type legacyJob struct {
 	id, kind, slug, locator, episode string
 	generation, sourceGeneration     uint64
+	deleteOwned                      int
 	verifyCtx                        context.Context
 	repair                           repairJobSpec
 }
@@ -28,11 +29,16 @@ func (j legacyJob) key() string {
 	if j.kind == "verify" {
 		return "verify:" + j.slug + ":" + j.episode
 	}
+	if j.kind == "delete" {
+		return fmt.Sprintf("delete:%s:%d:%d", j.slug, j.generation, j.deleteOwned)
+	}
 	if j.kind == "add" {
 		return "add:" + j.locator
 	}
 	return fmt.Sprintf("refresh:%s:%d:%d", j.slug, j.generation, j.sourceGeneration)
 }
+
+type jobNavigation struct{ back, kind string }
 
 type legacyScheduler struct {
 	app                                *App
@@ -41,6 +47,7 @@ type legacyScheduler struct {
 	queue                              []legacyJob
 	keys                               map[string]string
 	status                             map[string]string
+	navigation                         map[string]jobNavigation
 	completed                          []string
 	repairViews                        map[string]repairJobView
 	runningRepairID                    string
@@ -52,6 +59,14 @@ type legacyScheduler struct {
 	runningVerifyID, runningVerifySlug string
 	runningVerifyCancel                context.CancelFunc
 	retries, mediaRetries              map[string]retryState
+	// Owned exclusively by the scheduler goroutine; bounded by subscriptions.
+	mediaReady   map[string]bool
+	mediaAfter   map[string]uint32
+	coverRetries map[string]retryState
+	mediaRound   int
+	mediaDue     bool
+	// Management readers see only fixed diagnostic categories.
+	mediaState map[string]string
 }
 
 type retryState struct {
@@ -60,7 +75,7 @@ type retryState struct {
 }
 
 func newScheduler(ctx context.Context, app *App) *legacyScheduler {
-	return &legacyScheduler{app: app, ctx: ctx, keys: make(map[string]string), status: make(map[string]string), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), mediaRetries: make(map[string]retryState)}
+	return &legacyScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string)}
 }
 
 // Admit an entire bounded batch or none. Coalesce matching queued/active
@@ -112,6 +127,18 @@ func (s *legacyScheduler) enqueue(jobs []legacyJob) ([]string, error) {
 		s.queue = append(s.queue, job)
 		s.keys[job.key()] = job.id
 		s.status[job.id] = "queued"
+		info := jobNavigation{back: "/", kind: "Subscription"}
+		if job.kind == "refresh" || job.kind == "verify" {
+			info.back = "/podcasts/" + publicID(job.slug)
+			info.kind = "Feed refresh"
+			if job.kind == "verify" {
+				info.kind = "Verification"
+			}
+		}
+		if job.kind == "delete" {
+			info = jobNavigation{back: "/", kind: "Confirmed deletion"}
+		}
+		s.navigation[job.id] = info
 		if job.isRepair() {
 			s.repairViews[job.id] = repairJobView{spec: job.repair, podcast: job.slug, episode: job.episode, operation: job.kind}
 		}
@@ -163,6 +190,7 @@ func (s *legacyScheduler) finishLocked(job legacyJob, state string) {
 	s.completed = append(s.completed, job.id)
 	if len(s.completed) > maxQueuedJobs {
 		delete(s.status, s.completed[0])
+		delete(s.navigation, s.completed[0])
 		delete(s.repairViews, s.completed[0])
 		s.completed = s.completed[1:]
 	}
@@ -171,6 +199,15 @@ func (s *legacyScheduler) jobStatus(id string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.status[id]
+}
+func (s *legacyScheduler) jobInfo(id string) jobNavigation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	info := s.navigation[id]
+	if info.back == "" {
+		info.back = "/"
+	}
+	return info
 }
 func (s *legacyScheduler) cancelSlug(slug string) {
 	s.mu.Lock()
@@ -295,7 +332,34 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 	}
 	budget := newPassBudget(s.app.DataDir)
 	success := false
+	var readyID string
 	switch job.kind {
+	case "delete":
+		if s.app.Roots == nil {
+			s.finish(job, "failed")
+			return
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
+		defer cancel()
+		if e := beginDeletion(ctx, s.app.Roots, job.slug, job.generation, job.deleteOwned); e != nil {
+			slog.Warn("deletion refused", "reason", failureReason(e), "podcast", publicID(job.slug))
+			s.finish(job, "deletion not confirmed; inspect archive state")
+			return
+		}
+		delete(s.mediaReady, job.slug)
+		done, e := processDeletion(ctx, s.app.Roots, job.slug, nil)
+		if e != nil {
+			slog.Warn("deletion incomplete", "reason", failureReason(e), "podcast", publicID(job.slug))
+			s.finish(job, "deletion incomplete; inspect unsubscribed archive")
+			return
+		}
+		if done {
+			s.app.Heartbeat.Forget(job.slug)
+			s.finish(job, "complete")
+		} else {
+			s.finish(job, "confirmed; deletion continues in bounded passes")
+		}
+		return
 	case "verify":
 		if s.app.Roots == nil {
 			break
@@ -316,10 +380,15 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 		return
 	case "refresh":
 		success = s.refresh(job.slug, budget, &job)
+		if success {
+			readyID = job.slug
+		} else if s.app.Roots != nil {
+			delete(s.mediaReady, job.slug)
+		}
 	case "add":
 		var err error
 		if s.app.Roots != nil {
-			_, err = createCatalogueSubscription(s.ctx, s.app.Roots, scopedClient(s.ctx, s.app.Client, budget), job.locator)
+			readyID, err = createCatalogueSubscription(s.ctx, s.app.Roots, scopedClient(s.ctx, s.app.Client, budget), job.locator)
 		} else {
 			_, err = createSubscription(s.ctx, scopedClient(s.ctx, s.app.Client, budget), s.app.DataDir, job.locator)
 		}
@@ -331,7 +400,16 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 	} else if s.ctx.Err() != nil {
 		state = "cancelled"
 	}
+	if success && job.kind == "add" && readyID != "" {
+		s.mu.Lock()
+		s.navigation[job.id] = jobNavigation{back: "/podcasts/" + publicID(readyID), kind: "Subscription"}
+		s.mu.Unlock()
+	}
 	s.finish(job, state)
+	if s.app.Roots != nil && success && readyID != "" {
+		s.mediaReady[readyID] = true
+		s.mediaDue = true
+	}
 }
 
 func (s *legacyScheduler) poll() {
@@ -347,17 +425,7 @@ func (s *legacyScheduler) poll() {
 			return
 		}
 		s.pollV2()
-		if s.ctx.Err() == nil && !s.app.Roots.catalogue.recoveryRequired() && s.verifyInterval != 0 {
-			remaining := s.pollInterval - time.Since(started)
-			if remaining <= 0 {
-				return
-			}
-			ctx, cancel := context.WithTimeout(s.ctx, min(remaining, verificationTimeout))
-			defer cancel()
-			if e := scheduledVerification(ctx, s.app.Roots, s.verifyInterval, time.Now(), verificationPassBytes, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.queue) > 0 }); e != nil {
-				slog.Warn("scheduled verification incomplete")
-			}
-		}
+		s.nativeScheduledVerification(started)
 		return
 	}
 	list, err := ListPodcasts(s.app.DataDir)
@@ -482,6 +550,10 @@ func (s *legacyScheduler) cover(slug string, budget *passBudget) {
 
 func (s *legacyScheduler) run(interval time.Duration) {
 	s.pollInterval = interval
+	if s.app.Roots != nil {
+		s.runNative(interval, time.Minute)
+		return
+	}
 	s.poll()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -505,6 +577,151 @@ func (s *legacyScheduler) run(interval time.Duration) {
 			s.poll()
 		case <-s.wake:
 		}
+	}
+}
+
+// Native work uses one coordinator, with no lock or active operation carried
+// between turns. Each cycle services at most one queued job, one feed request,
+// one due recovery pass and one ready podcast. Overdue ticks coalesce; they
+// never displace other classes or restart a partly completed bounded pass.
+func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration) {
+	s.pollInterval = interval
+	s.deletionPass()
+	pollTicker := time.NewTicker(interval)
+	defer pollTicker.Stop()
+	continuationTicker := time.NewTicker(continuationInterval)
+	defer continuationTicker.Stop()
+	pollDue, continuationDue := true, false
+	var poll *nativePollPass
+	var media *nativeMediaPass
+	// A completed poll offers its remaining budget to acquisition. Coalesce
+	// with a pending continuation; never reset an in-progress media budget.
+	var pendingBudget *passBudget
+	var pendingVerification, mediaVerification time.Time
+	invalidateMedia := func(id string) {
+		if media != nil && id != "" {
+			delete(media.inventoried, id)
+			delete(media.coverDone, id)
+			delete(media.blocked, id)
+		}
+	}
+	for s.ctx.Err() == nil {
+		select {
+		case <-pollTicker.C:
+			pollDue = true
+		default:
+		}
+		select {
+		case <-continuationTicker.C:
+			continuationDue = true
+		default:
+		}
+		worked := false
+		if job, ok := s.pop(); ok {
+			s.runJob(job)
+			invalidateMedia(job.slug)
+			worked = true
+		}
+		if s.ctx.Err() != nil {
+			return
+		}
+		if poll == nil && pollDue {
+			pollDue = false
+			started := time.Now()
+			ctx, cancel := context.WithTimeout(s.ctx, min(max(interval, time.Second), verificationTimeout))
+			if e := expireRepairPreviews(ctx, s.app.Roots, started); e != nil {
+				slog.Warn("repair preview cleanup incomplete")
+			}
+			cancel()
+			if !s.app.Roots.catalogue.recoveryRequired() {
+				poll = s.startPollV2()
+				if poll != nil {
+					poll.started = started
+				}
+			}
+			worked = true
+		}
+		if poll != nil {
+			before := poll.attempted
+			done := s.stepPollV2(poll)
+			if poll.attempted != before {
+				invalidateMedia(poll.ids[poll.pos-1])
+			}
+			if done {
+				pendingBudget = poll.budget
+				pendingVerification = poll.started
+				s.mediaDue = true
+				poll = nil
+			}
+			worked = true
+		}
+		if s.ctx.Err() != nil {
+			return
+		}
+		// Observe a continuation tick that arrived during a slow feed/job.
+		select {
+		case <-continuationTicker.C:
+			continuationDue = true
+		default:
+		}
+		if continuationDue {
+			continuationDue = false
+			s.deletionPass()
+			if len(s.mediaReady) != 0 {
+				s.mediaDue = true
+			}
+			worked = true
+		}
+		if media == nil && s.mediaDue {
+			s.mediaDue = false
+			if pendingBudget == nil {
+				pendingBudget = newPassBudget(anchorDir(s.app.Roots.media))
+			}
+			media = s.startMediaV2(pendingBudget)
+			pendingBudget = nil
+			mediaVerification, pendingVerification = pendingVerification, time.Time{}
+			if media == nil && !mediaVerification.IsZero() {
+				s.nativeScheduledVerification(mediaVerification)
+				mediaVerification = time.Time{}
+			}
+			worked = true
+		}
+		if media != nil {
+			if s.stepMediaV2(media) {
+				media = nil
+				if !mediaVerification.IsZero() {
+					s.nativeScheduledVerification(mediaVerification)
+					mediaVerification = time.Time{}
+				}
+			}
+			worked = true
+		}
+		if worked {
+			continue
+		}
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-pollTicker.C:
+			pollDue = true
+		case <-continuationTicker.C:
+			continuationDue = true
+		case <-s.wake:
+		}
+	}
+}
+
+// Scheduled verification remains an idle, interval- and byte-bounded pass.
+// Explicit queued verification is serviced regardless of poll overrun.
+func (s *legacyScheduler) nativeScheduledVerification(started time.Time) {
+	remaining := s.pollInterval - time.Since(started)
+	if s.ctx.Err() != nil || s.app.Roots.catalogue.recoveryRequired() || s.verifyInterval == 0 || remaining <= 0 || s.hasQueued() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, min(remaining, verificationTimeout))
+	defer cancel()
+	if e := scheduledVerification(ctx, s.app.Roots, s.verifyInterval, time.Now(), verificationPassBytes, s.hasQueued); e != nil {
+		slog.Warn("scheduled verification incomplete")
 	}
 }
 

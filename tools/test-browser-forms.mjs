@@ -154,7 +154,19 @@ try {
   await viewport(1440);
   await navigate(detail, 'Example');
   await evaluate(`document.querySelector('#settings').open=true; true`);
-  for (const width of [1440,390]) { await viewport(width); await typography(`detail at ${width}`); }
+  for (const width of [1440,390]) {
+    await viewport(width);
+    await typography(`detail at ${width}`);
+    const sourceLayout = await evaluate(`(() => {
+      const form = document.querySelector('#settings form');
+      const bounds = selector => { const r = form.querySelector(selector).getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}; };
+      return {url:bounds('#source-url'),mode:bounds('#source-mode'),confirmation:bounds('.source-change-confirm'),save:bounds('button[type=submit]'),row:bounds('.source-change-actions')};
+    })()`);
+    const {url,mode,confirmation,save,row} = sourceLayout;
+    assert(url.height > 0 && mode.top > url.bottom && confirmation.top > mode.bottom && save.top >= confirmation.bottom + 4, `source change controls overlap at ${width}: ${JSON.stringify(sourceLayout)}`);
+    assert(save.height > 0 && save.left >= row.left - 1 && Math.abs(save.right - row.right) <= 1, `source save alignment at ${width}`);
+    if (width <= 480) assert(Math.abs(save.width - row.width) <= 1, 'mobile save must fill its action row');
+  }
   await viewport(1440);
   await navigate(detail+'/repair/'+episode, 'Controlled repair');
   for (const width of [1440,390]) { await viewport(width); await typography(`repair at ${width}`); }

@@ -1,0 +1,247 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func deletionFixture(t *testing.T) (*archiveRoots, string, string, string, uint64) {
+	t.Helper()
+	ctx := context.Background()
+	r, config, media := syntheticArchive(t)
+	var count atomic.Int32
+	count.Store(2)
+	var reject atomic.Bool
+	client := nativeTestClient(t, ctx, &count, &reject)
+	id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")
+	catMust(t, e)
+	for range 2 {
+		j, e := nextCatalogueJob(ctx, r.catalogue, id)
+		catMust(t, e)
+		catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+	}
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(anchorDir(r.media)))
+	catMust(t, e)
+	catalogueCount(t, r.catalogue, "artwork_evidence", 1)
+	catMust(t, editCatalogueMeta(ctx, r, id, func(m *PodcastMeta) bool { return setRetirement(m, true) }))
+	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	return r, config, media, id, m.Generation
+}
+func TestDeletionOwnedArchiveAndUnknownRefusal(t *testing.T) {
+	ctx := context.Background()
+	r, _, media, id, gen := deletionFixture(t)
+	folder, e := catalogueFolder(ctx, r.catalogue, id)
+	catMust(t, e)
+	if e = beginDeletion(ctx, r, id, gen-1, 2); !errors.Is(e, errSettings) {
+		t.Fatal("stale generation", e)
+	}
+	if e = beginDeletion(ctx, r, id, gen, 1); !errors.Is(e, errSettings) {
+		t.Fatal("wrong count", e)
+	}
+	foreign := filepath.Join(media, folder, "unowned.txt")
+	catMust(t, os.WriteFile(foreign, []byte("preserve"), 0600))
+	if e = beginDeletion(ctx, r, id, gen, 2); e == nil {
+		t.Fatal("unknown file accepted")
+	}
+	catalogueCount(t, r.catalogue, "deletion_intents", 0)
+	b, e := os.ReadFile(foreign)
+	catMust(t, e)
+	if string(b) != "preserve" {
+		t.Fatal("unknown changed")
+	}
+	catMust(t, os.Remove(foreign))
+	catMust(t, beginDeletion(ctx, r, id, gen, 2))
+	catalogueCount(t, r.catalogue, "deletion_files", 3)
+	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`DELETE FROM path_claims WHERE podcast_id=? AND reason='owned'`, id)
+		return e
+	}); e == nil {
+		t.Fatal("unapproved claim removal")
+	}
+	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM deletion_files WHERE podcast_id=?`, id); return e }); e == nil {
+		t.Fatal("journal removal")
+	}
+	_, e = buildCatalogueOPML(ctx, r.catalogue)
+	catMust(t, e)
+	done, e := processDeletion(ctx, r, id, nil)
+	catMust(t, e)
+	if !done {
+		t.Fatal("not complete")
+	}
+	for _, table := range []string{"podcasts", "episodes", "path_claims", "artwork_evidence", "deletion_intents", "deletion_files"} {
+		catalogueCount(t, r.catalogue, table, 0)
+	}
+	entries, e := os.ReadDir(filepath.Join(media, folder))
+	catMust(t, e)
+	if len(entries) != 0 {
+		t.Fatal("files retained")
+	}
+	catalogueCount(t, r.catalogue, "folder_claims", 1)
+}
+func TestDeletionInterruptionRecovery(t *testing.T) {
+	for _, step := range []string{"deletion-unlinking", "deletion-unlinked", "deletion-dir-synced"} {
+		t.Run(step, func(t *testing.T) {
+			ctx := context.Background()
+			r, config, media, id, gen := deletionFixture(t)
+			catMust(t, beginDeletion(ctx, r, id, gen, 2))
+			interrupted := errors.New("interrupted")
+			done, e := processDeletion(ctx, r, id, func(s string) error {
+				if s == step {
+					return interrupted
+				}
+				return nil
+			})
+			if done || !errors.Is(e, interrupted) {
+				t.Fatal("not interrupted", e)
+			}
+			catMust(t, r.Close())
+			r, e = acquireArchiveRoots(ctx, config, media, false)
+			catMust(t, e)
+			defer r.Close()
+			done, e = processDeletion(ctx, r, id, nil)
+			catMust(t, e)
+			if !done {
+				t.Fatal("recovery incomplete")
+			}
+			catalogueCount(t, r.catalogue, "deletion_intents", 0)
+			catalogueCount(t, r.catalogue, "podcasts", 0)
+		})
+	}
+}
+func TestDeletionChangedFileHeld(t *testing.T) {
+	ctx := context.Background()
+	r, _, media, id, gen := deletionFixture(t)
+	catMust(t, beginDeletion(ctx, r, id, gen, 2))
+	p, e := loadDeletionPlan(ctx, r.catalogue, id)
+	catMust(t, e)
+	path := filepath.Join(media, p.folder, p.files[0].name)
+	b, e := os.ReadFile(path)
+	catMust(t, e)
+	b[0] ^= 1
+	catMust(t, os.WriteFile(path, b, 0640))
+	done, e := processDeletion(ctx, r, id, nil)
+	if done || !errors.Is(e, errAcquisitionHeld) {
+		t.Fatal("changed bytes not held", e)
+	}
+	p, e = loadDeletionPlan(ctx, r.catalogue, id)
+	catMust(t, e)
+	if p.held == "" {
+		t.Fatal("hold not durable")
+	}
+	for _, f := range p.files {
+		if _, e = os.Stat(filepath.Join(media, p.folder, f.name)); e != nil {
+			t.Fatal("file removed", e)
+		}
+	}
+}
+func TestDeletionRestoreJournalHeld(t *testing.T) {
+	ctx := context.Background()
+	r, config, media, id, gen := deletionFixture(t)
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	catMust(t, writeArchiveConfig(r, cfg, true))
+	catMust(t, beginDeletion(ctx, r, id, gen, 2))
+	catMust(t, r.Close())
+	base := t.TempDir()
+	backup := privateTestDir(t, filepath.Join(base, "backup"))
+	catMust(t, backupArchive(ctx, cfg, backup, false))
+	for _, logical := range []bool{false, true} {
+		root := t.TempDir()
+		cfg.ConfigDir = privateTestDir(t, filepath.Join(root, "config"))
+		cfg.MediaDir = privateTestDir(t, filepath.Join(root, "media"))
+		catMust(t, restoreArchiveMode(ctx, cfg, backup, false, logical))
+		rest, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+		catMust(t, e)
+		p, e := loadDeletionPlan(ctx, rest.catalogue, id)
+		catMust(t, e)
+		if p.held != "restored-identity-unverified" {
+			t.Fatal("restored plan not held", p.held)
+		}
+		if _, e = nextDeletion(ctx, rest.catalogue); !errors.Is(e, sql.ErrNoRows) {
+			t.Fatal("restored deletion runnable", e)
+		}
+		for _, f := range p.files {
+			if _, e = os.Stat(filepath.Join(cfg.MediaDir, p.folder, f.name)); e != nil {
+				t.Fatal("restored file absent", e)
+			}
+		}
+		catMust(t, rest.Close())
+	}
+}
+func TestExplicitCatalogueUpgradePreservesV2(t *testing.T) {
+	ctx := context.Background()
+	r, config, media := syntheticArchive(t)
+	id := r.id
+	catMust(t, r.catalogue.Close())
+	r.catalogue = nil
+	catMust(t, os.Remove(filepath.Join(config, catalogueName)))
+	c, e := initCatalogueVersion(ctx, r.config, id, 2)
+	catMust(t, e)
+	r.catalogue = c
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`UPDATE archive SET state='active'`); return e }))
+	seedCatalogue(t, c)
+	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	path := filepath.Join(media, "Example", "retained.mp3")
+	catMust(t, os.WriteFile(path, []byte("preserve"), 0640))
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	if r.catalogue.version != 2 {
+		t.Fatal("automatic upgrade")
+	}
+	catMust(t, r.Close())
+	cfg := Config{ConfigDir: config, MediaDir: media}
+	catMust(t, upgradeCatalogue(ctx, cfg, false))
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
+	if r.catalogue.version != 3 || r.id != id {
+		t.Fatal("upgrade binding")
+	}
+	catalogueCount(t, r.catalogue, "episodes", 1)
+	b, e := os.ReadFile(path)
+	catMust(t, e)
+	if string(b) != "preserve" {
+		t.Fatal("media changed")
+	}
+}
+
+func TestDeletionManagementAuthorization(t *testing.T) {
+	app := browserDocumentApp(t)
+	g := testGate(t, app)
+	h := g.middleware(app.routes())
+	s := sessionFor(t, g)
+	path := "/podcasts/" + publicID(testPodcastID) + "/delete"
+	if w := request(h, protectedRequest("GET", path, nil)); w.Code != 405 {
+		t.Fatalf("delete GET status %d", w.Code)
+	}
+	if w := request(h, protectedRequest("POST", path, nil)); w.Code != 403 {
+		t.Fatalf("delete missing session status %d", w.Code)
+	}
+	if w := request(h, postRequest(path, s, nil)); w.Code != 400 {
+		t.Fatalf("delete without explicit confirmation status %d", w.Code)
+	}
+	m, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, testPodcastID)
+	catMust(t, e)
+	v := url.Values{"confirm": {"DELETE"}, "generation": {strconv.FormatUint(m.Generation, 10)}, "owned": {"0"}}
+	r := postRequest(path, s, v)
+	r.Header.Set("Origin", "https://other.invalid")
+	if w := request(h, r); w.Code != 403 {
+		t.Fatalf("delete wrong origin status %d", w.Code)
+	}
+	if w := request(h, postRequest(path, s, v)); w.Code != 409 {
+		t.Fatalf("delete active subscription status %d", w.Code)
+	}
+	if len(app.scheduler.queue) != 0 {
+		t.Fatal("denied deletion was queued")
+	}
+	catalogueCount(t, app.Roots.catalogue, "deletion_intents", 0)
+}

@@ -17,7 +17,7 @@ env:
   GOFLAGS: -mod=readonly
 
 jobs:
-  check:
+  source-check:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -43,14 +43,10 @@ jobs:
         run: |
           test -z "$(gofmt -l .)"
           GOPROXY=off go vet ./...
-      - name: Test and race
+      - name: Test and coverage
         run: |
           GOPROXY=off go test -count=1 -timeout=120s -coverprofile="$RUNNER_TEMP/coverage.out" ./...
           go tool cover -func="$RUNNER_TEMP/coverage.out"
-          # Race instrumentation of the embedded SQLite engine makes repeated
-          # archive initialization and recovery fixtures substantially slower.
-          # Keep the suite bounded without skipping any regression tests.
-          GOPROXY=off go test -race -count=1 -timeout=600s ./...
       - name: Real browser management forms
         run: |
           set -euo pipefail
@@ -83,6 +79,48 @@ jobs:
           curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-after.json"
           cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
           exit "$rc"
+
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify source and toolchain
+        run: |
+          git rev-parse HEAD
+          test "$(go env GOVERSION)" = go1.27.4
+          go mod download
+          go mod verify
+      - name: Run complete race-test shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: GOPROXY=off python3 -B tools/race-shard.py "$SHARD" 4
+
+  # Keep the existing source qualification gate name; no shard is optional.
+  check:
+    needs: [source-check, race]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require source checks and all race shards
+        env:
+          SOURCE_RESULT: ${{ needs.source-check.result }}
+          RACE_RESULT: ${{ needs.race.result }}
+        run: |
+          test "$SOURCE_RESULT" = success
+          test "$RACE_RESULT" = success
 
   candidate:
     runs-on: ubuntu-24.04
@@ -250,11 +288,14 @@ jobs:
           test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
           docker rm "$cid" >/dev/null
           cid=""
-          # Recreating the container with changed env must preserve saved settings.
-          cid=$(docker run -d "${auto[@]}" -e MANAGEMENT_MODE=basic -e POLL_INTERVAL=120m podcairn:candidate --init-if-empty)
+          # An invalid explicit override must not change saved configuration.
+          if docker run --rm "${auto[@]}" -e MANAGEMENT_MODE=basic podcairn:candidate --init-if-empty; then exit 1; fi
+          test "$(sudo sha256sum "$root/auto-config/config.json")" = "$settings"
+          # Valid explicit deployment settings apply to the same bound archive.
+          cid=$(docker run -d "${auto[@]}" -e MANAGEMENT_MODE=headless -e POLL_INTERVAL=120m podcairn:candidate --init-if-empty)
           wait_worker
           test "$(sudo cat "$root/auto-media/.podcairn-private/archive-id")" = "$auto_id"
-          test "$(sudo sha256sum "$root/auto-config/config.json")" = "$settings"
+          test "$(sudo jq -r .poll_interval "$root/auto-config/config.json")" = 2h0m0s
           docker stop --time 15 "$cid" >/dev/null
           test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
           docker rm "$cid" >/dev/null

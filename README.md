@@ -35,15 +35,18 @@ Before creating state, initialization checks management settings, listener
 address/port resolution and any required native TLS keypair. Actual socket
 availability or external credential files can still change before startup;
 a later runtime failure preserves the initialized archive rather than resetting it.
-An existing valid archive starts with its saved settings, even with the option.
+An existing valid archive starts with its saved settings overlaid by explicitly supplied deployment variables, even with the option.
 A wrong sentinel, missing catalogue, nonempty unrecognized root, or pending
 initialization/restore is an error, not a reason to initialize. The archive ID
 binds both roots. Never recreate a lock or sentinel to bypass a hold.
 
 Configuration is persisted in private `/config/config.json`; set environment
-settings for explicit `init-archive` and `configure` operations. With the
-writer stopped, run `podcairn configure` to apply a complete management
-configuration. Normal startup reads the saved settings. Paths to external
+settings for explicit `init-archive` and `configure` operations. On normal
+startup, explicitly supplied deployment variables override saved settings;
+omitted variables preserve saved values. Validated non-secret changes are
+persisted atomically. Invalid values or conflicting settings refuse startup
+without changing the saved configuration or archive binding. With the writer
+stopped, `podcairn configure` can also apply a complete configuration. Paths to external
 credential/TLS files must be absolute and are not automatically backed up.
 
 Management defaults to Basic Auth and fails closed without configuration.
@@ -70,9 +73,11 @@ unset password
 ```
 
 Use a protected, pre-existing directory; the new hash is exclusive and mode
-0600. A file-mode reset creates a new hash file and selects it via `configure`
-with the writer stopped. Switching credential sources also requires `configure`.
-An environment password is not a fallback for a missing configured hash file.
+0600. A file-mode reset creates a new hash file and selects it on restart
+with `AUTH_HASH_FILE`, or via stopped `configure`. Explicitly selecting one
+credential source clears the saved reference to the other; two explicitly
+configured sources are rejected. No password or derived verifier is persisted
+in the archive configuration.
 Basic Auth
 requires native TLS or an explicit TLS-terminating trusted proxy. Set the
 proxy's exact IP (`TRUSTED_PROXY_IP`) or a unique, trusted private-network
@@ -270,9 +275,10 @@ HTTPS origin and administrator identity). With `AUTH_PASSWORD`, Basic Auth
 works directly on first start. For hash-file mode, initialize headless then
 create the hash and run `configure` with the writer stopped, or provision the
 hash through a separate external reference. Do not prepopulate the empty config
-root for initialization. Do not expose an unauthenticated HTTP port. Saved
-settings take precedence on later starts, except the runtime password itself;
-changing other Compose environment variables requires stopped `configure`.
+root for initialization. Do not expose an unauthenticated HTTP port. Explicit
+Compose environment variables take precedence on later starts; omitted variables
+retain saved values. Empty required values are errors. Clear optional proxy/TLS
+references explicitly when switching transport modes.
 
 For a TLS-terminating reverse proxy using Docker DNS, use the following
 Compose example and attach PodCairn and the authenticated proxy to the same
@@ -332,9 +338,9 @@ variables; never commit its value. The example requires an existing trusted
 appropriately configured proxy.
 Do not use a shared untrusted network or publish the backend port; hostname
 trust is not a cryptographic identity check. A DNS outage denies management
-rather than falling back to unauthenticated access. For an existing archive,
-stop the writer and run `configure` with the complete desired settings; the
-old static IP must be unset when switching to hostname mode.
+rather than falling back to unauthenticated access. For an existing archive, change the explicit deployment variables and restart
+the writer. An explicitly selected proxy hostname replaces an omitted saved
+static proxy IP, and vice versa; specifying both is an error.
 
 Headless mode exposes no listener. With the scheduler stopped, the same
 mounts, saved binding and UID can be used for local management via `podcairn manage`
@@ -478,3 +484,47 @@ Example patterns:
 ## License
 
 MIT
+
+### Subscription lifecycle and acquisition
+
+Pause is reversible. Unsubscribe stops acquisition, retains all media and
+metadata, and moves the subscription to **Unsubscribed archives**. Resubscribe
+explicitly restores it. OPML export contains current subscriptions (including
+paused ones); a full catalogue backup retains unsubscribed archives. Do not
+downgrade to an earlier writer that cannot recognize retirement.
+
+An explicitly confirmed, retired empty subscription can be removed from the
+catalogue if its folder is empty and it has no path claims, held state,
+acquisition or repair intents. The directory and reserved name are retained;
+no filesystem objects are deleted.
+
+On catalogue version 3, an unsubscribed archive can also be deleted explicitly.
+The confirmation binds the current generation and owned episode count. Before
+unlinking anything, PodCairn records a durable plan for exact claimed files,
+directory and inode identities, sizes and expected digests. It checks the
+namespace, verifies bytes immediately before each unlink, and synchronizes the
+directory before recording progress. Previously approved work can resume in
+bounded passes after restart. Unknown files, aliases, changed identities or
+unresolved intents block deletion; unknown contents are never recursively
+removed. A held deletion requires investigation or restoration from backup.
+The empty directory and reserved name are retained after successful removal.
+Restored deletion journals are held, never automatically replayed on a clone.
+Artwork from older catalogues without recorded digest evidence blocks deletion.
+
+Fresh archives use catalogue version 3. Existing version 2 archives continue
+to work without automatic migration, with full deletion unavailable. To enable
+it, stop the writer, make and verify a complete backup of both roots, and run
+`podcairn upgrade-catalogue --confirmed-backup` with the same configured roots
+and writer identity. The offline command validates the binding, exact existing
+schema and absence of unresolved acquisition/repair intents before upgrading.
+It changes no archived media or names. Do not run an older writer afterward.
+
+Adding or refreshing a feed schedules acquisition promptly. The native
+coordinator drains eligible backlogs in fair bounded passes, continues pending
+work at one-minute intervals, and backs off failed podcasts without overlapping
+work. Feed polling still uses `POLL_INTERVAL`. The RSS enclosure size is advisory
+when an independently framed HTTP response is complete; discrepancies are
+logged, and incomplete transport, caps, identity conflicts and media validation
+still cause refusal. Artwork uses bounded safe local reencoding and no-clobber
+publication from private staging. An interrupted or occupied artwork path is
+held, not adopted or overwritten.

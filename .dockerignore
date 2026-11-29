@@ -10,6 +10,7 @@
 !pkg/podcairn/
 !pkg/podcairn/*.go
 !pkg/podcairn/catalogue_v2.sql
+!pkg/podcairn/catalogue_v3.sql
 pkg/podcairn/*_test.go
 !pkg/podcairn/static/
 !pkg/podcairn/static/**

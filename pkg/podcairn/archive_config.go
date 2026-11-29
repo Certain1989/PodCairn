@@ -80,28 +80,124 @@ func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error)
 	}
 	return cfg, nil
 }
-func readArchiveConfig(r *archiveRoots, cfg Config) (Config, error) {
+
+// Saved settings remain the fallback and the backup representation. Validated
+// explicit deployment settings are persisted without changing archive identity.
+func readArchiveSettings(r *archiveRoots) (archiveConfigFile, error) {
+	var s archiveConfigFile
 	if pathExistsAt(r.config, metadataHoldName) {
-		return cfg, errMetadataUncertain
+		return s, errMetadataUncertain
 	}
 	f, e := openRegularAt(r.config, archiveConfigName, unix.O_RDONLY, 0)
 	if e != nil {
-		return cfg, errManagementConfig
+		return s, errManagementConfig
 	}
 	if !privateRegular(f) {
 		_ = f.Close()
-		return cfg, errManagementConfig
+		return s, errManagementConfig
 	}
 	raw, e := readBounded(f, maxMetaJSON)
 	ce := f.Close()
-	if e != nil || ce != nil {
-		return cfg, errManagementConfig
+	if e != nil || ce != nil || strictLegacyJSON(raw, &s) != nil {
+		return s, errManagementConfig
 	}
-	var s archiveConfigFile
-	if strictLegacyJSON(raw, &s) != nil {
-		return cfg, errManagementConfig
+	return s, nil
+}
+func readArchiveConfig(r *archiveRoots, cfg Config) (Config, error) {
+	s, e := readArchiveSettings(r)
+	if e != nil {
+		return cfg, e
 	}
 	return checkedSettings(s, cfg, r.id)
+}
+func effectiveStartupSettings(s archiveConfigFile, cfg Config, id string) (Config, error) {
+	o := cfg.deploymentOverrides
+	if o["MANAGEMENT_MODE"] {
+		s.ManagementMode = cfg.ManagementMode
+	}
+	if o["PUBLIC_ORIGIN"] {
+		s.PublicOrigin = cfg.PublicOrigin
+	}
+	if o["AUTH_USER"] {
+		s.AuthUser = cfg.AuthUser
+	}
+	if o["AUTH_HASH_FILE"] {
+		s.AuthHashFile = cfg.AuthHashFile
+	}
+	if o["AUTH_PASSWORD"] {
+		// Explicit password selects runtime mode, never saves the verifier.
+		if cfg.authPasswordHash == nil || o["AUTH_HASH_FILE"] && cfg.AuthHashFile != "" {
+			return cfg, errManagementConfig
+		}
+		s.AuthHashFile = ""
+	}
+	if o["TRUSTED_PROXY_IP"] {
+		s.TrustedProxyIP = cfg.TrustedProxyIP
+		if cfg.TrustedProxyIP != "" && !o["TRUSTED_PROXY_HOST"] {
+			s.TrustedProxyHost = ""
+		}
+	}
+	if o["TRUSTED_PROXY_HOST"] {
+		s.TrustedProxyHost = cfg.TrustedProxyHost
+		if cfg.TrustedProxyHost != "" && !o["TRUSTED_PROXY_IP"] {
+			s.TrustedProxyIP = ""
+		}
+	}
+	if o["TLS_CERT_FILE"] {
+		s.TLSCertFile = cfg.TLSCertFile
+	}
+	if o["TLS_KEY_FILE"] {
+		s.TLSKeyFile = cfg.TLSKeyFile
+	}
+	if o["LISTEN_ADDR"] || o["PORT"] {
+		s.ListenAddr = cfg.ListenAddr
+	}
+	if o["POLL_INTERVAL"] {
+		s.PollInterval = cfg.PollInterval.String()
+	}
+	if o["VERIFY_INTERVAL"] {
+		s.VerifyInterval = "off"
+		if cfg.VerifyInterval != 0 {
+			s.VerifyInterval = cfg.VerifyInterval.String()
+		}
+	}
+	if o["DOWNLOAD_WORKERS"] {
+		s.DownloadWorkers = cfg.DownloadWorkers
+	}
+	if o["LOG_FORMAT"] {
+		s.LogFormat = cfg.LogFormat
+	}
+	return checkedSettings(s, cfg, id)
+}
+func openRuntimeArchive(ctx context.Context, cfg Config, requireMount bool) (*archiveRoots, Config, error) {
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, requireMount)
+	if e != nil {
+		return nil, cfg, e
+	}
+	s, e := readArchiveSettings(r)
+	if e == nil {
+		cfg, e = effectiveStartupSettings(s, cfg, r.id)
+	}
+	if e == nil {
+		e = validateInitialListener(ctx, cfg)
+	}
+	if e == nil {
+		_, e = managementTLSConfig(cfg)
+	}
+	if e == nil && settingsFile(cfg, r.id) != s {
+		changed := false
+		for _, present := range cfg.deploymentOverrides {
+			changed = changed || present
+		}
+		if changed {
+			e = writeArchiveConfig(r, cfg, false)
+		}
+	}
+	if e != nil {
+		_ = r.Close()
+		return nil, cfg, e
+	}
+	return r, cfg, nil
 }
 func writeArchiveConfig(r *archiveRoots, cfg Config, initial bool) error {
 	s := settingsFile(cfg, r.id)
@@ -191,7 +287,7 @@ func provisionConfiguredRoots(ctx context.Context, r *archiveRoots, cfg Config) 
 // An empty root paired with any nonempty root is always refused.
 func openStartupArchive(ctx context.Context, cfg Config, requireMount, initIfEmpty bool) (*archiveRoots, Config, error) {
 	if !initIfEmpty {
-		return openConfiguredArchive(ctx, cfg, requireMount)
+		return openRuntimeArchive(ctx, cfg, requireMount)
 	}
 	r, e := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
 	if e != nil {
@@ -206,7 +302,7 @@ func openStartupArchive(ctx context.Context, cfg Config, requireMount, initIfEmp
 	if configEmpty != mediaEmpty {
 		return nil, cfg, errOccupied
 	}
-	return openConfiguredArchive(ctx, cfg, requireMount)
+	return openRuntimeArchive(ctx, cfg, requireMount)
 }
 
 func ConfigureArchive(cfg Config) error {

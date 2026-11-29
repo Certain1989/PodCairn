@@ -213,7 +213,7 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 		if release != nil {
 			release(0)
 		}
-		return nil, errOutboundFetch
+		return nil, safeFetchFailure(err)
 	}
 	resp.Body = &boundedBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, remaining: wireMax, release: release, idle: 30 * time.Second}
 	return resp, nil

@@ -1,3 +1,9 @@
+{{define "episode-pagination"}}<div class="archive-actions episode-pagination" role="navigation" aria-label="Episode pages">
+  {{if .OlderPage}}{{if .Previous}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/episodes/after/{{.Previous}}#episodes">Newer episodes</a>{{else}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}#episodes">Newer episodes</a>{{end}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}#episodes">Latest</a>{{end}}
+  {{if .Next}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/episodes/after/{{.Next}}#episodes">Older episodes</a>{{end}}
+  {{if .FirstRow}}<span>Showing {{.FirstRow}}–{{.LastRow}} of {{.TotalEpisodes}}</span>{{end}}
+</div>{{end}}
+
 {{define "title"}}{{.Meta.Title}} — PodCairn{{end}}
 
 {{define "content"}}
@@ -8,23 +14,46 @@
     <p class="text-light" style="margin-top:0">
       {{if .Meta.Author}}<strong>{{.Meta.Author}}</strong> · {{end}}
       {{if not .Integrity}}{{.TotalEpisodes}} episodes · {{.DownloadedEpisodes}} recorded (unverified){{if .SkippedEpisodes}} · {{.SkippedEpisodes}} skipped{{end}}{{end}}
-      {{if .Meta.Paused}} · <span class="badge" data-variant="warning">Paused</span>{{end}}
+      {{if .Meta.Retired}} · <span class="badge" data-variant="warning">Unsubscribed</span>{{else if .Meta.Paused}} · <span class="badge" data-variant="warning">Paused</span>{{end}}
     </p>
     {{if .Meta.Description}}<p class="text-lighter">{{truncate .Meta.Description 300}}</p>{{end}}
   </div>
 </div>
 
 {{if .Integrity}}{{template "integrity" .Integrity}}{{end}}
+{{if .Acquisition}}<p role="status">Last acquisition: {{.Acquisition}}</p>{{end}}
+{{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}
+{{if not .Meta.Deleting}}
 <div class="archive-actions mt-4 mb-2">
-  <form method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <button type="submit" data-variant="secondary" class="small">Refresh Feed</button>
+  {{if not .Meta.Retired}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit" data-variant="secondary">Refresh Feed</button>
   </form>
-  {{if .Integrity}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify podcast</button></form>{{end}}
-  <form method="POST" action="/podcasts/{{.Meta.Slug}}/pause"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <button type="submit" data-variant="secondary" class="small">{{if .Meta.Paused}}Unpause{{else}}Pause{{end}}</button>
-  </form>
+  {{end}}{{if .Integrity}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify podcast</button></form>{{end}}
+  {{if not .Meta.Retired}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/pause"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit" data-variant="secondary">{{if .Meta.Paused}}Unpause{{else}}Pause{{end}}</button>
+  </form>{{end}}
 </div>
-<details id="settings"><summary>Change private feed locator</summary><p>Rotation keeps this archive and holds old pending entries until corroborated by the new source. A new subscription pauses this archive and creates a distinct folder.</p><form method="POST" action="/podcasts/{{.Meta.Slug}}/source"><input type="hidden" name="csrf" value="{{$.CSRF}}"><label for="source-url">New private feed locator</label><input id="source-url" type="url" name="url" required><label for="source-mode">Source change mode</label><select id="source-mode" name="mode"><option value="rotate">Rotate existing source</option><option value="new">New subscription</option></select><label><input type="checkbox" name="confirm" value="yes" required>Confirm source change</label><button type="submit">Save</button></form></details>
+{{if .Integrity}}<details id="subscription"><summary>Subscription management</summary>{{if .Meta.Retired}}<p>Acquisition is stopped. Existing media and metadata remain intact.</p><form method="POST" action="/podcasts/{{.Meta.Slug}}/resubscribe"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Resubscribe</button></form>{{if .CanDelete}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="owned" value="{{.DownloadedEpisodes}}"><p><strong>Permanent deletion:</strong> remove this subscription, its recorded episodes ({{.DownloadedEpisodes}} acquired), and owned artwork. Unexpected, changed or unverified files cause refusal or a hold. Previously removed files cannot be recovered without a backup. The empty directory name remains reserved.</p><label>Type DELETE to confirm <input name="confirm" type="text" required autocomplete="off"></label><button type="submit" data-variant="danger">Delete podcast and media</button></form>{{else if .DownloadedEpisodes}}<p>Permanent deletion requires catalogue version 3 and no unresolved hold.</p>{{end}}{{if not .DownloadedEpisodes}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/remove-empty"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><p>Remove an empty subscription and its catalogue entries. No files will be deleted; the folder name remains reserved. Refuses if any files, owned paths or pending transactions exist.</p><label><input type="checkbox" name="confirm" value="remove-empty" required>Confirm empty subscription removal</label><button type="submit" data-variant="danger">Remove empty subscription</button></form>{{end}}{{else}}<p>Unsubscribe stops acquisition and removes this podcast from the active list without deleting media or metadata.</p><form method="POST" action="/podcasts/{{.Meta.Slug}}/unsubscribe"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Unsubscribe</button></form>{{end}}</details>{{end}}
+<details id="settings">
+  <summary>Change private feed locator</summary>
+  <p>Rotation keeps this archive and holds old pending entries until corroborated by the new source. A new subscription pauses this archive and creates a distinct folder.</p>
+  <form class="source-change-form" method="POST" action="/podcasts/{{.Meta.Slug}}/source">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <div class="source-change-field">
+      <label for="source-url">New private feed locator</label>
+      <input id="source-url" type="url" name="url" required>
+    </div>
+    <div class="source-change-field">
+      <label for="source-mode">Source change mode</label>
+      <select id="source-mode" name="mode">
+        <option value="rotate">Rotate existing source</option>
+        <option value="new">New subscription</option>
+      </select>
+    </div>
+    <label class="source-change-confirm"><input type="checkbox" name="confirm" value="yes" required><span>Confirm source change</span></label>
+    <div class="source-change-actions"><button type="submit">Save</button></div>
+  </form>
+</details>
 <details class="mb-4">
   <summary>Filters</summary>
 
@@ -63,8 +92,11 @@
   </form>
 </details>
 
-<h2 id="episodes">Episodes</h2><p>Showing up to 500 entries per page. Select Repair to examine an owned path before preparing a candidate.</p>
+{{end}}
+<h2 id="episodes">Episodes</h2><p>Select Repair to examine an owned path before preparing a candidate.</p>
+
 {{if .Episodes}}
+{{template "episode-pagination" .}}
 <div class="table episode-table" role="region" aria-label="Episode list" tabindex="0">
   <table>
     <thead>
@@ -82,8 +114,8 @@
         <td>{{formatDate .PubDate}}</td>
         <td>
           {{.State}}{{if .RepairState}} · {{.RepairState}}{{end}}
-          {{if .ID}}<p><small>Last verification: {{formatTime .CheckedAt}}</small></p>
-          <form method="POST" action="/podcasts/{{$.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="episode" value="{{.ID}}"><button type="submit" data-variant="secondary" aria-label="Verify episode {{.Title}}">Verify</button></form><a href="/podcasts/{{$.Meta.Slug}}/repair/{{.ID}}">Repair</a>{{end}}
+          {{if and .ID (not $.Meta.Deleting)}}<p><small>Last verification: {{formatTime .CheckedAt}}</small></p>
+          <div class="archive-actions"><form method="POST" action="/podcasts/{{$.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="episode" value="{{.ID}}"><button type="submit" data-variant="secondary" aria-label="Verify episode {{.Title}}">Verify</button></form><a class="action-link" href="/podcasts/{{$.Meta.Slug}}/repair/{{.ID}}">Repair</a></div>{{end}}
         </td>
         <td>{{if .FileSize}}{{formatSize .FileSize}}{{else}}—{{end}}</td>
       </tr>
@@ -91,7 +123,7 @@
     </tbody>
   </table>
 </div>
-{{if or .Next .OlderPage}}<p>{{if .Next}}<a href="/podcasts/{{.Meta.Slug}}/episodes/after/{{.Next}}#episodes">Older episodes</a>{{end}}{{if and .Next .OlderPage}} · {{end}}{{if .OlderPage}}<a href="/podcasts/{{.Meta.Slug}}#episodes">Latest episodes</a>{{end}}</p>{{end}}
+{{template "episode-pagination" .}}
 {{else}}
 <p>No episodes yet. Try refreshing the feed.</p>
 {{end}}
