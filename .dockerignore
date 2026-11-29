@@ -7,14 +7,14 @@
 !LICENSE
 !THIRD_PARTY_NOTICES.md
 !pkg/
-!pkg/podstash/
-!pkg/podstash/*.go
-!pkg/podstash/catalogue_v2.sql
-pkg/podstash/*_test.go
-!pkg/podstash/static/
-!pkg/podstash/static/**
-!pkg/podstash/templates/
-!pkg/podstash/templates/**
+!pkg/podcairn/
+!pkg/podcairn/*.go
+!pkg/podcairn/catalogue_v2.sql
+pkg/podcairn/*_test.go
+!pkg/podcairn/static/
+!pkg/podcairn/static/**
+!pkg/podcairn/templates/
+!pkg/podcairn/templates/**
 
 !tools/
 tools/**

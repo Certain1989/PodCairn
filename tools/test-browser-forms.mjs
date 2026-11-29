@@ -1,4 +1,4 @@
-// Real browser regression using Chromium DevTools over a private pipe. No
+// Real browser regression using Chromium DevTools over loopback. No
 // package installation or network dependency; test credentials/data only.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -6,59 +6,96 @@ import {readFile, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const [browser, origin, scratch, opml] = process.argv.slice(2);
+const [browser, origin, scratch, opml, detail, episode] = process.argv.slice(2);
 assert.match(origin, /^https:\/\/127\.0\.0\.1:\d+$/);
 const downloads = join(scratch, 'downloads');
 await mkdir(downloads);
+const profile = join(scratch, 'browser');
 const chrome = spawn(browser, [
   '--headless=new', '--no-sandbox', '--disable-dev-shm-usage',
   '--disable-background-networking', '--disable-component-update',
   '--disable-sync', '--no-first-run', '--no-default-browser-check',
   '--no-proxy-server', '--ignore-certificate-errors',
-  `--user-data-dir=${join(scratch, 'browser')}`, '--remote-debugging-pipe', 'about:blank',
-], {stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe']});
-chrome.stderr.resume();
-let sequence = 0, received = Buffer.alloc(0), eventError;
+  `--user-data-dir=${profile}`, '--remote-debugging-address=127.0.0.1',
+  '--remote-debugging-port=0', 'about:blank',
+], {stdio: ['ignore', 'ignore', 'pipe'], detached: true});
+// Never log raw Chrome diagnostics. Report bounded startup state instead.
+let stderrBytes = 0, exited = false, exitCode, eventError, socket, sequence = 0;
+chrome.stderr.on('data', chunk => { stderrBytes += chunk.length; });
 const pending = new Map(), listeners = new Map();
 const failPending = (error) => {
   eventError ??= error;
   for (const {reject, timer} of pending.values()) { clearTimeout(timer); reject(error); }
   pending.clear();
 };
-chrome.on('error', failPending);
-chrome.on('exit', (code) => failPending(new Error(`browser exited (${code})`)));
-chrome.stdio[3].on('error', failPending);
+chrome.on('error', () => failPending(new Error('browser spawn failed')));
+chrome.on('exit', (code, signal) => {
+  exited = true; exitCode = code ?? signal;
+  failPending(new Error(`browser exited (${exitCode})`));
+});
 function send(method, params = {}, sessionId) {
   if (eventError) return Promise.reject(eventError);
   const id = ++sequence;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 10000);
     pending.set(id, {resolve, reject, timer});
-    chrome.stdio[3].write(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})}) + '\0');
+    try { socket.send(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})})); }
+    catch { failPending(new Error(`CDP send failed: ${method}`)); }
   });
 }
-chrome.stdio[4].on('data', (chunk) => {
+function receive(event) {
   try {
-    received = Buffer.concat([received, chunk]);
-    assert(received.length <= 4 * 1024 * 1024, 'oversize browser message');
-    let end;
-    while ((end = received.indexOf(0)) !== -1) {
-      const msg = JSON.parse(received.subarray(0, end).toString());
-      received = received.subarray(end + 1);
-      if (msg.id) {
-        const entry = pending.get(msg.id);
-        if (!entry) continue;
-        pending.delete(msg.id); clearTimeout(entry.timer);
-        if (msg.error) entry.reject(new Error(msg.error.message)); else entry.resolve(msg.result);
-      } else {
-        const listener = listeners.get(msg.method);
-        if (listener) Promise.resolve(listener(msg.params, msg.sessionId)).catch(failPending);
-      }
+    assert(typeof event.data === 'string' && event.data.length <= 4 * 1024 * 1024, 'oversize or invalid browser message');
+    const msg = JSON.parse(event.data);
+    if (msg.id) {
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id); clearTimeout(entry.timer);
+      if (msg.error) entry.reject(new Error(`CDP command rejected (${msg.error.code})`)); else entry.resolve(msg.result);
+    } else {
+      const listener = listeners.get(msg.method);
+      if (listener) Promise.resolve(listener(msg.params, msg.sessionId)).catch(failPending);
     }
   } catch (err) { failPending(err); }
+}
+function killGroup(signal) {
+  if (chrome.pid) { try { process.kill(-chrome.pid, signal); } catch (err) { if (err.code !== 'ESRCH') throw err; } }
+}
+process.once('SIGTERM', () => {
+  failPending(new Error('browser test cancelled'));
+  socket?.close();
+  killGroup('SIGTERM');
 });
 try {
-  const {targetId} = await send('Target.createTarget', {url: 'about:blank'});
+  // A browser-owned ephemeral port avoids fixed-port races and shell wrapper
+  // issues with inherited descriptors. Never connect to a non-loopback host.
+  let endpoint;
+  for (let i = 0; i < 150; i++) {
+    if (eventError) throw eventError;
+    try {
+      const [port, path] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n');
+      if (/^[0-9]{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535 && /^\/devtools\/browser\/[a-f0-9-]+$/.test(path)) {
+        endpoint = `ws://127.0.0.1:${port}${path}`; break;
+      }
+    } catch (err) { if (err.code !== 'ENOENT') throw new Error('browser readiness file unavailable'); }
+    await delay(100);
+  }
+  assert(endpoint, 'browser did not publish a valid DevTools endpoint');
+  socket = new WebSocket(endpoint);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('CDP handshake timeout')), 5000);
+    socket.addEventListener('open', () => { clearTimeout(timer); resolve(); }, {once: true});
+    socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('CDP handshake failed')); }, {once: true});
+  });
+  socket.addEventListener('message', receive);
+  socket.addEventListener('error', () => failPending(new Error('CDP transport error')));
+  socket.addEventListener('close', () => failPending(new Error('CDP connection closed')));
+  const version = await send('Browser.getVersion');
+  assert(typeof version.product === 'string' && typeof version.protocolVersion === 'string', 'browser identity unavailable');
+  console.log('DevTools handshake succeeded; browser protocol ready.');
+  const {targetInfos} = await send('Target.getTargets');
+  const targetId = targetInfos.find(t => t.type === 'page' && t.url === 'about:blank')?.targetId;
+  assert(targetId, 'browser startup page unavailable');
   const {sessionId} = await send('Target.attachToTarget', {targetId, flatten: true});
   const page = (method, params) => send(method, params, sessionId);
   // Never forward synthetic credentials to any other origin; block page
@@ -104,12 +141,32 @@ try {
   await navigate('/', 'Podcasts');
   const family = await evaluate('getComputedStyle(document.body).fontFamily');
   assert(!family.toLowerCase().includes('times new roman'), 'landing styles absent');
+  async function typography(label) {
+    const result = await evaluate(`(() => {const controls=[...document.querySelectorAll('button,input:not([type=hidden]),textarea,select')]; const file=document.querySelector('input[type=file]'); return {font:getComputedStyle(document.body).fontFamily,controls:controls.filter(e=>e.getClientRects().length).map(e=>getComputedStyle(e).fontFamily),exportFont:getComputedStyle(document.querySelector('form[action="/opml/export"] button')).fontFamily,fileFont:file?getComputedStyle(file,'::file-selector-button').fontFamily:null,overflow:document.documentElement.scrollWidth>innerWidth+1,icon:document.querySelector('link[rel=icon]')?.getAttribute('href')}})()`);
+    assert.equal(result.font, family, `${label}: inconsistent document font`);
+    assert.equal(result.exportFont, family, `${label}: export font differs`);
+    assert(result.controls.every(f => f === family), `${label}: inconsistent control font`);
+    if (result.fileFont) assert.equal(result.fileFont, family, `${label}: file selector font differs`);
+    assert.equal(result.icon, '/static/favicon.svg');
+    assert(!result.overflow, `${label}: horizontal overflow`);
+  }
+  for (const width of [1440,390]) { await viewport(width); await typography(`home at ${width}`); }
+  await viewport(1440);
+  await navigate(detail, 'Example');
+  await evaluate(`document.querySelector('#settings').open=true; true`);
+  for (const width of [1440,390]) { await viewport(width); await typography(`detail at ${width}`); }
+  await viewport(1440);
+  await navigate(detail+'/repair/'+episode, 'Controlled repair');
+  for (const width of [1440,390]) { await viewport(width); await typography(`repair at ${width}`); }
+  await viewport(1440);
   await evaluate(`document.querySelector('nav a[href="/add"]').click()`);
   await waitFor(`location.pathname === '/add' && document.readyState === 'complete' && document.querySelector('h1')?.textContent.trim() === 'Add Podcast'`, 'Add navigation');
   const layout = () => evaluate(`(() => {const field=document.querySelector('#url');const main=document.querySelector('main');return {family:getComputedStyle(document.body).fontFamily,font:parseFloat(getComputedStyle(field).fontSize),ratio:field.getBoundingClientRect().width/main.getBoundingClientRect().width,overflow:document.documentElement.scrollWidth>innerWidth+1,height:field.getBoundingClientRect().height,tag:field.tagName}})()`);
+  await evaluate(`document.querySelector('#url').value='https://add.invalid/feed?token='+'x'.repeat(400); true`);
   for (const width of [1440, 390]) {
     await viewport(width);
     const result = await layout();
+    await typography(`add at ${width}`);
     assert.equal(result.family, family, 'inconsistent page styling');
     assert.equal(result.tag, 'TEXTAREA');
     assert(result.font >= 16 && result.ratio >= .75 && result.height >= 100 && !result.overflow, `invalid RSS layout at ${width}: ${JSON.stringify(result)}`);
@@ -117,6 +174,13 @@ try {
   await viewport(1440);
   await evaluate(`document.querySelector('#url').value='https://add.invalid/feed?token='+'x'.repeat(400); document.querySelector('form[action="/podcasts"]').requestSubmit(); true`);
   await waitFor(`location.pathname === '/podcasts' && document.body.innerText.includes('Jobs accepted')`, 'RSS form acceptance');
+  await typography('accepted RSS');
+  assert(!await evaluate(`document.body.innerText.includes('x'.repeat(300))`), 'private locator echoed');
+  const jobPath = await evaluate(`document.querySelector('a[href^="/jobs/"]').getAttribute('href')`);
+  assert.match(jobPath, /^\/jobs\/[a-f0-9]{32}$/);
+  await navigate(jobPath, 'Job status');
+  for (const width of [1440,390]) { await viewport(width); await typography(`job at ${width}`); }
+  await viewport(1440);
   await navigate('/add', 'Add Podcast');
   await page('DOM.enable');
   const {root} = await page('DOM.getDocument');
@@ -125,15 +189,35 @@ try {
   await page('DOM.setFileInputFiles', {nodeId, files: [opml]});
   await evaluate(`document.querySelector('form[action="/opml/import"]').requestSubmit(); true`);
   await waitFor(`location.pathname === '/opml/import' && document.body.innerText.includes('Jobs accepted')`, 'OPML import acceptance');
+  await typography('accepted OPML');
   await evaluate(`document.querySelector('form[action="/opml/export"]').requestSubmit(); true`);
   let exported = '';
   for (let i = 0; i < 80; i++) {
-    try { exported = await readFile(join(downloads, 'podstash-subscriptions.opml'), 'utf8'); if (exported.includes('</opml>')) break; } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    try { exported = await readFile(join(downloads, 'podcairn-subscriptions.opml'), 'utf8'); if (exported.includes('</opml>')) break; } catch (err) { if (err.code !== 'ENOENT') throw err; }
     await delay(100);
   }
   assert(exported.includes('https://example.invalid/feed') && exported.includes('</opml>'), 'OPML download missing');
-  console.log('Real browser: consistent responsive styles, native RSS and OPML form submissions, authenticated OPML download passed.');
+  // Real browser-generated invalid forms: the authenticated document is
+  // loaded normally; only the specified protection is invalidated.
+  async function rejectForm(label, prepare, message) {
+    await navigate('/add', 'Add Podcast');
+    await prepare();
+    await evaluate(`document.querySelector('#url').value='https://denied.invalid/feed'; document.querySelector('form[action="/podcasts"]').requestSubmit(); true`);
+    await waitFor(`location.pathname === '/podcasts' && document.body.innerText.includes(${JSON.stringify(message)})`, label);
+  }
+  await rejectForm('wrong CSRF', () => evaluate(`document.querySelector('form[action="/podcasts"] input[name=csrf]').value='wrong'; true`), 'CSRF denied');
+  await page('Network.enable');
+  await rejectForm('missing session', () => page('Network.deleteCookies', {name: '__Host-podcairn-session', url: origin+'/'}), 'session missing or expired');
+  await rejectForm('null origin', () => evaluate(`(() => {const m=document.createElement('meta');m.name='referrer';m.content='no-referrer';document.head.append(m);return true})()`), 'origin denied');
+  console.log('Real browser: responsive typography, native RSS and OPML forms, authenticated download, and session/origin/CSRF denials passed.');
+} catch (err) {
+  console.error(`Browser diagnostic: exited=${exited}, status=${exitCode ?? 'running'}, stderrBytes=${stderrBytes}, commands=${sequence}`);
+  throw err;
 } finally {
-  // Always reap the local browser; no persistent profile or background service.
-  chrome.kill('SIGTERM');
+  // Terminate the isolated process group (including wrapper children), and
+  // bound cleanup even when a browser command or startup has failed.
+  socket?.close();
+  killGroup('SIGTERM');
+  for (let i=0; !exited && i<20; i++) await delay(100);
+  if (!exited) killGroup('SIGKILL');
 }

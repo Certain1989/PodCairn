@@ -1,4 +1,4 @@
-module github.com/lucasroesler/podstash
+module github.com/Certain1989/podcairn
 
 go 1.27.0
 

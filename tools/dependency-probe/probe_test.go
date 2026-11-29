@@ -310,7 +310,7 @@ func TestJournalDeletionIOError(t *testing.T) {
 func TestArgon2id(t *testing.T) {
 	// Independent fixed test vector and provisional bounded parameters, not
 	// authentication implementation or a production password.
-	password := []byte("podstash synthetic password")
+	password := []byte("podcairn synthetic password")
 	salt := []byte("0123456789abcdef")
 	want, err := hex.DecodeString("ceaa8457ea8a117859dbfb18bbd1f48ac82649a2f90ab96e0f30efe19830ba85")
 	must(t, err)

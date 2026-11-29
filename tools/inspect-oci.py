@@ -28,16 +28,16 @@ PASSWD = "sha256:31a94f06f17bc3b9085fccab1d0fa6ee9e79c4a1e4d91f617fa5de95863be01
 HISTORY = [
     "COPY /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ # buildkit",
     "COPY /etc/passwd /etc/passwd # buildkit",
-    "COPY /podstash /podstash # buildkit",
+    "COPY /podcairn /podcairn # buildkit",
     "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/ # buildkit",
     "USER nobody",
     "ENV CONFIG_DIR=/config MEDIA_DIR=/media",
     "ENV POLL_INTERVAL=60m",
     "EXPOSE 8080/tcp",
-    'ENTRYPOINT ["/podstash"]',
+    'ENTRYPOINT ["/podcairn"]',
 ]
 FILES = {
-    "podstash",
+    "podcairn",
     "etc/passwd",
     "etc/ssl/certs/ca-certificates.crt",
     "licenses/LICENSE",
@@ -111,7 +111,7 @@ def provenance(stmt, subject, arch, revision, origin):
     expected = {
         "_type": "https://in-toto.io/Statement/v1",
         "predicateType": PREDICATE,
-        "subject": [{"name": "pkg:docker/podstash@candidate?platform=linux%2F" + arch,
+        "subject": [{"name": "pkg:docker/podcairn@candidate?platform=linux%2F" + arch,
                      "digest": {"sha256": subject[7:]}}],
         "predicate": {
             "buildDefinition": {
@@ -158,7 +158,7 @@ def runtime_config(config, arch, revision):
         "User": "nobody", "ExposedPorts": {"8080/tcp": {}},
         "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                 "CONFIG_DIR=/config", "MEDIA_DIR=/media", "POLL_INTERVAL=60m"],
-        "Entrypoint": ["/podstash"], "WorkingDir": "/",
+        "Entrypoint": ["/podcairn"], "WorkingDir": "/",
         "Labels": {"org.opencontainers.image.revision": revision},
     }, "unexpected runtime configuration")
     keys(config["rootfs"], "type diff_ids")
@@ -272,7 +272,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
     require(outer["digest"] == expected, "layout does not point to expected index")
     annotations = outer["annotations"]
     require(annotations == {
-        "io.containerd.image.name": "docker.io/library/podstash:candidate",
+        "io.containerd.image.name": "docker.io/library/podcairn:candidate",
         "org.opencontainers.image.created": timestamp(annotations["org.opencontainers.image.created"]),
         "org.opencontainers.image.ref.name": "candidate",
     }, "unexpected layout annotations")
@@ -329,19 +329,19 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
                         continue
                     require(member.isfile() and name in FILES and name not in files,
                             "unexpected runtime file")
-                    member_metadata(member, 0o755 if name == "podstash" else 0o644)
+                    member_metadata(member, 0o755 if name == "podcairn" else 0o644)
                     files[name] = fs.extractfile(member).read()
         require(set(files) == FILES, "runtime file inventory mismatch")
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
             require(files["licenses/" + name] == (source / name).read_bytes(),
                     "notice mismatch")
-        require(files["podstash"].startswith(b"\x7fELF"), "not an ELF binary")
-        machine = int.from_bytes(files["podstash"][18:20], "little")
+        require(files["podcairn"].startswith(b"\x7fELF"), "not an ELF binary")
+        machine = int.from_bytes(files["podcairn"][18:20], "little")
         require(machine == {"amd64": 62, "arm64": 183}[a], "ELF architecture mismatch")
         require(digest(files["etc/passwd"]) == PASSWD and digest(files["etc/ssl/certs/ca-certificates.crt"]) == CA,
                 "unexpected runtime user file or CA bundle")
         print(a, "manifest", desc["digest"], "config", manifest["config"]["digest"],
-              "binary", digest(files["podstash"]),
+              "binary", digest(files["podcairn"]),
               "CA", digest(files["etc/ssl/certs/ca-certificates.crt"]))
         print(a, "rootfs", sorted(files))
         images[a] = (desc["digest"], manifest["config"]["digest"], config_raw, layers)
@@ -382,7 +382,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
             for name, data in zip(names, layers, strict=True):
                 put(tar, name, data)
             put(tar, "manifest.json", json.dumps([{
-                "Config": config_name, "RepoTags": ["podstash:candidate"], "Layers": names
+                "Config": config_name, "RepoTags": ["podcairn:candidate"], "Layers": names
             }]).encode())
         print("expected loaded config", config_digest)
     return images

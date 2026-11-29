@@ -2,7 +2,7 @@
 
 ## Project
 
-Podstash is a self-contained podcast archiver written in Go. It subscribes to RSS feeds, downloads episodes to disk, and tags MP3 files with ID3v2 metadata. No database — all state is stored as JSON files alongside episode files on the filesystem.
+PodCairn is a self-contained podcast archiver written in Go. It subscribes to RSS feeds, downloads episodes to disk, and tags MP3 files with ID3v2 metadata. Media remains in ordinary files, with a private embedded SQLite catalogue.
 
 ## Build & Development Commands
 
@@ -37,7 +37,7 @@ Follow the Go conventions in @conventions/go.md
 
 ## Architecture
 
-Single Go package (`pkg/podstash/`) with a thin `main.go` entry point.
+Single Go package (`pkg/podcairn/`) with a thin `main.go` entry point.
 
 **Core flow:** `main.go` → explicit `init-archive` for empty mounts, then
 `Run(cfg)` opens the existing bound catalogue, reconciles intents, and starts

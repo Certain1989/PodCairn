@@ -52,7 +52,7 @@ elif tool == "git":
     elif args[0] == "status":
         pass
     elif args[0] == "remote":
-        print("https://github.com/example/podstash")
+        print("https://github.com/example/podcairn")
     elif args[0] == "ls-remote":
         n = counter("refs")
         print(rev + "\trefs/heads/main")
@@ -172,8 +172,8 @@ class Publisher(unittest.TestCase):
                     receipt["run_attempt"] = "2"
                 (scans / (arch + ".json")).write_text(json.dumps(receipt))
             env = dict(os.environ, PATH=str(bin_dir) + ":" + os.environ["PATH"],
-                       MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, PODSTASH_RELEASE_AUTHFILE=str(auth),
-                       PODSTASH_RELEASE_SCAN_DIR=str(scans),
+                       MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, PODCAIRN_RELEASE_AUTHFILE=str(auth),
+                       PODCAIRN_RELEASE_SCAN_DIR=str(scans),
                        MOCK_CHECKER=str(SCRIPT.with_name("release-scan-evidence.py")))
             cmd = ["bash", str(SCRIPT), "publish", str(archive),
                    hashlib.sha256(archive.read_bytes()).hexdigest(), INDEX, REV, "v1.0.0"]

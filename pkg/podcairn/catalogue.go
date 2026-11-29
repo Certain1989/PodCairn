@@ -1,0 +1,482 @@
+package podcairn
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"database/sql/driver"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+
+	"golang.org/x/sys/unix"
+	"modernc.org/sqlite"
+)
+
+//go:embed catalogue_v2.sql
+var catalogueMigration string
+
+const catalogueName = "podcairn.sqlite"
+const catalogueVersion = 2
+
+var (
+	errCatalogue          = errors.New("catalogue unavailable or invalid")
+	errCatalogueUncertain = errors.New("catalogue recovery required; reopen and reconcile before mutation")
+	errRepairUnsupported  = errors.New("repair intent requires supported recovery; held")
+)
+
+// catalogue owns one database pool for one private, locked configuration
+// root. It is not exposed to HTTP. A failed transaction poisons this handle;
+// the caller must reopen and reconcile actual durable state before mutation.
+// No callback may hold a transaction across network or filesystem work.
+type catalogue struct {
+	mu           sync.Mutex
+	db           *sql.DB
+	dir          *os.File // borrowed from the writer's retained root
+	file         *os.File // retain the exact opened catalogue inode
+	archiveID    string
+	readOnly     bool
+	recoveryOnce sync.Once
+	poisoned     chan struct{}
+}
+
+func catalogueURI(path, mode string) string {
+	u := url.URL{Scheme: "file", Path: path}
+	u.RawQuery = (url.Values{"mode": {mode}, "_pragma": {"busy_timeout(5000)", "foreign_keys(ON)", "journal_mode(DELETE)", "synchronous(EXTRA)", "trusted_schema(OFF)"}}).Encode()
+	return u.String()
+}
+
+func cataloguePool(path string) (*sql.DB, error) { return cataloguePoolMode(path, "rw") }
+func cataloguePoolMode(path, mode string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", catalogueURI(path, mode))
+	if err != nil {
+		return nil, errCatalogue
+	}
+	db.SetMaxOpenConns(1)
+	// Validate each physical connection. Discard even on success instead of
+	// assuming that connection-local PRAGMAs survive driver reconnects.
+	db.SetMaxIdleConns(0)
+	return db, nil
+}
+
+func checkedCatalogueConn(ctx context.Context, db *sql.DB) (*sql.Conn, error) {
+	c, err := db.Conn(ctx)
+	if err != nil {
+		return nil, errCatalogue
+	}
+	for _, p := range [][2]string{{"foreign_keys", "1"}, {"busy_timeout", "5000"}, {"journal_mode", "delete"}, {"synchronous", "3"}, {"trusted_schema", "0"}} {
+		var got string
+		if err := c.QueryRowContext(ctx, "PRAGMA "+p[0]).Scan(&got); err != nil || got != p[1] {
+			_ = c.Raw(func(any) error { return driver.ErrBadConn })
+			_ = c.Close()
+			return nil, errCatalogue
+		}
+	}
+	return c, nil
+}
+
+func privateRegular(f *os.File) bool {
+	var st unix.Stat_t
+	return unix.Fstat(int(f.Fd()), &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Mode&0777 == 0600 && st.Nlink == 1 && st.Uid == uint32(os.Geteuid())
+}
+
+func catalogueHeaderOK(f *os.File) bool {
+	var header [20]byte
+	if _, err := f.ReadAt(header[:], 0); err != nil {
+		return false
+	}
+	// Refuse WAL before DSN journal_mode can alter it. Hot DELETE journals
+	// are handled by SQLite only after safe-file validation.
+	return string(header[:16]) == "SQLite format 3\x00" && header[18] == 1 && header[19] == 1
+}
+
+func catalogueJournalSafe(dir *os.File) bool {
+	// DELETE mode may leave a hot journal after an interrupted transaction.
+	// Allow only its restricted, single-link regular file; SQLite reconciles
+	// it. Never delete or ignore it and never open a WAL-format catalogue.
+	for _, name := range []string{catalogueName + "-wal", catalogueName + "-shm"} {
+		if pathExistsAt(dir, name) {
+			return false
+		}
+	}
+	j, err := openRegularAt(dir, catalogueName+"-journal", unix.O_RDONLY, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	ok := privateRegular(j)
+	return j.Close() == nil && ok
+}
+
+func (c *catalogue) checkFile() error {
+	if !catalogueJournalSafe(c.dir) || c.readOnly && pathExistsAt(c.dir, catalogueName+"-journal") {
+		return errCatalogue
+	}
+	f, err := openRegularAt(c.dir, catalogueName, unix.O_RDONLY, 0)
+	if err != nil {
+		return errCatalogue
+	}
+	defer f.Close()
+	a, e1 := f.Stat()
+	b, e2 := c.file.Stat()
+	if e1 != nil || e2 != nil || !os.SameFile(a, b) || !privateRegular(f) || !catalogueHeaderOK(f) {
+		return errCatalogue
+	}
+	return nil
+}
+
+// openCatalogue never creates a file. The root lock is held before this
+// function is called and until after Close. The expected binding comes from
+// the independently validated media sentinel, not the database itself.
+func openCatalogue(ctx context.Context, dir *os.File, archiveID string, allowPending bool) (*catalogue, error) {
+	return openCatalogueMode(ctx, dir, archiveID, allowPending, false)
+}
+func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allowPending, readOnly bool) (*catalogue, error) {
+	// A dry run cannot implicitly replay a hot journal or change the DB.
+	if !validRootBinding(archiveID) || !catalogueJournalSafe(dir) || readOnly && pathExistsAt(dir, catalogueName+"-journal") {
+		return nil, errCatalogue
+	}
+	st, err := dir.Stat()
+	if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
+		return nil, errCatalogue
+	}
+	flags, mode := unix.O_RDWR, "rw"
+	if readOnly {
+		flags, mode = unix.O_RDONLY, "ro"
+	}
+	f, err := openRegularAt(dir, catalogueName, flags, 0)
+	if err != nil {
+		return nil, errCatalogue
+	}
+	if !privateRegular(f) || !catalogueHeaderOK(f) {
+		_ = f.Close()
+		return nil, errCatalogue
+	}
+	db, err := cataloguePoolMode(filepath.Join(fdPrefix+strconv.Itoa(int(dir.Fd())), catalogueName), mode)
+	if err != nil {
+		_ = f.Close()
+		return nil, errCatalogue
+	}
+	c := &catalogue{db: db, dir: dir, file: f, archiveID: archiveID, readOnly: readOnly, poisoned: make(chan struct{})}
+	if err := c.validate(ctx, allowPending); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// initCatalogue is called only during explicit empty-root initialization
+// or an explicit native logical restore. Creation is exclusive.
+// An interrupted creation leaves a pending/invalid database for reconciliation.
+func initCatalogue(ctx context.Context, dir *os.File, archiveID string) (*catalogue, error) {
+	if !validRootBinding(archiveID) || !catalogueJournalSafe(dir) {
+		return nil, errCatalogue
+	}
+	st, err := dir.Stat()
+	if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
+		return nil, errCatalogue
+	}
+	f, err := openRegularAt(dir, catalogueName, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0600)
+	if err != nil {
+		return nil, errCatalogue
+	}
+	defer f.Close()
+	if f.Sync() != nil || dir.Sync() != nil {
+		return nil, errCatalogue
+	}
+	db, err := cataloguePool(filepath.Join(fdPrefix+strconv.Itoa(int(dir.Fd())), catalogueName))
+	if err != nil {
+		return nil, err
+	}
+	conn, err := checkedCatalogueConn(ctx, db)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err == nil {
+		_, err = tx.ExecContext(ctx, catalogueMigration)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
+		}
+		if err == nil {
+			err = tx.Commit()
+		} else {
+			_ = tx.Rollback()
+		}
+	}
+	if err != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		_ = conn.Close()
+		_ = db.Close()
+		return nil, errCatalogueUncertain
+	}
+	if errors.Join(conn.Close(), db.Close(), f.Sync(), dir.Sync()) != nil {
+		return nil, errCatalogueUncertain
+	}
+	return openCatalogue(ctx, dir, archiveID, true)
+}
+
+func (c *catalogue) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.db == nil {
+		return nil
+	}
+	err := errors.Join(c.db.Close(), c.file.Close())
+	c.db = nil
+	return err
+}
+
+// Read access also checks the file identity and per-connection settings. All
+// query cursors must be closed inside the callback; a second nested query on
+// the single connection while a cursor is live is prohibited.
+func (c *catalogue) read(ctx context.Context, fn func(*sql.Conn) error) (result error) {
+	if c.recoveryRequired() {
+		return errCatalogueUncertain
+	}
+	if !c.mu.TryLock() {
+		return errWriterBusy
+	}
+	defer c.mu.Unlock()
+	if c.recoveryRequired() {
+		return errCatalogueUncertain
+	}
+	if c.db == nil || c.checkFile() != nil {
+		return errCatalogue
+	}
+	conn, err := checkedCatalogueConn(ctx, c.db)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if conn.Close() != nil && result == nil {
+			result = errCatalogue
+		}
+	}()
+	return fn(conn)
+}
+
+// write is deliberately short and serialized. Invariants spanning tables
+// are verified before COMMIT. On any commit error the connection is discarded
+// (Rollback after Commit is not sufficient), and this handle cannot write or
+// read again. SQL error text may contain private fields; callers report typed
+// diagnostics rather than emitting raw errors to logs or HTTP.
+// Called with c.mu held. Wake the service supervisor immediately; no
+// new operation can use this handle again even before shutdown completes.
+func (c *catalogue) poison() {
+	c.requireRecovery()
+}
+
+// A durable unresolved intent may require restart even when SQLite itself
+// is healthy. Signal without waiting for a contended catalogue mutex.
+func (c *catalogue) requireRecovery() {
+	c.recoveryOnce.Do(func() { close(c.poisoned) })
+}
+func (c *catalogue) recoveryRequired() bool {
+	select {
+	case <-c.poisoned:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result error) {
+	if c.readOnly {
+		return errCatalogue
+	}
+	if c.recoveryRequired() {
+		return errCatalogueUncertain
+	}
+	if !c.mu.TryLock() {
+		return errWriterBusy
+	}
+	defer c.mu.Unlock()
+	if c.db == nil || c.recoveryRequired() {
+		return errCatalogueUncertain
+	}
+	if c.checkFile() != nil {
+		return errCatalogue
+	}
+	// A DELETE journal may contain the pre-transaction database pages.
+	// Reserve conservatively for the existing database and bounded growth.
+	st, err := c.file.Stat()
+	if err != nil || st.Size() < 0 || st.Size() > 1<<40 {
+		return errBudget
+	}
+	release, err := reserveSharedDisk(c.dir, st.Size()+(64<<20))
+	if err != nil {
+		return err
+	}
+	defer release()
+	conn, err := checkedCatalogueConn(ctx, c.db)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if e := conn.Close(); e != nil && !errors.Is(e, sql.ErrConnDone) {
+			c.poison()
+			result = errCatalogueUncertain
+		}
+	}()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return errCatalogue
+	}
+	defer tx.Rollback()
+	if err = fn(tx); err == nil {
+		err = checkCatalogueInvariants(ctx, tx)
+	}
+	if err != nil {
+		rollbackErr := tx.Rollback()
+		var se *sqlite.Error
+		fatal := errors.As(err, &se) && (se.Code()&255 == 10 || se.Code()&255 == 13 || se.Code()&255 == 11)
+		if fatal || rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+			c.poison()
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			return errors.Join(errCatalogueUncertain, err)
+		}
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		c.poison()
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		return errCatalogueUncertain
+	}
+	return nil
+}
+
+type catalogueQuery interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// These are cross-table constraints, not just checks at the API boundary.
+// They are checked on open, in every mutating transaction and on restore.
+func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
+	checks := []string{
+		`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE (p.accepted_generation IS NOT NULL AND p.observed_item_count!=(SELECT count(*) FROM accepted_items a WHERE a.podcast_id=p.podcast_id)) OR (p.accepted_generation IS NULL AND EXISTS(SELECT 1 FROM accepted_items a WHERE a.podcast_id=p.podcast_id)))`,
+		`SELECT EXISTS(SELECT 1 FROM podcasts p LEFT JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE f.podcast_id IS NULL OR f.claim_key!=p.folder_claim_key OR f.exact_name!=p.folder_name)`,
+		`SELECT EXISTS(SELECT 1 FROM episodes e LEFT JOIN path_claims p ON p.podcast_id=e.podcast_id AND p.episode_id=e.episode_id WHERE e.phase='archived' AND p.episode_id IS NULL)`,
+		`SELECT EXISTS(SELECT 1 FROM episodes e LEFT JOIN intents i ON i.episode_id=e.episode_id WHERE (e.phase IN ('acquiring','prepared') AND (i.txn_id IS NULL OR i.kind!='acquire' OR i.phase!=e.phase)) OR (i.kind='acquire' AND i.phase='published_cleanup' AND e.phase!='archived') OR (i.kind='repair' AND e.phase!='archived') OR (i.kind='acquire' AND i.phase IN ('acquiring','prepared') AND e.phase!=i.phase AND e.phase!='held'))`,
+		`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id LEFT JOIN path_claims p ON p.podcast_id=e.podcast_id AND p.episode_id=e.episode_id WHERE i.final_name IS NOT NULL AND (p.episode_id IS NULL OR p.exact_name!=i.final_name))`,
+		`SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON e.podcast_id=p.podcast_id WHERE e.ordinal>=p.next_ordinal OR e.locator_source_generation>p.source_generation)`,
+		`SELECT EXISTS(SELECT 1 FROM path_claims p JOIN path_claims q ON p.podcast_id=q.podcast_id AND p.stem_key=q.stem_key AND p.claim_key!=q.claim_key WHERE p.reason='owned')`,
+	}
+	for _, query := range checks {
+		var bad bool
+		if err := q.QueryRowContext(ctx, query).Scan(&bad); err != nil || bad {
+			return errCatalogue
+		}
+	}
+	return nil
+}
+
+func schemaDigest(ctx context.Context, q catalogueQuery) (string, error) {
+	rows, err := q.QueryContext(ctx, "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name")
+	if err != nil {
+		return "", errCatalogue
+	}
+	defer rows.Close()
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	for rows.Next() {
+		var a, b, d string
+		var s sql.NullString
+		if rows.Scan(&a, &b, &d, &s) != nil || enc.Encode([]any{a, b, d, s}) != nil {
+			return "", errCatalogue
+		}
+	}
+	if rows.Err() != nil || rows.Close() != nil {
+		return "", errCatalogue
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Compare the actual schema with the executable migration, not a hash stored
+// in the potentially corrupt DB. This also detects missing triggers/indexes.
+func expectedSchemaDigest(ctx context.Context) (string, error) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return "", errCatalogue
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.ExecContext(ctx, catalogueMigration); err != nil {
+		return "", errCatalogue
+	}
+	return schemaDigest(ctx, db)
+}
+
+func (c *catalogue) validate(ctx context.Context, allowPending bool) error {
+	return c.read(ctx, func(conn *sql.Conn) error { return validateCatalogueQuery(ctx, conn, c.archiveID, allowPending, false) })
+}
+func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID string, allowPending, full bool) error {
+	var version int
+	var id, state string
+	if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || version != catalogueVersion {
+		return errCatalogue
+	}
+	got, err := schemaDigest(ctx, conn)
+	if err != nil {
+		return err
+	}
+	want, err := expectedSchemaDigest(ctx)
+	if err != nil || got != want {
+		return errCatalogue
+	}
+	if conn.QueryRowContext(ctx, "SELECT archive_id,state FROM archive WHERE singleton=1").Scan(&id, &state) != nil || id != archiveID || (!allowPending && state != "active") {
+		return errCatalogue
+	}
+	var result string
+	check := "PRAGMA quick_check(1)"
+	if full {
+		check = "PRAGMA integrity_check(1)"
+	}
+	if conn.QueryRowContext(ctx, check).Scan(&result) != nil || result != "ok" {
+		return errCatalogue
+	}
+	rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		return errCatalogue
+	}
+	bad := rows.Next()
+	closeErr := rows.Close()
+	if bad || rows.Err() != nil || closeErr != nil {
+		return errCatalogue
+	}
+	return checkCatalogueInvariants(ctx, conn)
+}
+
+// Classification never lets an unsupported repair fall through to acquiring
+// recovery. A held or unknown intent remains untouched.
+func acquisitionRecoveryPhase(kind, phase string) (string, error) {
+	if kind == "repair" {
+		return "", errRepairUnsupported
+	}
+	if kind != "acquire" {
+		return "", errCatalogue
+	}
+	switch phase {
+	case "acquiring", "prepared", "published_cleanup":
+		return phase, nil
+	}
+	return "", errCatalogue
+}
+
+func catalogueDigest(b []byte) string { h := sha256.Sum256(b); return fmt.Sprintf("%x", h) }
+
+// Full offline recovery integrity check, including indexes and constraints.
+func (c *catalogue) fullIntegrity(ctx context.Context) error {
+	return c.read(ctx, func(conn *sql.Conn) error { return validateCatalogueQuery(ctx, conn, c.archiveID, false, true) })
+}

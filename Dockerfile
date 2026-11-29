@@ -11,19 +11,19 @@ COPY go.mod go.sum ./
 ENV GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOVCS=*:off
 RUN test "$(go env GOVERSION)" = go1.27.4 && go mod download && go mod verify
 COPY main.go ./
-COPY pkg/podstash/*.go ./pkg/podstash/
-COPY pkg/podstash/catalogue_v2.sql ./pkg/podstash/
-COPY pkg/podstash/static/ ./pkg/podstash/static/
-COPY pkg/podstash/templates/ ./pkg/podstash/templates/
-RUN --network=none CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOPROXY=off go build -trimpath -buildvcs=false -o /podstash .
+COPY pkg/podcairn/*.go ./pkg/podcairn/
+COPY pkg/podcairn/catalogue_v2.sql ./pkg/podcairn/
+COPY pkg/podcairn/static/ ./pkg/podcairn/static/
+COPY pkg/podcairn/templates/ ./pkg/podcairn/templates/
+RUN --network=none CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOPROXY=off go build -trimpath -buildvcs=false -o /podcairn .
 
 FROM scratch
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /etc/passwd /etc/passwd
-COPY --from=builder /podstash /podstash
+COPY --from=builder /podcairn /podcairn
 COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/
 USER nobody
 ENV CONFIG_DIR=/config MEDIA_DIR=/media
 ENV POLL_INTERVAL=60m
 EXPOSE 8080
-ENTRYPOINT ["/podstash"]
+ENTRYPOINT ["/podcairn"]

@@ -1,4 +1,8 @@
-# podstash
+# PodCairn
+
+**Autonomous podcast archiving.**
+
+Derived from [Podstash by Lucas Roesler](https://github.com/lucasroesler/podstash), distributed under the original MIT licence.
 
 A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store them on disk. Media remains in ordinary files; the private catalogue is an embedded SQLite database.
 
@@ -19,9 +23,9 @@ file locks. Provision two distinct, non-overlapping bind mounts: `/config`
 (private, mode 0700) and `/media` (media files and private transaction stage).
 Stop and exclude every other writer, including older binaries which do not
 honor the new locks. Explicitly initialize **empty** mounts once, as the
-non-root service UID, with `MANAGEMENT_MODE=headless podstash init-archive`.
+non-root service UID, with `MANAGEMENT_MODE=headless podcairn init-archive`.
 This is the initial supported archive format. There is no conversion or
-import of earlier Podstash data. Explicit `init-archive` refuses nonempty roots
+import of earlier Podstash data or any other incompatible archive format. Explicit `init-archive` refuses nonempty roots
 without modification. Normal startup without arguments never initializes missing state.
 For an explicitly approved first start, `--init-if-empty` provisions only when
 both validated roots are empty, then starts the writer with both locks held.
@@ -36,7 +40,7 @@ binds both roots. Never recreate a lock or sentinel to bypass a hold.
 
 Configuration is persisted in private `/config/config.json`; set environment
 settings for explicit `init-archive` and `configure` operations. With the
-writer stopped, run `podstash configure` to apply a complete management
+writer stopped, run `podcairn configure` to apply a complete management
 configuration. Normal startup reads the saved settings. Paths to external
 credential/TLS files must be absolute and are not automatically backed up.
 
@@ -59,7 +63,7 @@ UID as the service:
 ```bash
 # In a trusted terminal; no echo, history entry or plaintext file.
 read -rs password
-printf '%s\n' "$password" | podstash set-password /config/auth.hash
+printf '%s\n' "$password" | podcairn set-password /config/auth.hash
 unset password
 ```
 
@@ -85,7 +89,7 @@ to the proxy, even when using an explicit wildcard listener. The proxy must
 overwrite
 `Host`, `X-Forwarded-Proto: https` and the single `X-Forwarded-For` client IP;
 never pass client-supplied forwarding/identity headers through. External mode
-also requires the proxy to authenticate and set the single `X-Podstash-User`
+also requires the proxy to authenticate and set the single `X-PodCairn-User`
 header equal to the configured admin name. Wildcard listening does not trust
 all peers: only a socket peer matching the configured exact IP or a current
 resolved address is accepted. Never publish the backend port or expose it on
@@ -156,10 +160,10 @@ exposed.
 ```
 /config/                      # private, never shared
   config.json
-  podstash.sqlite
+  podcairn.sqlite
   writer.lock
 /media/
-  .podstash-private/          # never scan or expose
+  .podcairn-private/          # never scan or expose
     archive-id
     writer.lock
     staging/
@@ -175,15 +179,15 @@ unqualified tags remain held. Keep complete stopped backups of both mounts.
 
 ## Backup and restore
 
-With the writer stopped, use `podstash backup /backup` into an empty private
+With the writer stopped, use `podcairn backup /backup` into an empty private
 external directory. It contains both trees, a content/alias manifest, and
 `catalogue.jsonl` (versioned schema-bound JSON header, typed row records and
 end count; integers lossless, BLOBs base64). Keep this entire bundle private.
-`podstash restore /backup` targets distinct empty config/media mounts and
+`podcairn restore /backup` targets distinct empty config/media mounts and
 preflights the manifest, logical export, full SQLite integrity and reference
 files before copying; verifies copied contents and alias topology, then checks
 the restored catalogue and settings before clearing the restore hold.
-`podstash restore-logical /backup` performs the same checks on a coherent native
+`podcairn restore-logical /backup` performs the same checks on a coherent native
 backup and rebuilds the initial schema from its bounded JSONL export on empty
 clone mounts instead of copying the database file. It is not a salvage command
 for a damaged or incomplete bundle. In-flight intent identities remain held
@@ -205,14 +209,14 @@ read-only root filesystem, dropped capabilities and no-new-privileges.
 For explicitly mounted empty directories owned by the service UID:
 
 ```bash
-docker build -t podstash:local .
+docker build -t podcairn:local .
 docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
-  -e MANAGEMENT_MODE=headless podstash:local init-archive
+  -e MANAGEMENT_MODE=headless podcairn:local init-archive
 docker run --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,src=/path/to/config,dst=/config \
-  --mount type=bind,src=/path/to/media,dst=/media podstash:local
+  --mount type=bind,src=/path/to/media,dst=/media podcairn:local
 ```
 
 ### Docker Compose
@@ -225,8 +229,8 @@ image substitute its verified immutable registry digest.
 
 ```yaml
 services:
-  podstash:
-    image: podstash:local
+  podcairn:
+    image: podcairn:local
     command: ["--init-if-empty"]
     restart: unless-stopped
     read_only: true
@@ -269,24 +273,24 @@ settings take precedence on later starts, except the runtime password itself;
 changing other Compose environment variables requires stopped `configure`.
 
 For a TLS-terminating reverse proxy using Docker DNS, use the following
-Compose example and attach Podstash and the authenticated proxy to the same
+Compose example and attach PodCairn and the authenticated proxy to the same
 dedicated Docker network. Give the proxy the unique network alias
 `trusted-proxy`; configure it
-to reach `podstash:8080` by name, re-resolving on container replacement as
-needed. Do not add a `ports` mapping to Podstash. Preserve the application's
+to reach `podcairn:8080` by name, re-resolving on container replacement as
+needed. Do not add a `ports` mapping to PodCairn. Preserve the application's
 `Referrer-Policy: same-origin` on management HTML: overwriting it with
 `no-referrer` can cause browsers to omit the valid form origin. Cross-origin
 referrers remain suppressed, and POSTs still require a valid authenticated
 session, exact origin and CSRF token. In the Basic Auth example,
-Podstash authenticates the administrator; the proxy terminates HTTPS and must
+PodCairn authenticates the administrator; the proxy terminates HTTPS and must
 overwrite forwarding headers as described above. If using external mode
 instead, remove `AUTH_PASSWORD` and require real administrator authentication
 at the proxy with the configured identity header.
 
 ```yaml
 services:
-  podstash:
-    image: podstash:local
+  podcairn:
+    image: podcairn:local
     command: ["--init-if-empty"]
     restart: unless-stopped
     read_only: true
@@ -306,9 +310,9 @@ services:
     environment:
       MANAGEMENT_MODE: basic
       LISTEN_ADDR: 0.0.0.0:8080
-      PUBLIC_ORIGIN: https://podstash.example.invalid
+      PUBLIC_ORIGIN: https://podcairn.example.invalid
       AUTH_USER: admin
-      AUTH_PASSWORD: "${PODSTASH_PASSWORD:?set PODSTASH_PASSWORD}"
+      AUTH_PASSWORD: "${PODCAIRN_PASSWORD:?set PODCAIRN_PASSWORD}"
       TRUSTED_PROXY_HOST: trusted-proxy
       POLL_INTERVAL: 60m
       LOG_FORMAT: json
@@ -317,12 +321,12 @@ services:
 networks:
   proxy:
     external: true
-    name: podstash-proxy
+    name: podcairn-proxy
 ```
 
-Set `PODSTASH_PASSWORD` in your deployment environment or Portainer stack
+Set `PODCAIRN_PASSWORD` in your deployment environment or Portainer stack
 variables; never commit its value. The example requires an existing trusted
-`podstash-proxy` network, usable outbound HTTPS for the archive writer, and an
+`podcairn-proxy` network, usable outbound HTTPS for the archive writer, and an
 appropriately configured proxy.
 Do not use a shared untrusted network or publish the backend port; hostname
 trust is not a cryptographic identity check. A DNS outage denies management
@@ -331,12 +335,12 @@ stop the writer and run `configure` with the complete desired settings; the
 old static IP must be unset when switching to hostname mode.
 
 Headless mode exposes no listener. With the scheduler stopped, the same
-mounts, saved binding and UID can be used for local management via `podstash manage`
+mounts, saved binding and UID can be used for local management via `podcairn manage`
 with bounded JSON on protected stdin. Local filesystem access is the
 authorization boundary; a running writer causes refusal. For example:
 
 ```bash
-printf '%s\n' '{"action":"list"}' | podstash manage
+printf '%s\n' '{"action":"list"}' | podcairn manage
 ```
 
 Use a saved headless management configuration and the same two mounts.
@@ -345,7 +349,7 @@ Actions are `list`, `show`, `add`, `refresh`, `verify`, `pause`, `resume`, `date
 (the opaque ID from list), `locator`, `date` (YYYY-MM-DD or empty), `pattern`
 or zero-based `index` as applicable. `rotate`, `new`, and `export` require
 `confirm: true`. Supply private locators from protected stdin, not shell
-history or arguments. `podstash manage import` reads OPML from stdin;
+history or arguments. `podcairn manage import` reads OPML from stdin;
 confirmed export writes credential-bearing OPML to stdout and must be
 redirected to a private destination. A failed new subscription may leave the
 old one paused; inspect its state before resuming it. Native RSS and media
@@ -395,7 +399,7 @@ reconciles on restart. Paths that cannot be displayed under the current privacy
 context cannot be confirmed in the browser.
 
 Alternatively stop the writer, use headless management mode, and submit
-protected JSON through `podstash manage` using the opaque archive and episode
+protected JSON through `podcairn manage` using the opaque archive and episode
 IDs from `show`:
 
 - `repair-plan`: read-only examination, no recovery or catalogue writes.
@@ -448,7 +452,7 @@ and a failed job or command does not imply that publication never started.
 
 Import subscriptions from another podcast app:
 1. Export OPML from your current app
-2. Open podstash, go to "Add", upload the OPML file
+2. Open podcairn, go to "Add", upload the OPML file
 
 Export subscriptions deliberately through the authenticated CSRF-protected POST form. Full OPML includes private feed URLs/credentials; protect the download. It is not a catalogue backup.
 

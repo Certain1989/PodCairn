@@ -43,7 +43,7 @@ task clean          # Remove the binary; retain archive data
 
 Run a single test:
 ```bash
-go test -run TestFunctionName ./pkg/podstash/
+go test -run TestFunctionName ./pkg/podcairn/
 ```
 
 
@@ -128,14 +128,14 @@ On a clean checkout of that exact revision, use a maintained Skopeo from
 a trusted distribution and run the nonpublishing local copy check:
 
 ```sh
-bash tools/publish-oci.sh verify /path/to/podstash.oci.tar ARCHIVE_SHA256 INDEX_DIGEST REVISION
+bash tools/publish-oci.sh verify /path/to/podcairn.oci.tar ARCHIVE_SHA256 INDEX_DIGEST REVISION
 ```
 
 Only the owner may then create the approved version tag and use the
 interactive `publish` mode with the same arguments plus that tag.
 Provision a restricted, owner-readable-only registry auth file outside
 the checkout (package-write scope only; never in source or logs), and set
-`PODSTASH_RELEASE_AUTHFILE` to its path. Publication checks the live main
+`PODCAIRN_RELEASE_AUTHFILE` to its path. Publication checks the live main
 and version tag, refuses an existing registry version, preserves all OCI
 manifest digests and verifies the returned index. The operator must
 ensure there is only one publisher; a registry existence check is not an
@@ -152,7 +152,7 @@ confirmation and locks the local checkout; use one authorized publisher
 across hosts. For publication, download both exact-run scan-evidence artifacts, verify their
 origin and hashes against the approved successful CI run, and place the two
 JSON receipts in a directory outside the checkout. Set
-`PODSTASH_RELEASE_SCAN_DIR` to that directory. The publisher stages the receipts
+`PODCAIRN_RELEASE_SCAN_DIR` to that directory. The publisher stages the receipts
 and checks both binary hashes, archive/index/revision, common run/attempt,
 and database age before and after confirmation. Receipts are not signatures
 or authorization; the owner must verify actual CI success and review the
