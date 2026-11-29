@@ -14,7 +14,7 @@ spec.loader.exec_module(oci)
 REV = "1" * 40
 ORIGIN = "https://github.com/example/podstash"
 STAMP = "2026-01-01T00:00:00Z"
-PASSWD = b"nobody:x:65534:65534:nobody:/:/sbin/nologin\\n"
+PASSWD = b"nobody:x:65534:65534:nobody:/:/sbin/nologin\n"
 CA = b"synthetic CA"
 oci.PASSWD = oci.digest(PASSWD)
 oci.CA = oci.digest(CA)
@@ -39,7 +39,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
         binary[18:20] = machine.to_bytes(2, "little")
         files = {
             "podstash": bytes(binary),
-            "etc/passwd": b"nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin\n",
+            "etc/passwd": PASSWD,
             "etc/ssl/certs/ca-certificates.crt": CA,
             "licenses/LICENSE": (source / "LICENSE").read_bytes(),
             "licenses/THIRD_PARTY_NOTICES.md": (source / "THIRD_PARTY_NOTICES.md").read_bytes(),

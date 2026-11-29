@@ -1,0 +1,136 @@
+"""Exercise the real publisher with synthetic commands and a PTY, never a registry."""
+import hashlib
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).with_name("publish-oci.sh").resolve()
+REV = "1" * 40
+INDEX_BYTES = b"synthetic index"
+INDEX = "sha256:" + hashlib.sha256(INDEX_BYTES).hexdigest()
+MOCK = r'''
+import os, sys
+from pathlib import Path
+root = Path(os.environ["MOCK_ROOT"])
+scenario = os.environ["MOCK_SCENARIO"]
+args = sys.argv[1:]
+tool = Path(sys.argv[0]).name
+rev = "1" * 40
+def counter(name):
+    p = root / name
+    n = int(p.read_text()) + 1 if p.exists() else 1
+    p.write_text(str(n))
+    return n
+if tool == "python3":
+    assert args[0:2] == ["-B", "tools/inspect-oci.py"]
+    assert Path(args[2]).read_bytes() == b"synthetic archive"
+elif tool == "git":
+    if args[0] == "rev-parse":
+        if args[1] == "--show-toplevel":
+            print(root / "checkout")
+        elif args[1] == "--git-common-dir":
+            print(root / "checkout" / ".git")
+        else:
+            print(rev)
+    elif args[0] == "status":
+        pass
+    elif args[0] == "remote":
+        print("https://github.com/example/podstash")
+    elif args[0] == "ls-remote":
+        n = counter("refs")
+        print(rev + "\trefs/heads/main")
+        print(("2" * 40 if scenario == "refs" and n == 2 else rev) + "\trefs/tags/v1.0.0")
+    elif args[0] != "merge-base":
+        raise AssertionError(args)
+elif tool == "skopeo":
+    if args == ["--version"]:
+        print("mock skopeo")
+    elif args[0] == "inspect":
+        target = args[-1]
+        if target.startswith("docker://"):
+            if (root / "published").exists():
+                sys.stdout.buffer.write(b"synthetic index")
+            else:
+                n = counter("absence")
+                if scenario == "existing" and n == 2:
+                    sys.stdout.buffer.write(b"existing")
+                else:
+                    if scenario == "replace" and n == 2:
+                        (root / "input.tar").write_bytes(b"replaced")
+                    print("unauthorized" if scenario == "ambiguous" else "manifest unknown", file=sys.stderr)
+                    sys.exit(1)
+        else:
+            if target.startswith("oci-archive:"):
+                assert Path(target.removeprefix("oci-archive:")).read_bytes() == b"synthetic archive"
+            sys.stdout.buffer.write(b"synthetic index")
+    elif args[0] == "copy":
+        src, dst = args[-2:]
+        if dst.startswith("docker://"):
+            assert src.startswith("oci:") and src.endswith("/layout:verified")
+            assert Path(src.removeprefix("oci:").removesuffix(":verified")).is_dir()
+            (root / "published").write_text(src)
+        else:
+            assert src.startswith("oci-archive:") and Path(src.removeprefix("oci-archive:")).read_bytes() == b"synthetic archive"
+            Path(dst.removeprefix("oci:").removesuffix(":verified")).mkdir()
+    else:
+        raise AssertionError(args)
+else:
+    raise AssertionError(tool)
+'''
+
+
+class Publisher(unittest.TestCase):
+    def run_case(self, scenario, success):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "checkout"
+            (checkout / ".git").mkdir(parents=True)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            for tool in ("git", "skopeo", "python3"):
+                exe = bin_dir / tool
+                exe.write_text("#!" + sys.executable + "\n" + MOCK)
+                exe.chmod(0o700)
+            archive = root / "input.tar"
+            archive.write_bytes(b"synthetic archive")
+            auth = (checkout if scenario == "auth" else root) / "auth.json"
+            auth.write_text("{}")
+            auth.chmod(0o600)
+            env = dict(os.environ, PATH=str(bin_dir) + ":" + os.environ["PATH"],
+                       MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, PODSTASH_RELEASE_AUTHFILE=str(auth))
+            cmd = shlex.join(["bash", str(SCRIPT), "publish", str(archive),
+                              hashlib.sha256(archive.read_bytes()).hexdigest(), INDEX, REV, "v1.0.0"])
+            answer = "cancel" if scenario == "cancel" else "publish v1.0.0 " + INDEX
+            result = subprocess.run(["script", "-q", "-e", "-c", cmd, "/dev/null"],
+                                    cwd=checkout, env=env, input=answer + "\n",
+                                    text=True, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+            self.assertEqual((root / "published").exists(), success)
+            if scenario == "replace":
+                self.assertEqual(archive.read_bytes(), b"replaced")
+
+    def test_replaced_original_not_reopened(self):
+        self.run_case("replace", True)
+
+    def test_changed_refs(self):
+        self.run_case("refs", False)
+
+    def test_existing_tag_after_confirmation(self):
+        self.run_case("existing", False)
+
+    def test_ambiguous_tag(self):
+        self.run_case("ambiguous", False)
+
+    def test_auth_in_checkout(self):
+        self.run_case("auth", False)
+
+    def test_cancel(self):
+        self.run_case("cancel", False)
+
+
+if __name__ == "__main__":
+    unittest.main()

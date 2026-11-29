@@ -146,3 +146,12 @@ credential is available to validation jobs.
 The OCI build clears the surrounding CI environment before invoking
 Buildx. The inspector rejects embedded CI event metadata and validates
 the public source URL and exact VCS revision in the provenance.
+
+The publisher stages a private snapshot before validation and transfers only
+the verified local OCI layout. It rechecks live refs and tag absence after
+confirmation and locks the local checkout; use one authorized publisher
+across hosts. Before release, require scan databases no older than seven
+days at publication time, not merely at build time. Refresh and requalify
+if necessary. The inspector accepts the exact pinned minimal provenance,
+descriptor/config/history and rootfs metadata shape; changes to the pinned
+builder or CA bundle require reviewing those expectations as well.

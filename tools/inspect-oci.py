@@ -194,10 +194,26 @@ def member_metadata(member, mode):
 
 def checked_members(tar):
     names = set()
+    next_offset = 0
     for member in tar:
         name = tarname(member.name)
         require(name not in names and len(names) < MEMBERS, "duplicate or excess tar member")
         names.add(name)
+        require(member.offset == next_offset and member.offset_data == member.offset + 512,
+                "unexpected extended tar header")
+        require(member.type in {tarfile.REGTYPE, tarfile.DIRTYPE}, "unexpected tar member type")
+        tar.fileobj.seek(member.offset)
+        header = tar.fileobj.read(512)
+        canonical = (name + ("/" if member.isdir() and header[:100].rstrip(b"\0").endswith(b"/") else "")).encode()
+        require(header[:100] == canonical.ljust(100, b"\0")
+                and header[157:257] == bytes(100)
+                and header[257:265] == b"ustar\x0000"
+                and header[265:329] == bytes(64)
+                and header[345:512] == bytes(167), "unexpected raw tar metadata")
+        next_offset = member.offset_data + ((member.size + 511) // 512) * 512
+        tar.fileobj.seek(member.offset_data + member.size)
+        require(not any(tar.fileobj.read(next_offset - member.offset_data - member.size)),
+                "nonzero tar padding")
         yield name, member
     require(not tar.pax_headers, "unexpected global tar metadata")
     # tarfile stops at the first end marker; reject concealed trailing bytes.
@@ -215,7 +231,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", expected), "invalid index digest")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid source revision")
     require(archive.stat().st_size <= LIMIT, "oversize OCI archive")
-    require(re.fullmatch(r"https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", origin), "invalid public origin")
+    require(re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", origin), "invalid public origin")
     with tarfile.open(archive, "r:") as tar:
         entries = {}
         for name, m in checked_members(tar):
@@ -296,7 +312,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         for layer, diffid in zip(manifest["layers"], config["rootfs"]["diff_ids"], strict=True):
             descriptor(layer, LAYER)
             compressed = blob(layer)
-            require(compressed[:3] == b"\\x1f\\x8b\\x08" and compressed[3] == 0,
+            require(compressed[:3] == b"\x1f\x8b\x08" and compressed[3] == 0,
                     "unexpected gzip metadata")
             with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as g:
                 data = g.read(LIMIT + 1)

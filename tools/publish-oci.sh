@@ -38,8 +38,8 @@ fi
 [[ $# == 6 && -t 0 && -t 1 ]] || fail "publication requires an interactive owner session and version tag"
 tag=$6
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "only an explicit version tag is allowed"
-[[ $(git rev-parse "refs/tags/$tag^{commit}") == "$revision" ]] || fail "local tag does not identify candidate"
 check_refs() {
+[[ $(git rev-parse "refs/tags/$tag^{commit}") == "$revision" ]] || fail "local tag does not identify candidate"
 remote=$(GIT_TERMINAL_PROMPT=0 git ls-remote origin refs/heads/main "refs/tags/$tag" "refs/tags/$tag^{}")
 main=$(awk '$2=="refs/heads/main" {print $1}' <<< "$remote")
 tagsha=$(awk -v ref="refs/tags/$tag^{}" '$2==ref {print $1}' <<< "$remote")
@@ -53,7 +53,7 @@ check_refs
 auth=${PODSTASH_RELEASE_AUTHFILE:?set a restricted owner-provisioned registry auth file}
 [[ -f $auth && ! -L $auth && $(stat -c %u "$auth") == "$(id -u)" && $(stat -c %a "$auth") =~ ^(400|600)$ ]] || fail "auth file must be owner-only"
 auth=$(realpath -- "$auth")
-checkout=$(git rev-parse --show-toplevel)
+checkout=$(realpath -- "$(git rev-parse --show-toplevel)")
 case "$auth" in "$checkout"|"$checkout"/*) fail "auth file must be outside checkout";; esac
 # Serialize publishers sharing this checkout. Other hosts must be excluded
 # operationally; the registry does not offer atomic tag reservation.
