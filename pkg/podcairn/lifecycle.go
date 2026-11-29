@@ -115,7 +115,7 @@ func (app *App) handleRemoveEmpty(w http.ResponseWriter, r *http.Request) {
 	}
 	app.scheduler.cancelSlug(id)
 	app.Heartbeat.Forget(id)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	actionSaved(w, r, "/")
 }
 
 func (app *App) handleDeleteSubscription(w http.ResponseWriter, r *http.Request) {
@@ -133,10 +133,17 @@ func (app *App) handleDeleteSubscription(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Explicit DELETE confirmation required", 400)
 		return
 	}
-	m, e := loadCatalogueMeta(r.Context(), app.Roots.catalogue, id)
-	if e != nil || !m.Retired || !m.Paused || m.Invalid || m.Generation != gen {
-		http.Error(w, "Retire the archive and reload before confirming deletion", 409)
+	mode := field(r, "mode")
+	retire := mode == "retire-delete"
+	if mode != "" && !retire {
+		http.Error(w, "Invalid deletion mode", 400)
 		return
 	}
-	app.enqueue(w, r, []legacyJob{{kind: "delete", slug: id, generation: gen, deleteOwned: count}})
+	m, e := loadCatalogueMeta(r.Context(), app.Roots.catalogue, id)
+	retirementMatches := (retire && !m.Retired) || (!retire && m.Retired && m.Paused)
+	if e != nil || !retirementMatches || m.Invalid || m.Generation != gen {
+		http.Error(w, "Subscription state changed or archive held; reload before confirming deletion", 409)
+		return
+	}
+	app.enqueue(w, r, []legacyJob{{kind: "delete", slug: id, generation: gen, deleteOwned: count, deleteRetire: retire}})
 }

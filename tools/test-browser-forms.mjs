@@ -6,7 +6,7 @@ import {readFile, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const [browser, origin, scratch, opml, detail, episode] = process.argv.slice(2);
+const [browser, origin, scratch, opml, detail, episode, deletionPath] = process.argv.slice(2);
 assert.match(origin, /^https:\/\/127\.0\.0\.1:\d+$/);
 const downloads = join(scratch, 'downloads');
 await mkdir(downloads);
@@ -184,7 +184,7 @@ try {
     assert(result.font >= 16 && result.ratio >= .75 && result.height >= 100 && !result.overflow, `invalid RSS layout at ${width}: ${JSON.stringify(result)}`);
   }
   await viewport(1440);
-  await evaluate(`document.querySelector('#url').value='https://add.invalid/feed?token='+'x'.repeat(400); document.querySelector('form[action="/podcasts"]').requestSubmit(); true`);
+  await evaluate(`document.querySelector('#url').value='https://add.invalid/feed?token='+'x'.repeat(400); document.querySelector('form[action="/podcasts"]').removeAttribute('data-inline'); document.querySelector('form[action="/podcasts"]').requestSubmit(); true`);
   await waitFor(`location.pathname === '/podcasts' && document.body.innerText.includes('Jobs accepted')`, 'RSS form acceptance');
   await typography('accepted RSS');
   assert(!await evaluate(`document.body.innerText.includes('x'.repeat(300))`), 'private locator echoed');
@@ -199,7 +199,7 @@ try {
   const {nodeId} = await page('DOM.querySelector', {nodeId: root.nodeId, selector: '#opml'});
   assert(nodeId, 'missing OPML field');
   await page('DOM.setFileInputFiles', {nodeId, files: [opml]});
-  await evaluate(`document.querySelector('form[action="/opml/import"]').requestSubmit(); true`);
+  await evaluate(`document.querySelector('form[action="/opml/import"]').removeAttribute('data-inline'); document.querySelector('form[action="/opml/import"]').requestSubmit(); true`);
   await waitFor(`location.pathname === '/opml/import' && document.body.innerText.includes('Jobs accepted')`, 'OPML import acceptance');
   await typography('accepted OPML');
   await evaluate(`document.querySelector('form[action="/opml/export"]').requestSubmit(); true`);
@@ -214,13 +214,68 @@ try {
   async function rejectForm(label, prepare, message) {
     await navigate('/add', 'Add Podcast');
     await prepare();
-    await evaluate(`document.querySelector('#url').value='https://denied.invalid/feed'; document.querySelector('form[action="/podcasts"]').requestSubmit(); true`);
+    await evaluate(`document.querySelector('#url').value='https://denied.invalid/feed'; document.querySelector('form[action="/podcasts"]').removeAttribute('data-inline'); document.querySelector('form[action="/podcasts"]').requestSubmit(); true`);
     await waitFor(`location.pathname === '/podcasts' && document.body.innerText.includes(${JSON.stringify(message)})`, label);
   }
   await rejectForm('wrong CSRF', () => evaluate(`document.querySelector('form[action="/podcasts"] input[name=csrf]').value='wrong'; true`), 'CSRF denied');
   await page('Network.enable');
   await rejectForm('missing session', () => page('Network.deleteCookies', {name: '__Host-podcairn-session', url: origin+'/'}), 'session missing or expired');
   await rejectForm('null origin', () => evaluate(`(() => {const m=document.createElement('meta');m.name='referrer';m.content='no-referrer';document.head.append(m);return true})()`), 'origin denied');
+  // Progressive enhancement uses the same real browser-generated CSRF,
+  // Origin and authenticated cookies, without navigating on ordinary actions.
+  await navigate('/', 'Podcasts');
+  const feedbackText = message => `document.querySelector('#management-feedback')?.textContent.includes(${JSON.stringify(message)})`;
+  const inline = (suffix, selector = 'button[type=submit]') => evaluate(`(() => { const f=[...document.querySelectorAll('form[data-inline]')].find(x=>x.getAttribute('action').endsWith(${JSON.stringify(suffix)})); if(!f) throw Error('inline form missing'); f.requestSubmit(f.querySelector(${JSON.stringify(selector)})); return true; })()`);
+  await inline('/pause');
+  await waitFor(`location.pathname==='/' && document.querySelector('form[action$="/pause"] button')?.textContent.trim()==='Resume'`, 'inline home pause');
+  await inline('/pause');
+  await waitFor(`location.pathname==='/' && document.querySelector('form[action$="/pause"] button')?.textContent.trim()==='Pause'`, 'inline home resume');
+  await navigate(detail, 'Example');
+  await evaluate(`document.querySelector('#filters').open=true; document.querySelector('#settings').open=true; document.querySelector('#source-url').value='https://draft.invalid/feed'; document.querySelector('#source-url').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('input[name=date]').value='2026-01-01'; true`);
+  // Submit a setting without losing the unsubmitted private source draft.
+  await inline('/download-after');
+  await waitFor(`location.pathname===${JSON.stringify(detail)} && ${feedbackText('saved')}`, 'inline filter saved');
+  await waitFor(`document.querySelector('#filters').open && document.querySelector('#settings').open && document.querySelector('#source-url').value==='https://draft.invalid/feed' && document.querySelector('input[name=date]').value==='2026-01-01' && ${feedbackText('Unsaved fields were kept')}`, 'expanded details and unsaved draft retained');
+  await navigate('/', 'Podcasts');
+  await navigate(detail, 'Example');
+  await evaluate(`document.querySelector('#filters').open=true; document.querySelector('input[name=date]').value='2026-01-02'; true`);
+  await inline('/download-after');
+  await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('#filters').open && document.querySelector('input[name=date]').value==='2026-01-02' && ${feedbackText('saved')}`, 'filter updated in place');
+  await inline('/verify');
+  await waitFor(`location.pathname===${JSON.stringify(detail)} && ${feedbackText('queued')} && [...document.querySelectorAll('#management-feedback button')].some(b=>b.textContent==='Cancel')`, 'queued inline verification');
+  await evaluate(`[...document.querySelectorAll('#management-feedback button')].find(b=>b.textContent==='Cancel').click(); true`);
+  await waitFor(feedbackText('cancelled'), 'inline verification cancelled');
+  await evaluate(`document.querySelector('form[data-inline] input[name=episode]').form.requestSubmit(); true`);
+  await waitFor(`location.pathname===${JSON.stringify(detail)} && ${feedbackText('missing')} && document.querySelector('.episode-table').innerText.includes('Missing')`, 'completed verification updates episode row');
+  await inline('/unsubscribe');
+  await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('form[action$="/resubscribe"]')!==null`, 'in-place unsubscribe');
+  await inline('/resubscribe');
+  await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('form[action$="/unsubscribe"]')!==null`, 'in-place resubscribe');
+  assert(await evaluate(`document.querySelector('#delete-confirmation summary')?.textContent.includes('Delete podcast') && document.querySelector('form[action$="/delete"] input[name=mode]')?.value==='retire-delete'`), 'direct deletion choice missing');
+  await navigate(deletionPath, 'Synthetic archive');
+  await inline('/refresh');
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('feed refreshed')} && document.querySelector('.episode-table').innerText.includes('Episode 2')`, 'refresh stays in place and displays new episode');
+  await evaluate(`document.querySelector('#delete-confirmation').open=true; true`);
+  assert(!await evaluate(`document.querySelector('form[action$="/delete"]').checkValidity()`), 'deletion lacks explicit confirmation');
+  await evaluate(`document.querySelector('#delete-confirm').value='DELETE'; true`);
+  await inline('/delete');
+  await waitFor(`location.pathname==='/' && document.querySelector('h1')?.textContent.trim()==='Podcasts' && !document.querySelector('article[data-podcast="'+${JSON.stringify(deletionPath.slice('/podcasts/'.length))}+'"]')`, 'completed direct deletion returns to list');
+  await navigate('/add', 'Add Podcast');
+  await evaluate(`document.querySelector('#url').value='https://inline.invalid/feed?token=synthetic-secret'; true`);
+  await inline('/podcasts');
+  await waitFor(`location.pathname==='/add' && document.querySelector('#url').value==='' && ${feedbackText('queued')}`, 'inline subscription submission');
+  assert(!await evaluate(`document.body.innerText.includes('synthetic-secret')`), 'private input reflected in feedback');
+  await page('DOM.enable');
+  const inlineRoot = (await page('DOM.getDocument')).root;
+  const inlineFile = (await page('DOM.querySelector', {nodeId:inlineRoot.nodeId, selector:'#opml'})).nodeId;
+  assert(inlineFile);
+  await page('DOM.setFileInputFiles', {nodeId:inlineFile,files:[opml]});
+  await inline('/opml/import');
+  await waitFor(`location.pathname==='/add' && document.querySelector('#opml').files.length===0 && ${feedbackText('queued')}`, 'inline OPML admission');
+  await evaluate(`document.querySelector('form[action="/podcasts"] input[name=csrf]').value='wrong'; document.querySelector('#url').value='https://denied.invalid/feed'; true`);
+  await inline('/podcasts');
+  await waitFor(`location.pathname==='/add' && ${feedbackText('CSRF denied')}`, 'inline protected denial');
+  console.log('Real browser: native fallback plus in-place pause, settings, verification, cancellation, subscription and import, with preserved drafts and authentication denials.');
   console.log('Real browser: responsive typography, native RSS and OPML forms, authenticated download, and session/origin/CSRF denials passed.');
 } catch (err) {
   console.error(`Browser diagnostic: exited=${exited}, status=${exitCode ?? 'running'}, stderrBytes=${stderrBytes}, commands=${sequence}`);

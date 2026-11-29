@@ -1,0 +1,268 @@
+/* Progressive enhancement of authenticated management forms. All authority,
+ * admission, confirmations and integrity decisions remain on the server. */
+(() => {
+  'use strict';
+  const feedback = document.getElementById('management-feedback');
+  if (!feedback || !window.fetch || !window.AbortController) return;
+  const maxJobs = 200, maxWatchMs = 30 * 60 * 1000;
+  const jobs = new Map(), dirty = new WeakSet();
+  let submitting = false, polling = false, timer = 0, refreshNeeded = false, revision = 0;
+  const pagePath = location.pathname;
+  const idPattern = /^[a-f0-9]{32}$/;
+  const active = state => state === 'queued' || state === 'running' || state.startsWith('Deletion in progress');
+  const good = state => state === 'complete' || state === 'verified';
+  function element(tag, text) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function notice(message, warning = false) {
+    // Only completed notifications may be displaced by newer ones.
+    const completed = [...feedback.children].filter(n => n.dataset.finished === 'yes');
+    if (completed.length >= maxJobs) completed[0].remove();
+    const row = element('div');
+    row.className = 'management-notice';
+    if (warning) row.dataset.warning = 'yes';
+    const text = element('span', message);
+    const actions = element('div'); actions.className = 'management-notice-actions';
+    row.append(text, actions); feedback.append(row);
+    return {row, text, actions};
+  }
+  function button(text, fn) {
+    const b = element('button', text); b.type = 'button'; b.dataset.variant = 'secondary';
+    b.addEventListener('click', fn); return b;
+  }
+  function finishNote(note, message, warning, keep = false) {
+    note.text.textContent = message;
+    note.row.dataset.finished = 'yes';
+    if (warning) note.row.dataset.warning = 'yes';
+    note.actions.append(button('Dismiss', () => note.row.remove()));
+    if (!warning && !keep) setTimeout(() => note.row.remove(), 8000);
+  }
+  function link(label, path) {
+    const a = element('a', label); a.href = path; return a;
+  }
+  async function send(path, options = {}) {
+    const url = new URL(path, location.origin);
+    if (url.origin !== location.origin || url.search || url.hash) throw Error('Invalid management address');
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 12000);
+    try {
+      const response = await fetch(url.pathname, {
+        credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        signal: controller.signal, ...options,
+      });
+      if (!response.ok) {
+        // Error responses from the management handlers are bounded, fixed
+        // diagnostic messages. Never insert response HTML into a notification.
+        const contentType = response.headers.get('Content-Type') || '';
+        const message = contentType.startsWith('text/plain') ? (await response.text()).trim().slice(0, 300) : '';
+        throw Error(message || `Request refused (${response.status})`);
+      }
+      const type = response.headers.get('Content-Type') || '';
+      if (options.headers?.Accept === 'application/json') {
+        if (!type.startsWith('application/json')) throw Error('Unexpected response; reload before retrying');
+        return await response.json();
+      }
+      if (!type.startsWith('text/html')) throw Error('Management view unavailable');
+      return new DOMParser().parseFromString(await response.text(), 'text/html');
+    } finally { clearTimeout(deadline); }
+  }
+  const json = {Accept: 'application/json'};
+  const html = {Accept: 'text/html'};
+  const requestRefresh = () => { refreshNeeded = true; schedule(); };
+  function hasDraft(region) {
+    return [...region.querySelectorAll('form')].some(f => dirty.has(f));
+  }
+  // Refresh server-rendered regions, not the document. Never discard an
+  // unsubmitted form or silently update its generation/confirmation fields.
+  async function refreshView() {
+    if (!refreshNeeded || submitting) return;
+    refreshNeeded = false;
+    const regions = [...document.querySelectorAll('[data-view-region]')];
+    if (!regions.length) return;
+    try {
+      const viewRevision = revision;
+      const fresh = await send(pagePath, {headers: html});
+      if (submitting || viewRevision !== revision) { refreshNeeded = true; return; }
+      let draftRetained = false;
+      for (const old of regions) {
+        if (!old.isConnected) continue;
+        if (hasDraft(old)) { draftRetained = true; continue; }
+        const next = [...fresh.querySelectorAll('[data-view-region]')].find(n => n.dataset.viewRegion === old.dataset.viewRegion);
+        if (!next) continue;
+        const open = new Set([...old.querySelectorAll('details[open][id]')].map(d => d.id));
+        for (const d of next.querySelectorAll('details[id]')) d.open = open.has(d.id);
+        // Restore focus to a stable id or the same action/episode control.
+        const focus = old.contains(document.activeElement) ? document.activeElement : null;
+        const focusID = focus?.id, form = focus?.closest('form');
+        const action = form?.getAttribute('action'), episode = form?.querySelector('[name=episode]')?.value;
+        const name = focus?.getAttribute('name'), value = focus?.getAttribute('value');
+        const replacement = document.importNode(next, true);
+        old.replaceWith(replacement);
+        let target = focusID ? document.getElementById(focusID) : null;
+        if (!target && action) {
+          const corresponding = [...replacement.querySelectorAll('form')].find(f => f.getAttribute('action') === action && f.querySelector('[name=episode]')?.value === episode);
+          target = corresponding && [...corresponding.elements].find(e => e.tagName === focus.tagName && e.getAttribute('name') === name && e.getAttribute('value') === value);
+        }
+        target?.focus({preventScroll: true});
+      }
+      if (draftRetained && !feedback.textContent.includes('Unsaved fields were kept.')) finishNote(notice(''), 'Unsaved fields were kept. Their section may not reflect newer archive data; reload after saving or discarding the draft.', true);
+    } catch {
+      finishNote(notice(''), 'Action status is recorded; the archive view could not refresh. Reload to see current data.', true);
+    }
+  }
+  function schedule() {
+    if (!timer && !polling && (jobs.size || refreshNeeded)) timer = setTimeout(tick, refreshNeeded && !submitting && !document.hidden ? 0 : 2000);
+  }
+  function showJob(id, kind, label) {
+    if (jobs.has(id)) return;
+    const note = notice(`${label}: queued — result not yet known`);
+    const path = `/jobs/${id}`;
+    if (jobs.size >= maxJobs) {
+      note.actions.append(link('Job details', path));
+      finishNote(note, `${label}: queued; monitor through job details`, true, true);
+      return;
+    }
+    note.actions.append(link('Details', path));
+    const item = {id, path, kind, label, note, started: Date.now(), state: 'queued', cancel: null, failures: 0};
+    jobs.set(id, item); schedule();
+  }
+  function stopMonitoring(item, message, warning, keep = false) {
+    jobs.delete(item.id);
+    item.cancel?.remove(); item.cancel = null;
+    finishNote(item.note, message, warning, keep);
+  }
+  async function cancelJob(item) {
+    const token = document.querySelector('input[name=csrf]')?.value;
+    if (!token || submitting || item.cancel.disabled) return;
+    item.cancel.disabled = true;
+    try {
+      await send(`${item.path}/cancel`, {method: 'POST', headers: json, body: new URLSearchParams({csrf: token})});
+      item.note.text.textContent = `${item.label}: cancellation requested`;
+    } catch (error) {
+      finishNote(notice(''), `Cancellation not confirmed: ${error.message}`, true);
+    } finally { if (item.cancel) item.cancel.disabled = false; }
+  }
+  async function pollJob(item) {
+    if (Date.now() - item.started > maxWatchMs) {
+      stopMonitoring(item, `${item.label}: automatic monitoring ended; check job details or archive state.`, true);
+      return;
+    }
+    let result;
+    try { result = await send(item.path, {headers: json}); }
+    catch (error) {
+      if (++item.failures <= 3) {
+        item.note.text.textContent = `${item.label}: status temporarily unavailable; checking again`;
+        return;
+      }
+      stopMonitoring(item, `${item.label}: status unavailable (${error.message}). Check archive state; do not assume completion.`, true);
+      requestRefresh(); return;
+    }
+    item.failures = 0;
+    if (typeof result.state !== 'string') { stopMonitoring(item, `${item.label}: invalid job status`, true); return; }
+    const changed = result.state !== item.state;
+    item.state = result.state;
+    if (active(result.state)) {
+      item.note.text.textContent = `${item.label}: ${result.state}`;
+      if (result.cancellable && !item.cancel) {
+        item.cancel = button('Cancel', () => cancelJob(item)); item.note.actions.append(item.cancel);
+      }
+      if (changed && item.kind === 'delete') requestRefresh();
+      return;
+    }
+    let message = `${item.label}: ${result.state}`;
+    if (item.kind === 'refresh' && result.state === 'complete') message = `${item.label}: feed refreshed; media acquisition is separate.`;
+    if (item.kind === 'verify' && result.state === 'complete') message = `${item.label}: verification pass finished. See recorded integrity results.`;
+    if (item.kind === 'add' && result.state === 'complete' && /^\/podcasts\/p-[a-f0-9]{32}$/.test(result.back || '')) {
+      item.note.actions.append(link('Open subscription', result.back));
+    }
+    // Do not auto-dismiss even successful verification: a completed pass
+    // can record missing or damaged media, rather than a healthy archive.
+    stopMonitoring(item, message, !good(result.state), item.kind === 'add' || item.kind === 'verify');
+    if (item.kind === 'delete' && result.state === 'complete' && pagePath.startsWith('/podcasts/')) {
+      location.assign('/'); return;
+    }
+    requestRefresh();
+  }
+  async function tick() {
+    timer = 0; polling = true;
+    try {
+      if (!document.hidden && !submitting) {
+        // One bounded round at a time, no overlapping requests or per-job
+        // interval. Rotate to avoid starving a large import's last entries.
+        for (const item of [...jobs.values()].slice(0, 4)) {
+          if (submitting) break;
+          await pollJob(item);
+          if (jobs.delete(item.id)) jobs.set(item.id, item);
+        }
+        await refreshView();
+      }
+    } finally { polling = false; schedule(); }
+  }
+  document.addEventListener('input', e => { if (e.target.form?.matches('[data-inline]')) dirty.add(e.target.form); });
+  document.addEventListener('change', e => { if (e.target.form?.matches('[data-inline]')) dirty.add(e.target.form); });
+  document.addEventListener('submit', async event => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || !form.matches('[data-inline]')) return;
+    event.preventDefault();
+    if (submitting) { finishNote(notice(''), 'Another management request is being submitted.', true); return; }
+    const submitter = event.submitter;
+    const data = new FormData(form, submitter || undefined);
+    const url = new URL(form.action);
+    if (url.origin !== location.origin || url.search || url.hash) return;
+    const path = url.pathname;
+    const subject = form.closest('article')?.querySelector('h3')?.textContent?.trim() || form.closest('tr')?.firstElementChild?.textContent?.trim();
+    const label = [submitter?.textContent?.trim() || 'Management action', subject].filter(Boolean).join(' — ');
+    const note = notice(`${label}: submitting…`);
+    submitting = true; revision++;
+    const enabled = [...form.elements].filter(e => !e.disabled);
+    for (const e of enabled) e.disabled = true;
+    try {
+      const body = path === '/opml/import' ? data : new URLSearchParams(data);
+      const reply = await send(path, {method: 'POST', headers: json, body});
+      if (reply.state === 'saved') {
+        dirty.delete(form); form.reset();
+        if (path.endsWith('/remove-empty')) { location.assign('/'); return; }
+        finishNote(note, `${label}: saved`, false);
+        requestRefresh();
+      } else if (Array.isArray(reply.jobs) && reply.jobs.length > 0 && reply.jobs.length <= maxJobs && reply.jobs.every(id => typeof id === 'string' && idPattern.test(id)) && ['add','refresh','verify','delete'].includes(reply.kind)) {
+        dirty.delete(form); form.reset(); note.row.remove();
+        const unique = [...new Set(reply.jobs)];
+        unique.forEach((id, i) => showJob(id, reply.kind, unique.length > 1 ? `${label} (${i+1}/${unique.length})` : label));
+        if (path.endsWith('/source')) requestRefresh();
+      } else throw Error('Unexpected action result; check archive state before retrying');
+    } catch (error) {
+      finishNote(note, `${label}: not confirmed — ${error.message}`, true);
+      // A lost response can follow a committed action. Do not resubmit or
+      // imply that nothing changed. Preserve the draft until the user decides.
+    } finally {
+      for (const e of enabled) e.disabled = false;
+      submitting = false; schedule();
+    }
+  });
+  // Repair remains a dedicated decision page. Refresh its read-only report
+  // while preparing; never replace an already actionable approval form.
+  const repairDeadline = Date.now() + maxWatchMs;
+  async function repairTick() {
+    const result = document.querySelector('[data-repair-result]');
+    if (!result || !['queued','running'].includes(result.dataset.state)) return;
+    if (Date.now() > repairDeadline) {
+      finishNote(notice(''), 'Automatic repair monitoring ended. Use Refresh job status to continue.', true); return;
+    }
+    if (!document.hidden) {
+      try {
+        const fresh = await send(pagePath, {headers: html});
+        const next = fresh.querySelector('[data-repair-result]');
+        if (!next) throw Error('Repair report unavailable');
+        if (next.dataset.state !== result.dataset.state) result.replaceWith(document.importNode(next, true));
+      } catch { finishNote(notice(''), 'Repair status unavailable. Use Refresh job status to continue.', true); return; }
+    }
+    setTimeout(repairTick, 3000);
+  }
+  if (document.querySelector('[data-repair-result]')) setTimeout(repairTick, 3000);
+  if (location.hash === '#delete-confirmation') {
+    const details = document.getElementById('delete-confirmation');
+    if (details) details.open = true;
+  }
+})();

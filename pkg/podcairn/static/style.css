@@ -97,3 +97,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 @media (max-width: 480px) {
   .source-change-actions button { width: 100%; }
 }
+
+/* Inline, bounded management feedback remains available while scrolling. */
+#management-feedback:not(:empty) { position: sticky; top: .5rem; z-index: 2; max-height: min(32vh, 16rem); overflow-y: auto; display: grid; gap: .35rem; margin-bottom: 1rem; }
+.management-notice { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; padding: .65rem; background: var(--background); border: 1px solid var(--border); border-radius: .35rem; overflow-wrap: anywhere; }
+.management-notice[data-warning=yes] { border-inline-start: .3rem solid var(--warning, currentColor); }
+.management-notice-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.subscription-panel { margin: 1.25rem 0; padding: 1rem; border: 1px solid var(--border); border-radius: .4rem; }
+.subscription-panel h2 { margin-top: 0; }
+.subscription-panel details { margin-top: 1rem; }

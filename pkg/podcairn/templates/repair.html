@@ -13,6 +13,7 @@
 <button type="submit">Examine repair plan</button>
 </form>
 {{else}}
+<div data-repair-result data-state="{{.State}}">
 <p role="status"><strong>{{.State}}</strong>{{if .Report.Status}} · {{.Report.Status}}{{end}} · <a href="/jobs/{{.Job}}">Refresh job status</a></p>
 {{if .Report.Path}}<dl><dt>Owned archive path</dt><dd class="repair-digest">{{.Report.Path}}</dd><dt>Recorded final digest / size</dt><dd class="repair-digest">{{.Report.Expected}} · {{formatSize .Report.Size}}</dd>{{if .Report.Observed}}<dt>Observed damaged digest</dt><dd class="repair-digest">{{.Report.Observed}} · {{.Report.ObservedSize}} bytes</dd>{{end}}{{if .Report.Candidate}}<dt>Candidate final digest / size</dt><dd class="repair-digest">{{.Report.Candidate}} · {{formatSize .Report.CandidateSize}}</dd>{{end}}<dt>Source / mode</dt><dd>{{.Report.Source}} · {{.Report.Mode}}</dd>{{if .Report.Expires}}<dt>Approval expires (UTC)</dt><dd>{{.Report.Expires}}</dd>{{end}}</dl>{{else if .Report.Expected}}<p>Exact path unavailable for display; this browser cannot confirm the candidate.</p>{{end}}
 {{if eq .State "failed"}}<p role="alert">Repair job did not complete. Inspect archive and held or cleanup-pending status before retrying. Failure does not establish that publication never started.</p>{{end}}
@@ -24,5 +25,6 @@
 {{end}}
 {{if .CanCancel}}<form method="POST" action="/podcasts/{{.Podcast}}/repair/{{.Episode}}/cancel"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="job" value="{{.Job}}"><button type="submit" data-variant="secondary">Cancel unapproved preview</button></form>{{end}}
 {{if .CanStop}}<form method="POST" action="/jobs/{{.Job}}/cancel"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Stop preparation</button></form><p>Interrupted preparation may leave private evidence held for reconciliation.</p>{{end}}
+</div>
 {{end}}
 {{end}}

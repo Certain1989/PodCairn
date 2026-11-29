@@ -18,6 +18,7 @@ type legacyJob struct {
 	id, kind, slug, locator, episode string
 	generation, sourceGeneration     uint64
 	deleteOwned                      int
+	deleteRetire                     bool
 	verifyCtx                        context.Context
 	repair                           repairJobSpec
 }
@@ -30,7 +31,7 @@ func (j legacyJob) key() string {
 		return "verify:" + j.slug + ":" + j.episode
 	}
 	if j.kind == "delete" {
-		return fmt.Sprintf("delete:%s:%d:%d", j.slug, j.generation, j.deleteOwned)
+		return fmt.Sprintf("delete:%s:%d:%d:%t", j.slug, j.generation, j.deleteOwned, j.deleteRetire)
 	}
 	if j.kind == "add" {
 		return "add:" + j.locator
@@ -38,7 +39,7 @@ func (j legacyJob) key() string {
 	return fmt.Sprintf("refresh:%s:%d:%d", j.slug, j.generation, j.sourceGeneration)
 }
 
-type jobNavigation struct{ back, kind string }
+type jobNavigation struct{ back, kind, deletionID string }
 
 type legacyScheduler struct {
 	app                                *App
@@ -136,7 +137,7 @@ func (s *legacyScheduler) enqueue(jobs []legacyJob) ([]string, error) {
 			}
 		}
 		if job.kind == "delete" {
-			info = jobNavigation{back: "/", kind: "Confirmed deletion"}
+			info = jobNavigation{back: "/", kind: "Confirmed deletion", deletionID: job.slug}
 		}
 		s.navigation[job.id] = info
 		if job.isRepair() {
@@ -341,9 +342,9 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
 		defer cancel()
-		if e := beginDeletion(ctx, s.app.Roots, job.slug, job.generation, job.deleteOwned); e != nil {
+		if e := beginConfirmedDeletion(ctx, s.app.Roots, job.slug, job.generation, job.deleteOwned, job.deleteRetire); e != nil {
 			slog.Warn("deletion refused", "reason", failureReason(e), "podcast", publicID(job.slug))
-			s.finish(job, "deletion not confirmed; inspect archive state")
+			s.finish(job, deletionRefusal(e))
 			return
 		}
 		delete(s.mediaReady, job.slug)

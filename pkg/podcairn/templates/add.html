@@ -18,7 +18,7 @@
 <div class="add-panels">
   <section class="card add-panel" aria-labelledby="rss-heading">
     <h2 id="rss-heading">Add by RSS URL</h2>
-    <form method="POST" action="/podcasts">
+    <form data-inline method="POST" action="/podcasts">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <label for="url">Feed URL</label>
       <textarea class="feed-url" id="url" name="url" rows="4" inputmode="url" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="soft" maxlength="8192" placeholder="https://example.com/feed.xml" required></textarea>
@@ -28,7 +28,7 @@
   </section>
   <section class="card add-panel" aria-labelledby="opml-heading">
     <h2 id="opml-heading">Import OPML</h2>
-    <form method="POST" action="/opml/import" enctype="multipart/form-data">
+    <form data-inline method="POST" action="/opml/import" enctype="multipart/form-data">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <label for="opml">OPML File</label>
       <input type="file" id="opml" name="opml" accept=".opml,.xml" required>

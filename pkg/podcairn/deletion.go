@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"time"
@@ -14,9 +15,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The operator confirms removal of a retired subscription, generation and
-// owned episode count. No filesystem mutation is allowed until the exact
-// directory, claim, expected digest and inode plan is committed. A restart
+// The operator confirms removal of the exact subscription generation and
+// owned episode count. Direct deletion also commits retirement atomically.
+// No filesystem mutation is allowed until the exact directory, claim,
+// expected digest and inode plan is committed. A restart
 // may continue that plan, never infer authority from an absent pathname.
 const deletionPassFiles = 100
 const deletionPassBytes int64 = 4 << 30
@@ -29,6 +31,7 @@ type deletionFile struct {
 type deletionPlan struct {
 	id, folder, phase, held string
 	generation              uint64
+	retire                  bool
 	identity                intentIdentity
 	files                   []deletionFile
 }
@@ -119,15 +122,15 @@ func loadDeletionPlan(ctx context.Context, c *catalogue, id string) (deletionPla
 // Caller holds the podcast lock. The entire namespace and every claim are
 // checked before recording approval; actual bytes are checked immediately
 // before each unlink. An unexpected name or unverifiable path stops the plan.
-func planDeletion(ctx context.Context, r *archiveRoots, id string, generation uint64, expectedOwned int) (deletionPlan, error) {
-	p := deletionPlan{id: id, generation: generation, phase: "files"}
-	if r.catalogue.version != 3 || expectedOwned < 0 || expectedOwned > maxDirectoryEntries {
+func planDeletion(ctx context.Context, r *archiveRoots, id string, generation uint64, expectedOwned int, retire bool) (deletionPlan, error) {
+	p := deletionPlan{id: id, generation: generation, phase: "files", retire: retire}
+	if r.catalogue.version != 3 || expectedOwned < 0 || expectedOwned > maxDirectoryEntries || retire && generation >= math.MaxInt64 {
 		return p, errSettings
 	}
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
 		var eligible bool
 		var owned int
-		e := q.QueryRowContext(ctx, `SELECT p.folder_name,(SELECT count(*) FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.phase='archived'),(p.generation=? AND p.paused=1 AND json_extract(p.filters,'$.retired')=1 AND p.held_reason IS NULL AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM staging_holds)) FROM podcasts p JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE p.podcast_id=?`, generation, id).Scan(&p.folder, &owned, &eligible)
+		e := q.QueryRowContext(ctx, `SELECT p.folder_name,(SELECT count(*) FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.phase='archived'),(p.generation=? AND ((?=0 AND p.paused=1 AND json_extract(p.filters,'$.retired')=1) OR (?=1 AND coalesce(json_extract(p.filters,'$.retired'),0)=0)) AND p.held_reason IS NULL AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM staging_holds)) FROM podcasts p JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE p.podcast_id=?`, generation, retire, retire, id).Scan(&p.folder, &owned, &eligible)
 		if e != nil {
 			return e
 		}
@@ -208,7 +211,18 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 }
 func commitDeletionPlan(ctx context.Context, c *catalogue, p deletionPlan) error {
 	return c.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason='deletion-in-progress' WHERE podcast_id=? AND generation=? AND paused=1 AND json_extract(filters,'$.retired')=1 AND held_reason IS NULL`, p.id, p.generation)); e != nil {
+		// For a directly confirmed active subscription, retire and invalidate
+		// admission in the same transaction as the durable deletion journal.
+		// A rejected plan never changes subscription state.
+		if p.retire {
+			if _, e := tx.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, p.id); e != nil {
+				return e
+			}
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=1,filters=json_set(filters,'$.retired',json('true')),generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL,held_reason='deletion-in-progress' WHERE podcast_id=? AND generation=? AND coalesce(json_extract(filters,'$.retired'),0)=0 AND held_reason IS NULL`, p.id, p.generation)); e != nil {
+				return e
+			}
+			p.generation++
+		} else if e := exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason='deletion-in-progress' WHERE podcast_id=? AND generation=? AND paused=1 AND json_extract(filters,'$.retired')=1 AND held_reason IS NULL`, p.id, p.generation)); e != nil {
 			return e
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO deletion_intents(podcast_id,generation,folder_mount,folder_device,folder_inode,phase,approved_at) VALUES(?,?,?,?,?,'files',?)`, p.id, p.generation, p.identity.mount, p.identity.device, p.identity.inode, time.Now().UTC().Format(time.RFC3339Nano)); e != nil {
@@ -393,12 +407,15 @@ func processDeletion(ctx context.Context, r *archiveRoots, id string, fault acqu
 	return true, nil
 }
 func beginDeletion(ctx context.Context, r *archiveRoots, id string, generation uint64, owned int) error {
+	return beginConfirmedDeletion(ctx, r, id, generation, owned, false)
+}
+func beginConfirmedDeletion(ctx context.Context, r *archiveRoots, id string, generation uint64, owned int, retire bool) error {
 	unlock, ok := tryLockPodcast(id)
 	if !ok {
 		return errWriterBusy
 	}
 	defer unlock()
-	p, e := planDeletion(ctx, r, id, generation, owned)
+	p, e := planDeletion(ctx, r, id, generation, owned, retire)
 	if e != nil {
 		return e
 	}
@@ -452,4 +469,46 @@ func deletionStatus(ctx context.Context, c *catalogue, id string) string {
 		return fmt.Sprintf("Deletion held — %d of %d files removed; preserve remaining files and journal", removed, total)
 	}
 	return fmt.Sprintf("Deletion in progress — %d of %d files removed", removed, total)
+}
+
+// Read durable progress after the first bounded pass. Only a known approved
+// deletion job may call this; missing catalogue row after that approval means
+// finalization succeeded, while missing journal with a remaining row is unknown.
+func deletionJobState(ctx context.Context, c *catalogue, id string) string {
+	var journal, held bool
+	var total, removed int
+	e := c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT d.podcast_id IS NOT NULL,d.held_reason IS NOT NULL,(SELECT count(*) FROM deletion_files WHERE podcast_id=p.podcast_id),(SELECT count(*) FROM deletion_files WHERE podcast_id=p.podcast_id AND phase='removed') FROM podcasts p LEFT JOIN deletion_intents d ON d.podcast_id=p.podcast_id WHERE p.podcast_id=?`, id).Scan(&journal, &held, &total, &removed)
+	})
+	if errors.Is(e, sql.ErrNoRows) {
+		return "complete"
+	}
+	if e != nil || !journal {
+		return "Deletion status unavailable"
+	}
+	if held {
+		return fmt.Sprintf("Deletion held — %d of %d files removed; preserve remaining files and journal", removed, total)
+	}
+	return fmt.Sprintf("Deletion in progress — %d of %d files removed", removed, total)
+}
+
+func deletionRefusal(err error) string {
+	switch {
+	case errors.Is(err, errSettings):
+		return "Deletion not confirmed: subscription generation, ownership count or eligibility changed; review current archive state."
+	case errors.Is(err, errOccupied):
+		return "Deletion not confirmed: unexpected or ambiguous files exist; preserve and reconcile them."
+	case errors.Is(err, errUnsafePath):
+		return "Deletion not confirmed: archive path or mount identity is unsafe."
+	case errors.Is(err, errAcquisitionHeld):
+		return "Deletion not confirmed: ownership, file evidence or a transaction requires reconciliation."
+	case errors.Is(err, errWriterBusy):
+		return "Deletion not confirmed: archive busy; review state before retrying."
+	case errors.Is(err, errBudget):
+		return "Deletion not confirmed: resource limit reached."
+	case errors.Is(err, errCatalogueUncertain):
+		return "Deletion status uncertain: catalogue recovery required."
+	default:
+		return "Deletion not confirmed; inspect archive state."
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -57,6 +58,8 @@ type PodcastDetailView struct {
 	Acquisition                                        string
 	OlderPage                                          bool
 	CanDelete                                          bool
+	CatalogueVersion                                   int
+	DeletionBlock                                      string
 	Deletion                                           string
 	Integrity                                          *archiveStatus
 }
@@ -264,7 +267,16 @@ func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {
 func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob) {
 	ids, err := app.scheduler.enqueue(jobs)
 	if err != nil {
-		http.Error(w, "queue busy", 503)
+		message := "queue busy"
+		if r.PathValue("slug") != "" && field(r, "mode") == "new" {
+			message = "New subscription not queued; original archive was paused. Review archive state."
+		}
+		http.Error(w, message, 503)
+		return
+	}
+	if inlineAction(r) {
+		kind := jobs[0].kind
+		writeManagementJSON(w, http.StatusAccepted, managementReply{Jobs: ids, Kind: kind})
 		return
 	}
 	if len(jobs) > 0 && (jobs[0].kind == "refresh" || jobs[0].kind == "verify" || jobs[0].kind == "delete") {
@@ -371,7 +383,11 @@ func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*Podcas
 		c.http.CloseIdleConnections()
 	}
 	app.Heartbeat.Forget(slug)
-	http.Redirect(w, r, "/podcasts/"+publicID(slug), 303)
+	back := "/podcasts/" + publicID(slug)
+	if field(r, "from") == "home" {
+		back = "/"
+	}
+	actionSaved(w, r, back)
 }
 func (app *App) handlePausePodcast(w http.ResponseWriter, r *http.Request) {
 	app.edit(w, r, func(m *PodcastMeta) bool {
@@ -550,7 +566,7 @@ func (app *App) handleCancelVerify(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "repair job cannot be stopped", 409)
 				return
 			}
-			http.Redirect(w, r, "/jobs/"+id, 303)
+			actionSaved(w, r, "/jobs/"+id)
 			return
 		}
 	}
@@ -558,7 +574,7 @@ func (app *App) handleCancelVerify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "verification job unavailable", 409)
 		return
 	}
-	http.Redirect(w, r, "/jobs/"+id, 303)
+	actionSaved(w, r, "/jobs/"+id)
 }
 func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -575,9 +591,18 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	info := app.scheduler.jobInfo(id)
+	// A deletion job can finish its first bounded pass before the durable
+	// journal finishes. Report progress until the archive actually vanishes.
+	if info.deletionID != "" && (s == "confirmed; deletion continues in bounded passes" || s == "deletion incomplete; inspect unsubscribed archive") && app.Roots != nil {
+		s = deletionJobState(r.Context(), app.Roots.catalogue, info.deletionID)
+	}
+	if inlineAction(r) {
+		writeManagementJSON(w, 200, managementReply{State: s, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
+		return
+	}
 	w.Header().Add("Vary", "Accept")
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
-		info := app.scheduler.jobInfo(id)
 		app.render(w, r, "job.html", JobData{CSRF: csrfToken(r), State: s, Back: info.back, Kind: info.kind, ID: id, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
 		return
 	}
@@ -673,4 +698,29 @@ func (app *App) renderStatus(w http.ResponseWriter, r *http.Request, status int,
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
+}
+
+// Explicit content negotiation; the same protected routes and form limits
+// apply to script-enhanced and ordinary browser submissions.
+type managementReply struct {
+	Jobs        []string `json:"jobs,omitempty"`
+	Kind        string   `json:"kind,omitempty"`
+	Back        string   `json:"back,omitempty"`
+	State       string   `json:"state,omitempty"`
+	Cancellable bool     `json:"cancellable,omitempty"`
+}
+
+func inlineAction(r *http.Request) bool { return r.Header.Get("Accept") == "application/json" }
+func writeManagementJSON(w http.ResponseWriter, status int, reply managementReply) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Add("Vary", "Accept")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(reply)
+}
+func actionSaved(w http.ResponseWriter, r *http.Request, back string) {
+	if inlineAction(r) {
+		writeManagementJSON(w, 200, managementReply{State: "saved", Back: back})
+		return
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
 }
