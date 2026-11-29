@@ -83,4 +83,4 @@ All via environment variables, loaded once in `config.go`:
 
 ## Dependencies
 
-Minimal: `github.com/bogem/id3v2/v2` for MP3 tagging, `golang.org/x/text` for Unicode normalization. Go 1.25+.
+Minimal: `github.com/bogem/id3v2/v2` for MP3 tagging, `golang.org/x/text` for Unicode normalization. Go 1.26+ (pinned development and CI toolchain Go 1.27.4).

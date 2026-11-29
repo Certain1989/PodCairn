@@ -13,6 +13,7 @@ FROM scratch
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /etc/passwd /etc/passwd
 COPY --from=builder /podstash /podstash
+COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/
 USER nobody
 ENV DATA_DIR=/data
 ENV POLL_INTERVAL=60m

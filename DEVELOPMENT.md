@@ -88,3 +88,9 @@ a successful source check or merge is not a release.
 
 Review dependency and vulnerability updates weekly, review Go, base image,
 and upstream changes monthly, and address reachable security issues promptly.
+
+The validation workflow uses a pinned Go vulnerability scanner against
+source and both static binaries and a checksum-pinned image scanner
+against the builder and local candidate image. Review findings and
+the recorded software bills of materials before any release; successful
+report generation alone does not mean the image has no vulnerabilities.
