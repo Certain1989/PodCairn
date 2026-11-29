@@ -486,14 +486,16 @@ func refreshPodcast(ctx context.Context, client HTTPClient, dataDir, slug string
 		return 0, errLegacyState
 	}
 	beforeMeta := *meta
-	beforeEpisodes := slices.Clone(idx.Episodes)
+	beforeIndex := *idx
+	beforeIndex.Episodes = slices.Clone(idx.Episodes)
 	added, err := mergeLegacyFeed(meta, idx, feed)
 	if err != nil {
 		return 0, err
 	}
-	// Persist accepted observations before metadata. Validators remain unused;
-	// an uncertain save never acknowledges an unseen feed with a later 304.
-	if !reflect.DeepEqual(beforeEpisodes, idx.Episodes) {
+	// Persist the sticky privacy guard with observations, before metadata.
+	// Even a pre-marker failure saving meta must not expose new labels with
+	// incomplete private locator context. Validators remain unused.
+	if !reflect.DeepEqual(beforeIndex, *idx) {
 		if err := SaveIndex(dir, idx); err != nil {
 			return 0, errLegacyState
 		}
@@ -570,6 +572,21 @@ func corroborates(old, observed EpisodeEntry, rotated bool) bool {
 }
 
 func mergeLegacyFeed(meta *PodcastMeta, idx *EpisodeIndex, feed *RSSFeed) (int, error) {
+	// The legacy index and metadata are separate durable writes. If known
+	// artwork context is new, replaced or not retained in metadata, preserve
+	// a sticky generic-label guard in the same index write as observations.
+	// New subscriptions already carry their selected artwork in meta; other
+	// known artwork locators are still unrepresented. Never clear this guard.
+	for _, artwork := range []string{feed.Channel.ITunesImage, feed.Channel.Image.URL} {
+		if artwork != "" && artwork != meta.ImageURL {
+			idx.MetadataHistoryUnknown = true
+		}
+	}
+	for _, item := range feed.Channel.Items {
+		if item.ITunesImage.Href != "" && item.ITunesImage.Href != meta.ImageURL {
+			idx.MetadataHistoryUnknown = true
+		}
+	}
 	// Hold simultaneous differing observations; never let feed order select an
 	// identity. Preserve original rows/claims for migration, including conflicts.
 	known := make(map[string][]int, len(idx.Episodes))
@@ -668,12 +685,18 @@ func mergeLegacyFeed(meta *PodcastMeta, idx *EpisodeIndex, feed *RSSFeed) (int, 
 			}
 			// Never change any previously claimed or historically ambiguous media row.
 			if old.Filename != "" || !old.DownloadedAt.IsZero() || old.FileSize != 0 {
+				if e.EnclosureURL != old.EnclosureURL {
+					idx.MetadataHistoryUnknown = true
+				}
 				continue
 			}
 			// Holds caused by occupied files or unqualified media must not be reset
 			// automatically by a quiet feed. Identity conflicts may only be resolved
 			// by explicit future reconciliation, not by a later indistinguishable row.
 			if old.HeldReason != "" {
+				if e.EnclosureURL != old.EnclosureURL {
+					idx.MetadataHistoryUnknown = true
+				}
 				continue
 			}
 			if old.EnclosureURL != "" && old.EnclosureURL != e.EnclosureURL {

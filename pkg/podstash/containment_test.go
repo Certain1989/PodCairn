@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestWriterLockAndRoot(t *testing.T) {
@@ -340,16 +341,35 @@ func TestAuthBoundedBurst(t *testing.T) {
 			t.Fatalf("legitimate request %d failed: %d", i, w.Code)
 		}
 	}
+	// Model a burst with no refill between attempts. Actual Argon2 work
+	// can take several seconds under -race or CPU contention; elapsed
+	// wall time must not turn a burst assertion into a refill test.
 	for i := 0; i < 7; i++ {
+		g.mu.Lock()
+		future := time.Now().Add(time.Hour)
+		g.hashes.last = future
+		g.clients[netip.MustParseAddr("192.0.2.1")].hashes.last = future
+		g.mu.Unlock()
 		r := protectedRequest("GET", "/healthz", nil)
 		r.SetBasicAuth("test", fmt.Sprintf("synthetic-wrong-%d", i))
 		w := request(h, r)
 		if i < 5 && w.Code != 401 {
 			t.Fatalf("wrong auth %d: %d", i, w.Code)
 		}
-		if i == 6 && w.Code != 429 {
+		if i >= 5 && w.Code != 429 {
 			t.Fatalf("hash attempt cap not enforced: %d", w.Code)
 		}
+	}
+	// Independently check the real bucket's refill at an explicit clock.
+	var bucket tokenBucket
+	now := time.Now()
+	for range 6 {
+		if !bucket.take(now, 6, 0.5) {
+			t.Fatal("burst capacity rejected")
+		}
+	}
+	if bucket.take(now, 6, 0.5) || !bucket.take(now.Add(2*time.Second), 6, 0.5) || bucket.take(now.Add(2*time.Second), 6, 0.5) {
+		t.Fatal("incorrect bucket refill")
 	}
 	if len(g.clients) > maxAuthClients {
 		t.Fatal("unbounded client map")

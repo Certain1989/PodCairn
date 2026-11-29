@@ -31,7 +31,7 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	meta.privateMetadata = nil
 	meta.metadataClassified = false
 	meta.metadataAttempted = true
-	if idx == nil || meta.MetadataHistoryUnknown {
+	if idx == nil || meta.MetadataHistoryUnknown || idx.MetadataHistoryUnknown {
 		return
 	}
 	total := 0

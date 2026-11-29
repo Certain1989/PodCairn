@@ -95,6 +95,9 @@ type EpisodeEntry struct {
 // EpisodeIndex is the list of all known episodes for a podcast.
 type EpisodeIndex struct {
 	Episodes []EpisodeEntry `json:"episodes"`
+	// Sticky: a feed observation may have been saved without all of its
+	// known private locator context. Never clear on refresh or restart.
+	MetadataHistoryUnknown bool `json:"metadata_history_unknown,omitzero"`
 }
 
 // podcastMutexes provides per-podcast locking to prevent concurrent writes.
@@ -220,17 +223,6 @@ func LoadIndex(dir string) (*EpisodeIndex, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load index: %w", err)
 	}
-	// Only one exact top-level field is supported; avoid copying the entire
-	// document into a RawMessage just to establish presence.
-	d := json.NewDecoder(bytes.NewReader(data))
-	first, err := d.Token()
-	if err != nil || first != json.Delim('{') {
-		return nil, errLegacyState
-	}
-	key, err := d.Token()
-	if err != nil || key != "episodes" {
-		return nil, errLegacyState
-	}
 	var idx EpisodeIndex
 	if err := strictLegacyJSON(data, &idx); err != nil {
 		return nil, fmt.Errorf("parse index: %w", err)
@@ -257,11 +249,16 @@ func encodeLegacyIndex(idx *EpisodeIndex) ([]byte, error) {
 	if idx == nil || len(idx.Episodes) > maxLegacyEpisodes {
 		return nil, errLegacyState
 	}
-	if idx.Episodes == nil {
-		return []byte("{\n  \"episodes\": null\n}\n"), nil
-	}
 	var buf bytes.Buffer
-	buf.WriteString("{\n  \"episodes\": [")
+	buf.WriteString("{\n")
+	if idx.MetadataHistoryUnknown {
+		buf.WriteString("  \"metadata_history_unknown\": true,\n")
+	}
+	if idx.Episodes == nil {
+		buf.WriteString("  \"episodes\": null\n}\n")
+		return buf.Bytes(), nil
+	}
+	buf.WriteString("  \"episodes\": [")
 	for i, e := range idx.Episodes {
 		if !validLegacyEpisode(e) {
 			return nil, errLegacyState
@@ -472,29 +469,28 @@ func validFilters(patterns []string) bool {
 // Reject unknown or duplicate legacy fields rather than silently dropping
 // information during a rewrite. C can reconcile held legacy documents.
 func strictLegacyJSON(data []byte, v any) error {
-	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
-		return errLegacyState
+	_, index := v.(*EpisodeIndex)
+	if err := preflightLegacyJSON(data, index); err != nil {
+		return err
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
 		return errLegacyState
 	}
-	var extra any
-	if d.Decode(&extra) != io.EOF {
-		return errLegacyState
-	}
-	// Decode once more as a streaming token tree, with bounded depth and
-	// case-insensitive duplicate key rejection (encoding/json matches fields
-	// case-insensitively).
-	d = json.NewDecoder(bytes.NewReader(data))
-	var walk func(int) error
-	walk = func(depth int) error {
+	return nil
+}
+
+// Inspect structure before decoding typed values. In particular a compact
+// array of empty objects must not allocate an EpisodeEntry for every row
+// before its cardinality is checked. The root index schema is deliberately
+// exact; old files may omit the sticky privacy bit or have null episodes.
+func preflightLegacyJSON(data []byte, index bool) error {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	var walk func(json.Token, int) error
+	walk = func(tok json.Token, depth int) error {
 		if depth > 16 {
-			return errLegacyState
-		}
-		tok, err := d.Token()
-		if err != nil {
 			return errLegacyState
 		}
 		switch tok {
@@ -503,31 +499,87 @@ func strictLegacyJSON(data []byte, v any) error {
 			for d.More() {
 				k, err := d.Token()
 				key, ok := k.(string)
-				if err != nil || !ok {
+				if err != nil || !ok || len(key) > maxXMLField {
 					return errLegacyState
 				}
-				key = strings.ToLower(key)
-				if keys[key] || len(keys) >= 128 {
+				// All supported struct keys are ASCII. Reject Unicode aliases
+				// that encoding/json could otherwise fold onto an ASCII field.
+				for _, b := range []byte(key) {
+					if b >= 128 {
+						return errLegacyState
+					}
+				}
+				folded := strings.ToLower(key)
+				if keys[folded] || len(keys) >= 128 {
 					return errLegacyState
 				}
-				keys[key] = true
-				if err := walk(depth + 1); err != nil {
+				keys[folded] = true
+				value, err := d.Token()
+				if err != nil {
+					return errLegacyState
+				}
+				if index && depth == 0 {
+					switch key {
+					case "episodes":
+						if value != nil && value != json.Delim('[') {
+							return errLegacyState
+						}
+					case "metadata_history_unknown":
+						if _, ok := value.(bool); !ok {
+							return errLegacyState
+						}
+					default:
+						return errLegacyState
+					}
+				}
+				if err := walk(value, depth+1); err != nil {
 					return err
 				}
 			}
-			_, err = d.Token()
+			if index && depth == 0 && !keys["episodes"] {
+				return errLegacyState
+			}
+			end, err := d.Token()
+			if err != nil || end != json.Delim('}') {
+				return errLegacyState
+			}
 		case json.Delim('['):
-			for d.More() {
-				if err := walk(depth + 1); err != nil {
+			for n := 0; d.More(); n++ {
+				if n >= maxLegacyEpisodes {
+					return errLegacyState
+				}
+				value, err := d.Token()
+				if err != nil || (index && depth == 1 && value != json.Delim('{')) {
+					return errLegacyState
+				}
+				if err := walk(value, depth+1); err != nil {
 					return err
 				}
 			}
-			_, err = d.Token()
-		}
-		if err != nil {
-			return errLegacyState
+			end, err := d.Token()
+			if err != nil || end != json.Delim(']') {
+				return errLegacyState
+			}
+		default:
+			if text, ok := tok.(string); index && ok && len(text) > maxXMLField {
+				return errLegacyState
+			}
+			if _, ok := tok.(json.Delim); ok {
+				return errLegacyState
+			}
 		}
 		return nil
 	}
-	return walk(0)
+	first, err := d.Token()
+	if err != nil || first != json.Delim('{') || walk(first, 0) != nil {
+		return errLegacyState
+	}
+	// Do not decode arbitrary trailing data into an interface value. Only
+	// JSON whitespace is allowed after the validated root object.
+	for _, b := range data[d.InputOffset():] {
+		if b != ' ' && b != '\t' && b != '\r' && b != '\n' {
+			return errLegacyState
+		}
+	}
+	return nil
 }

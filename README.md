@@ -84,8 +84,9 @@ finite global/client rate limits and 256 client buckets. Hashes are cached only
 for a short bounded interval using process-keyed credential digests. One
 expensive management view and one cover decode may run at a time. Directory
 collision scans are limited to 32,768 entries and are cancellable; oversized
-legacy state is held, never truncated. Metadata temporary writes and new
-archive directories share the disk reservation ledger. Management forms use
+legacy state is held, never truncated. Index row counts, structure and
+trailing data are checked before typed decoding. Metadata temporary writes
+and new archive directories share the disk reservation ledger. Management forms use
 short-lived authenticated session tokens and origin validation.
 
 The scheduler does not overlap passes; manual refresh/import/add queue bounded
@@ -93,7 +94,10 @@ jobs and return status IDs. Pause and settings changes invalidate stale work.
 Source rotation explicitly retains the archive; a different subscription
 creates a new archive and pauses the old one. Rotation holds uncorroborated
 old locators, uses generic display/tag labels to avoid old credential leakage,
-and never rebinds archived files. Existing paths and bytes remain unchanged.
+and never rebinds archived files. A sticky index privacy flag suppresses
+new descriptive labels if known artwork or other locator history cannot be
+reconstructed, including when a refresh saves observations but fails to save
+metadata. Existing paths and bytes remain unchanged.
 Uncertain names and interrupted publications are held rather than adopted or
 redownloaded; no archive deletion. A pending publication reserves its filename
 in the index before linking, and uncertain metadata replacement leaves a
