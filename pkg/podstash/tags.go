@@ -8,8 +8,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/bogem/id3v2/v2"
 )
@@ -172,12 +170,12 @@ func writeSafeMP3(ctx context.Context, dst, src *os.File, size int64, meta *Podc
 	tag := id3v2.NewEmptyTag()
 	tag.SetDefaultEncoding(id3v2.EncodingUTF8)
 	tag.SetVersion(4)
+	if !meta.metadataAttempted {
+		classifyMetadata(meta, &EpisodeIndex{Episodes: []EpisodeEntry{*ep}})
+	}
 	tag.SetTitle(episodeLabel(meta, ep))
 	tag.SetAlbum(podcastLabel(meta))
-	artist := safeMetadata(meta.Author, "", meta.FeedURL, meta.ImageURL, ep.EnclosureURL, ep.GUID)
-	if meta.SourceGeneration != 0 {
-		artist = ""
-	}
+	artist := publicText(meta, meta.Author, "")
 	tag.SetArtist(artist)
 	tag.SetGenre("Podcast")
 	if !ep.PubDate.IsZero() {
@@ -207,55 +205,3 @@ func writeSafeMP3(ctx context.Context, dst, src *os.File, size int64, meta *Podc
 	}
 	return nil
 }
-
-// TagMP3 operates only on a caller-owned scratch file, never an archived
-// episode. It is retained as a focused helper for tests and later staging.
-func TagMP3(filePath string, meta *PodcastMeta, ep *EpisodeEntry, coverPath string) error {
-	if !isMP3(filePath) {
-		return errMediaHeld
-	}
-	dir, err := openArchiveDir(filepath.Dir(filePath))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	src, err := openRegularAt(dir, filepath.Base(filePath), os.O_RDONLY, 0)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	st, err := src.Stat()
-	if err != nil || st.Size() > maxEpisodeBytes {
-		return errMediaHeld
-	}
-	name, err := randomName(".podstash-tag-")
-	if err != nil {
-		return errMediaHeld
-	}
-	out, err := openRegularAt(dir, name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if err != nil {
-		return errMediaHeld
-	}
-	// This helper is scratch-only. The acquisition path never replaces a
-	// final name; it calls writeSafeMP3 on separate exclusive stage files.
-	path := fdPrefix + itoaFD(dir) + "/" + name
-	defer os.Remove(path)
-	err = writeSafeMP3(context.Background(), out, src, st.Size(), meta, ep)
-	if err != nil {
-		_ = out.Close()
-		return err
-	}
-	if out.Sync() != nil {
-		_ = out.Close()
-		return errMediaHeld
-	}
-	if out.Close() != nil {
-		return errMediaHeld
-	}
-	if err := os.Rename(path, fdPrefix+itoaFD(dir)+"/"+filepath.Base(filePath)); err != nil {
-		return errMediaHeld
-	}
-	return dir.Sync()
-}
-
-func isMP3(path string) bool { return strings.EqualFold(filepath.Ext(path), ".mp3") }

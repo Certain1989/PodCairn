@@ -507,7 +507,7 @@ func refreshPodcast(ctx context.Context, client HTTPClient, dataDir, slug string
 }
 
 func sameObservation(a, b EpisodeEntry) bool {
-	return a.GUID == b.GUID && a.EnclosureURL == b.EnclosureURL && a.Title == b.Title && a.PubDate.Equal(b.PubDate) && a.EnclosureLength == b.EnclosureLength && a.EnclosureType == b.EnclosureType && a.Description == b.Description
+	return a.GUID == b.GUID && a.IdentityKind == b.IdentityKind && a.EnclosureURL == b.EnclosureURL && a.Title == b.Title && a.PubDate.Equal(b.PubDate) && a.EnclosureLength == b.EnclosureLength && a.EnclosureType == b.EnclosureType && a.Description == b.Description
 }
 
 func observe(item RSSItem) (EpisodeEntry, error) {
@@ -519,15 +519,29 @@ func observe(item RSSItem) (EpisodeEntry, error) {
 		}
 		length = n
 	}
-	guid := item.GUID
+	guid, kind := item.GUID, "guid"
 	if guid == "" {
-		guid = item.Enclosure.URL
+		guid, kind = item.Enclosure.URL, "locator"
 	}
-	return EpisodeEntry{GUID: guid, Title: item.Title, PubDate: ParsePubDate(item.PubDate), EnclosureURL: item.Enclosure.URL, EnclosureLength: length, EnclosureType: item.Enclosure.Type, Description: item.Description}, nil
+	return EpisodeEntry{GUID: guid, IdentityKind: kind, Title: item.Title, PubDate: ParsePubDate(item.PubDate), EnclosureURL: item.Enclosure.URL, EnclosureLength: length, EnclosureType: item.Enclosure.Type, Description: item.Description}, nil
+}
+
+// Historical fallback GUIDs are indistinguishable from real URL-shaped GUIDs.
+// Never assert their provenance just because a new observation resembles them.
+func identityKey(e EpisodeEntry) string {
+	kind := e.IdentityKind
+	if kind == "" {
+		if e.GUID == e.EnclosureURL || strings.Contains(e.GUID, "://") {
+			kind = "legacy"
+		} else {
+			kind = "guid"
+		}
+	}
+	return kind + "\x00" + e.GUID
 }
 
 func corroborates(old, observed EpisodeEntry, rotated bool) bool {
-	if old.GUID != observed.GUID {
+	if identityKey(old) != identityKey(observed) {
 		return false
 	}
 	if !old.PubDate.IsZero() && !observed.PubDate.IsZero() && !old.PubDate.Equal(observed.PubDate) {
@@ -535,6 +549,9 @@ func corroborates(old, observed EpisodeEntry, rotated bool) bool {
 	}
 	if old.EnclosureLength > 0 && observed.EnclosureLength > 0 && old.EnclosureLength != observed.EnclosureLength {
 		return false
+	}
+	if observed.IdentityKind == "locator" {
+		return !rotated && old.EnclosureURL != "" && old.EnclosureURL == observed.EnclosureURL && old.Title != "" && old.Title == observed.Title && !old.PubDate.IsZero() && old.PubDate.Equal(observed.PubDate)
 	}
 	// Rotated legacy locators lack reliable GUID provenance. Require independent
 	// date, title and positive matching length; old unknown lengths stay held.
@@ -557,10 +574,13 @@ func mergeLegacyFeed(meta *PodcastMeta, idx *EpisodeIndex, feed *RSSFeed) (int, 
 	// identity. Preserve original rows/claims for migration, including conflicts.
 	known := make(map[string][]int, len(idx.Episodes))
 	for i, e := range idx.Episodes {
-		known[e.GUID] = append(known[e.GUID], i)
+		key := identityKey(e)
+		if len(known[key]) >= 8 {
+			return 0, errLegacyState
+		}
+		known[key] = append(known[key], i)
 	}
-	observed := make(map[string]EpisodeEntry, len(feed.Channel.Items))
-	conflicts := make(map[string]bool)
+	observed := make(map[string][]EpisodeEntry, len(feed.Channel.Items))
 	var order []string
 	for _, item := range feed.Channel.Items {
 		e, err := observe(item)
@@ -570,32 +590,71 @@ func mergeLegacyFeed(meta *PodcastMeta, idx *EpisodeIndex, feed *RSSFeed) (int, 
 		if e.GUID == "" {
 			continue
 		}
-		if previous, ok := observed[e.GUID]; ok {
-			if !sameObservation(previous, e) {
-				conflicts[e.GUID] = true
-			}
-			continue
+		key := identityKey(e)
+		if len(observed[key]) == 0 {
+			order = append(order, key)
 		}
-		observed[e.GUID] = e
-		order = append(order, e.GUID)
+		// Keep bounded conflict evidence; repeated identical observations are benign.
+		// An adversarial single GUID cannot induce an unbounded quadratic scan.
+		variants := observed[key]
+		if !slices.ContainsFunc(variants, func(v EpisodeEntry) bool { return sameObservation(v, e) }) {
+			if len(variants) >= 8 {
+				return 0, errLegacyState
+			}
+			observed[key] = append(variants, e)
+		}
 	}
 	filters := CompileSkipPatterns(meta.SkipPatterns)
 	skipped := func(e EpisodeEntry) bool {
 		return MatchesSkipPattern(filters, e.Title, e.Description) || (meta.DownloadAfter != nil && !e.PubDate.IsZero() && e.PubDate.Before(*meta.DownloadAfter))
 	}
 	added := 0
-	for _, guid := range order {
-		e := observed[guid]
-		positions := known[guid]
-		generation := meta.SourceGeneration
-		if conflicts[guid] || len(positions) > 1 {
-			for _, pos := range positions {
-				idx.Episodes[pos].HeldReason = "identity-conflict"
+	hold := func(pos int, reason string) {
+		if idx.Episodes[pos].HeldReason == "" {
+			idx.Episodes[pos].HeldReason = reason
+		}
+	}
+	overflow := false
+	appendHeld := func(e EpisodeEntry, positions []int, reason string) {
+		for _, pos := range positions {
+			if sameObservation(idx.Episodes[pos], e) {
+				return
 			}
-			if len(positions) == 0 {
-				e.HeldReason = "identity-conflict"
-				idx.Episodes = append(idx.Episodes, e)
-				added++
+		}
+		if len(positions) >= 8 {
+			overflow = true
+			return
+		}
+		e.HeldReason = reason
+		idx.Episodes = append(idx.Episodes, e)
+		key := identityKey(e)
+		known[key] = append(known[key], len(idx.Episodes)-1)
+		added++
+	}
+	for _, key := range order {
+		variants := observed[key]
+		e := variants[0]
+		positions := known[key]
+		generation := meta.SourceGeneration
+		uncertain := known["legacy\x00"+e.GUID]
+		if len(uncertain) > 0 {
+			for _, pos := range uncertain {
+				hold(pos, "legacy-guid-provenance-uncertain")
+			}
+			for _, pos := range positions {
+				hold(pos, "legacy-guid-provenance-uncertain")
+			}
+			for _, v := range variants {
+				appendHeld(v, known[key], "legacy-guid-provenance-uncertain")
+			}
+			continue
+		}
+		if len(variants) > 1 || len(positions) > 1 {
+			for _, pos := range positions {
+				hold(pos, "identity-conflict")
+			}
+			for _, v := range variants {
+				appendHeld(v, known[key], "identity-conflict")
 			}
 			continue
 		}
@@ -603,7 +662,8 @@ func mergeLegacyFeed(meta *PodcastMeta, idx *EpisodeIndex, feed *RSSFeed) (int, 
 			old := &idx.Episodes[positions[0]]
 			rotated := meta.SourceGeneration != 0 && (old.ConfirmedGeneration == nil || *old.ConfirmedGeneration != meta.SourceGeneration)
 			if !corroborates(*old, e, rotated) {
-				old.HeldReason = "identity-conflict"
+				hold(positions[0], "identity-conflict")
+				appendHeld(e, positions, "identity-conflict")
 				continue
 			}
 			// Never change any previously claimed or historically ambiguous media row.
@@ -615,6 +675,9 @@ func mergeLegacyFeed(meta *PodcastMeta, idx *EpisodeIndex, feed *RSSFeed) (int, 
 			// by explicit future reconciliation, not by a later indistinguishable row.
 			if old.HeldReason != "" {
 				continue
+			}
+			if old.EnclosureURL != "" && old.EnclosureURL != e.EnclosureURL {
+				old.LocatorHistoryUnknown = true
 			}
 			old.EnclosureURL = e.EnclosureURL
 			old.EnclosureType = e.EnclosureType
@@ -628,7 +691,7 @@ func mergeLegacyFeed(meta *PodcastMeta, idx *EpisodeIndex, feed *RSSFeed) (int, 
 			continue
 		}
 		e.Skipped = skipped(e)
-		if e.GUID == e.EnclosureURL && (e.PubDate.IsZero() || e.Title == "") {
+		if e.IdentityKind == "locator" && (e.PubDate.IsZero() || e.Title == "") {
 			e.HeldReason = "ambiguous-guidless-observation"
 		} else if e.EnclosureURL == "" {
 			e.HeldReason = "missing-enclosure"
@@ -638,7 +701,7 @@ func mergeLegacyFeed(meta *PodcastMeta, idx *EpisodeIndex, feed *RSSFeed) (int, 
 		idx.Episodes = append(idx.Episodes, e)
 		added++
 	}
-	if len(idx.Episodes) > maxLegacyEpisodes {
+	if overflow || len(idx.Episodes) > maxLegacyEpisodes {
 		return 0, errLegacyState
 	}
 	changed := added > 0
@@ -655,6 +718,9 @@ func mergeLegacyFeed(meta *PodcastMeta, idx *EpisodeIndex, feed *RSSFeed) (int, 
 		changed = true
 	}
 	if image := feed.Channel.ImageURL(); image != "" && image != meta.ImageURL {
+		if meta.ImageURL != "" {
+			meta.MetadataHistoryUnknown = true
+		}
 		meta.ImageURL = image
 		changed = true
 	}

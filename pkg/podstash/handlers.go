@@ -2,8 +2,10 @@ package podstash
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"html/template"
 	"math"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,9 +23,9 @@ type App struct {
 	Tmpl            map[string]*template.Template
 	DownloadWorkers int
 	Heartbeat       *PollHeartbeat
-	csrf            string
 	scheduler       *legacyScheduler
 	coverSlots      chan struct{}
+	pageBusy        atomic.Bool
 }
 type PodcastView struct {
 	Meta                              PodcastMeta
@@ -54,35 +57,86 @@ func publicID(slug string) string {
 	sum := sha256.Sum256([]byte(slug))
 	return "p-" + hex.EncodeToString(sum[:16])
 }
-func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
-	id := r.PathValue("slug")
-	list, err := ListPodcasts(app.DataDir)
+func resolveArchive(dataDir, id string) (string, error) {
+	names, err := archiveNames(dataDir)
 	if err != nil {
-		http.Error(w, "archive unavailable", 503)
-		return "", false
+		return "", err
 	}
 	var slug string
-	for _, p := range list {
-		if publicID(p.Slug) == id {
-			if slug != "" {
-				http.Error(w, "ambiguous archive", 409)
-				return "", false
+	for _, n := range names {
+		if publicID(n.slug) == id {
+			if n.ambiguous || slug != "" {
+				return "", errOccupied
 			}
-			slug = p.Slug
+			slug = n.slug
 		}
 	}
 	if slug == "" {
-		http.NotFound(w, r)
-		return "", false
+		return "", errArchiveNotFound
 	}
-	return slug, true
+	return slug, nil
+}
+func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
+	slug, err := resolveArchive(app.DataDir, r.PathValue("slug"))
+	switch err {
+	case nil:
+		return slug, true
+	case errArchiveNotFound:
+		http.NotFound(w, r)
+	case errOccupied:
+		http.Error(w, "ambiguous archive held", 409)
+	default:
+		http.Error(w, "archive unavailable", 503)
+	}
+	return "", false
+}
+
+// At most one expensive page/index/export operation, independent of the
+// authentication slots, lightweight controls and image admission.
+func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !app.pageBusy.CompareAndSwap(false, true) {
+			http.Error(w, "archive view busy; retry", 429)
+			return
+		}
+		defer app.pageBusy.Store(false)
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		next(w, r.WithContext(ctx))
+	}
 }
 func publicMeta(m PodcastMeta) PodcastMeta {
-	author := safeMetadata(m.Author, "", m.FeedURL, m.ImageURL)
-	if m.SourceGeneration != 0 {
-		author = ""
-	}
+	author := publicText(&m, m.Author, "")
 	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns))}
+}
+
+// Read an internally consistent pair for redaction. A concurrent generation
+// change cannot remove a locator from only half of the display snapshot.
+func readViewSnapshot(dataDir, slug string) (*PodcastMeta, *EpisodeIndex, error) {
+	unlock, ok := tryLockPodcast(slug)
+	if !ok {
+		return nil, nil, errWriterBusy
+	}
+	defer unlock()
+	dir := PodcastDir(dataDir, slug)
+	m, err := LoadMeta(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	idx, err := LoadIndex(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	return m, idx, nil
+}
+func heldState(ep EpisodeEntry) string {
+	if ep.ReservedFilename != "" || ep.HeldReason == "publication-uncertain" {
+		return "Held — unresolved publication"
+	}
+	if ep.HeldReason == "identity-conflict" || ep.HeldReason == "legacy-guid-provenance-uncertain" {
+		return "Held — ambiguous identity"
+	}
+	return "Held"
 }
 func (app *App) handleHome(w http.ResponseWriter, r *http.Request) {
 	list, err := ListPodcasts(app.DataDir)
@@ -93,43 +147,57 @@ func (app *App) handleHome(w http.ResponseWriter, r *http.Request) {
 	app.Heartbeat.RetainPodcasts(list)
 	var views []PodcastView
 	for _, p := range list {
-		v := PodcastView{Meta: publicMeta(p), Failed: app.Heartbeat.Failed(p.Slug), Held: p.Invalid}
+		if r.Context().Err() != nil {
+			http.Error(w, "archive view incomplete", 503)
+			return
+		}
+		v := PodcastView{Failed: app.Heartbeat.Failed(p.Slug), Held: p.Invalid}
 		v.LastActivity, v.Polled = app.Heartbeat.LastPolled(p.Slug)
 		if !v.Polled {
 			v.LastActivity = p.LastChangedAt
 		}
-		idx, e := LoadIndex(PodcastDir(app.DataDir, p.Slug))
+		var idx *EpisodeIndex
+		var e error
+		if p.Invalid {
+			e = errLegacyState
+		} else {
+			var snapshot *PodcastMeta
+			snapshot, idx, e = readViewSnapshot(app.DataDir, p.Slug)
+			if e == nil {
+				p = *snapshot
+			}
+		}
 		if e != nil {
 			v.Held = true
 		} else {
+			classifyMetadata(&p, idx)
 			v.TotalEpisodes = len(idx.Episodes)
 			for _, ep := range idx.Episodes {
+				if ep.HeldReason != "" || ep.ReservedFilename != "" {
+					v.Held = true
+				}
 				if ep.Filename != "" {
 					v.DownloadedEpisodes++
 				}
 			}
 		}
+		v.Meta = publicMeta(p)
 		views = append(views, v)
 	}
-	app.render(w, "home.html", HomeData{CSRF: app.csrf, Podcasts: views})
+	app.render(w, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views})
 }
 func (app *App) handlePodcast(w http.ResponseWriter, r *http.Request) {
 	slug, ok := app.resolve(w, r)
 	if !ok {
 		return
 	}
-	dir := PodcastDir(app.DataDir, slug)
-	m, err := LoadMeta(dir)
-	if err != nil {
-		http.Error(w, "archive held", 409)
-		return
-	}
-	idx, err := LoadIndex(dir)
+	m, idx, err := readViewSnapshot(app.DataDir, slug)
 	if err != nil {
 		http.Error(w, "archive index missing or invalid; held", 409)
 		return
 	}
-	v := PodcastDetailView{CSRF: app.csrf, Meta: publicMeta(*m), TotalEpisodes: len(idx.Episodes)}
+	classifyMetadata(m, idx)
+	v := PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(*m), TotalEpisodes: len(idx.Episodes)}
 	slices.SortFunc(idx.Episodes, func(a, b EpisodeEntry) int { return b.PubDate.Compare(a.PubDate) })
 	for _, ep := range idx.Episodes {
 		state := "Pending"
@@ -138,7 +206,7 @@ func (app *App) handlePodcast(w http.ResponseWriter, r *http.Request) {
 			state = "Recorded (unverified)"
 			v.DownloadedEpisodes++
 		case ep.HeldReason != "" || ep.ConfirmedGeneration == nil || *ep.ConfirmedGeneration != m.SourceGeneration:
-			state = "Held"
+			state = heldState(ep)
 		case ep.Skipped:
 			state = "Skipped"
 			v.SkippedEpisodes++
@@ -150,9 +218,9 @@ func (app *App) handlePodcast(w http.ResponseWriter, r *http.Request) {
 	app.render(w, "podcast.html", v)
 }
 func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {
-	app.render(w, "add.html", AddData{CSRF: app.csrf})
+	app.render(w, "add.html", AddData{CSRF: csrfToken(r)})
 }
-func (app *App) enqueue(w http.ResponseWriter, jobs []legacyJob) {
+func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob) {
 	ids, err := app.scheduler.enqueue(jobs)
 	if err != nil {
 		http.Error(w, "queue busy", 503)
@@ -160,7 +228,7 @@ func (app *App) enqueue(w http.ResponseWriter, jobs []legacyJob) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusAccepted)
-	app.render(w, "add.html", AddData{CSRF: app.csrf, Success: "Jobs accepted; results are not yet known.", Jobs: ids})
+	app.render(w, "add.html", AddData{CSRF: csrfToken(r), Success: "Jobs accepted; results are not yet known.", Jobs: ids})
 }
 func field(r *http.Request, key string) string {
 	v := r.PostForm[key]
@@ -175,7 +243,7 @@ func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid HTTPS feed locator", 400)
 		return
 	}
-	app.enqueue(w, []legacyJob{{kind: "add", locator: u}})
+	app.enqueue(w, r, []legacyJob{{kind: "add", locator: u}})
 }
 func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
 	slug, ok := app.resolve(w, r)
@@ -187,32 +255,27 @@ func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive held or paused", 409)
 		return
 	}
-	app.enqueue(w, []legacyJob{{kind: "refresh", slug: slug, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
+	app.enqueue(w, r, []legacyJob{{kind: "refresh", slug: slug, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 }
 func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*PodcastMeta) bool) {
 	slug, ok := app.resolve(w, r)
 	if !ok {
 		return
 	}
-	unlock, ok := tryLockPodcast(slug)
-	if !ok {
-		http.Error(w, "archive busy; retry", 409)
-		return
-	}
-	defer unlock()
-	dir := PodcastDir(app.DataDir, slug)
-	m, err := LoadMeta(dir)
-	if err != nil || m.Generation == math.MaxUint64 {
-		http.Error(w, "archive held", 409)
-		return
-	}
-	if !change(m) {
-		http.Error(w, "invalid settings", 400)
-		return
-	}
-	m.Generation++
-	if SaveMeta(dir, m) != nil {
-		http.Error(w, "settings not confirmed", 500)
+	err := editLegacyMeta(app.DataDir, slug, change)
+	if err != nil {
+		if errors.Is(err, errMetadataUncertain) {
+			app.scheduler.cancelSlug(slug)
+			app.Heartbeat.Forget(slug)
+		}
+		switch {
+		case errors.Is(err, errWriterBusy), errors.Is(err, errLegacyState):
+			http.Error(w, "archive busy or held", 409)
+		case errors.Is(err, errSettings):
+			http.Error(w, "invalid settings", 400)
+		default:
+			http.Error(w, "settings not confirmed", 500)
+		}
 		return
 	}
 	app.scheduler.cancelSlug(slug)
@@ -266,17 +329,7 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if field(r, "mode") == "rotate" {
-		app.edit(w, r, func(m *PodcastMeta) bool {
-			if m.SourceGeneration == math.MaxUint64 || locator == m.FeedURL {
-				return false
-			}
-			m.SourceGeneration++
-			m.FeedURL = locator
-			m.ImageURL = ""
-			m.ETag = ""
-			m.LastModified = ""
-			return true
-		})
+		app.edit(w, r, func(m *PodcastMeta) bool { return rotateSource(m, locator) })
 		return
 	}
 	if field(r, "mode") != "new" {
@@ -306,7 +359,7 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app.scheduler.cancelSlug(slug)
-	app.enqueue(w, []legacyJob{{kind: "add", locator: locator}})
+	app.enqueue(w, r, []legacyJob{{kind: "add", locator: locator}})
 }
 func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
 	if r.MultipartForm == nil || len(r.MultipartForm.File["opml"]) != 1 {
@@ -332,24 +385,37 @@ func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
 		}
 		jobs = append(jobs, legacyJob{kind: "add", locator: u})
 	}
-	app.enqueue(w, jobs)
+	app.enqueue(w, r, jobs)
 }
-func (app *App) handleOPMLExport(w http.ResponseWriter, r *http.Request) {
-	list, err := ListPodcasts(app.DataDir)
+func buildOPMLExport(ctx context.Context, dataDir string) ([]byte, error) {
+	list, err := ListPodcasts(dataDir)
 	if err != nil {
-		http.Error(w, "archive unavailable", 503)
-		return
+		return nil, err
 	}
 	for i := range list {
-		if list[i].Invalid {
-			http.Error(w, "archive metadata held; complete OPML unavailable", 409)
-			return
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
+		if list[i].Invalid {
+			return nil, errLegacyState
+		}
+		snapshot, idx, err := readViewSnapshot(dataDir, list[i].Slug)
+		if err != nil {
+			return nil, errLegacyState
+		}
+		list[i] = *snapshot
+		classifyMetadata(&list[i], idx)
 		list[i].Title = podcastLabel(&list[i])
+		list[i].privateMetadata = nil
+		list[i].Description = ""
+		list[i].SkipPatterns = nil
 	}
-	data, err := ExportOPML(list)
-	if err != nil || len(data) > maxOPMLSize {
-		http.Error(w, "OPML exceeds export bounds", 500)
+	return ExportOPML(list)
+}
+func (app *App) handleOPMLExport(w http.ResponseWriter, r *http.Request) {
+	data, err := buildOPMLExport(r.Context(), app.DataDir)
+	if err != nil {
+		http.Error(w, "complete OPML unavailable", 409)
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")

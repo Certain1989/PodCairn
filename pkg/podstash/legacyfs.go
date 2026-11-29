@@ -2,6 +2,7 @@ package podstash
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -18,17 +19,21 @@ import (
 )
 
 const (
-	maxLegacyJSON    = 64 << 20
-	maxSubscriptions = 200
-	legacyLockName   = ".podstash-writer.lock"
-	fdPrefix         = "/proc/self/fd/"
+	maxLegacyJSON       = 8 << 20
+	maxDirectoryEntries = 32768
+	metadataHoldName    = ".podstash-metadata-uncertain"
+	maxSubscriptions    = 200
+	legacyLockName      = ".podstash-writer.lock"
+	fdPrefix            = "/proc/self/fd/"
 )
 
 var (
-	errUnsafePath  = errors.New("unsafe or inaccessible archive path")
-	errOccupied    = errors.New("archive name occupied or ownership uncertain")
-	errLegacyState = errors.New("legacy state missing, invalid or exceeds limits")
-	errWriterBusy  = errors.New("archive writer lock unavailable")
+	errArchiveNotFound   = errors.New("archive not found")
+	errUnsafePath        = errors.New("unsafe or inaccessible archive path")
+	errOccupied          = errors.New("archive name occupied or ownership uncertain")
+	errLegacyState       = errors.New("legacy state missing, invalid or exceeds limits")
+	errWriterBusy        = errors.New("archive writer lock unavailable")
+	errMetadataUncertain = errors.New("metadata commit uncertain; archive held")
 )
 
 // The production root is held open for the entire writer lifetime. The fd
@@ -36,8 +41,9 @@ var (
 // The /proc string is only an internal path carrier: all archive operations
 // resolve the suffix with openat2 relative to the retained directory fd.
 type legacyRoot struct {
-	dir  *os.File
-	lock *os.File
+	dir     *os.File
+	lock    *os.File
+	binding string
 }
 
 func (r *legacyRoot) anchor() string { return fdPrefix + strconv.Itoa(int(r.dir.Fd())) }
@@ -109,7 +115,29 @@ func openRegularAt(dir *os.File, name string, flags int, mode uint64) (*os.File,
 // acquireLegacyRoot refuses an unprovisioned path. In production the supplied
 // path must be an actual mount root (including same-filesystem bind mounts),
 // not merely a directory on the container's root filesystem.
-func acquireLegacyRoot(path string, requireMount bool) (*legacyRoot, error) {
+func acquireLegacyRoot(path string, requireMount bool, expected string) (*legacyRoot, error) {
+	if !validRootBinding(expected) {
+		return nil, errLegacyState
+	}
+	return openLegacyRoot(path, requireMount, expected, false)
+}
+func validRootBinding(s string) bool {
+	return len(s) == 32 && strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// ProvisionLegacyRoot is an explicit offline operation after the operator has
+// verified the actual mounted root. The existing stable flock file carries
+// the legacy binding; no v2 archive sentinel or catalogue is initialized.
+func ProvisionLegacyRoot(path string) (string, error) { return provisionLegacyRoot(path, true) }
+func provisionLegacyRoot(path string, requireMount bool) (string, error) {
+	r, err := openLegacyRoot(path, requireMount, "", true)
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	return r.binding, nil
+}
+func openLegacyRoot(path string, requireMount bool, expected string, provision bool) (*legacyRoot, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
 		return nil, errUnsafePath
 	}
@@ -139,7 +167,13 @@ func acquireLegacyRoot(path string, requireMount bool) (*legacyRoot, error) {
 	_ = podcasts.Close()
 	// Stable file: never unlink/recreate it, even at shutdown. An existing
 	// lock must be a private single-link regular file.
-	lock, err := openRegularAt(dir, legacyLockName, unix.O_RDWR|unix.O_CREAT, 0600)
+	flags := unix.O_RDWR
+	mode := uint64(0)
+	if provision {
+		flags |= unix.O_CREAT
+		mode = 0600
+	}
+	lock, err := openRegularAt(dir, legacyLockName, flags, mode)
 	if err != nil {
 		return fail(errWriterBusy)
 	}
@@ -152,11 +186,31 @@ func acquireLegacyRoot(path string, requireMount bool) (*legacyRoot, error) {
 		_ = lock.Close()
 		return fail(errWriterBusy)
 	}
-	if lock.Sync() != nil || dir.Sync() != nil {
-		_ = lock.Close()
-		return fail(errWriterBusy)
+	failLock := func(e error) (*legacyRoot, error) { _ = lock.Close(); return fail(e) }
+	data, err := readBounded(lock, 33)
+	if err != nil {
+		return failLock(errLegacyState)
 	}
-	return &legacyRoot{dir: dir, lock: lock}, nil
+	binding := strings.TrimSuffix(string(data), "\n")
+	if len(data) == 0 && provision {
+		binding, err = randomName("")
+		if err != nil {
+			return failLock(errLegacyState)
+		}
+		n, err := lock.WriteAt([]byte(binding+"\n"), 0)
+		if err != nil || n != 33 || lock.Sync() != nil || dir.Sync() != nil {
+			return failLock(errLegacyState)
+		}
+	} else if len(data) != 33 || !strings.HasSuffix(string(data), "\n") || !validRootBinding(binding) {
+		return failLock(errLegacyState)
+	}
+	if provision && (lock.Sync() != nil || dir.Sync() != nil) {
+		return failLock(errLegacyState)
+	}
+	if !provision && binding != expected {
+		return failLock(errLegacyState)
+	}
+	return &legacyRoot{dir: dir, lock: lock, binding: binding}, nil
 }
 
 func randomName(prefix string) (string, error) {
@@ -189,6 +243,9 @@ func readArchiveFile(path string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	defer dir.Close()
+	if pathExistsAt(dir, metadataHoldName) {
+		return nil, errMetadataUncertain
+	}
 	return readRegularAt(dir, filepath.Base(path), max)
 }
 
@@ -214,6 +271,11 @@ func mkdirArchivePodcast(dataDir, slug string) error {
 			return errOccupied
 		}
 	}
+	release, err := reserveSharedDisk(dir, 64<<10)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := unix.Mkdirat(int(dir.Fd()), slug, 0750); err != nil {
 		return errOccupied
 	}
@@ -228,6 +290,14 @@ func mkdirArchivePodcast(dataDir, slug string) error {
 // A unique exclusive temp file, checked fsync/close and parent sync prevent
 // false success. Existing bytes are never truncated in place.
 func writeLegacyJSON(path string, data []byte) error {
+	return writeLegacyJSONWithFault(path, data, nil)
+}
+
+// The fault hook is passed only by tests, at actual operation boundaries. A
+// durable pre-rename marker is conservative: a surviving marker always holds
+// this archive, even if the final metadata is readable. Never auto-clear it.
+func writeLegacyJSONWithFault(path string, data []byte, fault func(string) error) error {
+	fail := func(step string) bool { return fault != nil && fault(step) != nil }
 	if len(data) > maxLegacyJSON {
 		return errLegacyState
 	}
@@ -236,6 +306,9 @@ func writeLegacyJSON(path string, data []byte) error {
 		return err
 	}
 	defer dir.Close()
+	if pathExistsAt(dir, metadataHoldName) {
+		return errMetadataUncertain
+	}
 	name := filepath.Base(path)
 	old, err := readRegularAt(dir, name, maxLegacyJSON)
 	exists := err == nil
@@ -245,6 +318,13 @@ func writeLegacyJSON(path string, data []byte) error {
 	if exists && bytes.Equal(old, data) {
 		return nil
 	}
+	// Nonblocking shared admission covers temp JSON plus the hold marker,
+	// including writes initiated by HTTP while acquisition reserves space.
+	release, err := reserveSharedDisk(dir, int64(len(data))+8192)
+	if err != nil {
+		return err
+	}
+	defer release()
 	tmp, err := randomName(".podstash-json-")
 	if err != nil {
 		return errLegacyState
@@ -254,11 +334,38 @@ func writeLegacyJSON(path string, data []byte) error {
 		return errLegacyState
 	}
 	defer unix.Unlinkat(int(dir.Fd()), tmp, 0)
-	_, writeErr := f.Write(data)
-	syncErr := f.Sync()
+	n, writeErr := 0, error(nil)
+	if fail("write") {
+		writeErr = errLegacyState
+	} else {
+		n, writeErr = f.Write(data)
+	}
+	syncErr := error(nil)
+	if fail("file-sync") {
+		syncErr = errLegacyState
+	} else {
+		syncErr = f.Sync()
+	}
 	closeErr := f.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil {
+	if fail("close") {
+		closeErr = errLegacyState
+	}
+	if n != len(data) || writeErr != nil || syncErr != nil || closeErr != nil {
 		return errLegacyState
+	}
+	// Sync the marker before any namespace change. If the process or disk
+	// fails afterwards, a subsequent reader refuses to use either generation.
+	marker, err := openRegularAt(dir, metadataHoldName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
+	if err != nil {
+		return errMetadataUncertain
+	}
+	markerSync := marker.Sync()
+	markerClose := marker.Close()
+	if markerSync != nil || markerClose != nil || fail("marker-sync") || dir.Sync() != nil {
+		return errMetadataUncertain
+	}
+	if fail("rename") {
+		return errMetadataUncertain
 	}
 	if exists {
 		// Writers are serialized by the root and podcast locks. Refuse a
@@ -271,8 +378,16 @@ func writeLegacyJSON(path string, data []byte) error {
 	} else {
 		err = unix.Renameat2(int(dir.Fd()), tmp, int(dir.Fd()), name, unix.RENAME_NOREPLACE)
 	}
-	if err != nil || dir.Sync() != nil {
-		return errLegacyState
+	if err != nil {
+		return errMetadataUncertain
+	}
+	if fail("parent-sync") || dir.Sync() != nil {
+		return errMetadataUncertain
+	}
+	// New metadata is now durable. If marker cleanup fails it can only
+	// result in a conservative hold, never stale state or a false success.
+	if unix.Unlinkat(int(dir.Fd()), metadataHoldName, 0) != nil || dir.Sync() != nil {
+		return errMetadataUncertain
 	}
 	return nil
 }
@@ -313,6 +428,9 @@ func newLegacyStage(podcastDir string) (*legacyStage, error) {
 }
 
 func (s *legacyStage) occupied(name string) bool {
+	return s.occupiedContext(context.Background(), name)
+}
+func (s *legacyStage) occupiedContext(ctx context.Context, name string) bool {
 	if !safeComponent(name) {
 		return true
 	}
@@ -327,8 +445,13 @@ func (s *legacyStage) occupied(name string) bool {
 		return true
 	}
 	defer dup.Close()
+	scanned := 0
 	for {
-		es, e := dup.ReadDir(256)
+		if ctx.Err() != nil || scanned >= maxDirectoryEntries {
+			return true
+		}
+		es, e := dup.ReadDir(min(256, maxDirectoryEntries-scanned))
+		scanned += len(es)
 		for _, entry := range es {
 			if foldName(entry.Name()) == foldName(name) || (filepath.Ext(name) == ".mp3" && foldName(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))) == foldName(strings.TrimSuffix(name, filepath.Ext(name)))) {
 				return true
@@ -344,7 +467,14 @@ func (s *legacyStage) occupied(name string) bool {
 }
 
 func (s *legacyStage) publish(stageName, finalName string) error {
-	if !safeComponent(finalName) || s.occupied(finalName) {
+	return s.publishContext(context.Background(), stageName, finalName)
+}
+func (s *legacyStage) publishContext(ctx context.Context, stageName, finalName string) error {
+	return s.publishWithFault(ctx, stageName, finalName, nil)
+}
+func (s *legacyStage) publishWithFault(ctx context.Context, stageName, finalName string, fault func(string) error) error {
+	fail := func(step string) bool { return fault != nil && fault(step) != nil }
+	if !safeComponent(finalName) || s.occupiedContext(ctx, finalName) {
 		return errOccupied
 	}
 	f, err := openRegularAt(s.dir, stageName, unix.O_RDONLY, 0)
@@ -357,10 +487,16 @@ func (s *legacyStage) publish(stageName, finalName string) error {
 	if chmodErr != nil || syncErr != nil || closeErr != nil || s.dir.Sync() != nil {
 		return errLegacyState
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if fail("link") {
+		return errOccupied
+	}
 	if err := unix.Linkat(int(s.dir.Fd()), stageName, int(s.parent.Fd()), finalName, 0); err != nil {
 		return errOccupied
 	}
-	if s.parent.Sync() != nil {
+	if fail("parent-sync") || s.parent.Sync() != nil {
 		return errLegacyState
 	}
 	return nil
@@ -400,8 +536,6 @@ func (s *legacyStage) closeOwned(names ...string) error {
 	}
 	return nil
 }
-
-func itoaFD(f *os.File) string { return strconv.Itoa(int(f.Fd())) }
 
 func pathExistsAt(dir *os.File, name string) bool {
 	var st unix.Stat_t

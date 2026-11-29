@@ -175,10 +175,19 @@ jobs:
             exit 1
           fi
           sudo test ! -e "$root/.podstash-writer.lock"
+          root_id=$(docker run --rm "${opts[@]}" podstash:candidate provision-root)
+          [[ "$root_id" =~ ^[0-9a-f]{32}$ ]]
+          wrong_id=00000000000000000000000000000000
+          if [ "$root_id" = "$wrong_id" ]; then wrong_id=11111111111111111111111111111111; fi
+          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" -e MANAGEMENT_MODE=headless -e LEGACY_ROOT_ID="$wrong_id" podstash:candidate manage; then
+            echo "unexpected acceptance of incorrect root binding" >&2
+            exit 1
+          fi
+          test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" -e MANAGEMENT_MODE=headless -e LEGACY_ROOT_ID="$root_id" podstash:candidate manage)" = '[]'
           # Ephemeral synthetic password, stdin only; never echo or store plaintext.
           password=$(openssl rand -hex 24)
           printf '%s\n' "$password" | docker run --rm -i "${opts[@]}" podstash:candidate set-password /data/auth.hash
-          cid=$(docker run -d "${opts[@]}" -e MANAGEMENT_MODE=basic -e LISTEN_ADDR=127.0.0.1:8080 \
+          cid=$(docker run -d "${opts[@]}" -e MANAGEMENT_MODE=basic -e LEGACY_ROOT_ID="$root_id" -e LISTEN_ADDR=127.0.0.1:8080 \
             -e AUTH_USER=synthetic -e AUTH_HASH_FILE=/data/auth.hash -e PUBLIC_ORIGIN=https://podstash.invalid \
             -e TRUSTED_PROXY_IP=127.0.0.1 podstash:candidate)
           pid=$(docker inspect --format '{{.State.Pid}}' "$cid")

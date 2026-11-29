@@ -71,12 +71,15 @@ func (p *preparedEpisode) close() error {
 }
 
 func prepareEpisode(ctx context.Context, client HTTPClient, dir string, ep *EpisodeEntry, meta *PodcastMeta) (*preparedEpisode, error) {
-	if ep.Filename != "" || !ep.DownloadedAt.IsZero() || ep.FileSize != 0 || ep.EnclosureURL == "" {
+	if ep.Filename != "" || ep.ReservedFilename != "" || ep.HeldReason != "" || !ep.DownloadedAt.IsZero() || ep.FileSize != 0 || ep.EnclosureURL == "" {
 		return nil, errMediaHeld
 	}
 	// Only structurally qualified MP3 is published in this legacy writer.
 	// Other formats remain held, not uninspected passthrough.
-	label := episodeLabel(meta, ep)
+	if !meta.metadataAttempted {
+		classifyMetadata(meta, &EpisodeIndex{Episodes: []EpisodeEntry{*ep}})
+	}
+	label := publicFilenameTitle(meta, ep)
 	copyEntry := *ep
 	copyEntry.Title = label
 	copyEntry.EnclosureURL = ""
@@ -93,7 +96,7 @@ func prepareEpisode(ctx context.Context, client HTTPClient, dir string, ep *Epis
 			}
 		}
 	}()
-	if s.occupied(filename) {
+	if s.occupiedContext(ctx, filename) {
 		return nil, errOccupied
 	}
 	resp, err := fetchURL(client, ep.EnclosureURL, 60*time.Minute)
@@ -151,32 +154,6 @@ func prepareEpisode(ctx context.Context, client HTTPClient, dir string, ep *Epis
 	return &preparedEpisode{stage: s, filename: filename, size: st.Size()}, nil
 }
 
-// DownloadEpisode is a standalone staging/publication helper. The scheduler
-// uses prepareEpisode and commits the legacy index before reporting success.
-func DownloadEpisode(client HTTPClient, podcastDir string, ep *EpisodeEntry, meta *PodcastMeta) error {
-	if ep.Filename != "" {
-		return nil
-	}
-	if meta == nil {
-		meta = &PodcastMeta{Title: "Podcast"}
-	}
-	p, err := prepareEpisode(context.Background(), client, podcastDir, ep, meta)
-	if err != nil {
-		return err
-	}
-	if err := p.stage.publish("final.mp3", p.filename); err != nil {
-		_ = p.close()
-		return err
-	}
-	if err := p.close(); err != nil {
-		return err
-	}
-	ep.Filename = p.filename
-	ep.DownloadedAt = time.Now().UTC()
-	ep.FileSize = p.size
-	return nil
-}
-
 func prepareCover(client HTTPClient, dir, imageURL string) (*legacyStage, error) {
 	s, err := newLegacyStage(dir)
 	if err != nil {
@@ -224,31 +201,15 @@ func prepareCover(client HTTPClient, dir, imageURL string) (*legacyStage, error)
 	return s, nil
 }
 
-func DownloadCoverImage(client HTTPClient, podcastDir, imageURL string) error {
-	if imageURL == "" {
-		return nil
-	}
-	s, err := prepareCover(client, podcastDir, imageURL)
-	if err != nil {
-		return err
-	}
-	err = s.publish("cover", coverFilename)
-	cleanup := s.closeOwned("cover")
-	if err != nil {
-		return err
-	}
-	return cleanup
-}
-
 func samePending(a, b EpisodeEntry) bool {
-	return a.GUID == b.GUID && a.EnclosureURL == b.EnclosureURL && a.Title == b.Title && a.PubDate.Equal(b.PubDate) && a.EnclosureLength == b.EnclosureLength && a.Filename == "" && b.Filename == "" && a.DownloadedAt.IsZero() && b.DownloadedAt.IsZero() && a.FileSize == 0 && b.FileSize == 0 && a.HeldReason == "" && b.HeldReason == "" && a.ConfirmedGeneration != nil && b.ConfirmedGeneration != nil && *a.ConfirmedGeneration == *b.ConfirmedGeneration
+	return identityKey(a) == identityKey(b) && a.IdentityKind == b.IdentityKind && a.EnclosureURL == b.EnclosureURL && a.Title == b.Title && a.PubDate.Equal(b.PubDate) && a.EnclosureLength == b.EnclosureLength && a.Filename == "" && b.Filename == "" && a.ReservedFilename == "" && b.ReservedFilename == "" && a.DownloadedAt.IsZero() && b.DownloadedAt.IsZero() && a.FileSize == 0 && b.FileSize == 0 && a.HeldReason == "" && b.HeldReason == "" && a.ConfirmedGeneration != nil && b.ConfirmedGeneration != nil && *a.ConfirmedGeneration == *b.ConfirmedGeneration
 }
 
 func eligible(meta *PodcastMeta, ep *EpisodeEntry) bool {
 	return eligibleWithFilters(meta, ep, CompileSkipPatterns(meta.SkipPatterns))
 }
 func eligibleWithFilters(meta *PodcastMeta, ep *EpisodeEntry, filters []*regexp.Regexp) bool {
-	return !meta.Paused && ep.Filename == "" && ep.DownloadedAt.IsZero() && ep.FileSize == 0 && !ep.Skipped && ep.HeldReason == "" && ep.EnclosureURL != "" && ep.ConfirmedGeneration != nil && *ep.ConfirmedGeneration == meta.SourceGeneration && !MatchesSkipPattern(filters, ep.Title, ep.Description) && (meta.DownloadAfter == nil || ep.PubDate.IsZero() || !ep.PubDate.Before(*meta.DownloadAfter))
+	return !meta.Paused && ep.Filename == "" && ep.ReservedFilename == "" && ep.DownloadedAt.IsZero() && ep.FileSize == 0 && !ep.Skipped && ep.HeldReason == "" && ep.EnclosureURL != "" && ep.ConfirmedGeneration != nil && *ep.ConfirmedGeneration == meta.SourceGeneration && !MatchesSkipPattern(filters, ep.Title, ep.Description) && (meta.DownloadAfter == nil || ep.PubDate.IsZero() || !ep.PubDate.Before(*meta.DownloadAfter))
 }
 
 func pendingSnapshot(dataDir, slug string) (*PodcastMeta, *EpisodeEntry, error) {
@@ -267,11 +228,12 @@ func pendingSnapshot(dataDir, slug string) (*PodcastMeta, *EpisodeEntry, error) 
 	}
 	counts := make(map[string]int, len(idx.Episodes))
 	for _, ep := range idx.Episodes {
-		counts[ep.GUID]++
+		counts[identityKey(ep)]++
 	}
+	classifyMetadata(meta, idx)
 	filters := CompileSkipPatterns(meta.SkipPatterns)
 	for _, ep := range idx.Episodes {
-		if counts[ep.GUID] == 1 && eligibleWithFilters(meta, &ep, filters) {
+		if counts[identityKey(ep)] == 1 && eligibleWithFilters(meta, &ep, filters) {
 			return meta, &ep, nil
 		}
 	}
@@ -283,14 +245,19 @@ func pendingSnapshot(dataDir, slug string) (*PodcastMeta, *EpisodeEntry, error) 
 func claimedFilename(idx *EpisodeIndex, name string) bool {
 	stem := strings.TrimSuffix(name, filepath.Ext(name))
 	for _, ep := range idx.Episodes {
-		if ep.Filename != "" && (foldName(ep.Filename) == foldName(name) || foldName(strings.TrimSuffix(ep.Filename, filepath.Ext(ep.Filename))) == foldName(stem)) {
-			return true
+		for _, claim := range []string{ep.Filename, ep.ReservedFilename} {
+			if claim != "" && (foldName(claim) == foldName(name) || foldName(strings.TrimSuffix(claim, filepath.Ext(claim))) == foldName(stem)) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
 func commitPrepared(ctx context.Context, dataDir, slug string, snapshot *PodcastMeta, ep *EpisodeEntry, p *preparedEpisode) error {
+	return commitPreparedWithSave(ctx, dataDir, slug, snapshot, ep, p, SaveIndex)
+}
+func commitPreparedWithSave(ctx context.Context, dataDir, slug string, snapshot *PodcastMeta, ep *EpisodeEntry, p *preparedEpisode, save func(string, *EpisodeIndex) error) error {
 	defer lockPodcast(slug)()
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -309,7 +276,7 @@ func commitPrepared(ctx context.Context, dataDir, slug string, snapshot *Podcast
 	}
 	pos := -1
 	for i := range idx.Episodes {
-		if idx.Episodes[i].GUID == ep.GUID {
+		if identityKey(idx.Episodes[i]) == identityKey(*ep) {
 			if pos >= 0 {
 				return errMediaHeld
 			}
@@ -319,7 +286,18 @@ func commitPrepared(ctx context.Context, dataDir, slug string, snapshot *Podcast
 	if pos < 0 || !samePending(*ep, idx.Episodes[pos]) || !eligible(meta, &idx.Episodes[pos]) || claimedFilename(idx, p.filename) {
 		return errOccupied
 	}
-	if err := p.stage.publish("final.mp3", p.filename); err != nil {
+	// Persist a conservative episode-level hold BEFORE the first possible link.
+	// No recovery adoption, no automatic retry under a different name. If the
+	// process stops anywhere before the final index commit, the hold survives.
+	idx.Episodes[pos].ReservedFilename = p.filename
+	idx.Episodes[pos].HeldReason = "publication-uncertain"
+	if err := save(dir, idx); err != nil {
+		return errLegacyState
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err := p.stage.publishContext(ctx, "final.mp3", p.filename); err != nil {
 		return err
 	}
 	// Remove the intentional staging alias before recording success. A crash
@@ -331,7 +309,9 @@ func commitPrepared(ctx context.Context, dataDir, slug string, snapshot *Podcast
 	idx.Episodes[pos].Filename = p.filename
 	idx.Episodes[pos].DownloadedAt = time.Now().UTC()
 	idx.Episodes[pos].FileSize = p.size
-	if err := SaveIndex(dir, idx); err != nil {
+	idx.Episodes[pos].ReservedFilename = ""
+	idx.Episodes[pos].HeldReason = ""
+	if err := save(dir, idx); err != nil {
 		return errLegacyState
 	}
 	return nil
@@ -409,9 +389,6 @@ func downloadOne(ctx context.Context, client HTTPClient, dataDir, slug string, b
 // A pass uses at most two workers, each processing one episode per podcast per
 // round. Failed podcasts are not retried in the same pass. No goroutine per
 // episode or unbounded wait queue is created.
-func downloadPass(ctx context.Context, client HTTPClient, dataDir string, workers int, budget *passBudget, podcasts []PodcastMeta) {
-	downloadPassControlled(ctx, client, dataDir, workers, budget, podcasts, func(string) (context.Context, func()) { return ctx, func() {} })
-}
 func downloadPassControlled(ctx context.Context, client HTTPClient, dataDir string, workers int, budget *passBudget, podcasts []PodcastMeta, begin func(string) (context.Context, func())) map[string]bool {
 	outcomes := make(map[string]bool)
 	workers = min(max(workers, 1), 2)
@@ -448,14 +425,4 @@ func downloadPassControlled(ctx context.Context, client HTTPClient, dataDir stri
 		podcasts = next
 	}
 	return outcomes
-}
-
-func DownloadPending(client HTTPClient, dataDir string, workers int) error {
-	podcasts, err := ListPodcasts(dataDir)
-	if err != nil {
-		return err
-	}
-	budget := newPassBudget(dataDir)
-	downloadPass(context.Background(), client, dataDir, workers, budget, podcasts)
-	return nil
 }

@@ -307,18 +307,18 @@ func TestRefreshPodcastDeduplication(t *testing.T) {
 	}
 	SaveIndex(dir, idx)
 
-	// Refresh should only add the one new episode.
+	// Preserve the conflicting observation as a held row plus one new episode.
 	added, err := RefreshPodcast(srv.Client(), dataDir, slug)
 	if err != nil {
 		t.Fatalf("RefreshPodcast: %v", err)
 	}
-	if added != 1 {
-		t.Errorf("added %d, want 1 (one already existed)", added)
+	if added != 2 {
+		t.Errorf("added %d, want 2 (one held conflict and one new row)", added)
 	}
 
 	reloaded, _ := LoadIndex(dir)
-	if len(reloaded.Episodes) != 2 {
-		t.Errorf("index has %d episodes, want 2", len(reloaded.Episodes))
+	if len(reloaded.Episodes) != 3 {
+		t.Errorf("index has %d episodes, want 3", len(reloaded.Episodes))
 	}
 
 	// Verify the pre-existing episode is still first.

@@ -204,7 +204,7 @@ func (c *checkedClient) do(req *http.Request, total time.Duration) (*http.Respon
 		}
 		return nil, errOutboundFetch
 	}
-	resp.Body = &boundedBody{ReadCloser: resp.Body, cancel: cancel, remaining: wireMax, release: release}
+	resp.Body = &boundedBody{ReadCloser: resp.Body, cancel: cancel, remaining: wireMax, release: release, idle: 30 * time.Second}
 	return resp, nil
 }
 
@@ -215,6 +215,7 @@ type boundedBody struct {
 	cancel          context.CancelFunc
 	remaining, used int64
 	release         func(int64)
+	idle            time.Duration
 	once            sync.Once
 	closeErr        error
 }
@@ -226,7 +227,7 @@ func (b *boundedBody) Read(p []byte) (int, error) {
 	if int64(len(p)) > b.remaining {
 		p = p[:b.remaining]
 	}
-	timer := time.AfterFunc(30*time.Second, b.cancel)
+	timer := time.AfterFunc(b.idle, b.cancel)
 	n, err := b.ReadCloser.Read(p)
 	timer.Stop()
 	b.used += int64(n)

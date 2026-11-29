@@ -51,7 +51,6 @@ func testGate(t *testing.T, app *App) *authGate {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.csrf = g.csrf
 	return g
 }
 func protectedRequest(method, path string, body io.Reader) *http.Request {
@@ -68,13 +67,28 @@ func request(h http.Handler, r *http.Request) *httptest.ResponseRecorder {
 	h.ServeHTTP(w, r)
 	return w
 }
-func postRequest(path, csrf string, values url.Values) *http.Request {
+
+type testSession struct {
+	cookie *http.Cookie
+	token  string
+}
+
+func sessionFor(t *testing.T, g *authGate) testSession {
+	t.Helper()
+	cookie, token, err := g.newSession(netip.MustParseAddr("192.0.2.1"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testSession{cookie, token}
+}
+func postRequest(path string, session testSession, values url.Values) *http.Request {
 	if values == nil {
 		values = url.Values{}
 	}
-	values.Set("csrf", csrf)
+	values.Set("csrf", session.token)
 	r := protectedRequest("POST", path, strings.NewReader(values.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.AddCookie(session.cookie)
 	return r
 }
 func TestManagementFailsClosed(t *testing.T) {
@@ -92,6 +106,7 @@ func TestProtectedRouteInventory(t *testing.T) {
 	app, dir := testApp(t)
 	seedPodcast(t, dir, "test")
 	g := testGate(t, app)
+	session := sessionFor(t, g)
 	h := g.middleware(app.routes())
 	p := "/podcasts/" + publicID("test")
 	for _, path := range []string{"/", "/add", p, p + "/cover.jpg", "/healthz", "/static/style.css", "/jobs/" + strings.Repeat("0", 32), "/opml/export", p + "/feed.xml", p + "/episodes/first.mp3"} {
@@ -123,7 +138,7 @@ func TestProtectedRouteInventory(t *testing.T) {
 			t.Fatal("media route enabled")
 		}
 	}
-	if w := request(h, postRequest(p+"/delete", g.csrf, nil)); w.Code != 404 {
+	if w := request(h, postRequest(p+"/delete", session, nil)); w.Code != 404 {
 		t.Fatal("destructive route enabled")
 	}
 	if _, err := LoadIndex(PodcastDir(dir, "test")); err != nil {
@@ -132,7 +147,7 @@ func TestProtectedRouteInventory(t *testing.T) {
 	if w := request(h, protectedRequest("GET", "/opml/export", nil)); w.Code != 405 {
 		t.Fatal("export GET enabled")
 	}
-	if w := request(h, postRequest("/opml/export", g.csrf, nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "synthetic-secret") {
+	if w := request(h, postRequest("/opml/export", session, nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "synthetic-secret") {
 		t.Fatal("authorized export failed")
 	}
 }
@@ -140,19 +155,20 @@ func TestProxyAndCSRF(t *testing.T) {
 	app, dir := testApp(t)
 	seedPodcast(t, dir, "test")
 	g := testGate(t, app)
+	session := sessionFor(t, g)
 	h := g.middleware(app.routes())
 	p := "/podcasts/" + publicID("test") + "/pause"
 	for _, modify := range []func(*http.Request){func(r *http.Request) { r.RemoteAddr = "192.0.2.2:1234" }, func(r *http.Request) { r.Host = "other.invalid" }, func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "http") }, func(r *http.Request) { r.Header.Set("Origin", "https://other.invalid") }, func(r *http.Request) { r.Header.Add("X-Forwarded-For", "192.0.2.2") }} {
-		r := postRequest(p, g.csrf, nil)
+		r := postRequest(p, session, nil)
 		modify(r)
 		if w := request(h, r); w.Code != 403 {
 			t.Fatalf("bad boundary accepted: %d", w.Code)
 		}
 	}
-	if w := request(h, postRequest(p, "wrong", nil)); w.Code != 403 {
+	if w := request(h, postRequest(p, testSession{session.cookie, "wrong"}, nil)); w.Code != 403 {
 		t.Fatal("CSRF accepted")
 	}
-	if w := request(h, postRequest(p, g.csrf, nil)); w.Code != 303 {
+	if w := request(h, postRequest(p, session, nil)); w.Code != 303 {
 		t.Fatalf("pause: %d", w.Code)
 	}
 	m, _ := LoadMeta(PodcastDir(dir, "test"))
@@ -160,6 +176,7 @@ func TestProxyAndCSRF(t *testing.T) {
 		t.Fatal("pause not durable")
 	}
 	r := protectedRequest("POST", p, strings.NewReader(strings.Repeat("x", maxFormBytes+1)))
+	r.AddCookie(session.cookie)
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if w := request(h, r); w.Code != 413 {
 		t.Fatal("oversize form accepted")
@@ -174,18 +191,19 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	app, dir := testApp(t)
 	seedPodcast(t, dir, "test")
 	g := testGate(t, app)
+	session := sessionFor(t, g)
 	h := g.middleware(app.routes())
 	p := "/podcasts/" + publicID("test")
-	if w := request(h, postRequest(p+"/refresh", g.csrf, nil)); w.Code != 202 {
+	if w := request(h, postRequest(p+"/refresh", session, nil)); w.Code != 202 {
 		t.Fatalf("refresh: %d", w.Code)
 	}
 	if _, ok := app.Heartbeat.LastPolled("test"); ok {
 		t.Fatal("false heartbeat")
 	}
-	if w := request(h, postRequest(p+"/refresh", g.csrf, nil)); w.Code != 202 || len(app.scheduler.queue) != 1 {
+	if w := request(h, postRequest(p+"/refresh", session, nil)); w.Code != 202 || len(app.scheduler.queue) != 1 {
 		t.Fatal("refresh not coalesced")
 	}
-	if w := request(h, postRequest(p+"/source", g.csrf, url.Values{"url": {"https://new.invalid/feed"}, "confirm": {"yes"}, "mode": {"rotate"}})); w.Code != 303 {
+	if w := request(h, postRequest(p+"/source", session, url.Values{"url": {"https://new.invalid/feed"}, "confirm": {"yes"}, "mode": {"rotate"}})); w.Code != 303 {
 		t.Fatalf("rotate: %d", w.Code)
 	}
 	m, _ := LoadMeta(PodcastDir(dir, "test"))
@@ -197,36 +215,38 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	if app.scheduler.jobStatus(job.id) != "failed" {
 		t.Fatal("stale job completed")
 	}
-	if w := request(h, postRequest(p+"/skip", g.csrf, url.Values{"pattern": {"["}})); w.Code != 400 {
+	if w := request(h, postRequest(p+"/skip", session, url.Values{"pattern": {"["}})); w.Code != 400 {
 		t.Fatal("invalid regex accepted")
 	}
-	if w := request(h, postRequest(p+"/skip", g.csrf, url.Values{"pattern": {"(?i)trailer"}})); w.Code != 303 {
+	if w := request(h, postRequest(p+"/skip", session, url.Values{"pattern": {"(?i)trailer"}})); w.Code != 303 {
 		t.Fatal("valid filter rejected")
 	}
-	if w := request(h, postRequest(p+"/skip/delete", g.csrf, url.Values{"index": {"0"}})); w.Code != 303 {
+	if w := request(h, postRequest(p+"/skip/delete", session, url.Values{"index": {"0"}})); w.Code != 303 {
 		t.Fatal("remove filter failed")
 	}
-	if w := request(h, postRequest(p+"/download-after", g.csrf, url.Values{"date": {"2025-01-01"}})); w.Code != 303 {
+	if w := request(h, postRequest(p+"/download-after", session, url.Values{"date": {"2025-01-01"}})); w.Code != 303 {
 		t.Fatal("date failed")
 	}
 	unlock := lockPodcast("test")
 	defer unlock()
-	if w := request(h, postRequest(p+"/pause", g.csrf, nil)); w.Code != 409 {
+	if w := request(h, postRequest(p+"/pause", session, nil)); w.Code != 409 {
 		t.Fatal("busy edit did not return promptly")
 	}
 }
 func TestOPMLImportQueued(t *testing.T) {
 	app, _ := testApp(t)
 	g := testGate(t, app)
+	session := sessionFor(t, g)
 	h := g.middleware(app.routes())
 	var b bytes.Buffer
 	m := multipart.NewWriter(&b)
-	_ = m.WriteField("csrf", g.csrf)
+	_ = m.WriteField("csrf", session.token)
 	f, _ := m.CreateFormFile("opml", "synthetic.opml")
 	_, _ = io.WriteString(f, `<opml><body><outline xmlUrl="https://example.invalid/feed"/></body></opml>`)
 	m.Close()
 	r := protectedRequest("POST", "/opml/import", &b)
 	r.Header.Set("Content-Type", m.FormDataContentType())
+	r.AddCookie(session.cookie)
 	if w := request(h, r); w.Code != 202 || len(app.scheduler.queue) != 1 {
 		t.Fatalf("import: %d", w.Code)
 	}

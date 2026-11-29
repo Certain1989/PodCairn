@@ -22,7 +22,7 @@ const (
 	indexFilename     = ".podstash.index.json"
 	podcastsDir       = "podcasts"
 	maxSlugLen        = 80
-	maxMetaJSON       = 1 << 20
+	maxMetaJSON       = 128 << 10
 	maxLegacyEpisodes = 100000
 	maxFilterCount    = 32
 	maxFilterBytes    = 1024
@@ -32,15 +32,16 @@ var multiHyphenRe = regexp.MustCompile(`-{2,}`)
 
 // PodcastMeta holds podcast-level metadata, stored in .podstash.meta.json.
 type PodcastMeta struct {
-	FeedURL          string    `json:"feed_url"`
-	Title            string    `json:"title"`
-	Author           string    `json:"author"`
-	Description      string    `json:"description"`
-	ImageURL         string    `json:"image_url"`
-	AddedAt          time.Time `json:"added_at"`
-	Paused           bool      `json:"paused"`
-	Generation       uint64    `json:"generation,omitzero"`
-	SourceGeneration uint64    `json:"source_generation,omitzero"`
+	FeedURL                string    `json:"feed_url"`
+	Title                  string    `json:"title"`
+	Author                 string    `json:"author"`
+	Description            string    `json:"description"`
+	ImageURL               string    `json:"image_url"`
+	AddedAt                time.Time `json:"added_at"`
+	Paused                 bool      `json:"paused"`
+	Generation             uint64    `json:"generation,omitzero"`
+	SourceGeneration       uint64    `json:"source_generation,omitzero"`
+	MetadataHistoryUnknown bool      `json:"metadata_history_unknown,omitzero"`
 
 	// LastChangedAt is when the feed last returned something new, not when it
 	// was last polled. A per-poll timestamp would rewrite this file on every
@@ -64,25 +65,31 @@ type PodcastMeta struct {
 	LastModified string `json:"last_modified,omitzero"`
 
 	// Slug is the directory name, derived from Title. Not stored in JSON.
-	Slug    string `json:"-"`
-	Invalid bool   `json:"-"`
+	Slug               string   `json:"-"`
+	privateMetadata    []string // bounded, ephemeral redaction context; nil means unclassified
+	metadataClassified bool
+	metadataAttempted  bool
+	Invalid            bool `json:"-"`
 }
 
 // EpisodeEntry represents a single episode in the index.
 type EpisodeEntry struct {
-	GUID                string    `json:"guid"`
-	Title               string    `json:"title"`
-	PubDate             time.Time `json:"pub_date"`
-	EnclosureURL        string    `json:"enclosure_url"`
-	EnclosureType       string    `json:"enclosure_type"`
-	Description         string    `json:"description"`
-	Filename            string    `json:"filename,omitzero"`
-	DownloadedAt        time.Time `json:"downloaded_at,omitzero"`
-	FileSize            int64     `json:"file_size,omitzero"`
-	Skipped             bool      `json:"skipped,omitzero"`
-	EnclosureLength     int64     `json:"enclosure_length,omitzero"`
-	ConfirmedGeneration *uint64   `json:"confirmed_source_generation,omitzero"`
-	HeldReason          string    `json:"held_reason,omitzero"`
+	GUID                  string    `json:"guid"`
+	IdentityKind          string    `json:"identity_kind,omitzero"`     // guid or locator; absent means historical provenance unknown
+	ReservedFilename      string    `json:"reserved_filename,omitzero"` // uncertain publication: never adopted or reassigned
+	Title                 string    `json:"title"`
+	PubDate               time.Time `json:"pub_date"`
+	EnclosureURL          string    `json:"enclosure_url"`
+	EnclosureType         string    `json:"enclosure_type"`
+	Description           string    `json:"description"`
+	Filename              string    `json:"filename,omitzero"`
+	DownloadedAt          time.Time `json:"downloaded_at,omitzero"`
+	FileSize              int64     `json:"file_size,omitzero"`
+	Skipped               bool      `json:"skipped,omitzero"`
+	EnclosureLength       int64     `json:"enclosure_length,omitzero"`
+	LocatorHistoryUnknown bool      `json:"locator_history_unknown,omitzero"`
+	ConfirmedGeneration   *uint64   `json:"confirmed_source_generation,omitzero"`
+	HeldReason            string    `json:"held_reason,omitzero"`
 }
 
 // EpisodeIndex is the list of all known episodes for a podcast.
@@ -196,7 +203,7 @@ func LoadMeta(dir string) (*PodcastMeta, error) {
 
 // SaveMeta atomically writes the .podstash.meta.json file.
 func SaveMeta(dir string, meta *PodcastMeta) error {
-	if !validFilters(meta.SkipPatterns) || len(meta.FeedURL) > maxLocatorBytes || len(meta.ImageURL) > maxLocatorBytes {
+	if !validFilters(meta.SkipPatterns) || len(meta.FeedURL) > maxLocatorBytes || len(meta.ImageURL) > maxLocatorBytes || len(meta.Title)+len(meta.Author)+len(meta.Description)+len(meta.ETag)+len(meta.LastModified) > maxMetaJSON {
 		return errLegacyState
 	}
 	data, err := json.MarshalIndent(meta, "", "  ")
@@ -213,8 +220,15 @@ func LoadIndex(dir string) (*EpisodeIndex, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load index: %w", err)
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(data, &fields) != nil || fields["episodes"] == nil {
+	// Only one exact top-level field is supported; avoid copying the entire
+	// document into a RawMessage just to establish presence.
+	d := json.NewDecoder(bytes.NewReader(data))
+	first, err := d.Token()
+	if err != nil || first != json.Delim('{') {
+		return nil, errLegacyState
+	}
+	key, err := d.Token()
+	if err != nil || key != "episodes" {
 		return nil, errLegacyState
 	}
 	var idx EpisodeIndex
@@ -225,7 +239,7 @@ func LoadIndex(dir string) (*EpisodeIndex, error) {
 		return nil, errLegacyState
 	}
 	for _, e := range idx.Episodes {
-		if len(e.EnclosureURL) > maxLocatorBytes || len(e.GUID) > maxXMLField || len(e.Title) > maxXMLField || len(e.Description) > maxXMLField || e.EnclosureLength < 0 || e.FileSize < 0 || e.Filename != "" && !safeComponent(e.Filename) {
+		if !validLegacyEpisode(e) {
 			return nil, errLegacyState
 		}
 	}
@@ -233,37 +247,100 @@ func LoadIndex(dir string) (*EpisodeIndex, error) {
 }
 
 // SaveIndex atomically writes the .podstash.index.json file.
-func SaveIndex(dir string, idx *EpisodeIndex) error {
-	return atomicWriteJSON(filepath.Join(dir, indexFilename), idx)
+func validLegacyEpisode(e EpisodeEntry) bool {
+	return len(e.EnclosureURL) <= maxLocatorBytes && len(e.GUID) <= maxXMLField && len(e.Title) <= maxXMLField && len(e.Description) <= maxXMLField && len(e.EnclosureType) <= maxXMLField && len(e.HeldReason) <= 128 && (e.IdentityKind == "" || e.IdentityKind == "guid" || e.IdentityKind == "locator" && e.GUID == e.EnclosureURL) && e.EnclosureLength >= 0 && e.FileSize >= 0 && (e.Filename == "" || safeComponent(e.Filename)) && (e.ReservedFilename == "" || (safeComponent(e.ReservedFilename) && e.Filename == "" && e.HeldReason != ""))
 }
 
-// ListPodcasts scans the data directory and loads metadata for all podcasts.
-func ListPodcasts(dataDir string) ([]PodcastMeta, error) {
-	root := filepath.Join(dataDir, podcastsDir)
-	d, err := openArchiveDir(root)
+// Bound output as it is constructed, before allocating an unbounded marshal
+// of a merged index. Never truncate legacy observations or silently evict.
+func encodeLegacyIndex(idx *EpisodeIndex) ([]byte, error) {
+	if idx == nil || len(idx.Episodes) > maxLegacyEpisodes {
+		return nil, errLegacyState
+	}
+	if idx.Episodes == nil {
+		return []byte("{\n  \"episodes\": null\n}\n"), nil
+	}
+	var buf bytes.Buffer
+	buf.WriteString("{\n  \"episodes\": [")
+	for i, e := range idx.Episodes {
+		if !validLegacyEpisode(e) {
+			return nil, errLegacyState
+		}
+		row, err := json.MarshalIndent(e, "    ", "  ")
+		if err != nil || buf.Len()+len(row)+16 > maxLegacyJSON {
+			return nil, errLegacyState
+		}
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		buf.WriteString("\n    ")
+		buf.Write(row)
+	}
+	if len(idx.Episodes) > 0 {
+		buf.WriteString("\n  ")
+	}
+	buf.WriteString("]\n}\n")
+	return buf.Bytes(), nil
+}
+func SaveIndex(dir string, idx *EpisodeIndex) error {
+	data, err := encodeLegacyIndex(idx)
+	if err != nil {
+		return err
+	}
+	return writeLegacyJSON(filepath.Join(dir, indexFilename), data)
+}
+
+type archiveName struct {
+	slug      string
+	ambiguous bool
+}
+
+// Scan a bounded registry once, including non-directory occupants in alias
+// detection. Route resolution does not repeatedly decode all metadata.
+func archiveNames(dataDir string) ([]archiveName, error) {
+	d, err := openArchiveDir(filepath.Join(dataDir, podcastsDir))
 	if err != nil {
 		return nil, err
 	}
 	defer d.Close()
 	entries, err := d.ReadDir(maxSubscriptions + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if (err != nil && !errors.Is(err, io.EOF)) || len(entries) > maxSubscriptions {
 		return nil, errLegacyState
 	}
-	if len(entries) > maxSubscriptions {
-		return nil, errLegacyState
-	}
-
-	var podcasts []PodcastMeta
+	aliases := make(map[string]int, len(entries))
 	for _, e := range entries {
-		if !e.IsDir() || !ValidSlug(e.Name()) {
+		aliases[foldName(e.Name())]++
+	}
+	names := make([]archiveName, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() && ValidSlug(e.Name()) {
+			names = append(names, archiveName{e.Name(), aliases[foldName(e.Name())] > 1})
+		}
+	}
+	return names, nil
+}
+
+// ListPodcasts scans the data directory and loads bounded metadata summaries.
+func ListPodcasts(dataDir string) ([]PodcastMeta, error) {
+	names, err := archiveNames(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	var podcasts []PodcastMeta
+	for _, n := range names {
+		if n.ambiguous {
+			podcasts = append(podcasts, PodcastMeta{Slug: n.slug, Title: "Held archive", Invalid: true, Paused: true})
 			continue
 		}
-		dir := filepath.Join(root, e.Name())
-		meta, err := LoadMeta(dir)
+		meta, err := LoadMeta(PodcastDir(dataDir, n.slug))
 		if err != nil {
-			podcasts = append(podcasts, PodcastMeta{Slug: e.Name(), Title: "Held archive", Invalid: true, Paused: true})
+			podcasts = append(podcasts, PodcastMeta{Slug: n.slug, Title: "Held archive", Invalid: true, Paused: true})
 			continue
 		}
+		meta.Description = ""
+		meta.SkipPatterns = make([]string, len(meta.SkipPatterns))
+		meta.ETag = ""
+		meta.LastModified = ""
 		podcasts = append(podcasts, *meta)
 	}
 	return podcasts, nil
@@ -375,22 +452,6 @@ func CheckDataDirWritable(dataDir string) error {
 		return errLegacyState
 	}
 	return nil
-}
-
-// atomicWriteJSON marshals v to JSON and writes it atomically to path.
-//
-// The write is skipped when the file already holds identical bytes. Every write
-// dirties the containing directory and forces a filesystem journal commit, which
-// on spinning disks keeps the drive awake; most polls change nothing, so
-// comparing first lets an idle library disk spin down. See issue #8.
-func atomicWriteJSON(path string, v any) error {
-	data, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal json: %w", err)
-	}
-	data = append(data, '\n')
-
-	return writeLegacyJSON(path, data)
 }
 
 func validFilters(patterns []string) bool {

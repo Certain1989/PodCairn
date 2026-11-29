@@ -1,8 +1,8 @@
 package podstash
 
 import (
+	"bytes"
 	"encoding/xml"
-	"fmt"
 	"io"
 )
 
@@ -68,22 +68,30 @@ func collectURLs(outlines []OPMLOutline, urls *[]string) {
 
 // ExportOPML generates an OPML document from a list of podcasts.
 func ExportOPML(podcasts []PodcastMeta) ([]byte, error) {
-	opml := OPML{
-		Head: OPMLHead{Title: "podstash subscriptions"},
+	if len(podcasts) > maxOPMLFeeds {
+		return nil, errXMLBounds
 	}
-
+	var buf bytes.Buffer
+	buf.WriteString(xml.Header)
+	w := &limitWriter{w: &buf, remaining: maxOPMLSize - int64(buf.Len())}
+	enc := xml.NewEncoder(w)
+	enc.Indent("", "  ")
+	start := xml.StartElement{Name: xml.Name{Local: "opml"}}
+	body := xml.StartElement{Name: xml.Name{Local: "body"}}
+	if enc.EncodeToken(start) != nil || enc.EncodeElement(OPMLHead{Title: "podstash subscriptions"}, xml.StartElement{Name: xml.Name{Local: "head"}}) != nil || enc.EncodeToken(body) != nil {
+		return nil, errXMLBounds
+	}
 	for _, p := range podcasts {
-		opml.Body.Outlines = append(opml.Body.Outlines, OPMLOutline{
-			Text:   p.Title,
-			Type:   "rss",
-			XMLURL: p.FeedURL,
-		})
+		if len(p.Title) > maxXMLField || len(p.FeedURL) > maxLocatorBytes {
+			return nil, errXMLBounds
+		}
+		o := OPMLOutline{Text: p.Title, Type: "rss", XMLURL: p.FeedURL}
+		if enc.EncodeElement(o, xml.StartElement{Name: xml.Name{Local: "outline"}}) != nil {
+			return nil, errXMLBounds
+		}
 	}
-
-	data, err := xml.MarshalIndent(opml, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("marshal opml: %w", err)
+	if enc.EncodeToken(body.End()) != nil || enc.EncodeToken(start.End()) != nil || enc.Close() != nil {
+		return nil, errXMLBounds
 	}
-
-	return append([]byte(xml.Header), data...), nil
+	return buf.Bytes(), nil
 }

@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -145,18 +146,18 @@ type clientLimit struct {
 	last             time.Time
 }
 type authGate struct {
-	mode, user, origin, host, csrf string
-	proxy                          netip.Addr
-	password                       passwordHash
-	cacheKey                       [32]byte
-	mu                             sync.Mutex
-	clients                        map[netip.Addr]*clientLimit
-	requests, hashes               tokenBucket
-	verified                       map[[32]byte]time.Time
-	inflight, hashSlots, hashWait  chan struct{}
-	lifecycle                      sync.Mutex
-	stopping                       bool
-	requestsDone                   sync.WaitGroup
+	mode, user, origin, host      string
+	proxy                         netip.Addr
+	password                      passwordHash
+	cacheKey                      [32]byte
+	mu                            sync.Mutex
+	clients                       map[netip.Addr]*clientLimit
+	requests, hashes              tokenBucket
+	verified                      map[[32]byte]time.Time
+	inflight, hashSlots, hashWait chan struct{}
+	lifecycle                     sync.Mutex
+	stopping                      bool
+	requestsDone                  sync.WaitGroup
 }
 
 func managementGate(cfg Config) (*authGate, error) {
@@ -196,11 +197,6 @@ func managementGate(cfg Config) (*authGate, error) {
 	if _, err := rand.Read(g.cacheKey[:]); err != nil {
 		return nil, errManagementConfig
 	}
-	var token [32]byte
-	if _, err := rand.Read(token[:]); err != nil {
-		return nil, errManagementConfig
-	}
-	g.csrf = hex.EncodeToString(token[:])
 	return g, nil
 }
 
@@ -362,6 +358,58 @@ func (g *authGate) stopAndWait() {
 	g.lifecycle.Unlock()
 	g.requestsDone.Wait()
 }
+
+const sessionCookie = "__Host-podstash-session"
+const sessionTTL = 30 * time.Minute
+
+type csrfContextKey struct{}
+
+func csrfToken(r *http.Request) string {
+	token, _ := r.Context().Value(csrfContextKey{}).(string)
+	return token
+}
+
+// Stateless, bounded session authentication. The session cookie is not an
+// authorization credential; Basic or external auth is checked on every route.
+// Its MAC binds nonce and expiry to the configured identity and trusted client.
+func (g *authGate) sessionMAC(purpose, payload string, ip netip.Addr) string {
+	mac := hmac.New(sha256.New, g.cacheKey[:])
+	for _, v := range []string{purpose, g.mode, g.user, g.origin, ip.String(), payload} {
+		mac.Write([]byte(v))
+		mac.Write([]byte{0})
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+func (g *authGate) newSession(ip netip.Addr, now time.Time) (*http.Cookie, string, error) {
+	nonce, err := randomName("")
+	if err != nil {
+		return nil, "", err
+	}
+	payload := strconv.FormatInt(now.Add(sessionTTL).Unix(), 10) + "." + nonce
+	value := payload + "." + g.sessionMAC("session", payload, ip)
+	cookie := &http.Cookie{Name: sessionCookie, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(sessionTTL / time.Second)}
+	return cookie, g.sessionMAC("form", payload, ip), nil
+}
+func (g *authGate) sessionToken(r *http.Request, ip netip.Addr, now time.Time) string {
+	cookies := r.CookiesNamed(sessionCookie)
+	if len(cookies) != 1 || len(cookies[0].Value) > 128 {
+		return ""
+	}
+	parts := strings.Split(cookies[0].Value, ".")
+	if len(parts) != 3 || len(parts[1]) != 32 || strings.Trim(parts[1], "0123456789abcdef") != "" {
+		return ""
+	}
+	until, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || until <= now.Unix() || until > now.Add(sessionTTL).Unix() {
+		return ""
+	}
+	payload := parts[0] + "." + parts[1]
+	if subtle.ConstantTimeCompare([]byte(parts[2]), []byte(g.sessionMAC("session", payload, ip))) != 1 {
+		return ""
+	}
+	return g.sessionMAC("form", payload, ip)
+}
+
 func (g *authGate) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.lifecycle.Lock()
@@ -412,6 +460,24 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			http.Error(w, http.StatusText(status), status)
 			return
 		}
+		// Validate a POST's authenticated session and origin before reading
+		// the bounded form body; the hidden token is checked after parsing.
+		token := g.sessionToken(r, ip, time.Now())
+		if r.Method == http.MethodPost {
+			if token == "" || !g.sameOrigin(r) {
+				http.Error(w, "session or origin denied", 403)
+				return
+			}
+		} else if (r.Method == http.MethodGet || r.Method == http.MethodHead) && token == "" {
+			cookie, t, e := g.newSession(ip, time.Now())
+			if e != nil {
+				http.Error(w, "session unavailable", 503)
+				return
+			}
+			http.SetCookie(w, cookie)
+			token = t
+		}
+		r = r.WithContext(context.WithValue(r.Context(), csrfContextKey{}, token))
 		// All forwarded/credential headers terminate here; handlers never trust
 		// or echo them. Host/origin and identity were already checked.
 		for name := range r.Header {
@@ -457,7 +523,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 				}
 				return
 			}
-			if len(r.PostForm["csrf"]) != 1 || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(g.csrf)) != 1 {
+			if len(r.PostForm["csrf"]) != 1 || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(token)) != 1 {
 				http.Error(w, "CSRF denied", http.StatusForbidden)
 				return
 			}

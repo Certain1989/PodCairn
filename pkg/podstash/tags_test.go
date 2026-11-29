@@ -1,6 +1,7 @@
 package podstash
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,13 +37,13 @@ func TestWriteID3Tags(t *testing.T) {
 		Description: "A great episode about testing.",
 	}
 
-	err := TagMP3(mp3Path, meta, ep, "")
+	tagged, err := tagScratch(t, mp3Path, meta, ep)
 	if err != nil {
 		t.Fatalf("TagMP3: %v", err)
 	}
 
 	// Read back and verify.
-	tag, err := id3v2.Open(mp3Path, id3v2.Options{Parse: true})
+	tag, err := id3v2.Open(tagged, id3v2.Options{Parse: true})
 	if err != nil {
 		t.Fatalf("open tagged file: %v", err)
 	}
@@ -82,12 +83,12 @@ func TestWriteID3TagsWithCover(t *testing.T) {
 	meta := &PodcastMeta{Title: "Cover Test", Author: "Author"}
 	ep := &EpisodeEntry{Title: "With Cover"}
 
-	err := TagMP3(mp3Path, meta, ep, coverPath)
+	tagged, err := tagScratch(t, mp3Path, meta, ep)
 	if err != nil {
 		t.Fatalf("TagMP3: %v", err)
 	}
 
-	tag, err := id3v2.Open(mp3Path, id3v2.Options{Parse: true})
+	tag, err := id3v2.Open(tagged, id3v2.Options{Parse: true})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -107,7 +108,7 @@ func TestSkipNonMP3(t *testing.T) {
 	meta := &PodcastMeta{Title: "Test"}
 	ep := &EpisodeEntry{Title: "Episode"}
 
-	err := TagMP3(m4aPath, meta, ep, "")
+	_, err := tagScratch(t, m4aPath, meta, ep)
 	if err == nil {
 		t.Fatal("non-MP3 accepted")
 	}
@@ -117,4 +118,24 @@ func TestSkipNonMP3(t *testing.T) {
 	if string(data) != "not an mp3" {
 		t.Error("non-MP3 file should not be modified")
 	}
+}
+
+func tagScratch(t *testing.T, source string, meta *PodcastMeta, ep *EpisodeEntry) (string, error) {
+	t.Helper()
+	src, err := os.Open(source)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	st, err := src.Stat()
+	if err != nil {
+		return "", err
+	}
+	out, err := os.CreateTemp(t.TempDir(), "tagged-*.mp3")
+	if err != nil {
+		return "", err
+	}
+	defer out.Close()
+	err = writeSafeMP3(context.Background(), out, src, st.Size(), meta, ep)
+	return out.Name(), err
 }

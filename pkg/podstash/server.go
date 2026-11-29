@@ -40,7 +40,7 @@ func Run(cfg Config) error {
 		}
 		tlsConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	}
-	root, err := acquireLegacyRoot(cfg.DataDir, true)
+	root, err := acquireLegacyRoot(cfg.DataDir, true, cfg.LegacyRootID)
 	if err != nil {
 		return err
 	}
@@ -55,7 +55,6 @@ func Run(cfg Config) error {
 	var srv *http.Server
 	var listener net.Listener
 	if gate != nil {
-		app.csrf = gate.csrf
 		listener, err = net.Listen("tcp", cfg.ListenAddr)
 		if err != nil {
 			return errManagementConfig
@@ -102,9 +101,9 @@ func (app *App) routes() http.Handler {
 	mux := http.NewServeMux()
 	staticSub, _ := fs.Sub(staticFiles, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
-	mux.HandleFunc("GET /{$}", app.handleHome)
+	mux.HandleFunc("GET /{$}", app.expensivePage(app.handleHome))
 	mux.HandleFunc("GET /add", app.handleAddPage)
-	mux.HandleFunc("GET /podcasts/{slug}", app.handlePodcast)
+	mux.HandleFunc("GET /podcasts/{slug}", app.expensivePage(app.handlePodcast))
 	mux.HandleFunc("GET /podcasts/{slug}/cover.jpg", app.handleServeCover)
 	mux.HandleFunc("GET /jobs/{id}", app.handleJob)
 	mux.HandleFunc("GET /healthz", app.handleHealthz)
@@ -116,6 +115,6 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /podcasts/{slug}/skip/delete", app.handleDeleteSkipPattern)
 	mux.HandleFunc("POST /podcasts/{slug}/source", app.handleSource)
 	mux.HandleFunc("POST /opml/import", app.handleOPMLImport)
-	mux.HandleFunc("POST /opml/export", app.handleOPMLExport)
+	mux.HandleFunc("POST /opml/export", app.expensivePage(app.handleOPMLExport))
 	return mux
 }

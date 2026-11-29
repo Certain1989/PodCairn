@@ -171,7 +171,8 @@ func createSubscription(ctx context.Context, client HTTPClient, dataDir, locator
 			return "", errOccupied
 		}
 	}
-	base := Slugify(podcastLabel(meta))
+	classifyMetadata(meta, idx)
+	base := publicFolderName(meta)
 	slug := base
 	for i := 0; i < 3; i++ {
 		if ctx.Err() != nil {
@@ -365,7 +366,7 @@ func (s *legacyScheduler) cover(slug string, budget *passBudget) {
 	if err != nil || ctx.Err() != nil || current.Paused || current.Generation != meta.Generation || current.SourceGeneration != meta.SourceGeneration || current.ImageURL != meta.ImageURL {
 		return
 	}
-	if err := stage.publish("cover", coverFilename); err != nil {
+	if err := stage.publishContext(ctx, "cover", coverFilename); err != nil {
 		slog.Warn("cover publication incomplete")
 	}
 }

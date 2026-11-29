@@ -2,6 +2,7 @@ package podstash
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/jpeg"
@@ -107,7 +108,7 @@ func TestDownloadEpisode(t *testing.T) {
 		EnclosureURL: srv.URL + "/episode.mp3",
 	}
 
-	err = DownloadEpisode(srv.Client(), dir, ep, nil)
+	err = downloadScratchEpisode(srv.Client(), dir, ep, nil)
 	if err != nil {
 		t.Fatalf("DownloadEpisode: %v", err)
 	}
@@ -154,9 +155,9 @@ func TestDownloadEpisodeSkipsExisting(t *testing.T) {
 		EnclosureURL: srv.URL + "/ep.mp3",
 	}
 
-	err := DownloadEpisode(srv.Client(), dir, ep, nil)
-	if err != nil {
-		t.Fatalf("DownloadEpisode: %v", err)
+	err := downloadScratchEpisode(srv.Client(), dir, ep, nil)
+	if !errors.Is(err, errMediaHeld) {
+		t.Fatal("claimed missing media must be held")
 	}
 	if requestMade {
 		t.Error("should not make HTTP request for already-downloaded episode")
@@ -182,7 +183,7 @@ func TestDownloadEpisodeHoldsExistingFile(t *testing.T) {
 	filename := EpisodeFilename(ep)
 	os.WriteFile(filepath.Join(dir, filename), []byte("existing content"), 0644)
 
-	err := DownloadEpisode(srv.Client(), dir, ep, nil)
+	err := downloadScratchEpisode(srv.Client(), dir, ep, nil)
 	if !errors.Is(err, errOccupied) || ep.Filename != "" || ep.FileSize != 0 {
 		t.Fatal("unknown file adopted")
 	}
@@ -205,7 +206,7 @@ func TestDownloadCoverImage(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	err := DownloadCoverImage(srv.Client(), dir, srv.URL+"/cover.jpg")
+	err := downloadScratchCover(srv.Client(), dir, srv.URL+"/cover.jpg")
 	if err != nil {
 		t.Fatalf("DownloadCoverImage: %v", err)
 	}
@@ -222,7 +223,7 @@ func TestDownloadCoverImage(t *testing.T) {
 	}
 
 	// Calling again should skip (file exists) without contacting the server.
-	err = DownloadCoverImage(srv.Client(), dir, srv.URL+"/cover.jpg")
+	err = downloadScratchCover(srv.Client(), dir, srv.URL+"/cover.jpg")
 	if !errors.Is(err, errOccupied) {
 		t.Fatalf("second DownloadCoverImage: %v", err)
 	}
@@ -232,7 +233,7 @@ func TestDownloadCoverImage(t *testing.T) {
 }
 
 func TestDownloadCoverImageEmpty(t *testing.T) {
-	err := DownloadCoverImage(http.DefaultClient, t.TempDir(), "")
+	err := downloadScratchCover(http.DefaultClient, t.TempDir(), "")
 	if err != nil {
 		t.Errorf("expected no error for empty URL, got: %v", err)
 	}
@@ -291,7 +292,7 @@ func TestDownloadPending(t *testing.T) {
 		},
 	})
 
-	err := DownloadPending(srv.Client(), dataDir, 2)
+	err := downloadPendingFixture(srv.Client(), dataDir, 2)
 	if err != nil {
 		t.Fatalf("DownloadPending: %v", err)
 	}
@@ -343,7 +344,7 @@ func TestDownloadPendingSkipsPaused(t *testing.T) {
 		},
 	})
 
-	err := DownloadPending(srv.Client(), dataDir, 2)
+	err := downloadPendingFixture(srv.Client(), dataDir, 2)
 	if err != nil {
 		t.Fatalf("DownloadPending: %v", err)
 	}
@@ -364,7 +365,7 @@ func TestDownloadEpisodeHTTPError(t *testing.T) {
 		EnclosureURL: srv.URL + "/ep.mp3",
 	}
 
-	err := DownloadEpisode(srv.Client(), t.TempDir(), ep, nil)
+	err := downloadScratchEpisode(srv.Client(), t.TempDir(), ep, nil)
 	if err == nil {
 		t.Fatal("expected error for HTTP 500 response")
 	}
@@ -379,7 +380,7 @@ func TestDownloadEpisodeEmptyURL(t *testing.T) {
 		Title: "No URL Episode",
 	}
 
-	err := DownloadEpisode(http.DefaultClient, t.TempDir(), ep, nil)
+	err := downloadScratchEpisode(http.DefaultClient, t.TempDir(), ep, nil)
 	if err == nil {
 		t.Fatal("expected error for empty enclosure URL")
 	}
@@ -405,7 +406,7 @@ func TestDownloadEpisodeNetworkError(t *testing.T) {
 		EnclosureURL: deadURL,
 	}
 
-	err = DownloadEpisode(http.DefaultClient, dir, ep, nil)
+	err = downloadScratchEpisode(http.DefaultClient, dir, ep, nil)
 	if err == nil {
 		t.Fatal("expected error for network failure")
 	}
@@ -416,4 +417,55 @@ func TestDownloadEpisodeNetworkError(t *testing.T) {
 	if _, statErr := os.Stat(tmpPath); !errors.Is(statErr, fs.ErrNotExist) {
 		t.Error("temp file should not exist after network error")
 	}
+}
+
+// Synthetic scratch fixture helpers, deliberately absent from the production
+// API. Runtime acquisition always records the index through commitPrepared.
+func downloadScratchEpisode(client HTTPClient, dir string, ep *EpisodeEntry, meta *PodcastMeta) error {
+	if meta == nil {
+		meta = &PodcastMeta{Title: "Podcast"}
+	}
+	p, err := prepareEpisode(context.Background(), client, dir, ep, meta)
+	if err != nil {
+		return err
+	}
+	defer p.close()
+	if err := p.stage.publish("final.mp3", p.filename); err != nil {
+		return err
+	}
+	if err := p.close(); err != nil {
+		return err
+	}
+	ep.Filename = p.filename
+	ep.DownloadedAt = time.Now().UTC()
+	ep.FileSize = p.size
+	return nil
+}
+func downloadScratchCover(client HTTPClient, dir, locator string) error {
+	if locator == "" {
+		return nil
+	}
+	s, err := prepareCover(client, dir, locator)
+	if err != nil {
+		return err
+	}
+	e := s.publish("cover", coverFilename)
+	cleanup := s.closeOwned("cover")
+	if e != nil {
+		return e
+	}
+	return cleanup
+}
+func downloadPendingFixture(client HTTPClient, dir string, workers int) error {
+	list, err := ListPodcasts(dir)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	for _, ok := range downloadPassControlled(ctx, client, dir, workers, newPassBudget(dir), list, func(string) (context.Context, func()) { return ctx, func() {} }) {
+		if !ok {
+			return errMediaHeld
+		}
+	}
+	return nil
 }

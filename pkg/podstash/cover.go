@@ -7,13 +7,20 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"io"
+	"sync"
 )
 
 var errCover = errors.New("cover image invalid or exceeds limits")
 
 // Re-encode the bounded decoded image to a JPEG, omitting source EXIF,
 // comments and other metadata. The legacy cover.jpg name remains accurate.
+var coverDecode sync.Mutex
+
 func safeCover(data []byte) ([]byte, error) {
+	if !coverDecode.TryLock() {
+		return nil, errBudget
+	}
+	defer coverDecode.Unlock()
 	if int64(len(data)) > maxCoverBytes {
 		return nil, errCover
 	}

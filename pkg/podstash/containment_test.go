@@ -25,7 +25,7 @@ import (
 
 func TestWriterLockAndRoot(t *testing.T) {
 	if dir := os.Getenv("PODSTASH_LOCK_TEST_ROOT"); dir != "" {
-		r, err := acquireLegacyRoot(dir, false)
+		r, err := acquireLegacyRoot(dir, false, os.Getenv("PODSTASH_LOCK_TEST_ID"))
 		if err != nil {
 			if errors.Is(err, errWriterBusy) {
 				os.Exit(42)
@@ -36,22 +36,26 @@ func TestWriterLockAndRoot(t *testing.T) {
 		os.Exit(0)
 	}
 	dir := t.TempDir()
-	if _, err := acquireLegacyRoot(dir, false); err == nil {
+	if _, err := provisionLegacyRoot(dir, false); err == nil {
 		t.Fatal("unprovisioned root accepted")
 	}
 	if err := os.Mkdir(filepath.Join(dir, podcastsDir), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := acquireLegacyRoot(dir, true); err == nil {
+	if _, err := provisionLegacyRoot(dir, true); err == nil {
 		t.Fatal("unmounted root accepted")
 	}
-	r, err := acquireLegacyRoot(dir, false)
+	binding, err := provisionLegacyRoot(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := acquireLegacyRoot(dir, false, binding)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestWriterLockAndRoot$")
-	cmd.Env = append(os.Environ(), "PODSTASH_LOCK_TEST_ROOT="+dir)
+	cmd.Env = append(os.Environ(), "PODSTASH_LOCK_TEST_ROOT="+dir, "PODSTASH_LOCK_TEST_ID="+binding)
 	e := cmd.Run()
 	var exit *exec.ExitError
 	if !errors.As(e, &exit) || exit.ExitCode() != 42 {
@@ -62,7 +66,7 @@ func TestWriterLockAndRoot(t *testing.T) {
 	}
 	before := fileIdentity(t, filepath.Join(dir, legacyLockName))
 	r.Close()
-	r2, err := acquireLegacyRoot(dir, false)
+	r2, err := acquireLegacyRoot(dir, false, binding)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +120,7 @@ func TestForeignOccupantsNeverAdopted(t *testing.T) {
 				t.Error("network contacted for occupied path")
 				return nil, errors.New("unexpected")
 			})}
-			if err := DownloadEpisode(client, dir, &ep, nil); !errors.Is(err, errOccupied) || ep.Filename != "" {
+			if err := downloadScratchEpisode(client, dir, &ep, nil); !errors.Is(err, errOccupied) || ep.Filename != "" {
 				t.Fatalf("foreign occupant: %v", err)
 			}
 			if _, err := os.Lstat(path); err != nil {
@@ -493,7 +497,7 @@ func TestTruncatedAndUnqualifiedMediaNeverPublished(t *testing.T) {
 			defer srv.Close()
 			dir := t.TempDir()
 			ep := EpisodeEntry{GUID: "id", Title: "Synthetic", EnclosureURL: srv.URL + "/media"}
-			if err := DownloadEpisode(srv.Client(), dir, &ep, nil); err == nil || ep.Filename != "" {
+			if err := downloadScratchEpisode(srv.Client(), dir, &ep, nil); err == nil || ep.Filename != "" {
 				t.Fatal("invalid media falsely published")
 			}
 			entries, err := os.ReadDir(dir)
