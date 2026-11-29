@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -635,12 +636,25 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			return e
 		}
 		defer rebuildRelease()
-		r.catalogue, e = initCatalogue(ctx, r.config, id)
+		// Preflight has already matched the logical export against the verified
+		// backup DB. Initialize the same schema, not today's latest schema.
+		f, e := openRegularAt(d, logicalExportName, unix.O_RDONLY, 0)
 		if e != nil {
 			return e
 		}
-		f, e := openRegularAt(d, logicalExportName, unix.O_RDONLY, 0)
+		header, he := bufio.NewReaderSize(f, 4096).ReadSlice('\n')
+		var rec logicalRecord
+		if he != nil || strictLegacyJSON(header, &rec) != nil || rec.Kind != "header" || !supportedCatalogueVersion(rec.Version) {
+			f.Close()
+			return errCatalogue
+		}
+		if _, e = f.Seek(0, io.SeekStart); e != nil {
+			f.Close()
+			return e
+		}
+		r.catalogue, e = initCatalogueVersion(ctx, r.config, id, rec.Version)
 		if e != nil {
+			f.Close()
 			return e
 		}
 		e = importLogicalBounded(ctx, r.catalogue, io.LimitReader(f, logicalBytes+1), rebuildLimit)
@@ -679,6 +693,9 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	// intents and claims, but require explicit reconciliation before mutation.
 	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
+		if e == nil && r.catalogue.version == 3 {
+			_, e = tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
+		}
 		return e
 	}); e != nil {
 		return e

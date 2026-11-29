@@ -13,7 +13,14 @@ import (
 
 // Versioned streaming JSON records. Column order comes from the verified
 // schema, never SQL from the input. INTEGER is lossless and BLOB is base64.
-var logicalTables = []string{"archive", "podcasts", "folder_claims", "folder_aliases", "episodes", "path_claims", "path_aliases", "observations", "accepted_items", "private_locators", "intents", "repair_history", "staging_holds"}
+var logicalTablesV2 = []string{"archive", "podcasts", "folder_claims", "folder_aliases", "episodes", "path_claims", "path_aliases", "observations", "accepted_items", "private_locators", "intents", "repair_history", "staging_holds"}
+
+func catalogueLogicalTables(version int) []string {
+	if version == 3 {
+		return append(append([]string{}, logicalTablesV2...), "artwork_evidence", "deletion_intents", "deletion_files")
+	}
+	return logicalTablesV2
+}
 
 type logicalRecord struct {
 	Kind    string            `json:"kind"`
@@ -58,8 +65,13 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 	if e != nil {
 		return e
 	}
+	var version int
+	if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || !supportedCatalogueVersion(version) {
+		return errCatalogue
+	}
+	logicalTables := catalogueLogicalTables(version)
 	enc := json.NewEncoder(w)
-	if e = enc.Encode(logicalRecord{Kind: "header", Version: catalogueVersion, Schema: schema}); e != nil {
+	if e = enc.Encode(logicalRecord{Kind: "header", Version: version, Schema: schema}); e != nil {
 		return e
 	}
 	var count int64
@@ -144,10 +156,11 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 		return rec, nil
 	}
 	header, e := read()
-	if e != nil || header.Kind != "header" || header.Version != catalogueVersion {
+	if e != nil || header.Kind != "header" || header.Version != c.version {
 		return errCatalogue
 	}
-	schema, e := expectedSchemaDigest(ctx)
+	logicalTables := catalogueLogicalTables(c.version)
+	schema, e := expectedSchemaDigest(ctx, c.version)
 	if e != nil || schema != header.Schema {
 		return errCatalogue
 	}

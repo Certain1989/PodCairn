@@ -91,12 +91,14 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 
 func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMeta, error) {
 	var m PodcastMeta
-	var filter, changed string
+	var filter, changed, held string
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,filters,coalesce(last_changed_at,''),metadata_history_unknown OR index_history_unknown,held_reason IS NOT NULL FROM podcasts WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &filter, &changed, &m.MetadataHistoryUnknown, &m.Invalid)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,filters,coalesce(last_changed_at,''),metadata_history_unknown OR index_history_unknown,coalesce(held_reason,'') FROM podcasts WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &filter, &changed, &m.MetadataHistoryUnknown, &held)
 	if e != nil {
 		return m, e
 	}
+	m.Invalid = held != ""
+	m.Deleting = held == "deletion-in-progress"
 	m.Generation = uint64(generation)
 	m.SourceGeneration = uint64(source)
 	m.LastChangedAt, _ = time.Parse(time.RFC3339Nano, changed)
@@ -300,7 +302,7 @@ func editCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change f
 	if e != nil {
 		return e
 	}
-	if m.Generation >= math.MaxInt64 {
+	if m.Deleting || m.Generation >= math.MaxInt64 {
 		return errSettings
 	}
 	old := m
@@ -356,6 +358,15 @@ func (s *legacyScheduler) pollV2() {
 		return
 	}
 	if len(ids) == 0 {
+		clear(s.mediaReady)
+		clear(s.mediaRetries)
+		clear(s.retries)
+		clear(s.coverRetries)
+		clear(s.mediaAfter)
+		s.mu.Lock()
+		clear(s.mediaState)
+		s.mu.Unlock()
+		s.app.Heartbeat.Retain(map[string]struct{}{})
 		return
 	}
 	keep := map[string]struct{}{}

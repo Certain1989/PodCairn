@@ -496,8 +496,28 @@ downgrade to an earlier writer that cannot recognize retirement.
 An explicitly confirmed, retired empty subscription can be removed from the
 catalogue if its folder is empty and it has no path claims, held state,
 acquisition or repair intents. The directory and reserved name are retained;
-no filesystem objects are deleted. Removal of acquired media is not supported
-by this version.
+no filesystem objects are deleted.
+
+On catalogue version 3, an unsubscribed archive can also be deleted explicitly.
+The confirmation binds the current generation and owned episode count. Before
+unlinking anything, PodCairn records a durable plan for exact claimed files,
+directory and inode identities, sizes and expected digests. It checks the
+namespace, verifies bytes immediately before each unlink, and synchronizes the
+directory before recording progress. Previously approved work can resume in
+bounded passes after restart. Unknown files, aliases, changed identities or
+unresolved intents block deletion; unknown contents are never recursively
+removed. A held deletion requires investigation or restoration from backup.
+The empty directory and reserved name are retained after successful removal.
+Restored deletion journals are held, never automatically replayed on a clone.
+Artwork from older catalogues without recorded digest evidence blocks deletion.
+
+Fresh archives use catalogue version 3. Existing version 2 archives continue
+to work without automatic migration, with full deletion unavailable. To enable
+it, stop the writer, make and verify a complete backup of both roots, and run
+`podcairn upgrade-catalogue --confirmed-backup` with the same configured roots
+and writer identity. The offline command validates the binding, exact existing
+schema and absence of unresolved acquisition/repair intents before upgrading.
+It changes no archived media or names. Do not run an older writer afterward.
 
 Adding or refreshing a feed schedules acquisition promptly. The native
 coordinator drains eligible backlogs in fair bounded passes, continues pending

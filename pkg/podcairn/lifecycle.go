@@ -117,3 +117,26 @@ func (app *App) handleRemoveEmpty(w http.ResponseWriter, r *http.Request) {
 	app.Heartbeat.Forget(id)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
+
+func (app *App) handleDeleteSubscription(w http.ResponseWriter, r *http.Request) {
+	if app.Roots == nil || app.Roots.catalogue.version != 3 {
+		http.Error(w, "Full deletion requires an explicitly upgraded catalogue", 409)
+		return
+	}
+	id, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	gen, e := strconv.ParseUint(field(r, "generation"), 10, 64)
+	count, ce := strconv.Atoi(field(r, "owned"))
+	if e != nil || ce != nil || count < 0 || count > maxDirectoryEntries || field(r, "confirm") != "DELETE" {
+		http.Error(w, "Explicit DELETE confirmation required", 400)
+		return
+	}
+	m, e := loadCatalogueMeta(r.Context(), app.Roots.catalogue, id)
+	if e != nil || !m.Retired || !m.Paused || m.Invalid || m.Generation != gen {
+		http.Error(w, "Retire the archive and reload before confirming deletion", 409)
+		return
+	}
+	app.enqueue(w, r, []legacyJob{{kind: "delete", slug: id, generation: gen, deleteOwned: count}})
+}

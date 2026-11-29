@@ -36,6 +36,7 @@ type PodcastView struct {
 	LastActivity                      time.Time
 	Polled, Failed, Held              bool
 	Integrity                         *archiveStatus
+	Deletion                          string
 	Acquisition                       string
 }
 type EpisodeView struct {
@@ -55,6 +56,8 @@ type PodcastDetailView struct {
 	FirstRow, LastRow                                  int
 	Acquisition                                        string
 	OlderPage                                          bool
+	CanDelete                                          bool
+	Deletion                                           string
 	Integrity                                          *archiveStatus
 }
 type HomeData struct {
@@ -137,7 +140,7 @@ func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
 }
 func publicMeta(m PodcastMeta) PodcastMeta {
 	author := publicText(&m, m.Author, "")
-	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Generation: m.Generation, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns))}
+	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns))}
 }
 
 // Read an internally consistent pair for redaction. A concurrent generation
@@ -264,7 +267,7 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob
 		http.Error(w, "queue busy", 503)
 		return
 	}
-	if len(jobs) > 0 && (jobs[0].kind == "refresh" || jobs[0].kind == "verify") {
+	if len(jobs) > 0 && (jobs[0].kind == "refresh" || jobs[0].kind == "verify" || jobs[0].kind == "delete") {
 		back := "/podcasts/" + publicID(jobs[0].slug)
 		if field(r, "from") == "home" {
 			back = "/"
@@ -272,6 +275,9 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob
 		kind := "Feed refresh"
 		if jobs[0].kind == "verify" {
 			kind = "Verification"
+		} else if jobs[0].kind == "delete" {
+			kind = "Confirmed deletion"
+			back = "/"
 		}
 		app.renderStatus(w, r, http.StatusAccepted, "accepted.html", AcceptedData{CSRF: csrfToken(r), Back: back, Kind: kind, Jobs: ids, Cancellable: jobs[0].kind == "verify"})
 		return

@@ -141,6 +141,13 @@ func run(cfg Config, initIfEmpty bool) error {
 		return startupError("catalogue enumeration", err)
 	}
 	for _, id := range ids {
+		m, e := loadCatalogueMeta(ctx, root.catalogue, id)
+		if e != nil {
+			return startupError("podcast inventory", e)
+		}
+		if m.Deleting {
+			continue
+		}
 		if err = inventoryPodcastClaims(ctx, root, id); err != nil {
 			return startupError("podcast inventory", err)
 		}
@@ -231,6 +238,7 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /podcasts/{slug}/unsubscribe", app.handleUnsubscribe)
 	mux.HandleFunc("POST /podcasts/{slug}/resubscribe", app.handleResubscribe)
 	mux.HandleFunc("POST /podcasts/{slug}/remove-empty", app.handleRemoveEmpty)
+	mux.HandleFunc("POST /podcasts/{slug}/delete", app.handleDeleteSubscription)
 	mux.HandleFunc("POST /podcasts/{slug}/download-after", app.handleSetDownloadAfter)
 	mux.HandleFunc("POST /podcasts/{slug}/skip", app.handleAddSkipPattern)
 	mux.HandleFunc("POST /podcasts/{slug}/skip/delete", app.handleDeleteSkipPattern)

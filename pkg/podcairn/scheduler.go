@@ -17,6 +17,7 @@ var errQueueBusy = errors.New("management job queue busy")
 type legacyJob struct {
 	id, kind, slug, locator, episode string
 	generation, sourceGeneration     uint64
+	deleteOwned                      int
 	verifyCtx                        context.Context
 	repair                           repairJobSpec
 }
@@ -27,6 +28,9 @@ func (j legacyJob) key() string {
 	}
 	if j.kind == "verify" {
 		return "verify:" + j.slug + ":" + j.episode
+	}
+	if j.kind == "delete" {
+		return fmt.Sprintf("delete:%s:%d:%d", j.slug, j.generation, j.deleteOwned)
 	}
 	if j.kind == "add" {
 		return "add:" + j.locator
@@ -130,6 +134,9 @@ func (s *legacyScheduler) enqueue(jobs []legacyJob) ([]string, error) {
 			if job.kind == "verify" {
 				info.kind = "Verification"
 			}
+		}
+		if job.kind == "delete" {
+			info = jobNavigation{back: "/", kind: "Confirmed deletion"}
 		}
 		s.navigation[job.id] = info
 		if job.isRepair() {
@@ -327,6 +334,32 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 	success := false
 	var readyID string
 	switch job.kind {
+	case "delete":
+		if s.app.Roots == nil {
+			s.finish(job, "failed")
+			return
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
+		defer cancel()
+		if e := beginDeletion(ctx, s.app.Roots, job.slug, job.generation, job.deleteOwned); e != nil {
+			slog.Warn("deletion refused", "reason", failureReason(e), "podcast", publicID(job.slug))
+			s.finish(job, "deletion not confirmed; inspect archive state")
+			return
+		}
+		delete(s.mediaReady, job.slug)
+		done, e := processDeletion(ctx, s.app.Roots, job.slug, nil)
+		if e != nil {
+			slog.Warn("deletion incomplete", "reason", failureReason(e), "podcast", publicID(job.slug))
+			s.finish(job, "deletion incomplete; inspect unsubscribed archive")
+			return
+		}
+		if done {
+			s.app.Heartbeat.Forget(job.slug)
+			s.finish(job, "complete")
+		} else {
+			s.finish(job, "confirmed; deletion continues in bounded passes")
+		}
+		return
 	case "verify":
 		if s.app.Roots == nil {
 			break
@@ -527,6 +560,7 @@ func (s *legacyScheduler) cover(slug string, budget *passBudget) {
 
 func (s *legacyScheduler) run(interval time.Duration) {
 	s.pollInterval = interval
+	s.deletionPass()
 	s.poll()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -560,6 +594,7 @@ func (s *legacyScheduler) run(interval time.Duration) {
 			s.poll()
 		case <-s.wake:
 		case <-mediaTicker.C:
+			s.deletionPass()
 			if s.app.Roots != nil && len(s.mediaReady) > 0 {
 				s.mediaDue = true
 			}

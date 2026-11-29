@@ -40,6 +40,7 @@ type PodcastMeta struct {
 	AddedAt                time.Time `json:"added_at"`
 	Paused                 bool      `json:"paused"`
 	Retired                bool      `json:"-"`
+	Deleting               bool      `json:"-"`
 	Generation             uint64    `json:"generation,omitzero"`
 	SourceGeneration       uint64    `json:"source_generation,omitzero"`
 	MetadataHistoryUnknown bool      `json:"metadata_history_unknown,omitzero"`

@@ -148,6 +148,9 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 			v.LastActivity = s.meta.LastChangedAt
 		}
 		if s.meta.Retired {
+			if s.meta.Deleting {
+				v.Deletion = deletionStatus(r.Context(), app.Roots.catalogue, id)
+			}
 			retired = append(retired, v)
 		} else {
 			views = append(views, v)
@@ -176,9 +179,12 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
-	v := PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, FirstRow: s.first, LastRow: s.last, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity}
+	v := PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, FirstRow: s.first, LastRow: s.last, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: app.Roots.catalogue.version == 3 && s.meta.Retired && !s.meta.Invalid}
 	if app.scheduler != nil {
 		v.Acquisition = app.scheduler.mediaStatus(id)
+	}
+	if s.meta.Deleting {
+		v.Deletion = deletionStatus(r.Context(), app.Roots.catalogue, id)
 	}
 	app.render(w, r, "podcast.html", v)
 }
@@ -190,11 +196,14 @@ func buildCatalogueOPML(ctx context.Context, c *catalogue) ([]byte, error) {
 	list := make([]PodcastMeta, 0, len(ids))
 	for _, id := range ids {
 		m, e := loadCatalogueMeta(ctx, c, id)
-		if e != nil || m.Invalid {
+		if e != nil {
 			return nil, errCatalogue
 		}
 		if m.Retired {
 			continue
+		}
+		if m.Invalid {
+			return nil, errCatalogue
 		}
 		e = c.read(ctx, func(conn *sql.Conn) error { return classifyCatalogue(ctx, conn, id, &m) })
 		if e != nil {

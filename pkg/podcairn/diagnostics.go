@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	errMediaLength   = errors.New("media response length mismatch")
+	errMediaLength   = fmt.Errorf("media response length mismatch: %w", errBodyRead)
 	errMediaEncoding = fmt.Errorf("media encoding unqualified: %w", errMediaHeld)
 	errMediaType     = fmt.Errorf("media type unqualified: %w", errMediaHeld)
 )

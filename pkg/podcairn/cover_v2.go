@@ -205,6 +205,9 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,reason) VALUES(?,?,?,?,'sidecar')`, id, coverFilename, foldName(coverFilename), claimStem(coverFilename))
+		if e == nil && r.catalogue.version == 3 {
+			_, e = tx.ExecContext(ctx, `INSERT INTO artwork_evidence(podcast_id,claim_key,sha256,size) VALUES(?,?,?,?)`, id, foldName(coverFilename), catalogueDigest(data), len(data))
+		}
 		return e
 	})
 	if e != nil {
