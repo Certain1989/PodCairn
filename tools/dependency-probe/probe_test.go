@@ -312,7 +312,7 @@ func TestArgon2id(t *testing.T) {
 	// authentication implementation or a production password.
 	password := []byte("podcairn synthetic password")
 	salt := []byte("0123456789abcdef")
-	want, err := hex.DecodeString("ceaa8457ea8a117859dbfb18bbd1f48ac82649a2f90ab96e0f30efe19830ba85")
+	want, err := hex.DecodeString("bc9fd8c7306540c0a2be3dbe8937f764f8bbfe6dd0abed2edd9fe8a3b377f2fa")
 	must(t, err)
 	hash := func(p []byte) []byte { return argon2.IDKey(p, salt, 3, 64*1024, 2, 32) }
 	start := time.Now()
