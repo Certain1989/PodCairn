@@ -173,9 +173,9 @@ func TestDirectDeletionConfirmation(t *testing.T) {
 		req := protectedRequest("GET", path, nil)
 		req.Header.Set("Accept", accept)
 		w := request(h, req)
-		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "Deletion status unavailable") || !strings.Contains(w.Header().Get("Vary"), "Accept") {
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "Deletion status unavailable") || !strings.Contains(w.Header().Get("Vary"), "Accept") || w.Header().Get("Referrer-Policy") != "no-referrer" || len(w.Result().Cookies()) != 0 {
 			r.catalogue.mu.Unlock()
-			t.Fatalf("busy status for %s: %d %s", accept, w.Code, w.Body.String())
+			t.Fatalf("busy status for %s: status=%d policy=%s cookies=%d", accept, w.Code, w.Header().Get("Referrer-Policy"), len(w.Result().Cookies()))
 		}
 	}
 	r.catalogue.mu.Unlock()

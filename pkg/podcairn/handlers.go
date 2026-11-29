@@ -702,8 +702,11 @@ func (app *App) renderStatus(w http.ResponseWriter, r *http.Request, status int,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// no-referrer can turn a legitimate HTML form's Origin into null.
-	// Allow referrers only within this origin; never to another origin.
-	w.Header().Set("Referrer-Policy", "same-origin")
+	// Only successful HTML documents need the same-origin exception.
+	// Error documents retain the middleware's no-referrer policy.
+	if status >= 200 && status < 300 {
+		w.Header().Set("Referrer-Policy", "same-origin")
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }
