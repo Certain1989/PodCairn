@@ -14,6 +14,7 @@ type catalogueSummary struct {
 	meta                                    PodcastMeta
 	total, archived, skipped, pending, held int
 	rows                                    []EpisodeView
+	integrity                               archiveStatus
 }
 
 func summarizeCatalogue(ctx context.Context, c *catalogue, id string, detail bool) (catalogueSummary, error) {
@@ -27,44 +28,51 @@ func summarizeCatalogue(ctx context.Context, c *catalogue, id string, detail boo
 		if e = classifyCatalogue(ctx, conn, id, &s.meta); e != nil {
 			return e
 		}
-		if e = conn.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(phase='archived'),0),coalesce(sum(phase='skipped'),0),coalesce(sum(phase='pending'),0),coalesce(sum(phase='held' OR error_code IS NOT NULL),0) FROM episodes WHERE podcast_id=?`, id).Scan(&s.total, &s.archived, &s.skipped, &s.pending, &s.held); e != nil {
+		now := time.Now().UTC()
+		s.integrity, e = readArchiveStatus(ctx, conn, id, now, s.meta.Invalid || s.meta.MetadataHistoryUnknown)
+		if e != nil {
 			return e
 		}
-		var observations int
-		if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved')`, id).Scan(&observations); e != nil {
-			return e
-		}
-		s.held += observations
+		a := s.integrity
+		s.total = a.Eligible + a.Skipped
+		s.archived = a.Owned
+		s.skipped = a.Skipped
+		s.pending = a.Pending
+		s.held = a.Held + a.Ambiguous + a.Unreadable
 		if !detail {
 			return nil
 		}
-		rows, e := conn.QueryContext(ctx, `SELECT title,coalesce(published,''),phase,verification_status,coalesce(final_size,0),coalesce(error_code,''),locator_source_generation FROM episodes WHERE podcast_id=? ORDER BY published DESC,episode_id LIMIT 500`, id)
+		rows, e := conn.QueryContext(ctx, `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),`+integrityBucket+integrityFrom+` ORDER BY e.published DESC,e.episode_id LIMIT 500`, now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var title, date, phase, verified, reason string
+			var episode, title, date, phase, checked, intent, hold, bucket string
 			var size int64
-			var gen sql.NullInt64
-			if e = rows.Scan(&title, &date, &phase, &verified, &size, &reason, &gen); e != nil {
+			if e = rows.Scan(&episode, &title, &date, &phase, &size, &checked, &intent, &hold, &bucket); e != nil {
 				return e
 			}
 			t, _ := time.Parse(time.RFC3339Nano, date)
-			state := "Held"
-			switch phase {
-			case "archived":
-				state = "Recorded (" + verified + ")"
-			case "pending":
-				if reason == "" && gen.Valid && uint64(gen.Int64) == s.meta.SourceGeneration && !s.meta.MetadataHistoryUnknown {
-					state = "Pending"
-				}
-			case "skipped":
-				state = "Skipped"
-			case "acquiring", "prepared":
-				state = "Acquisition incomplete"
+			c, _ := time.Parse(time.RFC3339Nano, checked)
+			v := EpisodeView{Title: episodeLabel(&s.meta, &EpisodeEntry{Title: title}), State: bucket, PubDate: t, FileSize: size, CheckedAt: c}
+			if phase == "archived" {
+				v.ID = episode
 			}
-			s.rows = append(s.rows, EpisodeView{Title: episodeLabel(&s.meta, &EpisodeEntry{Title: title}), State: state, PubDate: t, FileSize: size})
+			switch intent {
+			case "repair_preview":
+				v.RepairState = "Repair preview"
+			case "repair_approved", "repair_exchanged":
+				v.RepairState = "Repair pending"
+			case "published_cleanup":
+				v.RepairState = "Cleanup pending"
+			case "acquiring", "prepared":
+				v.RepairState = "Acquisition incomplete"
+			}
+			if hold != "" {
+				v.RepairState += " (held)"
+			}
+			s.rows = append(s.rows, v)
 		}
 		return rows.Err()
 	})
@@ -83,7 +91,7 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "archive view incomplete", 503)
 			return
 		}
-		v := PodcastView{Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, Held: s.meta.Invalid || s.meta.MetadataHistoryUnknown || s.held > 0, Failed: app.Heartbeat.Failed(id)}
+		v := PodcastView{Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, Held: s.integrity.Health == "Degraded", Failed: app.Heartbeat.Failed(id), Integrity: &s.integrity}
 		v.LastActivity, v.Polled = app.Heartbeat.LastPolled(id)
 		if !v.Polled {
 			v.LastActivity = s.meta.LastChangedAt
@@ -102,7 +110,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
-	app.render(w, "podcast.html", PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows})
+	app.render(w, "podcast.html", PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Integrity: &s.integrity})
 }
 func buildCatalogueOPML(ctx context.Context, c *catalogue) ([]byte, error) {
 	ids, e := catalogueIDs(ctx, c)
@@ -148,7 +156,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 	}
 	summary := func(id string, detail bool) (localSummary, error) {
 		s, e := summarizeCatalogue(ctx, r.catalogue, id, detail)
-		return localSummary{ID: publicID(id), Title: podcastLabel(&s.meta), Paused: s.meta.Paused, Held: s.meta.Invalid || s.meta.MetadataHistoryUnknown || s.held > 0, Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows}, e
+		return localSummary{ID: publicID(id), Title: podcastLabel(&s.meta), Paused: s.meta.Paused, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Integrity: &s.integrity}, e
 	}
 	switch req.Action {
 	case "list":
@@ -189,6 +197,13 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		return e
 	}
 	switch req.Action {
+	case "verify":
+		report, e := verifyPodcast(ctx, r, id, req.Episode)
+		if e != nil {
+			_ = encode(report)
+			return e
+		}
+		return encode(report)
 	case "show":
 		v, e := summary(id, true)
 		if e != nil {

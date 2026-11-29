@@ -66,6 +66,7 @@ certificate. Headless mode runs the scheduler without any management listener.
 | `TRUSTED_PROXY_IP` | Exact trusted proxy IP, unset for native TLS |
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | Required for native TLS |
 | `POLL_INTERVAL` | `60m`, minimum `1m` |
+| `VERIFY_INTERVAL` | `off`; optional interval of at least `24h` |
 | `DOWNLOAD_WORKERS` | `2`, range 1–2 |
 | `LOG_FORMAT` | `text` or `json` |
 
@@ -183,7 +184,7 @@ printf '%s\n' '{"action":"list"}' | podstash manage
 ```
 
 Use a saved headless management configuration and the same two mounts.
-Actions are `list`, `show`, `add`, `refresh`, `pause`, `resume`, `date`,
+Actions are `list`, `show`, `add`, `refresh`, `verify`, `pause`, `resume`, `date`,
 `filter-add`, `filter-remove`, `rotate`, `new` and `export`. Use `archive`
 (the opaque ID from list), `locator`, `date` (YYYY-MM-DD or empty), `pattern`
 or zero-based `index` as applicable. `rotate`, `new`, and `export` require
@@ -194,6 +195,33 @@ redirected to a private destination. A failed new subscription may leave the
 old one paused; inspect its state before resuming it. Native RSS and media
 serving are disabled.
 For a published version use an immutable verified image digest, not a moving tag.
+
+## Integrity verification
+
+Verification observes native, catalogue-owned archive paths without changing
+media, ownership or the original acquisition digest. A verified observation
+means the bytes matched the recorded SHA-256 and size at the time of a stable
+read; it does not establish upstream correctness or decodability. Missing,
+damaged, unreadable, unstable/ambiguous, held and unchecked/stale observations
+are distinct from ownership. Cards show recorded size, not a live disk scan.
+Fresh means checked within the past seven days. Verification never repairs or
+registers a new baseline.
+
+The built-in optional scheduled pass is disabled by default; set `VERIFY_INTERVAL`
+to at least `24h` when initializing/configuring the stopped archive. It runs after
+acquisition, uses a durable catalogue cursor and interval, and is limited to
+1 GiB, 64 episode observations and 10 minutes (or the remaining poll window).
+Files larger than the pass budget require a manual per-episode check. A manual
+podcast pass is likewise bounded to 1 GiB/64 episodes/10 minutes; a manual single
+episode check can read up to 2 GiB in 10 minutes. Cancelled or incomplete reads
+never create a verified observation. Use the authenticated Verify buttons and
+job status/cancel links, or the offline `verify` management action with an
+opaque archive ID and optional episode ID from `show`. A partial pass is not
+an archive-wide health certificate. Media and source locators are not exposed.
+
+The catalogue schema is checked against the exact embedded schema at open and
+restore. Provision only a fresh archive for this schema; earlier incompatible
+provisional schemas are refused rather than automatically converted.
 
 ## OPML
 

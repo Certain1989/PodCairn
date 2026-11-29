@@ -15,11 +15,15 @@ const maxQueuedJobs = 200
 var errQueueBusy = errors.New("management job queue busy")
 
 type legacyJob struct {
-	id, kind, slug, locator      string
-	generation, sourceGeneration uint64
+	id, kind, slug, locator, episode string
+	generation, sourceGeneration     uint64
+	verifyCtx                        context.Context
 }
 
 func (j legacyJob) key() string {
+	if j.kind == "verify" {
+		return "verify:" + j.slug + ":" + j.episode
+	}
 	if j.kind == "add" {
 		return "add:" + j.locator
 	}
@@ -27,17 +31,20 @@ func (j legacyJob) key() string {
 }
 
 type legacyScheduler struct {
-	app                   *App
-	ctx                   context.Context
-	mu                    sync.Mutex
-	queue                 []legacyJob
-	keys                  map[string]string
-	status                map[string]string
-	completed             []string
-	active                map[string]context.CancelFunc
-	wake                  chan struct{}
-	cursor                int
-	retries, mediaRetries map[string]retryState
+	app                                *App
+	ctx                                context.Context
+	mu                                 sync.Mutex
+	queue                              []legacyJob
+	keys                               map[string]string
+	status                             map[string]string
+	completed                          []string
+	active                             map[string]context.CancelFunc
+	wake                               chan struct{}
+	cursor                             int
+	verifyInterval, pollInterval       time.Duration
+	runningVerifyID, runningVerifySlug string
+	runningVerifyCancel                context.CancelFunc
+	retries, mediaRetries              map[string]retryState
 }
 
 type retryState struct {
@@ -103,11 +110,24 @@ func (s *legacyScheduler) pop() (legacyJob, bool) {
 	s.queue[0] = legacyJob{}
 	s.queue = s.queue[1:]
 	s.status[job.id] = "running"
+	if job.kind == "verify" {
+		job.verifyCtx, s.runningVerifyCancel = context.WithCancel(s.ctx)
+		s.runningVerifyID, s.runningVerifySlug = job.id, job.slug
+	}
 	return job, true
 }
 func (s *legacyScheduler) finish(job legacyJob, state string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.finishLocked(job, state)
+}
+func (s *legacyScheduler) finishLocked(job legacyJob, state string) {
+	if job.id == s.runningVerifyID && s.runningVerifyCancel != nil {
+		s.runningVerifyCancel()
+		s.runningVerifyCancel = nil
+		s.runningVerifyID = ""
+		s.runningVerifySlug = ""
+	}
 	delete(s.keys, job.key())
 	s.status[job.id] = state
 	s.completed = append(s.completed, job.id)
@@ -124,6 +144,9 @@ func (s *legacyScheduler) jobStatus(id string) string {
 func (s *legacyScheduler) cancelSlug(slug string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.runningVerifySlug == slug && s.runningVerifyCancel != nil {
+		s.runningVerifyCancel()
+	}
 	if cancel := s.active[slug]; cancel != nil {
 		cancel()
 	}
@@ -238,6 +261,24 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 	budget := newPassBudget(s.app.DataDir)
 	success := false
 	switch job.kind {
+	case "verify":
+		if s.app.Roots == nil {
+			break
+		}
+		ctx := job.verifyCtx
+		if ctx == nil {
+			ctx = s.ctx
+		}
+		report, e := verifyPodcast(ctx, s.app.Roots, job.slug, job.episode)
+		state := report.Status
+		if e != nil {
+			state = "failed"
+			if errors.Is(e, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				state = "cancelled"
+			}
+		}
+		s.finish(job, state)
+		return
 	case "refresh":
 		success = s.refresh(job.slug, budget, &job)
 	case "add":
@@ -260,7 +301,19 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 
 func (s *legacyScheduler) poll() {
 	if s.app.Roots != nil {
+		started := time.Now()
 		s.pollV2()
+		if s.ctx.Err() == nil && !s.app.Roots.catalogue.recoveryRequired() && s.verifyInterval != 0 {
+			remaining := s.pollInterval - time.Since(started)
+			if remaining <= 0 {
+				return
+			}
+			ctx, cancel := context.WithTimeout(s.ctx, min(remaining, verificationTimeout))
+			defer cancel()
+			if e := scheduledVerification(ctx, s.app.Roots, s.verifyInterval, time.Now(), verificationPassBytes, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.queue) > 0 }); e != nil {
+				slog.Warn("scheduled verification incomplete")
+			}
+		}
 		return
 	}
 	list, err := ListPodcasts(s.app.DataDir)
@@ -384,6 +437,7 @@ func (s *legacyScheduler) cover(slug string, budget *passBudget) {
 }
 
 func (s *legacyScheduler) run(interval time.Duration) {
+	s.pollInterval = interval
 	s.poll()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -408,4 +462,25 @@ func (s *legacyScheduler) run(interval time.Duration) {
 		case <-s.wake:
 		}
 	}
+}
+
+// Cancellation applies only to verification jobs, never acquisition/repair.
+func (s *legacyScheduler) cancelVerify(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == s.runningVerifyID && s.runningVerifyCancel != nil {
+		s.runningVerifyCancel()
+		return true
+	}
+	for i, job := range s.queue {
+		if job.id != id || job.kind != "verify" {
+			continue
+		}
+		copy(s.queue[i:], s.queue[i+1:])
+		s.queue[len(s.queue)-1] = legacyJob{}
+		s.queue = s.queue[:len(s.queue)-1]
+		s.finishLocked(job, "cancelled")
+		return true
+	}
+	return false
 }

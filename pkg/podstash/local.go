@@ -52,6 +52,7 @@ func rotateSource(m *PodcastMeta, locator string) bool {
 type localRequest struct {
 	Action  string `json:"action"`
 	Archive string `json:"archive"`
+	Episode string `json:"episode,omitempty"`
 	Locator string `json:"locator"`
 	Pattern string `json:"pattern"`
 	Index   *int   `json:"index"`
@@ -60,17 +61,18 @@ type localRequest struct {
 }
 
 type localSummary struct {
-	ID            string        `json:"id"`
-	Title         string        `json:"title"`
-	Paused        bool          `json:"paused"`
-	Held          bool          `json:"held"`
-	Recorded      int           `json:"recorded_unverified"`
-	Pending       int           `json:"pending"`
-	Skipped       int           `json:"skipped"`
-	HeldRows      int           `json:"held_rows"`
-	FilterCount   int           `json:"filter_count"`
-	DownloadAfter *time.Time    `json:"download_after,omitempty"`
-	Episodes      []EpisodeView `json:"episodes,omitempty"`
+	ID            string         `json:"id"`
+	Title         string         `json:"title"`
+	Paused        bool           `json:"paused"`
+	Held          bool           `json:"held"`
+	Recorded      int            `json:"recorded_unverified"`
+	Pending       int            `json:"pending"`
+	Skipped       int            `json:"skipped"`
+	HeldRows      int            `json:"held_rows"`
+	FilterCount   int            `json:"filter_count"`
+	DownloadAfter *time.Time     `json:"download_after,omitempty"`
+	Episodes      []EpisodeView  `json:"episodes,omitempty"`
+	Integrity     *archiveStatus `json:"integrity,omitempty"`
 }
 
 func summarizeLocal(dataDir string, p PodcastMeta, detail bool) localSummary {
@@ -102,7 +104,7 @@ func summarizeLocal(dataDir string, p PodcastMeta, detail bool) localSummary {
 			v.Pending++
 		}
 		if detail && len(v.Episodes) < 500 {
-			v.Episodes = append(v.Episodes, EpisodeView{episodeLabel(&p, &ep), state, ep.PubDate, ep.FileSize})
+			v.Episodes = append(v.Episodes, EpisodeView{Title: episodeLabel(&p, &ep), State: state, PubDate: ep.PubDate, FileSize: ep.FileSize})
 		}
 	}
 	return v

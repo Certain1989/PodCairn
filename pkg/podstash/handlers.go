@@ -35,17 +35,22 @@ type PodcastView struct {
 	TotalEpisodes, DownloadedEpisodes int
 	LastActivity                      time.Time
 	Polled, Failed, Held              bool
+	Integrity                         *archiveStatus
 }
 type EpisodeView struct {
 	Title, State string
 	PubDate      time.Time
 	FileSize     int64
+	ID           string `json:",omitempty"`
+	CheckedAt    time.Time
+	RepairState  string `json:",omitempty"`
 }
 type PodcastDetailView struct {
 	CSRF                                               string
 	Meta                                               PodcastMeta
 	TotalEpisodes, DownloadedEpisodes, SkippedEpisodes int
 	Episodes                                           []EpisodeView
+	Integrity                                          *archiveStatus
 }
 type HomeData struct {
 	CSRF     string
@@ -54,6 +59,7 @@ type HomeData struct {
 type AddData struct {
 	CSRF, Error, Success string
 	Jobs                 []string
+	Cancellable          bool
 }
 
 func publicID(slug string) string {
@@ -229,7 +235,7 @@ func (app *App) handlePodcast(w http.ResponseWriter, r *http.Request) {
 			v.SkippedEpisodes++
 		}
 		if len(v.Episodes) < 500 {
-			v.Episodes = append(v.Episodes, EpisodeView{episodeLabel(m, &ep), state, ep.PubDate, ep.FileSize})
+			v.Episodes = append(v.Episodes, EpisodeView{Title: episodeLabel(m, &ep), State: state, PubDate: ep.PubDate, FileSize: ep.FileSize})
 		}
 	}
 	app.render(w, "podcast.html", v)
@@ -245,7 +251,7 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusAccepted)
-	app.render(w, "add.html", AddData{CSRF: csrfToken(r), Success: "Jobs accepted; results are not yet known.", Jobs: ids})
+	app.render(w, "add.html", AddData{CSRF: csrfToken(r), Success: "Jobs accepted; results are not yet known.", Jobs: ids, Cancellable: len(jobs) > 0 && jobs[0].kind == "verify"})
 }
 func field(r *http.Request, key string) string {
 	v := r.PostForm[key]
@@ -261,6 +267,28 @@ func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app.enqueue(w, r, []legacyJob{{kind: "add", locator: u}})
+}
+func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
+	if app.Roots == nil || app.scheduler == nil {
+		http.NotFound(w, r)
+		return
+	}
+	id, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	episode := field(r, "episode")
+	if _, supplied := r.PostForm["episode"]; supplied && !validRootBinding(episode) {
+		http.Error(w, "invalid episode", 400)
+		return
+	}
+	if episode != "" {
+		if _, e := loadVerificationTarget(r.Context(), app.Roots.catalogue, id, episode); e != nil {
+			http.Error(w, "episode unavailable", 409)
+			return
+		}
+	}
+	app.enqueue(w, r, []legacyJob{{kind: "verify", slug: id, episode: episode}})
 }
 func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
 	slug, ok := app.resolve(w, r)
@@ -472,6 +500,14 @@ func (app *App) handleOPMLExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="podstash-subscriptions.opml"`)
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(data)
+}
+func (app *App) handleCancelVerify(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !validRootBinding(id) || app.scheduler == nil || !app.scheduler.cancelVerify(id) {
+		http.Error(w, "verification job unavailable", 409)
+		return
+	}
+	http.Redirect(w, r, "/jobs/"+id, 303)
 }
 func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

@@ -55,7 +55,7 @@ func loadTemplates() map[string]*template.Template {
 
 	for _, page := range pages {
 		t := template.New("").Funcs(templateFuncs)
-		t = template.Must(t.ParseFS(templateFiles, "templates/layout.html", "templates/"+page))
+		t = template.Must(t.ParseFS(templateFiles, "templates/layout.html", "templates/integrity.html", "templates/"+page))
 		templates[page] = t
 	}
 	return templates

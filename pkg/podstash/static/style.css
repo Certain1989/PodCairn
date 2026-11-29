@@ -23,3 +23,14 @@ a.card-link:hover .card {
 .hstack form {
   margin: 0;
 }
+
+.archive-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 320px),1fr)); gap: 1rem; }
+.archive-card { min-width: 0; display: flex; flex-direction: column; gap: .75rem; }
+.archive-card-heading { min-height: 5rem; overflow-wrap: anywhere; }
+.archive-integrity { overflow-wrap: anywhere; }
+.archive-integrity p { margin: .35rem 0; }
+.archive-counts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .4rem; }
+.archive-counts span { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: .4rem; padding: .5rem; }
+.archive-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-top: auto; }
+.archive-actions form { margin: 0; }
+.archive-actions a:focus-visible, .archive-actions button:focus-visible, a.card-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }

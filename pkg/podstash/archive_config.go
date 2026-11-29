@@ -15,6 +15,7 @@ type archiveConfigFile struct {
 	Version         int    `json:"version"`
 	ArchiveID       string `json:"archive_id"`
 	PollInterval    string `json:"poll_interval"`
+	VerifyInterval  string `json:"verify_interval,omitempty"`
 	DownloadWorkers int    `json:"download_workers"`
 	LogFormat       string `json:"log_format"`
 	ManagementMode  string `json:"management_mode"`
@@ -28,7 +29,11 @@ type archiveConfigFile struct {
 }
 
 func settingsFile(cfg Config, id string) archiveConfigFile {
-	return archiveConfigFile{Version: 1, ArchiveID: id, PollInterval: cfg.PollInterval.String(), DownloadWorkers: cfg.DownloadWorkers, LogFormat: cfg.LogFormat, ManagementMode: cfg.ManagementMode, ListenAddr: cfg.ListenAddr, PublicOrigin: cfg.PublicOrigin, AuthUser: cfg.AuthUser, AuthHashFile: cfg.AuthHashFile, TrustedProxyIP: cfg.TrustedProxyIP, TLSCertFile: cfg.TLSCertFile, TLSKeyFile: cfg.TLSKeyFile}
+	verify := "off"
+	if cfg.VerifyInterval != 0 {
+		verify = cfg.VerifyInterval.String()
+	}
+	return archiveConfigFile{VerifyInterval: verify, Version: 1, ArchiveID: id, PollInterval: cfg.PollInterval.String(), DownloadWorkers: cfg.DownloadWorkers, LogFormat: cfg.LogFormat, ManagementMode: cfg.ManagementMode, ListenAddr: cfg.ListenAddr, PublicOrigin: cfg.PublicOrigin, AuthUser: cfg.AuthUser, AuthHashFile: cfg.AuthHashFile, TrustedProxyIP: cfg.TrustedProxyIP, TLSCertFile: cfg.TLSCertFile, TLSKeyFile: cfg.TLSKeyFile}
 }
 func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error) {
 	if s.Version != 1 || s.ArchiveID != id || !validRootBinding(id) {
@@ -39,6 +44,14 @@ func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error)
 		return cfg, errManagementConfig
 	}
 	cfg.PollInterval = d
+	cfg.VerifyInterval = 0
+	if s.VerifyInterval != "" && s.VerifyInterval != "off" {
+		interval, e := time.ParseDuration(s.VerifyInterval)
+		if e != nil || interval < 24*time.Hour {
+			return cfg, errManagementConfig
+		}
+		cfg.VerifyInterval = interval
+	}
 	cfg.DownloadWorkers = s.DownloadWorkers
 	cfg.LogFormat = s.LogFormat
 	cfg.ManagementMode = s.ManagementMode

@@ -14,7 +14,7 @@ import (
 type Config struct {
 	Port, LogFormat                          string
 	ConfigDir, MediaDir                      string
-	PollInterval                             time.Duration
+	PollInterval, VerifyInterval             time.Duration
 	DownloadWorkers                          int
 	ManagementMode, ListenAddr, PublicOrigin string
 	AuthUser, AuthHashFile, TrustedProxyIP   string
@@ -41,6 +41,13 @@ func LoadConfig() Config {
 	cfg.ListenAddr = cmp.Or(os.Getenv("LISTEN_ADDR"), "127.0.0.1:"+cfg.Port)
 	if s := os.Getenv("POLL_INTERVAL"); s != "" {
 		cfg.PollInterval = parseDuration("POLL_INTERVAL", s)
+	}
+	if s := os.Getenv("VERIFY_INTERVAL"); s != "" && s != "off" {
+		cfg.VerifyInterval = parseDuration("VERIFY_INTERVAL", s)
+		if cfg.VerifyInterval < 24*time.Hour {
+			fmt.Fprintln(os.Stderr, "VERIFY_INTERVAL must be at least 24h or off")
+			os.Exit(1)
+		}
 	}
 	if s := os.Getenv("DOWNLOAD_WORKERS"); s != "" {
 		cfg.DownloadWorkers = parseInt("DOWNLOAD_WORKERS", s)

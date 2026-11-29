@@ -61,6 +61,7 @@ func Run(cfg Config) error {
 	}
 	app := &App{Roots: root, DataDir: anchorDir(root.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), DownloadWorkers: cfg.DownloadWorkers, Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
+	app.scheduler.verifyInterval = cfg.VerifyInterval
 	var srv *http.Server
 	var listener net.Listener
 	if gate != nil {
@@ -118,9 +119,11 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("GET /podcasts/{slug}", app.expensivePage(app.handlePodcast))
 	mux.HandleFunc("GET /podcasts/{slug}/cover.jpg", app.handleServeCover)
 	mux.HandleFunc("GET /jobs/{id}", app.handleJob)
+	mux.HandleFunc("POST /jobs/{id}/cancel", app.handleCancelVerify)
 	mux.HandleFunc("GET /healthz", app.handleHealthz)
 	mux.HandleFunc("POST /podcasts", app.handleAddPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/refresh", app.handleRefreshPodcast)
+	mux.HandleFunc("POST /podcasts/{slug}/verify", app.handleVerifyPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/pause", app.handlePausePodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/download-after", app.handleSetDownloadAfter)
 	mux.HandleFunc("POST /podcasts/{slug}/skip", app.handleAddSkipPattern)

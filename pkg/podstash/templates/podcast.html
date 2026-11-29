@@ -7,22 +7,24 @@
     <h1 style="margin-top:0">{{.Meta.Title}}</h1>
     <p class="text-light" style="margin-top:0">
       {{if .Meta.Author}}<strong>{{.Meta.Author}}</strong> · {{end}}
-      {{.TotalEpisodes}} episodes · {{.DownloadedEpisodes}} recorded (unverified){{if .SkippedEpisodes}} · {{.SkippedEpisodes}} skipped{{end}}
+      {{if not .Integrity}}{{.TotalEpisodes}} episodes · {{.DownloadedEpisodes}} recorded (unverified){{if .SkippedEpisodes}} · {{.SkippedEpisodes}} skipped{{end}}{{end}}
       {{if .Meta.Paused}} · <span class="badge" data-variant="warning">Paused</span>{{end}}
     </p>
     {{if .Meta.Description}}<p class="text-lighter">{{truncate .Meta.Description 300}}</p>{{end}}
   </div>
 </div>
 
-<div class="hstack gap-1 mt-4 mb-2">
+{{if .Integrity}}{{template "integrity" .Integrity}}{{end}}
+<div class="archive-actions mt-4 mb-2">
   <form method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button type="submit" data-variant="secondary" class="small">Refresh Feed</button>
   </form>
+  {{if .Integrity}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify podcast</button></form>{{end}}
   <form method="POST" action="/podcasts/{{.Meta.Slug}}/pause"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button type="submit" data-variant="secondary" class="small">{{if .Meta.Paused}}Unpause{{else}}Pause{{end}}</button>
   </form>
 </div>
-<details><summary>Change private feed locator</summary><p>Rotation keeps this archive and holds old pending entries until corroborated by the new source. A new subscription pauses this archive and creates a distinct folder.</p><form method="POST" action="/podcasts/{{.Meta.Slug}}/source"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="url" name="url" required><select name="mode"><option value="rotate">Rotate existing source</option><option value="new">New subscription</option></select><label><input type="checkbox" name="confirm" value="yes" required>Confirm source change</label><button type="submit">Save</button></form></details>
+<details id="settings"><summary>Change private feed locator</summary><p>Rotation keeps this archive and holds old pending entries until corroborated by the new source. A new subscription pauses this archive and creates a distinct folder.</p><form method="POST" action="/podcasts/{{.Meta.Slug}}/source"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="url" name="url" required><select name="mode"><option value="rotate">Rotate existing source</option><option value="new">New subscription</option></select><label><input type="checkbox" name="confirm" value="yes" required>Confirm source change</label><button type="submit">Save</button></form></details>
 <details class="mb-4">
   <summary>Filters</summary>
 
@@ -79,7 +81,9 @@
         <td>{{.Title}}</td>
         <td>{{formatDate .PubDate}}</td>
         <td>
-          {{.State}}
+          {{.State}}{{if .RepairState}} · {{.RepairState}}{{end}}
+          {{if .ID}}<p><small>Last verification: {{formatTime .CheckedAt}}</small></p>
+          <form method="POST" action="/podcasts/{{$.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="episode" value="{{.ID}}"><button type="submit" data-variant="secondary" aria-label="Verify episode {{.Title}}">Verify</button></form>{{end}}
         </td>
         <td>{{if .FileSize}}{{formatSize .FileSize}}{{else}}—{{end}}</td>
       </tr>

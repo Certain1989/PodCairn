@@ -8,7 +8,7 @@
   <div>{{.Error}}</div>
 </div>
 {{end}}
-{{range .Jobs}}<p><a href="/jobs/{{.}}">View job status</a></p>{{end}}
+{{range .Jobs}}<p><a href="/jobs/{{.}}">View job status</a></p>{{if $.Cancellable}}<form method="POST" action="/jobs/{{.}}/cancel"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Cancel verification</button></form>{{end}}{{end}}
 {{if .Success}}
 <div role="alert" data-variant="success">
   <div>{{.Success}}</div>

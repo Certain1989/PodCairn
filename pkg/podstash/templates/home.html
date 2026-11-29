@@ -4,11 +4,11 @@
 <h1>Podcasts</h1>
 
 {{if .Podcasts}}
-<div class="row">
+<div class="archive-grid">
   {{range .Podcasts}}
-  <div class="col col-6">
+  <article class="card archive-card">
     <a href="/podcasts/{{.Meta.Slug}}" class="card-link">
-      <div class="card">
+      <div class="archive-card-heading">
         <div class="hstack gap-3 items-center">
           <img src="/podcasts/{{.Meta.Slug}}/cover.jpg" alt="{{.Meta.Title}} cover" style="width:64px;height:64px;object-fit:cover;border-radius:4px;flex-shrink:0">
           <div style="min-width:0">
@@ -21,7 +21,7 @@
               {{end}}
             </div>
             <p class="text-light mt-2" style="margin-bottom:0">
-              {{if .Held}}Archive held; review required{{else}}{{.DownloadedEpisodes}} / {{.TotalEpisodes}} recorded (unverified){{end}}{{if .Failed}} · last refresh failed{{end}}
+              {{if not .Integrity}}{{if .Held}}Archive held; review required{{else}}{{.DownloadedEpisodes}} / {{.TotalEpisodes}} recorded (unverified){{end}}{{end}}{{if .Failed}} · last refresh failed{{end}}
               {{if and .Polled (not .LastActivity.IsZero)}}· checked {{formatTime .LastActivity}}{{end}}
               {{if and (not .Polled) (not .LastActivity.IsZero)}}· updated {{formatTime .LastActivity}}{{end}}
             </p>
@@ -29,7 +29,14 @@
         </div>
       </div>
     </a>
-  </div>
+    {{if .Integrity}}{{template "integrity" .Integrity}}
+    <div class="archive-actions">
+      <form method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Refresh</button></form>
+      <form method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify</button></form>
+      <form method="POST" action="/podcasts/{{.Meta.Slug}}/pause"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button></form>
+      <a href="/podcasts/{{.Meta.Slug}}#settings">Settings</a>
+    </div>{{end}}
+  </article>
   {{end}}
 </div>
 {{else}}

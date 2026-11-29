@@ -1,0 +1,242 @@
+package podstash
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestNativeVerificationObservations(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []string{"verified", "missing", "mismatch", "ambiguous", "unstable", "cancelled", "deferred", "replacement"} {
+		t.Run(kind, func(t *testing.T) {
+			r, _, media := syntheticArchive(t)
+			id := seedAcquisition(t, r, media)
+			data := syntheticPrepared(t, r, id)
+			catMust(t, finishAcquisition(ctx, r, id, nil))
+			path := filepath.Join(media, "Example", testFinalName)
+			v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, testEpisodeID)
+			catMust(t, e)
+			want := kind
+			var hook func()
+			remaining := maxEpisodeBytes
+			runctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			switch kind {
+			case "missing":
+				catMust(t, os.Remove(path))
+			case "mismatch":
+				b := append([]byte(nil), data...)
+				b[0] ^= 1
+				catMust(t, os.WriteFile(path, b, 0640))
+			case "ambiguous":
+				catMust(t, os.Link(path, path+".alias"))
+			case "unstable":
+				hook = func() { b := append([]byte(nil), data...); b[0] ^= 1; catMust(t, os.WriteFile(path, b, 0640)) }
+			case "cancelled":
+				hook = cancel
+				want = ""
+			case "deferred":
+				remaining = int64(len(data)) - 1
+				want = ""
+			case "replacement":
+				hook = func() { catMust(t, os.Rename(path, path+".saved")); catMust(t, os.WriteFile(path, data, 0640)) }
+				want = "unstable"
+			}
+			status, _, e := observeVerification(runctx, r.media, v, remaining, hook)
+			switch kind {
+			case "cancelled":
+				if !errors.Is(e, context.Canceled) {
+					t.Fatal(e)
+				}
+			case "deferred":
+				if !errors.Is(e, errVerificationDeferred) {
+					t.Fatal(e)
+				}
+			default:
+				catMust(t, e)
+			}
+			if status != want {
+				t.Fatalf("got %q want %q", status, want)
+			}
+			if kind == "verified" || kind == "missing" || kind == "mismatch" || kind == "ambiguous" {
+				got, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, testEpisodeID, maxEpisodeBytes)
+				catMust(t, e)
+				if got != want {
+					t.Fatal(got)
+				}
+				catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
+					var hash, origin, obs, checked string
+					if e := c.QueryRowContext(ctx, `SELECT final_sha256,hash_origin,verification_status,checked_at FROM episodes WHERE episode_id=?`, testEpisodeID).Scan(&hash, &origin, &obs, &checked); e != nil {
+						return e
+					}
+					if hash != catalogueDigest(data) || origin != "acquired_final" || obs != want || checked == "" {
+						t.Fatal("baseline or observation incorrect")
+					}
+					return nil
+				}))
+			}
+		})
+	}
+}
+
+func TestScheduledVerificationRestartAndRestore(t *testing.T) {
+	ctx := context.Background()
+	r, config, media := syntheticArchive(t)
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour, VerifyInterval: 24 * time.Hour}
+	catMust(t, writeArchiveConfig(r, cfg, true))
+	raw := nativeIngestFixture(t, r, media, 3)
+	for range 3 {
+		catMust(t, runIngestBoundary(ctx, r, raw, nil))
+	}
+	rows, e := verificationRows(ctx, r.catalogue, "", "")
+	catMust(t, e)
+	if len(rows) != 3 {
+		t.Fatal(rows)
+	}
+	v, e := loadVerificationTarget(ctx, r.catalogue, rows[0].podcast, rows[0].episode)
+	catMust(t, e)
+	count := func(r *archiveRoots) int {
+		var n int
+		catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
+			return c.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE checked_at IS NOT NULL`).Scan(&n)
+		}))
+		return n
+	}
+	state := func(r *archiveRoots) (int64, string) {
+		var ts sql.NullInt64
+		var cursor string
+		catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
+			return c.QueryRowContext(ctx, `SELECT verification_started,verification_cursor FROM archive`).Scan(&ts, &cursor)
+		}))
+		return ts.Int64, cursor
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	neverYield := func() bool { return false }
+	catMust(t, scheduledVerification(ctx, r, 0, now, v.size, neverYield))
+	if count(r) != 0 {
+		t.Fatal("off verified")
+	}
+	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now, v.size, func() bool { return true }))
+	if ts, cursor := state(r); ts != 0 || cursor != "" {
+		t.Fatal("yield changed schedule")
+	}
+	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now, v.size, neverYield))
+	if count(r) != 1 {
+		t.Fatal("cap failed")
+	}
+	if ts, cursor := state(r); ts != now.Unix() || cursor != rows[0].episode {
+		t.Fatal("cursor not recorded")
+	}
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now.Add(time.Hour), v.size, neverYield))
+	if count(r) != 1 {
+		t.Fatal("restart reset schedule")
+	}
+	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now.Add(24*time.Hour), v.size, neverYield))
+	if count(r) != 2 {
+		t.Fatal("cursor did not progress")
+	}
+	started, cursor := state(r)
+	catMust(t, r.Close())
+	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	catMust(t, backupArchive(ctx, cfg, backup, false))
+	for _, logical := range []bool{false, true} {
+		target := emptyRestoreTargets(t, cfg)
+		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
+		rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+		catMust(t, e)
+		if ts, c := state(rest); ts != started || c != cursor || count(rest) != 2 {
+			t.Fatal("lost verification state on restore")
+		}
+		catMust(t, rest.Close())
+	}
+}
+
+func TestVerificationManagementAndStatus(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	id := seedAcquisition(t, r, media)
+	data := syntheticPrepared(t, r, id)
+	catMust(t, finishAcquisition(ctx, r, id, nil))
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
+	app.scheduler = newScheduler(ctx, app)
+	g := testGate(t, app)
+	session := sessionFor(t, g)
+	h := g.middleware(app.routes())
+	p := "/podcasts/" + publicID(testPodcastID)
+	check := func(want string) {
+		s, e := summarizeCatalogue(ctx, r.catalogue, testPodcastID, true)
+		catMust(t, e)
+		if s.integrity.Owned != 1 || s.integrity.Eligible != 1 || s.rows[0].State != want {
+			t.Fatalf("wrong state: %+v %+v", s.integrity, s.rows)
+		}
+		if s.integrity.Verified+s.integrity.Unchecked+s.integrity.Stale+s.integrity.Pending+s.integrity.Missing+s.integrity.Damaged+s.integrity.Unreadable+s.integrity.Ambiguous+s.integrity.Held+s.integrity.Skipped != 1 {
+			t.Fatal("nonexclusive buckets")
+		}
+	}
+	check("Unchecked")
+	if w := request(h, protectedRequest("GET", p+"/verify", nil)); w.Code != 405 {
+		t.Fatal(w.Code)
+	}
+	if w := request(h, postRequest(p+"/verify", testSession{session.cookie, "wrong"}, nil)); w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	vals := url.Values{"episode": {testEpisodeID}}
+	if w := request(h, postRequest(p+"/verify", session, vals)); w.Code != 202 {
+		t.Fatal(w.Code)
+	}
+	if w := request(h, postRequest(p+"/verify", session, vals)); w.Code != 202 {
+		t.Fatal(w.Code)
+	}
+	if len(app.scheduler.queue) != 1 {
+		t.Fatal("not coalesced")
+	}
+	job, ok := app.scheduler.pop()
+	if !ok {
+		t.Fatal("no job")
+	}
+	app.scheduler.runJob(job)
+	if app.scheduler.jobStatus(job.id) != "verified" {
+		t.Fatal("job failed")
+	}
+	check("Verified")
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE episodes SET checked_at='2020-01-01T00:00:00Z'`)
+		return e
+	}))
+	check("Stale")
+	catMust(t, os.Remove(filepath.Join(media, "Example", testFinalName)))
+	_, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, testEpisodeID, maxEpisodeBytes)
+	catMust(t, e)
+	check("Missing")
+	if w := request(h, protectedRequest("GET", "/", nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "Degraded") || !strings.Contains(w.Body.String(), "Missing") {
+		t.Fatalf("card %d %s", w.Code, w.Body.String())
+	}
+	catMust(t, os.WriteFile(filepath.Join(media, "Example", testFinalName), data, 0640))
+	ids, e := app.scheduler.enqueue([]legacyJob{{kind: "verify", slug: testPodcastID, episode: testEpisodeID}})
+	catMust(t, e)
+	if !app.scheduler.cancelVerify(ids[0]) || app.scheduler.jobStatus(ids[0]) != "cancelled" {
+		t.Fatal("queue cancellation")
+	}
+	check("Missing")
+	ids, e = app.scheduler.enqueue([]legacyJob{{kind: "verify", slug: testPodcastID, episode: testEpisodeID}})
+	catMust(t, e)
+	job, ok = app.scheduler.pop()
+	if !ok || !app.scheduler.cancelVerify(ids[0]) {
+		t.Fatal("running cancellation")
+	}
+	app.scheduler.runJob(job)
+	if app.scheduler.jobStatus(job.id) != "cancelled" {
+		t.Fatal("running job not cancelled")
+	}
+	check("Missing")
+}
