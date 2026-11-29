@@ -91,11 +91,15 @@ https://www.mozilla.org/MPL/2.0/.
 
 Corresponding source and packaging recipe:
 https://pkgs.alpinelinux.org/package/v3.24/main/x86_64/ca-certificates-bundle
-https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable/main/ca-certificates
-https://hg.mozilla.org/projects/nss/file/tip/lib/ckfw/builtins/certdata.txt
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/e78f5987166c6ffbe23f6472e2e8f040298fe2da/main/ca-certificates
+https://gitlab.alpinelinux.org/alpine/ca-certificates/-/archive/20261020/ca-certificates-20261020.tar.bz2
 
-The package recipe identifies the precise source version and upstream
-source archive. The conversion utilities are not shipped in the scratch
+The Alpine recipe at that exact commit declares this source archive's
+SHA-512:
+
+`d28eb01751b1a914ffb5d8cb99e662f0a35a95148c21dcf98de1ab3108b54db9714a99472d07715023867f4f76a21f2a79a2bc1c7e9876ce5167fdd865ad2dd7`
+
+The package records for x86_64 and aarch64 identify the same source commit. The conversion utilities are not shipped in the scratch
 image. The certificate data and applicable notices retain their upstream
 license; the application remains MIT. Review the corresponding source
 availability for this exact package before registry distribution.

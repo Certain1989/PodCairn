@@ -86,6 +86,35 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Compare inherited UI assets with historical published versions
+        run: |
+          # Acquisition only: never execute downloaded package contents.
+          for version in 0.4.2 0.5.0 0.5.1; do
+            dir=$(mktemp -d)
+            if curl -fsSL --max-time 15 --retry 1 "https://registry.npmjs.org/@knadh/oat/$version" -o "$dir/meta.json" &&
+               curl -fsSL --max-time 15 --retry 1 "https://registry.npmjs.org/@knadh/oat/-/oat-$version.tgz" -o "$dir/oat.tgz"; then
+              python3 -B - "$dir" "$version" <<'PY'
+          import base64, hashlib, json, pathlib, sys, tarfile
+          root, version = pathlib.Path(sys.argv[1]), sys.argv[2]
+          meta = json.loads((root / "meta.json").read_text())
+          assert meta["name"] == "@knadh/oat" and meta["version"] == version
+          raw = (root / "oat.tgz").read_bytes()
+          assert len(raw) < 4 * 1024 * 1024
+          assert meta["dist"]["integrity"] == "sha512-" + base64.b64encode(hashlib.sha512(raw).digest()).decode()
+          with tarfile.open(root / "oat.tgz", "r:gz") as tar:
+              for name in ("oat.min.css", "oat.min.js"):
+                  member = tar.getmember("package/" + name)
+                  assert member.isfile() and member.size < 1024 * 1024
+                  actual = tar.extractfile(member).read()
+                  expected = pathlib.Path("pkg/podstash/static", name).read_bytes()
+                  print(version, name, hashlib.sha256(actual).hexdigest(),
+                        "MATCH" if actual == expected else "DIFFERENT")
+          PY
+            else
+              echo "Historical Oat $version unavailable"
+            fi
+            rm -rf "$dir"
+          done
       - name: Build one OCI candidate without a registry
         id: build
         run: |
