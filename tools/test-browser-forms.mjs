@@ -22,6 +22,7 @@ const chrome = spawn(browser, [
 // Never log raw Chrome diagnostics. Report bounded startup state instead.
 let stderrBytes = 0, exited = false, exitCode, eventError, socket, sequence = 0;
 const responseStatuses = [];
+let exportDownloadID, exportDownloadState = 'not-started';
 chrome.stderr.on('data', chunk => { stderrBytes += chunk.length; });
 const pending = new Map(), listeners = new Map();
 const failPending = (error) => {
@@ -102,22 +103,12 @@ try {
   // Never forward synthetic credentials to any other origin; block page
   // requests outside the local test server. Do not synthesize Origin/Cookie.
   const authAttempts = new Map();
-  // Pace this unusually dense synthetic sequence below the real per-client
-  // request budget (8/s). Do not bypass the gate or retry refused POSTs.
-  // Staggering local assets also avoids artificial simultaneous catalogue
-  // reads during back-to-back test actions. Keep all real browser requests.
-  let requestQueue = Promise.resolve();
+  // Keep request interception transparent: delaying individual paused
+  // navigation requests can interfere with a native download. Pace user
+  // actions instead, after the document and its local assets have settled.
   listeners.set('Fetch.requestPaused', async (event, sid) => {
-    if (new URL(event.request.url).origin !== origin) {
-      await send('Fetch.failRequest', {requestId: event.requestId, errorReason: 'BlockedByClient'}, sid);
-      return;
-    }
-    const release = requestQueue.then(async () => {
-      await send('Fetch.continueRequest', {requestId: event.requestId}, sid);
-      await delay(160);
-    });
-    requestQueue = release;
-    await release;
+    const method = new URL(event.request.url).origin === origin ? 'Fetch.continueRequest' : 'Fetch.failRequest';
+    await send(method, {requestId: event.requestId, ...(method === 'Fetch.failRequest' ? {errorReason: 'BlockedByClient'} : {})}, sid);
   });
   // Record only bounded status codes and fixed resource classes, never
   // URLs, headers, response bodies, form data or browser credentials.
@@ -137,7 +128,17 @@ try {
   await page('Runtime.enable');
   await page('Network.enable');
   await page('Fetch.enable', {handleAuthRequests: true});
-  await send('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath: downloads});
+  listeners.set('Browser.downloadWillBegin', event => {
+    const url = new URL(event.url);
+    if (url.origin === origin && url.pathname === '/opml/export' && event.suggestedFilename === 'podcairn-subscriptions.opml') {
+      exportDownloadID = event.guid;
+      exportDownloadState = 'started';
+    }
+  });
+  listeners.set('Browser.downloadProgress', event => {
+    if (event.guid === exportDownloadID && ['inProgress','completed','canceled'].includes(event.state)) exportDownloadState = event.state;
+  });
+  await send('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath: downloads, eventsEnabled: true});
   await page('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'dark'}]});
   async function evaluate(expression) {
     const result = await page('Runtime.evaluate', {expression, returnByValue: true});
@@ -152,7 +153,15 @@ try {
     }
     throw new Error(`browser did not reach ${label}`);
   }
+  async function settle() {
+    await waitFor(`document.readyState==='complete' && [...document.images].every(img=>img.complete)`, 'document and artwork settled');
+    // Human-paced actions, not a synthetic request flood. Do not defer
+    // individual network requests or retry any submitted POST.
+    await delay(600);
+    await waitFor(`[...document.images].every(img=>img.complete)`, 'updated artwork settled');
+  }
   async function navigate(path, title) {
+    await settle();
     const result = await page('Page.navigate', {url: origin + path});
     if (result.errorText) throw new Error(`navigation failed: ${result.errorText}`);
     await waitFor(`location.pathname === ${JSON.stringify(path)} && document.readyState === 'complete' && document.querySelector('h1')?.textContent.trim() === ${JSON.stringify(title)}`, title);
@@ -194,6 +203,7 @@ try {
   await navigate(detail+'/repair/'+episode, 'Controlled repair');
   for (const width of [1440,390]) { await viewport(width); await typography(`repair at ${width}`); }
   await viewport(1440);
+  await settle();
   await evaluate(`document.querySelector('nav a[href="/add"]').click()`);
   await waitFor(`location.pathname === '/add' && document.readyState === 'complete' && document.querySelector('h1')?.textContent.trim() === 'Add Podcast'`, 'Add navigation');
   const layout = () => evaluate(`(() => {const field=document.querySelector('#url');const main=document.querySelector('main');return {family:getComputedStyle(document.body).fontFamily,font:parseFloat(getComputedStyle(field).fontSize),ratio:field.getBoundingClientRect().width/main.getBoundingClientRect().width,overflow:document.documentElement.scrollWidth>innerWidth+1,height:field.getBoundingClientRect().height,tag:field.tagName}})()`);
@@ -207,8 +217,9 @@ try {
     assert(result.font >= 16 && result.ratio >= .75 && result.height >= 100 && !result.overflow, `invalid RSS layout at ${width}: ${JSON.stringify(result)}`);
   }
   await viewport(1440);
+  await settle();
   await evaluate(`document.querySelector('#url').value='https://add.invalid/feed?token='+'x'.repeat(400); document.querySelector('form[action="/podcasts"]').removeAttribute('data-inline'); document.querySelector('form[action="/podcasts"]').requestSubmit(); true`);
-  await waitFor(`location.pathname === '/podcasts' && document.body.innerText.includes('Jobs accepted')`, 'RSS form acceptance');
+  await waitFor(`location.pathname === '/podcasts' && document.readyState === 'complete' && document.body.innerText.includes('Jobs accepted')`, 'RSS form acceptance');
   await typography('accepted RSS');
   assert(!await evaluate(`document.body.innerText.includes('x'.repeat(300))`), 'private locator echoed');
   const jobPath = await evaluate(`document.querySelector('a[href^="/jobs/"]').getAttribute('href')`);
@@ -222,20 +233,26 @@ try {
   const {nodeId} = await page('DOM.querySelector', {nodeId: root.nodeId, selector: '#opml'});
   assert(nodeId, 'missing OPML field');
   await page('DOM.setFileInputFiles', {nodeId, files: [opml]});
+  await settle();
   await evaluate(`document.querySelector('form[action="/opml/import"]').removeAttribute('data-inline'); document.querySelector('form[action="/opml/import"]').requestSubmit(); true`);
-  await waitFor(`location.pathname === '/opml/import' && document.body.innerText.includes('Jobs accepted')`, 'OPML import acceptance');
+  await waitFor(`location.pathname === '/opml/import' && document.readyState === 'complete' && document.body.innerText.includes('Jobs accepted')`, 'OPML import acceptance');
   await typography('accepted OPML');
+  await settle();
   await evaluate(`document.querySelector('form[action="/opml/export"]').requestSubmit(); true`);
   let exported = '';
   for (let i = 0; i < 80; i++) {
     try { exported = await readFile(join(downloads, 'podcairn-subscriptions.opml'), 'utf8'); if (exported.includes('</opml>')) break; } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    if (exportDownloadState === 'canceled') throw new Error('Chrome canceled OPML download');
     await delay(100);
   }
+  // The downloaded bytes, not the availability of diagnostic CDP events,
+  // determine whether the export succeeded.
   assert(exported.includes('https://example.invalid/feed') && exported.includes('</opml>'), 'OPML download missing');
   // Real browser-generated invalid forms: the authenticated document is
   // loaded normally; only the specified protection is invalidated.
   async function rejectForm(label, prepare, message) {
     await navigate('/add', 'Add Podcast');
+    await settle();
     await prepare();
     await evaluate(`document.querySelector('#url').value='https://denied.invalid/feed'; document.querySelector('form[action="/podcasts"]').removeAttribute('data-inline'); document.querySelector('form[action="/podcasts"]').requestSubmit(); true`);
     await waitFor(`location.pathname === '/podcasts' && document.body.innerText.includes(${JSON.stringify(message)})`, label);
@@ -247,7 +264,10 @@ try {
   // Origin and authenticated cookies, without navigating on ordinary actions.
   await navigate('/', 'Podcasts');
   const feedbackText = message => `document.querySelector('#management-feedback')?.textContent.includes(${JSON.stringify(message)})`;
-  const inline = (suffix, selector = 'button[type=submit]') => evaluate(`(() => { const f=[...document.querySelectorAll('form[data-inline]')].find(x=>x.getAttribute('action').endsWith(${JSON.stringify(suffix)})); if(!f) throw Error('inline form missing'); f.requestSubmit(f.querySelector(${JSON.stringify(selector)})); return true; })()`);
+  const inline = async (suffix, selector = 'button[type=submit]') => {
+    await settle();
+    return evaluate(`(() => { const f=[...document.querySelectorAll('form[data-inline]')].find(x=>x.getAttribute('action').endsWith(${JSON.stringify(suffix)})); if(!f) throw Error('inline form missing'); const button=f.querySelector(${JSON.stringify(selector)}); if(!button || button.disabled) throw Error('inline submit unavailable'); f.requestSubmit(button); return true; })()`);
+  };
   const pausePath = detail + '/pause';
   const pauseButton = `document.querySelector('form[action="'+${JSON.stringify(pausePath)}+'"] button')`;
   assert(await evaluate(`${pauseButton}?.textContent.trim()==='Pause'`), 'home pause fixture must start active');
@@ -270,8 +290,10 @@ try {
   await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('#filters').open && document.querySelector('input[name=date]').value==='2026-01-02' && ${feedbackText('saved')}`, 'filter updated in place');
   await inline('/verify');
   await waitFor(`location.pathname===${JSON.stringify(detail)} && ${feedbackText('queued')} && [...document.querySelectorAll('#management-feedback button')].some(b=>b.textContent==='Cancel')`, 'queued inline verification');
+  await settle();
   await evaluate(`[...document.querySelectorAll('#management-feedback button')].find(b=>b.textContent==='Cancel').click(); true`);
   await waitFor(feedbackText('cancelled'), 'inline verification cancelled');
+  await settle();
   await evaluate(`document.querySelector('form[data-inline] input[name=episode]').form.requestSubmit(); true`);
   await waitFor(`location.pathname===${JSON.stringify(detail)} && ${feedbackText('missing')} && document.querySelector('.episode-table').innerText.includes('Missing')`, 'completed verification updates episode row');
   await inline('/unsubscribe');
@@ -312,7 +334,7 @@ try {
   console.log('Real browser: native fallback plus in-place pause, settings, verification, cancellation, subscription and import, with preserved drafts and authentication denials.');
   console.log('Real browser: responsive typography, native RSS and OPML forms, authenticated download, and session/origin/CSRF denials passed.');
 } catch (err) {
-  console.error(`Browser diagnostic: exited=${exited}, status=${exitCode ?? 'running'}, stderrBytes=${stderrBytes}, commands=${sequence}, recent HTTP statuses=${responseStatuses.join(',')}`);
+  console.error(`Browser diagnostic: exited=${exited}, status=${exitCode ?? 'running'}, stderrBytes=${stderrBytes}, commands=${sequence}, export download=${exportDownloadState}, recent HTTP statuses=${responseStatuses.join(',')}`);
   throw err;
 } finally {
   // Terminate the isolated process group (including wrapper children), and

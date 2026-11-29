@@ -115,6 +115,21 @@ func TestRealBrowserForms(t *testing.T) {
 		r.Out.Host = r.In.Host
 		r.Out.Header.Set("X-Forwarded-Proto", "https")
 		r.Out.Header.Set("X-Forwarded-For", "192.0.2.1")
+	}, ModifyResponse: func(resp *http.Response) error {
+		// Downloads may not emit Network.responseReceived in the page
+		// session. Observe the actual protected HTTP response as well.
+		// Only fixed action classes and status codes, never private URLs,
+		// credentials, response bodies or request fields.
+		if resp.Request.Method == http.MethodPost {
+			action := "management"
+			if resp.Request.URL.Path == "/opml/export" {
+				action = "export"
+			}
+			t.Logf("browser POST %s status=%d", action, resp.StatusCode)
+		} else if resp.StatusCode >= 400 {
+			t.Logf("browser read status=%d", resp.StatusCode)
+		}
+		return nil
 	}}
 	front := httptest.NewUnstartedServer(proxy)
 	g.host = front.Listener.Addr().String()
