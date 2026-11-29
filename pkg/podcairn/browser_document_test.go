@@ -3,6 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"html/template"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -117,6 +118,36 @@ func TestManagementBrowserDocuments(t *testing.T) {
 	if plain.Code != 200 || plain.Header().Get("Referrer-Policy") != "no-referrer" || !strings.HasPrefix(plain.Header().Get("Content-Type"), "text/plain") {
 		t.Fatal("plain job status changed")
 	}
+	// A fresh request must receive a cookie only with a successful HTML document.
+	for _, tc := range []struct {
+		path, accept    string
+		status, cookies int
+	}{
+		{jobPath, "text/plain", 200, 0},
+		{jobPath, "", 200, 0},
+		{"/jobs/invalid", "text/html", 404, 0},
+		{"/jobs/" + strings.Repeat("0", 32), "text/html", 404, 0},
+		{"/add?unexpected=1", "text/html", 400, 0},
+		{"/podcasts/invalid", "text/html", 404, 0},
+		{jobPath, "text/html", 200, 1},
+	} {
+		r := protectedRequest("GET", tc.path, nil)
+		r.Header.Set("Accept", tc.accept)
+		w := request(h, r)
+		issued := w.Result().Cookies()
+		if w.Code != tc.status || len(issued) != tc.cookies {
+			t.Fatalf("GET %s (%s): status=%d cookies=%d; want %d/%d", tc.path, tc.accept, w.Code, len(issued), tc.status, tc.cookies)
+		}
+		if tc.cookies == 1 {
+			r.AddCookie(issued[0])
+			token := g.sessionToken(r, netip.MustParseAddr("192.0.2.1"), time.Now())
+			if token == "" || !strings.Contains(w.Body.String(), token) || w.Header().Get("Referrer-Policy") != "same-origin" {
+				t.Fatal("new document session does not match rendered form")
+			}
+		} else if w.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Fatal("non-document response referrer policy changed")
+		}
+	}
 	jobReq := get(jobPath)
 	jobReq.Header.Set("Accept", "text/html")
 	job := request(h, jobReq)
@@ -127,4 +158,15 @@ func TestManagementBrowserDocuments(t *testing.T) {
 		t.Fatal("unexpected queue state")
 	}
 	catalogueCount(t, app.Roots.catalogue, "podcasts", 1)
+}
+
+func TestFailedDocumentDoesNotIssueSession(t *testing.T) {
+	app := browserDocumentApp(t)
+	// Force a template execution error after a provisional session exists.
+	app.Tmpl["add.html"] = template.Must(template.New("layout.html").Parse(`{{.MissingField}}`))
+	g := testGate(t, app)
+	w := request(g.middleware(app.routes()), protectedRequest("GET", "/add", nil))
+	if w.Code != 500 || len(w.Result().Cookies()) != 0 || w.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatal("failed render issued a session or changed response policy")
+	}
 }

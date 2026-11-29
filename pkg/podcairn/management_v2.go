@@ -130,7 +130,7 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 		}
 		views = append(views, v)
 	}
-	app.render(w, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views})
+	app.render(w, r, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views})
 }
 func (app *App) catalogueDetailPage(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil {
@@ -153,7 +153,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
-	app.render(w, "podcast.html", PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity})
+	app.render(w, r, "podcast.html", PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity})
 }
 func buildCatalogueOPML(ctx context.Context, c *catalogue) ([]byte, error) {
 	ids, e := catalogueIDs(ctx, c)

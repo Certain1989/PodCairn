@@ -208,7 +208,7 @@ func (app *App) handleHome(w http.ResponseWriter, r *http.Request) {
 		v.Meta = publicMeta(p)
 		views = append(views, v)
 	}
-	app.render(w, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views})
+	app.render(w, r, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views})
 }
 func (app *App) handlePodcast(w http.ResponseWriter, r *http.Request) {
 	if app.Roots != nil {
@@ -243,10 +243,10 @@ func (app *App) handlePodcast(w http.ResponseWriter, r *http.Request) {
 			v.Episodes = append(v.Episodes, EpisodeView{Title: episodeLabel(m, &ep), State: state, PubDate: ep.PubDate, FileSize: ep.FileSize})
 		}
 	}
-	app.render(w, "podcast.html", v)
+	app.render(w, r, "podcast.html", v)
 }
 func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {
-	app.render(w, "add.html", AddData{CSRF: csrfToken(r)})
+	app.render(w, r, "add.html", AddData{CSRF: csrfToken(r)})
 }
 func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob) {
 	ids, err := app.scheduler.enqueue(jobs)
@@ -254,7 +254,7 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob
 		http.Error(w, "queue busy", 503)
 		return
 	}
-	app.renderStatus(w, http.StatusAccepted, "add.html", AddData{CSRF: csrfToken(r), Success: "Jobs accepted; results are not yet known.", Jobs: ids, Cancellable: len(jobs) > 0 && jobs[0].kind == "verify"})
+	app.renderStatus(w, r, http.StatusAccepted, "add.html", AddData{CSRF: csrfToken(r), Success: "Jobs accepted; results are not yet known.", Jobs: ids, Cancellable: len(jobs) > 0 && jobs[0].kind == "verify"})
 }
 func field(r *http.Request, key string) string {
 	v := r.PostForm[key]
@@ -543,7 +543,7 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Add("Vary", "Accept")
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
-		app.render(w, "job.html", JobData{CSRF: csrfToken(r), State: s})
+		app.render(w, r, "job.html", JobData{CSRF: csrfToken(r), State: s})
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -615,14 +615,22 @@ func (app *App) fallbackCover(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "image/svg+xml")
 	_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><rect width="120" height="120" fill="#666"/><circle cx="60" cy="60" r="30" fill="#aaa"/></svg>`))
 }
-func (app *App) render(w http.ResponseWriter, name string, data any) {
-	app.renderStatus(w, http.StatusOK, name, data)
+func (app *App) render(w http.ResponseWriter, r *http.Request, name string, data any) {
+	app.renderStatus(w, r, http.StatusOK, name, data)
 }
-func (app *App) renderStatus(w http.ResponseWriter, status int, name string, data any) {
+func (app *App) renderStatus(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
 	var buf bytes.Buffer
 	if err := app.Tmpl[name].ExecuteTemplate(&buf, "layout.html", data); err != nil {
 		http.Error(w, "page unavailable", 500)
 		return
+	}
+	// Issue a provisional session only after a successful document render.
+	// Existing sessions, HEAD, POST and all non-document responses do not
+	// receive a new cookie.
+	if r.Method == http.MethodGet && status >= 200 && status < 300 {
+		if cookie, ok := r.Context().Value(documentSessionKey{}).(*http.Cookie); ok {
+			http.SetCookie(w, cookie)
+		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// no-referrer can turn a legitimate HTML form's Origin into null.

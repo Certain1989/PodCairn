@@ -149,7 +149,7 @@ func (app *App) handleRepairPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	app.render(w, "repair.html", repairPageData{CSRF: csrfToken(r), Podcast: publicID(podcast), Episode: episode})
+	app.render(w, r, "repair.html", repairPageData{CSRF: csrfToken(r), Podcast: publicID(podcast), Episode: episode})
 }
 func (app *App) handleRepairAction(w http.ResponseWriter, r *http.Request) {
 	podcast, episode, authority, ok := app.repairScope(w, r)
@@ -246,7 +246,7 @@ func (app *App) handleRepairJobView(w http.ResponseWriter, r *http.Request, id s
 	data.CanStop = (state == "queued" || state == "running") && (view.operation == "repair-plan" || view.operation == "repair-preview")
 	// The raw one-use token stays in the bounded server-side view.
 	data.Report.Token = ""
-	app.render(w, "repair.html", data)
+	app.render(w, r, "repair.html", data)
 }
 
 func repairDisplayPath(ctx context.Context, c *catalogue, podcast, path string) string {

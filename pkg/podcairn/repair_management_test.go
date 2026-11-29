@@ -74,6 +74,11 @@ func TestBrowserRepairReplacement(t *testing.T) {
 			t.Fatalf("episode view lacks accessibility markup: %s", markup)
 		}
 	}
+	fresh := request(h, protectedRequest("GET", scope, nil))
+	expect(fresh, 200)
+	if len(fresh.Result().Cookies()) != 1 {
+		t.Fatal("fresh repair document did not issue a session")
+	}
 	expect(get(scope, session), 200)
 	expect(get(scope+"/plan", session), 405)
 	expect(post("plan", testSession{session.cookie, "invalid"}, url.Values{"source": {"upstream"}, "mode": {"missing-exact"}}), 403)
@@ -84,6 +89,16 @@ func TestBrowserRepairReplacement(t *testing.T) {
 	}
 	run(plan)
 	expect(get("/jobs/"+plan, other), 404)
+	denied := request(h, protectedRequest("GET", "/jobs/"+plan, nil))
+	expect(denied, 404)
+	if len(denied.Result().Cookies()) != 0 {
+		t.Fatal("inaccessible repair job issued a session")
+	}
+	owned := get("/jobs/"+plan, session)
+	expect(owned, 200)
+	if len(owned.Result().Cookies()) != 0 || !strings.Contains(owned.Header().Get("Content-Type"), "text/html") {
+		t.Fatal("owned repair job did not preserve its document session")
+	}
 	expect(post("preview", other, url.Values{"job": {plan}}), 409)
 	catMust(t, exportLogical(ctx, r.catalogue, &after))
 	if !bytes.Equal(before.Bytes(), after.Bytes()) {

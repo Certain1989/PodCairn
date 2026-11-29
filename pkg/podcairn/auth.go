@@ -398,6 +398,8 @@ const sessionTTL = 30 * time.Minute
 
 type csrfContextKey struct{}
 
+type documentSessionKey struct{}
+
 func csrfToken(r *http.Request) string {
 	token, _ := r.Context().Value(csrfContextKey{}).(string)
 	return token
@@ -444,8 +446,9 @@ func (g *authGate) sessionToken(r *http.Request, ip netip.Addr, now time.Time) s
 	return g.sessionMAC("form", payload, ip)
 }
 
-// Only document navigations need a session. Authenticated asset/cover requests
-// can arrive in parallel and must not replace the cookie for a rendered form.
+// Only document-capable paths need a provisional session for form rendering.
+// The successful HTML renderer, not the path, decides whether to issue it.
+// Asset/cover requests must not replace the cookie for a rendered form.
 func managementDocument(path string) bool {
 	return path == "/" || path == "/add" || strings.HasPrefix(path, "/jobs/") ||
 		(strings.HasPrefix(path, "/podcasts/") && !strings.HasSuffix(path, "/cover.jpg"))
@@ -519,7 +522,9 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 				http.Error(w, "session unavailable", 503)
 				return
 			}
-			http.SetCookie(w, cookie)
+			// Keep the cookie provisional until a document renders successfully.
+			// Plain status, errors and redirects must not issue a session.
+			r = r.WithContext(context.WithValue(r.Context(), documentSessionKey{}, cookie))
 			token = t
 		}
 		r = r.WithContext(context.WithValue(r.Context(), csrfContextKey{}, token))
