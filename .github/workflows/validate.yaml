@@ -9,17 +9,114 @@ on:
 permissions:
   contents: read
 
+env:
+  GOTOOLCHAIN: local
+  GOWORK: off
+  GOFLAGS: -mod=readonly
+
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
-      - name: Install Task
-        uses: go-task/setup-task@v2
-      - run: task lint
-        name: Lint
-      - run: task test
-        name: Test
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify source and toolchain
+        run: |
+          git rev-parse HEAD
+          go version
+          test "$(go env GOVERSION)" = go1.27.4
+          go mod download
+          go mod verify
+      - name: Format and vet
+        run: |
+          test -z "$(gofmt -l .)"
+          GOPROXY=off go vet ./...
+      - name: Test and race
+        run: |
+          GOPROXY=off go test -count=1 -timeout=120s -coverprofile="$RUNNER_TEMP/coverage.out" ./...
+          go tool cover -func="$RUNNER_TEMP/coverage.out"
+          GOPROXY=off go test -race -count=1 -timeout=120s ./...
+      - name: Static builds
+        run: |
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOPROXY=off go build -trimpath -o "$RUNNER_TEMP/podstash-$arch" .
+            go version -m "$RUNNER_TEMP/podstash-$arch"
+            sha256sum "$RUNNER_TEMP/podstash-$arch"
+          done
+          git diff --exit-code
+
+  image-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build local image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          git rev-parse HEAD
+          docker build --platform "linux/$ARCH" --tag podstash:candidate .
+          docker image inspect --format '{{.Id}} {{.Architecture}} {{.Config.User}}' podstash:candidate
+          test "$(docker image inspect --format '{{.Architecture}}' podstash:candidate)" = "$ARCH"
+          test "$(docker image inspect --format '{{.Config.User}}' podstash:candidate)" = nobody
+      - name: Smoke in isolated network namespace
+        run: |
+          set -eu
+          cid=$(docker run -d --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /data:rw,nosuid,nodev,noexec,uid=65534,gid=65534,mode=0700 podstash:candidate)
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          pid=$(docker inspect --format '{{.State.Pid}}' "$cid")
+          test "$pid" -gt 0
+          test "$(sudo awk '/^Uid:/ {print $2}' "/proc/$pid/status")" = 65534
+          for attempt in $(seq 1 20); do
+            if sudo nsenter --target "$pid" --net curl --silent --show-error --fail --max-time 2 http://127.0.0.1:8080/healthz; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$cid"
+          exit 1
+
+  dependency-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Resolve candidate dependency update with Go checksum verification
+        env:
+          GOFLAGS: ''
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+          GONOSUMDB: ''
+          GOPRIVATE: ''
+        run: |
+          go get golang.org/x/text@v0.44.0
+          go mod tidy
+          go mod verify
+          go list -m all
+          go mod graph
+          git diff -- go.mod go.sum

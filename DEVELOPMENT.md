@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- **Go 1.26+**
+- **Go 1.27.4** (the pinned development and CI toolchain)
 - **[Task](https://taskfile.dev)** — task runner (`go install github.com/go-task/task/v3/cmd/task@latest`)
 
 ## Common Tasks
@@ -73,3 +73,18 @@ Explain *why* in the commit message, not just *what*.
 
 ### Pull Requests
 Ensure that the branch is up-to-date with `main` then open a Pull Request and include a clear description of the purpose of the change. Don't just list what changed, but explain why.
+
+## Build and publication safety
+
+Validation uses Go directly (formatting, vet, regression and race tests, and
+static builds for Linux amd64 and arm64). Container smoke tests run locally
+on the matching runner architecture with a read-only root filesystem and a
+temporary synthetic data directory, without network access outside the
+container. These builds do not log in to or publish to a package registry.
+
+Automatic registry publishing on main and tags is disabled. Publication
+requires a separate, explicitly approved release of the verified candidate;
+a successful source check or merge is not a release.
+
+Review dependency and vulnerability updates weekly, review Go, base image,
+and upstream changes monthly, and address reachable security issues promptly.
