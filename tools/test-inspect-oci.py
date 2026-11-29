@@ -24,7 +24,7 @@ def encoded(obj):
     return json.dumps(obj, separators=(",", ":")).encode()
 
 
-def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False):
+def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False):
     blobs = {}
 
     def put(data, media):
@@ -60,6 +60,8 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             compressed = gzip.compress(raw, compresslevel=6, mtime=0)
             # Match the pinned exporter header across Python/zlib implementations.
             compressed = compressed[:9] + bytes([255]) + compressed[10:]
+            if concatenated:
+                compressed += compressed
             layers.append(put(compressed, oci.LAYER))
             diffids.append(oci.digest(raw))
         if bad_diff:
@@ -111,6 +113,8 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             }
             if ci_metadata:
                 stmt_obj["predicate"]["buildDefinition"]["internalParameters"]["eventPayload"] = "synthetic"
+            if malformed:
+                stmt_obj["predicate"]["runDetails"]["metadata"]["invocationId"] = [1]
             if extra_subject:
                 stmt_obj["subject"].append({"name": "synthetic", "digest": {"sha256": "2" * 64}})
             stmt = put(encoded(stmt_obj), "application/vnd.in-toto+json")
@@ -128,11 +132,19 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
     index["annotations"] = {"io.containerd.image.name": "docker.io/library/podstash:candidate",
                             "org.opencontainers.image.created": STAMP,
                             "org.opencontainers.image.ref.name": "candidate"}
+    if extra_annotation:
+        index["annotations"]["unrelated"] = "synthetic"
     with tarfile.open(path, "w:") as tar:
         for name, data in {"index.json": encoded({"schemaVersion": 2, "mediaType": oci.INDEX, "manifests": [index]}),
                            "oci-layout": encoded({"imageLayoutVersion": "1.0.0"}), **blobs}.items():
             member = tarfile.TarInfo(name)
             member.mode = 0o644 if name == "index.json" else 0o444
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+        if duplicate_member:
+            data = b"{}"
+            member = tarfile.TarInfo("./oci-layout")
+            member.mode = 0o444
             member.size = len(data)
             tar.addfile(member, io.BytesIO(data))
     return index["digest"]
@@ -210,6 +222,33 @@ class Inspection(unittest.TestCase):
         index = archive(self.path, self.root)
         with self.assertRaises(ValueError):
             oci.inspect(self.path, index, REV, self.root, origin="https://github.com/example/other")
+
+    def test_malformed_provenance(self):
+        index = archive(self.path, self.root, malformed=True)
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
+    def test_extra_annotation(self):
+        index = archive(self.path, self.root, extra_annotation=True)
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
+    def test_normalized_duplicate(self):
+        index = archive(self.path, self.root, duplicate_member=True)
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
+    def test_concatenated_gzip(self):
+        index = archive(self.path, self.root, concatenated=True)
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
+    def test_trailing_bytes(self):
+        index = archive(self.path, self.root)
+        with self.path.open("ab") as out:
+            out.write(b"synthetic")
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
     def test_changed_notice(self):
         index = archive(self.path, self.root)

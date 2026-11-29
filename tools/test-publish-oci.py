@@ -118,6 +118,10 @@ class Publisher(unittest.TestCase):
                            "binary_sha256": "3" * 64, "run_id": "123", "run_attempt": "1",
                            "go_db_modified": stamp, "trivy_db_updated": stamp,
                            "go_scanner": "v1.10.0", "image_scanner": "v0.76.2"}
+                if arch == "arm64" and scenario == "receipt":
+                    receipt["binary_sha256"] = "4" * 64
+                if arch == "arm64" and scenario == "mixed":
+                    receipt["run_attempt"] = "2"
                 (scans / (arch + ".json")).write_text(json.dumps(receipt))
             env = dict(os.environ, PATH=str(bin_dir) + ":" + os.environ["PATH"],
                        MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, PODSTASH_RELEASE_AUTHFILE=str(auth),
@@ -131,6 +135,13 @@ class Publisher(unittest.TestCase):
                                     text=True, capture_output=True, timeout=15)
             self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
             self.assertEqual((root / "published").exists(), success)
+            if not success:
+                reason = {"refs": "live main/tag mismatch", "existing": "version tag already exists",
+                          "ambiguous": "cannot establish tag absence", "auth": "auth file must be outside checkout",
+                          "cancel": "publication not confirmed", "stale": "stale or future-dated release scan evidence",
+                          "receipt": "scan evidence does not identify exact candidate bytes",
+                          "mixed": "scan receipts are from different runs or attempts"}[scenario]
+                self.assertIn(reason, result.stdout + result.stderr)
             if scenario == "replace":
                 self.assertEqual(archive.read_bytes(), b"replaced")
 
@@ -151,6 +162,12 @@ class Publisher(unittest.TestCase):
 
     def test_stale_scan_receipts(self):
         self.run_case("stale", False)
+
+    def test_wrong_binary_receipt(self):
+        self.run_case("receipt", False)
+
+    def test_mixed_attempt_receipts(self):
+        self.run_case("mixed", False)
 
     def test_cancel(self):
         self.run_case("cancel", False)
