@@ -592,21 +592,29 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info := app.scheduler.jobInfo(id)
+	status := http.StatusOK
 	// A deletion job can finish its first bounded pass before the durable
 	// journal finishes. Report progress until the archive actually vanishes.
 	if info.deletionID != "" && (s == "confirmed; deletion continues in bounded passes" || s == "deletion incomplete; inspect unsubscribed archive") && app.Roots != nil {
-		s = deletionJobState(r.Context(), app.Roots.catalogue, info.deletionID)
+		var err error
+		s, err = deletionJobState(r.Context(), app.Roots.catalogue, info.deletionID)
+		if err != nil {
+			// A failed observation is not a terminal deletion result. The
+			// inline monitor retries failed GETs within its existing bounds.
+			status = http.StatusServiceUnavailable
+		}
 	}
 	if inlineAction(r) {
-		writeManagementJSON(w, 200, managementReply{State: s, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
+		writeManagementJSON(w, status, managementReply{State: s, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Add("Vary", "Accept")
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
-		app.render(w, r, "job.html", JobData{CSRF: csrfToken(r), State: s, Back: info.back, Kind: info.kind, ID: id, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
+		app.renderStatus(w, r, status, "job.html", JobData{CSRF: csrfToken(r), State: s, Back: info.back, Kind: info.kind, ID: id, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
 	_, _ = w.Write([]byte(s + "\n"))
 }
 func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {

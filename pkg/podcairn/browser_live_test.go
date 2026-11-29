@@ -42,10 +42,28 @@ func TestRealBrowserForms(t *testing.T) {
 	app.scheduler = newScheduler(appCtx, app)
 	g := testGate(t, app)
 	routes := app.routes()
+	var deletionJob atomic.Pointer[string]
+	var deletionPolls atomic.Int32
 	// The wrapper is inside the auth gate so it sees the validated form.
 	// Run only the explicit synthetic episode verification, without contacting
 	// the upstream locators used by the native fallback admission tests.
 	h := g.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Hold the actual catalogue mutex for the first status read after
+		// durable authorization. Let the next GET report progress, then run
+		// the real deletion pass. No simulated status or fake response.
+		if id := deletionJob.Load(); id != nil && r.Method == http.MethodGet && r.URL.Path == "/jobs/"+*id && inlineAction(r) {
+			switch deletionPolls.Add(1) {
+			case 1:
+				roots.catalogue.mu.Lock()
+				routes.ServeHTTP(w, r)
+				roots.catalogue.mu.Unlock()
+				return
+			case 2:
+				routes.ServeHTTP(w, r)
+				app.scheduler.deletionPass()
+				return
+			}
+		}
 		routes.ServeHTTP(w, r)
 		runVerify := strings.HasSuffix(r.URL.Path, "/verify") && r.PostForm.Get("episode") == episode
 		runLifecycle := r.URL.Path == deletionPath+"/refresh" || r.URL.Path == deletionPath+"/delete"
@@ -59,7 +77,20 @@ func TestRealBrowserForms(t *testing.T) {
 					if job.kind == "refresh" {
 						count.Store(2)
 					}
-					app.scheduler.runJob(job)
+					if job.kind == "delete" {
+						// Split the synthetic worker at a real journal boundary
+						// to exercise monitoring beyond the first pass.
+						if e := beginConfirmedDeletion(appCtx, roots, job.slug, job.generation, job.deleteOwned, job.deleteRetire); e != nil {
+							t.Error("synthetic deletion admission failed", e)
+							app.scheduler.finish(job, deletionRefusal(e))
+						} else {
+							app.scheduler.finish(job, "confirmed; deletion continues in bounded passes")
+							id := job.id
+							deletionJob.Store(&id)
+						}
+					} else {
+						app.scheduler.runJob(job)
+					}
 				} else {
 					app.scheduler.finish(job, "failed")
 				}
@@ -107,6 +138,9 @@ func TestRealBrowserForms(t *testing.T) {
 	catMust(t, e)
 	if posts.Load() != 20 || len(app.scheduler.queue) != 2 {
 		t.Fatalf("unexpected browser posts=%d queue=%d", posts.Load(), len(app.scheduler.queue))
+	}
+	if deletionPolls.Load() < 3 {
+		t.Fatal("browser did not retry and observe durable deletion completion")
 	}
 	catalogueCount(t, app.Roots.catalogue, "podcasts", 1)
 	entries, e := os.ReadDir(filepath.Join(anchorDir(roots.media), deletionFolder))

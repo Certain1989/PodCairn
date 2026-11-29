@@ -264,6 +264,8 @@ try {
   assert(!await evaluate(`document.querySelector('form[action$="/delete"]').checkValidity()`), 'deletion lacks explicit confirmation');
   await evaluate(`document.querySelector('#delete-confirm').value='DELETE'; true`);
   await inline('/delete');
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('status temporarily unavailable; checking again')}`, 'temporary deletion status failure retains live monitoring');
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('Deletion in progress')}`, 'deletion monitoring resumes after contention');
   await waitFor(`location.pathname==='/' && document.querySelector('h1')?.textContent.trim()==='Podcasts' && !document.querySelector('article[data-podcast="'+${JSON.stringify(deletionPath.slice('/podcasts/'.length))}+'"]')`, 'completed direct deletion returns to list');
   await navigate('/add', 'Add Podcast');
   await evaluate(`document.querySelector('#url').value='https://inline.invalid/feed?token=synthetic-secret'; true`);

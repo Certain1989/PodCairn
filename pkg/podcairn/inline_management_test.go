@@ -164,6 +164,25 @@ func TestDirectDeletionConfirmation(t *testing.T) {
 	if q := inlineReply(t, inlineGet(h, "/jobs/"+job.id), 200); !strings.HasPrefix(q.State, "Deletion in progress") || q.Cancellable {
 		t.Fatal(q)
 	}
+	// A busy read is an unavailable observation, not the end of the job.
+	// Keep the catalogue lock held across each request to exercise the real
+	// immediate-admission failure rather than manufacturing a job state.
+	path := "/jobs/" + job.id
+	r.catalogue.mu.Lock()
+	for _, accept := range []string{"application/json", "text/html", "text/plain", "application/json"} {
+		req := protectedRequest("GET", path, nil)
+		req.Header.Set("Accept", accept)
+		w := request(h, req)
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "Deletion status unavailable") || !strings.Contains(w.Header().Get("Vary"), "Accept") {
+			r.catalogue.mu.Unlock()
+			t.Fatalf("busy status for %s: %d %s", accept, w.Code, w.Body.String())
+		}
+	}
+	r.catalogue.mu.Unlock()
+	if q := inlineReply(t, inlineGet(h, path), 200); q.State != "Deletion in progress — 0 of 3 files removed" {
+		t.Fatal(q)
+	}
+
 	interrupted := errors.New("synthetic interruption")
 	done, e := processDeletion(ctx, r, id, func(step string) error {
 		if step == "deletion-unlinked" {
@@ -213,4 +232,47 @@ func TestDeletionEligibilityExplanation(t *testing.T) {
 		return e
 	}))
 	check(3, false, "artwork lacks recorded digest evidence")
+}
+
+// A readable terminal hold is different from an unavailable status; it must
+// not be reported as retryable or complete. A remaining row without a journal
+// is also unknown, not successful finalization.
+func TestDeletionJobTerminalStatus(t *testing.T) {
+	ctx := context.Background()
+	r, _, media, id, gen := deletionFixture(t)
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
+	app.scheduler = newScheduler(ctx, app)
+	h := testGate(t, app).middleware(app.routes())
+	_, e := app.scheduler.enqueue([]legacyJob{{kind: "delete", slug: id, generation: gen, deleteOwned: 2}})
+	catMust(t, e)
+	job, ok := app.scheduler.pop()
+	if !ok {
+		t.Fatal("missing job")
+	}
+	// An anomalous remaining row with no journal cannot prove completion.
+	app.scheduler.finish(job, "deletion incomplete; inspect unsubscribed archive")
+	path := "/jobs/" + job.id
+	if q := inlineReply(t, inlineGet(h, path), 200); !strings.HasPrefix(q.State, "Deletion status unknown") || q.Cancellable {
+		t.Fatal(q)
+	}
+	catMust(t, beginDeletion(ctx, r, id, gen, 2))
+	plan, e := loadDeletionPlan(ctx, r.catalogue, id)
+	catMust(t, e)
+	file := filepath.Join(media, plan.folder, plan.files[0].name)
+	b, e := os.ReadFile(file)
+	catMust(t, e)
+	b[0] ^= 1
+	catMust(t, os.WriteFile(file, b, 0640))
+	done, e := processDeletion(ctx, r, id, nil)
+	if done || !errors.Is(e, errAcquisitionHeld) {
+		t.Fatal("changed file not held", e)
+	}
+	if q := inlineReply(t, inlineGet(h, path), 200); !strings.HasPrefix(q.State, "Deletion held — 0 of 3 files removed") || q.Cancellable {
+		t.Fatal(q)
+	}
+	for _, f := range plan.files {
+		if _, e := os.Stat(filepath.Join(media, plan.folder, f.name)); e != nil {
+			t.Fatal(e)
+		}
+	}
 }

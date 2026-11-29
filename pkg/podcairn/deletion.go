@@ -474,22 +474,25 @@ func deletionStatus(ctx context.Context, c *catalogue, id string) string {
 // Read durable progress after the first bounded pass. Only a known approved
 // deletion job may call this; missing catalogue row after that approval means
 // finalization succeeded, while missing journal with a remaining row is unknown.
-func deletionJobState(ctx context.Context, c *catalogue, id string) string {
+func deletionJobState(ctx context.Context, c *catalogue, id string) (string, error) {
 	var journal, held bool
 	var total, removed int
 	e := c.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT d.podcast_id IS NOT NULL,d.held_reason IS NOT NULL,(SELECT count(*) FROM deletion_files WHERE podcast_id=p.podcast_id),(SELECT count(*) FROM deletion_files WHERE podcast_id=p.podcast_id AND phase='removed') FROM podcasts p LEFT JOIN deletion_intents d ON d.podcast_id=p.podcast_id WHERE p.podcast_id=?`, id).Scan(&journal, &held, &total, &removed)
 	})
 	if errors.Is(e, sql.ErrNoRows) {
-		return "complete"
+		return "complete", nil
 	}
-	if e != nil || !journal {
-		return "Deletion status unavailable"
+	if e != nil {
+		return "Deletion status unavailable", e
+	}
+	if !journal {
+		return "Deletion status unknown — no active journal; inspect archive state", nil
 	}
 	if held {
-		return fmt.Sprintf("Deletion held — %d of %d files removed; preserve remaining files and journal", removed, total)
+		return fmt.Sprintf("Deletion held — %d of %d files removed; preserve remaining files and journal", removed, total), nil
 	}
-	return fmt.Sprintf("Deletion in progress — %d of %d files removed", removed, total)
+	return fmt.Sprintf("Deletion in progress — %d of %d files removed", removed, total), nil
 }
 
 func deletionRefusal(err error) string {
