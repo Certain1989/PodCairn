@@ -12,30 +12,31 @@ import (
 // Config holds application configuration from environment variables.
 // All configuration is read once at startup via LoadConfig().
 type Config struct {
-	Port, LogFormat                          string
-	ConfigDir, MediaDir                      string
-	PollInterval, VerifyInterval             time.Duration
-	DownloadWorkers                          int
-	ManagementMode, ListenAddr, PublicOrigin string
-	AuthUser, AuthHashFile, TrustedProxyIP   string
-	TLSCertFile, TLSKeyFile                  string
+	Port, LogFormat                                          string
+	ConfigDir, MediaDir                                      string
+	PollInterval, VerifyInterval                             time.Duration
+	DownloadWorkers                                          int
+	ManagementMode, ListenAddr, PublicOrigin                 string
+	AuthUser, AuthHashFile, TrustedProxyIP, TrustedProxyHost string
+	TLSCertFile, TLSKeyFile                                  string
 }
 
 // LoadConfig reads configuration from environment variables.
 func LoadConfig() Config {
 	cfg := Config{
 		ConfigDir: cmp.Or(os.Getenv("CONFIG_DIR"), "/config"), MediaDir: cmp.Or(os.Getenv("MEDIA_DIR"), "/media"),
-		Port:            cmp.Or(os.Getenv("PORT"), "8080"),
-		PollInterval:    60 * time.Minute,
-		LogFormat:       cmp.Or(os.Getenv("LOG_FORMAT"), "text"),
-		DownloadWorkers: 2,
-		ManagementMode:  cmp.Or(os.Getenv("MANAGEMENT_MODE"), "basic"),
-		PublicOrigin:    os.Getenv("PUBLIC_ORIGIN"),
-		AuthUser:        os.Getenv("AUTH_USER"),
-		AuthHashFile:    os.Getenv("AUTH_HASH_FILE"),
-		TrustedProxyIP:  os.Getenv("TRUSTED_PROXY_IP"),
-		TLSCertFile:     os.Getenv("TLS_CERT_FILE"),
-		TLSKeyFile:      os.Getenv("TLS_KEY_FILE"),
+		Port:             cmp.Or(os.Getenv("PORT"), "8080"),
+		PollInterval:     60 * time.Minute,
+		LogFormat:        cmp.Or(os.Getenv("LOG_FORMAT"), "text"),
+		DownloadWorkers:  2,
+		ManagementMode:   cmp.Or(os.Getenv("MANAGEMENT_MODE"), "basic"),
+		PublicOrigin:     os.Getenv("PUBLIC_ORIGIN"),
+		AuthUser:         os.Getenv("AUTH_USER"),
+		AuthHashFile:     os.Getenv("AUTH_HASH_FILE"),
+		TrustedProxyIP:   os.Getenv("TRUSTED_PROXY_IP"),
+		TrustedProxyHost: os.Getenv("TRUSTED_PROXY_HOST"),
+		TLSCertFile:      os.Getenv("TLS_CERT_FILE"),
+		TLSKeyFile:       os.Getenv("TLS_KEY_FILE"),
 	}
 
 	cfg.ListenAddr = cmp.Or(os.Getenv("LISTEN_ADDR"), "127.0.0.1:"+cfg.Port)

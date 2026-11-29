@@ -256,6 +256,71 @@ jobs:
           sudo test -z "$(sudo ls -A "$root/other")"
           test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${auto[@]}" podstash:candidate manage)" = '[]'
 
+      - name: Verify Docker DNS proxy trust and revocation
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/proxy.XXXXXX")
+          network="podstash-proxy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          target=""; peer=""; next=""
+          cleanup() {
+            for id in "$target" "$peer" "$next"; do
+              if [ -n "$id" ]; then docker rm -f "$id" >/dev/null || true; fi
+            done
+            docker network rm "$network" >/dev/null || true
+            sudo rm -rf -- "$root"
+          }
+          trap cleanup EXIT
+          docker network create --internal "$network" >/dev/null
+          for role in target peer next; do
+            sudo mkdir "$root/$role-config" "$root/$role-media"
+            sudo chown 65534:65534 "$root/$role-config" "$root/$role-media"
+            sudo chmod 0700 "$root/$role-config" "$root/$role-media"
+          done
+          base=(--network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges)
+          target=$(docker run -d "${base[@]}" --mount "type=bind,src=$root/target-config,dst=/config" --mount "type=bind,src=$root/target-media,dst=/media" \
+            -e MANAGEMENT_MODE=external -e LISTEN_ADDR=0.0.0.0:8080 -e PUBLIC_ORIGIN=https://podstash.invalid \
+            -e AUTH_USER=synthetic -e TRUSTED_PROXY_HOST=synthetic-proxy podstash:candidate --init-if-empty)
+          addr() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
+          request_code() {
+            local pid
+            pid=$(docker inspect --format '{{.State.Pid}}' "$1")
+            sudo nsenter --target "$pid" --net curl --noproxy '*' --silent --max-time 2 -o /dev/null -w '%{http_code}' \
+              -H 'Host: podstash.invalid' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-For: 192.0.2.1' \
+              -H 'X-Podstash-User: synthetic' "http://$(addr "$target"):8080/healthz"
+          }
+          wait_code() {
+            local code
+            for attempt in $(seq 1 20); do
+              code=$(request_code "$1" || true)
+              if [ "$code" = "$2" ]; then return 0; fi
+              sleep 1
+            done
+            echo "Unexpected synthetic proxy response: $code, expected $2" >&2
+            return 1
+          }
+          # Even correct forged headers are denied before the proxy exists.
+          wait_code "$target" 403
+          peer=$(docker run -d "${base[@]}" --network-alias synthetic-proxy \
+            --mount "type=bind,src=$root/peer-config,dst=/config" --mount "type=bind,src=$root/peer-media,dst=/media" \
+            -e MANAGEMENT_MODE=headless podstash:candidate --init-if-empty)
+          wait_code "$peer" 200
+          test "$(request_code "$target")" = 403
+          # Withdraw the trusted alias, but keep the old peer on the network.
+          docker network disconnect "$network" "$peer"
+          docker network connect "$network" "$peer"
+          wait_code "$peer" 403
+          # The replacement uses the same trusted DNS name and a different
+          # currently assigned address. Old peers must remain unauthorized.
+          next=$(docker run -d "${base[@]}" --network-alias synthetic-proxy \
+            --mount "type=bind,src=$root/next-config,dst=/config" --mount "type=bind,src=$root/next-media,dst=/media" \
+            -e MANAGEMENT_MODE=headless podstash:candidate --init-if-empty)
+          test "$(addr "$next")" != "$(addr "$peer")"
+          wait_code "$next" 200
+          test "$(request_code "$peer")" = 403
+          test "$(request_code "$target")" = 403
+          docker stop --time 15 "$target" >/dev/null
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$target")" = 0
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.4'

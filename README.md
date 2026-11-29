@@ -50,24 +50,41 @@ unset password
 Use a protected, pre-existing directory; the new hash is exclusive and mode
 0600. A reset creates a new hash file and selects it at restart. Basic Auth
 requires native TLS or an explicit TLS-terminating trusted proxy. Set the
-proxy's exact IP and restrict network access to it. The proxy must overwrite
+proxy's exact IP (`TRUSTED_PROXY_IP`) or a unique, trusted private-network
+hostname (`TRUSTED_PROXY_HOST`), not both. A hostname is resolved by the
+platform resolver (including Docker DNS) without DNS search suffixes. One
+background worker refreshes the complete address set every five seconds with a
+two-second lookup deadline and at most 16 private IPv4/IPv6 answers. Missing,
+failed, mixed-invalid or expired results deny management access; the archive
+scheduler continues. No request can select a resolver name or trigger a DNS
+lookup. Trust depends on the integrity and freshness of the resolver, network
+and name assignment: stale DNS or reused/spoofed addresses can undermine IP-based
+trust. A successful local result expires within seven seconds of lookup start,
+not a guarantee of DNS revocation within seven seconds. Do not let untrusted
+containers join the proxy network or claim its alias. Restrict network access
+to the proxy, even when using an explicit wildcard listener. The proxy must
+overwrite
 `Host`, `X-Forwarded-Proto: https` and the single `X-Forwarded-For` client IP;
 never pass client-supplied forwarding/identity headers through. External mode
 also requires the proxy to authenticate and set the single `X-Podstash-User`
-header equal to the configured admin name. No wildcard proxy bind or automatic
-trust. For native TLS leave `TRUSTED_PROXY_IP` unset and configure the key and
-certificate. Headless mode runs the scheduler without any management listener.
+header equal to the configured admin name. Wildcard listening does not trust
+all peers: only a socket peer matching the configured exact IP or a current
+resolved address is accepted. Never publish the backend port or expose it on
+untrusted networks in proxy mode. For native TLS leave both proxy settings
+unset and configure the key and certificate. Headless mode runs the scheduler
+without any management listener.
 
 | Environment variable | Default / constraint |
 |---|---|
 | `CONFIG_DIR` | `/config`, private configuration mount |
 | `MEDIA_DIR` | `/media`, separate media mount |
 | `MANAGEMENT_MODE` | `basic`; alternatively `external` or `headless` |
-| `LISTEN_ADDR` | `127.0.0.1:8080` (or `PORT`); exact private/loopback bind for proxy mode |
+| `LISTEN_ADDR` | `127.0.0.1:8080` (or `PORT`); private/loopback or explicit `0.0.0.0`/`[::]` bind for proxy mode |
 | `PUBLIC_ORIGIN` | Required HTTPS origin, no path/query/fragment |
 | `AUTH_USER` | Required single administrator name |
 | `AUTH_HASH_FILE` | Absolute private hash file, required for Basic mode |
-| `TRUSTED_PROXY_IP` | Exact trusted proxy IP, unset for native TLS |
+| `TRUSTED_PROXY_IP` | Exact trusted proxy IP; mutually exclusive with hostname |
+| `TRUSTED_PROXY_HOST` | Unique trusted private-network proxy hostname; mutually exclusive with IP |
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | Required for native TLS |
 | `POLL_INTERVAL` | `60m`, minimum `1m` |
 | `VERIFY_INTERVAL` | `off`; optional interval of at least `24h` |
@@ -222,13 +239,67 @@ successful provisioning to retain strict startup on future restarts. Never
 point this option at an existing archive from an older format.
 
 For browser management, supply a complete valid management configuration at
-initialization (external proxy authentication requires the exact private listener
-and trusted proxy IP, HTTPS origin and administrator identity). For Basic Auth,
+initialization (external proxy authentication requires a trusted proxy IP or
+hostname, HTTPS origin and administrator identity). For Basic Auth,
 initialize headless then create the hash and run `configure` with the writer
 stopped, or securely provision the hash through a separate external reference.
 Do not prepopulate the empty config root for initialization. Do not expose an
 unauthenticated HTTP port. Saved settings take precedence on later starts;
 changing Compose environment variables alone does not reconfigure the archive.
+
+For a TLS-terminating reverse proxy using Docker DNS, use the following
+Compose example and attach Podstash and the authenticated proxy to the same
+dedicated Docker network. Give the proxy the unique network alias
+`trusted-proxy`; configure it
+to reach `podstash:8080` by name, re-resolving on container replacement as
+needed. Do not add a `ports` mapping to Podstash. The proxy must perform real
+administrator authentication and overwrite the headers described above before
+external mode is safe to use. Built-in Basic Auth can instead be configured
+with its protected hash file.
+
+```yaml
+services:
+  podstash:
+    image: podstash:local
+    command: ["--init-if-empty"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - type: bind
+        source: ./config
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./media
+        target: /media
+        bind:
+          create_host_path: false
+    environment:
+      MANAGEMENT_MODE: external
+      LISTEN_ADDR: 0.0.0.0:8080
+      PUBLIC_ORIGIN: https://podstash.example.invalid
+      AUTH_USER: admin
+      TRUSTED_PROXY_HOST: trusted-proxy
+      POLL_INTERVAL: 60m
+      LOG_FORMAT: json
+    networks: [proxy]
+
+networks:
+  proxy:
+    external: true
+    name: podstash-proxy
+```
+
+The example requires an existing trusted `podstash-proxy` network, usable
+outbound HTTPS for the archive writer, and an appropriately configured proxy.
+Do not use a shared untrusted network or publish the backend port; hostname
+trust is not a cryptographic identity check. A DNS outage denies management
+rather than falling back to unauthenticated access. For an existing archive,
+stop the writer and run `configure` with the complete desired settings; the
+old static IP must be unset when switching to hostname mode.
 
 Headless mode exposes no listener. With the scheduler stopped, the same
 mounts, saved binding and UID can be used for local management via `podstash manage`

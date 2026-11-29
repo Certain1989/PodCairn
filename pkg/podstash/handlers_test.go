@@ -98,8 +98,8 @@ func TestManagementFailsClosed(t *testing.T) {
 	if g, err := managementGate(Config{ManagementMode: "headless"}); err != nil || g != nil {
 		t.Fatal("headless not disabled")
 	}
-	if _, err := managementGate(Config{ManagementMode: "external", AuthUser: "test", PublicOrigin: "https://podstash.invalid", ListenAddr: "0.0.0.0:8080", TrustedProxyIP: "127.0.0.1"}); err == nil {
-		t.Fatal("wildcard proxy bind accepted")
+	if _, err := managementGate(Config{ManagementMode: "external", AuthUser: "test", PublicOrigin: "https://podstash.invalid", ListenAddr: "0.0.0.0:8080", TrustedProxyIP: "127.0.0.1"}); err != nil {
+		t.Fatal("explicit wildcard proxy bind rejected", err)
 	}
 }
 func TestProtectedRouteInventory(t *testing.T) {

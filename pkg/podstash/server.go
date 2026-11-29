@@ -47,7 +47,7 @@ func run(cfg Config, initIfEmpty bool) error {
 		return err
 	}
 	var tlsConfig *tls.Config
-	if gate != nil && !gate.proxy.IsValid() {
+	if gate != nil && !gate.proxied() {
 		pair, e := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
 		if e != nil {
 			return errManagementConfig
@@ -81,6 +81,14 @@ func run(cfg Config, initIfEmpty bool) error {
 		}
 		listener = &limitedListener{Listener: listener, slots: make(chan struct{}, 64)}
 		srv = &http.Server{Handler: gate.middleware(app.routes()), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: maxHeaderBytes, ErrorLog: log.New(io.Discard, "", 0), TLSConfig: tlsConfig}
+	}
+	var proxyDone chan struct{}
+	if gate != nil && gate.proxyHost != nil {
+		proxyDone = make(chan struct{})
+		go func() {
+			defer close(proxyDone)
+			gate.proxyHost.run(ctx)
+		}()
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); app.scheduler.run(cfg.PollInterval) }()
@@ -116,6 +124,9 @@ func run(cfg Config, initIfEmpty bool) error {
 		gate.stopAndWait()
 	}
 	<-done
+	if proxyDone != nil {
+		<-proxyDone
+	}
 	slog.Info("archive worker stopped")
 	return err
 }

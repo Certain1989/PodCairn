@@ -148,6 +148,7 @@ type clientLimit struct {
 type authGate struct {
 	mode, user, origin, host      string
 	proxy                         netip.Addr
+	proxyHost                     *proxyHostTrust
 	password                      passwordHash
 	cacheKey                      [32]byte
 	mu                            sync.Mutex
@@ -172,17 +173,32 @@ func managementGate(cfg Config) (*authGate, error) {
 		return nil, errManagementConfig
 	}
 	g := &authGate{mode: cfg.ManagementMode, user: cfg.AuthUser, origin: cfg.PublicOrigin, host: u.Host, clients: make(map[netip.Addr]*clientLimit), verified: make(map[[32]byte]time.Time), inflight: make(chan struct{}, 16), hashSlots: make(chan struct{}, 2), hashWait: make(chan struct{}, 8)}
+	if cfg.TrustedProxyIP != "" && cfg.TrustedProxyHost != "" {
+		return nil, errManagementConfig
+	}
 	if cfg.TrustedProxyIP != "" {
 		g.proxy, err = netip.ParseAddr(cfg.TrustedProxyIP)
-		if err != nil || g.proxy.Zone() != "" || g.proxy.IsUnspecified() || g.proxy.IsMulticast() {
+		if err != nil || g.proxy.Zone() != "" {
 			return nil, errManagementConfig
 		}
 		g.proxy = g.proxy.Unmap()
-		// Exact trusted peer plus a private/loopback bind. The operator must
-		// restrict access to that proxy and have it overwrite identity headers.
+		if g.proxy.IsUnspecified() || g.proxy.IsMulticast() {
+			return nil, errManagementConfig
+		}
+	}
+	if cfg.TrustedProxyHost != "" {
+		name, ok := trustedProxyName(cfg.TrustedProxyHost)
+		if !ok {
+			return nil, errManagementConfig
+		}
+		g.proxyHost = &proxyHostTrust{name: name}
+	}
+	if g.proxied() {
+		// The peer check applies even to an explicit wildcard listener. The
+		// operator must restrict the network and overwrite identity headers.
 		host, _, err := net.SplitHostPort(cfg.ListenAddr)
 		ip, e := netip.ParseAddr(host)
-		if err != nil || e != nil || !(ip.IsPrivate() || ip.IsLoopback()) || cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" {
+		if err != nil || e != nil || ip.Zone() != "" || !(ip.IsPrivate() || ip.IsLoopback() || ip.IsUnspecified()) || cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" {
 			return nil, errManagementConfig
 		}
 	} else if cfg.ManagementMode == "external" || cfg.TLSCertFile == "" || cfg.TLSKeyFile == "" {
@@ -222,10 +238,10 @@ func (g *authGate) client(r *http.Request) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 	peer = peer.Unmap()
-	if !g.proxy.IsValid() {
+	if !g.proxied() {
 		return peer, r.TLS != nil
 	}
-	if peer != g.proxy {
+	if !g.trustedProxy(peer) {
 		return netip.Addr{}, false
 	}
 	proto, ok := singleHeader(r.Header, "X-Forwarded-Proto")

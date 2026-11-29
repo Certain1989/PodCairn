@@ -12,20 +12,21 @@ import (
 const archiveConfigName = "config.json"
 
 type archiveConfigFile struct {
-	Version         int    `json:"version"`
-	ArchiveID       string `json:"archive_id"`
-	PollInterval    string `json:"poll_interval"`
-	VerifyInterval  string `json:"verify_interval,omitempty"`
-	DownloadWorkers int    `json:"download_workers"`
-	LogFormat       string `json:"log_format"`
-	ManagementMode  string `json:"management_mode"`
-	ListenAddr      string `json:"listen_addr"`
-	PublicOrigin    string `json:"public_origin,omitempty"`
-	AuthUser        string `json:"auth_user,omitempty"`
-	AuthHashFile    string `json:"auth_hash_file,omitempty"`
-	TrustedProxyIP  string `json:"trusted_proxy_ip,omitempty"`
-	TLSCertFile     string `json:"tls_cert_file,omitempty"`
-	TLSKeyFile      string `json:"tls_key_file,omitempty"`
+	Version          int    `json:"version"`
+	ArchiveID        string `json:"archive_id"`
+	PollInterval     string `json:"poll_interval"`
+	VerifyInterval   string `json:"verify_interval,omitempty"`
+	DownloadWorkers  int    `json:"download_workers"`
+	LogFormat        string `json:"log_format"`
+	ManagementMode   string `json:"management_mode"`
+	ListenAddr       string `json:"listen_addr"`
+	PublicOrigin     string `json:"public_origin,omitempty"`
+	AuthUser         string `json:"auth_user,omitempty"`
+	AuthHashFile     string `json:"auth_hash_file,omitempty"`
+	TrustedProxyIP   string `json:"trusted_proxy_ip,omitempty"`
+	TrustedProxyHost string `json:"trusted_proxy_host,omitempty"`
+	TLSCertFile      string `json:"tls_cert_file,omitempty"`
+	TLSKeyFile       string `json:"tls_key_file,omitempty"`
 }
 
 func settingsFile(cfg Config, id string) archiveConfigFile {
@@ -33,7 +34,7 @@ func settingsFile(cfg Config, id string) archiveConfigFile {
 	if cfg.VerifyInterval != 0 {
 		verify = cfg.VerifyInterval.String()
 	}
-	return archiveConfigFile{VerifyInterval: verify, Version: 1, ArchiveID: id, PollInterval: cfg.PollInterval.String(), DownloadWorkers: cfg.DownloadWorkers, LogFormat: cfg.LogFormat, ManagementMode: cfg.ManagementMode, ListenAddr: cfg.ListenAddr, PublicOrigin: cfg.PublicOrigin, AuthUser: cfg.AuthUser, AuthHashFile: cfg.AuthHashFile, TrustedProxyIP: cfg.TrustedProxyIP, TLSCertFile: cfg.TLSCertFile, TLSKeyFile: cfg.TLSKeyFile}
+	return archiveConfigFile{VerifyInterval: verify, Version: 1, ArchiveID: id, PollInterval: cfg.PollInterval.String(), DownloadWorkers: cfg.DownloadWorkers, LogFormat: cfg.LogFormat, ManagementMode: cfg.ManagementMode, ListenAddr: cfg.ListenAddr, PublicOrigin: cfg.PublicOrigin, AuthUser: cfg.AuthUser, AuthHashFile: cfg.AuthHashFile, TrustedProxyIP: cfg.TrustedProxyIP, TrustedProxyHost: cfg.TrustedProxyHost, TLSCertFile: cfg.TLSCertFile, TLSKeyFile: cfg.TLSKeyFile}
 }
 func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error) {
 	if s.Version != 1 || s.ArchiveID != id || !validRootBinding(id) {
@@ -60,6 +61,7 @@ func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error)
 	cfg.AuthUser = s.AuthUser
 	cfg.AuthHashFile = s.AuthHashFile
 	cfg.TrustedProxyIP = s.TrustedProxyIP
+	cfg.TrustedProxyHost = s.TrustedProxyHost
 	cfg.TLSCertFile = s.TLSCertFile
 	cfg.TLSKeyFile = s.TLSKeyFile
 	// Credential/hash and TLS references must be explicit. A file outside
