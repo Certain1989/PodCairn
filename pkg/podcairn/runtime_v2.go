@@ -107,6 +107,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 		return m, e
 	}
 	m.Retired = f.Retired
+	m.publicPaths = f.PublicPaths
 	if m.Retired && !m.Paused {
 		return m, errCatalogue
 	}
@@ -192,6 +193,10 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 }
 
 func createCatalogueSubscription(ctx context.Context, r *archiveRoots, client HTTPClient, locator string) (string, error) {
+	return createCatalogueSubscriptionWithPaths(ctx, r, client, locator, false)
+}
+
+func createCatalogueSubscriptionWithPaths(ctx context.Context, r *archiveRoots, client HTTPClient, locator string, publicPaths bool) (string, error) {
 	if !validNewLocator(locator) {
 		return "", errOutboundPolicy
 	}
@@ -221,7 +226,7 @@ func createCatalogueSubscription(ctx context.Context, r *archiveRoots, client HT
 	if e != nil {
 		return "", e
 	}
-	meta := &PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL()}
+	meta := &PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), publicPaths: publicPaths}
 	idx := &EpisodeIndex{}
 	for _, item := range feed.Channel.Items {
 		ep, e := observe(item)
@@ -270,6 +275,10 @@ func createCatalogueSubscription(ctx context.Context, r *archiveRoots, client HT
 	if unix.Mkdirat(int(r.media.Fd()), name, 0750) != nil || r.media.Sync() != nil {
 		return "", errAcquisitionHeld
 	}
+	filters, e := json.Marshal(catalogueFilters{Version: 1, PublicPaths: publicPaths})
+	if e != nil {
+		return "", e
+	}
 	e = commitCatalogueFeed(ctx, r.catalogue, id, feedScope{requested: locator, effective: effective, validators: validators}, feed, func(tx *sql.Tx) error {
 		var occupied bool
 		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE source_url=?) OR (SELECT count(*) FROM podcasts)>=?`, locator, maxSubscriptions).Scan(&occupied); e != nil {
@@ -278,7 +287,7 @@ func createCatalogueSubscription(ctx context.Context, r *archiveRoots, client HT
 		if occupied {
 			return errOccupied
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at) VALUES(?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UTC().Format(time.RFC3339Nano)); e != nil {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at,filters) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UTC().Format(time.RFC3339Nano), string(filters)); e != nil {
 			return e
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO folder_claims VALUES(?,?,?,'owned')`, foldName(name), name, id); e != nil {
@@ -313,7 +322,7 @@ func editCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change f
 	if m.FeedURL != old.FeedURL {
 		return rotateCatalogueSource(ctx, r.catalogue, id, m.FeedURL)
 	}
-	f, e := json.Marshal(catalogueFilters{Version: 1, Retired: m.Retired, SkipPatterns: m.SkipPatterns, DownloadAfter: m.DownloadAfter})
+	f, e := json.Marshal(catalogueFilters{Version: 1, Retired: m.Retired, PublicPaths: m.publicPaths, SkipPatterns: m.SkipPatterns, DownloadAfter: m.DownloadAfter})
 	if e != nil {
 		return e
 	}

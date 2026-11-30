@@ -26,9 +26,15 @@ type catalogueJob struct {
 // after overflow, and never erase the operational effect of unknown context.
 func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta) error {
 	var unknown bool
-	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1) FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown); e != nil {
+	var filter string
+	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1),p.filters FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown, &filter); e != nil {
 		return e
 	}
+	f, e := decodeCatalogueFilters(filter)
+	if e != nil {
+		return e
+	}
+	m.publicPaths = f.PublicPaths
 	if unknown {
 		m.MetadataHistoryUnknown = true
 		classifyMetadata(m, nil)

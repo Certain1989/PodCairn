@@ -79,9 +79,16 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 				return false
 			}
 		}
-		for _, segment := range strings.Split(u.EscapedPath(), "/") {
-			if !add(segment) {
-				return false
+		// A public subscription is an explicit operator assertion, not a
+		// guess based on the spelling of a path. Keep full locators, GUIDs
+		// and query/userinfo values protected in both modes. A URL with
+		// query or userinfo may also carry path credentials, so retain all
+		// its path components even in public mode.
+		if !meta.publicPaths || u.User != nil || u.RawQuery != "" || u.ForceQuery {
+			for _, segment := range strings.Split(u.EscapedPath(), "/") {
+				if !add(segment) {
+					return false
+				}
 			}
 		}
 		query, err := url.ParseQuery(u.RawQuery)
@@ -115,7 +122,7 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 }
 
 // Compare known locator/GUID components before generating any public label.
-// Percent-encoded forms and decoded path components are also private. This is
+// Percent-encoded forms and private path components are also checked. This is
 // intentionally conservative, not a general arbitrary-secret detector.
 func publicText(meta *PodcastMeta, text, fallback string) string {
 	if !meta.metadataClassified || meta.SourceGeneration != 0 || len(text) > 1024 || !utf8.ValidString(text) {

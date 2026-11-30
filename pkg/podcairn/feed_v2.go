@@ -24,6 +24,7 @@ type feedScope struct {
 type catalogueFilters struct {
 	Version       int        `json:"version"`
 	Retired       bool       `json:"retired,omitempty"`
+	PublicPaths   bool       `json:"public_paths,omitempty"`
 	SkipPatterns  []string   `json:"skip_patterns,omitempty"`
 	DownloadAfter *time.Time `json:"download_after,omitempty"`
 }
@@ -481,7 +482,7 @@ func rotateCatalogueSource(ctx context.Context, c *catalogue, podcast, locator s
 		if _, e = tx.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, podcast); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET source_url=?,source_generation=source_generation+1,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=?`, locator, podcast))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET source_url=?,source_generation=source_generation+1,generation=generation+1,filters=json_remove(filters,'$.public_paths'),accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=?`, locator, podcast))
 	})
 }
 

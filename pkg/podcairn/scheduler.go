@@ -19,6 +19,7 @@ type legacyJob struct {
 	generation, sourceGeneration     uint64
 	deleteOwned                      int
 	deleteRetire                     bool
+	publicPaths                      bool
 	verifyCtx                        context.Context
 	repair                           repairJobSpec
 }
@@ -34,7 +35,7 @@ func (j legacyJob) key() string {
 		return fmt.Sprintf("delete:%s:%d:%d:%t", j.slug, j.generation, j.deleteOwned, j.deleteRetire)
 	}
 	if j.kind == "add" {
-		return "add:" + j.locator
+		return fmt.Sprintf("add:%t:%s", j.publicPaths, j.locator)
 	}
 	return fmt.Sprintf("refresh:%s:%d:%d", j.slug, j.generation, j.sourceGeneration)
 }
@@ -389,7 +390,7 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 	case "add":
 		var err error
 		if s.app.Roots != nil {
-			readyID, err = createCatalogueSubscription(s.ctx, s.app.Roots, scopedClient(s.ctx, s.app.Client, budget), job.locator)
+			readyID, err = createCatalogueSubscriptionWithPaths(s.ctx, s.app.Roots, scopedClient(s.ctx, s.app.Client, budget), job.locator, job.publicPaths)
 		} else {
 			_, err = createSubscription(s.ctx, scopedClient(s.ctx, s.app.Client, budget), s.app.DataDir, job.locator)
 		}

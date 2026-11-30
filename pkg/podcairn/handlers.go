@@ -309,7 +309,12 @@ func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid HTTPS feed locator", 400)
 		return
 	}
-	app.enqueue(w, r, []legacyJob{{kind: "add", locator: u}})
+	publicPaths := field(r, "public_paths") == "yes"
+	if _, supplied := r.PostForm["public_paths"]; supplied && (!publicPaths || app.Roots == nil) {
+		http.Error(w, "invalid public path selection", http.StatusBadRequest)
+		return
+	}
+	app.enqueue(w, r, []legacyJob{{kind: "add", locator: u, publicPaths: publicPaths}})
 }
 func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil || app.scheduler == nil {

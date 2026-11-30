@@ -68,6 +68,7 @@ type PodcastMeta struct {
 
 	// Slug is the directory name, derived from Title. Not stored in JSON.
 	Slug               string   `json:"-"`
+	publicPaths        bool     // operator declared public URL paths; native catalogue only
 	privateMetadata    []string // bounded, ephemeral redaction context; nil means unclassified
 	metadataClassified bool
 	metadataAttempted  bool
