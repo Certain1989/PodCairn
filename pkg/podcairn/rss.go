@@ -344,7 +344,7 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 		return errAcquisitionHeld
 	}
 	var before, after unix.Stat_t
-	if unix.Fstat(int(f.file.Fd()), &before) != nil || before.Size != f.size || before.Nlink != f.links || before.Mode&07777 != f.mode {
+	if unix.Fstat(int(f.file.Fd()), &before) != nil || before.Size != f.size || uint64(before.Nlink) != f.links || before.Mode&07777 != f.mode {
 		return errAcquisitionHeld
 	}
 	key := rssDigestKey{f.id, expected}
