@@ -68,7 +68,8 @@ func locatorEligibilitySQL(version int, episode, podcast string) string {
 }
 
 // Called only for a unique independently corroborated current item, in the
-// transaction accepting that snapshot (or rechecking its exact quiet scope).
+// transaction accepting that snapshot, rechecking its exact quiet scope,
+// or separately proving an unchanged accepted locator in a capacity rejection.
 func recordLocatorRevalidation(ctx context.Context, tx *sql.Tx, m matchedEpisode, ep EpisodeEntry, source, generation int64) error {
 	if _, e := tx.ExecContext(ctx, `INSERT INTO locator_revalidations SELECT e.episode_id,?,?,? FROM episodes e WHERE e.episode_id=? AND e.locator_history_unknown=1 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) ON CONFLICT(episode_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,locator=excluded.locator WHERE source_generation!=excluded.source_generation OR generation!=excluded.generation OR locator!=excluded.locator`, source, generation, ep.EnclosureURL, m.id); e != nil {
 		return e

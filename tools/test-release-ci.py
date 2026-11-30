@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +14,9 @@ HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("prepare", HERE / "prepare-release.py")
 p = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(p)
+race_spec = importlib.util.spec_from_file_location("race_shard", HERE / "race-shard.py")
+race = importlib.util.module_from_spec(race_spec)
+race_spec.loader.exec_module(race)
 REV = "1" * 40
 TAG = "v1.2.3"
 INDEX = "sha256:" + hashlib.sha256(b"synthetic index").hexdigest()
@@ -73,6 +77,34 @@ class Admission(unittest.TestCase):
         jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in sorted(p.JOBS)]
         p.validate_jobs({"jobs": jobs, "total_count": len(jobs)})
         for entries in (jobs[:-1], jobs + jobs[:1], [dict(jobs[0], conclusion="skipped")] + jobs[1:]):
+            with self.assertRaises(p.PreflightError):
+                p.validate_jobs({"jobs": entries, "total_count": len(entries)})
+
+    def test_race_inventory_and_release_gate(self):
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        matrix = re.search(r"^\s*shard: \[([0-9, ]+)\]$", workflow, re.M)
+        self.assertIsNotNone(matrix)
+        indices = [int(i) for i in matrix.group(1).split(",")]
+        self.assertEqual(indices, list(range(len(indices))))
+        self.assertIn(f'tools/race-shard.py "$SHARD" {len(indices)}', workflow)
+        self.assertEqual(p.RACE_JOBS, {f"race ({i})" for i in indices})
+        tests = sorted([("synthetic/package", name) for name in race.COST] +
+                       [("synthetic/package", f"TestNew{i}") for i in range(100)])
+        shards = race.partition(tests, len(indices))
+        self.assertEqual(sorted(t for shard in shards for t in shard), tests)
+        self.assertEqual(shards, race.partition(list(reversed(tests)), len(indices)))
+        # The three most expensive tests must not be assigned to one worker.
+        heavy = sorted(tests, key=lambda t: -race.cost(t))[:3]
+        self.assertEqual(len({i for i, shard in enumerate(shards)
+                              for t in heavy if t in shard}), len(heavy))
+        jobs = [{"name": name, "status": "completed", "conclusion": "success"}
+                for name in sorted(p.JOBS)]
+        for name in p.RACE_JOBS:
+            entries = [job for job in jobs if job["name"] != name]
+            with self.assertRaises(p.PreflightError):
+                p.validate_jobs({"jobs": entries, "total_count": len(entries)})
+            entries = [dict(job, conclusion="failure") if job["name"] == name else job
+                       for job in jobs]
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)})
 

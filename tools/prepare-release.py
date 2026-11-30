@@ -16,7 +16,8 @@ import zipfile
 REPO = "Certain1989/PodCairn"
 REPO_ID = 1476064868
 WORKFLOW = ".github/workflows/validate.yaml"
-JOBS = {"source-check", "check", "candidate", *(f"race ({i})" for i in range(4)),
+RACE_JOBS = {f"race ({i})" for i in range(8)}
+JOBS = {"source-check", "check", "candidate", *RACE_JOBS,
         *(f"{kind} ({runner}, {arch})" for kind in ("qualification", "image-smoke")
           for runner, arch in (("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")))}
 LIMIT = 64 * 1024 * 1024
@@ -81,6 +82,8 @@ def validate_jobs(payload):
     require(payload["total_count"] == len(jobs) and len(jobs) <= 100, "incomplete job inventory")
     names = [j["name"] for j in jobs]
     require(len(names) == len(set(names)) and JOBS <= set(names), "missing or duplicate qualification job")
+    require({name for name in names if name.startswith("race (")} == RACE_JOBS,
+            "race qualification inventory changed")
     require(all(j["status"] == "completed" and j["conclusion"] == "success"
                 for j in jobs if j["name"] in JOBS), "required qualification job not successful")
 

@@ -11,6 +11,38 @@ from collections import defaultdict
 TEST_NAME = re.compile(r"(?:Test|Example|Fuzz)\w*\Z")
 BENCH_NAME = re.compile(r"Benchmark\w*\Z")
 
+# Rounded durations of costly top-level tests on native race CI. These
+# are scheduling estimates only; every discovered test (including unknown
+# new names) is required, with no change to the package timeout. Keep the
+# slow process-interruption and capacity tests on different workers.
+COST = {
+    "TestAcquisitionPrepublicationFaultAndKill": 210,
+    "TestMediaProtectionDurableRecovery": 110,
+    "TestPassthroughReplacementRecovery": 85,
+    "TestFullIdentityCapacityKnownWork": 80,
+    "TestMissingRepairRestarts": 40,
+    "TestCapacityLimitedConflictRecovery": 40,
+    "TestCapacityNeutralIdentitySnapshot": 35,
+    "TestRepairRawRemovalUncertainEvidence": 35,
+    "TestUpstreamReplacementRecovery": 30,
+    "TestCorruptCodecConfigurationNative": 25,
+    "TestAcquisitionPublicationRestarts": 25,
+    "TestRepairCancellationRestartEvidence": 25,
+    "TestRSSPlayableArchiveTLSLifecycle": 20,
+    "TestMediaProtectionInterruptedBackupRestore": 20,
+    "TestDeletionInterruptionRecovery": 20,
+    "TestMissingRepairRefusesChangedEvidence": 20,
+    "TestRSSRetainsEffectiveMediaProtection": 20,
+    "TestRSSSlowTLSStreamDeadlineAndDisconnect": 20,
+    "TestCopiedRepairJournalAllowsCatalogueOnlyUpgrade": 20,
+    "TestMissingRepairPreviewInterruptions": 20,
+    "TestUpgradeUnknownScratchScoped": 20,
+}
+
+
+def cost(test):
+    return COST.get(test[1], 5)
+
 
 def discover():
     # Use the race-instrumented test binaries themselves, so Go's build tags,
@@ -45,9 +77,15 @@ def discover():
 def partition(tests, count):
     if not 1 <= count <= len(tests):
         raise ValueError("invalid shard count")
-    shards = [tests[i::count] for i in range(count)]
+    shards = [[] for _ in range(count)]
+    loads = [0] * count
+    for test in sorted(tests, key=lambda test: (-cost(test), test)):
+        i = min(range(count), key=lambda i: (loads[i], i))
+        shards[i].append(test)
+        loads[i] += cost(test)
+    shards = [sorted(shard) for shard in shards]
     combined = [test for shard in shards for test in shard]
-    if len(combined) != len(tests) or sorted(combined) != tests:
+    if not all(shards) or len(combined) != len(tests) or sorted(combined) != sorted(tests):
         raise ValueError("race shards do not exactly cover inventory")
     return shards
 
@@ -89,7 +127,7 @@ def main():
     shards = partition(inventory, args.count)
     selected = shards[args.shard]
     print(f"Race inventory: {len(inventory)} tests; shard {args.shard + 1}/{args.count}: "
-          f"{len(selected)} tests", flush=True)
+          f"{len(selected)} tests; estimated cost {sum(map(cost, selected))}s", flush=True)
     packages = defaultdict(list)
     for package, name in selected:
         print(f"{package} {name}", flush=True)

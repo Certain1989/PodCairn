@@ -115,6 +115,15 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 			if conflict || m.errorCode != "" || m.phase != "pending" && m.phase != "archived" {
 				continue
 			}
+			// The same independently corroborated exact current locator can
+			// satisfy the legacy locator-history restriction. Do not clear
+			// that flag or the conservative metadata policy, or grant a proof
+			// for an episode with an in-flight intent. The accepted generation
+			// is unchanged, and capacity eligibility still requires this
+			// snapshot's separately retained current proof.
+			if e = recordLocatorRevalidation(ctx, tx, m, ep, p.source, p.generation); e != nil {
+				return e
+			}
 			proofs[m.id] = ep.EnclosureURL
 		}
 		rows, e := tx.QueryContext(ctx, `SELECT episode_id FROM capacity_revalidations WHERE podcast_id=?`, podcast)

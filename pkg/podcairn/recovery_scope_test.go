@@ -85,6 +85,9 @@ func TestCapacityLimitedConflictRecovery(t *testing.T) {
 		if _, e := tx.Exec(`UPDATE episodes SET phase='skipped' WHERE guid=?`, c.GUID); e != nil {
 			return e
 		}
+		if _, e := tx.Exec(`UPDATE episodes SET locator_history_unknown=1 WHERE guid IN (?,?)`, b.GUID, c.GUID); e != nil {
+			return e
+		}
 		_, e := tx.Exec(`WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<?) INSERT INTO identity_overflow SELECT ?,printf('%064x',x),printf('%064x',x),'','',0,0,0,1 FROM seq`, maxCompactIdentities, testPodcastID)
 		return e
 	}))
@@ -109,6 +112,7 @@ func TestCapacityLimitedConflictRecovery(t *testing.T) {
 	if code, _, _ := check(b.GUID); code != "identity-conflict" {
 		t.Fatal(code)
 	}
+	catalogueCount(t, r.catalogue, "locator_revalidations", 0)
 	b.Description = "unaccepted descriptive change"
 	for range 2 {
 		if e := mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, feedWith(x, z, a, b, c)); !errors.Is(e, errIdentityCapacity) {
@@ -122,6 +126,23 @@ func TestCapacityLimitedConflictRecovery(t *testing.T) {
 		t.Fatalf("skip changed: %q %q", code, phase)
 	}
 	catalogueCount(t, r.catalogue, "capacity_revalidations", 2)
+	catalogueCount(t, r.catalogue, "locator_revalidations", 1)
+	var unknown bool
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT locator_history_unknown FROM episodes WHERE guid=?`, b.GUID).Scan(&unknown)
+	}))
+	if !unknown {
+		t.Fatal("historical locator restriction erased")
+	}
+	var restricted bool
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var e error
+		restricted, e = contextRestricted(ctx, q, testPodcastID)
+		return e
+	}))
+	if !restricted {
+		t.Fatal("historical privacy restriction erased")
+	}
 	catalogueCount(t, r.catalogue, "identity_overflow", maxCompactIdentities)
 	catalogueCount(t, r.catalogue, "episodes", 3)
 	after := control()

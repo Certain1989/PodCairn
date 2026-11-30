@@ -666,8 +666,10 @@ An exact existing backup may be reused after interruption; a conflicting or
 incomplete backup is preserved and startup refuses. Native and already
 restricted copied journals retain their records through migration. Native
 journals without current physical proof remain restricted until the upgraded
-writer can verify their original authority. Unrecorded private staging/recovery
-evidence still blocks the upgrade; preserve the data and resolve the obstruction first.
+writer can verify their original authority. Stable unknown staging entries are
+retained as scoped reservations (including newly inventoried names); neither
+migration nor recovery adopts or removes them. The reserved recovery directory
+is left untouched. Unsafe or unstable archive roots still block the upgrade.
 Check startup diagnostics and disk space if the upgrade fails. Do not run an
 older writer against an upgraded catalogue. Before any new writes, rollback requires
 a stopped writer and the verified pre-upgrade database with the matching media tree.

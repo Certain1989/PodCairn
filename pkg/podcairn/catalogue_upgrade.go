@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -166,16 +167,19 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 }
 
 type upgradeJournalRestrictions struct {
-	intents   []acquisitionIntent
-	deletions []deletionPlan
+	intents         []acquisitionIntent
+	deletions       []deletionPlan
+	unknownScratch  []string
+	resolvedScratch []string
 }
 
 // Catalogue-only migration never grants physical authority. Native journals
 // that cannot currently prove their topology must enter the new recovery
 // engine restricted; a copied or already held journal keeps its restriction.
-// This preflight is read-only and allows only recorded scratch names.
+// This preflight is read-only. Unknown scratch is evidence, not authority;
+// catalogue-only migration may preserve it and reserve newly observed names.
 func upgradeJournalAllowance(ctx context.Context, r *archiveRoots, restricted *upgradeJournalRestrictions) (bool, error) {
-	var ids, deletions []string
+	var ids, deletions, recorded []string
 	err := r.catalogue.read(ctx, func(q *sql.Conn) error {
 		collect := func(query string, dst *[]string) error {
 			rows, e := q.QueryContext(ctx, query, maxDirectoryEntries+1)
@@ -198,6 +202,9 @@ func upgradeJournalAllowance(ctx context.Context, r *archiveRoots, restricted *u
 		if e := collect(`SELECT txn_id FROM intents LIMIT ?`, &ids); e != nil {
 			return e
 		}
+		if e := collect(`SELECT basename FROM staging_holds LIMIT ?`, &recorded); e != nil {
+			return e
+		}
 		if r.catalogue.version >= 3 {
 			return collect(`SELECT podcast_id FROM deletion_intents LIMIT ?`, &deletions)
 		}
@@ -207,6 +214,10 @@ func upgradeJournalAllowance(ctx context.Context, r *archiveRoots, restricted *u
 		return false, err
 	}
 	allowed := make(map[string]bool)
+	held := make(map[string]bool, len(recorded))
+	for _, name := range recorded {
+		held[name] = true
+	}
 	var before, after unix.Stat_t
 	if unix.Fstat(int(r.staging.Fd()), &before) != nil {
 		return false, nil
@@ -262,9 +273,9 @@ func upgradeJournalAllowance(ctx context.Context, r *archiveRoots, restricted *u
 			restricted.deletions = append(restricted.deletions, p)
 		}
 	}
-	// Every actual scratch name must be recorded by a journal. Unknown
-	// scratch and recovery contents remain strict refusals. Restricted
-	// journals grant no physical authority; no file changes in migration.
+	// Inventory scratch without opening or adopting unknown occupants.
+	// Known journals retain their physical proof requirements; unknown
+	// names are merely reservations and cannot confer ownership.
 	d, e := openChildDir(r.private, archiveStaging)
 	if e != nil {
 		return false, nil
@@ -277,20 +288,35 @@ func upgradeJournalAllowance(ctx context.Context, r *archiveRoots, restricted *u
 	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
 		return false, nil
 	}
+	present := make(map[string]bool, len(entries))
 	for _, entry := range entries {
-		if !allowed[entry.Name()] || !entry.Type().IsRegular() {
+		name := entry.Name()
+		if !safeComponent(name) || !utf8.ValidString(name) || ctx.Err() != nil {
 			return false, nil
+		}
+		present[name] = true
+		if (!allowed[name] || !entry.Type().IsRegular()) && !held[name] {
+			restricted.unknownScratch = append(restricted.unknownScratch, name)
 		}
 	}
 	if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
 		return false, nil
+	}
+	if len(recorded)+len(restricted.unknownScratch) > maxDirectoryEntries {
+		for _, name := range recorded {
+			if !present[name] {
+				restricted.resolvedScratch = append(restricted.resolvedScratch, name)
+			}
+		}
 	}
 	recovery, e := openChildDir(r.private, archiveRecovery)
 	if e != nil {
 		return false, nil
 	}
 	defer recovery.Close()
-	return unix.Fstat(int(recovery.Fd()), &before) == nil && emptyDir(recovery) && unix.Fstat(int(recovery.Fd()), &after) == nil && statStable(before, after) && ctx.Err() == nil, nil
+	// The reserved recovery directory has no publication or replay path.
+	// Keep its contents untouched, but require the original trusted directory.
+	return unix.Fstat(int(r.recovery.Fd()), &before) == nil && unix.Fstat(int(recovery.Fd()), &after) == nil && statStable(before, after) && ctx.Err() == nil, nil
 }
 
 func proveUpgradeAcquisition(ctx context.Context, r *archiveRoots, v acquisitionIntent) bool {
@@ -464,6 +490,18 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		// First prove preservation of every old row above. Then restrict only
 		// previously unheld journals whose current physical proof failed.
 		// Their original phase, identities, digest and approval are untouched.
+		// Only after proving old rows were preserved, reconcile bounded
+		// namespace reservations; no physical operation is authorized.
+		for _, name := range restricted.resolvedScratch {
+			if _, e := tx.ExecContext(ctx, `DELETE FROM staging_holds WHERE basename=?`, name); e != nil {
+				return e
+			}
+		}
+		for _, name := range restricted.unknownScratch {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO staging_holds VALUES(?,'unknown-scratch') ON CONFLICT DO NOTHING`, name); e != nil {
+				return e
+			}
+		}
 		for _, v := range restricted.intents {
 			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason='reconciliation-incomplete' WHERE txn_id=? AND kind=? AND phase=? AND held_reason IS NULL`, v.id, v.kind, v.phase)); e != nil {
 				return e
