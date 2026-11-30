@@ -831,8 +831,12 @@ func (p *mp4Inspector) items(b []byte) error {
 			typ := mp4U32(v.data)
 			d := v.data[8:]
 			switch a.kind {
-			case "\xa9nam", "\xa9ART", "aART", "\xa9alb", "\xa9day", "\xa9gen", "\xa9too", "\xa9wrt", "\xa9cmt", "desc", "ldes", "cprt", "\xa9grp", "\xa9lyr", "\xa9pub", "\xa9cpy", "catg", "keyw":
+			case "\xa9nam", "\xa9ART", "aART", "\xa9alb", "\xa9day", "\xa9gen", "\xa9too", "\xa9wrt", "cprt", "\xa9grp", "\xa9pub", "\xa9cpy", "catg", "keyw", "tvsh", "tven", "tvnn":
 				if typ != 1 || !p.meta.text(string(d)) {
+					return errMediaHeld
+				}
+			case "\xa9cmt", "desc", "ldes", "\xa9lyr":
+				if typ != 1 || !p.meta.notes(string(d)) {
 					return errMediaHeld
 				}
 			case "covr":

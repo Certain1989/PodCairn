@@ -249,6 +249,11 @@ func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 	s := newScheduler(ctx, &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()})
 	p := s.startPollV2()
 	budget := p.budget
+	// The paused entry has a bounded local reconciliation turn, but may
+	// consume neither an upstream request nor the active-feed budget.
+	if done := s.stepPollV2(p); done || len(fetched) != 0 || p.budget != budget || budget.attempts != 0 || s.cursor != 1 {
+		t.Fatal("paused entry consumed the feed budget or skipped its cursor")
+	}
 	for i := 1; i <= 25; i++ {
 		done := s.stepPollV2(p)
 		if len(fetched) != i || p.budget != budget || budget.attempts != i || done != (i == 25) {
@@ -264,5 +269,49 @@ func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 	s.stepPollV2(next)
 	if len(fetched) != 26 || fetched[25] != m.FeedURL {
 		t.Fatal("next poll did not resume at first unvisited entry")
+	}
+}
+
+func TestPausedAndRetiredNamespaceRecovery(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		t.Run(fmt.Sprint("retired=", retired), func(t *testing.T) {
+			ctx := context.Background()
+			r, _, media := syntheticArchive(t)
+			raw := nativeIngestFixture(t, r, media, 1)
+			job, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), job))
+			catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool {
+				m.Paused, m.Retired = true, retired
+				return true
+			}))
+			g := newRSSNativeTLS(t, r)
+			g.action(t, "/distribution", "enable", "", 303)
+			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+			g.action(t, path, "enable", "", 303)
+			cred := g.action(t, path, "create", "", 200)
+			g.feed(t, testPodcastID, cred, 1)
+			var requests int
+			client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+				requests++
+				return nil, errors.New("unexpected upstream request")
+			})
+			s := newScheduler(ctx, &App{Roots: r, Client: client, Heartbeat: NewPollHeartbeat()})
+			alias := filepath.Join(media, "EXAMPLE")
+			catMust(t, os.Mkdir(alias, 0750))
+			s.pollV2()
+			code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+			if code != 401 {
+				t.Fatalf("ambiguous namespace admitted: %d", code)
+			}
+			catMust(t, os.Remove(alias))
+			s.pollV2()
+			g.feed(t, testPodcastID, cred, 1)
+			m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			if !m.Paused || m.Retired != retired || m.Invalid || requests != 0 {
+				t.Fatal("local reconciliation changed scheduling or did not recover")
+			}
+		})
 	}
 }

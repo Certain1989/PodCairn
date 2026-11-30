@@ -19,6 +19,7 @@ type passthroughMetadata struct {
 	bytes    int64
 	pixels   int64
 	pictures int
+	chapters map[int]chapterComment
 }
 
 func (p *passthroughMetadata) budget(n int) error {
@@ -35,7 +36,11 @@ func (p *passthroughMetadata) comment(key, value string) error {
 	if len(key) > 64 || !p.text(key) {
 		return errMediaHeld
 	}
-	switch strings.ToUpper(key) {
+	upper := strings.ToUpper(key)
+	if strings.HasPrefix(upper, "CHAPTER") {
+		return p.chapterComment(upper, value)
+	}
+	switch upper {
 	case "METADATA_BLOCK_PICTURE":
 		if len(value) > base64.StdEncoding.EncodedLen(maxTagBytes) {
 			return errMediaHeld
@@ -45,7 +50,12 @@ func (p *passthroughMetadata) comment(key, value string) error {
 			return errMediaHeld
 		}
 		return p.flacPicture(raw)
-	case "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "DATE", "TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "DISCNUMBER", "DISCTOTAL", "TOTALDISCS", "GENRE", "COMPOSER", "PERFORMER", "DESCRIPTION", "COMMENT", "COPYRIGHT", "LICENSE", "ENCODER", "ENCODED-BY", "PUBLISHER", "ORGANIZATION", "LANGUAGE", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK":
+	case "DESCRIPTION", "COMMENT":
+		if !p.notes(value) {
+			return errMediaHeld
+		}
+		return nil
+	case "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "DATE", "TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "DISCNUMBER", "DISCTOTAL", "TOTALDISCS", "GENRE", "COMPOSER", "PERFORMER", "COPYRIGHT", "LICENSE", "ENCODER", "ENCODED-BY", "PUBLISHER", "ORGANIZATION", "LANGUAGE", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK":
 	default:
 		return errMediaHeld
 	}

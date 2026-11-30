@@ -134,6 +134,13 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 		if e != nil {
 			return e
 		}
+		if r.catalogue.version >= 4 {
+			var pending bool
+			if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artwork_intents WHERE podcast_id=?)`, id).Scan(&pending); e != nil {
+				return e
+			}
+			eligible = eligible && !pending
+		}
 		if !eligible || owned != expectedOwned {
 			return errSettings
 		}

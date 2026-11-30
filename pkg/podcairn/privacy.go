@@ -102,6 +102,7 @@ func decodedForms(s string) []string {
 // rendered episode. Never retain an incomplete context after a bound is hit.
 func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	meta.privateMetadata = nil
+	meta.privateNoteURLs = nil
 	meta.metadataClassified = false
 	meta.metadataAttempted = true
 	if idx == nil || meta.MetadataHistoryUnknown || idx.MetadataHistoryUnknown {
@@ -109,6 +110,7 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	}
 	total := 0
 	seen := map[string]bool{}
+	noteURLs := map[string]bool{}
 	rawSeen := map[string]bool{} // true means processed with GUID protection
 	rawBytes := 0
 	inputLimit, byteLimit := redactionInputLimits(meta.descriptiveMetadata)
@@ -157,6 +159,9 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 		// when signed. Non-URL GUIDs remain protected, except ordinary numeric
 		// identifiers in descriptive mode. Never deliberately copy a GUID.
 		webURL := err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http")
+		if webURL {
+			noteURLs[noteURLKey(u)] = true
+		}
 		if (!meta.descriptiveMetadata || !webURL && !(guid && len(raw) < 16 && decimalIdentifier(raw))) && !add(raw) {
 			return false
 		}
@@ -224,6 +229,7 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	for v := range seen {
 		meta.privateMetadata = append(meta.privateMetadata, v)
 	}
+	meta.privateNoteURLs = noteURLs
 	meta.metadataClassified = true
 }
 

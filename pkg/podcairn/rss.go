@@ -58,19 +58,22 @@ type rssDigestKey struct {
 }
 
 type rssDelivery struct {
-	ctx      context.Context
-	roots    *archiveRoots
-	origin   string
-	requests chan struct{}
-	streams  chan struct{}
-	limiter  authGate
-	mu       sync.Mutex
-	verified map[rssDigestKey]unix.Stat_t
-	partial  map[rssDigestKey]*rssDigestProgress
+	ctx          context.Context
+	roots        *archiveRoots
+	origin       string
+	requests     chan struct{}
+	streams      chan struct{}
+	limiter      authGate
+	mu           sync.Mutex
+	verified     map[rssDigestKey]unix.Stat_t
+	partial      map[rssDigestKey]*rssDigestProgress
+	proofs       map[rssProofKey]rssProofEvidence
+	proofBusy    map[rssProofKey]bool
+	proofWorkers int
 }
 
 func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rssDelivery {
-	return &rssDelivery{ctx: ctx, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, verified: make(map[rssDigestKey]unix.Stat_t), partial: make(map[rssDigestKey]*rssDigestProgress)}
+	return &rssDelivery{ctx: ctx, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, verified: make(map[rssDigestKey]unix.Stat_t), partial: make(map[rssDigestKey]*rssDigestProgress), proofs: make(map[rssProofKey]rssProofEvidence), proofBusy: make(map[rssProofKey]bool)}
 }
 func rssVerifier(salt, secret string) string {
 	return catalogueDigest([]byte("podcairn/archive-read/v1\x00" + salt + "\x00" + secret))
@@ -246,7 +249,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	}
 	if item.restricted {
 		proofCtx, stop := context.WithTimeout(ctx, 25*time.Second)
-		allowed, proofErr := genericArchiveProof(proofCtx, f, item)
+		allowed, proofErr := d.archiveProof(proofCtx, f, item)
 		stop()
 		if proofErr != nil {
 			http.Error(w, "archive unavailable", 503)
@@ -355,7 +358,7 @@ func (d *rssDelivery) cover(ctx context.Context, podcast string) (rssFile, error
 		if meta.MetadataContextRestricted {
 			return sql.ErrNoRows
 		}
-		return c.QueryRowContext(ctx, `SELECT p.folder_name,n.exact_name,a.sha256,a.size FROM podcasts p JOIN path_claims n ON n.podcast_id=p.podcast_id AND n.reason='sidecar' JOIN artwork_evidence a ON a.podcast_id=n.podcast_id AND a.claim_key=n.claim_key WHERE p.podcast_id=? AND n.exact_name=? AND `+rssScopeSQL+` AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=n.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key))`, podcast, coverFilename).Scan(&f.folder, &f.name, &f.hash, &f.size)
+		return c.QueryRowContext(ctx, `SELECT p.folder_name,n.exact_name,a.sha256,a.size FROM podcasts p JOIN path_claims n ON n.podcast_id=p.podcast_id AND n.reason='sidecar' JOIN artwork_evidence a ON a.podcast_id=n.podcast_id AND a.claim_key=n.claim_key WHERE p.podcast_id=? AND n.exact_name=? AND `+rssScopeSQL+` AND NOT EXISTS(SELECT 1 FROM artwork_intents i WHERE i.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=n.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key))`, podcast, coverFilename).Scan(&f.folder, &f.name, &f.hash, &f.size)
 	})
 	return f, e
 }
@@ -650,7 +653,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 		}
 		e = d.verify(ctx, f, item.hash)
 		if e == nil && item.restricted {
-			allowed, proofErr := genericArchiveProof(ctx, f, item)
+			allowed, proofErr := d.archiveProof(ctx, f, item)
 			if proofErr != nil {
 				f.close()
 				http.Error(w, "archive feed qualification incomplete", 503)

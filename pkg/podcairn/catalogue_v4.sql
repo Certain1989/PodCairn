@@ -179,3 +179,22 @@ CREATE TABLE capacity_revalidations (
  locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192)
 ) STRICT;
 CREATE INDEX capacity_revalidations_scope ON capacity_revalidations(podcast_id);
+
+-- Artwork reserves its name before publication. A claim alone is not evidence
+-- that a file is available; evidence and published_cleanup commit together.
+CREATE TABLE artwork_intents (
+    podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id),
+    claim_key TEXT NOT NULL CHECK(claim_key='cover.jpg'),
+    staged_basename TEXT NOT NULL UNIQUE CHECK(length(staged_basename)=38 AND substr(staged_basename,1,6)='cover-' AND substr(staged_basename,7) NOT GLOB '*[^0-9a-f]*'),
+    folder_mount TEXT NOT NULL, folder_device TEXT NOT NULL, folder_inode TEXT NOT NULL,
+    stage_mount TEXT, stage_device TEXT, stage_inode TEXT,
+    source_generation INTEGER NOT NULL CHECK(source_generation>=0),
+    generation INTEGER NOT NULL CHECK(generation>=0),
+    snapshot_sha256 TEXT NOT NULL CHECK(length(snapshot_sha256)=64 AND snapshot_sha256 NOT GLOB '*[^0-9a-f]*'),
+    sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+    size INTEGER NOT NULL CHECK(size>0),
+    phase TEXT NOT NULL CHECK(phase IN ('staging','prepared','cancel_cleanup','published_cleanup')),
+    restored INTEGER NOT NULL DEFAULT 0 CHECK(restored IN (0,1)),
+    FOREIGN KEY(podcast_id,claim_key) REFERENCES path_claims(podcast_id,claim_key),
+    CHECK((stage_inode IS NULL AND stage_mount IS NULL AND stage_device IS NULL AND phase='staging') OR (stage_inode IS NOT NULL AND stage_mount IS NOT NULL AND stage_device IS NOT NULL))
+) STRICT;

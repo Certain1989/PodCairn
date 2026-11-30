@@ -447,6 +447,9 @@ func (s *legacyScheduler) startPollV2() *nativePollPass {
 	if e := inventoryRootClaims(s.ctx, r); e != nil {
 		slog.Warn("root inventory incomplete", "reason", failureReason(e))
 	}
+	ctx, cancel = context.WithTimeout(s.ctx, verificationTimeout)
+	s.retryArtworkIntent(ctx)
+	cancel()
 	if e := recoverStagingInventory(s.ctx, r); e != nil {
 		slog.Warn("staging inventory incomplete", "reason", failureReason(e))
 	} else {
@@ -519,12 +522,28 @@ func (s *legacyScheduler) stepPollV2(p *nativePollPass) bool {
 		p.pos++
 		s.cursor = (p.start + p.pos) % len(p.ids)
 		m, e := loadCatalogueMeta(s.ctx, r.catalogue, id)
-		if e != nil || m.Deleting || m.Paused {
+		if e != nil || m.Deleting {
 			delete(s.mediaReady, id)
 			continue
 		}
-		if s.retryBlocked(id, "feed", s.retryNow()) {
-			continue
+		// Local ownership evidence is independent of permission to poll the
+		// publisher. A paused/retired or backed-off subscription still needs
+		// reconciliation after a physical namespace obstruction disappears.
+		backedOff := s.retryBlocked(id, "feed", s.retryNow())
+		if m.Paused || backedOff {
+			if m.Paused {
+				delete(s.mediaReady, id)
+			}
+			if unlock, ok := tryLockPodcast(id); ok {
+				ctx, cancel := context.WithTimeout(s.ctx, verificationTimeout)
+				e = inventoryPodcastClaims(ctx, r, id)
+				cancel()
+				unlock()
+				if e != nil {
+					slog.Warn("local inventory incomplete", "reason", failureReason(e), "podcast", publicID(id))
+				}
+			}
+			return p.pos == len(p.ids) || p.attempted == 25
 		}
 		p.attempted++
 		if s.refreshV2(id, p.budget, nil) {
@@ -774,6 +793,8 @@ func catalogueFolder(ctx context.Context, c *catalogue, id string) (string, erro
 }
 func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, error) {
 	var owned bool
+	var hash string
+	var size int64
 	if e := r.catalogue.read(ctx, func(c *sql.Conn) error {
 		meta, e := catalogueMeta(ctx, c, id)
 		if e != nil {
@@ -785,6 +806,10 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 		if meta.MetadataHistoryUnknown || meta.MetadataContextRestricted {
 			return errCover
 		}
+		if r.catalogue.version >= 4 {
+			owned = true
+			return c.QueryRowContext(ctx, `SELECT a.sha256,a.size FROM path_claims p JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE p.podcast_id=?1 AND p.exact_name=?2 AND p.reason='sidecar' AND NOT EXISTS(SELECT 1 FROM artwork_intents i WHERE i.podcast_id=p.podcast_id)`, id, coverFilename).Scan(&hash, &size)
+		}
 		return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM path_claims WHERE podcast_id=? AND exact_name=? AND reason='sidecar')`, id, coverFilename).Scan(&owned)
 	}); e != nil || !owned {
 		return nil, errCover
@@ -793,11 +818,33 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 	if e != nil {
 		return nil, e
 	}
+	if e = checkFolderName(ctx, r.media, folder); e != nil {
+		return nil, errCover
+	}
 	dir, e := openChildDir(r.media, folder)
 	if e != nil {
 		return nil, e
 	}
 	defer dir.Close()
+	if r.catalogue.version >= 4 {
+		if e = checkFinalNames(ctx, dir, coverFilename, true); e != nil {
+			return nil, errCover
+		}
+		f, e := inspectIntentFile(dir, coverFilename)
+		if e != nil || f == nil {
+			f.close()
+			return nil, errCover
+		}
+		defer f.close()
+		if f.links != 1 || f.size != size || size <= 0 || size > maxCoverBytes {
+			return nil, errCover
+		}
+		data, e := readBounded(f.file, maxCoverBytes)
+		if e != nil || int64(len(data)) != size || catalogueDigest(data) != hash {
+			return nil, errCover
+		}
+		return safeCover(data)
+	}
 	data, e := readRegularAt(dir, coverFilename, maxCoverBytes)
 	if e != nil {
 		return nil, e

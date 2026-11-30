@@ -143,6 +143,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	var preskip uint16
 	var vorbis *vorbisSetup
 	var channels uint32
+	var sampleRate uint64
 	var small, large uint64
 	var packet []byte
 	packets := 0
@@ -233,12 +234,14 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 						return mediaGeneric, errMediaHeld
 					}
 					family = mediaOpus
+					sampleRate = 48000
 					preskip = binary.LittleEndian.Uint16(packet[10:12])
 				case bytes.HasPrefix(packet, []byte("\x01vorbis")):
 					if len(packet) != 30 || binary.LittleEndian.Uint32(packet[7:11]) != 0 || packet[11] == 0 || packet[11] > 8 || binary.LittleEndian.Uint32(packet[12:16]) == 0 || packet[28]&15 < 6 || packet[28]>>4 > 13 || packet[28]&15 > packet[28]>>4 || packet[29] != 1 {
 						return mediaGeneric, errMediaHeld
 					}
 					family = mediaVorbis
+					sampleRate = uint64(binary.LittleEndian.Uint32(packet[12:16]))
 					channels = uint32(packet[11])
 					small, large = uint64(1)<<uint(packet[28]&15), uint64(1)<<uint(packet[28]>>4)
 				default:
@@ -338,6 +341,12 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	}
 	if !eos || continued || audioPackets == 0 {
 		return mediaGeneric, errMediaHeld
+	}
+	if family == mediaOpus {
+		lastGranule -= uint64(preskip)
+	}
+	if e := p.validateChapters(lastGranule, sampleRate); e != nil {
+		return mediaGeneric, e
 	}
 	return family, nil
 }

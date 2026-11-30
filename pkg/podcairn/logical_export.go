@@ -21,7 +21,7 @@ func catalogueLogicalTables(version int) []string {
 		tables = append(tables, "artwork_evidence", "deletion_intents", "deletion_files")
 	}
 	if version >= 4 {
-		tables = append(tables, "rss_global", "rss_podcasts", "rss_grants", "media_context_restrictions", "requalification_retry", "upstream_retry", "identity_overflow", "locator_revalidations", "feed_capacity_limits", "capacity_revalidations")
+		tables = append(tables, "artwork_intents", "rss_global", "rss_podcasts", "rss_grants", "media_context_restrictions", "requalification_retry", "upstream_retry", "identity_overflow", "locator_revalidations", "feed_capacity_limits", "capacity_revalidations")
 	}
 	return tables
 }

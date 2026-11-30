@@ -68,9 +68,10 @@ type PodcastMeta struct {
 	LastModified string `json:"last_modified,omitzero"`
 
 	// Slug is the directory name, derived from Title. Not stored in JSON.
-	Slug                string   `json:"-"`
-	descriptiveMetadata bool     // native default; legacy remains conservative
-	privateMetadata     []string // bounded, ephemeral redaction context; nil means unclassified
+	Slug                string          `json:"-"`
+	descriptiveMetadata bool            // native default; legacy remains conservative
+	privateNoteURLs     map[string]bool // known source URL host/path; never serialized
+	privateMetadata     []string        // bounded, ephemeral redaction context; nil means unclassified
 	metadataClassified  bool
 	metadataAttempted   bool
 	Invalid             bool `json:"-"`

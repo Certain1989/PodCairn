@@ -204,7 +204,7 @@ func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta)
 	if frames == 0 || stream.total != 0 && total != stream.total || seekIndex != len(seeks) {
 		return errMediaHeld
 	}
-	return nil
+	return p.validateChapters(total, uint64(stream.rate))
 }
 
 var flacCRC8Table = func() [256]byte {

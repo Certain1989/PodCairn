@@ -59,6 +59,11 @@ func currentArtwork(ctx context.Context, q catalogueQuery, id string, expected f
 }
 
 func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClient, id string, budget *passBudget) (done bool, result error) {
+	if r.catalogue.version >= 4 {
+		if e := finishArtwork(ctx, r, id, nil); e != nil {
+			return false, e
+		}
+	}
 	var scope feedControl
 	e := r.catalogue.read(ctx, func(c *sql.Conn) error {
 		var e error
@@ -162,6 +167,9 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	data, e = safeCover(data)
 	if e != nil {
 		return false, e
+	}
+	if r.catalogue.version >= 4 {
+		return acquireArtworkV4(ctx, r, id, folder, target, scope, data, nil)
 	}
 	name, e := randomName("cover-")
 	if e != nil {

@@ -412,6 +412,15 @@ func deletionEligibility(ctx context.Context, q catalogueQuery, version int, id 
 	if e != nil {
 		return "", e
 	}
+	if version >= 4 {
+		var pending bool
+		if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artwork_intents WHERE podcast_id=?)`, id).Scan(&pending); e != nil {
+			return "", e
+		}
+		if pending {
+			return "An artwork transaction remains unresolved; reconcile it before deleting.", nil
+		}
+	}
 	switch {
 	case folder:
 		return "Folder ownership is not established; reconcile the archive first.", nil

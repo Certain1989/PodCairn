@@ -74,6 +74,7 @@ type legacyScheduler struct {
 	mediaRound             int
 	deletionRecoveryCursor string
 	journalRecoveryCursor  string
+	artworkRecoveryCursor  string
 	mediaDue               bool
 	// Management readers see only fixed diagnostic categories.
 	mediaState map[string]string
