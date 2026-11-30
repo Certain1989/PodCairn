@@ -158,9 +158,7 @@ func TestRealBrowserForms(t *testing.T) {
 		t.Fatal("browser did not retry and observe durable deletion completion")
 	}
 	catalogueCount(t, app.Roots.catalogue, "podcasts", 1)
-	entries, e := os.ReadDir(filepath.Join(anchorDir(roots.media), deletionFolder))
-	catMust(t, e)
-	if len(entries) != 0 {
-		t.Fatal("confirmed browser deletion retained files")
+	if _, e = os.Lstat(filepath.Join(anchorDir(roots.media), deletionFolder)); !os.IsNotExist(e) {
+		t.Fatal("confirmed deletion retained podcast directory", e)
 	}
 }

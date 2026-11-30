@@ -48,7 +48,7 @@
   <details id="delete-confirmation"><summary>Delete podcast and archived media</summary>
     {{if .CanDelete}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/delete" class="source-change-form">
       <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="owned" value="{{.DownloadedEpisodes}}">{{if not .Meta.Retired}}<input type="hidden" name="mode" value="retire-delete">{{end}}
-      <p><strong>Permanent deletion:</strong> stop acquisition and remove this subscription, {{.DownloadedEpisodes}} archived episodes ({{formatSize .Integrity.Bytes}} recorded episode size), and verified owned artwork. Unexpected, changed or unverified files cause refusal or a hold. Previously removed files cannot be recovered without a backup. The empty directory name remains reserved.</p>
+      <p><strong>Permanent deletion:</strong> stop acquisition and remove this subscription, {{.DownloadedEpisodes}} archived episodes ({{formatSize .Integrity.Bytes}} recorded episode size), and verified owned artwork. Unexpected, changed or unverified files cause refusal or a hold. Previously removed files cannot be recovered without a backup. The empty podcast directory is removed and its name released after successful deletion.</p>
       <div class="source-change-field"><label for="delete-confirm">Type DELETE to confirm</label><input id="delete-confirm" name="confirm" type="text" required autocomplete="off" pattern="DELETE"></div>
       <div class="source-change-actions"><button type="submit" data-variant="danger">Permanently delete podcast and media</button></div>
     </form>{{else}}<p role="status">{{.DeletionBlock}}</p>{{end}}

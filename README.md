@@ -530,7 +530,9 @@ directory before recording progress. Previously approved work can resume in
 bounded passes after restart. Unknown files, aliases, changed identities or
 unresolved intents block deletion; unknown contents are never recursively
 removed. A held deletion requires investigation or restoration from backup.
-The empty directory and reserved name are retained after successful removal.
+After all owned files are removed, PodCairn removes the verified empty
+podcast directory (never recursively), synchronizes the media root, and
+releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 

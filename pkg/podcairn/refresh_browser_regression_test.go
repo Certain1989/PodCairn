@@ -75,9 +75,7 @@ func TestInlineRefreshView(t *testing.T) {
 		t.Fatalf("delete state %s", state.State)
 	}
 	catalogueCount(t, r.catalogue, "podcasts", 1)
-	entries, e := os.ReadDir(filepath.Join(anchorDir(r.media), folder))
-	catMust(t, e)
-	if len(entries) != 0 {
-		t.Fatal("confirmed deletion retained owned media")
+	if _, e = os.Lstat(filepath.Join(anchorDir(r.media), folder)); !os.IsNotExist(e) {
+		t.Fatal("confirmed deletion retained podcast directory", e)
 	}
 }

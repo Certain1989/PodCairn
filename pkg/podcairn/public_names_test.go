@@ -166,10 +166,8 @@ func TestPremiumSubscriptionLifecycle(t *testing.T) {
 	if app.scheduler.jobStatus(p.Jobs[0]) != "complete" {
 		t.Fatal("confirmed deletion failed")
 	}
-	entries, e := os.ReadDir(filepath.Join(media, folder))
-	catMust(t, e)
-	if len(entries) != 0 {
-		t.Fatal("owned files not removed")
+	if _, e = os.Lstat(filepath.Join(media, folder)); !os.IsNotExist(e) {
+		t.Fatal("deleted podcast directory remains", e)
 	}
 	catalogueCount(t, r.catalogue, "podcasts", 1)
 	// The same feed can be deliberately subscribed in conservative mode.

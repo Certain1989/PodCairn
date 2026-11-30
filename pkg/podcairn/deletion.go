@@ -320,22 +320,93 @@ func unlinkDeletionFile(ctx context.Context, r *archiveRoots, d *os.File, p dele
 	}
 	return deletionPhase(ctx, r.catalogue, p, f, "unlinking", "removed")
 }
-func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan) error {
-	d, e := deletionDirectory(ctx, r, p)
+
+// The catalogue phase durably authorizes removal of the verified empty
+// directory. Only in this phase may recovery accept its definite absence.
+// Keep the claim until the parent directory has been synchronized.
+func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan, fault acquisitionFault) error {
+	if p.phase == "files" {
+		d, e := deletionDirectory(ctx, r, p)
+		if e != nil {
+			return e
+		}
+		if !emptyDir(d) {
+			d.Close()
+			return errOccupied
+		}
+		e = d.Sync()
+		d.Close()
+		if e != nil {
+			return errAcquisitionHeld
+		}
+		if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_intents SET phase='catalogue' WHERE podcast_id=? AND phase='files' AND held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_files WHERE podcast_id=? AND phase!='removed')`, p.id, p.id))
+		}); e != nil {
+			return e
+		}
+		p.phase = "catalogue"
+		if e = tripAcquisition(fault, "deletion-folder-ready"); e != nil {
+			return e
+		}
+	}
+	if p.phase != "catalogue" || ctx.Err() != nil {
+		return errAcquisitionHeld
+	}
+	// On restart, the original mount/device must still be known even if
+	// rmdir already succeeded. An alias or replacement is never removed.
+	root, e := directoryIdentity(r.media)
+	if e != nil || root.mount != p.identity.mount || root.device != p.identity.device {
+		return errUnsafePath
+	}
+	present, e := folderNamePresent(ctx, r.media, p.folder)
 	if e != nil {
 		return e
 	}
-	defer d.Close()
-	if !emptyDir(d) {
-		return errOccupied
-	}
-	if d.Sync() != nil {
-		return errAcquisitionHeld
-	}
-	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_intents SET phase='catalogue' WHERE podcast_id=? AND phase='files' AND held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_files WHERE podcast_id=? AND phase!='removed')`, p.id, p.id)); e != nil {
+	if present {
+		d, e := deletionDirectory(ctx, r, p)
+		if e != nil {
 			return e
 		}
+		defer d.Close()
+		if !emptyDir(d) {
+			return errOccupied
+		}
+		if d.Sync() != nil {
+			return errAcquisitionHeld
+		}
+		if e = ctx.Err(); e != nil {
+			return e
+		}
+		// Recheck the name against the open verified inode immediately before
+		// rmdir. AT_REMOVEDIR cannot remove files or nonempty directories.
+		var st unix.Stat_t
+		if e = unix.Fstatat(int(r.media.Fd()), p.folder, &st, unix.AT_SYMLINK_NOFOLLOW); e != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || strconv.FormatUint(uint64(st.Dev), 10) != p.identity.device || strconv.FormatUint(uint64(st.Ino), 10) != p.identity.inode {
+			return errUnsafePath
+		}
+		if e = unix.Unlinkat(int(r.media.Fd()), p.folder, unix.AT_REMOVEDIR); e != nil {
+			return e
+		}
+		if e = tripAcquisition(fault, "deletion-folder-removed"); e != nil {
+			return e
+		}
+	}
+	if r.media.Sync() != nil {
+		return errAcquisitionHeld
+	}
+	if e = tripAcquisition(fault, "deletion-root-synced"); e != nil {
+		return e
+	}
+	// A directory scan checks portable aliases; an exact no-follow lookup
+	// distinguishes definite absence from other failures.
+	present, e = folderNamePresent(ctx, r.media, p.folder)
+	if e != nil {
+		return e
+	}
+	var st unix.Stat_t
+	if present || !errors.Is(unix.Fstatat(int(r.media.Fd()), p.folder, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT) {
+		return errOccupied
+	}
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		for _, q := range []string{
 			`DELETE FROM repair_history WHERE episode_id IN (SELECT episode_id FROM episodes WHERE podcast_id=?)`,
 			`DELETE FROM artwork_evidence WHERE podcast_id=?`, `DELETE FROM path_claims WHERE podcast_id=?`,
@@ -347,8 +418,8 @@ func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan) erro
 				return e
 			}
 		}
-		// Leave the empty physical directory and its name reservation intact.
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE folder_claims SET podcast_id=NULL,reason='unknown' WHERE podcast_id=? AND reason='owned'`, p.id)); e != nil {
+		// The approved directory is absent and its parent synchronized.
+		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=? AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=folder_claims.claim_key) AND EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=folder_claims.podcast_id AND d.phase='catalogue' AND d.held_reason IS NULL)`, p.id, p.folder)); e != nil {
 			return e
 		}
 		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM deletion_intents WHERE podcast_id=? AND phase='catalogue'`, p.id)); e != nil {
@@ -370,8 +441,17 @@ func processDeletion(ctx context.Context, r *archiveRoots, id string, fault acqu
 	if e != nil {
 		return false, e
 	}
-	if p.held != "" || p.phase != "files" {
+	if p.held != "" || (p.phase != "files" && p.phase != "catalogue") {
 		return false, errAcquisitionHeld
+	}
+	if p.phase == "catalogue" {
+		if e = finalizeDeletion(ctx, r, p, fault); e != nil {
+			if fault != nil {
+				return false, e
+			}
+			return false, holdDeletion(ctx, r.catalogue, id, e)
+		}
+		return true, nil
 	}
 	d, e := deletionDirectory(ctx, r, p)
 	if e != nil {
@@ -401,7 +481,10 @@ func processDeletion(ctx context.Context, r *archiveRoots, id string, fault acqu
 		n++
 		bytes += f.size
 	}
-	if e = finalizeDeletion(ctx, r, p); e != nil {
+	if e = finalizeDeletion(ctx, r, p, fault); e != nil {
+		if fault != nil {
+			return false, e
+		}
 		return false, holdDeletion(ctx, r.catalogue, id, e)
 	}
 	return true, nil

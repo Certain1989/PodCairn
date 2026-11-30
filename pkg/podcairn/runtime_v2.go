@@ -704,31 +704,39 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 // on disappearance, and preserve exact aliases separately.
 // Check the reserved folder at each publication, including recovery. A
 // differently spelled portable alias is never an alternate owner.
-func checkFolderName(ctx context.Context, root *os.File, folder string) error {
+func folderNamePresent(ctx context.Context, root *os.File, folder string) (bool, error) {
 	if !safeComponent(folder) {
-		return errUnsafePath
+		return false, errUnsafePath
 	}
 	d, e := openArchiveDir(anchorDir(root))
 	if e != nil {
-		return e
+		return false, e
 	}
 	defer d.Close()
 	entries, e := d.ReadDir(maxDirectoryEntries + 1)
 	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
-		return errBudget
+		return false, errBudget
 	}
 	found := false
 	for _, entry := range entries {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 		if foldName(entry.Name()) != foldName(folder) {
 			continue
 		}
 		if entry.Name() != folder || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return errUnsafePath
+			return false, errUnsafePath
 		}
 		found = true
+	}
+	return found, nil
+}
+
+func checkFolderName(ctx context.Context, root *os.File, folder string) error {
+	found, e := folderNamePresent(ctx, root, folder)
+	if e != nil {
+		return e
 	}
 	if !found {
 		return errUnsafePath
