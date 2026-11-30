@@ -178,29 +178,19 @@ func insertFeedObservationBounded(ctx context.Context, tx *sql.Tx, podcast, epis
 			if v.GUID == "" && v.Enclosure.URL == "" {
 				return nil
 			}
-			// A stable identity signature, not a signed locator or changing
-			// description, determines whether the evidence is new.
-			var same bool
-			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM observations WHERE podcast_id=? AND episode_id IS NULL AND kind IN ('conflict','unresolved') AND identity_guid IS ? AND (identity_guid IS NOT NULL OR identity_locator IS ?) AND json_extract(CAST(private_data AS TEXT),'$.Title')=? AND json_extract(CAST(private_data AS TEXT),'$.PubDate')=? AND json_extract(CAST(private_data AS TEXT),'$.Enclosure.Length')=?)`, podcast, dbText(v.GUID), dbText(v.Enclosure.URL), v.Title, v.PubDate, v.Enclosure.Length).Scan(&same); e != nil {
+			// Normalize independent evidence, rather than counting alternate
+			// date spellings or omitted advisory lengths as contradictions.
+			count, covered, e := rawIdentityWitness(ctx, tx, podcast, source, v)
+			if e != nil {
 				return e
 			}
-			if same {
+			if covered {
 				return nil
 			}
-			var variants int
-			if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE podcast_id=? AND episode_id IS NULL AND kind IN ('conflict','unresolved') AND identity_guid IS ? AND (identity_guid IS NOT NULL OR identity_locator IS ?)`, podcast, dbText(v.GUID), dbText(v.Enclosure.URL)).Scan(&variants); e != nil {
-				return e
-			}
-			// Two contradictory stable signatures already establish unresolved
-			// ambiguity. Later signed URLs or conflicting descriptions cannot
-			// supply a third independent identity; their secrets are retained
-			// by the separate locator context, not by an event log.
-			if variants >= 2 {
-				// Do not forget a third independent contradiction, even if
-				// the first two can later be corroborated. Compact it into
-				// the existing evidence instead of allocating another row.
-				_, e = tx.ExecContext(ctx, `UPDATE observations SET reason='historical-ambiguity-overflow' WHERE podcast_id=? AND episode_id IS NULL AND kind IN ('conflict','unresolved') AND identity_guid IS ? AND (identity_guid IS NOT NULL OR identity_locator IS ?)`, podcast, dbText(v.GUID), dbText(v.Enclosure.URL))
-				return e
+			if count >= 2 {
+				// Preserve further distinct evidence in the bounded compact tier.
+				// A third response is not itself proof of a contradiction.
+				return rememberUnallocatedOverflow(ctx, tx, podcast, source, v, budget)
 			}
 		}
 	}

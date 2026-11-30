@@ -134,3 +134,43 @@ func TestRecoveryLegacyHistoryScope(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoveryNormalizedRawIdentityEvidence(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	a := sampleItem("raw-normalized", "Episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a")
+	b := a
+	b.PubDate = "Mon, 05 Jan 2026 01:00:00 +0100"
+	b.Enclosure.Length = ""
+	b.Enclosure.URL = "https://example.invalid/b"
+	c := a
+	c.PubDate = "Mon, 05 Jan 2026 02:00:00 +0200"
+	c.Enclosure.URL = "https://example.invalid/c"
+	remember := func(item RSSItem) {
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return insertFeedObservation(ctx, tx, testPodcastID, "", 0, "conflict", "identity-conflict", item)
+		}))
+	}
+	remember(a)
+	remember(b)
+	remember(c)
+	catalogueCount(t, r.catalogue, "observations", 1)
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(c)))
+	catalogueCount(t, r.catalogue, "observations", 0)
+	catalogueCount(t, r.catalogue, "episodes", 2)
+	d := sampleItem("true-conflict", "First", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/d")
+	f := d
+	f.Title = "Other"
+	f.Enclosure.URL = "https://example.invalid/f"
+	g := d
+	g.Enclosure.Length = "200"
+	g.Enclosure.URL = "https://example.invalid/g"
+	remember(d)
+	remember(f)
+	remember(g)
+	catalogueCount(t, r.catalogue, "observations", 2)
+	catalogueCount(t, r.catalogue, "identity_overflow", 1)
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), feedWith(c, d)))
+	catalogueCount(t, r.catalogue, "episodes", 2)
+}

@@ -67,48 +67,97 @@ func recordLocatorRevalidation(ctx context.Context, tx *sql.Tx, m matchedEpisode
 	return nil
 }
 
-// No allocated identity exists yet. Require every retained independent
-// observation to agree on first title and date; a previous GUID collision
-// between different episodes cannot be resolved just by the disappearance
-// of one variant. This also allows corrected enclosure-only conflicts.
-func corroborateUnallocated(ctx context.Context, tx *sql.Tx, podcast string, ep EpisodeEntry, source int64) (bool, error) {
+// Keep scans bounded by the actual per-subscription evidence budget, not an
+// arbitrary number of historic rotations. A raw witness is immutable until
+// the identity is resolved; its protected locators are retained separately.
+func visitRawIdentity(ctx context.Context, tx *sql.Tx, podcast string, ep EpisodeEntry, visit func(int64, EpisodeEntry, string) bool) (int, error) {
 	var guid any = ep.GUID
 	if ep.IdentityKind == "locator" {
 		guid = nil
 	}
-	rows, e := tx.QueryContext(ctx, `SELECT source_generation,private_data,reason FROM observations WHERE podcast_id=? AND episode_id IS NULL AND kind IN ('conflict','unresolved') AND identity_guid IS ? AND (identity_guid IS NOT NULL OR identity_locator=?) LIMIT 65`, podcast, guid, ep.EnclosureURL)
+	rows, e := tx.QueryContext(ctx, `SELECT source_generation,private_data,reason FROM observations WHERE podcast_id=? AND episode_id IS NULL AND kind IN ('conflict','unresolved') AND identity_guid IS ? AND (identity_guid IS NOT NULL OR identity_locator=?) LIMIT ?`, podcast, guid, ep.EnclosureURL, maxObservationsPerPodcast+1)
 	if e != nil {
-		return false, e
+		return 0, e
 	}
 	defer rows.Close()
-	count := 0
+	count, total := 0, int64(0)
 	for rows.Next() {
 		var gen int64
 		var raw []byte
 		var reason string
 		if e = rows.Scan(&gen, &raw, &reason); e != nil {
-			return false, e
+			return count, e
 		}
 		count++
-		if count > 64 || len(raw) > maxPrivateObservation || reason == "historical-ambiguity-overflow" {
-			return false, nil
+		total += int64(len(raw))
+		if count > maxObservationsPerPodcast || len(raw) > maxPrivateObservation || total > 64<<20 {
+			return count, errBudget
 		}
 		var item RSSItem
 		if json.Unmarshal(raw, &item) != nil {
-			return false, errCatalogue
+			return count, errCatalogue
 		}
 		old, e := observe(item)
-		if e != nil || old.Title == "" || old.Title != ep.Title || old.PubDate.IsZero() || !old.PubDate.Equal(ep.PubDate) || old.EnclosureLength > 0 && ep.EnclosureLength > 0 && old.EnclosureLength != ep.EnclosureLength {
-			return false, nil
+		if e != nil {
+			return count, e
 		}
-		if ep.IdentityKind == "locator" && (gen != source || old.EnclosureURL != ep.EnclosureURL) {
-			return false, nil
+		if !visit(gen, old, reason) {
+			break
 		}
 	}
-	if e = rows.Err(); e != nil {
-		return false, e
+	return count, rows.Err()
+}
+
+func conflictingIndependentEvidence(a, b EpisodeEntry) bool {
+	return a.Title != "" && b.Title != "" && a.Title != b.Title || !a.PubDate.IsZero() && !b.PubDate.IsZero() && !a.PubDate.Equal(b.PubDate) || a.EnclosureLength > 0 && b.EnclosureLength > 0 && a.EnclosureLength != b.EnclosureLength
+}
+
+// A complete witness covers later missing fields, but a newly supplied
+// positive length is evidence and must be retained. GUID-less evidence is
+// scoped to its exact locator and source generation.
+func rawIdentityWitness(ctx context.Context, tx *sql.Tx, podcast string, source int64, item RSSItem) (int, bool, error) {
+	ep, e := observe(item)
+	if e != nil {
+		return 0, false, e
 	}
-	return count > 0 && validNewLocator(ep.EnclosureURL), nil
+	covered := false
+	count, e := visitRawIdentity(ctx, tx, podcast, ep, func(gen int64, old EpisodeEntry, reason string) bool {
+		if reason == "historical-ambiguity-overflow" {
+			covered = true
+			return false
+		}
+		if ep.IdentityKind == "locator" && gen != source || conflictingIndependentEvidence(old, ep) {
+			return true
+		}
+		if (old.Title != "" || ep.Title == "") && (!old.PubDate.IsZero() || ep.PubDate.IsZero()) && (old.EnclosureLength > 0 || ep.EnclosureLength == 0) {
+			// An incomplete witness covers another incomplete observation only
+			// within its original exact locator and source, not a rotation.
+			covered = old.Title != "" && !old.PubDate.IsZero() || gen == source && old.EnclosureURL == ep.EnclosureURL
+		}
+		return !covered
+	})
+	return count, covered, e
+}
+
+// No allocated identity exists yet. Require positive current independent
+// evidence and agreement with retained witnesses. An incomplete earlier GUID
+// witness can be completed only at the same exact locator/source and with a
+// matching known independent field. GUID-less identity still requires both.
+func corroborateUnallocated(ctx context.Context, tx *sql.Tx, podcast string, ep EpisodeEntry, source int64) (bool, error) {
+	if ep.Title == "" || ep.PubDate.IsZero() || !validNewLocator(ep.EnclosureURL) {
+		return false, nil
+	}
+	agrees := true
+	count, e := visitRawIdentity(ctx, tx, podcast, ep, func(gen int64, old EpisodeEntry, reason string) bool {
+		agrees = reason != "historical-ambiguity-overflow" && !conflictingIndependentEvidence(old, ep)
+		if ep.IdentityKind == "locator" {
+			agrees = agrees && gen == source && old.EnclosureURL == ep.EnclosureURL && old.Title != "" && !old.PubDate.IsZero()
+		} else if old.Title == "" || old.PubDate.IsZero() {
+			agrees = agrees && gen == source && old.EnclosureURL == ep.EnclosureURL && (old.Title != "" || !old.PubDate.IsZero())
+		}
+		return agrees
+	})
+	return e == nil && agrees && count > 0, e
 }
 
 // The compact tier retains one fixed-size record per distinct unresolved
