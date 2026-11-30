@@ -1,5 +1,7 @@
 /* podcairn — app-specific overrides */
 
+.app-version { color: var(--muted-foreground); padding-block: 2rem 1rem; text-align: center; }
+
 /* Brand styling in nav */
 nav[data-topnav] .brand {
   font-weight: 700;

@@ -140,16 +140,26 @@ jobs:
         run: |
           set -euo pipefail
           revision=$(git rev-parse HEAD)
+          version=$(cat pkg/podcairn/VERSION)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test -s "docs/releases/v$version.md"
           test -z "$(git status --porcelain)"
           python3 -B tools/test-inspect-oci.py
           python3 -B tools/test-publish-oci.py
+          python3 -B tools/test-release-ci.py
+          python3 -B tools/test-maintenance.py
+          python3 -B tools/test-release-sbom.py
+          test "$(skopeo --version)" = "skopeo version 1.13.3"
+          # A clean context must include the embedded version, not ignored local files.
+          grep -Fx "!pkg/podcairn/VERSION" .dockerignore
+          git archive --format=tar HEAD | tar -tf - | grep -x "pkg/podcairn/VERSION"
           docker buildx version
           docker buildx imagetools inspect moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           docker buildx create --name candidate --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           trap 'docker buildx rm candidate' EXIT
           mkdir "$RUNNER_TEMP/candidate"
           env -i PATH="$PATH" HOME="$HOME" BUILDX_GIT_CHECK_DIRTY=1 docker buildx build --builder candidate --platform linux/amd64,linux/arm64 --provenance=mode=min \
-            --tag podcairn:candidate --label "org.opencontainers.image.revision=$revision" \
+            --tag podcairn:candidate --label "org.opencontainers.image.revision=$revision" --label "org.opencontainers.image.version=$version" \
             --output "type=oci,dest=$RUNNER_TEMP/candidate/podcairn.oci.tar,compression=gzip" \
             --metadata-file "$RUNNER_TEMP/build-metadata.json" .
           index=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build-metadata.json")
@@ -158,6 +168,7 @@ jobs:
           archive=$(sha256sum "$RUNNER_TEMP/candidate/podcairn.oci.tar" | cut -d ' ' -f1)
           bash tools/publish-oci.sh verify "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$archive" "$index" "$revision"
           printf 'revision=%s\nindex=%s\narchive-sha256=%s\n' "$revision" "$index" "$archive" >> "$GITHUB_OUTPUT"
+          printf '### OCI candidate\n\n```text\nrevision=%s\nindex=%s\narchive-sha256=%s\nrun=%s\nattempt=%s\n```\n' "$revision" "$index" "$archive" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
@@ -207,6 +218,9 @@ jobs:
           test "$(docker image inspect --format '{{.Id}}' podcairn:candidate)" = "$expected"
           test "$(docker image inspect --format '{{.Architecture}}' podcairn:candidate)" = "$ARCH"
           test "$(docker image inspect --format '{{.Config.User}}' podcairn:candidate)" = nobody
+          version=$(cat pkg/podcairn/VERSION)
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' podcairn:candidate)" = "$version"
+          test "$(docker run --rm --network none --read-only --cap-drop ALL podcairn:candidate --version)" = "PodCairn $version"
       - name: Smoke in isolated network namespace
         run: |
           set -euo pipefail
@@ -470,15 +484,25 @@ jobs:
           "$trivy" image --download-db-only
           "$trivy" --version
           python3 -B tools/check-db-age.py "$HOME/.cache/trivy/db/metadata.json" UpdatedAt
+          mkdir "$RUNNER_TEMP/scan-evidence"
+          docker image inspect --format '{{.Id}}' "$builder" > "$RUNNER_TEMP/builder-id.txt"
+          runtime_id=$(awk -v arch="$ARCH" '$1==arch && $2=="manifest" {print $5}' "$RUNNER_TEMP/inspection.txt")
+          test "$(docker image inspect --format '{{.Id}}' podcairn:candidate)" = "$runtime_id"
           for target in podcairn:candidate "$builder"; do
+            kind=runtime
+            if [ "$target" = "$builder" ]; then kind=builder; fi
+            sbom="$RUNNER_TEMP/scan-evidence/$ARCH-$kind.cdx.json"
             "$trivy" image --image-src docker --skip-db-update --scanners vuln --format json --output "$RUNNER_TEMP/vulns.json" "$target"
             jq '[.Results[]? | {Target, Type, Vulnerabilities: [(.Vulnerabilities // [])[] | {VulnerabilityID,PkgName,InstalledVersion,FixedVersion,Severity}]}]' "$RUNNER_TEMP/vulns.json"
             jq -e '[.Results[]?.Vulnerabilities[]?] | length == 0' "$RUNNER_TEMP/vulns.json"
-            "$trivy" image --image-src docker --skip-db-update --format cyclonedx --output "$RUNNER_TEMP/sbom.json" "$target"
-            sha256sum "$RUNNER_TEMP/sbom.json"
-            jq '[.components[]? | {name,version,purl}]' "$RUNNER_TEMP/sbom.json"
+            "$trivy" image --image-src docker --skip-db-update --format cyclonedx --output "$sbom" "$target"
+            sha256sum "$sbom"
+            jq '[.components[]? | {name,version,purl}]' "$sbom"
             if [ "$target" = "$builder" ]; then
-              jq -e '[.components[]? | select((.name == "libcrypto3" or .name == "libssl3") and .version == "3.5.9-r1" or .name == "zlib" and .version == "1.4-r0") | .name] | sort == ["libcrypto3","libssl3","zlib"]' "$RUNNER_TEMP/sbom.json"
+              test "$(docker image inspect --format '{{.Id}}' "$builder")" = "$(cat "$RUNNER_TEMP/builder-id.txt")"
+              jq -e '[.components[]? | select((.name == "libcrypto3" or .name == "libssl3") and .version == "3.5.9-r1" or .name == "zlib" and .version == "1.4-r0") | .name] | sort == ["libcrypto3","libssl3","zlib"]' "$sbom"
+            else
+              test "$(docker image inspect --format '{{.Id}}' podcairn:candidate)" = "$runtime_id"
             fi
           done
       - name: Record exact-artifact scanner freshness
@@ -488,12 +512,18 @@ jobs:
           INDEX: ${{ needs.candidate.outputs.index }}
           ARCHIVE_SHA: ${{ needs.candidate.outputs.archive-sha256 }}
         run: |
-          mkdir "$RUNNER_TEMP/scan-evidence"
           python3 -B tools/release-scan-evidence.py record "$ARCH" "$REVISION" "$INDEX" "$ARCHIVE_SHA" "$RUNNER_TEMP/distributed" "$RUNNER_TEMP/vulndb-before.json" "$HOME/.cache/trivy/db/metadata.json" "$RUNNER_TEMP/scan-evidence/$ARCH.json"
+          python3 -B tools/release-sbom.py record "$RUNNER_TEMP/scan-evidence" "$RUNNER_TEMP/inspection.txt" "$ARCH" "$(cat "$RUNNER_TEMP/builder-id.txt")"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scan-evidence-${{ matrix.arch }}-${{ needs.candidate.outputs.revision }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/scan-evidence/${{ matrix.arch }}.json
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-evidence-${{ matrix.arch }}-${{ needs.candidate.outputs.revision }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scan-evidence/${{ matrix.arch }}-sboms.json
           retention-days: 7
           if-no-files-found: error
 
@@ -587,3 +617,36 @@ jobs:
           cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
           exit "$rc"
 
+
+  maintenance-incident:
+    concurrency:
+      group: podcairn-scheduled-validation-incident
+      cancel-in-progress: false
+    needs: [source-check, race, check, candidate, image-smoke, qualification]
+    if: always() && github.event_name == 'schedule' && github.run_attempt == 1 && github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Report or close scheduled validation incident
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ needs.source-check.result }}
+          RACE: ${{ needs.race.result }}
+          CHECK: ${{ needs.check.result }}
+          CANDIDATE: ${{ needs.candidate.result }}
+          SMOKE: ${{ needs.image-smoke.result }}
+          NATIVE: ${{ needs.qualification.result }}
+        run: |
+          latest=$(gh api 'repos/Certain1989/PodCairn/actions/workflows/validate.yaml/runs?event=schedule&branch=main&per_page=1' --jq '.workflow_runs[0].id')
+          [[ "$latest" =~ ^[0-9]+$ ]] || exit 1
+          if [[ "$latest" != "$GITHUB_RUN_ID" ]]; then exit 0; fi
+          status=fail
+          if [[ "$SOURCE/$RACE/$CHECK/$CANDIDATE/$SMOKE/$NATIVE" == success/success/success/success/success/success ]]; then status=pass; fi
+          python3 -B tools/maintenance-incident.py validation "$status" "$GITHUB_RUN_ID"

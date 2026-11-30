@@ -2,263 +2,45 @@
 
 **Autonomous podcast archiving.**
 
-[Source repository](https://github.com/Certain1989/PodCairn).
+PodCairn keeps public and premium podcast subscriptions on your own storage.
+It refreshes feeds and downloads episodes automatically, retaining ordinary
+media files and a private embedded SQLite catalogue. It is an archive writer,
+not a podcast player or listening-progress synchronizer. No external scheduler,
+database server or additional service is required for headless operation.
 
-Derived from [Podstash by Lucas Roesler](https://github.com/lucasroesler/podstash), distributed under the original MIT licence.
+- RSS and OPML subscriptions, periodic downloads and date/regex filters.
+- Readable podcast folders, dated episode filenames, MP3 tags and artwork.
+- Verification against recorded digests, explicit repair and deletion, and
+  coherent offline backup and restore.
+- Optional authenticated browser management; headless local management.
 
-A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store them on disk. Media remains in ordinary files; the private catalogue is an embedded SQLite database.
+## Quick start (Docker Compose)
 
-## Features
+Linux amd64 or arm64, a kernel supporting `openat2` and `statx` mount IDs,
+and local ext4 or XFS with working locks are required. The application runs as
+UID 65534. Use two distinct directories on the intended mounted storage,
+with no other writer. Do not point a fresh deployment at an old podcast archive.
 
-- Subscribe to podcasts via RSS feed URL or OPML import
-- Automatic periodic feed refresh and episode download
-- Bounded MP3 tagging (title, artist, album); unqualified formats/metadata held
-- Skip patterns: regex filters to skip rebroadcasts or unwanted episodes
-- Server-rendered web UI for managing subscriptions
-- OPML export for portability
-- Structured logging via `log/slog`
+The registry location for versioned releases is
+[`ghcr.io/certain1989/podcairn`](https://github.com/Certain1989/PodCairn/pkgs/container/podcairn).
+Choose a **published** version and its index digest from the release notes.
+The example deliberately has no default tag: if no release exists yet, build
+from a selected source checkout (`docker build -t podcairn:local .`) and set
+`PODCAIRN_IMAGE=podcairn:local` instead. Never assume a `latest` tag exists.
 
-## Running the archive writer
+On the host, for a new archive only:
 
-Use Linux with `openat2`, `statx` mount IDs, local ext4 or XFS, and working
-file locks. Provision two distinct, non-overlapping bind mounts: `/config`
-(private, mode 0700) and `/media` (media files and private transaction stage).
-Stop and exclude every other writer, including older binaries which do not
-honor the new locks. Explicitly initialize **empty** mounts once, as the
-non-root service UID, with `MANAGEMENT_MODE=headless podcairn init-archive`.
-This is the initial supported archive format. There is no conversion or
-import of earlier Podstash data or any other incompatible archive format. Explicit `init-archive` refuses nonempty roots
-without modification. Normal startup without arguments never initializes missing state.
-For an explicitly approved first start, `--init-if-empty` provisions only when
-both validated roots are empty, then starts the writer with both locks held.
-Before creating state, initialization checks management settings, listener
-address/port resolution and any required native TLS keypair. Actual socket
-availability or external credential files can still change before startup;
-a later runtime failure preserves the initialized archive rather than resetting it.
-An existing valid archive starts with its saved settings overlaid by explicitly supplied deployment variables, even with the option.
-A wrong sentinel, missing catalogue, nonempty unrecognized root, or pending
-initialization/restore is an error, not a reason to initialize. The archive ID
-binds both roots. Never recreate a lock or sentinel to bypass a hold.
-
-Configuration is persisted in private `/config/config.json`; set environment
-settings for explicit `init-archive` and `configure` operations. On normal
-startup, explicitly supplied deployment variables override saved settings;
-omitted variables preserve saved values. Validated non-secret changes are
-persisted atomically. Invalid values or conflicting settings refuse startup
-without changing the saved configuration or archive binding. With the writer
-stopped, `podcairn configure` can also apply a complete configuration. Paths to external
-credential/TLS files must be absolute and are not automatically backed up.
-
-Management defaults to Basic Auth and fails closed without configuration.
-For a straightforward container deployment, set `AUTH_USER` and `AUTH_PASSWORD`.
-The password must be 12–1024 bytes without CR, LF or NUL. The process derives
-an Argon2id verifier at startup using a fresh salt; neither the plaintext nor
-its verifier is written to archive files, backups or logs. The environment
-password is needed on every start and for backup/restore validation of this
-configuration. Changing `AUTH_PASSWORD` and recreating the container changes
-the password without rewriting the archive configuration. Docker/Portainer
-administrators can inspect container environment variables; protect the Compose
-file, environment and deployment backups. Do not commit real credentials.
-
-Alternatively use `AUTH_HASH_FILE` for operators who prefer an external
-credential verifier. Do not set both credential sources. Create the file through
-protected stdin (no password in arguments or source), using the same non-root
-UID as the service:
-
-```bash
-# In a trusted terminal; no echo, history entry or plaintext file.
-read -rs password
-printf '%s\n' "$password" | podcairn set-password /config/auth.hash
-unset password
+```sh
+sudo install -d -o 65534 -g 65534 -m 0700 config
+sudo install -d -o 65534 -g 65534 -m 0750 media
 ```
 
-Use a protected, pre-existing directory; the new hash is exclusive and mode
-0600. A file-mode reset creates a new hash file and selects it on restart
-with `AUTH_HASH_FILE`, or via stopped `configure`. Explicitly selecting one
-credential source clears the saved reference to the other; two explicitly
-configured sources are rejected. No password or derived verifier is persisted
-in the archive configuration.
-Basic Auth
-requires native TLS or an explicit TLS-terminating trusted proxy. Set the
-proxy's exact IP (`TRUSTED_PROXY_IP`) or a unique, trusted private-network
-hostname (`TRUSTED_PROXY_HOST`), not both. A hostname is resolved by the
-platform resolver (including Docker DNS) without DNS search suffixes. One
-background worker refreshes the complete address set every five seconds with a
-two-second lookup deadline and at most 16 private IPv4/IPv6 answers. Missing,
-failed, mixed-invalid or expired results deny management access; the archive
-scheduler continues. No request can select a resolver name or trigger a DNS
-lookup. Trust depends on the integrity and freshness of the resolver, network
-and name assignment: stale DNS or reused/spoofed addresses can undermine IP-based
-trust. A successful local result expires within seven seconds of lookup start,
-not a guarantee of DNS revocation within seven seconds. Do not let untrusted
-containers join the proxy network or claim its alias. Restrict network access
-to the proxy, even when using an explicit wildcard listener. The proxy must
-overwrite
-`Host`, `X-Forwarded-Proto: https` and the single `X-Forwarded-For` client IP;
-never pass client-supplied forwarding/identity headers through. External mode
-also requires the proxy to authenticate and set the single `X-PodCairn-User`
-header equal to the configured admin name. Wildcard listening does not trust
-all peers: only a socket peer matching the configured exact IP or a current
-resolved address is accepted. Never publish the backend port or expose it on
-untrusted networks in proxy mode. For native TLS leave both proxy settings
-unset and configure the key and certificate. Headless mode runs the scheduler
-without any management listener.
-
-| Environment variable | Default / constraint |
-|---|---|
-| `CONFIG_DIR` | `/config`, private configuration mount |
-| `MEDIA_DIR` | `/media`, separate media mount |
-| `MANAGEMENT_MODE` | `basic`; alternatively `external` or `headless` |
-| `LISTEN_ADDR` | `127.0.0.1:8080` (or `PORT`); private/loopback or explicit `0.0.0.0`/`[::]` bind for proxy mode |
-| `PUBLIC_ORIGIN` | Required HTTPS origin, no path/query/fragment |
-| `AUTH_USER` | Required single administrator name |
-| `AUTH_PASSWORD` | Runtime Basic Auth password, 12–1024 bytes; alternatively use `AUTH_HASH_FILE` |
-| `AUTH_HASH_FILE` | Absolute private hash file, mutually exclusive with `AUTH_PASSWORD` |
-| `TRUSTED_PROXY_IP` | Exact trusted proxy IP; mutually exclusive with hostname |
-| `TRUSTED_PROXY_HOST` | Unique trusted private-network proxy hostname; mutually exclusive with IP |
-| `TLS_CERT_FILE`, `TLS_KEY_FILE` | Required for native TLS |
-| `POLL_INTERVAL` | `60m`, minimum `1m` |
-| `VERIFY_INTERVAL` | `off`; optional interval of at least `24h` |
-| `DOWNLOAD_WORKERS` | `2`, range 1–2 |
-| `LOG_FORMAT` | `text` or `json` |
-
-The old `HTTP_TIMEOUT` setting is retired. Feed/cover/media deadlines are
-2m/1m/60m, respectively; DNS/connect and TLS 10s, header 15s, body idle 30s.
-Only HTTPS on 443 and globally reachable DNS results are allowed. Local and
-special-purpose addresses, literal IPs, userinfo and downgrade redirects
-are denied. Deploy independent egress filtering. No proxy environment trust.
-Feed validators are used only for a durably accepted direct resource scope. Redirects strip conditionals; unknown and rotated scopes require full responses.
-
-Bounds: 200 archive directory entries and queued jobs; 25 feed refreshes and
-100 total network acquisition attempts per pass; 4 GiB transfer budget; 2 GiB per episode, 6 GiB
-worst-case disk reservation and reserve floor max(2 GiB, 5% capacity). Feed
-10 MiB/10,000 items, OPML 2 MiB/200 feeds, cover 5 MiB/4096 per dimension/16M
-pixels, XML depth 64/field 64 KiB/locator 8 KiB,
-metadata 128 KiB, up to 32 regex filters of 1024 bytes each. Management headers
-16 KiB, ordinary form 32 KiB, OPML multipart 2 MiB + 32 KiB; 64 connections,
-16 in-flight requests, two Argon2id hash slots (64 MiB, 3 passes, 2 lanes),
-finite global/client rate limits and 256 client buckets. Hashes are cached only
-for a short bounded interval using process-keyed credential digests. One
-expensive management view and one cover decode may run at a time. Directory
-collision scans are limited to 32,768 entries and are cancellable; oversized
-state is held, never truncated. Metadata temporary writes
-and new archive directories share the disk reservation ledger. Management forms use
-short-lived authenticated session tokens and origin validation.
-
-The scheduler does not overlap passes; manual refresh/import/add queue bounded
-jobs and return status IDs. Pause and settings changes invalidate stale work.
-Source rotation explicitly retains the archive; a different subscription
-creates a new archive and pauses the old one. Rotation holds uncorroborated
-old locators, uses generic display/tag labels to avoid old credential leakage,
-and never rebinds archived files. A sticky index privacy flag suppresses
-new descriptive labels if known artwork or other locator history cannot be
-reconstructed, including when a refresh saves observations but fails to save
-metadata. Existing paths and bytes remain unchanged.
-Uncertain names and interrupted publications are held rather than adopted or
-redownloaded; no archive deletion. A pending publication commits its stable claim and exact prepared inode and digest before linking. A durable cleanup intent survives interruption. Do not remove the marker or reservation to force a retry;
-retain the affected archive for investigation. Portable-name aliases are held. New media is restricted to structurally
-qualified MP3; complex tags and other formats are held. Structural plausibility
-is not audio decode or provenance verification. Every acquired episode has a
-final digest baseline; known metadata risks remain held rather than silently
-exposed.
-
-## Data layout
-
-```
-/config/                      # private, never shared
-  config.json
-  podcairn.sqlite
-  writer.lock
-/media/
-  .podcairn-private/          # never scan or expose
-    archive-id
-    writer.lock
-    staging/
-    recovery/
-  example-podcast/
-    2026-01-01-episode-title.mp3
-    2026-01-01-episode-title-2.mp3
-```
-
-New episodes use the UTC publication date (or `undated`), a sanitized title,
-and the qualified extension. A numeric suffix starting at `-2` is added only
-when the name or stem is already occupied, including by an unrelated file.
-The full episode ID and exact assigned filename remain in the private
-catalogue; a reserved or archived filename never changes automatically.
-
-Public and premium subscriptions use descriptive podcast and episode titles by
-default, even when ordinary title slugs or episode numbers also appear in RSS
-or signed media URLs. URLs themselves stay private. Metadata redaction checks
-query credentials, userinfo, recognizable opaque path tokens and explicit
-credential path markers, including historical values; non-URL GUIDs are
-protected except ordinary numeric identifiers. This is a best-effort filter,
-not a guarantee against arbitrary unmarked path secrets or publisher text
-that reproduces them. Ordinary numeric non-credential query values do not
-suppress titles. Select **Conservative metadata redaction** on RSS Add for
-sensitive feeds requiring all URL path components to be treated as private;
-this can produce generic names. Unknown or oversized protected contexts
-also fall back. Existing paths are not renamed. The choice persists when
-the subscription URL changes.
-
-Use a read-only media consumer mount with the private subtree independently
-masked. Existing owned filenames are not renamed or retagged.
-MP3 is the qualified new-media format; other formats and complex
-unqualified tags remain held. Keep complete stopped backups of both mounts.
-
-## Backup and restore
-
-With the writer stopped, use `podcairn backup /backup` into an empty private
-external directory. It contains both trees, a content/alias manifest, and
-`catalogue.jsonl` (versioned schema-bound JSON header, typed row records and
-end count; integers lossless, BLOBs base64). Keep this entire bundle private.
-`podcairn restore /backup` targets distinct empty config/media mounts and
-preflights the manifest, logical export, full SQLite integrity and reference
-files before copying; verifies copied contents and alias topology, then checks
-the restored catalogue and settings before clearing the restore hold.
-`podcairn restore-logical /backup` performs the same checks on a coherent native
-backup and rebuilds the initial schema from its bounded JSONL export on empty
-clone mounts instead of copying the database file. It is not a salvage command
-for a damaged or incomplete bundle. In-flight intent identities remain held
-on either restore path; no automatic rebinding. References inside config are
-mapped to the verified copied private files; external files must be securely
-provisioned separately with the exact backed-up content. Both operations
-reserve disk space on the destination devices before writing, including
-space for the final catalogue transaction and its journal. An unexpected failed
-operation preserves partial state, not an overwrite retry. An uncertain
-catalogue transaction or acquisition whose intent cannot be resolved stops
-the service; restart only to reopen and reconcile with the archive's writer
-locks held. Unknown staging files remain untouched
-and are reported as degraded health without exposing their names.
-
-## Docker
-
-Build from the selected source checkout. Use the supplied non-root UID,
-read-only root filesystem, dropped capabilities and no-new-privileges.
-For explicitly mounted empty directories owned by the service UID:
-
-```bash
-docker build -t podcairn:local .
-docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --mount type=bind,src=/path/to/config,dst=/config \
-  --mount type=bind,src=/path/to/media,dst=/media \
-  -e MANAGEMENT_MODE=headless podcairn:local init-archive
-docker run --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --mount type=bind,src=/path/to/config,dst=/config \
-  --mount type=bind,src=/path/to/media,dst=/media podcairn:local
-```
-
-### Docker Compose
-
-For an explicitly approved fresh archive, the optional startup argument also
-works in Compose. Create both empty directories yourself, owned by the service
-UID (65534), with mode 0700 for config and 0750 for media. The following headless
-example uses an image built locally from the selected source. For a published
-image substitute its verified immutable registry digest.
+Create `compose.yaml` in the parent directory:
 
 ```yaml
 services:
   podcairn:
-    image: podcairn:local
+    image: "${PODCAIRN_IMAGE:?set a published image digest or local build}"
     command: ["--init-if-empty"]
     restart: unless-stopped
     read_only: true
@@ -281,286 +63,95 @@ services:
       LOG_FORMAT: json
 ```
 
-Run `docker compose up -d` once the intended host filesystems are mounted and
-the directories prepared. The option does not bypass filesystem or archive
-binding validation; a partially initialized archive is held for investigation.
-Docker bind mounts cannot prove that the intended *host* storage is mounted if
-two empty directories exist on a fallback host filesystem. Check actual host
-mounts before first start and remove `command: ["--init-if-empty"]` after
-successful provisioning to retain strict startup on future restarts. Never
-point this option at an existing archive from an older format.
+Set `PODCAIRN_IMAGE` to the actual release image reference (including its
+`@sha256:…` index digest) or the local build. Check host mounts, then run
+`docker compose up -d`. After first initialization, remove the
+`--init-if-empty` command for strict startup. Normal startup refuses missing or
+incompatible state; it never creates a replacement archive silently.
 
-For browser management, supply a complete valid management configuration at
-initialization (proxy authentication requires a trusted proxy IP or hostname,
-HTTPS origin and administrator identity). With `AUTH_PASSWORD`, Basic Auth
-works directly on first start. For hash-file mode, initialize headless then
-create the hash and run `configure` with the writer stopped, or provision the
-hash through a separate external reference. Do not prepopulate the empty config
-root for initialization. Do not expose an unauthenticated HTTP port. Explicit
-Compose environment variables take precedence on later starts; omitted variables
-retain saved values. Empty required values are errors. Clear optional proxy/TLS
-references explicitly when switching transport modes.
+### Browser management
 
-For a TLS-terminating reverse proxy using Docker DNS, use the following
-Compose example and attach PodCairn and the authenticated proxy to the same
-dedicated Docker network. Give the proxy the unique network alias
-`trusted-proxy`; configure it
-to reach `podcairn:8080` by name, re-resolving on container replacement as
-needed. Do not add a `ports` mapping to PodCairn. Preserve the application's
-`Referrer-Policy: same-origin` on management HTML: overwriting it with
-`no-referrer` can cause browsers to omit the valid form origin. Cross-origin
-referrers remain suppressed, and POSTs still require a valid authenticated
-session, exact origin and CSRF token. In the Basic Auth example,
-PodCairn authenticates the administrator; the proxy terminates HTTPS and must
-overwrite forwarding headers as described above. If using external mode
-instead, remove `AUTH_PASSWORD` and require real administrator authentication
-at the proxy with the configured identity header.
+For interactive installations, use Basic Auth behind an existing HTTPS reverse
+proxy. Replace the headless `environment` block with the following and attach
+the service to a dedicated network shared only with the trusted proxy:
 
 ```yaml
-services:
-  podcairn:
-    image: podcairn:local
-    command: ["--init-if-empty"]
-    restart: unless-stopped
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    volumes:
-      - type: bind
-        source: ./config
-        target: /config
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ./media
-        target: /media
-        bind:
-          create_host_path: false
-    environment:
-      MANAGEMENT_MODE: basic
-      LISTEN_ADDR: 0.0.0.0:8080
-      PUBLIC_ORIGIN: https://podcairn.example.invalid
-      AUTH_USER: admin
-      AUTH_PASSWORD: "${PODCAIRN_PASSWORD:?set PODCAIRN_PASSWORD}"
-      TRUSTED_PROXY_HOST: trusted-proxy
-      POLL_INTERVAL: 60m
-      LOG_FORMAT: json
-    networks: [proxy]
+environment:
+  MANAGEMENT_MODE: basic
+  LISTEN_ADDR: 0.0.0.0:8080
+  PUBLIC_ORIGIN: https://podcairn.example.invalid
+  AUTH_USER: admin
+  AUTH_PASSWORD: "${PODCAIRN_PASSWORD:?set a private password}"
+  TRUSTED_PROXY_HOST: trusted-proxy
+  POLL_INTERVAL: 60m
+  LOG_FORMAT: json
+networks: [proxy]
+```
 
+Declare the existing network at the Compose top level:
+
+```yaml
 networks:
   proxy:
     external: true
     name: podcairn-proxy
 ```
 
-Set `PODCAIRN_PASSWORD` in your deployment environment or Portainer stack
-variables; never commit its value. The example requires an existing trusted
-`podcairn-proxy` network, usable outbound HTTPS for the archive writer, and an
-appropriately configured proxy.
-Do not use a shared untrusted network or publish the backend port; hostname
-trust is not a cryptographic identity check. A DNS outage denies management
-rather than falling back to unauthenticated access. For an existing archive, change the explicit deployment variables and restart
-the writer. An explicitly selected proxy hostname replaces an omitted saved
-static proxy IP, and vice versa; specifying both is an error.
+Replace the example origin, provide a private password (12–1024 bytes), and
+give the proxy the unique alias `trusted-proxy`. The network must allow outbound
+HTTPS. Configure the proxy to reach `podcairn:8080`, terminate TLS, and overwrite
+`Host`, `X-Forwarded-Proto` (https) and `X-Forwarded-For` (one client IP).
+Do not publish the backend port or admit untrusted containers to that network.
+Preserve `Referrer-Policy: same-origin`. Docker administrators can read environment
+secrets; never commit them. Native TLS, external identity and hash-file
+configuration are covered in the [operator guide](docs/operator-guide.md).
 
-Headless mode exposes no listener. With the scheduler stopped, the same
-mounts, saved binding and UID can be used for local management via `podcairn manage`
-with bounded JSON on protected stdin. Local filesystem access is the
-authorization boundary; a running writer causes refusal. For example:
+Open the configured HTTPS origin, choose Add, and paste an RSS URL or import
+OPML. Premium URLs can include path/query credentials. The optional conservative
+metadata setting is intended for feeds whose titles might contain unusual
+credentials; normal feeds do not need it.
 
-```bash
-printf '%s\n' '{"action":"list"}' | podcairn manage
+For headless management, stop the writer and use the same configuration and
+media mounts with `podcairn manage` over protected stdin. See the operator guide
+for commands. Do not run a second writer against the archive.
+
+To identify the installed version without opening the archive, run
+`docker compose run --rm --no-deps podcairn --version`. The browser footer
+also shows the application version. Released images use immutable numeric
+version tags (for example, `1.0.0` when published), with the source revision
+in OCI metadata.
+
+## Your archive
+
+```text
+media/
+  .podcairn-private/                # private; exclude from consumers
+  example-podcast/
+    2026-01-05-the-first-episode.mp3
+    2026-01-05-the-first-episode-2.mp3
+    cover.jpg
 ```
 
-Use a saved headless management configuration and the same two mounts.
-Actions are `list`, `show`, `add`, `refresh`, `verify`, `pause`, `resume`, `date`,
-`filter-add`, `filter-remove`, `rotate`, `new` and `export`. Use `archive`
-(the opaque ID from list), `locator`, `date` (YYYY-MM-DD or empty), `pattern`
-or zero-based `index` as applicable. `rotate`, `new`, and `export` require
-`confirm: true`. Supply private locators from protected stdin, not shell
-history or arguments. `podcairn manage import` reads OPML from stdin;
-confirmed export writes credential-bearing OPML to stdout and must be
-redirected to a private destination. A failed new subscription may leave the
-old one paused; inspect its state before resuming it. Native RSS and media
-serving are disabled. `show` returns up to 500 episode entries and, when more
-exist, a `next` cursor; pass it as `after` in a subsequent `show` for the same
-archive. The browser detail page offers the same bounded continuation.
-For a published version use an immutable verified image digest, not a moving tag.
+Only collisions get numeric suffixes; the stable episode ID stays in the
+catalogue. New media is qualified MP3 only. Unsupported formats are held, not
+silently treated as MP3. Default metadata filtering protects recognized
+credentials and URLs on a best-effort basis; it is not a detector of arbitrary
+unmarked secrets. Protect both the catalogue and any credential-bearing OPML.
+Mount consumer media read-only, independently masking `.podcairn-private`.
 
-## Integrity verification
+Pause and unsubscribe retain media. Explicit permanent deletion removes verified
+owned files, artwork and the empty folder; unknown files are preserved.
+Verification does not alter media. Repair requires explicit confirmation, and
+upstream availability is never guaranteed. Keep complete stopped backups of
+both roots; an OPML export or database-only backup is not an archive backup.
 
-Verification observes native, catalogue-owned archive paths without changing
-media, ownership or the original acquisition digest. A verified observation
-means the bytes matched the recorded SHA-256 and size at the time of a stable
-read; it does not establish upstream correctness or decodability. Missing,
-damaged, unreadable, unstable/ambiguous, held and unchecked/stale observations
-are distinct from ownership. Cards show recorded size, not a live disk scan.
-Fresh means checked within the past seven days. Verification never repairs or
-registers a new baseline. Offline verification does not run inventory or
-interrupted publication recovery, and refuses to open a catalogue with a
-remaining SQLite journal. Use normal writer startup for reconciliation.
+For configuration, resource limits, upgrade/backup/restore procedures, privacy
+trade-offs and recovery, see the [operator guide](docs/operator-guide.md).
+For building, testing and maintaining the application, see
+[Development](DEVELOPMENT.md) and [Maintenance](docs/maintenance.md).
+For vulnerability reporting, see [Security](SECURITY.md).
 
-The built-in optional scheduled pass is disabled by default; set `VERIFY_INTERVAL`
-to at least `24h` when initializing/configuring the stopped archive. It runs after
-acquisition, uses a durable catalogue cursor and interval, and is limited to
-1 GiB, 64 episode observations and 10 minutes (or the remaining poll window).
-Files larger than the pass budget require a manual per-episode check. A manual
-podcast pass is likewise bounded to 1 GiB/64 episodes/10 minutes; a manual single
-episode check can read up to 2 GiB in 10 minutes. Cancelled or incomplete reads
-never create a verified observation. Use the authenticated Verify buttons and
-job status/cancel links, or the offline `verify` management action with an
-opaque archive ID and optional episode ID from `show`. A partial pass is not
-an archive-wide health certificate. Media and source locators are not exposed.
+## Licence
 
-The catalogue schema is checked against the exact embedded schema at open and
-restore. Provision only a fresh archive for this schema; earlier incompatible
-provisional schemas are refused rather than automatically converted.
-
-### Controlled repair
-
-Repair is never scheduled. The authenticated management UI offers per-episode
-repair through a read-only plan, a private candidate preview, and an explicit
-confirmation. All mutations use CSRF-protected POSTs and the existing bounded
-job coordinator. Reports and approval are bound to the same browser session;
-refresh job status to see the result. A session change or service restart may
-require waiting for an unapproved preview to expire. Approved durable work
-reconciles on restart. Paths that cannot be displayed under the current privacy
-context cannot be confirmed in the browser.
-
-Alternatively stop the writer, use headless management mode, and submit
-protected JSON through `podcairn manage` using the opaque archive and episode
-IDs from `show`:
-
-- `repair-plan`: read-only examination, no recovery or catalogue writes.
-- `repair-preview`: prepare and verify a private candidate; returns transaction,
-  digest, size, mode, expiry and a private one-use confirmation token.
-- `repair-confirm`: submit the same IDs, `transaction`, `confirmation_token`,
-  the **returned** mode and `confirm: true` before expiry. Review the preview
-  before confirming.
-- `repair-cancel`: submit the same IDs and `transaction` to discard a proven
-  unapproved candidate, or hold uncertain evidence for reconciliation.
-
-Select `repair_source: "backup"` (default) for an operator-provisioned private
-native backup root at `REPAIR_BACKUP_DIR`, separate from both archive roots.
-The backup must belong to this archive and the entry must match the recorded
-final digest and size. The backup itself is not changed. Select `repair_source:
-"upstream"` to consider the current accepted, corroborated enclosure for this
-episode. A plan does not promise that upstream media remains available. Preview
-uses the same checked transport, limits and qualified MP3 preparation as normal
-acquisition; arbitrary source URLs and paths are not accepted.
-
-Use `repair_mode: "missing-exact"` (default) for a missing owned path, or
-explicitly `repair_mode: "damaged-exact"` for a damaged owned path. The latter
-requires a same-mount ext4/XFS filesystem and atomic Linux exchange; no
-unlink-first fallback is provided. Exact repair retains original acquisition
-provenance. An upstream preview whose final bytes differ returns
-`missing-replacement` or `damaged-replacement` instead. These modes require
-separate explicit approval; they establish a new verified baseline while
-retaining the previous and candidate digests and provenance in repair history.
-New qualified tags are written deterministically; an older archived file may
-have different final bytes even if the upstream audio is unchanged. No existing
-media is retagged in place. The superseded damaged inode stays private until
-final bytes and durable repair history are proved.
-
-Keep the same service UID and physical mount identities from preview through
-confirmation and recovery (including the container mount namespace). A
-copied archive or changed identity is not authorization to publish or remove
-files. Approval expires after 15 minutes if not started; durable approved
-operations reconcile on restart rather than using the token again. At most two
-unresolved repair intents and 4 GiB of candidate reservations are permitted;
-upstream preparation also reserves raw scratch capacity. Ordinary failed or
-cancelled previews release their reservation only after positively identified
-private scratch is verified, cancellation is durably recorded and cleanup is
-synced. Unknown or changed evidence retains its hold and reservation. Stop
-the writer and preserve a complete protected backup for verified reconciliation
-on a separate clone; do not remove held files or edit catalogue rows to force
-retries. A plan or preview is not a repair,
-and a failed job or command does not imply that publication never started.
-
-## OPML
-
-Import subscriptions from another podcast app:
-1. Export OPML from your current app
-2. Open podcairn, go to "Add", upload the OPML file
-
-Export subscriptions deliberately through the authenticated CSRF-protected POST form. Full OPML includes private feed URLs/credentials; protect the download. It is not a catalogue backup.
-
-## Filtering episodes
-
-Both filters are managed per-podcast via the podcast detail page in the web UI.
-
-### Download after (date filter)
-
-Only download episodes published after a given date. Older episodes are recorded in the index but not downloaded. Useful when subscribing to a large back-catalog podcast and you only want recent episodes.
-
-### Skip patterns (regex filter)
-
-Regex filters matched against episode title and description. Matching episodes are recorded but not downloaded. Useful for filtering rebroadcasts, "best of" compilations, or ad-only episodes.
-
-Example patterns:
-- `(?i)best\s+of` -- skip "Best Of" episodes (case-insensitive)
-- `(?i)rebroadcast` -- skip rebroadcasts
-- `(?i)ad\s*break` -- skip ad break episodes
-
-## License
-
-MIT
-
-### Subscription lifecycle and acquisition
-
-Pause is reversible. Unsubscribe stops acquisition, retains all media and
-metadata, and moves the subscription to **Unsubscribed archives**. Resubscribe
-explicitly restores it. OPML export contains current subscriptions (including
-paused ones); a full catalogue backup retains unsubscribed archives. Do not
-downgrade to an earlier writer that cannot recognize retirement.
-
-An explicitly confirmed, retired empty subscription can be removed from the
-catalogue if its folder is empty and it has no path claims, held state,
-acquisition or repair intents. The directory and reserved name are retained;
-no filesystem objects are deleted.
-
-On catalogue version 3, either an active or an unsubscribed archive can be
-deleted explicitly. Direct deletion of an active subscription commits retirement
-and the deletion plan together. The confirmation binds the current generation
-and owned episode count. Before unlinking anything, PodCairn records a durable
-plan for exact claimed files,
-directory and inode identities, sizes and expected digests. It checks the
-namespace, verifies bytes immediately before each unlink, and synchronizes the
-directory before recording progress. Previously approved work can resume in
-bounded passes after restart. Unknown files, aliases, changed identities or
-unresolved intents block deletion; unknown contents are never recursively
-removed. A held deletion requires investigation or restoration from backup.
-After all owned files are removed, PodCairn removes the verified empty
-podcast directory (never recursively), synchronizes the media root, and
-releases its name reservation. A new subscription can reuse that name.
-Restored deletion journals are held, never automatically replayed on a clone.
-Artwork from older catalogues without recorded digest evidence blocks deletion.
-
-Fresh archives use catalogue version 3. Normal startup automatically upgrades
-an existing, valid version 2 catalogue under both exclusive archive locks,
-before scheduling or opening the management listener. A consistent, byte-for-byte
-verified version 2 database backup is retained in the private config directory
-at `backups/catalogue-v2-to-v3/podcairn.sqlite` (0600; directories 0700).
-The copy is independently checked for schema, archive binding and integrity.
-The additive schema change runs in a transaction; the resulting catalogue is
-validated before service startup. No media, names, or deletion approvals change.
-An exact existing backup may be reused after interruption; a conflicting or
-incomplete backup is preserved and startup refuses. Unresolved acquisition or
-repair intents or private staging/recovery evidence also block the upgrade;
-reconcile these using the compatible version 2 writer before updating.
-Check startup diagnostics and disk space if the upgrade fails. Do not run an
-older writer against an upgraded catalogue. Retain independent verified backups
-of both roots; the automatic database-only backup is not a complete archive
-backup. The former offline `upgrade-catalogue --confirmed-backup` command
-remains available and now also creates or verifies the same database backup;
-it is not required during a normal update.
-
-Adding or refreshing a feed schedules acquisition promptly. The native
-coordinator drains eligible backlogs in fair bounded passes, continues pending
-work at one-minute intervals, and backs off failed podcasts without overlapping
-work. Feed polling still uses `POLL_INTERVAL`. The RSS enclosure size is advisory
-when an independently framed HTTP response is complete; discrepancies are
-logged, and incomplete transport, caps, identity conflicts and media validation
-still cause refusal. Artwork uses bounded safe local reencoding and no-clobber
-publication from private staging. An interrupted or occupied artwork path is
-held, not adopted or overwritten.
+MIT. Derived from [Podstash by Lucas Roesler](https://github.com/lucasroesler/podstash).
+See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).

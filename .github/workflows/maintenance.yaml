@@ -1,0 +1,67 @@
+name: Dependency maintenance inventory
+
+on:
+  schedule:
+    - cron: '43 7 * * 3'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: podcairn-dependency-inventory
+  cancel-in-progress: false
+
+jobs:
+  inventory:
+    if: github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Measure embedded SQLite version from the pinned native probe
+        run: |
+          set -euo pipefail
+          go mod download
+          go mod verify
+          cd tools/dependency-probe
+          go mod download
+          go mod verify
+          GOPROXY=off CGO_ENABLED=0 go test -run '^TestReconnectConstraintsBackup$' -count=1 -v . | tee "$RUNNER_TEMP/sqlite-probe.txt"
+      - name: Report advisory matches and upstream release inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B tools/maintenance-report.py "$RUNNER_TEMP/sqlite-probe.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  incident:
+    needs: inventory
+    if: always() && github.run_attempt == 1 && github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.actor == github.repository_owner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Report or close maintenance incident
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.inventory.result }}
+        run: |
+          status=fail
+          if [[ "$RESULT" == success ]]; then status=pass; fi
+          python3 -B tools/maintenance-incident.py inventory "$status" "$GITHUB_RUN_ID"

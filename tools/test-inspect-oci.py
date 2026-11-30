@@ -72,7 +72,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                        "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                                "CONFIG_DIR=/config", "MEDIA_DIR=/media"],
                        "WorkingDir": "/", "ExposedPorts": {"8080/tcp": {}},
-                       "Labels": {"org.opencontainers.image.revision": REV}},
+                       "Labels": {"org.opencontainers.image.revision": REV, "org.opencontainers.image.version": "1.2.3"}},
             "history": [{"created": STAMP, "created_by": command,
                          "comment": "buildkit.dockerfile.v0",
                          **({"empty_layer": True} if i >= 4 else {})}
@@ -157,6 +157,8 @@ class Inspection(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / "LICENSE").write_text("synthetic licence")
         (self.root / "THIRD_PARTY_NOTICES.md").write_text("synthetic notice")
+        (self.root / "pkg/podcairn").mkdir(parents=True)
+        (self.root / "pkg/podcairn/VERSION").write_text("1.2.3\n")
         self.path = self.root / "candidate.tar"
 
     def test_exact_platform_conversion(self):
@@ -168,6 +170,12 @@ class Inspection(unittest.TestCase):
             self.assertEqual(oci.digest(tar.extractfile(manifest["Config"]).read()), images["arm64"][1])
             self.assertEqual(oci.digest(tar.extractfile(manifest["Layers"][0]).read()),
                              json.loads(images["arm64"][2])["rootfs"]["diff_ids"][0])
+
+    def test_wrong_version(self):
+        index = archive(self.path, self.root)
+        (self.root / "pkg/podcairn/VERSION").write_text("1.2.4\n")
+        with self.assertRaises(ValueError):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
     def test_wrong_revision(self):
         index = archive(self.path, self.root)

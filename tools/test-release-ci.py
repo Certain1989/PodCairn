@@ -1,0 +1,204 @@
+"""Offline tests of release admission and the no-write/partial-write boundaries."""
+import hashlib
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("prepare", HERE / "prepare-release.py")
+p = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(p)
+REV = "1" * 40
+TAG = "v1.2.3"
+INDEX = "sha256:" + hashlib.sha256(b"synthetic index").hexdigest()
+ARCHIVE = "2" * 64
+ARGS = (TAG, REV, "123", "1", INDEX, ARCHIVE)
+CTX = {"GITHUB_REPOSITORY": p.REPO, "GITHUB_REPOSITORY_ID": str(p.REPO_ID),
+       "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": REV,
+       "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_ACTOR": "Certain1989",
+       "GITHUB_TRIGGERING_ACTOR": "Certain1989", "GITHUB_RUN_ATTEMPT": "1"}
+RUN = {"id": 123, "run_attempt": 1, "repository": {"id": p.REPO_ID},
+       "head_repository": {"id": p.REPO_ID}, "path": p.WORKFLOW, "event": "push",
+       "head_branch": "main", "head_sha": REV, "status": "completed", "conclusion": "success"}
+
+
+class Admission(unittest.TestCase):
+    def test_inputs(self):
+        p.inputs(*ARGS)
+        for i, value in enumerate(("v1.2.3/../../", "main", "0", "-1", "sha256:bad", "bad")):
+            a = list(ARGS)
+            a[i] = value
+            with self.subTest(value=value), self.assertRaises(p.PreflightError):
+                p.inputs(*a)
+
+    def test_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            (source / "pkg/podcairn").mkdir(parents=True)
+            (source / "pkg/podcairn/VERSION").write_text("1.2.3\n")
+            p.release_version(TAG, source)
+            with self.assertRaises(p.PreflightError):
+                p.release_version("v1.2.4", source)
+
+    def test_context(self):
+        p.context(CTX, REV)
+        for key in CTX:
+            with self.subTest(key=key), self.assertRaises(p.PreflightError):
+                p.context(dict(CTX, **{key: "wrong"}), REV)
+
+    def test_refs(self):
+        def obj(sha, typ="commit"):
+            return {"object": {"sha": sha, "type": typ}}
+        data = {"git/ref/heads/main": obj(REV), f"git/ref/tags/{TAG}": obj(REV)}
+        p.refs(TAG, REV, data.__getitem__)
+        data[f"git/ref/tags/{TAG}"] = obj("3" * 40, "tag")
+        data[f"git/tags/{'3' * 40}"] = obj(REV)
+        p.refs(TAG, REV, data.__getitem__)
+        data["git/ref/heads/main"] = obj("4" * 40)
+        with self.assertRaises(p.PreflightError):
+            p.refs(TAG, REV, data.__getitem__)
+
+    def test_run_and_jobs(self):
+        p.validate_run(RUN, REV, "123", "1")
+        for key, value in (("event", "pull_request"), ("head_sha", "0" * 40),
+                           ("path", "other"), ("run_attempt", 2), ("conclusion", "failure"),
+                           ("head_repository", {"id": 1})):
+            with self.subTest(key=key), self.assertRaises(p.PreflightError):
+                p.validate_run(dict(RUN, **{key: value}), REV, "123", "1")
+        jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in sorted(p.JOBS)]
+        p.validate_jobs({"jobs": jobs, "total_count": len(jobs)})
+        for entries in (jobs[:-1], jobs + jobs[:1], [dict(jobs[0], conclusion="skipped")] + jobs[1:]):
+            with self.assertRaises(p.PreflightError):
+                p.validate_jobs({"jobs": entries, "total_count": len(entries)})
+
+    def test_artifacts(self):
+        names = [f"candidate-oci-{REV}", *(f"{kind}-evidence-{arch}-{REV}-1" for kind in ("scan", "sbom") for arch in ("amd64", "arm64"))]
+        artifacts = [{"name": name, "id": i + 1, "size_in_bytes": 100,
+                      "expired": False, "digest": "sha256:" + "a" * 64} for i, name in enumerate(names)]
+        p.select_artifacts({"artifacts": artifacts, "total_count": 5}, REV, "1")
+        for entries in (artifacts[:-1], artifacts + artifacts[:1],
+                        [dict(artifacts[0], expired=True)] + artifacts[1:],
+                        [dict(artifacts[0], digest=None)] + artifacts[1:]):
+            with self.assertRaises((p.PreflightError, TypeError)):
+                p.select_artifacts({"artifacts": entries, "total_count": len(entries)}, REV, "1")
+
+    def test_zip_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            zpath, target = d / "file.zip", d / "receipt.json"
+            for name, cap, valid in (("amd64.json", 64, True), ("../amd64.json", 64, False),
+                                     ("amd64.json", 1, False)):
+                with zipfile.ZipFile(zpath, "w") as z:
+                    z.writestr(name, b"{}")
+                data = zpath.read_bytes()
+                metadata = {"size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+                if valid:
+                    p.extract(zpath, metadata, "amd64.json", cap, target)
+                    self.assertEqual(target.read_bytes(), b"{}")
+                    target.unlink()
+                else:
+                    with self.assertRaises(p.PreflightError):
+                        p.extract(zpath, metadata, "amd64.json", cap, target)
+                with self.assertRaises(p.PreflightError):
+                    p.extract(zpath, dict(metadata, digest="sha256:" + "b" * 64), "amd64.json", cap, target)
+                self.assertFalse(target.exists())
+
+
+# The real shell orchestration runs against stubbed process boundaries; these
+# tests do not claim a real Skopeo or GitHub/registry transaction.
+MOCK = r'''
+import os, sys
+from pathlib import Path
+root = Path(os.environ['MOCK_ROOT'])
+scenario = os.environ['MOCK_SCENARIO']
+tool = Path(sys.argv[0]).name
+args = sys.argv[1:]
+if tool == 'python3':
+    if args[1] == 'tools/prepare-release.py':
+        if args[2] == 'prepare':
+            if scenario == 'preflight': sys.exit(1)
+            d = Path(args[-1]); d.mkdir(); (d/'scans').mkdir(); (d/'podcairn.oci.tar').write_text('synthetic'); (d/'sboms').mkdir()
+            for arch in ('amd64','arm64'):
+                for kind in ('runtime.cdx','builder.cdx','sbom-binding'):
+                    (d/'sboms'/f'{arch}-{kind}.json').write_text('{}')
+        elif scenario == 'changed-ref': sys.exit(1)
+    elif args[1] == 'tools/release-scan-evidence.py' and scenario == 'stale': sys.exit(1)
+    elif args[1] == 'tools/compare-layout.py' and (scenario == 'local-copy' or (scenario == 'roundtrip-copy' and 'roundtrip' in args[3])): sys.exit(1)
+elif tool == 'git': print(root/'checkout')
+elif tool == 'skopeo':
+    if args == ['--version']:
+        print('skopeo version 1.13.4' if scenario == 'transport' else 'skopeo version 1.13.3')
+    elif args[0] == 'login':
+        assert sys.stdin.read() == 'synthetic-token'
+        Path(args[args.index('--authfile')+1]).write_text('{}')
+    elif args[0] == 'inspect':
+        if args[-1].startswith('docker://') and not (root/'push').exists():
+            if scenario == 'existing': print('already exists'); sys.exit(0)
+            print('unauthorized' if scenario == 'uncertain' else 'manifest unknown', file=sys.stderr); sys.exit(1)
+        if args[-1].startswith('docker://'):
+            assert '--no-creds' in args
+            if scenario == 'private': sys.exit(1)
+        sys.stdout.write('synthetic index')
+    elif args[0] == 'copy' and args[-1].startswith('docker://'):
+        assert '--preserve-digests' in args
+        assert args[-1] == 'docker://ghcr.io/certain1989/podcairn:1.2.3'
+        (root/'push').touch()
+        if scenario == 'partial': sys.exit(1)
+    elif args[0] == 'copy' and args[-2].startswith('docker://'):
+        assert '--src-no-creds' in args
+        (root/'roundtrip').touch()
+elif tool == 'gh':
+    assert args[:2] == ['release', 'create'] and '--draft' in args and '--verify-tag' in args
+    assert (root/'roundtrip').exists()
+    for arch in ('amd64','arm64'):
+        for kind in ('runtime.cdx','builder.cdx','sbom-binding'):
+            assert any(x.endswith(f'{arch}-{kind}.json') for x in args)
+    (root/'draft').touch()
+else: raise AssertionError(tool)
+'''
+
+
+class Orchestration(unittest.TestCase):
+    def run_case(self, scenario, mode, ok, pushed, draft):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "checkout"
+            (checkout / "docs/releases").mkdir(parents=True)
+            (checkout / f"docs/releases/{TAG}.md").write_text("Synthetic notes")
+            tools = root / "bin"
+            tools.mkdir()
+            for name in ("python3", "skopeo", "git", "gh"):
+                exe = tools / name
+                exe.write_text("#!" + sys.executable + "\n" + MOCK)
+                exe.chmod(0o700)
+            env = dict(os.environ, PATH=str(tools) + ":" + os.environ["PATH"],
+                       MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, RUNNER_TEMP=tmp,
+                       GITHUB_ACTOR="Certain1989", GH_TOKEN="synthetic-token")
+            r = subprocess.run(["bash", str(HERE / "publish-release-ci.sh"), mode, *ARGS],
+                               cwd=checkout, env=env, capture_output=True, timeout=20)
+            self.assertEqual(r.returncode == 0, ok, r.stderr.decode())
+            self.assertEqual((root / "push").exists(), pushed)
+            self.assertEqual((root / "draft").exists(), draft)
+
+    def test_verify(self):
+        self.run_case("normal", "verify", True, False, False)
+
+    def test_publish(self):
+        self.run_case("normal", "publish", True, True, True)
+
+    def test_refusals(self):
+        for scenario in ("transport", "preflight", "existing", "uncertain", "changed-ref", "local-copy", "stale"):
+            with self.subTest(scenario=scenario):
+                self.run_case(scenario, "publish", False, False, False)
+        for scenario in ("partial", "private", "roundtrip-copy"):
+            with self.subTest(scenario=scenario):
+                self.run_case(scenario, "publish", False, True, False)
+
+
+if __name__ == "__main__":
+    unittest.main()

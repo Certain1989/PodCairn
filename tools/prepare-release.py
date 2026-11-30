@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Download and verify one owner-selected successful canonical Validate run.
+
+No registry or release writes. The caller must provide a trusted checkout and
+an Actions read token. All inputs are validated before use in API paths.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import zipfile
+
+REPO = "Certain1989/PodCairn"
+REPO_ID = 1476064868
+WORKFLOW = ".github/workflows/validate.yaml"
+JOBS = {"source-check", "check", "candidate", *(f"race ({i})" for i in range(4)),
+        *(f"{kind} ({runner}, {arch})" for kind in ("qualification", "image-smoke")
+          for runner, arch in (("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")))}
+LIMIT = 64 * 1024 * 1024
+
+
+class PreflightError(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise PreflightError(message)
+
+
+def inputs(tag, revision, run, attempt, index, archive):
+    for value, pattern in ((tag, r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"),
+                           (revision, r"[a-f0-9]{40}"), (run, r"[1-9][0-9]{0,19}"),
+                           (attempt, r"[1-9][0-9]{0,8}"), (index, r"sha256:[a-f0-9]{64}"),
+                           (archive, r"[a-f0-9]{64}")):
+        require(len(value) <= 80 and re.fullmatch(pattern, value), "invalid release input")
+
+
+def release_version(tag, source=Path(".")):
+    version = (source / "pkg/podcairn/VERSION").read_text(encoding="ascii")
+    require(version == tag[1:] + "\n", "version tag does not match application version")
+
+
+def context(env, revision):
+    require(env.get("GITHUB_REPOSITORY") == REPO and env.get("GITHUB_REPOSITORY_ID") == str(REPO_ID)
+            and env.get("GITHUB_REF") == "refs/heads/main" and env.get("GITHUB_SHA") == revision
+            and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and env.get("GITHUB_ACTOR") == "Certain1989"
+            and env.get("GITHUB_TRIGGERING_ACTOR") == "Certain1989"
+            and env.get("GITHUB_RUN_ATTEMPT") == "1", "release requires an original owner dispatch on exact main")
+
+
+def api(path):
+    # gh handles authenticated API redirects; no signed download URL is logged.
+    return json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/{path}"], timeout=30))
+
+
+def refs(tag, revision, get=api):
+    main = get("git/ref/heads/main")["object"]
+    require(main["type"] == "commit" and main["sha"] == revision, "main changed")
+    obj = get(f"git/ref/tags/{tag}")["object"]
+    # Support annotated and lightweight tags; reject nested/other object types.
+    if obj["type"] == "tag":
+        obj = get(f"git/tags/{obj['sha']}")["object"]
+    require(obj["type"] == "commit" and obj["sha"] == revision, "version tag does not identify exact main")
+
+
+def validate_run(r, revision, run, attempt):
+    require(r["id"] == int(run) and r["run_attempt"] == int(attempt)
+            and r["repository"]["id"] == REPO_ID and r["head_repository"]["id"] == REPO_ID
+            and r["path"] == WORKFLOW and r["event"] in ("push", "schedule")
+            and r["head_branch"] == "main" and r["head_sha"] == revision
+            and r["status"] == "completed" and r["conclusion"] == "success", "unqualified validation run")
+
+
+def validate_jobs(payload):
+    jobs = payload["jobs"]
+    require(payload["total_count"] == len(jobs) and len(jobs) <= 100, "incomplete job inventory")
+    names = [j["name"] for j in jobs]
+    require(len(names) == len(set(names)) and JOBS <= set(names), "missing or duplicate qualification job")
+    require(all(j["status"] == "completed" and j["conclusion"] == "success"
+                for j in jobs if j["name"] in JOBS), "required qualification job not successful")
+
+
+def select_artifacts(payload, revision, attempt):
+    records = payload["artifacts"]
+    require(payload["total_count"] == len(records) and len(records) <= 100, "incomplete artifact inventory")
+    names = {f"candidate-oci-{revision}": ("podcairn.oci.tar", LIMIT),
+             **{f"scan-evidence-{arch}-{revision}-{attempt}": (f"{arch}.json", 16384)
+                for arch in ("amd64", "arm64")},
+             **{f"sbom-evidence-{arch}-{revision}-{attempt}": (f"{arch}-sboms.json", 12 * 1024 * 1024)
+                for arch in ("amd64", "arm64")}}
+    result = []
+    for name, (member, cap) in names.items():
+        matches = [a for a in records if a["name"] == name]
+        require(len(matches) == 1, "missing or ambiguous release artifact")
+        a = matches[0]
+        require(type(a["id"]) is int and a["id"] > 0 and not a["expired"]
+                and type(a["size_in_bytes"]) is int and 0 < a["size_in_bytes"] <= cap + 65536
+                and re.fullmatch(r"sha256:[a-f0-9]{64}", a.get("digest", "")), "invalid artifact metadata")
+        result.append((a, member, cap))
+    return result
+
+
+def extract(zpath, metadata, member, cap, target):
+    require(zpath.stat().st_size == metadata["size_in_bytes"], "artifact ZIP size mismatch")
+    data = zpath.read_bytes()
+    require(len(data) == metadata["size_in_bytes"] and
+            "sha256:" + hashlib.sha256(data).hexdigest() == metadata["digest"], "artifact ZIP checksum mismatch")
+    with zipfile.ZipFile(zpath) as z:
+        entries = z.infolist()
+        require(len(entries) == 1 and entries[0].filename == member and
+                0 < entries[0].file_size <= cap and not entries[0].is_dir(), "unexpected artifact ZIP contents")
+        with target.open("xb") as f:
+            f.write(z.read(entries[0]))  # CRC checked, exact name, never extract path
+
+
+def main(args):
+    mode, tag, revision, run, attempt, index, archive, work = args
+    require(mode in ("prepare", "recheck"), "invalid operation")
+    inputs(tag, revision, run, attempt, index, archive)
+    context(os.environ, revision)
+    release_version(tag)
+    refs(tag, revision)
+    validate_run(api(f"actions/runs/{run}"), revision, run, attempt)
+    validate_jobs(api(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"))
+    if mode == "recheck":
+        return
+    require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == revision,
+            "checkout mismatch")
+    require(not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"]).strip(),
+            "release checkout is not clean")
+    notes = Path(f"docs/releases/{tag}.md")
+    require(notes.is_file() and not notes.is_symlink() and 0 < notes.stat().st_size <= 65536, "missing versioned release notes")
+    work = Path(work)
+    work.mkdir(mode=0o700)
+    scans = work / "scans"
+    scans.mkdir(mode=0o700)
+    for a, member, cap in select_artifacts(api(f"actions/runs/{run}/artifacts?per_page=100"), revision, attempt):
+        zpath = work / (member + ".zip")
+        with zpath.open("xb") as f:
+            subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/actions/artifacts/{a['id']}/zip"], stdout=f, check=True, timeout=180)
+        target = (work if member.endswith(".tar") else scans) / member
+        extract(zpath, a, member, cap, target)
+        zpath.unlink()
+    image = work / "podcairn.oci.tar"
+    require(hashlib.sha256(image.read_bytes()).hexdigest() == archive, "owner-approved archive digest mismatch")
+    with (work / "inspection.txt").open("x") as f:
+        subprocess.run([sys.executable, "-B", "tools/inspect-oci.py", str(image), index, revision,
+                        "--origin", f"https://github.com/{REPO}"], stdout=f, check=True)
+    subprocess.run([sys.executable, "-B", "tools/release-scan-evidence.py", "check", str(scans),
+                    str(work / "inspection.txt"), revision, index, archive], check=True)
+    for arch in ("amd64", "arm64"):
+        receipt = json.loads((scans / f"{arch}.json").read_text())
+        require((receipt["run_id"], receipt["run_attempt"]) == (run, attempt), "receipt does not match approved run attempt")
+    subprocess.run([sys.executable, "-B", "tools/release-sbom.py", "check", str(scans),
+                    str(work / "inspection.txt"), str(work / "sboms")], check=True)
+    print("Exact approved validation artifact, scan receipts and SBOMs verified")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except PreflightError as e:
+        raise SystemExit(str(e)) from None
+    except (ValueError, KeyError, TypeError, OSError, zipfile.BadZipFile, subprocess.SubprocessError) as e:
+        raise SystemExit(f"Release preflight failed ({type(e).__name__})") from None

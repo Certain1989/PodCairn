@@ -148,7 +148,7 @@ def provenance(stmt, subject, arch, revision, origin):
             "unexpected provenance metadata")
 
 
-def runtime_config(config, arch, revision):
+def runtime_config(config, arch, revision, version):
     keys(config, "architecture os config created history rootfs")
     require(config["architecture"] == arch and config["os"] == "linux",
             "image config platform mismatch")
@@ -158,7 +158,7 @@ def runtime_config(config, arch, revision):
         "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                 "CONFIG_DIR=/config", "MEDIA_DIR=/media"],
         "Entrypoint": ["/podcairn"], "WorkingDir": "/",
-        "Labels": {"org.opencontainers.image.revision": revision},
+        "Labels": {"org.opencontainers.image.revision": revision, "org.opencontainers.image.version": version},
     }, "unexpected runtime configuration")
     keys(config["rootfs"], "type diff_ids")
     require(config["rootfs"]["type"] == "layers"
@@ -229,6 +229,9 @@ def put(tar, name, data):
 def inspect(archive, expected, revision, source, arch=None, output=None, *, origin):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", expected), "invalid index digest")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid source revision")
+    version = (source / "pkg/podcairn/VERSION").read_text(encoding="ascii")
+    require(re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\n", version), "invalid application version")
+    version = version.strip()
     require(archive.stat().st_size <= LIMIT, "oversize OCI archive")
     require(re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", origin), "invalid public origin")
     with tarfile.open(archive, "r:") as tar:
@@ -304,7 +307,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         descriptor(manifest["config"], CONFIG)
         config_raw = blob(manifest["config"])
         config = decode(config_raw)
-        runtime_config(config, a, revision)
+        runtime_config(config, a, revision, version)
         subjects[desc["digest"]] = (a, {k: desc[k] for k in ("mediaType", "digest", "size")})
         layers = []
         files = {}
