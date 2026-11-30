@@ -639,7 +639,10 @@ func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if holds > 0 {
+		rootIncomplete, stagingIncomplete := app.Roots.rootInventoryIncomplete.Load(), app.Roots.stagingInventoryIncomplete.Load()
+		if rootIncomplete || stagingIncomplete {
+			fmt.Fprintf(w, "{\"status\":\"degraded\",\"unknown_staging\":%d,\"root_inventory_incomplete\":%t,\"staging_inventory_incomplete\":%t}\n", holds, rootIncomplete, stagingIncomplete)
+		} else if holds > 0 {
 			fmt.Fprintf(w, "{\"status\":\"degraded\",\"unknown_staging\":%d}\n", holds)
 		} else {
 			_, _ = w.Write([]byte("{\"status\":\"ok\"}\n"))

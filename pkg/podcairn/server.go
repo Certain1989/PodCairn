@@ -137,7 +137,10 @@ func run(cfg Config, initIfEmpty bool) error {
 		return startupError("TLS configuration", err)
 	}
 	if err = inventoryRootClaims(ctx, root); err != nil {
-		return startupError("root inventory", err)
+		if !errors.Is(err, errDirectoryInventoryBudget) {
+			return startupError("root inventory", err)
+		}
+		slog.Warn("root inventory incomplete", "reason", "entry-limit")
 	}
 	if err = recoverAcquisitions(ctx, root); err != nil {
 		return startupError("acquisition and repair reconciliation", err)

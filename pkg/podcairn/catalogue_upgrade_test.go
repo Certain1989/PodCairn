@@ -166,7 +166,7 @@ SELECT * FROM nonexistent_migration_test_table;`); !errors.Is(e, errUpgradeSchem
 
 func TestAutomaticCatalogueUpgradeRefusesUnsafeBackupAndHold(t *testing.T) {
 	ctx := context.Background()
-	for _, scenario := range []string{"partial", "foreign", "symlink", "unsafe-staging"} {
+	for _, scenario := range []string{"partial", "foreign", "symlink", "untrusted-staging"} {
 		t.Run(scenario, func(t *testing.T) {
 			cfg, _, before, media := v2StartupFixture(t)
 			backup := upgradeBackupPath(cfg)
@@ -185,8 +185,9 @@ func TestAutomaticCatalogueUpgradeRefusesUnsafeBackupAndHold(t *testing.T) {
 				catMust(t, os.WriteFile(backup, retained, 0600))
 			case "symlink":
 				catMust(t, os.Symlink(t.TempDir(), filepath.Join(cfg.ConfigDir, "backups")))
-			case "unsafe-staging":
-				expectedErr = errUpgradeHeld
+			case "untrusted-staging":
+				expectedErr = errUnsafePath
+				catMust(t, os.Chmod(filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging), 0755))
 				catMust(t, os.WriteFile(filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging, `unsafe\name`), []byte("held"), 0600))
 			}
 			if r, _, e := openStartupArchive(ctx, cfg, false, false); !errors.Is(e, expectedErr) {
@@ -200,8 +201,9 @@ func TestAutomaticCatalogueUpgradeRefusesUnsafeBackupAndHold(t *testing.T) {
 			if retained != nil {
 				assertUpgradeBytes(t, backup, retained)
 			}
-			if scenario == "unsafe-staging" {
+			if scenario == "untrusted-staging" {
 				assertUpgradeBytes(t, filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging, `unsafe\name`), []byte("held"))
+				catMust(t, os.Chmod(filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging), 0700))
 			}
 			r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 			catMust(t, e)

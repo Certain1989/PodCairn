@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -237,7 +236,7 @@ func checkFinalNames(ctx context.Context, dir *os.File, name string, allowExact 
 			if allowExact && n == name {
 				continue
 			}
-			if foldName(n) == foldName(name) || claimStem(n) == claimStem(name) {
+			if inventoryComparisonKey(n) == foldName(name) || inventoryStemKey(n) == claimStem(name) {
 				return errOccupied
 			}
 		}
@@ -617,7 +616,7 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 		return e
 	}
 	if r.catalogue.version >= 4 {
-		if e := inventoryStagingHolds(ctx, r); e != nil {
+		if e := recoverStagingInventory(ctx, r); e != nil {
 			return e
 		}
 	}
@@ -644,7 +643,7 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 			return err
 		}
 		if len(page) == 0 {
-			return inventoryStagingHolds(ctx, r)
+			return recoverStagingInventory(ctx, r)
 		}
 		for _, v := range page {
 			if ctx.Err() != nil {
@@ -763,7 +762,28 @@ func clearAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id strin
 // Inventory current unknown scratch. Preserve unresolved intent evidence and
 // never remove physical files. Retire a reservation for an absent, unreferenced
 // name only after a complete stable inventory.
-func inventoryStagingHolds(ctx context.Context, r *archiveRoots) error {
+// Exact journal inspections still protect every mutation if a complete
+// bounded staging enumeration is temporarily unavailable. Do not clear any
+// reservations in that case, and let subsequent passes retry the inventory.
+func recoverStagingInventory(ctx context.Context, r *archiveRoots) error {
+	e := inventoryStagingHolds(ctx, r)
+	if errors.Is(e, errDirectoryInventoryBudget) {
+		slog.Warn("staging inventory incomplete", "reason", "entry-limit")
+		return nil
+	}
+	return e
+}
+
+func inventoryStagingHolds(ctx context.Context, r *archiveRoots) (result error) {
+	// In-memory diagnostics reflect the current bound directory. Restart
+	// inventories reconstruct this evidence without writing per-attempt rows.
+	defer func() {
+		if result == nil {
+			r.stagingInventoryIncomplete.Store(false)
+		} else if errors.Is(result, errDirectoryInventoryBudget) {
+			r.stagingInventoryIncomplete.Store(true)
+		}
+	}()
 	d, e := openArchiveDir(anchorDir(r.staging))
 	if e != nil {
 		return e
@@ -774,8 +794,14 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) error {
 		return errInspectionUncertain
 	}
 	entries, e := d.ReadDir(maxDirectoryEntries + 1)
-	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
-		return errBudget
+	if e != nil && e != io.EOF {
+		return errInspectionUncertain
+	}
+	if len(entries) > maxDirectoryEntries {
+		if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
+			return errInspectionUncertain
+		}
+		return errDirectoryInventoryBudget
 	}
 	known := map[string]intentIdentity{}
 	alternative := map[string]intentIdentity{}
@@ -842,10 +868,7 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		name := entry.Name()
-		if !safeComponent(name) || !utf8.ValidString(name) {
-			return errUnsafePath
-		}
+		name := inventoryName(entry.Name())
 		present[name] = true
 		if id, ok := known[name]; ok {
 			f, e := inspectIntentFile(r.staging, name)

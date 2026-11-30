@@ -111,7 +111,7 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 		if ctx.Err() != nil {
 			return t, ctx.Err()
 		}
-		if t.claims[name] == "" {
+		if t.claims[inventoryName(name)] == "" {
 			return t, errAcquisitionHeld
 		}
 		// An unrelated accounted name is neither publication nor cleanup

@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -285,13 +284,20 @@ func upgradeJournalAllowance(ctx context.Context, r *archiveRoots, restricted *u
 		return false, nil
 	}
 	entries, e := d.ReadDir(maxDirectoryEntries + 1)
-	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
+	if e != nil && e != io.EOF {
 		return false, nil
+	}
+	// An over-budget enumeration cannot authorize any new observation or
+	// release a reservation. The catalogue-only migration preserves existing
+	// rows; individual journal proof above remains mandatory for replay.
+	if len(entries) > maxDirectoryEntries {
+		slog.Warn("staging inventory incomplete during migration", "reason", "entry-limit")
+		entries = nil
 	}
 	present := make(map[string]bool, len(entries))
 	for _, entry := range entries {
-		name := entry.Name()
-		if !safeComponent(name) || !utf8.ValidString(name) || ctx.Err() != nil {
+		name := inventoryName(entry.Name())
+		if ctx.Err() != nil {
 			return false, nil
 		}
 		present[name] = true

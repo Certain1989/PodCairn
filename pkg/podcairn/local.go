@@ -162,7 +162,7 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	if req.Action == "repair-plan" || req.Action == "verify" || req.Action == "requalify-plan" {
 		return runCatalogueLocal(ctx, root, newCheckedClient(ctx), req, locators, out)
 	}
-	if err = inventoryRootClaims(ctx, root); err != nil {
+	if err = inventoryRootClaims(ctx, root); err != nil && !errors.Is(err, errDirectoryInventoryBudget) {
 		return err
 	}
 	if err = recoverAcquisitions(ctx, root); err != nil {

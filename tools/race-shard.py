@@ -37,6 +37,7 @@ COST = {
     "TestCopiedRepairJournalAllowsCatalogueOnlyUpgrade": 20,
     "TestMissingRepairPreviewInterruptions": 20,
     "TestUpgradeUnknownScratchScoped": 20,
+    "TestForeignDirectoryInventoryBudgetScope": 90,
 }
 
 

@@ -163,7 +163,7 @@ func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogu
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		occupied[claimStem(entry.Name())] = true
+		occupied[inventoryStemKey(entry.Name())] = true
 	}
 	e = r.catalogue.read(ctx, func(c *sql.Conn) error {
 		rows, e := c.QueryContext(ctx, `SELECT claim_key,stem_key FROM path_claims WHERE podcast_id=? UNION SELECT claim_key,stem_key FROM path_aliases WHERE podcast_id=? LIMIT ?`, j.podcast, j.podcast, maxDirectoryEntries+1)

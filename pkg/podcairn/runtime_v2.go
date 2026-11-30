@@ -447,7 +447,7 @@ func (s *legacyScheduler) startPollV2() *nativePollPass {
 	if e := inventoryRootClaims(s.ctx, r); e != nil {
 		slog.Warn("root inventory incomplete", "reason", failureReason(e))
 	}
-	if e := inventoryStagingHolds(s.ctx, r); e != nil {
+	if e := recoverStagingInventory(s.ctx, r); e != nil {
 		slog.Warn("staging inventory incomplete", "reason", failureReason(e))
 	} else {
 		ctx, cancel := context.WithTimeout(s.ctx, verificationTimeout)
@@ -827,7 +827,7 @@ func folderNamePresent(ctx context.Context, root *os.File, folder string) (bool,
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		if foldName(entry.Name()) != foldName(folder) {
+		if inventoryComparisonKey(entry.Name()) != foldName(folder) {
 			continue
 		}
 		if entry.Name() != folder || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
@@ -849,7 +849,16 @@ func checkFolderName(ctx context.Context, root *os.File, folder string) error {
 	return nil
 }
 
-func inventoryRootClaims(ctx context.Context, r *archiveRoots) error {
+func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
+	// In-memory diagnostics reflect the current bound directory. Restart
+	// inventories reconstruct this evidence without writing per-attempt rows.
+	defer func() {
+		if result == nil {
+			r.rootInventoryIncomplete.Store(false)
+		} else if errors.Is(result, errDirectoryInventoryBudget) {
+			r.rootInventoryIncomplete.Store(true)
+		}
+	}()
 	d, e := openArchiveDir(anchorDir(r.media))
 	if e != nil {
 		return e
@@ -860,15 +869,18 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) error {
 		return errInspectionUncertain
 	}
 	entries, e := d.ReadDir(maxDirectoryEntries + 1)
-	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
-		return errBudget
+	if e != nil && e != io.EOF {
+		return errInspectionUncertain
 	}
 	if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
 		return errInspectionUncertain
 	}
+	if len(entries) > maxDirectoryEntries {
+		return errDirectoryInventoryBudget
+	}
 	present := make(map[string]bool, len(entries))
 	for _, entry := range entries {
-		present[foldName(entry.Name())] = true
+		present[inventoryComparisonKey(inventoryName(entry.Name()))] = true
 	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
@@ -911,9 +923,7 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) error {
 			if name == archivePrivate {
 				continue
 			}
-			if !safeComponent(name) {
-				return errUnsafePath
-			}
+			name = inventoryName(name)
 			key := foldName(name)
 			var exact, reason string
 			var owner sql.NullString
@@ -958,6 +968,24 @@ func catalogueMediaPath(r *archiveRoots, folder string) string {
 // episode. A case/stem alias of a reserved name holds that claim and preserves
 // the exact observed name separately. Missing archived files keep ownership.
 func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) error {
+	e := inventoryPodcastClaimsChecked(ctx, r, id)
+	// A failed bounded inventory cannot release claims or authorize a write.
+	// Isolate a directory-local obstruction rather than abort all subscriptions.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(e, errBudget) || errors.Is(e, errInspectionUncertain) || errors.Is(e, errUnsafePath) {
+		if r.catalogue.recoveryRequired() {
+			return e
+		}
+		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, id))
+		})
+	}
+	return e
+}
+
+func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id string) error {
 	folder, e := catalogueFolder(ctx, r.catalogue, id)
 	if e != nil {
 		return e
@@ -982,11 +1010,14 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 		return errInspectionUncertain
 	}
 	entries, e := d.ReadDir(maxDirectoryEntries + 1)
-	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
-		return errBudget
+	if e != nil && e != io.EOF {
+		return errInspectionUncertain
 	}
 	if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
 		return errInspectionUncertain
+	}
+	if len(entries) > maxDirectoryEntries {
+		return errDirectoryInventoryBudget
 	}
 	if e = checkFolderName(ctx, r.media, folder); e != nil {
 		return e
@@ -1001,7 +1032,7 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 	}
 	present := make(map[string]bool, len(entries))
 	for _, v := range entries {
-		present[v.Name()] = true
+		present[inventoryName(v.Name())] = true
 	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		// These records describe current physical aliases, not ownership.
@@ -1052,7 +1083,14 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 			}
 			name := v.Name()
 			if !safeComponent(name) {
-				return errUnsafePath
+				// Opaque evidence is an alias record, never an owned or
+				// openable path. Keep a comparable valid stem for collision
+				// checks, including a foreign extension on an owned stem.
+				key, stem := inventoryName(name), inventoryStemKey(name)
+				if _, e = tx.ExecContext(ctx, `INSERT INTO path_aliases VALUES(?,?,?,?,'nonportable-name') ON CONFLICT(podcast_id,exact_name) DO NOTHING`, id, inventoryName(name), key, stem); e != nil {
+					return e
+				}
+				continue
 			}
 			key, stem := foldName(name), claimStem(name)
 			var exact, reason string
@@ -1077,6 +1115,9 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 					}
 				}
 			}
+		}
+		if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
+			return errInspectionUncertain
 		}
 		// For archived files, clearing the namespace diagnostic is not a
 		// successful digest check. Verification must re-establish integrity.

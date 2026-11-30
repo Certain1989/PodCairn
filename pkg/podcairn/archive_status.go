@@ -110,7 +110,7 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		}
 		a.Conflicts += compact
 	}
-	e = conn.QueryRowContext(ctx, `SELECT count(*) FROM path_claims WHERE podcast_id=? AND reason IN ('unknown','ambiguous')`, id).Scan(&a.UnknownPaths)
+	e = conn.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM path_claims WHERE podcast_id=? AND reason IN ('unknown','ambiguous'))+(SELECT count(*) FROM path_aliases WHERE podcast_id=? AND reason='nonportable-name')`, id, id).Scan(&a.UnknownPaths)
 	if e != nil {
 		return a, e
 	}

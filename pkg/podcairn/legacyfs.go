@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/text/cases"
@@ -92,7 +93,7 @@ func openArchiveDir(path string) (*os.File, error) {
 func foldName(s string) string { return norm.NFC.String(cases.Fold().String(norm.NFC.String(s))) }
 
 func safeComponent(s string) bool {
-	return s != "" && s != "." && s != ".." && len(s) <= 255 && !strings.ContainsAny(s, "/\\\x00")
+	return utf8.ValidString(s) && s != "" && s != "." && s != ".." && len(s) <= 255 && !strings.ContainsAny(s, "/\\\x00")
 }
 
 func openRegularAt(dir *os.File, name string, flags int, mode uint64) (*os.File, error) {
