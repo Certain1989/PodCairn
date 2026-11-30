@@ -86,17 +86,20 @@ DROP TABLE intents;
 ALTER TABLE intents_v4 RENAME TO intents;
 CREATE INDEX repair_preview_expiry ON intents(preview_expires_at) WHERE kind='repair' AND phase='repair_preview' AND held_reason IS NULL;
 CREATE TABLE rss_global (
-    singleton INTEGER PRIMARY KEY CHECK(singleton=1)
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    activation_id TEXT NOT NULL CHECK(length(activation_id)=32 AND activation_id NOT GLOB '*[^0-9a-f]*')
 ) STRICT;
 CREATE TABLE rss_podcasts (
-    podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id)
+    podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id),
+    activation_id TEXT NOT NULL CHECK(length(activation_id)=32 AND activation_id NOT GLOB '*[^0-9a-f]*')
 ) STRICT;
 CREATE TABLE rss_grants (
     grant_id TEXT PRIMARY KEY CHECK(length(grant_id)=32 AND grant_id NOT GLOB '*[^0-9a-f]*'),
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
     salt TEXT NOT NULL CHECK(length(salt)=64 AND salt NOT GLOB '*[^0-9a-f]*'),
     verifier TEXT NOT NULL CHECK(length(verifier)=64 AND verifier NOT GLOB '*[^0-9a-f]*'),
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    client_label TEXT NOT NULL DEFAULT '' CHECK(length(client_label)<=40 AND length(CAST(client_label AS BLOB))<=160)
 ) STRICT;
 CREATE INDEX rss_grants_scope ON rss_grants(podcast_id);
 -- Preserve the exact deletion authorization and monotonic progress. Only

@@ -6,7 +6,7 @@ import {readFile, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const [browser, origin, scratch, opml, detail, episode, deletionPath] = process.argv.slice(2);
+const [browser, origin, scratch, opml, detail, episode, deletionPath, mode] = process.argv.slice(2);
 assert.match(origin, /^https:\/\/127\.0\.0\.1:\d+$/);
 const downloads = join(scratch, 'downloads');
 await mkdir(downloads);
@@ -182,6 +182,87 @@ try {
     assert.equal(result.icon, '/static/favicon.svg');
     assert(!result.overflow, `${label}: horizontal overflow`);
   }
+  if (mode === 'rss') {
+    const dist = detail + '/distribution';
+    const click = async (selector, condition, label) => {
+      await settle();
+      await evaluate(`document.querySelector(${JSON.stringify(selector)}).click(); true`);
+      await waitFor(condition, label);
+    };
+    const text = value => `document.readyState==='complete' && document.body.innerText.includes(${JSON.stringify(value)})`;
+    const rows = n => `document.readyState==='complete' && document.querySelectorAll('.credential-row').length===${n}`;
+    const action = value => `button[name=action][value="${value}"]`;
+    await navigate('/distribution', 'Private RSS settings');
+    await click(action('enable'), text('Disable global RSS'), 'global enable');
+    await navigate(dist, 'Example');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,390]) {
+        await viewport(width); await typography(`distribution ${scheme} ${width}`);
+        assert(await evaluate(`getComputedStyle(document.querySelector('.badge.success')).backgroundColor!==getComputedStyle(document.querySelector('.badge.warning')).backgroundColor`),'status colors indistinguishable');
+      }
+    }
+    await viewport(1440);
+    await click(action('enable'),text('Disable this archive'),'archive enable');
+    const create = async () => {
+      await evaluate(`document.querySelector('#client-label').value='Phone'; true`);
+      await click(action('create'),text('Save these credentials now'),'one-time credential');
+      assert(await evaluate(`document.querySelectorAll('.credential-result .copy-field code').length===2`),'one-time fields missing');
+    };
+    await create();
+    // Synthetic credentials never leave the browser or appear in logs.
+    await send('Browser.grantPermissions',{origin,permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
+    for (const i of [0,1]) {
+      await evaluate(`document.querySelectorAll('.credential-result [data-copy-value]')[${i}].click(); true`);
+      await waitFor(`document.querySelectorAll('.credential-result .copy-status')[${i}]?.textContent==='Copied.'`,'credential copy');
+      const copied=await page('Runtime.evaluate',{expression:`navigator.clipboard.readText().then(s=>s===document.querySelectorAll('.credential-result code')[${i}].textContent)`,awaitPromise:true,returnByValue:true});
+      assert(copied.result.value===true,'clipboard value mismatch');
+    }
+    await navigate(dist,'Example');
+    await click('#archive-feed-url ~ button, .copy-field:has(#archive-feed-url) button',text('Copied.'),'feed URL copy');
+    const feedCopy=await page('Runtime.evaluate',{expression:`navigator.clipboard.readText().then(s=>s===document.querySelector('#archive-feed-url').textContent)`,awaitPromise:true,returnByValue:true});
+    assert(feedCopy.result.value===true,'feed clipboard mismatch');
+    assert(!await evaluate(`!!document.querySelector('.credential-result')`),'secret redisplayed');
+    await create(); await navigate(dist,'Example');
+    assert(await evaluate(rows(2)),'two grants absent');
+    await click(action('prepare-rotate'),text('Confirm rotate'),'rotate confirmation');
+    await click('.confirmation-panel a',rows(2),'cancel confirmation');
+    await click(action('prepare-rotate'),text('Confirm rotate'),'rotate confirmation');
+    await click(action('rotate'),text('Save these credentials now'),'rotate credential');
+    await navigate(dist,'Example');
+    await navigate(deletionPath+'/distribution','Synthetic archive');
+    assert(await evaluate(rows(0)),'other archive credential leaked');
+    await navigate(dist,'Example');
+    await click(action('prepare-revoke'),text('Confirm revoke'),'revoke confirmation');
+    await click(action('revoke'),rows(1),'revoke credential');
+    const unsupported=await page('Page.addScriptToEvaluateOnNewDocument',{source:`Object.defineProperty(navigator,'clipboard',{value:undefined});`});
+    await navigate(dist,'Example');
+    assert(await evaluate(`document.querySelector('[data-copy-value]').hidden && !!document.querySelector('#archive-feed-url').textContent`),'unsupported clipboard fallback missing');
+    await page('Page.removeScriptToEvaluateOnNewDocument',{identifier:unsupported.identifier});
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    await navigate(dist,'Example');
+    assert(await evaluate(`document.querySelector('[data-copy-value]').hidden && !!document.querySelector('#archive-feed-url').textContent`),'manual copy unavailable');
+    await page('DOM.enable');
+    const root=(await page('DOM.getDocument')).root;
+    const nodeId=(await page('DOM.querySelector',{nodeId:root.nodeId,selector:action('prepare-disable')})).nodeId;
+    await page('DOM.focus',{nodeId});
+    await page('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await page('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await waitFor(text('Confirm disable'),'no-JS keyboard confirmation');
+    const nextRoot=(await page('DOM.getDocument')).root;
+    const confirmNode=(await page('DOM.querySelector',{nodeId:nextRoot.nodeId,selector:action('disable')})).nodeId;
+    await page('DOM.focus',{nodeId:confirmNode});
+    await page('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await page('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await waitFor(text('Enable this archive'),'no-JS disable');
+    await page('Emulation.setScriptExecutionDisabled',{value:false});
+    await navigate(detail+'/requalify/'+episode,'Recheck held episode');
+    await viewport(390);await typography('requalification mobile');
+    assert(await evaluate(`document.body.innerText.includes('Example') && document.body.innerText.includes('Episode 0') && document.querySelector('a[href$="#episodes"]')!==null`),'missing selected episode context');
+    await evaluate(`document.querySelector('input[name=confirm]').checked=true; true`);
+    await click('form[action$="/'+episode+'"] button[type=submit]',text('Episode recheck accepted'),'episode recheck admission');
+    console.log('Real browser: scoped RSS lifecycle, clipboard, keyboard/no-JS, light/dark, responsive controls and recheck admission passed.');
+  } else {
   for (const width of [1440,390]) { await viewport(width); await typography(`home at ${width}`); }
   await viewport(1440);
   await navigate(detail, 'Example');
@@ -331,6 +412,7 @@ try {
   await waitFor(`location.pathname==='/add' && ${feedbackText('CSRF denied')}`, 'inline protected denial');
   console.log('Real browser: native fallback plus in-place pause, settings, verification, cancellation, subscription and import, with preserved drafts and authentication denials.');
   console.log('Real browser: responsive typography, native RSS and OPML forms, authenticated download, and session/origin/CSRF denials passed.');
+  }
 } catch (err) {
   console.error(`Browser diagnostic: exited=${exited}, status=${exitCode ?? 'running'}, stderrBytes=${stderrBytes}, commands=${sequence}, export download=${exportDownloadState}, recent HTTP statuses=${responseStatuses.join(',')}`);
   throw err;

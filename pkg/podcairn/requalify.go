@@ -23,9 +23,10 @@ func requalifiable(code string) bool {
 }
 
 type requalification struct {
-	Status  string `json:"status"`
-	Episode string `json:"episode"`
-	Reason  string `json:"reason,omitempty"`
+	Status             string `json:"status"`
+	Episode            string `json:"episode"`
+	Reason             string `json:"reason,omitempty"`
+	generation, source int64
 }
 type requalTarget struct {
 	m                      matchedEpisode
@@ -172,6 +173,7 @@ func planRequalification(ctx context.Context, r *archiveRoots, podcast, episode 
 		return report, e
 	}
 	report.Reason = t.m.errorCode
+	report.generation, report.source = t.control.generation, t.control.source
 	report.Status = "fresh-source-check-required"
 	return report, nil
 }
@@ -383,8 +385,26 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job legacyJob, scop
 }
 
 type requalView struct {
-	CSRF, Action, Episode, Reason string
-	Generation, Source            uint64
+	CSRF, Action, Episode, Reason, Podcast, PodcastTitle, EpisodeTitle, Published, Confirmation string
+	Ordinal                                                                                     uint32
+	Generation, Source                                                                          uint64
+}
+
+func requalReason(code string) string {
+	switch code {
+	case "media-or-name-unqualified":
+		return "The earlier download or destination name could not be safely confirmed."
+	case "unqualified-media":
+		return "The earlier response was not a supported, verified audio file."
+	case "unsupported-content-type", "unsupported-content-encoding", "unexpected-content-range":
+		return "The earlier download returned an unsupported or incomplete media response."
+	case "name-occupied", "physical-name-alias":
+		return "The destination name previously conflicted with another file."
+	case "stale-generation":
+		return "The subscription changed before the download could finish."
+	default:
+		return "The earlier acquisition could not be safely completed."
+	}
 }
 
 func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
@@ -402,33 +422,71 @@ func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
-		if r.PostForm.Get("confirm") != "requalify" {
+		if len(r.PostForm["confirm"]) != 1 || r.PostForm.Get("confirm") != "requalify" || len(r.PostForm["generation"]) != 1 || len(r.PostForm["source"]) != 1 || len(r.PostForm["confirmation"]) != 1 {
 			http.Error(w, "confirmation required", 400)
 			return
 		}
-		m, e := loadCatalogueMeta(r.Context(), app.Roots.catalogue, id)
-		if e != nil {
-			http.Error(w, "archive unavailable", 503)
+		if !validConfirmation(r, r.PostForm.Get("confirmation"), "requalify", id, episode, r.PostForm.Get("generation"), r.PostForm.Get("source")) {
+			http.Error(w, "selection changed or confirmation expired", 409)
 			return
 		}
-		if r.PostForm.Get("generation") != strconv.FormatUint(m.Generation, 10) || r.PostForm.Get("source") != strconv.FormatUint(m.SourceGeneration, 10) {
-			http.Error(w, "archive settings changed", 409)
-			return
-		}
-		app.enqueue(w, r, []legacyJob{{kind: "requalify", slug: id, episode: episode, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
-		return
 	}
 	report, e := planRequalification(r.Context(), app.Roots, id, episode)
 	if e != nil {
 		http.Error(w, "episode cannot be safely requalified", 409)
 		return
 	}
-	m, e := loadCatalogueMeta(r.Context(), app.Roots.catalogue, id)
-	if e != nil {
-		http.Error(w, "archive unavailable", 503)
+	v := requalView{CSRF: csrfToken(r), Podcast: "/podcasts/" + publicID(id), Episode: episode, Reason: requalReason(report.Reason), Generation: uint64(report.generation), Source: uint64(report.source)}
+	v.Action = v.Podcast + "/requalify/" + episode
+	generation, source := strconv.FormatUint(v.Generation, 10), strconv.FormatUint(v.Source, 10)
+	if r.Method == http.MethodPost {
+		if r.PostForm.Get("generation") != generation || r.PostForm.Get("source") != source {
+			http.Error(w, "archive settings changed", 409)
+			return
+		}
+		app.enqueue(w, r, []legacyJob{{kind: "requalify", slug: id, episode: episode, generation: v.Generation, sourceGeneration: v.Source}})
 		return
 	}
-	app.render(w, r, "requalify.html", requalView{csrfToken(r), "/podcasts/" + publicID(id) + "/requalify/" + episode, episode, report.Reason, m.Generation, m.SourceGeneration})
+	e = app.Roots.catalogue.read(r.Context(), func(q *sql.Conn) error {
+		ctx := r.Context()
+		m, e := catalogueMeta(ctx, q, id)
+		if e != nil {
+			return e
+		}
+		if m.Generation != v.Generation || m.SourceGeneration != v.Source {
+			return errAcquisitionHeld
+		}
+		if e = classifyCatalogue(ctx, q, id, &m); e != nil {
+			return e
+		}
+		var ep EpisodeEntry
+		var published string
+		if e = q.QueryRowContext(ctx, `SELECT title,coalesce(published,''),ordinal FROM episodes WHERE podcast_id=? AND episode_id=? AND phase='held' AND error_code=?`, id, episode, report.Reason).Scan(&ep.Title, &published, &v.Ordinal); e != nil {
+			return e
+		}
+		v.PodcastTitle = podcastLabel(&m)
+		if v.PodcastTitle == "" {
+			v.PodcastTitle = "Podcast"
+		}
+		v.EpisodeTitle = episodeLabel(&m, &ep)
+		if v.EpisodeTitle == "" {
+			v.EpisodeTitle = "Episode"
+		}
+		if date, e := time.Parse(time.RFC3339Nano, published); e == nil {
+			v.Published = date.UTC().Format("2 Jan 2006")
+		}
+		return nil
+	})
+	if e != nil {
+		http.Error(w, "episode selection changed; return to podcast", 409)
+		return
+	}
+	v.Confirmation = issueConfirmation(r, "requalify", id, episode, generation, source)
+	if v.Confirmation == "" {
+		http.Error(w, "confirmation unavailable", 503)
+		return
+	}
+	app.render(w, r, "requalify.html", v)
 }
 
 // Schedule one held-media recheck at a time, independently of feed validators.

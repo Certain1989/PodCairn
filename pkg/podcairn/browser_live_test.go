@@ -4,6 +4,7 @@ package podcairn
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -160,5 +161,56 @@ func TestRealBrowserForms(t *testing.T) {
 	catalogueCount(t, app.Roots.catalogue, "podcasts", 1)
 	if _, e = os.Lstat(filepath.Join(anchorDir(roots.media), deletionFolder)); !os.IsNotExist(e) {
 		t.Fatal("confirmed deletion retained podcast directory", e)
+	}
+}
+
+// Exercise the actual management routes with browser forms, not reconstructed HTML.
+func TestRealBrowserRSSManagement(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, media := syntheticArchive(t)
+	nativeIngestFixture(t, r, media, 2)
+	catMust(t, os.Remove(filepath.Join(media, "Example", "retained.mp3")))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE episodes SET phase='held',error_code='unsupported-content-type' WHERE podcast_id=?`, testPodcastID)
+		return e
+	}))
+	var episode string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT episode_id FROM episodes WHERE podcast_id=? ORDER BY ordinal LIMIT 1`, testPodcastID).Scan(&episode)
+	}))
+	var count atomic.Int32
+	count.Store(1)
+	var reject atomic.Bool
+	client := nativeTestClient(t, ctx, &count, &reject)
+	second, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")
+	catMust(t, e)
+	var app *App
+	g := newRSSNativeTLSConfigured(t, r, func(_ *httptest.Server, a *App) { app = a; a.Client = client; a.scheduler = newScheduler(ctx, a) })
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	timeout, stop := context.WithTimeout(ctx, 95*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "/podcasts/"+publicID(testPodcastID), episode, "/podcasts/"+publicID(second), "rss")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	catalogueCount(t, r.catalogue, "rss_grants", 1)
+	catalogueCount(t, r.catalogue, "rss_global", 1)
+	catalogueCount(t, r.catalogue, "rss_podcasts", 0)
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var label, id string
+		e := q.QueryRowContext(ctx, `SELECT client_label,podcast_id FROM rss_grants`).Scan(&label, &id)
+		if e == nil && (label != "Phone" || id != testPodcastID) {
+			t.Fatal("wrong retained grant")
+		}
+		return e
+	}))
+	if len(app.scheduler.queue) != 1 || app.scheduler.queue[0].episode != episode {
+		t.Fatal("wrong recheck admission")
 	}
 }

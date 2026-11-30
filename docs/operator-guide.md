@@ -573,8 +573,8 @@ backup retains every journal. A copied journal that is already held for
 unverified physical identity can also migrate without changing that hold or
 any file. Native journals without current physical proof migrate with their
 existing hold or a new reconciliation hold; only the upgraded writer may
-recheck their original authority. Unrecorded private scratch still blocks
-migration. A restored acquisition that never created any file may be
+recheck their original authority. Unknown private scratch is reserved without granting ownership and does not
+block an otherwise safe catalogue-only migration. A restored acquisition that never created any file may be
 abandoned after anchored absence checks; actual copied physical authority is
 not rebound by digest alone.
 No past observation alone authorizes a duplicate or replacement archive file.
@@ -707,8 +707,15 @@ globally, then enable individual podcasts and create per-feed credentials.
 Use the displayed HTTPS feed URL and the separate generated username/password
 in a client supporting Basic authentication on feed, artwork and media requests.
 Store the password securely: it is displayed once, never included in URLs,
-RSS, OPML or persisted plaintext. Rotate or revoke a grant on that podcast's
-management page. Global and individual disable deny new admissions; they retain
+RSS, OPML or persisted plaintext. Copy each value separately using the copy
+controls or select and copy it manually. Optionally name each credential for
+its client (up to 40 characters; no passwords or URLs). The full credential
+ID distinguishes duplicate names. Rotation preserves the client name but
+issues a new username and password; update affected clients. Rotate or revoke
+a grant on that podcast's management page, then confirm the selected archive,
+credential and action. Confirmation expires after ten minutes or when the
+selected credential or activation changes; Cancel makes no changes. Global
+and individual disable also require confirmation and deny new admissions; they retain
 grants for deliberate later re-enablement. Native and logical restore revoke
 all grants and disable distribution even when the backup contained grants.
 The archive OPML export contains local feed URLs, not passwords; it is distinct

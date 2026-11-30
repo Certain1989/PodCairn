@@ -282,7 +282,7 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob
 		writeManagementJSON(w, http.StatusAccepted, managementReply{Jobs: ids, Kind: kind})
 		return
 	}
-	if len(jobs) > 0 && (jobs[0].kind == "refresh" || jobs[0].kind == "verify" || jobs[0].kind == "delete") {
+	if len(jobs) > 0 && (jobs[0].kind == "refresh" || jobs[0].kind == "verify" || jobs[0].kind == "delete" || jobs[0].kind == "requalify") {
 		back := "/podcasts/" + publicID(jobs[0].slug)
 		if field(r, "from") == "home" {
 			back = "/"
@@ -290,6 +290,9 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob
 		kind := "Feed refresh"
 		if jobs[0].kind == "verify" {
 			kind = "Verification"
+		} else if jobs[0].kind == "requalify" {
+			kind = "Episode recheck"
+			back += "#episodes"
 		} else if jobs[0].kind == "delete" {
 			kind = "Confirmed deletion"
 			back = "/"

@@ -1,6 +1,20 @@
-{{define "title"}}Requalify held episode — PodCairn{{end}}
+{{define "title"}}Recheck {{.EpisodeTitle}} — PodCairn{{end}}
 {{define "content"}}
-<h1>Requalify held episode</h1><p>Recorded reason: {{.Reason}}.</p>
-<p>This episode has no recorded publication history and passed the local namespace checks. A fresh, unconditionally accepted source snapshot must independently corroborate the same episode. An unavailable source, conflict or unsafe path will leave it held. No existing archived bytes will be replaced.</p>
-<form method="POST" action="{{.Action}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Generation}}"><input type="hidden" name="source" value="{{.Source}}"><label><input type="checkbox" name="confirm" value="requalify" required>Confirm requalification of this episode only</label><button>Requalify</button></form><p><a href="/">Back to podcasts</a></p>
+<div class="management-page">
+  <nav class="archive-actions page-links" aria-label="Episode navigation"><a class="action-link" href="{{.Podcast}}#episodes">Back to episodes</a></nav>
+  <p class="section-label">{{.PodcastTitle}}</p>
+  <h1>Recheck held episode</h1>
+  <article class="card management-panel">
+    <h2>{{.EpisodeTitle}}</h2><p class="form-hint">Episode #{{.Ordinal}}{{if .Published}} · {{.Published}}{{end}} · <code>{{.Episode}}</code></p>
+    <p><span class="badge warning">Held</span> {{.Reason}}</p>
+    <h3>What will happen</h3>
+    <p>The episode has never been published to the archive. PodCairn has checked the destination and will request fresh information from the source to confirm this is the same episode. If the source is unavailable, the identity conflicts or the destination is unsafe, it will remain held. No existing archived bytes will be replaced.</p>
+    <p>Ordinary refreshes, verification and scheduled checks also retry recoverable conditions automatically. This action requests a specific fresh recheck; it is not a repair or a guarantee of download.</p>
+    <form method="POST" action="{{.Action}}" class="source-change-form">
+      <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Generation}}"><input type="hidden" name="source" value="{{.Source}}"><input type="hidden" name="confirmation" value="{{.Confirmation}}">
+      <label class="source-change-confirm"><input type="checkbox" name="confirm" value="requalify" required><span>Recheck only this episode</span></label>
+      <div class="archive-actions"><a class="action-link" href="{{.Podcast}}#episodes">Cancel</a><button type="submit">Recheck episode</button></div>
+    </form>
+  </article>
+</div>
 {{end}}

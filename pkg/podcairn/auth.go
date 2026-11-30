@@ -563,6 +563,9 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			token = t
 		}
 		r = r.WithContext(context.WithValue(r.Context(), csrfContextKey{}, token))
+		if token != "" {
+			r = r.WithContext(context.WithValue(r.Context(), confirmationKey{}, g.sessionMAC("confirmation", token, ip)))
+		}
 		// All forwarded/credential headers terminate here; handlers never trust
 		// or echo them. Host/origin and identity were already checked.
 		for name := range r.Header {

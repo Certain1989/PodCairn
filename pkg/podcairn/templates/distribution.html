@@ -1,23 +1,36 @@
-{{define "title"}}Private archive RSS — PodCairn{{end}}
+{{define "title"}}{{if .PerPodcast}}{{.Title}} — Private RSS{{else}}Private RSS settings{{end}} — PodCairn{{end}}
 {{define "content"}}
-{{if .ContextRestricted}}<p>Some historical metadata cannot be safely qualified. Only independently qualified media and generic labels are distributed; archived files are unchanged.</p>{{end}}
-<h1>{{.Title}}</h1>
-<p>Archive distribution is read-only. Use the HTTPS address and separate archive credentials in a client that supports HTTP Basic authentication on both feeds and media.</p>
-{{if .PerPodcast}}
-<p>Global distribution: {{if .Global}}enabled{{else}}disabled{{end}}. <a href="/distribution">Global settings</a></p>
-<p>Feed: {{if .Enabled}}enabled{{else}}disabled{{end}}</p>
-<form method="POST" action="{{.Action}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="{{if .Enabled}}disable{{else}}enable{{end}}">{{if .Enabled}}Disable{{else}}Enable{{end}} this archive</button></form>
-<p>Feed address: <code>{{.FeedURL}}</code></p>
-{{if .CreatedPassword}}<article class="card"><h2>New archive credential</h2><p>Copy this password now. It is not stored or shown again.</p><p>Username: <code>{{.CreatedUser}}</code></p><p>Password: <code>{{.CreatedPassword}}</code></p></article>{{end}}
-<h2>Archive credentials</h2>
-<form method="POST" action="{{.Action}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="create">Create credential</button></form>
-{{range .Grants}}<form method="POST" action="{{$.Action}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="grant" value="{{.}}"><code>{{.}}</code> <button name="action" value="rotate">Rotate</button> <button name="action" value="revoke">Revoke</button></form>{{end}}
-<p>Revocation and disabling deny new admissions. An already admitted response can finish within its bounded transfer time.</p>
-{{else}}
-<p>Distribution is {{if .Global}}enabled{{else}}disabled{{end}} globally. Every podcast must also be explicitly enabled.</p>
-<form method="POST" action="{{.Action}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="{{if .Global}}disable{{else}}enable{{end}}">{{if .Global}}Disable{{else}}Enable{{end}} global distribution</button></form>
-<form method="POST" action="/distribution/opml"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Export archive-feed OPML (no credentials)</button></form>
-<p>Open a podcast to manage its distribution and credentials.</p>
-{{end}}
-<p><a href="/">Back to podcasts</a></p>
+<div class="management-page">
+  <nav class="archive-actions page-links" aria-label="RSS navigation">{{if .PerPodcast}}<a class="action-link" href="{{.PodcastPath}}">Back to podcast</a><a class="action-link" href="/distribution">Global RSS settings</a>{{else}}<a class="action-link" href="/">Back to podcasts</a>{{end}}</nav>
+  {{if .PerPodcast}}<p class="section-label">Private archive RSS</p>{{end}}
+  <h1>{{.Title}}</h1>
+  {{if .PerPodcast}}<p class="form-hint">Archive ID: <code>{{.ArchiveID}}</code></p>{{end}}
+  {{if .ConfirmAction}}
+  <article class="card management-panel confirmation-panel">
+    <h2>{{if eq .ConfirmAction "rotate"}}Rotate credential{{else if eq .ConfirmAction "revoke"}}Revoke credential{{else}}Disable {{if .PerPodcast}}this archive's RSS{{else}}global RSS{{end}}{{end}}?</h2>
+    {{if .ConfirmGrant}}<p><strong>{{if .ConfirmLabel}}{{.ConfirmLabel}}{{else}}Unnamed credential{{end}}</strong></p><p>Credential ID: <code class="wrap-value">{{.ConfirmGrant}}</code></p>{{end}}
+    {{if eq .ConfirmAction "rotate"}}<p>Rotation invalidates the old username and password. Copy the replacement credentials and update every affected client. The new password will be shown only once.</p>{{else if eq .ConfirmAction "revoke"}}<p>Revocation blocks new requests using this credential. Clients using it will no longer be able to refresh or download from this archive.</p>{{else}}<p>{{if .PerPodcast}}This archive{{else}}Every archive{{end}} will stop accepting new feed, artwork and media requests. Existing credentials and archived files are retained.</p>{{end}}
+    <p>Already admitted transfers may finish within their bounded transfer time. Archived files are unchanged.</p>
+    <form method="POST" action="{{.Action}}" class="archive-actions"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="confirmation" value="{{.Confirmation}}"><input type="hidden" name="activation" value="{{.ConfirmEpoch}}">{{if .ConfirmGrant}}<input type="hidden" name="grant" value="{{.ConfirmGrant}}">{{end}}<a class="action-link" href="{{.Action}}">Cancel</a><button type="submit" data-variant="danger" name="action" value="{{.ConfirmAction}}">Confirm {{.ConfirmAction}}</button></form>
+  </article>
+  {{else}}
+  <p>Read-only distribution for clients that support HTTP Basic authentication on HTTPS feeds and media. These archive credentials are separate from management access.</p>
+  {{if .CreatedPassword}}<article class="card management-panel credential-result" aria-labelledby="new-credential"><h2 id="new-credential">New archive credential{{if .CreatedLabel}} — {{.CreatedLabel}}{{end}}</h2><p><strong>Save these credentials now.</strong> The password is not stored in plaintext or shown again. Returning to settings will not display it.</p><div class="copy-field"><p>Username: <code>{{.CreatedUser}}</code></p><button type="button" data-copy-value data-variant="secondary" hidden>Copy username</button></div><div class="copy-field"><p>Password: <code>{{.CreatedPassword}}</code></p><button type="button" data-copy-value data-variant="secondary" hidden>Copy password</button></div><p class="form-hint">You can also select and copy each value manually.</p><div class="archive-actions"><a class="action-link" href="{{.Action}}">Back to settings</a></div></article>{{end}}
+  <div class="management-panels">
+    <article class="card management-panel"><h2>Distribution status</h2>
+      <dl class="status-list"><dt>Global distribution</dt><dd><span class="badge {{if .Global}}success{{else}}warning{{end}}">{{if .Global}}Enabled{{else}}Disabled{{end}}</span></dd>{{if .PerPodcast}}<dt>This archive</dt><dd><span class="badge {{if .Enabled}}success{{else}}warning{{end}}">{{if .Enabled}}Enabled{{else}}Disabled{{end}}</span></dd><dt>Feed access</dt><dd>{{if .Restricted}}<span class="badge warning">Restricted</span>{{else if and .Enabled .Global}}<span class="badge success">Enabled</span>{{else}}<span class="badge warning">Disabled</span>{{end}}</dd>{{end}}</dl>
+      {{if .PerPodcast}}{{if .Restricted}}<p role="status">Archive checks currently restrict distribution. Refresh or verify the archive to recheck the underlying condition. Existing credentials can still be revoked.</p>{{end}}{{if .ContextRestricted}}<p role="status">Some historical metadata cannot be safely confirmed. Only independently qualified media and generic labels are distributed; archived files are unchanged.</p>{{end}}{{if not .Global}}<p>Global RSS must also be enabled before clients can access this archive.</p>{{end}}{{else}}<p>Every podcast must also be explicitly enabled. Disabling global distribution leaves individual settings and credentials intact.</p>{{end}}
+      <form method="POST" action="{{.Action}}" class="archive-actions"><input type="hidden" name="csrf" value="{{.CSRF}}">{{if .PerPodcast}}{{if .Enabled}}<button name="action" value="prepare-disable" data-variant="secondary">Disable this archive…</button>{{else}}<button name="action" value="enable">Enable this archive</button>{{end}}{{else}}{{if .Global}}<button name="action" value="prepare-disable" data-variant="secondary">Disable global RSS…</button>{{else}}<button name="action" value="enable">Enable global RSS</button>{{end}}{{end}}</form>
+    </article>
+    {{if .PerPodcast}}
+    <article class="card management-panel"><h2>Feed access</h2><p>Enter this address in your podcast client. Supply the username and password separately.</p><div class="copy-field"><p>Feed address: <code id="archive-feed-url">{{.FeedURL}}</code></p><button type="button" data-copy-value data-variant="secondary" hidden>Copy feed URL</button></div><p class="form-hint">Select the address manually if copying is unavailable.</p></article>
+    <article class="card management-panel"><h2>Archive credentials</h2><p>Use a separate credential for each client you want to manage independently. Names are optional and must not contain secrets.</p>
+      <form method="POST" action="{{.Action}}" class="source-change-form"><input type="hidden" name="csrf" value="{{.CSRF}}"><div class="source-change-field"><label for="client-label">Client name (optional)</label><input id="client-label" name="label" maxlength="40" autocomplete="off" placeholder="e.g. Phone or Tablet" aria-describedby="label-hint"><p id="label-hint" class="form-hint">Up to 40 characters. Do not enter a password or URL.</p></div><div class="archive-actions"><button name="action" value="create">Create credential</button></div></form>
+      {{if .Grants}}<div class="credential-list">{{range .Grants}}<section class="credential-row"><div><h3>{{if .Label}}{{.Label}}{{else}}Unnamed credential{{end}}</h3><p class="form-hint">Credential ID: <code>{{.ID}}</code></p>{{if .Created}}<p class="form-hint">Issued {{.Created}}</p>{{end}}</div><form method="POST" action="{{$.Action}}" class="archive-actions"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="grant" value="{{.ID}}"><button name="action" value="prepare-rotate" data-variant="secondary" aria-label="Rotate credential {{.ID}}">Rotate…</button><button name="action" value="prepare-revoke" data-variant="danger" aria-label="Revoke credential {{.ID}}">Revoke…</button></form></section>{{end}}</div>{{else}}<p>No credentials issued yet.</p>{{end}}
+      <p class="form-hint">Rotation and revocation block new admissions using the old credential; already admitted transfers may finish within their bounded transfer time.</p>
+    </article>
+    {{else}}<article class="card management-panel"><h2>Export archive feeds</h2><p>Export enabled, eligible archive-feed addresses as OPML. No credentials are included.</p><form method="POST" action="/distribution/opml" class="archive-actions"><input type="hidden" name="csrf" value="{{.CSRF}}"><button data-variant="secondary">Export archive-feed OPML</button></form><p>Open a podcast to manage its distribution and credentials.</p></article>{{end}}
+  </div>
+  {{end}}
+</div>
 {{end}}

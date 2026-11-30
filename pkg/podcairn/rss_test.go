@@ -33,7 +33,16 @@ func TestPrivateRSSNative(t *testing.T) {
 	mediaPath := "/archive/" + testPodcastID + "/media/" + j.id
 	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	post := func(path, action, grant string) *http.Response {
-		w := request(h, postRequest(path, s, url.Values{"action": {action}, "grant": {grant}}))
+		form := url.Values{"action": {action}, "grant": {grant}}
+		if action == "rotate" || action == "revoke" || action == "disable" {
+			prep := request(h, postRequest(path, s, url.Values{"action": {"prepare-" + action}, "grant": {grant}}))
+			if prep.Code != 200 {
+				t.Fatal("prepare", prep.Code)
+			}
+			form.Set("confirmation", managementHidden(t, prep.Body.String(), "confirmation"))
+			form.Set("activation", managementHidden(t, prep.Body.String(), "activation"))
+		}
+		w := request(h, postRequest(path, s, form))
 		return w.Result()
 	}
 	// Auth is independent even before explicit enablement.

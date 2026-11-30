@@ -93,7 +93,16 @@ func (g *rssTestGateway) exchange(t *testing.T, method, path string, cred rssTes
 }
 func (g *rssTestGateway) action(t *testing.T, path, action, grant string, status int) rssTestCredential {
 	t.Helper()
-	code, _, b := g.exchange(t, "POST", path, rssTestCredential{}, nil, url.Values{"action": {action}, "grant": {grant}})
+	form := url.Values{"action": {action}, "grant": {grant}}
+	if action == "rotate" || action == "revoke" || action == "disable" {
+		code, _, b := g.exchange(t, "POST", path, rssTestCredential{}, nil, url.Values{"action": {"prepare-" + action}, "grant": {grant}})
+		if code != 200 {
+			t.Fatalf("prepare %s: %d", action, code)
+		}
+		form.Set("confirmation", managementHidden(t, string(b), "confirmation"))
+		form.Set("activation", managementHidden(t, string(b), "activation"))
+	}
+	code, _, b := g.exchange(t, "POST", path, rssTestCredential{}, nil, form)
 	if code != status {
 		t.Fatalf("action %s: %d, expected %d", action, code, status)
 	}

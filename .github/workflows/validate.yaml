@@ -70,6 +70,7 @@ jobs:
           "$BROWSER_BIN" --version
           node --version
           GOPROXY=off go test -tags=browser -run '^TestRealBrowserForms$' -count=1 -timeout=120s ./pkg/podcairn
+          GOPROXY=off go test -tags=browser -run '^TestRealBrowserRSSManagement$' -count=1 -timeout=120s ./pkg/podcairn
       - name: Static builds
         run: |
           for arch in amd64 arm64; do

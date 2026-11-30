@@ -108,3 +108,29 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .subscription-panel { margin: 1.25rem 0; padding: 1rem; border: 1px solid var(--border); border-radius: .4rem; }
 .subscription-panel h2 { margin-top: 0; }
 .subscription-panel details { margin-top: 1rem; }
+
+/* RSS and episode confirmation pages use the same local card and action styles. */
+.management-page { min-width: 0; max-width: 58rem; margin-inline: auto; overflow-wrap: anywhere; }
+.management-page h1, .management-page h2, .management-page h3 { overflow-wrap: anywhere; }
+.management-panels { display: grid; gap: 1rem; }
+.management-panel { min-width: 0; padding: clamp(.85rem, 2vw, 1.5rem); margin-block: 0 1rem; }
+.management-panel h2 { margin-top: 0; }
+.management-panel h3 { margin: 0; font-size: 1rem; }
+.management-panel form { min-width: 0; }
+.management-panel button, .management-panel .action-link { max-width: 100%; white-space: normal; }
+.management-panel .archive-actions button[data-variant=danger] { background: var(--danger); color: var(--danger-foreground, white); border-color: var(--danger); }
+.management-panel .archive-actions button:not([data-variant]) { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+.management-panel code, .management-page code { white-space: normal; overflow-wrap: anywhere; user-select: text; }
+.page-links { margin-block: 0 1rem; }
+.section-label { margin-bottom: .15rem; color: var(--muted-foreground); }
+.status-list { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .65rem; align-items: center; margin-block: 1rem; }
+.status-list dt, .status-list dd { margin: 0; }
+.credential-list { display: grid; margin-block: 1rem; }
+.credential-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; border-top: 1px solid var(--border); padding-block: .85rem; min-width: 0; }
+.credential-row > div { min-width: 0; flex: 1 1 16rem; }
+.credential-row form { flex: 0 1 auto; }
+.copy-field { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; margin-block: .65rem; }
+.copy-field p { flex: 1 1 15rem; min-width: 0; margin: 0; }
+.copy-field button[hidden] { display: none; }
+.copy-status { margin: .25rem 0 0; flex-basis: 100%; }
+@media (max-width: 480px) { .credential-row form { flex-basis: 100%; } .management-panel .archive-actions { gap: .5rem; } }
