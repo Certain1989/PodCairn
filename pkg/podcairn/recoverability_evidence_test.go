@@ -227,21 +227,30 @@ func TestUpgradeResolvedPreparedAcquisition(t *testing.T) {
 				t.Fatal(e)
 			}
 			catMust(t, os.Rename(folder+"-temporary", folder))
-			// A stray staging file still prevents migration, even with a valid journal.
+			// An unrelated unknown staging file must not block migration or replay.
+			// It remains reserved and untouched, even during publication cleanup.
 			unknown := filepath.Join(media, archivePrivate, archiveStaging, "unknown")
 			catMust(t, os.WriteFile(unknown, []byte("unowned"), 0600))
-			if e := upgradeCatalogueStep(ctx, r, catalogueMigrationV4); !errors.Is(e, errUpgradeHeld) {
-				t.Fatal(e)
-			}
-			repairBytes(t, unknown, []byte("unowned"))
-			catMust(t, os.Remove(unknown))
+			unknownBefore, e := os.Stat(unknown)
+			catMust(t, e)
 			before, e := os.ReadFile(filepath.Join(config, catalogueName))
 			catMust(t, e)
 			catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV4))
 			catalogueCount(t, r.catalogue, "intents", 1)
+			catalogueCount(t, r.catalogue, "staging_holds", 1)
 			assertUpgradeBytes(t, filepath.Join(config, "backups", catalogueUpgradeBackupV4, catalogueName), before)
 			catMust(t, recoverAcquisitions(ctx, r))
 			catalogueCount(t, r.catalogue, "intents", 0)
+			catalogueCount(t, r.catalogue, "staging_holds", 1)
+			repairBytes(t, unknown, []byte("unowned"))
+			unknownAfter, e := os.Stat(unknown)
+			catMust(t, e)
+			if !os.SameFile(unknownBefore, unknownAfter) {
+				t.Fatal("unknown staging file replaced")
+			}
+			catMust(t, os.Remove(unknown))
+			catMust(t, recoverAcquisitions(ctx, r))
+			catalogueCount(t, r.catalogue, "staging_holds", 0)
 			repairBytes(t, filepath.Join(folder, testFinalName), data)
 			repairBytes(t, filepath.Join(folder, "historical.mp3"), []byte("historical bytes"))
 		})
