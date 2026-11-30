@@ -47,6 +47,22 @@ jobs:
         run: |
           GOPROXY=off go test -count=1 -timeout=120s -coverprofile="$RUNNER_TEMP/coverage.out" ./...
           go tool cover -func="$RUNNER_TEMP/coverage.out"
+      - name: Required independent media decoder checks
+        env:
+          PODCAIRN_REQUIRE_MEDIA_TOOLS: '1'
+        run: |
+          set -euo pipefail
+          # Test-only tools from the runner's signed Ubuntu package sources.
+          # Resolve once, install that exact version, and retain version/hash evidence.
+          sudo apt-get update -qq
+          candidate=$(apt-cache policy ffmpeg | awk '/Candidate:/ {print $2; exit}')
+          test -n "$candidate" && test "$candidate" != '(none)'
+          sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate"
+          dpkg-query -W ffmpeg
+          ffmpeg -version
+          ffprobe -version
+          sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)"
+          GOPROXY=off go test -count=1 -v -timeout=120s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles)$' ./pkg/podcairn
       - name: Real browser management forms
         run: |
           set -euo pipefail

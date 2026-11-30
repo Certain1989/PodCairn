@@ -22,6 +22,9 @@ import (
 // An interrupted operation retains its intent, never deletes a final name.
 var errAcquisitionHeld = errors.New("acquisition requires reconciliation")
 
+// An operational inspection failure is not proof that the path is ineligible.
+var errInspectionUncertain = errors.Join(errUnsafePath, errors.New("file inspection incomplete"))
+
 type intentIdentity struct{ mount, device, inode string }
 type intentFile struct {
 	file  *os.File
@@ -40,12 +43,19 @@ func inspectIntentFile(dir *os.File, name string) (*intentFile, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, errUnsafePath
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) {
+			return nil, errUnsafePath
+		}
+		return nil, errInspectionUncertain
 	}
 	f := os.NewFile(uintptr(fd), name)
 	var s unix.Stat_t
 	m, e := mountIdentity(f)
-	if e != nil || unix.Fstat(fd, &s) != nil || s.Mode&unix.S_IFMT != unix.S_IFREG || s.Nlink < 1 || s.Nlink > 2 || s.Uid != uint32(os.Geteuid()) {
+	if e != nil || unix.Fstat(fd, &s) != nil {
+		_ = f.Close()
+		return nil, errInspectionUncertain
+	}
+	if s.Mode&unix.S_IFMT != unix.S_IFREG || s.Nlink < 1 || s.Nlink > 2 || s.Uid != uint32(os.Geteuid()) {
 		_ = f.Close()
 		return nil, errUnsafePath
 	}

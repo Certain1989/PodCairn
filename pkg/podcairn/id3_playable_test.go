@@ -17,6 +17,9 @@ func mediaTool(t *testing.T, name string, args ...string) []byte {
 	t.Helper()
 	path, err := exec.LookPath(name)
 	if err != nil {
+		if os.Getenv("PODCAIRN_REQUIRE_MEDIA_TOOLS") == "1" {
+			t.Fatalf("required independent %s not installed", name)
+		}
 		t.Skipf("independent %s not installed", name)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

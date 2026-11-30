@@ -199,7 +199,10 @@ suppress titles. Select **Conservative metadata redaction** on RSS Add for
 sensitive feeds requiring all URL path components to be treated as private;
 this can produce generic names. Unknown or oversized protected contexts
 also fall back. Existing paths are not renamed. The choice persists when
-the subscription URL changes.
+the subscription URL changes. Observed effective media redirect locators are
+retained as private protection history before following them, not as new
+acquisition authority. If bounded history cannot be retained, the unknown
+history hold prevents further acquisition and distribution.
 
 Use a read-only media consumer mount with the private subtree independently
 masked. Existing owned filenames are not renamed or retagged.
@@ -216,8 +219,14 @@ any bytes. Unsafe or opaque metadata is held, not removed from passthrough media
 Unsupported codecs, video, encryption, external references, chained Ogg,
 unknown boxes/metadata and malformed/truncated framing are held. The parsers
 provide bounded structural checks, not full codec decoding. In particular,
-AAC/ALAC and Vorbis audio payload internals are not decoded. Synthetic fixture
-PCM and chapter checks use FFmpeg/FFprobe in development only.
+AAC/ALAC and Vorbis compressed audio payload internals are not decoded.
+Vorbis setup tables, packet modes and granule plausibility are checked.
+MP4 uses bounded AAC-LC configurations (without core dependency or SBR/PS),
+ALAC frame lengths up to 65,536 samples, and corroborated sample and chapter
+presentation timing. The supported version-zero audio sample entry requires
+a representable integral sample rate. Synthetic fixture PCM and chapter
+checks require FFmpeg/FFprobe in the dedicated CI qualification step; neither
+is a runtime dependency.
 
 An HTTP declaration or filename alone never qualifies media. Complete identity-encoded
 responses with recognized aliases or generic MIME are inspected; contradictory
@@ -625,6 +634,8 @@ include eligible archived history (maximum 10,000 items and 10 MiB; an
 over-limit feed fails, not silently truncates). Missing, unowned, held,
 prepared, aliased, mismatched or unverified entries are omitted. Both feed
 and media admission check the owned file's size, inode, permissions and digest.
+An uncertain operational error opening or inspecting a file or cover fails
+the feed with 503 rather than silently omitting history.
 A bounded in-memory cache keys digest evidence to the exact file identity and
 stat metadata; it avoids rehashing unchanged files on refresh and range requests.
 A cold feed that cannot verify its complete history within eight seconds returns
@@ -633,6 +644,8 @@ incomplete hash prefixes remain in memory for subsequent requests, so even
 a single slow file can make progress across deadlines while its identity and
 stat metadata remain unchanged. Concurrent requests for the same incomplete
 file may receive 503; cache eviction or a restart requires fresh verification.
+Interleaved cold feeds share these bounded caches and may delay progress;
+client retry behavior is not guaranteed.
 External archive writers are
 unsupported. Read-only streaming supports GET, HEAD and one byte range,
 with two concurrent stream slots, 10-second write-idle and 15-minute total

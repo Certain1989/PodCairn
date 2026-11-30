@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"time"
 )
@@ -22,7 +23,7 @@ type catalogueJob struct {
 
 // Build a bounded complete redaction context. Never expose a partial context
 // after overflow, and never erase the operational effect of unknown context.
-func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta, effective ...string) error {
+func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta) error {
 	var unknown bool
 	var filter string
 	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1),p.filters FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown, &filter); e != nil {
@@ -51,14 +52,6 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 	defer rows.Close()
 	idx := &EpisodeIndex{}
 	n := 0
-	for _, value := range effective {
-		n += len(value)
-		if n > byteLimit || len(idx.Episodes) >= limit {
-			classifyMetadata(m, nil)
-			return nil
-		}
-		idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: value})
-	}
 	for rows.Next() {
 		var value string
 		var guid bool
@@ -321,33 +314,100 @@ func (w *firstWriteFault) Write(p []byte) (int, error) {
 	return n + m, e
 }
 
+// Effective media locators protect later display and tag classification, not
+// acquisition authority. The existing private history is backed up and
+// restored with the archive; accepted_items/current_locator stay unchanged.
+func retainMediaProtection(ctx context.Context, c *catalogue, podcast string, values ...string) error {
+	if len(values) == 0 {
+		return nil
+	}
+	// Retention remains necessary even if the request was cancelled after a
+	// redirect. Bound the cleanup independently of the network request.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	locators := make(map[string]bool, len(values))
+	for _, v := range values {
+		if v != "" {
+			locators[v] = true
+		}
+	}
+	if len(locators) == 0 {
+		return nil
+	}
+	err := c.write(ctx, func(tx *sql.Tx) error { return retainPrivateLocators(ctx, tx, podcast, locators) })
+	if err == nil {
+		return nil
+	}
+	// Never discard earlier history or expose a partially known context on
+	// overflow. The irreversible existing unknown-history flag also disables
+	// distribution and prevents new acquisitions until reconciled.
+	fallback, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	if e := c.write(fallback, func(tx *sql.Tx) error {
+		return exactlyOne(tx.ExecContext(fallback, `UPDATE podcasts SET metadata_history_unknown=1 WHERE podcast_id=?`, podcast))
+	}); e != nil {
+		c.requireRecovery()
+		return errCatalogueUncertain
+	}
+	return err
+}
+
+// Give each checked media request a private redirect callback. Record the
+// bounded destination before following it, including chains whose later
+// request fails. Do not mutate the shared HTTP client or relax its policy.
+func mediaProtectionClient(ctx context.Context, c *catalogue, podcast string, client HTTPClient) HTTPClient {
+	checked, ok := client.(*checkedClient)
+	if !ok {
+		return client
+	}
+	copy := *checked
+	h := *checked.http
+	prior := h.CheckRedirect
+	h.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL == nil {
+			return errOutboundPolicy
+		}
+		if e := retainMediaProtection(ctx, c, podcast, req.URL.String()); e != nil {
+			return e
+		}
+		if prior != nil {
+			return prior(req, via)
+		}
+		return checkedRedirect(req, via)
+	}
+	copy.http = &h
+	return &copy
+}
+
 // Both acquisition and repair use the same bounded, checked media stream.
 func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient, j *catalogueJob, id string, fault acquisitionFault) (*os.File, int64, string, mediaFamily, error) {
-	resp, e := fetchURL(client, j.ep.EnclosureURL, 60*time.Minute)
+	resp, e := fetchURL(mediaProtectionClient(ctx, r.catalogue, j.podcast, client), j.ep.EnclosureURL, 60*time.Minute)
 	if e != nil {
 		return nil, 0, "", mediaGeneric, safeFetchFailure(e)
 	}
 	defer resp.Body.Close()
+	// Retain effective context even for rejected status, MIME or incomplete
+	// body. Non-checked HTTP clients are only deterministic test seams.
+	effective, e := mediaEffectiveLocators(resp, j.ep.EnclosureURL)
+	if e != nil {
+		return nil, 0, "", mediaGeneric, e
+	}
+	if len(effective) != 0 {
+		if e = retainMediaProtection(ctx, r.catalogue, j.podcast, effective...); e != nil {
+			return nil, 0, "", mediaGeneric, e
+		}
+		if e = r.catalogue.read(ctx, func(conn *sql.Conn) error {
+			return classifyCatalogue(ctx, conn, j.podcast, &j.meta)
+		}); e != nil {
+			return nil, 0, "", mediaGeneric, e
+		}
+	}
 	declared, e := mediaResponseDeclaration(resp)
 	if e != nil {
 		return nil, 0, "", mediaGeneric, e
 	}
 	if resp.ContentLength > maxEpisodeBytes || j.ep.EnclosureLength > maxEpisodeBytes {
 		return nil, 0, "", mediaGeneric, errBodyLimit
-	}
-	// The checked client's effective redirect chain may carry credentials not
-	// present in the accepted RSS locator. Include these in the ephemeral
-	// classification before any media metadata or final filename is emitted.
-	effective, e := mediaEffectiveLocators(resp, j.ep.EnclosureURL)
-	if e != nil {
-		return nil, 0, "", mediaGeneric, e
-	}
-	if len(effective) != 0 {
-		if e = r.catalogue.read(ctx, func(conn *sql.Conn) error {
-			return classifyCatalogue(ctx, conn, j.podcast, &j.meta, effective...)
-		}); e != nil {
-			return nil, 0, "", mediaGeneric, e
-		}
 	}
 	raw, e := createAcquisitionRawWithFault(ctx, r, id, fault)
 	if e != nil {

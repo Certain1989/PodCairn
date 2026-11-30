@@ -28,6 +28,7 @@ type mp4Inspector struct {
 	scale            uint32
 	chpl             bool
 	lastChapterStamp uint64
+	chapterStamps    []uint64
 	chapterRef       uint32
 	tracks           []mp4Track
 	spans            []mp4Span
@@ -35,6 +36,10 @@ type mp4Inspector struct {
 type mp4Track struct {
 	id, scale        uint32
 	duration         uint64
+	presentation     uint64
+	edits            []mp4Edit
+	frameLimit       uint32
+	frameBytes       uint32
 	kind             string
 	sampleSizes      []uint32
 	fixedSize, count uint32
@@ -48,6 +53,10 @@ type mp4Track struct {
 }
 type mp4Map struct{ first, count uint32 }
 type mp4Time struct{ count, delta uint32 }
+type mp4Edit struct {
+	duration uint64
+	start    int64
+}
 
 const maxMP4Samples = 2_000_000
 
@@ -258,8 +267,10 @@ func (p *mp4Inspector) track(b []byte) (mp4Track, error) {
 			d := a.data
 			if len(d) == 84 && d[0] == 0 {
 				t.id = mp4U32(d[12:])
+				t.presentation = uint64(mp4U32(d[20:]))
 			} else if len(d) == 96 && d[0] == 1 {
 				t.id = mp4U32(d[20:])
+				t.presentation = mp4U64(d[28:])
 			} else {
 				return t, errMediaHeld
 			}
@@ -267,7 +278,7 @@ func (p *mp4Inspector) track(b []byte) (mp4Track, error) {
 				return t, errMediaHeld
 			}
 		case "edts":
-			if e := p.edits(a.data); e != nil {
+			if e := p.edits(a.data, &t); e != nil {
 				return t, e
 			}
 		case "tref":
@@ -292,7 +303,7 @@ func (p *mp4Inspector) track(b []byte) (mp4Track, error) {
 	}
 	return t, nil
 }
-func (p *mp4Inspector) edits(b []byte) error {
+func (p *mp4Inspector) edits(b []byte, t *mp4Track) error {
 	a, e := p.boxes(b)
 	if e != nil || len(a) != 1 || a[0].kind != "elst" {
 		return errMediaHeld
@@ -314,13 +325,16 @@ func (p *mp4Inspector) edits(b []byte) error {
 		if mp4U32(v[width-4:]) != 0x00010000 {
 			return errMediaHeld
 		}
+		var edit mp4Edit
 		if width == 12 {
-			if mp4U32(v) == 0 || int32(mp4U32(v[4:])) < -1 {
-				return errMediaHeld
-			}
-		} else if mp4U64(v) == 0 || int64(mp4U64(v[8:])) < -1 {
+			edit = mp4Edit{uint64(mp4U32(v)), int64(int32(mp4U32(v[4:])))}
+		} else {
+			edit = mp4Edit{mp4U64(v), int64(mp4U64(v[8:]))}
+		}
+		if edit.duration == 0 || edit.start < -1 || edit.start == -1 && i != 0 {
 			return errMediaHeld
 		}
+		t.edits = append(t.edits, edit)
 	}
 	return nil
 }
@@ -575,6 +589,12 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 	if a.kind != "mp4a" && a.kind != "alac" || len(d) < 28 || !mp4Zero(d[8:16]) || binary.BigEndian.Uint16(d[16:]) == 0 || binary.BigEndian.Uint16(d[16:]) > 8 || !mp4Zero(d[20:24]) || mp4U32(d[24:]) == 0 {
 		return errMediaHeld
 	}
+	entryChannels := uint32(binary.BigEndian.Uint16(d[16:]))
+	entryDepth := uint32(binary.BigEndian.Uint16(d[18:]))
+	entryRate := mp4U32(d[24:])
+	if entryRate&65535 != 0 || entryRate>>16 != t.scale {
+		return errMediaHeld
+	}
 	children, e := p.boxes(d[28:])
 	if e != nil {
 		return e
@@ -587,15 +607,23 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 		seen[c.kind] = true
 		switch c.kind {
 		case "esds":
-			if a.kind != "mp4a" || !mp4AAC(c.data) {
+			config, ok := mp4AAC(c.data)
+			// ISO sample entries may use the conventional two-channel
+			// placeholder for AAC; the ASC defines the actual channels.
+			if a.kind != "mp4a" || !ok || config.rate != t.scale || entryChannels != config.channels && entryChannels != 2 || entryDepth != 16 {
 				return errMediaHeld
 			}
-			t.codec = "aac"
+			t.codec, t.frameLimit = "aac", config.frames
 		case "alac":
-			if a.kind != "alac" || len(c.data) != 28 || !mp4Full(c.data, 0) || mp4U32(c.data[4:]) == 0 || c.data[8] != 0 || c.data[9] < 8 || c.data[9] > 32 || c.data[13] == 0 || c.data[13] > 8 || mp4U32(c.data[24:]) == 0 {
+			if a.kind != "alac" || len(c.data) != 28 || !mp4Full(c.data, 0) {
 				return errMediaHeld
 			}
-			t.codec = "alac"
+			frames, depth := mp4U32(c.data[4:]), uint32(c.data[9])
+			// A bounded ALAC profile, including normal 4096-frame packets.
+			if frames == 0 || frames > 65536 || c.data[8] != 0 || depth != 16 && depth != 20 && depth != 24 && depth != 32 || entryDepth != depth && !(depth == 20 && entryDepth == 24) || c.data[12] == 0 || c.data[12] > 31 || uint32(c.data[13]) != entryChannels || mp4U32(c.data[24:]) != t.scale {
+				return errMediaHeld
+			}
+			t.codec, t.frameLimit, t.frameBytes = "alac", frames, mp4U32(c.data[16:])
 		case "btrt":
 			if len(c.data) != 12 {
 				return errMediaHeld
@@ -631,28 +659,78 @@ func mp4Descriptor(b []byte, tag byte) (data, rest []byte, ok bool) {
 	}
 	return nil, nil, false
 }
-func mp4AAC(b []byte) bool {
+
+type aacConfiguration struct{ rate, channels, frames uint32 }
+type aacBits struct {
+	b   []byte
+	pos int
+	bad bool
+}
+
+func (r *aacBits) take(n int) uint32 {
+	if n < 0 || n > 32 || n > r.left() || r.bad {
+		r.bad = true
+		return 0
+	}
+	var v uint32
+	for range n {
+		v = v<<1 | uint32((r.b[r.pos/8]>>uint(7-r.pos%8))&1)
+		r.pos++
+	}
+	return v
+}
+func (r *aacBits) left() int { return len(r.b)*8 - r.pos }
+func mp4AAC(b []byte) (aacConfiguration, bool) {
+	var config aacConfiguration
 	if !mp4Full(b, 0) {
-		return false
+		return config, false
 	}
 	es, rest, ok := mp4Descriptor(b[4:], 3)
 	if !ok || len(rest) != 0 || len(es) < 3 || es[2] != 0 {
-		return false
+		return config, false
 	}
 	dec, rest, ok := mp4Descriptor(es[3:], 4)
 	if !ok || len(dec) < 13 || dec[0] != 0x40 || dec[1] != 0x15 {
-		return false
+		return config, false
 	}
 	sl, tail, ok := mp4Descriptor(rest, 6)
 	if !ok || len(tail) != 0 || !bytes.Equal(sl, []byte{2}) {
-		return false
+		return config, false
 	}
 	asc, tail, ok := mp4Descriptor(dec[13:], 5)
 	if !ok || len(tail) != 0 || len(asc) < 2 || len(asc) > 16 {
-		return false
+		return config, false
 	}
-	object, rate, channels := asc[0]>>3, (asc[0]&7)<<1|asc[1]>>7, asc[1]>>3&15
-	return object == 2 && rate < 13 && channels > 0 && channels <= 7
+	r := aacBits{b: asc}
+	object, rate, channels := r.take(5), r.take(4), r.take(4)
+	rates := [...]uint32{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}
+	if object != 2 || rate >= uint32(len(rates)) || channels == 0 || channels > 7 {
+		return config, false
+	}
+	config = aacConfiguration{rates[rate], channels, 1024}
+	if channels == 7 {
+		config.channels = 8
+	}
+	if r.take(1) == 1 {
+		config.frames = 960
+	}
+	// AAC-LC GASpecificConfig, without core-coder dependency or opaque extension.
+	if r.take(1) != 0 || r.take(1) != 0 {
+		return config, false
+	}
+	// Common backward-compatible SBR signalling explicitly saying SBR is
+	// absent is admissible; HE-AAC and unknown extension payloads are not.
+	if r.left() > 7 {
+		if r.take(11) != 0x2b7 || r.take(5) != 5 || r.take(1) != 0 {
+			return config, false
+		}
+		if r.left() > 7 {
+			if r.take(11) != 0x548 || r.take(1) != 0 {
+				return config, false
+			}
+		}
+	}
+	return config, !r.bad && r.left() <= 7 && r.take(r.left()) == 0 && !r.bad
 }
 func (p *mp4Inspector) userData(b []byte) error {
 	boxes, e := p.boxes(b)
@@ -811,12 +889,68 @@ func (p *mp4Inspector) chapterList(b []byte) error {
 		}
 		prior = stamp
 		p.lastChapterStamp = stamp
+		p.chapterStamps = append(p.chapterStamps, stamp)
 		d = d[n:]
 	}
 	if len(d) != 0 {
 		return errMediaHeld
 	}
 	return nil
+}
+
+// Rescale with checked 128-bit multiplication, avoiding overflow and
+// allowing at most one destination tick for ordinary container rounding.
+func mp4CeilScale(value uint64, from, to uint32) (uint64, bool) {
+	if from == 0 || to == 0 {
+		return 0, false
+	}
+	hi, lo := bits.Mul64(value, uint64(to))
+	if hi >= uint64(from) {
+		return 0, false
+	}
+	q, rem := bits.Div64(hi, lo, uint64(from))
+	if rem != 0 {
+		if q == ^uint64(0) {
+			return 0, false
+		}
+		q++
+	}
+	return q, true
+}
+func mp4WithinTick(a, b uint64) bool {
+	if a > b {
+		return a-b <= 1
+	}
+	return b-a <= 1
+}
+func (p *mp4Inspector) timeline(t *mp4Track) bool {
+	if t.presentation == 0 || t.presentation > p.duration {
+		return false
+	}
+	if len(t.edits) == 0 {
+		duration, ok := mp4CeilScale(t.duration, t.scale, p.scale)
+		return ok && mp4WithinTick(duration, t.presentation)
+	}
+	var total uint64
+	for _, edit := range t.edits {
+		if edit.duration > t.presentation-total {
+			return false
+		}
+		total += edit.duration
+		if edit.start < 0 {
+			continue
+		}
+		start := uint64(edit.start)
+		if start >= t.duration {
+			return false
+		}
+		// Edit duration is in movie ticks; media start is in track ticks.
+		available, ok := mp4CeilScale(t.duration-start, t.scale, p.scale)
+		if !ok || edit.duration > available {
+			return false
+		}
+	}
+	return total == t.presentation
 }
 func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 	var audio, chap *mp4Track
@@ -844,14 +978,51 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 	// truncation or overflowing a 64-bit timestamp supplied by the file.
 	if p.chpl {
 		a, b := bits.Mul64(p.lastChapterStamp, uint64(p.scale))
-		c, d := bits.Mul64(p.duration, 10_000_000)
+		c, d := bits.Mul64(audio.presentation, 10_000_000)
 		if a > c || a == c && b >= d {
 			return errMediaHeld
+		}
+	}
+	if !p.timeline(audio) || !mp4WithinTick(audio.presentation, p.duration) {
+		return errMediaHeld
+	}
+	if chap != nil {
+		// Chapter samples describe the audio presentation, not an unrelated
+		// media timeline or hidden edit. The ordinary chapter track is untrimmed.
+		if !p.timeline(chap) || chap.presentation > audio.presentation || len(chap.edits) > 1 || len(chap.edits) == 1 && chap.edits[0].start != 0 {
+			return errMediaHeld
+		}
+		chapterDuration, ok := mp4CeilScale(chap.duration, chap.scale, p.scale)
+		if !ok || !mp4WithinTick(chapterDuration, chap.presentation) {
+			return errMediaHeld
+		}
+		if p.chpl {
+			if len(p.chapterStamps) != int(chap.count) {
+				return errMediaHeld
+			}
+			var start uint64
+			var index int
+			for _, v := range chap.timings {
+				for range v.count {
+					if index >= len(p.chapterStamps) {
+						return errMediaHeld
+					}
+					stamp, ok := mp4CeilScale(p.chapterStamps[index], 10_000_000, chap.scale)
+					if !ok || !mp4WithinTick(start, stamp) {
+						return errMediaHeld
+					}
+					start += uint64(v.delta)
+					index++
+				}
+			}
 		}
 	}
 	for _, t := range p.tracks {
 		var count, duration uint64
 		for _, v := range t.timings {
+			if t.frameLimit != 0 && v.delta > t.frameLimit {
+				return errMediaHeld
+			}
 			count += uint64(v.count)
 			if count > uint64(t.count) || uint64(v.count)*uint64(v.delta) > ^uint64(0)-duration {
 				return errMediaHeld
@@ -883,7 +1054,7 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 				if size == 0 {
 					size = t.sampleSizes[index]
 				}
-				if size == 0 || uint64(size) > uint64(maxEpisodeBytes)-end {
+				if size == 0 || t.frameBytes != 0 && size > t.frameBytes || uint64(size) > uint64(maxEpisodeBytes)-end {
 					return errMediaHeld
 				}
 				if t.kind == "text" {

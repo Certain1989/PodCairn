@@ -202,6 +202,10 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		f, e = d.open(ctx, item)
 	}
 	unlock()
+	if errors.Is(e, errInspectionUncertain) {
+		http.Error(w, "archive unavailable", 503)
+		return
+	}
 	if e != nil {
 		http.NotFound(w, r)
 		return
@@ -551,12 +555,26 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 	base := d.origin + "/archive/" + podcast
 	title := podcastLabel(&meta)
 	doc := rssDocument{Version: "2.0", ITunes: "http://www.itunes.com/dtds/podcast-1.0.dtd", Channel: rssChannel{Title: title, Link: base + "/feed.xml", Description: "Private podcast archive", Block: "Yes"}}
-	if cover, e := d.cover(ctx, podcast); e == nil && stems[claimStem(cover.name)] == 1 {
-		if f, e := rssOpenAt(dir, cover); e == nil {
-			if d.verify(ctx, f, cover.hash) == nil {
-				doc.Channel.Image = &rssImage{base + "/cover.jpg", title, base + "/feed.xml"}
-			}
+	cover, coverErr := d.cover(ctx, podcast)
+	if coverErr != nil && !errors.Is(coverErr, sql.ErrNoRows) {
+		http.Error(w, "archive feed unavailable", 503)
+		return
+	}
+	if coverErr == nil && stems[claimStem(cover.name)] == 1 {
+		f, e := rssOpenAt(dir, cover)
+		if errors.Is(e, errInspectionUncertain) {
+			http.Error(w, "archive feed unavailable", 503)
+			return
+		}
+		if e == nil {
+			e = d.verify(ctx, f, cover.hash)
 			f.close()
+			if e == nil {
+				doc.Channel.Image = &rssImage{base + "/cover.jpg", title, base + "/feed.xml"}
+			} else if !errors.Is(e, errRSSDigestMismatch) {
+				http.Error(w, "archive feed verification incomplete", 503)
+				return
+			}
 		}
 	}
 	for _, item := range files {
@@ -568,6 +586,10 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			continue
 		}
 		f, e := rssOpenAt(dir, item)
+		if errors.Is(e, errInspectionUncertain) {
+			http.Error(w, "archive feed unavailable", 503)
+			return
+		}
 		if e != nil {
 			continue
 		}

@@ -141,6 +141,9 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	var serial, seq uint32
 	var lastGranule uint64
 	var preskip uint16
+	var vorbis *vorbisSetup
+	var channels uint32
+	var small, large uint64
 	var packet []byte
 	packets := 0
 	audioPackets := 0
@@ -236,6 +239,8 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 						return mediaGeneric, errMediaHeld
 					}
 					family = mediaVorbis
+					channels = uint32(packet[11])
+					small, large = uint64(1)<<uint(packet[28]&15), uint64(1)<<uint(packet[28]>>4)
 				default:
 					return mediaGeneric, errMediaHeld
 				}
@@ -267,12 +272,23 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					if e := p.budget(len(packet)); e != nil {
 						return mediaGeneric, e
 					}
+					var ok bool
+					vorbis, ok = parseVorbisSetup(ctx, packet[7:], channels, small, large)
+					if !ok {
+						return mediaGeneric, errMediaHeld
+					}
 				} else {
 					if len(packet) == 0 || family == mediaVorbis && packet[0]&1 != 0 {
 						return mediaGeneric, errMediaHeld
 					}
 					if family == mediaOpus {
 						samples, ok := opusPacketSamples(packet)
+						if !ok {
+							return mediaGeneric, errMediaHeld
+						}
+						pageSamples += samples
+					} else {
+						samples, ok := vorbis.packetSamples(packet)
 						if !ok {
 							return mediaGeneric, errMediaHeld
 						}
@@ -303,6 +319,11 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 						return mediaGeneric, errMediaHeld
 					}
 				} else if granule-lastGranule > pageSamples || flags&4 == 0 && granule-lastGranule != pageSamples {
+					return mediaGeneric, errMediaHeld
+				}
+			}
+			if family == mediaVorbis && audioPackets > before {
+				if granule-lastGranule > pageSamples || before != 0 && flags&4 == 0 && granule-lastGranule != pageSamples {
 					return mediaGeneric, errMediaHeld
 				}
 			}
