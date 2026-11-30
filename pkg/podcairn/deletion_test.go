@@ -81,18 +81,18 @@ func TestDeletionOwnedArchiveAndUnknownRefusal(t *testing.T) {
 	for _, table := range []string{"podcasts", "episodes", "path_claims", "artwork_evidence", "deletion_intents", "deletion_files"} {
 		catalogueCount(t, r.catalogue, table, 0)
 	}
-	entries, e := os.ReadDir(filepath.Join(media, folder))
-	catMust(t, e)
-	if len(entries) != 0 {
-		t.Fatal("files retained")
+	if _, e = os.Lstat(filepath.Join(media, folder)); !os.IsNotExist(e) {
+		t.Fatal("deleted podcast directory remains", e)
 	}
-	catalogueCount(t, r.catalogue, "folder_claims", 1)
+	catalogueCount(t, r.catalogue, "folder_claims", 0)
 }
 func TestDeletionInterruptionRecovery(t *testing.T) {
-	for _, step := range []string{"deletion-unlinking", "deletion-unlinked", "deletion-dir-synced"} {
+	for _, step := range []string{"deletion-unlinking", "deletion-unlinked", "deletion-dir-synced", "deletion-folder-ready", "deletion-folder-removed", "deletion-root-synced"} {
 		t.Run(step, func(t *testing.T) {
 			ctx := context.Background()
 			r, config, media, id, gen := deletionFixture(t)
+			folder, e := catalogueFolder(ctx, r.catalogue, id)
+			catMust(t, e)
 			catMust(t, beginDeletion(ctx, r, id, gen, 2))
 			interrupted := errors.New("interrupted")
 			done, e := processDeletion(ctx, r, id, func(s string) error {
@@ -115,6 +115,10 @@ func TestDeletionInterruptionRecovery(t *testing.T) {
 			}
 			catalogueCount(t, r.catalogue, "deletion_intents", 0)
 			catalogueCount(t, r.catalogue, "podcasts", 0)
+			catalogueCount(t, r.catalogue, "folder_claims", 0)
+			if _, e = os.Lstat(filepath.Join(media, folder)); !os.IsNotExist(e) {
+				t.Fatal("recovery retained directory", e)
+			}
 		})
 	}
 }
@@ -250,4 +254,108 @@ func TestDeletionManagementAuthorization(t *testing.T) {
 		t.Fatal("denied deletion was queued")
 	}
 	catalogueCount(t, app.Roots.catalogue, "deletion_intents", 0)
+}
+
+func TestDeletionReleasesDirectoryForResubscription(t *testing.T) {
+	ctx := context.Background()
+	r, _, media, id, gen := deletionFixture(t)
+	folder, e := catalogueFolder(ctx, r.catalogue, id)
+	catMust(t, e)
+	catMust(t, beginDeletion(ctx, r, id, gen, 2))
+	done, e := processDeletion(ctx, r, id, nil)
+	catMust(t, e)
+	if !done {
+		t.Fatal("not deleted")
+	}
+	var count atomic.Int32
+	count.Store(2)
+	var reject atomic.Bool
+	client := nativeTestClient(t, ctx, &count, &reject)
+	newID, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")
+	catMust(t, e)
+	got, e := catalogueFolder(ctx, r.catalogue, newID)
+	catMust(t, e)
+	if newID == id || got != folder {
+		t.Fatal("folder name not reusable")
+	}
+	if st, e := os.Stat(filepath.Join(media, folder)); e != nil || !st.IsDir() {
+		t.Fatal("new folder unavailable", e)
+	}
+	// Full deletion of a never-acquired subscription also removes its folder.
+	m, e := loadCatalogueMeta(ctx, r.catalogue, newID)
+	catMust(t, e)
+	catMust(t, beginConfirmedDeletion(ctx, r, newID, m.Generation, 0, true))
+	done, e = processDeletion(ctx, r, newID, nil)
+	catMust(t, e)
+	if !done {
+		t.Fatal("empty podcast not deleted")
+	}
+	if _, e = os.Lstat(filepath.Join(media, folder)); !os.IsNotExist(e) {
+		t.Fatal("empty directory retained", e)
+	}
+	catalogueCount(t, r.catalogue, "folder_claims", 0)
+}
+
+func TestDeletionFolderCleanupPreservesUnexpectedEntries(t *testing.T) {
+	for _, scenario := range []string{"new-file", "replacement", "portable-alias", "symlink"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			r, _, media, id, gen := deletionFixture(t)
+			folder, e := catalogueFolder(ctx, r.catalogue, id)
+			catMust(t, e)
+			path := filepath.Join(media, folder)
+			catMust(t, beginDeletion(ctx, r, id, gen, 2))
+			interrupted := errors.New("interrupted")
+			done, e := processDeletion(ctx, r, id, func(step string) error {
+				if step == "deletion-folder-ready" {
+					return interrupted
+				}
+				return nil
+			})
+			if done || !errors.Is(e, interrupted) {
+				t.Fatal("folder cleanup not interrupted", e)
+			}
+			p, e := loadDeletionPlan(ctx, r.catalogue, id)
+			catMust(t, e)
+			if p.phase != "catalogue" || p.held != "" {
+				t.Fatal("unexpected journal state")
+			}
+			preserved := path
+			switch scenario {
+			case "new-file":
+				preserved = filepath.Join(path, "unowned.txt")
+				catMust(t, os.WriteFile(preserved, []byte("keep"), 0600))
+			case "replacement":
+				catMust(t, os.Rename(path, filepath.Join(media, "original")))
+				catMust(t, os.Mkdir(path, 0750))
+			case "portable-alias":
+				preserved = filepath.Join(media, strings.ToUpper(folder))
+				catMust(t, os.Rename(path, preserved))
+			case "symlink":
+				catMust(t, os.Rename(path, filepath.Join(media, "original")))
+				catMust(t, os.Symlink("original", path))
+			}
+			done, e = processDeletion(ctx, r, id, nil)
+			if done || !errors.Is(e, errAcquisitionHeld) {
+				t.Fatal("unexpected entry not held", e)
+			}
+			if _, e = os.Lstat(preserved); e != nil {
+				t.Fatal("unexpected entry removed", e)
+			}
+			if scenario == "new-file" {
+				b, e := os.ReadFile(preserved)
+				catMust(t, e)
+				if string(b) != "keep" {
+					t.Fatal("foreign bytes changed")
+				}
+			}
+			catalogueCount(t, r.catalogue, "folder_claims", 1)
+			catalogueCount(t, r.catalogue, "podcasts", 1)
+			p, e = loadDeletionPlan(ctx, r.catalogue, id)
+			catMust(t, e)
+			if p.held == "" {
+				t.Fatal("hold not durable")
+			}
+		})
+	}
 }

@@ -176,8 +176,29 @@ exposed.
     staging/
     recovery/
   example-podcast/
-    2026-01-01-episode-<stable-id>.mp3
+    2026-01-01-episode-title.mp3
+    2026-01-01-episode-title-2.mp3
 ```
+
+New episodes use the UTC publication date (or `undated`), a sanitized title,
+and the qualified extension. A numeric suffix starting at `-2` is added only
+when the name or stem is already occupied, including by an unrelated file.
+The full episode ID and exact assigned filename remain in the private
+catalogue; a reserved or archived filename never changes automatically.
+
+Public and premium subscriptions use descriptive podcast and episode titles by
+default, even when ordinary title slugs or episode numbers also appear in RSS
+or signed media URLs. URLs themselves stay private. Metadata redaction checks
+query credentials, userinfo, recognizable opaque path tokens and explicit
+credential path markers, including historical values; non-URL GUIDs are
+protected except ordinary numeric identifiers. This is a best-effort filter,
+not a guarantee against arbitrary unmarked path secrets or publisher text
+that reproduces them. Ordinary numeric non-credential query values do not
+suppress titles. Select **Conservative metadata redaction** on RSS Add for
+sensitive feeds requiring all URL path components to be treated as private;
+this can produce generic names. Unknown or oversized protected contexts
+also fall back. Existing paths are not renamed. The choice persists when
+the subscription URL changes.
 
 Use a read-only media consumer mount with the private subtree independently
 masked. Existing owned filenames are not renamed or retagged.
@@ -509,7 +530,9 @@ directory before recording progress. Previously approved work can resume in
 bounded passes after restart. Unknown files, aliases, changed identities or
 unresolved intents block deletion; unknown contents are never recursively
 removed. A held deletion requires investigation or restoration from backup.
-The empty directory and reserved name are retained after successful removal.
+After all owned files are removed, PodCairn removes the verified empty
+podcast directory (never recursively), synchronizes the media root, and
+releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 

@@ -309,7 +309,12 @@ func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid HTTPS feed locator", 400)
 		return
 	}
-	app.enqueue(w, r, []legacyJob{{kind: "add", locator: u}})
+	strictMetadata := field(r, "strict_metadata") == "yes"
+	if _, supplied := r.PostForm["strict_metadata"]; supplied && (!strictMetadata || app.Roots == nil) {
+		http.Error(w, "invalid metadata privacy selection", http.StatusBadRequest)
+		return
+	}
+	app.enqueue(w, r, []legacyJob{{kind: "add", locator: u, strictMetadata: strictMetadata}})
 }
 func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil || app.scheduler == nil {

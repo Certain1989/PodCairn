@@ -203,10 +203,8 @@ func TestDirectDeletionConfirmation(t *testing.T) {
 	}
 	catalogueCount(t, r.catalogue, "podcasts", 0)
 	catalogueCount(t, r.catalogue, "deletion_intents", 0)
-	entries, e := os.ReadDir(filepath.Join(media, folder))
-	catMust(t, e)
-	if len(entries) != 0 {
-		t.Fatal("owned files remain")
+	if _, e = os.Lstat(filepath.Join(media, folder)); !os.IsNotExist(e) {
+		t.Fatal("deleted podcast directory remains", e)
 	}
 }
 

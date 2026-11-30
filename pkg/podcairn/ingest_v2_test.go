@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -45,7 +46,7 @@ func TestCatalogueIngestQualifiedMP3(t *testing.T) {
 	}))
 	final, e := os.ReadFile(filepath.Join(media, "Example", name))
 	catMust(t, e)
-	if phase != "archived" || rawHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || bytes.Equal(raw, final) {
+	if name != "2026-01-05-a-synthetic-episode.mp3" || phase != "archived" || rawHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || bytes.Equal(raw, final) {
 		t.Fatal("invalid recorded publication")
 	}
 	catalogueCount(t, r.catalogue, "intents", 0)
@@ -98,5 +99,132 @@ func TestCatalogueConditionalScopeTransport(t *testing.T) {
 	})
 	if _, _, _, e = fetchScopedCatalogueSnapshot(redirected, loc, sent); e == nil {
 		t.Fatal("redirected 304 accepted")
+	}
+}
+
+// Same day and normalized title are not an identity. All path reservations
+// remain independent of the episode ID and include unrelated occupants.
+func TestCatalogueReadableFilenameCollisions(t *testing.T) {
+	ctx := context.Background()
+	r, config, media := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	folder := filepath.Join(media, "Example")
+	catMust(t, os.Mkdir(folder, 0750))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+	raw, e := os.ReadFile("testdata/episode.mp3")
+	catMust(t, e)
+	items := []RSSItem{
+		sampleItem("distinct-alpha", "Same Title!", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/media/alpha"),
+		sampleItem("distinct-beta", "Same Title", "Mon, 05 Jan 2026 01:00:00 GMT", "https://example.invalid/media/beta"),
+		sampleItem("distinct-gamma", "Same Title?", "Mon, 05 Jan 2026 02:00:00 GMT", "https://example.invalid/media/gamma"),
+	}
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(items...)))
+	// A case-folded, cross-extension physical occupant, a directory, and a
+	// dangling symlink all block allocation before the first reservation.
+	const base = "2026-01-05-same-title"
+	foreign := filepath.Join(folder, "2026-01-05-SAME-TITLE.M4A")
+	catMust(t, os.WriteFile(foreign, []byte("unrelated bytes"), 0640))
+	catMust(t, os.Mkdir(filepath.Join(folder, base+"-2"), 0750))
+	catMust(t, os.Symlink("missing-target", filepath.Join(folder, base+"-3.mp3")))
+	// Absent physical names are still reserved by recorded claims.
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		name := base + "-4.ogg"
+		_, e := tx.Exec(`INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,reason) VALUES(?,?,?,?,'unknown')`, testPodcastID, name, foldName(name), claimStem(name))
+		return e
+	}))
+	client := nativeFixtureClient(raw)
+	ids := map[string]bool{}
+	for i := 5; i <= 7; i++ {
+		j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+		catMust(t, e)
+		if len(j.id) != 32 || ids[j.id] {
+			t.Fatal("episode identity collision")
+		}
+		ids[j.id] = true
+		catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+		want := fmt.Sprintf("%s-%d.mp3", base, i)
+		var name, digest string
+		catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
+			return c.QueryRowContext(ctx, `SELECT exact_name,final_sha256 FROM path_claims p JOIN episodes e ON e.episode_id=p.episode_id WHERE e.episode_id=?`, j.id).Scan(&name, &digest)
+		}))
+		got, e := os.ReadFile(filepath.Join(folder, want))
+		catMust(t, e)
+		if name != want || catalogueDigest(got) != digest {
+			t.Fatal("collision name or digest mismatch")
+		}
+		// Reopening the archive must not change the next allocation or old claims.
+		if i == 5 {
+			catMust(t, r.Close())
+			r, e = acquireArchiveRoots(ctx, config, media, false)
+			catMust(t, e)
+			defer r.Close()
+		}
+	}
+	got, e := os.ReadFile(foreign)
+	catMust(t, e)
+	if string(got) != "unrelated bytes" {
+		t.Fatal("foreign file changed")
+	}
+	if target, e := os.Readlink(filepath.Join(folder, base+"-3.mp3")); e != nil || target != "missing-target" {
+		t.Fatal("symlink changed")
+	}
+	catalogueCount(t, r.catalogue, "path_claims", 4)
+}
+
+func TestCatalogueReadableFilenameManyUndatedCollisions(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	folder := filepath.Join(media, "Example")
+	catMust(t, os.Mkdir(folder, 0750))
+	j := catalogueJob{podcast: testPodcastID, folder: "Example", ep: EpisodeEntry{Title: "Repeated"}, meta: PodcastMeta{metadataClassified: true, descriptiveMetadata: true}}
+	name, e := catalogueFilename(ctx, r, j)
+	catMust(t, e)
+	if name != "undated-repeated.mp3" {
+		t.Fatal("unnecessary suffix")
+	}
+	catMust(t, os.WriteFile(filepath.Join(folder, name), nil, 0640))
+	name, e = catalogueFilename(ctx, r, j)
+	catMust(t, e)
+	if name != "undated-repeated-2.mp3" {
+		t.Fatal("first collision did not use suffix 2")
+	}
+	for i := 2; i <= 40; i++ {
+		catMust(t, os.WriteFile(filepath.Join(folder, fmt.Sprintf("undated-repeated-%d.mp3", i)), nil, 0640))
+	}
+	name, e = catalogueFilename(ctx, r, j)
+	catMust(t, e)
+	if name != "undated-repeated-41.mp3" {
+		t.Fatalf("unexpected collision name %q", name)
+	}
+	j.ep.Title = strings.Repeat("A", 500)
+	name, e = catalogueFilename(ctx, r, j)
+	catMust(t, e)
+	if len(name) > 180 || name != "undated-"+strings.Repeat("a", 100)+".mp3" {
+		t.Fatal("unbounded or unexpected long filename")
+	}
+}
+
+func TestCataloguePreviouslyReservedFilenameRetained(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	raw := nativeIngestFixture(t, r, media, 1)
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	name := "2026-01-05-episode-0-" + j.id + ".mp3"
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,episode_id,reason) VALUES(?,?,?,?,?,'owned')`, j.podcast, name, foldName(name), claimStem(name), j.id)
+		return e
+	}))
+	j, e = nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	if j.reserved != name {
+		t.Fatal("reservation not retained")
+	}
+	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
+	_, e = os.Stat(filepath.Join(media, j.folder, name))
+	catMust(t, e)
+	if _, e = os.Stat(filepath.Join(media, j.folder, "2026-01-05-episode-0.mp3")); !os.IsNotExist(e) {
+		t.Fatal("old reservation was renamed")
 	}
 }

@@ -22,10 +22,11 @@ type feedScope struct {
 	validators           FeedValidators
 }
 type catalogueFilters struct {
-	Version       int        `json:"version"`
-	Retired       bool       `json:"retired,omitempty"`
-	SkipPatterns  []string   `json:"skip_patterns,omitempty"`
-	DownloadAfter *time.Time `json:"download_after,omitempty"`
+	Version        int        `json:"version"`
+	Retired        bool       `json:"retired,omitempty"`
+	StrictMetadata bool       `json:"strict_metadata,omitempty"`
+	SkipPatterns   []string   `json:"skip_patterns,omitempty"`
+	DownloadAfter  *time.Time `json:"download_after,omitempty"`
 }
 
 func decodeCatalogueFilters(raw string) (catalogueFilters, error) {

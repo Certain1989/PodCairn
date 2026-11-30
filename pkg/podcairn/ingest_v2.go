@@ -26,15 +26,27 @@ type catalogueJob struct {
 // after overflow, and never erase the operational effect of unknown context.
 func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta) error {
 	var unknown bool
-	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1) FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown); e != nil {
+	var filter string
+	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1),p.filters FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown, &filter); e != nil {
 		return e
 	}
+	f, e := decodeCatalogueFilters(filter)
+	if e != nil {
+		return e
+	}
+	m.descriptiveMetadata = !f.StrictMetadata
 	if unknown {
 		m.MetadataHistoryUnknown = true
 		classifyMetadata(m, nil)
 		return nil
 	}
-	rows, e := q.QueryContext(ctx, `SELECT value FROM private_locators WHERE podcast_id=? ORDER BY value LIMIT ?`, podcast, maxRedactionInputs+1)
+	// Every actual RSS GUID is retained as an immutable episode identity
+	// or an unresolved/conflict observation in the same transaction as
+	// private_locators. Neither history is pruned independently. Use these
+	// roles, not URL spelling; a mixed-role value is always a GUID. Unknown
+	// history still fails closed; the stored strict preference is retained.
+	limit, byteLimit := redactionInputLimits(m.descriptiveMetadata)
+	rows, e := q.QueryContext(ctx, `SELECT l.value, EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=l.podcast_id AND e.guid=l.value) OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=l.podcast_id AND o.identity_guid=l.value) FROM private_locators l WHERE l.podcast_id=? ORDER BY l.value LIMIT ?`, podcast, limit+1)
 	if e != nil {
 		return e
 	}
@@ -43,15 +55,20 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 	n := 0
 	for rows.Next() {
 		var value string
-		if e = rows.Scan(&value); e != nil {
+		var guid bool
+		if e = rows.Scan(&value, &guid); e != nil {
 			return e
 		}
 		n += len(value)
-		if n > maxRedactionBytes || len(idx.Episodes) >= maxRedactionInputs {
+		if n > byteLimit || len(idx.Episodes) >= limit {
 			classifyMetadata(m, nil)
 			return nil
 		}
-		idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: value})
+		if guid {
+			idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: value})
+		} else {
+			idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: value})
+		}
 	}
 	if e = rows.Err(); e != nil {
 		return e
@@ -89,35 +106,60 @@ func catalogueFilename(ctx context.Context, r *archiveRoots, j catalogueJob) (st
 	if !j.ep.PubDate.IsZero() {
 		date = j.ep.PubDate.UTC().Format("2006-01-02")
 	}
-	base := date + "-" + sanitizeName(publicFilenameTitle(&j.meta, &j.ep), "episode", 100) + "-" + j.id
+	slug := sanitizeName(episodeLabel(&j.meta, &j.ep), "episode", 100)
+	base := date + "-" + publicText(&j.meta, slug, "episode")
+	// Snapshot occupied stems once, including unowned filesystem entries and
+	// retained claims for absent files. A large undated or same-title backlog
+	// must not exhaust an arbitrary small collision-suffix limit.
 	dir, e := openChildDir(r.media, j.folder)
 	if e != nil {
 		return "", e
 	}
 	defer dir.Close()
-	for i := 0; i < 32; i++ {
+	entries, e := dir.ReadDir(maxDirectoryEntries + 1)
+	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
+		return "", errBudget
+	}
+	occupied := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		occupied[claimStem(entry.Name())] = true
+	}
+	e = r.catalogue.read(ctx, func(c *sql.Conn) error {
+		rows, e := c.QueryContext(ctx, `SELECT claim_key,stem_key FROM path_claims WHERE podcast_id=? UNION SELECT claim_key,stem_key FROM path_aliases WHERE podcast_id=? LIMIT ?`, j.podcast, j.podcast, maxDirectoryEntries+1)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		count := 0
+		for rows.Next() {
+			count++
+			if count > maxDirectoryEntries {
+				return errBudget
+			}
+			var key, stem string
+			if e = rows.Scan(&key, &stem); e != nil {
+				return e
+			}
+			occupied[claimStem(key)] = true
+			occupied[stem] = true
+		}
+		return rows.Err()
+	})
+	if e != nil {
+		return "", e
+	}
+	for i := 1; i <= len(occupied)+1; i++ {
 		name := base + ".mp3"
-		if i != 0 {
+		if i > 1 {
 			name = fmt.Sprintf("%s-%d.mp3", base, i)
 		}
 		if len(name) > 180 {
 			return "", errOccupied
 		}
-		e = checkFinalNames(ctx, dir, name, false)
-		if e != nil {
-			if errors.Is(e, errOccupied) {
-				continue
-			}
-			return "", e
-		}
-		var occupied bool
-		e = r.catalogue.read(ctx, func(c *sql.Conn) error {
-			return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM path_claims WHERE podcast_id=? AND (claim_key=? OR stem_key=?))`, j.podcast, foldName(name), claimStem(name)).Scan(&occupied)
-		})
-		if e != nil {
-			return "", e
-		}
-		if !occupied {
+		if !occupied[claimStem(name)] {
 			return name, nil
 		}
 	}

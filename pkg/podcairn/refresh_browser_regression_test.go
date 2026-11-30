@@ -12,8 +12,7 @@ import (
 )
 
 // Match the browser's synthetic refresh and direct deletion sequence. The
-// public labels are intentionally redacted when a numeric locator component
-// appears in the episode title. Dates and status remain useful identifiers.
+// descriptive labels remain readable even when the enclosure has a numeric path.
 func TestInlineRefreshView(t *testing.T) {
 	ctx := context.Background()
 	r, _, _, _, _, _, _ := upstreamRepairFixture(t)
@@ -57,13 +56,13 @@ func TestInlineRefreshView(t *testing.T) {
 	}
 	s, e := summarizeCatalogue(ctx, r.catalogue, id, true)
 	catMust(t, e)
-	if s.total != 2 || len(s.rows) != 2 || s.rows[0].Title != "Episode" || s.rows[0].PubDate.Format("2006-01-02") != "2026-01-02" || s.rows[0].State != "Pending" || s.rows[1].PubDate.Format("2006-01-02") != "2026-01-01" {
-		t.Fatal("refresh did not add the expected redacted pending row")
+	if s.total != 2 || len(s.rows) != 2 || s.rows[0].Title != "Episode 2" || s.rows[0].PubDate.Format("2006-01-02") != "2026-01-02" || s.rows[0].State != "Pending" || s.rows[1].PubDate.Format("2006-01-02") != "2026-01-01" {
+		t.Fatal("refresh did not add the expected descriptive pending row")
 	}
 	w := request(h, protectedRequest("GET", path, nil))
 	body := w.Body.String()
-	if w.Code != 200 || strings.Contains(body, "Episode 2") || !strings.Contains(body, "<td>Episode</td>") || !strings.Contains(body, "<td>2026-01-02</td>") {
-		t.Fatal("privacy-aware refreshed HTML not rendered")
+	if w.Code != 200 || !strings.Contains(body, "<td>Episode 2</td>") || !strings.Contains(body, "<td>2026-01-02</td>") {
+		t.Fatal("descriptive refreshed HTML not rendered")
 	}
 	q = inlineReply(t, inlinePost(h, path+"/delete", session, url.Values{"confirm": {"DELETE"}, "mode": {"retire-delete"}, "generation": {strconv.FormatUint(s.meta.Generation, 10)}, "owned": {strconv.Itoa(s.archived)}}), 202)
 	job, ok = app.scheduler.pop()
@@ -76,9 +75,7 @@ func TestInlineRefreshView(t *testing.T) {
 		t.Fatalf("delete state %s", state.State)
 	}
 	catalogueCount(t, r.catalogue, "podcasts", 1)
-	entries, e := os.ReadDir(filepath.Join(anchorDir(r.media), folder))
-	catMust(t, e)
-	if len(entries) != 0 {
-		t.Fatal("confirmed deletion retained owned media")
+	if _, e = os.Lstat(filepath.Join(anchorDir(r.media), folder)); !os.IsNotExist(e) {
+		t.Fatal("confirmed deletion retained podcast directory", e)
 	}
 }

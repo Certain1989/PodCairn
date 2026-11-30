@@ -268,7 +268,7 @@ func prepareAcquisitionWithFault(ctx context.Context, r *archiveRoots, id, name,
 	if v.rawID.inode != "" || pathExistsAt(r.staging, id+".raw") {
 		return errAcquisitionHeld
 	}
-	if !safeComponent(name) || filepath.Ext(name) != ".mp3" || !strings.HasSuffix(strings.TrimSuffix(name, ".mp3"), v.episode) && !strings.Contains(name, "-"+v.episode+"-") {
+	if !safeComponent(name) || filepath.Ext(name) != ".mp3" || (v.final == "" && len(name) > 180) {
 		return errAcquisitionHeld
 	}
 	if e = checkFolderName(ctx, r.media, v.folder); e != nil {
@@ -332,6 +332,15 @@ func prepareAcquisitionWithFault(ctx context.Context, r *archiveRoots, id, name,
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		if v.final == "" {
+			// The internal episode identity is not encoded in the filename.
+			// Recheck both claim classes at the durable reservation boundary.
+			var occupied bool
+			if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM path_claims WHERE podcast_id=? AND (claim_key=? OR stem_key=?) UNION ALL SELECT 1 FROM path_aliases WHERE podcast_id=? AND (claim_key=? OR stem_key=?))`, v.podcast, foldName(name), claimStem(name), v.podcast, foldName(name), claimStem(name)).Scan(&occupied); e != nil {
+				return e
+			}
+			if occupied {
+				return errOccupied
+			}
 			if _, e := tx.ExecContext(ctx, `INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,episode_id,reason) VALUES(?,?,?,?,?,'owned')`, v.podcast, name, foldName(name), claimStem(name), v.episode); e != nil {
 				return e
 			}
