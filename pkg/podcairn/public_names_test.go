@@ -335,3 +335,45 @@ func TestPublicPathRedactionBoundsAndURLForms(t *testing.T) {
 		t.Fatal("protected-value overflow failed open")
 	}
 }
+
+// The privacy check must see the exact native slug, including its final
+// twenty bytes beyond the legacy 80-byte title limit.
+func TestPremiumNormalizedLongFilenameCredential(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		t.Run(strconv.FormatBool(strict), func(t *testing.T) {
+			ctx := context.Background()
+			r, _, media := syntheticArchive(t)
+			raw, e := os.ReadFile("testdata/episode.mp3")
+			catMust(t, e)
+			title := strings.Repeat("a", 80) + " Synthetic Path"
+			feed := []byte(`<rss version="2.0"><channel><title>Readable Archive</title><item><guid>synthetic-guid</guid><title>` + title + `</title><pubDate>Thu, 01 Jan 2026 00:00:00 +0000</pubDate><enclosure url="https://media.invalid/audio/1?token=synthetic-path" length="1" type="audio/mpeg"/></item></channel></rss>`)
+			client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/feed.xml" {
+					return syntheticResponse(req, feed, "application/rss+xml"), nil
+				}
+				return syntheticResponse(req, raw, "audio/mpeg"), nil
+			})
+			id, e := createCatalogueSubscriptionWithPrivacy(ctx, r, client, "https://media.invalid/feed.xml", strict)
+			catMust(t, e)
+			j, e := nextCatalogueJob(ctx, r.catalogue, id)
+			catMust(t, e)
+			if !j.meta.metadataClassified || episodeLabel(&j.meta, &j.ep) != title || publicText(&j.meta, "synthetic-path", "held") != "held" {
+				t.Fatal("fixture did not isolate slug normalization")
+			}
+			catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+			var name string
+			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, `SELECT exact_name FROM path_claims WHERE episode_id=?`, j.id).Scan(&name)
+			}))
+			if name != "2026-01-01-episode.mp3" {
+				t.Fatal("normalized protected value in filename")
+			}
+			tag, e := id3v2.Open(filepath.Join(media, j.folder, name), id3v2.Options{Parse: true})
+			catMust(t, e)
+			defer tag.Close()
+			if tag.Title() != title {
+				t.Fatal("unrelated descriptive tag changed")
+			}
+		})
+	}
+}

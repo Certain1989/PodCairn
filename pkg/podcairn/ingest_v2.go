@@ -106,7 +106,8 @@ func catalogueFilename(ctx context.Context, r *archiveRoots, j catalogueJob) (st
 	if !j.ep.PubDate.IsZero() {
 		date = j.ep.PubDate.UTC().Format("2006-01-02")
 	}
-	base := date + "-" + sanitizeName(publicFilenameTitle(&j.meta, &j.ep), "episode", 100)
+	slug := sanitizeName(episodeLabel(&j.meta, &j.ep), "episode", 100)
+	base := date + "-" + publicText(&j.meta, slug, "episode")
 	// Snapshot occupied stems once, including unowned filesystem entries and
 	// retained claims for absent files. A large undated or same-title backlog
 	// must not exhaust an arbitrary small collision-suffix limit.
