@@ -212,14 +212,24 @@ try {
     await create();
     // Synthetic credentials never leave the browser or appear in logs.
     await send('Browser.grantPermissions',{origin,permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
+    await page('Page.bringToFront');
+    const pressCopy = async selector => {
+      await settle();
+      const target = await evaluate(`(() => {const button=document.querySelector(${JSON.stringify(selector)}); if(!button || button.hidden) return null; button.scrollIntoView({block:'center'}); const rect=button.getBoundingClientRect();return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};})()`);
+      assert(target,'clipboard action unavailable in qualified HTTPS browser');
+      await page('Input.dispatchMouseEvent',{type:'mousePressed',...target,button:'left',clickCount:1});
+      await page('Input.dispatchMouseEvent',{type:'mouseReleased',...target,button:'left',clickCount:1});
+    };
     for (const i of [0,1]) {
-      await evaluate(`document.querySelectorAll('.credential-result [data-copy-value]')[${i}].click(); true`);
-      await waitFor(`document.querySelectorAll('.credential-result .copy-status')[${i}]?.textContent==='Copied.'`,'credential copy');
+      await pressCopy(`.credential-result .copy-field:nth-of-type(${i+1}) [data-copy-value]`);
+      await waitFor(`!!document.querySelectorAll('.credential-result .copy-status')[${i}]?.textContent`,'credential copy result');
+      assert(await evaluate(`document.querySelectorAll('.credential-result .copy-status')[${i}].textContent==='Copied.'`),'qualified browser refused clipboard write');
       const copied=await page('Runtime.evaluate',{expression:`navigator.clipboard.readText().then(s=>s===document.querySelectorAll('.credential-result code')[${i}].textContent)`,awaitPromise:true,returnByValue:true});
       assert(copied.result.value===true,'clipboard value mismatch');
     }
     await navigate(dist,'Example');
-    await click('#archive-feed-url ~ button, .copy-field:has(#archive-feed-url) button',text('Copied.'),'feed URL copy');
+    await pressCopy('.copy-field:has(#archive-feed-url) button');
+    await waitFor(text('Copied.'),'feed URL copy');
     const feedCopy=await page('Runtime.evaluate',{expression:`navigator.clipboard.readText().then(s=>s===document.querySelector('#archive-feed-url').textContent)`,awaitPromise:true,returnByValue:true});
     assert(feedCopy.result.value===true,'feed clipboard mismatch');
     assert(!await evaluate(`!!document.querySelector('.credential-result')`),'secret redisplayed');
