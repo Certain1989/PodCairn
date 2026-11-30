@@ -118,7 +118,7 @@ publish a candidate merely because an artifact exists.
 
 ## Manual publication
 
-There is no registry-writing workflow. The maintainer reviews the exact
+For manual recovery, the maintainer reviews the exact
 OCI index and archive SHA-256, both native runtime checks, current scan
 results and outstanding findings, then separately authorizes the version
 and exact integrated commit. Rebuild/revalidate if the archive expired or
@@ -133,6 +133,7 @@ bash tools/publish-oci.sh verify /path/to/podcairn.oci.tar ARCHIVE_SHA256 INDEX_
 
 Only the owner may then create the approved version tag and use the
 interactive `publish` mode with the same arguments plus that tag.
+The tag must match `pkg/podcairn/VERSION`; the registry tag omits the leading `v`.
 Provision a restricted, owner-readable-only registry auth file outside
 the checkout (package-write scope only; never in source or logs), and set
 `PODCAIRN_RELEASE_AUTHFILE` to its path. Publication checks the live main

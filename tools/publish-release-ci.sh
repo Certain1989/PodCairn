@@ -26,7 +26,8 @@ python3 -B tools/prepare-release.py recheck "$@" "$work/candidate"
 auth=$work/auth.json
 printf '%s' "$GH_TOKEN" | skopeo login --authfile "$auth" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
 chmod 600 "$auth"
-target="docker://ghcr.io/certain1989/podcairn:$tag"
+version=${tag#v}
+target="docker://ghcr.io/certain1989/podcairn:$version"
 if skopeo inspect --raw --authfile "$auth" "$target" > "$work/existing" 2> "$work/error"; then
     fail 'Version tag exists; no overwrite'
 fi
@@ -42,6 +43,6 @@ skopeo inspect --raw "oci:$work/roundtrip:verified" > "$work/roundtrip-index.jso
 python3 -B tools/compare-layout.py "$image" "$work/roundtrip" "$work/roundtrip-index.json" "$index"
 # Do not publish the GitHub release automatically; retain a draft for owner review.
 cp "docs/releases/$tag.md" "$work/notes.md"
-printf '\n## Verified container image\n\n`ghcr.io/certain1989/podcairn:%s@%s`\n\nSource revision: `%s`\n\nOCI archive SHA-256: `%s`\n\nQualification run: %s (attempt %s).\n' "$tag" "$index" "$revision" "$archive" "$run" "$attempt" >> "$work/notes.md"
-gh release create "$tag" --repo Certain1989/PodCairn --verify-tag --draft --latest=false --title "PodCairn $tag" --notes-file "$work/notes.md" "$work/candidate/scans/amd64.json" "$work/candidate/scans/arm64.json"
+printf '\n## Verified container image\n\n`ghcr.io/certain1989/podcairn:%s@%s`\n\nSource revision: `%s`\n\nOCI archive SHA-256: `%s`\n\nQualification run: %s (attempt %s).\n' "$version" "$index" "$revision" "$archive" "$run" "$attempt" >> "$work/notes.md"
+gh release create "$tag" --repo Certain1989/PodCairn --verify-tag --draft --latest=false --title "PodCairn $version" --notes-file "$work/notes.md" "$work/candidate/scans/amd64.json" "$work/candidate/scans/arm64.json"
 printf 'Verified version %s at %s; draft release created.\n' "$tag" "$index"

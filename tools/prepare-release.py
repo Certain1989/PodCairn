@@ -39,6 +39,11 @@ def inputs(tag, revision, run, attempt, index, archive):
         require(len(value) <= 80 and re.fullmatch(pattern, value), "invalid release input")
 
 
+def release_version(tag, source=Path(".")):
+    version = (source / "pkg/podcairn/VERSION").read_text(encoding="ascii")
+    require(version == tag[1:] + "\n", "version tag does not match application version")
+
+
 def context(env, revision):
     require(env.get("GITHUB_REPOSITORY") == REPO and env.get("GITHUB_REPOSITORY_ID") == str(REPO_ID)
             and env.get("GITHUB_REF") == "refs/heads/main" and env.get("GITHUB_SHA") == revision
@@ -116,6 +121,7 @@ def main(args):
     require(mode in ("prepare", "recheck"), "invalid operation")
     inputs(tag, revision, run, attempt, index, archive)
     context(os.environ, revision)
+    release_version(tag)
     refs(tag, revision)
     validate_run(api(f"actions/runs/{run}"), revision, run, attempt)
     validate_jobs(api(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"))

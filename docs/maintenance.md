@@ -31,7 +31,15 @@ Use synthetic data exclusively in tests and public reports.
 
 ## Release preparation
 
-Use a reviewed release PR with release notes at `docs/releases/vX.Y.Z.md`.
+Use Semantic Versioning, starting at 1.0.0: patch releases for compatible
+fixes and routine dependency maintenance, minor for compatible features, major
+for incompatible public interfaces or storage changes. The authoritative
+application version is `pkg/podcairn/VERSION`; update it and add matching
+release notes at `docs/releases/vX.Y.Z.md` in a reviewed release PR.
+Git tags use `vX.Y.Z`; GHCR image tags use `X.Y.Z` without `v`. The application
+reports the embedded version via `--version` and the browser footer. OCI
+metadata records both the version and exact source revision. The catalogue
+schema version is independent.
 Integrate it only after successful validation. Create the explicit version tag
 at the approved integrated revision, not at an unrelated or dirty checkout.
 The OCI index, archive checksum, successful Validate run and attempt must identify

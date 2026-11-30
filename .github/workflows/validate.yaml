@@ -140,6 +140,9 @@ jobs:
         run: |
           set -euo pipefail
           revision=$(git rev-parse HEAD)
+          version=$(cat pkg/podcairn/VERSION)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test -s "docs/releases/v$version.md"
           test -z "$(git status --porcelain)"
           python3 -B tools/test-inspect-oci.py
           python3 -B tools/test-publish-oci.py
@@ -151,7 +154,7 @@ jobs:
           trap 'docker buildx rm candidate' EXIT
           mkdir "$RUNNER_TEMP/candidate"
           env -i PATH="$PATH" HOME="$HOME" BUILDX_GIT_CHECK_DIRTY=1 docker buildx build --builder candidate --platform linux/amd64,linux/arm64 --provenance=mode=min \
-            --tag podcairn:candidate --label "org.opencontainers.image.revision=$revision" \
+            --tag podcairn:candidate --label "org.opencontainers.image.revision=$revision" --label "org.opencontainers.image.version=$version" \
             --output "type=oci,dest=$RUNNER_TEMP/candidate/podcairn.oci.tar,compression=gzip" \
             --metadata-file "$RUNNER_TEMP/build-metadata.json" .
           index=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build-metadata.json")
@@ -210,6 +213,9 @@ jobs:
           test "$(docker image inspect --format '{{.Id}}' podcairn:candidate)" = "$expected"
           test "$(docker image inspect --format '{{.Architecture}}' podcairn:candidate)" = "$ARCH"
           test "$(docker image inspect --format '{{.Config.User}}' podcairn:candidate)" = nobody
+          version=$(cat pkg/podcairn/VERSION)
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' podcairn:candidate)" = "$version"
+          test "$(docker run --rm --network none --read-only --cap-drop ALL podcairn:candidate --version)" = "PodCairn $version"
       - name: Smoke in isolated network namespace
         run: |
           set -euo pipefail

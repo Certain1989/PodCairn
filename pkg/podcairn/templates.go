@@ -9,6 +9,7 @@ import (
 
 // templateFuncs provides helper functions for templates.
 var templateFuncs = template.FuncMap{
+	"appVersion": Version,
 	"formatDate": func(t time.Time) string {
 		if t.IsZero() {
 			return "—"

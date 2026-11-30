@@ -11,7 +11,7 @@ COPY go.mod go.sum ./
 ENV GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOVCS=*:off
 RUN test "$(go env GOVERSION)" = go1.27.4 && go mod download && go mod verify
 COPY main.go ./
-COPY pkg/podcairn/*.go ./pkg/podcairn/
+COPY pkg/podcairn/*.go pkg/podcairn/VERSION ./pkg/podcairn/
 COPY pkg/podcairn/catalogue_v2.sql pkg/podcairn/catalogue_v3.sql ./pkg/podcairn/
 COPY pkg/podcairn/static/ ./pkg/podcairn/static/
 COPY pkg/podcairn/templates/ ./pkg/podcairn/templates/

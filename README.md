@@ -115,6 +115,12 @@ For headless management, stop the writer and use the same configuration and
 media mounts with `podcairn manage` over protected stdin. See the operator guide
 for commands. Do not run a second writer against the archive.
 
+To identify the installed version without opening the archive, run
+`docker compose run --rm --no-deps podcairn --version`. The browser footer
+also shows the application version. Released images use immutable numeric
+version tags (for example, `1.0.0` when published), with the source revision
+in OCI metadata.
+
 ## Your archive
 
 ```text

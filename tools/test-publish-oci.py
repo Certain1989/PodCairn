@@ -66,7 +66,7 @@ elif tool == "skopeo":
     elif args[0] == "inspect":
         target = args[-1]
         if target.startswith("docker://"):
-            assert target == "docker://ghcr.io/example/podcairn:v1.0.0"
+            assert target == "docker://ghcr.io/example/podcairn:1.0.0"
             if (root / "published").exists():
                 sys.stdout.buffer.write(b"synthetic index")
             else:
@@ -85,7 +85,7 @@ elif tool == "skopeo":
     elif args[0] == "copy":
         src, dst = args[-2:]
         if dst.startswith("docker://"):
-            assert dst == "docker://ghcr.io/example/podcairn:v1.0.0"
+            assert dst == "docker://ghcr.io/example/podcairn:1.0.0"
             assert src.startswith("oci:") and src.endswith("/layout:verified")
             assert Path(src.removeprefix("oci:").removesuffix(":verified")).is_dir()
             (root / "published").write_text(src)
@@ -149,6 +149,8 @@ class Publisher(unittest.TestCase):
             root = Path(tmp)
             checkout = root / "checkout"
             (checkout / ".git").mkdir(parents=True)
+            (checkout / "pkg/podcairn").mkdir(parents=True)
+            (checkout / "pkg/podcairn/VERSION").write_text("1.0.1\n" if scenario == "version" else "1.0.0\n")
             bin_dir = root / "bin"
             bin_dir.mkdir()
             for tool in ("git", "skopeo", "python3"):
@@ -189,13 +191,17 @@ class Publisher(unittest.TestCase):
                           "ambiguous": "cannot establish tag absence", "auth": "auth file must be outside checkout",
                           "cancel": "publication not confirmed", "stale": "stale or future-dated release scan evidence",
                           "receipt": "scan evidence does not identify exact candidate bytes",
-                          "mixed": "scan receipts are from different runs or attempts"}[scenario]
+                          "mixed": "scan receipts are from different runs or attempts",
+                          "version": "version tag does not match application version"}[scenario]
                 self.assertIn(reason, result.stdout + result.stderr)
             if scenario == "replace":
                 self.assertEqual(archive.read_bytes(), b"replaced")
 
     def test_replaced_original_not_reopened(self):
         self.run_case("replace", True)
+
+    def test_wrong_version(self):
+        self.run_case("version", False)
 
     def test_changed_refs(self):
         self.run_case("refs", False)

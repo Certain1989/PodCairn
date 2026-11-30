@@ -46,7 +46,9 @@ check_scans() {
     python3 -B tools/release-scan-evidence.py check "$work/scans" "$work/inspection.txt" "$revision" "$index" "$checksum"
 }
 check_scans
-[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "only an explicit version tag is allowed"
+[[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "only an explicit stable version tag is allowed"
+version=${tag#v}
+[[ $(cat pkg/podcairn/VERSION) == "$version" ]] || fail "version tag does not match application version"
 check_refs() {
 [[ $(git rev-parse "refs/tags/$tag^{commit}") == "$revision" ]] || fail "local tag does not identify candidate"
 remote=$(GIT_TERMINAL_PROMPT=0 git ls-remote origin refs/heads/main "refs/tags/$tag" "refs/tags/$tag^{}")
@@ -70,7 +72,7 @@ lock=$(git rev-parse --git-common-dir)/podcairn-publish.lock
 exec 9>"$lock"
 flock -n 9 || fail "another local publisher holds the lock"
 target=${origin#https://github.com/}
-target="docker://ghcr.io/${target,,}:$tag"
+target="docker://ghcr.io/${target,,}:$version"
 check_absence() {
 if skopeo inspect --raw --authfile "$auth" "$target" > "$work/existing" 2> "$work/error"; then
     fail "version tag already exists; refusing overwrite"

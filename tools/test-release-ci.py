@@ -36,6 +36,15 @@ class Admission(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(p.PreflightError):
                 p.inputs(*a)
 
+    def test_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            (source / "pkg/podcairn").mkdir(parents=True)
+            (source / "pkg/podcairn/VERSION").write_text("1.2.3\n")
+            p.release_version(TAG, source)
+            with self.assertRaises(p.PreflightError):
+                p.release_version("v1.2.4", source)
+
     def test_context(self):
         p.context(CTX, REV)
         for key in CTX:
@@ -132,6 +141,7 @@ elif tool == 'skopeo':
         sys.stdout.write('synthetic index')
     elif args[0] == 'copy' and args[-1].startswith('docker://'):
         assert '--preserve-digests' in args
+        assert args[-1] == 'docker://ghcr.io/certain1989/podcairn:1.2.3'
         (root/'push').touch()
         if scenario == 'partial': sys.exit(1)
     elif args[0] == 'copy' and args[-2].startswith('docker://'):
