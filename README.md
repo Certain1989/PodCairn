@@ -183,8 +183,11 @@ When adding a public podcast by RSS, select **Public podcast** only when
 its feed, episode and artwork URL paths contain no subscription credentials.
 This permits descriptive names matching ordinary URL paths. Private feeds
 and OPML imports retain conservative redaction; complete URLs, GUIDs and
-query credentials remain protected in both modes. Changing the feed URL
-clears the public-path selection.
+query credentials remain protected in both modes. GUID path components and
+paths of query-bearing URLs remain conservatively protected; matching titles
+may still receive generic labels. Unknown or oversized private metadata
+contexts also fall back to generic labels. Changing the feed URL clears
+the public-path selection.
 
 Use a read-only media consumer mount with the private subtree independently
 masked. Existing owned filenames are not renamed or retagged.

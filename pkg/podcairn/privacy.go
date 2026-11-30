@@ -12,6 +12,16 @@ import (
 const maxRedactionInputs = 4096
 const maxRedactionBytes = 256 << 10
 
+// Public path assertions avoid expanding ordinary complete URLs into the
+// matching set. Still bound the total history inspected, separately from
+// the protected-component matching budget (which is unchanged).
+func redactionInputLimits(publicPaths bool) (int, int) {
+	if publicPaths {
+		return 3*maxFeedItems + 8, maxFeedSize
+	}
+	return maxRedactionInputs, maxRedactionBytes
+}
+
 func decodedForms(s string) []string {
 	forms := []string{s}
 	for range 2 {
@@ -36,7 +46,9 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	}
 	total := 0
 	seen := map[string]bool{}
-	rawSeen := map[string]bool{}
+	rawSeen := map[string]bool{} // true means processed with GUID protection
+	rawBytes := 0
+	inputLimit, byteLimit := redactionInputLimits(meta.publicPaths)
 	add := func(secret string) bool {
 		if secret == "" {
 			return true
@@ -56,18 +68,32 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 		}
 		return true
 	}
-	addRaw := func(raw string) bool {
-		if raw == "" || rawSeen[raw] {
+	addRaw := func(raw string, guid bool) bool {
+		if raw == "" {
 			return true
 		}
-		if len(rawSeen) >= maxRedactionInputs {
-			return false
+		// A value used in both roles must receive the stronger protection,
+		// even if it was first encountered as an asserted-public URL.
+		if protected, exists := rawSeen[raw]; exists {
+			if protected || !guid {
+				return true
+			}
+		} else {
+			rawBytes += len(raw)
+			if len(rawSeen) >= inputLimit || rawBytes > byteLimit {
+				return false
+			}
 		}
-		rawSeen[raw] = true
-		if !add(raw) {
-			return false
-		}
+		rawSeen[raw] = guid
 		u, err := url.Parse(raw)
+		// Complete plain HTTP(S) URLs, including escaped forms, are already
+		// rejected structurally by publicText. Do not spend the secret budget
+		// on redundant full URL variants. Still retain GUID path components,
+		// and all explicit credential values and non-URL GUIDs.
+		plain := err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
+		if (!meta.publicPaths || !plain) && !add(raw) {
+			return false
+		}
 		if err != nil || u.Host == "" {
 			return true
 		}
@@ -84,7 +110,7 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 		// and query/userinfo values protected in both modes. A URL with
 		// query or userinfo may also carry path credentials, so retain all
 		// its path components even in public mode.
-		if !meta.publicPaths || u.User != nil || u.RawQuery != "" || u.ForceQuery {
+		if !meta.publicPaths || guid || !plain {
 			for _, segment := range strings.Split(u.EscapedPath(), "/") {
 				if !add(segment) {
 					return false
@@ -104,14 +130,16 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 		}
 		return true
 	}
-	if !addRaw(meta.FeedURL) || !addRaw(meta.ImageURL) {
+	if !addRaw(meta.FeedURL, false) || !addRaw(meta.ImageURL, false) {
 		return
 	}
 	for _, e := range idx.Episodes {
 		if e.LocatorHistoryUnknown {
 			return
 		}
-		if !addRaw(e.EnclosureURL) || !addRaw(e.GUID) {
+		// A native GUID-less identity uses the enclosure as its fallback
+		// identifier; it is not an independently supplied RSS GUID.
+		if !addRaw(e.EnclosureURL, false) || !addRaw(e.GUID, e.IdentityKind != "locator") {
 			return
 		}
 	}

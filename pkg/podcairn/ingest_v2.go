@@ -40,7 +40,14 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 		classifyMetadata(m, nil)
 		return nil
 	}
-	rows, e := q.QueryContext(ctx, `SELECT value FROM private_locators WHERE podcast_id=? ORDER BY value LIMIT ?`, podcast, maxRedactionInputs+1)
+	// Every actual RSS GUID is retained as an immutable episode identity
+	// or an unresolved/conflict observation in the same transaction as
+	// private_locators. Neither history is pruned independently. Use these
+	// roles, not URL spelling; a mixed-role value is always a GUID. Public
+	// opt-in is only available on new subscriptions, and unknown history
+	// above and source rotation keep the conservative behavior.
+	limit, byteLimit := redactionInputLimits(m.publicPaths)
+	rows, e := q.QueryContext(ctx, `SELECT l.value, EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=l.podcast_id AND e.guid=l.value) OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=l.podcast_id AND o.identity_guid=l.value) FROM private_locators l WHERE l.podcast_id=? ORDER BY l.value LIMIT ?`, podcast, limit+1)
 	if e != nil {
 		return e
 	}
@@ -49,15 +56,20 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 	n := 0
 	for rows.Next() {
 		var value string
-		if e = rows.Scan(&value); e != nil {
+		var guid bool
+		if e = rows.Scan(&value, &guid); e != nil {
 			return e
 		}
 		n += len(value)
-		if n > maxRedactionBytes || len(idx.Episodes) >= maxRedactionInputs {
+		if n > byteLimit || len(idx.Episodes) >= limit {
 			classifyMetadata(m, nil)
 			return nil
 		}
-		idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: value})
+		if guid {
+			idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: value})
+		} else {
+			idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: value})
+		}
 	}
 	if e = rows.Err(); e != nil {
 		return e

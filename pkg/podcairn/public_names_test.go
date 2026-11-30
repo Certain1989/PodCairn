@@ -3,6 +3,8 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"fmt"
 	"image"
 	"image/png"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bogem/id3v2/v2"
 )
@@ -161,4 +164,125 @@ func TestPublicPathSubscriptionLifecycle(t *testing.T) {
 		t.Fatal("owned files not removed")
 	}
 	catalogueCount(t, r.catalogue, "podcasts", 1)
+}
+
+// Use a realistic large RSS window: the URL-shaped GUIDs are distinct from
+// the media URLs and their opaque path components must still be protected.
+func TestPublicPathLongBacklog(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	raw, e := os.ReadFile("testdata/episode.mp3")
+	catMust(t, e)
+	var b strings.Builder
+	b.WriteString(`<rss version="2.0"><channel><title>Readable Public Archive</title><image><url>https://media.invalid/readable-public-archive/cover.png</url></image>`)
+	for i := 1; i <= 1000; i++ {
+		fmt.Fprintf(&b, `<item><guid>https://publisher.invalid/podcasts/identifiers/opaque-%032x</guid><title>Episode %d</title><pubDate>%s</pubDate><enclosure url="https://media.invalid/readable-public-archive/audio/episode-%d-long-descriptive-filename.mp3" length="1" type="audio/mpeg"/></item>`, i, i, time.Date(2026, 1, i, 0, 0, 0, 0, time.UTC).Format(time.RFC1123Z), i)
+	}
+	b.WriteString(`</channel></rss>`)
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/readable-public-archive/feed.xml" {
+			return syntheticResponse(req, []byte(b.String()), "application/rss+xml"), nil
+		}
+		return syntheticResponse(req, raw, "audio/mpeg"), nil
+	})
+	id, e := createCatalogueSubscriptionWithPaths(ctx, r, client, "https://media.invalid/readable-public-archive/feed.xml", true)
+	catMust(t, e)
+	catalogueCount(t, r.catalogue, "episodes", 1000)
+	j, e := nextCatalogueJob(ctx, r.catalogue, id)
+	catMust(t, e)
+	if j.folder != "readable-public-archive" || !j.meta.metadataClassified || episodeLabel(&j.meta, &j.ep) != "Episode 1" {
+		t.Fatal("large public backlog suppressed descriptive names")
+	}
+	if publicText(&j.meta, "opaque-000000000000000000000000000003e8", "held") != "held" {
+		t.Fatal("late GUID path component lost")
+	}
+	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+	tag, e := id3v2.Open(filepath.Join(media, j.folder, "2026-01-01-episode-1-"+j.id+".mp3"), id3v2.Options{Parse: true})
+	catMust(t, e)
+	defer tag.Close()
+	if tag.Album() != "Readable Public Archive" || tag.Title() != "Episode 1" {
+		t.Fatal("large backlog MP3 tags suppressed")
+	}
+}
+
+func TestPublicPathGUIDHistory(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	raw, e := os.ReadFile("testdata/episode.mp3")
+	catMust(t, e)
+	const mixed = "https://media.invalid/audio/synthetic-mixed-component"
+	const conflict = "https://publisher.invalid/identifiers/synthetic-historical-component"
+	item := func(guid, title, enclosure, day string) string {
+		return `<item><guid>` + guid + `</guid><title>` + title + `</title><pubDate>` + day + `</pubDate><enclosure url="` + enclosure + `" length="1" type="audio/mpeg"/></item>`
+	}
+	wrap := func(items string) []byte {
+		return []byte(`<rss version="2.0"><channel><title>Readable Archive</title>` + items + `</channel></rss>`)
+	}
+	first := item(mixed, "synthetic-mixed-component", mixed, "Thu, 01 Jan 2026 00:00:00 +0000")
+	feed := wrap(first + item(conflict, "Conflict A", "https://media.invalid/audio/a", "Fri, 02 Jan 2026 00:00:00 +0000") + item(conflict, "Conflict B", "https://media.invalid/audio/b", "Fri, 02 Jan 2026 00:00:00 +0000"))
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/feed.xml" {
+			return syntheticResponse(req, feed, "application/rss+xml"), nil
+		}
+		return syntheticResponse(req, raw, "audio/mpeg"), nil
+	})
+	id, e := createCatalogueSubscriptionWithPaths(ctx, r, client, "https://media.invalid/feed.xml", true)
+	catMust(t, e)
+	check := func(day string) {
+		t.Helper()
+		j, e := nextCatalogueJob(ctx, r.catalogue, id)
+		catMust(t, e)
+		if !j.meta.metadataClassified || episodeLabel(&j.meta, &j.ep) != "Episode" {
+			t.Fatal("GUID component was not redacted in complete context")
+		}
+		catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+		tag, e := id3v2.Open(filepath.Join(media, j.folder, day+"-episode-"+j.id+".mp3"), id3v2.Options{Parse: true})
+		catMust(t, e)
+		defer tag.Close()
+		if tag.Title() != "Episode" || tag.Album() != "Readable Archive" {
+			t.Fatal("GUID component escaped into tags or unrelated title suppressed")
+		}
+	}
+	check("2026-01-01")
+	// The conflicting GUID is no longer in the accepted snapshot and never
+	// had an episode row. Its immutable observation must preserve its role.
+	feed = wrap(item("synthetic-next-guid", "synthetic-historical-component", "https://media.invalid/audio/new", "Sat, 03 Jan 2026 00:00:00 +0000"))
+	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
+	check("2026-01-03")
+	s, e := summarizeCatalogue(ctx, r.catalogue, id, true)
+	catMust(t, e)
+	if len(s.rows) != 2 || s.rows[0].Title != "Episode" || s.rows[1].Title != "Episode" {
+		t.Fatal("GUID component escaped into management labels")
+	}
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `UPDATE podcasts SET metadata_history_unknown=1 WHERE podcast_id=?`, id)
+		return e
+	}))
+	s, e = summarizeCatalogue(ctx, r.catalogue, id, true)
+	catMust(t, e)
+	if s.meta.metadataClassified || podcastLabel(&s.meta) != "Podcast" {
+		t.Fatal("unknown private history did not fail closed")
+	}
+}
+
+func TestPublicPathRedactionBoundsAndURLForms(t *testing.T) {
+	const raw = "https://example.invalid/public-name/feed.xml"
+	m := &PodcastMeta{FeedURL: raw, Title: "Public Name", publicPaths: true}
+	idx := &EpisodeIndex{Episodes: []EpisodeEntry{{EnclosureURL: raw, GUID: raw}}}
+	classifyMetadata(m, idx)
+	if !m.metadataClassified || publicFolderName(m) != "podcast" {
+		t.Fatal("mixed-role URL lost GUID path protection")
+	}
+	for _, v := range []string{raw, url.QueryEscape(raw), url.PathEscape(raw), url.QueryEscape(url.QueryEscape(raw))} {
+		if publicText(m, v, "held") != "held" {
+			t.Fatal("complete URL escaped redaction")
+		}
+	}
+	for i := 0; i <= maxRedactionInputs; i++ {
+		idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: fmt.Sprintf("opaque-%08x", i)})
+	}
+	classifyMetadata(m, idx)
+	if m.metadataClassified || publicText(m, "Descriptive title", "held") != "held" {
+		t.Fatal("protected-value overflow failed open")
+	}
 }
