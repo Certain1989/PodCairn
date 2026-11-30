@@ -65,6 +65,12 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 	// roles, not URL spelling; a mixed-role value is always a GUID. Unknown
 	// history still fails closed; the stored strict preference is retained.
 	limit, byteLimit := redactionInputLimits(m.descriptiveMetadata)
+	var compact bool
+	if version >= 4 {
+		if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=?)`, podcast).Scan(&compact); e != nil {
+			return e
+		}
+	}
 	rows, e := q.QueryContext(ctx, `SELECT l.value, EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=l.podcast_id AND e.guid=l.value) OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=l.podcast_id AND o.identity_guid=l.value) FROM private_locators l WHERE l.podcast_id=? ORDER BY l.value LIMIT ?`, podcast, limit+1)
 	if e != nil {
 		return e
@@ -82,6 +88,13 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 		if n > byteLimit || len(idx.Episodes) >= limit {
 			classifyMetadata(m, nil)
 			return nil
+		}
+		if compact && !guid {
+			// A compact record retains the GUID role without storing a
+			// second copy of the locator. Never treat it as a plain URL.
+			if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?)`, podcast, compactIdentity(value, "", false)).Scan(&guid); e != nil {
+				return e
+			}
 		}
 		if guid {
 			idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: value})
@@ -107,7 +120,7 @@ func nextCatalogueJobAfter(ctx context.Context, c *catalogue, podcast string, af
 	var j catalogueJob
 	e := c.read(ctx, func(conn *sql.Conn) error {
 		var pub string
-		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,coalesce(e.published,''),e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=? AND e.phase='pending' AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT `+mediaProtectionIncompleteSQL+` AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND e.ordinal>? ORDER BY e.ordinal LIMIT 1`, podcast, after).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved); e != nil {
+		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,coalesce(e.published,''),e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=? AND e.phase='pending' AND `+locatorEligibilitySQL(c.version, "e", "p")+` AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND ((SELECT user_version FROM pragma_user_version)>=4 OR (p.metadata_history_unknown=0 AND p.index_history_unknown=0)) AND NOT `+mediaProtectionIncompleteSQL+` AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1)) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND e.ordinal>? ORDER BY e.ordinal LIMIT 1`, podcast, after).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved); e != nil {
 			return e
 		}
 		j.meta.SourceGeneration = uint64(j.source)
@@ -349,7 +362,7 @@ const mediaProtectionIncompleteSQL = `EXISTS(SELECT 1 FROM intents mpi JOIN epis
 
 func beginMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, id string, fault acquisitionFault) error {
 	return c.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason=? WHERE txn_id=? AND episode_id=? AND held_reason IS NULL AND raw_inode IS NULL AND stage_inode IS NULL AND (kind='acquire' AND phase='acquiring' OR kind='repair' AND phase='repair_preview' AND repair_source_kind='upstream') AND EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.episode_id=intents.episode_id AND p.podcast_id=? AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND p.held_reason IS NULL AND p.source_generation=intents.source_generation AND p.generation=intents.generation AND NOT `+mediaProtectionIncompleteSQL+`)`, mediaProtectionArmed, id, j.id, j.podcast)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason=? WHERE txn_id=? AND episode_id=? AND held_reason IS NULL AND raw_inode IS NULL AND stage_inode IS NULL AND (kind='acquire' AND phase='acquiring' OR kind='repair' AND phase='repair_preview' AND repair_source_kind='upstream') AND EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.episode_id=intents.episode_id AND p.podcast_id=? AND ((SELECT user_version FROM pragma_user_version)>=4 OR (p.metadata_history_unknown=0 AND p.index_history_unknown=0)) AND p.held_reason IS NULL AND p.source_generation=intents.source_generation AND p.generation=intents.generation AND NOT `+mediaProtectionIncompleteSQL+`)`, mediaProtectionArmed, id, j.id, j.podcast)); e != nil {
 			return e
 		}
 		return tripAcquisition(fault, "before-media-protection-begin-commit")
@@ -358,7 +371,7 @@ func beginMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, id
 
 func advanceMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, id, from string, to any, fault acquisitionFault, point string) error {
 	return c.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason=? WHERE txn_id=? AND episode_id=? AND held_reason=? AND raw_inode IS NULL AND stage_inode IS NULL AND EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.episode_id=intents.episode_id AND p.podcast_id=? AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND p.held_reason IS NULL AND p.source_generation=intents.source_generation AND p.generation=intents.generation)`, to, id, j.id, from, j.podcast)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason=? WHERE txn_id=? AND episode_id=? AND held_reason=? AND raw_inode IS NULL AND stage_inode IS NULL AND EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.episode_id=intents.episode_id AND p.podcast_id=? AND ((SELECT user_version FROM pragma_user_version)>=4 OR (p.metadata_history_unknown=0 AND p.index_history_unknown=0)) AND p.held_reason IS NULL AND p.source_generation=intents.source_generation AND p.generation=intents.generation)`, to, id, j.id, from, j.podcast)); e != nil {
 			return e
 		}
 		return tripAcquisition(fault, point)

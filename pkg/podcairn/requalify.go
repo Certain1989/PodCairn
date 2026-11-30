@@ -31,6 +31,7 @@ type requalTarget struct {
 	m                      matchedEpisode
 	guid, folder, reserved string
 	ordinal                uint32
+	locatorUnknown         bool
 	control                feedControl
 	claims                 map[string]string
 }
@@ -44,14 +45,14 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 			return e
 		}
 		p := t.control
-		if p.paused || p.held != "" || p.metadataUnknown || p.indexUnknown {
+		if p.paused || p.held != "" || (r.catalogue.version < 4 && (p.metadataUnknown || p.indexUnknown)) {
 			return errAcquisitionHeld
 		}
 		f, e := decodeCatalogueFilters(p.filters)
 		if e != nil || f.Retired {
 			return errAcquisitionHeld
 		}
-		e = c.QueryRowContext(ctx, `SELECT e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),coalesce(e.first_published,''),coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,''),coalesce(e.guid,''),p.folder_name,e.ordinal,coalesce(n.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=? AND e.phase='held' AND e.locator_history_unknown=0 AND e.final_sha256 IS NULL AND e.final_size IS NULL AND e.raw_sha256 IS NULL AND e.hash_origin IS NULL AND e.format IS NULL AND e.ordinal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM repair_history h WHERE h.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND (o.episode_id=e.episode_id OR o.identity_guid=e.guid OR o.identity_locator=e.exact_locator OR o.identity_locator=e.current_locator) AND NOT (o.kind='unresolved' AND o.reason='retained-historic-locator' AND o.episode_id IS e.episode_id AND o.identity_guid IS e.guid AND e.identity_kind='guid')) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims a WHERE a.podcast_id=e.podcast_id AND a.reason='owned' AND a.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases x WHERE x.claim_key=a.claim_key)) AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=e.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key)) AND NOT EXISTS(SELECT 1 FROM episodes x WHERE x.podcast_id=e.podcast_id AND x.locator_history_unknown!=0)`, podcast, id).Scan(&t.m.id, &t.m.phase, &t.m.kind, &t.m.firstTitle, &t.m.firstLocator, &t.m.currentLocator, &t.m.firstPublished, &t.m.length, &t.m.source, &t.m.errorCode, &t.guid, &t.folder, &t.ordinal, &t.reserved)
+		e = c.QueryRowContext(ctx, `SELECT e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),coalesce(e.first_published,''),coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,''),coalesce(e.guid,''),p.folder_name,e.ordinal,coalesce(n.exact_name,''),e.locator_history_unknown FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=? AND e.phase='held' AND ((SELECT user_version FROM pragma_user_version)>=4 OR e.locator_history_unknown=0) AND e.final_sha256 IS NULL AND e.final_size IS NULL AND e.raw_sha256 IS NULL AND e.hash_origin IS NULL AND e.format IS NULL AND e.ordinal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM repair_history h WHERE h.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND (o.episode_id=e.episode_id OR o.identity_guid=e.guid OR o.identity_locator=e.exact_locator OR o.identity_locator=e.current_locator) AND NOT (o.kind='unresolved' AND o.reason='retained-historic-locator' AND o.episode_id IS e.episode_id AND o.identity_guid IS e.guid AND e.identity_kind='guid')) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims a WHERE a.podcast_id=e.podcast_id AND a.reason='owned' AND a.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases x WHERE x.claim_key=a.claim_key)) AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=e.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key)) AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM episodes x WHERE x.podcast_id=e.podcast_id AND x.locator_history_unknown!=0))`, podcast, id).Scan(&t.m.id, &t.m.phase, &t.m.kind, &t.m.firstTitle, &t.m.firstLocator, &t.m.currentLocator, &t.m.firstPublished, &t.m.length, &t.m.source, &t.m.errorCode, &t.guid, &t.folder, &t.ordinal, &t.reserved, &t.locatorUnknown)
 		if e != nil {
 			return e
 		}
@@ -255,7 +256,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job legacyJob, scop
 				continue
 			}
 			v, e := observe(item)
-			if e != nil || !validNewLocator(v.EnclosureURL) || v.EnclosureLength > maxEpisodeBytes || !corroborateCatalogue(m, v, cur.source) || seen && chosen != item {
+			if e != nil || !validNewLocator(v.EnclosureURL) || v.EnclosureLength > maxEpisodeBytes || !corroborateCatalogue(m, v, cur.source) || t.locatorUnknown && !independentlyCorroborated(m, v, cur.source) || seen && chosen != item {
 				return errAcquisitionHeld
 			}
 			chosen, ep, seen = item, v, true
@@ -278,8 +279,13 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job legacyJob, scop
 			return errAcquisitionHeld
 		}
 		meta := PodcastMeta{FeedURL: cur.locator, Title: cur.title, Author: cur.author, ImageURL: cur.image}
-		if e = classifyCatalogue(ctx, tx, job.slug, &meta); e != nil || (!meta.metadataClassified && !meta.MetadataContextRestricted) || meta.MetadataHistoryUnknown {
+		if e = classifyCatalogue(ctx, tx, job.slug, &meta); e != nil || (!meta.metadataClassified && !meta.MetadataContextRestricted) || (meta.MetadataHistoryUnknown && !meta.MetadataContextRestricted) {
 			return errAcquisitionHeld
+		}
+		if t.locatorUnknown {
+			if e = recordLocatorRevalidation(ctx, tx, t.m, ep, cur.source, cur.generation); e != nil {
+				return e
+			}
 		}
 		// Fresh identity only; never replace an archived file or change its ordinal.
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='pending',error_code=NULL,current_locator=?,locator_source_generation=?,availability='present' WHERE podcast_id=? AND episode_id=? AND phase='held' AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=?)`, ep.EnclosureURL, cur.source, job.slug, job.episode, t.m.errorCode, job.episode))

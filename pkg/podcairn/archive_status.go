@@ -20,18 +20,20 @@ type archiveStatus struct {
 
 // The same exclusive bucket expression drives detail and aggregate status.
 // No per-render filesystem probe or hashing. Intent status is orthogonal.
-const integrityBucket = `CASE
+func integrityBucket(version int) string {
+	return `CASE
  WHEN e.phase='archived' AND e.verification_status='missing' THEN 'Missing'
  WHEN e.phase='archived' AND e.verification_status='mismatch' THEN 'Damaged'
  WHEN e.phase='archived' AND e.verification_status='unreadable' THEN 'Unreadable'
  WHEN e.phase='archived' AND e.verification_status IN ('ambiguous','unstable') THEN 'Ambiguous'
- WHEN e.phase='held' OR e.error_code IS NOT NULL OR p.held_reason IS NOT NULL OR p.metadata_history_unknown!=0 OR p.index_history_unknown!=0 OR e.locator_history_unknown!=0 OR i.held_reason IS NOT NULL OR (e.phase='archived' AND (e.final_sha256 IS NULL OR e.verification_status IN ('unbaselined','observed_baseline','unsupported'))) THEN 'Held'
+ WHEN e.phase='held' OR e.error_code IS NOT NULL OR p.held_reason IS NOT NULL OR ((SELECT user_version FROM pragma_user_version)<4 AND (p.metadata_history_unknown!=0 OR p.index_history_unknown!=0)) OR (e.phase!='archived' AND NOT ` + locatorEligibilitySQL(version, "e", "p") + `) OR ((SELECT user_version FROM pragma_user_version)<4 AND e.locator_history_unknown!=0) OR i.held_reason IS NOT NULL OR (e.phase='archived' AND (e.final_sha256 IS NULL OR e.verification_status IN ('unbaselined','observed_baseline','unsupported'))) THEN 'Held'
  WHEN e.phase='skipped' THEN 'Skipped'
  WHEN e.phase='pending' AND (e.locator_source_generation IS NULL OR e.locator_source_generation!=p.source_generation) THEN 'Held'
  WHEN e.phase!='archived' THEN 'Pending'
  WHEN e.verification_status!='verified' OR julianday(e.checked_at) IS NULL THEN 'Unchecked'
  WHEN julianday(e.checked_at)<julianday(?) OR julianday(e.checked_at)>julianday(?) THEN 'Stale'
  ELSE 'Verified' END`
+}
 
 const integrityFrom = ` FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id WHERE e.podcast_id=?`
 
@@ -39,7 +41,11 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	var a archiveStatus
 	cutoff := now.Add(-verificationFreshness).UTC().Format(time.RFC3339Nano)
 	until := now.UTC().Format(time.RFC3339Nano)
-	rows, e := conn.QueryContext(ctx, `SELECT bucket,count(*),coalesce(sum(owned),0),coalesce(sum(eligible),0),coalesce(sum(bytes),0) FROM (SELECT `+integrityBucket+` AS bucket,e.phase='archived' AS owned,e.phase!='skipped' AS eligible,CASE WHEN e.phase='archived' THEN coalesce(e.final_size,0) ELSE 0 END AS bytes`+integrityFrom+`) GROUP BY bucket`, cutoff, until, id)
+	var version int
+	if e := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
+		return a, e
+	}
+	rows, e := conn.QueryContext(ctx, `SELECT bucket,count(*),coalesce(sum(owned),0),coalesce(sum(eligible),0),coalesce(sum(bytes),0) FROM (SELECT `+integrityBucket(version)+` AS bucket,e.phase='archived' AS owned,e.phase!='skipped' AS eligible,CASE WHEN e.phase='archived' THEN coalesce(e.final_size,0) ELSE 0 END AS bytes`+integrityFrom+`) GROUP BY bucket`, cutoff, until, id)
 	if e != nil {
 		return a, e
 	}
@@ -96,6 +102,13 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	e = conn.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved')`, id).Scan(&a.Conflicts)
 	if e != nil {
 		return a, e
+	}
+	if version >= 4 {
+		var compact int
+		if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM identity_overflow WHERE podcast_id=?`, id).Scan(&compact); e != nil {
+			return a, e
+		}
+		a.Conflicts += compact
 	}
 	e = conn.QueryRowContext(ctx, `SELECT count(*) FROM path_claims WHERE podcast_id=? AND reason IN ('unknown','ambiguous')`, id).Scan(&a.UnknownPaths)
 	if e != nil {

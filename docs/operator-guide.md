@@ -211,7 +211,16 @@ context, recovery uses generic labels and permits only media whose independence
 from that missing context can be established. Incomplete historical evidence
 is not restored by obtaining a new URL. Files that cannot be safely qualified
 remain undistributed; existing archive paths and bytes are not changed.
-Legacy unknown-history flags still require independent evidence.
+Legacy unknown-history flags remain recorded. Incomplete metadata history
+selects generic output, not a subscription-wide work ban. Missing historical
+index or locator identity cannot be guessed from a replacement URL. A current
+accepted singleton that independently corroborates a known episode's original
+identity can authorize its current enclosure, without clearing the historical
+flag. Owned archived bytes can be verified and exactly repaired independently
+of locator history; private RSS still requires safe generic file qualification.
+If historical index identities are genuinely missing, new unallocated items
+remain visibly unresolved until that evidence is restored; known episodes
+continue.
 The retained locator set has finite count and byte limits; exceeding them
 selects the same conservative mode rather than accumulating unlimited history.
 
@@ -540,9 +549,20 @@ Known episode conflicts can clear only when a fresh current feed independently
 corroborates the original identity; original ordinals, claims and hashes remain
 unchanged. Unallocated ambiguous identities retain bounded independent evidence
 (200,000 observations or 64 MiB per subscription, whichever comes first).
-At exhaustion a fixed-size conservative fingerprint summary prevents admission
-where historical evidence is insufficient; an affected new identity may remain
-held, including fingerprint collisions. This does not deny known episode work.
+At raw-history exhaustion, a second bounded tier retains up to 200,000
+full-width identity digests and independent evidence digests per subscription.
+A matching singleton can resolve a compact record and release capacity;
+contradictory or insufficient historical evidence remains held. No truncated
+fingerprint buckets are used. If the compact tier itself fills, the snapshot
+that requires another reservation is rejected atomically; previous accepted
+state remains intact. A later snapshot that does not require more capacity
+can succeed. Stable root inventory releases absent unowned unknown names in
+bounded batches, but retains owned, ambiguous and physically present names.
+Empty-only subscription removal does not delete the directory; its name remains
+reserved while present. Unrelated private scratch does not prohibit otherwise
+qualified operations. Schema upgrades still require physically empty scratch
+and no unresolved intent; stale scratch records are preserved in upgrade
+backups and can be reconciled by the upgraded writer.
 No past observation alone authorizes a duplicate or replacement archive file.
 
 Feed, media and cover failures use per-subscription exponential backoff from

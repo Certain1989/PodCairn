@@ -320,3 +320,25 @@ func TestCatalogueV4RollbackAndRetry(t *testing.T) {
 	}
 	assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))
 }
+
+func TestRecoveryUpgradeStaleStagingHold(t *testing.T) {
+	ctx := context.Background()
+	cfg, _, _, media := v2StartupFixture(t)
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`INSERT INTO staging_holds VALUES('absent','unknown-scratch')`)
+		return e
+	}))
+	catMust(t, r.Close())
+	before, e := os.ReadFile(filepath.Join(cfg.ConfigDir, catalogueName))
+	catMust(t, e)
+	r, _, e = openStartupArchive(ctx, cfg, false, false)
+	catMust(t, e)
+	defer r.Close()
+	catalogueCount(t, r.catalogue, "staging_holds", 1)
+	catMust(t, inventoryStagingHolds(ctx, r))
+	catalogueCount(t, r.catalogue, "staging_holds", 0)
+	assertUpgradeBytes(t, upgradeBackupPath(cfg), before)
+	assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))
+}

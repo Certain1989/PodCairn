@@ -2,7 +2,9 @@ package podcairn
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -175,26 +177,92 @@ func TestRecoveryUnallocatedIdentityCapacity(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	a := sampleItem("unallocated-overflow", "Ambiguous", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a.mp3")
-	b := sampleItem("unrelated-new", "Other", "Tue, 06 Jan 2026 00:00:00 GMT", "https://example.invalid/b.mp3")
-	if identityBucket(a.GUID, "", false) == identityBucket(b.GUID, "", false) {
-		t.Fatal("fixture hash collision")
+	// The old two-byte summary really would conflate these identities.
+	oldBucket := func(g string) uint16 {
+		h := sha256.Sum256([]byte("guid\x00" + g))
+		return binary.BigEndian.Uint16(h[:2])
 	}
+	var other string
+	for i := 0; i < 1000000; i++ {
+		g := fmt.Sprintf("synthetic-collision-%d", i)
+		if oldBucket(g) == oldBucket(a.GUID) {
+			other = g
+			break
+		}
+	}
+	if other == "" {
+		t.Fatal("no deterministic old collision")
+	}
+	b := sampleItem(other, "Other", "Tue, 06 Jan 2026 00:00:00 GMT", "https://example.invalid/b.mp3")
+	c := a
+	c.Title = "Independent corroboration"
 	for range 20 {
 		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			return insertFeedObservationBounded(ctx, tx, testPodcastID, "", 0, "conflict", "identity-conflict", a, 0, 0)
 		}))
 	}
+	// Contradictory independent evidence must remain held, not a collision.
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		return insertFeedObservationBounded(ctx, tx, testPodcastID, "", 0, "conflict", "identity-conflict", c, 0, 0)
+	}))
 	catalogueCount(t, r.catalogue, "identity_overflow", 1)
 	catalogueCount(t, r.catalogue, "observations", 0)
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(a, b)))
 	var found int
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE guid IN (?,?)`, a.GUID, b.GUID).Scan(&found)
+		return q.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE guid=?`, b.GUID).Scan(&found)
 	}))
 	if found != 1 {
-		t.Fatal(found)
+		t.Fatal("unrelated identity collision persisted")
+	}
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE guid=?`, a.GUID).Scan(&found)
+	}))
+	if found != 0 {
+		t.Fatal("contradictory identity admitted")
 	}
 	catalogueCount(t, r.catalogue, "accepted_items", 2)
+}
+
+func TestRecoveryCompactEvidenceResolvesAndReleasesCapacity(t *testing.T) {
+	ctx := context.Background()
+	r, config, media := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	a := sampleItem("compact-one", "First", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a.mp3")
+	b := sampleItem("compact-two", "Second", "Tue, 06 Jan 2026 00:00:00 GMT", "https://example.invalid/b.mp3")
+	// A one-record capacity test, not a production limit change.
+	remember := func(item RSSItem) error {
+		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return rememberCompactIdentity(ctx, tx, testPodcastID, 0, item, &observationBudget{}, 1)
+		})
+	}
+	catMust(t, remember(a))
+	catMust(t, remember(a))
+	partial := a
+	partial.PubDate = ""
+	catMust(t, remember(partial))
+	if e := remember(b); !errors.Is(e, errBudget) {
+		t.Fatal("capacity not enforced", e)
+	}
+	catalogueCount(t, r.catalogue, "identity_overflow", 1)
+	catMust(t, r.Close())
+	var e error
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(a)))
+	catalogueCount(t, r.catalogue, "identity_overflow", 0)
+	catMust(t, remember(b))
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), feedWith(a, b)))
+	catalogueCount(t, r.catalogue, "identity_overflow", 0)
+	catalogueCount(t, r.catalogue, "episodes", 3)
+	var unknown bool
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT index_history_unknown FROM podcasts WHERE podcast_id=?`, testPodcastID).Scan(&unknown)
+	}))
+	if unknown {
+		t.Fatal("ordinary capacity became sticky")
+	}
 }
 
 func TestRecoveryRetryStateRestart(t *testing.T) {

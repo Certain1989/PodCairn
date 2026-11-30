@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"os"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const catalogueUpgradeBackup = "catalogue-v2-to-v3"
@@ -170,21 +172,14 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 	if (from != 2 && from != 3) || r.catalogue.readOnly {
 		return errCatalogue
 	}
-	// Preserve the existing precondition. No recovery, deletion, media write,
-	// or adoption of unknown staging evidence is performed by the upgrade.
-	for _, name := range []string{archiveStaging, archiveRecovery} {
-		d, e := openChildDir(r.private, name)
-		if e != nil {
-			return errUpgradeHeld
-		}
-		empty := emptyDir(d)
-		d.Close()
-		if !empty {
-			return errUpgradeHeld
-		}
+	// A recorded staging hold alone is not evidence that bytes still exist.
+	// Require complete stable empty directories, preserve all rows through the
+	// migration, and leave actual reconciliation to the upgraded writer.
+	if !upgradeScratchEmpty(r) {
+		return errUpgradeHeld
 	}
 	var busy bool
-	busyQuery := `SELECT EXISTS(SELECT 1 FROM intents) OR EXISTS(SELECT 1 FROM staging_holds)`
+	busyQuery := `SELECT EXISTS(SELECT 1 FROM intents)`
 	if from == 3 {
 		busyQuery += ` OR EXISTS(SELECT 1 FROM deletion_intents)`
 	}
@@ -203,7 +198,7 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		if e := tx.QueryRowContext(ctx, busyQuery).Scan(&busy); e != nil {
 			return e
 		}
-		if busy {
+		if busy || !upgradeScratchEmpty(r) {
 			return errUpgradeHeld
 		}
 		before := sha256.New()
@@ -239,4 +234,19 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		return errCatalogueUncertain
 	}
 	return nil
+}
+
+func upgradeScratchEmpty(r *archiveRoots) bool {
+	for _, name := range []string{archiveStaging, archiveRecovery} {
+		d, e := openChildDir(r.private, name)
+		if e != nil {
+			return false
+		}
+		var before, after unix.Stat_t
+		ok := unix.Fstat(int(d.Fd()), &before) == nil && emptyDir(d) && unix.Fstat(int(d.Fd()), &after) == nil && statStable(before, after)
+		if d.Close() != nil || !ok {
+			return false
+		}
+	}
+	return true
 }

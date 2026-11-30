@@ -2,9 +2,7 @@ package podcairn
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/binary"
 	"encoding/json"
 	"time"
 )
@@ -20,7 +18,7 @@ func independentlyCorroborated(m matchedEpisode, ep EpisodeEntry, source int64) 
 // unallocated GUID that cannot be associated with this episode.
 func clearMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip bool) error {
 	var blocked bool
-	if e := tx.QueryRowContext(ctx, `SELECT locator_history_unknown OR EXISTS(SELECT 1 FROM intents WHERE episode_id=?) FROM episodes WHERE episode_id=?`, m.id, m.id).Scan(&blocked); e != nil {
+	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE episode_id=?) FROM episodes WHERE episode_id=?`, m.id, m.id).Scan(&blocked); e != nil {
 		return e
 	}
 	if blocked {
@@ -49,7 +47,24 @@ func clearMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, m 
 	if skip {
 		phase = "skipped"
 	}
-	return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL,current_locator=?,locator_source_generation=?,title=?,description=?,published=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL AND locator_history_unknown=0`, phase, ep.EnclosureURL, source, ep.Title, ep.Description, dbTime(ep.PubDate), dbPositive(ep.EnclosureLength), m.id, m.errorCode))
+	return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL,current_locator=?,locator_source_generation=?,title=?,description=?,published=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL`, phase, ep.EnclosureURL, source, ep.Title, ep.Description, dbTime(ep.PubDate), dbPositive(ep.EnclosureLength), m.id, m.errorCode))
+}
+
+// Use only internal constant aliases. V2/V3 do not have the proof table.
+func locatorEligibilitySQL(version int, episode, podcast string) string {
+	if version < 4 {
+		return episode + ".locator_history_unknown=0"
+	}
+	return "(" + episode + ".locator_history_unknown=0 OR EXISTS(SELECT 1 FROM locator_revalidations l WHERE l.episode_id=" + episode + ".episode_id AND l.source_generation=" + podcast + ".source_generation AND l.generation=" + podcast + ".generation AND l.locator=" + episode + ".current_locator))"
+}
+
+// Called only for a unique independently corroborated current item, in the
+// transaction accepting that snapshot (or rechecking its exact quiet scope).
+func recordLocatorRevalidation(ctx context.Context, tx *sql.Tx, m matchedEpisode, ep EpisodeEntry, source, generation int64) error {
+	if _, e := tx.ExecContext(ctx, `INSERT INTO locator_revalidations SELECT e.episode_id,?,?,? FROM episodes e WHERE e.episode_id=? AND e.locator_history_unknown=1 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) ON CONFLICT(episode_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,locator=excluded.locator WHERE source_generation!=excluded.source_generation OR generation!=excluded.generation OR locator!=excluded.locator`, source, generation, ep.EnclosureURL, m.id); e != nil {
+		return e
+	}
+	return nil
 }
 
 // No allocated identity exists yet. Require every retained independent
@@ -96,33 +111,95 @@ func corroborateUnallocated(ctx context.Context, tx *sql.Tx, podcast string, ep 
 	return count > 0 && validNewLocator(ep.EnclosureURL), nil
 }
 
-// A fixed 16-bit bucket is a conservative summary of unallocated identities
-// whose complete contradiction evidence could not fit. Collisions may hold
-// another unallocated identity, never authorize one. Allocated episode IDs
-// and unrelated buckets remain usable. This is not a cache or a TTL.
-func identityBucket(guid, locator string, guidless bool) int {
+// The compact tier retains one fixed-size record per distinct unresolved
+// identity, not per attempt. Its separate finite cardinality prevents raw
+// observation overflow from consuming unbounded storage. If even this tier
+// fills, reject that snapshot transaction without losing accepted history.
+// A later snapshot that resolves evidence or requires no new reservations can
+// succeed. Resource exhaustion is not a permanent history-unknown flag.
+const maxCompactIdentities = maxObservationsPerPodcast
+
+func compactIdentity(guid, locator string, guidless bool) string {
 	key := "guid\x00" + guid
 	if guidless {
 		key = "locator\x00" + locator
 	}
-	h := sha256.Sum256([]byte(key))
-	return int(binary.BigEndian.Uint16(h[:2]))
+	return catalogueDigest([]byte(key))
 }
-func rememberUnallocatedOverflow(ctx context.Context, tx *sql.Tx, podcast string, item RSSItem) error {
+
+func compactEvidence(ep EpisodeEntry) (string, bool) {
+	// Length is independently compared: an absent length is not a contradiction.
+	raw, _ := json.Marshal([]string{ep.Title, ep.PubDate.UTC().Format(time.RFC3339Nano)})
+	return catalogueDigest(raw), ep.Title != "" && !ep.PubDate.IsZero()
+}
+
+func rememberUnallocatedOverflow(ctx context.Context, tx *sql.Tx, podcast string, source int64, item RSSItem, budget *observationBudget) error {
+	return rememberCompactIdentity(ctx, tx, podcast, source, item, budget, maxCompactIdentities)
+}
+
+func rememberCompactIdentity(ctx context.Context, tx *sql.Tx, podcast string, source int64, item RSSItem, budget *observationBudget, limit int) error {
 	if item.GUID == "" && item.Enclosure.URL == "" {
 		return nil
 	}
-	if _, e := tx.ExecContext(ctx, `INSERT INTO identity_overflow VALUES(?,?) ON CONFLICT DO NOTHING`, podcast, identityBucket(item.GUID, item.Enclosure.URL, item.GUID == "")); e != nil {
+	ep, e := observe(item)
+	if e != nil {
 		return e
 	}
-	// The full historic GUID role may no longer be present in observations.
-	// Never use incomplete context for descriptive metadata.
-	return restrictMediaContext(ctx, tx, podcast, "locator-capacity")
+	key := compactIdentity(item.GUID, item.Enclosure.URL, item.GUID == "")
+	evidence, sufficient := compactEvidence(ep)
+	var exists bool
+	if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?)`, podcast, key).Scan(&exists); e != nil {
+		return e
+	}
+	if !exists && !budget.compactLoaded {
+		if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM identity_overflow WHERE podcast_id=?`, podcast).Scan(&budget.compactCount); e != nil {
+			return e
+		}
+		budget.compactLoaded = true
+	}
+	if !exists && budget.compactCount >= limit {
+		return errBudget
+
+	}
+	if !exists {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO identity_overflow VALUES(?,?,?,?,?,?)`, podcast, key, evidence, ep.EnclosureLength, source, !sufficient); e != nil {
+			return e
+		}
+		budget.compactCount++
+	} else {
+		// Missing fields in a later response are not positive contradictory
+		// evidence. An initially insufficient record remains conservative.
+		if _, e = tx.ExecContext(ctx, `UPDATE identity_overflow SET ambiguous=ambiguous OR (? AND evidence_sha256!=?) OR (advisory_length>0 AND ?>0 AND advisory_length!=?) OR (? AND source_generation!=?),advisory_length=max(advisory_length,?) WHERE podcast_id=? AND identity_sha256=? AND ambiguous=0 AND ((? AND evidence_sha256!=?) OR (?>0 AND advisory_length!=?) OR (? AND source_generation!=?))`, sufficient, evidence, ep.EnclosureLength, ep.EnclosureLength, item.GUID == "", source, ep.EnclosureLength, podcast, key, sufficient, evidence, ep.EnclosureLength, ep.EnclosureLength, item.GUID == "", source); e != nil {
+			return e
+		}
+	}
+	// The feed transaction independently retains private locators. Their GUID
+	// role is recoverable by comparing the domain-separated compact identity.
+	return nil
 }
-func unallocatedOverflow(ctx context.Context, tx *sql.Tx, podcast, guid, locator string, guidless bool) (bool, error) {
-	var blocked bool
-	e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=? AND bucket=?)`, podcast, identityBucket(guid, locator, guidless)).Scan(&blocked)
-	return blocked, e
+
+func unallocatedOverflow(ctx context.Context, tx *sql.Tx, podcast string, ep EpisodeEntry, source int64) (bool, error) {
+	var evidence string
+	var length, gen int64
+	var ambiguous bool
+	e := tx.QueryRowContext(ctx, `SELECT evidence_sha256,advisory_length,source_generation,ambiguous FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?`, podcast, compactIdentity(ep.GUID, ep.EnclosureURL, ep.IdentityKind == "locator")).Scan(&evidence, &length, &gen, &ambiguous)
+	if e == sql.ErrNoRows {
+		return false, nil
+	}
+	if e != nil {
+		return false, e
+	}
+
+	current, sufficient := compactEvidence(ep)
+	contradiction := sufficient && current != evidence || (length > 0 && ep.EnclosureLength > 0 && length != ep.EnclosureLength) || (ep.IdentityKind == "locator" && gen != source)
+	if contradiction && !ambiguous {
+		// A contradictory singleton is evidence too; do not later forget it
+		// just because the original variant becomes visible again.
+		if _, e = tx.ExecContext(ctx, `UPDATE identity_overflow SET ambiguous=1 WHERE podcast_id=? AND identity_sha256=?`, podcast, compactIdentity(ep.GUID, ep.EnclosureURL, ep.IdentityKind == "locator")); e != nil {
+			return false, e
+		}
+	}
+	return ambiguous || contradiction || !sufficient || !validNewLocator(ep.EnclosureURL), nil
 }
 
 // A conditional 304 or byte-identical fresh feed is still current evidence.
@@ -134,7 +211,7 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 	}
 	var pending bool
 	if e := c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=? AND e.locator_history_unknown=0 AND (e.error_code IN ('identity-conflict','identity-uncertain') OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict')) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id))`, podcast).Scan(&pending)
+		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=? AND (e.locator_history_unknown=1 AND NOT EXISTS(SELECT 1 FROM locator_revalidations l JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE l.episode_id=e.episode_id AND l.source_generation=p.source_generation AND l.generation=p.generation) OR e.error_code IN ('identity-conflict','identity-uncertain') OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict')) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id))`, podcast).Scan(&pending)
 	}); e != nil || !pending {
 		return e
 	}
@@ -198,6 +275,9 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 				continue
 			}
 			m := found[0]
+			if e = recordLocatorRevalidation(ctx, tx, m, ep, p.source, p.generation); e != nil {
+				return e
+			}
 			var conflict bool
 			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM observations WHERE podcast_id=? AND episode_id=? AND kind='conflict')`, podcast, m.id).Scan(&conflict); e != nil {
 				return e

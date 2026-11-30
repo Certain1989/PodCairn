@@ -134,12 +134,26 @@ CREATE TABLE upstream_retry (
  PRIMARY KEY(podcast_id,operation)
 ) STRICT;
 
--- Bounded fail-closed summary for genuinely unallocated identity evidence
--- beyond the observation working budget. No allocated identity is replaced.
+-- Compact identity evidence, not an event log. Full-width digests avoid
+-- conflating unrelated GUIDs or locators. A stable signature can be resolved
+-- by fresh corroboration; contradictory or incomplete evidence stays held.
 CREATE TABLE identity_overflow (
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
- bucket INTEGER NOT NULL CHECK(bucket BETWEEN 0 AND 65535),
- PRIMARY KEY(podcast_id,bucket)
+ identity_sha256 TEXT NOT NULL CHECK(length(identity_sha256)=64 AND identity_sha256 NOT GLOB '*[^0-9a-f]*'),
+ evidence_sha256 TEXT NOT NULL CHECK(length(evidence_sha256)=64 AND evidence_sha256 NOT GLOB '*[^0-9a-f]*'),
+ advisory_length INTEGER NOT NULL CHECK(advisory_length>=0),
+ source_generation INTEGER NOT NULL CHECK(source_generation>=0),
+ ambiguous INTEGER NOT NULL CHECK(ambiguous IN (0,1)),
+ PRIMARY KEY(podcast_id,identity_sha256)
+) STRICT, WITHOUT ROWID;
+
+-- A missing historic locator remains recorded. A new accepted singleton may
+-- establish current authority without claiming historical completeness.
+CREATE TABLE locator_revalidations (
+ episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE,
+ source_generation INTEGER NOT NULL CHECK(source_generation>=0),
+ generation INTEGER NOT NULL CHECK(generation>=0),
+ locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192)
 ) STRICT;
 
 CREATE INDEX observation_episode_kind ON observations(podcast_id,episode_id,kind);

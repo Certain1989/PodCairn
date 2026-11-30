@@ -85,7 +85,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 				return exactlyOne(tx.ExecContext(ctx, `DELETE FROM rss_grants WHERE podcast_id=? AND grant_id=?`, id, r.PostForm.Get("grant")))
 			}
 			var eligible bool
-			if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts p WHERE podcast_id=? AND held_reason IS NULL AND metadata_history_unknown=0 AND index_history_unknown=0 AND NOT `+mediaProtectionIncompleteSQL+`)`, id).Scan(&eligible); e != nil {
+			if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts p WHERE podcast_id=? AND held_reason IS NULL AND NOT `+mediaProtectionIncompleteSQL+`)`, id).Scan(&eligible); e != nil {
 				return e
 			}
 			if !eligible {

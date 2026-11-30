@@ -131,9 +131,11 @@ func validatedFeedObservations(feed *RSSFeed) (map[string][]catalogueObservation
 // A v4 snapshot transaction loads the historical budget at most once;
 // physical storage is bounded independently of ordinary feed refresh.
 type observationBudget struct {
-	loaded bool
-	count  int
-	bytes  int64
+	loaded        bool
+	count         int
+	bytes         int64
+	compactLoaded bool
+	compactCount  int
 }
 
 func insertFeedObservation(ctx context.Context, tx *sql.Tx, podcast, episode string, source int64, kind, reason string, item any, budgets ...*observationBudget) error {
@@ -224,9 +226,9 @@ func insertFeedObservationBounded(ctx context.Context, tx *sql.Tx, podcast, epis
 				return errBudget
 			}
 			// No authority to forget an unresolved identity. At capacity,
-			// conservatively remember its hash bucket, without retaining an
+			// retain compact identity evidence, without retaining an
 			// unbounded item log or preventing unrelated known work.
-			return rememberUnallocatedOverflow(ctx, tx, podcast, v)
+			return rememberUnallocatedOverflow(ctx, tx, podcast, source, v, budget)
 		}
 	}
 	id, e := randomName("")
@@ -429,6 +431,9 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				if c.version >= 4 {
 					independent := independentlyCorroborated(m, ep, p.source)
 					if independent {
+						if e = recordLocatorRevalidation(ctx, tx, m, ep, p.source, p.generation+1); e != nil {
+							return e
+						}
 						if e = clearMatchedObservation(ctx, tx, podcast, m, ep, p.source, skipped(ep)); e != nil {
 							return e
 						}
@@ -468,7 +473,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				continue
 			}
 			if c.version >= 4 {
-				blocked, err := unallocatedOverflow(ctx, tx, podcast, ep.GUID, ep.EnclosureURL, ep.IdentityKind == "locator")
+				blocked, err := unallocatedOverflow(ctx, tx, podcast, ep, p.source)
 				if err != nil {
 					return err
 				}
@@ -519,8 +524,17 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		})
 		for _, v := range newItems {
 			ep := v.ep
+			// The archive may have genuinely lost historical identities.
+			// Known rows can still be corroborated, but a new unallocated
+			// episode cannot be proven not to duplicate missing history.
+			if c.version >= 4 && p.indexUnknown {
+				if e = insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "index-history-unavailable", v.item, budget); e != nil {
+					return e
+				}
+				continue
+			}
 			if c.version >= 4 {
-				blocked, err := unallocatedOverflow(ctx, tx, podcast, ep.GUID, ep.EnclosureURL, ep.IdentityKind == "locator")
+				blocked, err := unallocatedOverflow(ctx, tx, podcast, ep, p.source)
 				if err != nil {
 					return err
 				}
@@ -553,6 +567,9 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				return e
 			}
 			if c.version >= 4 {
+				if _, e = tx.ExecContext(ctx, `DELETE FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?`, podcast, compactIdentity(ep.GUID, ep.EnclosureURL, ep.IdentityKind == "locator")); e != nil {
+					return e
+				}
 				if _, e = tx.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id IS NULL AND kind IN ('conflict','unresolved') AND identity_guid IS ? AND (identity_guid IS NOT NULL OR identity_locator=?)`, podcast, guid, ep.EnclosureURL); e != nil {
 					return e
 				}

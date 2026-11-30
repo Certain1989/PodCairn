@@ -42,7 +42,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 			return e
 		}
 		now := time.Now().UTC()
-		s.integrity, e = readArchiveStatus(ctx, conn, id, now, s.meta.Invalid || s.meta.MetadataHistoryUnknown)
+		s.integrity, e = readArchiveStatus(ctx, conn, id, now, s.meta.Invalid || (s.meta.MetadataHistoryUnknown && !s.meta.MetadataContextRestricted))
 		if e != nil {
 			return e
 		}
@@ -59,7 +59,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		if e != nil {
 			return e
 		}
-		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + integrityBucket + integrityFrom
+		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + integrityBucket(c.version) + integrityFrom
 		args := []any{now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id}
 		s.first = 1
 		if after != "" {
@@ -415,7 +415,7 @@ func deletionEligibility(ctx context.Context, q catalogueQuery, version int, id 
 		return "Ambiguous folder or file names are recorded; resolve the conflict first.", nil
 	case intents:
 		return "An acquisition or repair transaction remains unresolved; complete or reconcile it first.", nil
-	case staging:
+	case staging && version < 4:
 		return "Unresolved private staging evidence exists; reconcile it before deleting archives.", nil
 	case artwork:
 		return "Existing artwork lacks recorded digest evidence; preserve it and reconcile ownership before deletion.", nil

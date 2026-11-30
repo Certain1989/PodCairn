@@ -422,6 +422,9 @@ func (s *legacyScheduler) startPollV2() *nativePollPass {
 	ctx, cancel := context.WithTimeout(s.ctx, min(max(s.pollInterval, time.Second), verificationTimeout))
 	s.retryHeldDeletion(ctx)
 	cancel()
+	if e := inventoryRootClaims(s.ctx, r); e != nil {
+		slog.Warn("root inventory incomplete", "reason", failureReason(e))
+	}
 	if e := inventoryStagingHolds(s.ctx, r); e != nil {
 		slog.Warn("staging inventory incomplete", "reason", failureReason(e))
 	} else {
@@ -782,8 +785,8 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 	return safeCover(data)
 }
 
-// Only observed unknown root names are added. Never delete or free a claim
-// on disappearance, and preserve exact aliases separately.
+// Inventory reserves observed root names. Only v4 observations with explicit
+// inventory provenance may be released after a stable complete inventory.
 // Check the reserved folder at each publication, including recovery. A
 // differently spelled portable alias is never an alternate owner.
 func folderNamePresent(ctx context.Context, root *os.File, folder string) (bool, error) {
@@ -832,11 +835,57 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) error {
 		return e
 	}
 	defer d.Close()
+	var before, after unix.Stat_t
+	if unix.Fstat(int(d.Fd()), &before) != nil {
+		return errInspectionUncertain
+	}
 	entries, e := d.ReadDir(maxDirectoryEntries + 1)
 	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
 		return errBudget
 	}
+	if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
+		return errInspectionUncertain
+	}
+	present := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		present[foldName(entry.Name())] = true
+	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
+			return errInspectionUncertain
+		}
+		if r.catalogue.version >= 4 {
+			rows, e := tx.QueryContext(ctx, `SELECT f.claim_key FROM folder_claims f WHERE f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key) ORDER BY f.claim_key LIMIT ?`, maxDirectoryEntries+512)
+			if e != nil {
+				return e
+			}
+			var absent []string
+			for rows.Next() {
+				var key string
+				if e = rows.Scan(&key); e != nil {
+					rows.Close()
+					return e
+				}
+				if !present[key] && len(absent) < 512 {
+					absent = append(absent, key)
+				}
+			}
+			if e = rows.Err(); e != nil {
+				rows.Close()
+				return e
+			}
+			if e = rows.Close(); e != nil {
+				return e
+			}
+			for _, key := range absent {
+				if _, e = tx.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key=? AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.claim_key=? AND f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key))`, key, key); e != nil {
+					return e
+				}
+				if _, e = tx.ExecContext(ctx, `DELETE FROM folder_claims WHERE claim_key=? AND reason='unknown' AND podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=folder_claims.claim_key)`, key); e != nil {
+					return e
+				}
+			}
+		}
 		for _, entry := range entries {
 			name := entry.Name()
 			if name == archivePrivate {
@@ -873,6 +922,9 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) error {
 					return e
 				}
 			}
+		}
+		if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
+			return errInspectionUncertain
 		}
 		return nil
 	})

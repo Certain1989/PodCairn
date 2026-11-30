@@ -18,7 +18,7 @@ func contextRestricted(ctx context.Context, q catalogueQuery, podcast string) (b
 		return false, nil
 	}
 	var restricted bool
-	e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM media_context_restrictions WHERE podcast_id=?)`, podcast).Scan(&restricted)
+	e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.locator_history_unknown=1) OR EXISTS(SELECT 1 FROM media_context_restrictions r WHERE r.podcast_id=p.podcast_id) FROM podcasts p WHERE p.podcast_id=?`, podcast).Scan(&restricted)
 	return restricted, e
 }
 
