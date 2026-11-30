@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"math/bits"
 	"os"
 	"sort"
 )
@@ -20,15 +21,16 @@ type mp4Span struct {
 	chapter    bool
 }
 type mp4Inspector struct {
-	ctx        context.Context
-	meta       passthroughMetadata
-	count      int
-	duration   uint64
-	scale      uint32
-	chpl       bool
-	chapterRef uint32
-	tracks     []mp4Track
-	spans      []mp4Span
+	ctx              context.Context
+	meta             passthroughMetadata
+	count            int
+	duration         uint64
+	scale            uint32
+	chpl             bool
+	lastChapterStamp uint64
+	chapterRef       uint32
+	tracks           []mp4Track
+	spans            []mp4Span
 }
 type mp4Track struct {
 	id, scale        uint32
@@ -808,6 +810,7 @@ func (p *mp4Inspector) chapterList(b []byte) error {
 			return errMediaHeld
 		}
 		prior = stamp
+		p.lastChapterStamp = stamp
 		d = d[n:]
 	}
 	if len(d) != 0 {
@@ -836,6 +839,15 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 	}
 	if p.scale == 0 || p.duration > uint64(maxEpisodeBytes)*uint64(p.scale) {
 		return errMediaHeld
+	}
+	// Nero chapter timestamps are in 100ns units. Compare products without
+	// truncation or overflowing a 64-bit timestamp supplied by the file.
+	if p.chpl {
+		a, b := bits.Mul64(p.lastChapterStamp, uint64(p.scale))
+		c, d := bits.Mul64(p.duration, 10_000_000)
+		if a > c || a == c && b >= d {
+			return errMediaHeld
+		}
 	}
 	for _, t := range p.tracks {
 		var count, duration uint64

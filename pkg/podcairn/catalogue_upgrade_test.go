@@ -265,3 +265,58 @@ func TestAutomaticCatalogueUpgradeRefusesInsufficientBackupBudget(t *testing.T) 
 	}
 	assertUpgradeBytes(t, upgradeBackupPath(cfg), before)
 }
+
+func TestCatalogueV4RollbackAndRetry(t *testing.T) {
+	ctx := context.Background()
+	cfg, id, _, media := v2StartupFixture(t)
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV3))
+	catMust(t, r.Close())
+	path := filepath.Join(cfg.ConfigDir, catalogueName)
+	before, e := os.ReadFile(path)
+	catMust(t, e)
+	original, e := os.Stat(media)
+	catMust(t, e)
+	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	if r.catalogue.version != 3 {
+		t.Fatal("not v3")
+	}
+	if e = upgradeCatalogueStep(ctx, r, catalogueMigrationV4+"\nSELECT * FROM nonexistent_migration_test_table;"); !errors.Is(e, errUpgradeSchema) {
+		t.Fatal("expected v4 rollback", e)
+	}
+	catMust(t, r.Close())
+	backup := filepath.Join(cfg.ConfigDir, "backups", catalogueUpgradeBackupV4, catalogueName)
+	assertUpgradeBytes(t, backup, before)
+	info, e := os.Stat(backup)
+	catMust(t, e)
+	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	if r.catalogue.version != 3 || r.id != id {
+		t.Fatal("v3 rollback changed identity")
+	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+	catMust(t, r.Close())
+	r, _, e = openStartupArchive(ctx, cfg, false, false)
+	catMust(t, e)
+	if r.catalogue.version != 4 || r.id != id {
+		t.Fatal("v4 retry failed")
+	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+	catalogueCount(t, r.catalogue, "rss_grants", 0)
+	catalogueCount(t, r.catalogue, "episodes", 1)
+	catMust(t, r.Close())
+	assertUpgradeBytes(t, backup, before)
+	after, e := os.Stat(backup)
+	catMust(t, e)
+	if !os.SameFile(info, after) {
+		t.Fatal("backup replaced")
+	}
+	after, e = os.Stat(media)
+	catMust(t, e)
+	if !os.SameFile(original, after) {
+		t.Fatal("media replaced")
+	}
+	assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))
+}

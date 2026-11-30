@@ -620,9 +620,13 @@ a client unable to authenticate. No unauthenticated distribution mode exists.
 Local GUIDs and enclosure URLs are stable across credential rotation. Feeds
 include eligible archived history (maximum 10,000 items and 10 MiB; an
 over-limit feed fails, not silently truncates). Missing, unowned, held,
-prepared, aliased or unverified entries are omitted. The media route checks
-the owned file's size, inode, permissions and digest before serving; a bounded
-stat/digest cache avoids rehashing each range. External archive writers are
+prepared, aliased, mismatched or unverified entries are omitted. Both feed
+and media admission check the owned file's size, inode, permissions and digest.
+A bounded in-memory cache keys digest evidence to the exact file identity and
+stat metadata; it avoids rehashing unchanged files on refresh and range requests.
+A cold feed that cannot verify its complete history within eight seconds returns
+503 rather than a partial feed. Successfully verified entries remain cached for
+the next request. External archive writers are
 unsupported. Read-only streaming supports GET, HEAD and one byte range,
 with two concurrent stream slots, 10-second write-idle and 15-minute total
 deadlines; verification has a 25-second cap. A response admitted before

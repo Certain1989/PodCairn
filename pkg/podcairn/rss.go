@@ -24,9 +24,20 @@ import (
 
 // Archive distribution uses separate random, scoped read-only credentials.
 // No upstream request is made by any of these handlers.
-const rssScopeSQL = `EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id) AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.locator_history_unknown!=0) AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key))`
+const rssScopeSQL = `EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id) AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=p.podcast_id) AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.locator_history_unknown!=0) AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key))`
 const rssEpisodeSQL = `e.phase='archived' AND e.error_code IS NULL AND e.verification_status='verified' AND e.final_sha256 IS NOT NULL AND e.final_size>0 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))`
-const rssFileLimit = 128
+
+// One complete feed fits in the bounded cache, even when it takes several
+// bounded requests to establish every digest after restart. Different files
+// with identical content must have independent identity evidence.
+const rssFileLimit = maxFeedItems + 128
+
+var errRSSDigestMismatch = errors.New("archive digest mismatch")
+
+type rssDigestKey struct {
+	identity intentIdentity
+	digest   string
+}
 
 type rssDelivery struct {
 	ctx      context.Context
@@ -36,11 +47,11 @@ type rssDelivery struct {
 	streams  chan struct{}
 	limiter  authGate
 	mu       sync.Mutex
-	verified map[string]unix.Stat_t
+	verified map[rssDigestKey]unix.Stat_t
 }
 
 func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rssDelivery {
-	return &rssDelivery{ctx: ctx, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, verified: make(map[string]unix.Stat_t)}
+	return &rssDelivery{ctx: ctx, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, verified: make(map[rssDigestKey]unix.Stat_t)}
 }
 func rssVerifier(salt, secret string) string {
 	return catalogueDigest([]byte("podcairn/archive-read/v1\x00" + salt + "\x00" + secret))
@@ -136,7 +147,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		}
 	}
 	if feed {
-		d.feed(w, r, p[2])
+		d.feed(w, r, p[2], user, secret)
 		return
 	}
 	select {
@@ -301,25 +312,39 @@ func rssOpenAt(dir *os.File, item rssFile) (*intentFile, error) {
 	return f, nil
 }
 func (d *rssDelivery) verify(ctx context.Context, f *intentFile, expected string) error {
+	if e := ctx.Err(); e != nil {
+		return e
+	}
 	var before, after unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &before) != nil {
 		return errAcquisitionHeld
 	}
 	d.mu.Lock()
-	old, ok := d.verified[expected]
+	key := rssDigestKey{f.id, expected}
+	old, ok := d.verified[key]
 	d.mu.Unlock()
 	if ok && statStable(old, before) {
 		return nil
 	}
 	hash, e := digestIntentFile(ctx, f)
-	if e != nil || hash != expected || unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
+	if e != nil {
+		return e
+	}
+	if unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
 		return errAcquisitionHeld
 	}
-	d.mu.Lock()
-	if len(d.verified) >= rssFileLimit {
-		clear(d.verified)
+	if hash != expected {
+		return errRSSDigestMismatch
 	}
-	d.verified[expected] = after
+	d.mu.Lock()
+	if _, exists := d.verified[key]; !exists && len(d.verified) >= rssFileLimit {
+		// Evict just one entry, not the evidence for an entire large feed.
+		for k := range d.verified {
+			delete(d.verified, k)
+			break
+		}
+	}
+	d.verified[key] = after
 	d.mu.Unlock()
 	return nil
 }
@@ -359,7 +384,7 @@ type rssDocument struct {
 	Channel rssChannel `xml:"channel"`
 }
 
-func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast string) {
+func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user, secret string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	unlock, ok := tryLockPodcast(podcast)
@@ -368,6 +393,10 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 		return
 	}
 	defer unlock()
+	if !d.authorized(ctx, podcast, user, secret) {
+		rssDenied(w)
+		return
+	}
 	var meta PodcastMeta
 	var files []rssFile
 	var folder string
@@ -450,12 +479,26 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 		if e != nil {
 			continue
 		}
+		e = d.verify(ctx, f, item.hash)
 		f.close()
+		if errors.Is(e, errRSSDigestMismatch) {
+			continue
+		}
+		if e != nil {
+			// A deadline or failed verification is not permission to emit a
+			// partial history. Successful cache entries survive the retry.
+			http.Error(w, "archive feed verification incomplete", 503)
+			return
+		}
 		date := ""
 		if t, e := time.Parse(time.RFC3339Nano, item.published); e == nil {
 			date = t.UTC().Format(time.RFC1123Z)
 		}
 		doc.Channel.Items = append(doc.Channel.Items, rssItem{Title: item.title, GUID: rssGUID{Value: "urn:podcairn:" + item.id}, Date: date, Enclosure: rssEnclosure{base + "/media/" + item.id, item.size, item.mime}})
+	}
+	if ctx.Err() != nil {
+		http.Error(w, "archive feed verification incomplete", 503)
+		return
 	}
 	// Marshal one bounded document; never emit a truncated feed.
 	var out bytes.Buffer

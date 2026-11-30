@@ -35,6 +35,99 @@ func oggCRC(data []byte) uint32 {
 	return crc
 }
 
+// Validate the Opus packet envelope (RFC 6716 section 3). This does not
+// decode the compressed frames. Opaque nonzero padding is not admitted.
+func opusPacketSamples(packet []byte) (uint64, bool) {
+	if len(packet) == 0 {
+		return 0, false
+	}
+	toc := packet[0]
+	b := packet[1:]
+	config := toc >> 3
+	var samples uint64
+	switch {
+	case config < 12:
+		samples = [...]uint64{480, 960, 1920, 2880}[config%4]
+	case config < 16:
+		samples = [...]uint64{480, 960}[config%2]
+	default:
+		samples = [...]uint64{120, 240, 480, 960}[config%4]
+	}
+	count := 1
+	vbr := false
+	switch toc & 3 {
+	case 1:
+		count = 2
+	case 2:
+		count, vbr = 2, true
+	case 3:
+		if len(b) == 0 {
+			return 0, false
+		}
+		control := b[0]
+		b = b[1:]
+		count = int(control & 63)
+		vbr = control&128 != 0
+		if control&64 != 0 {
+			padding := 0
+			for {
+				if len(b) == 0 {
+					return 0, false
+				}
+				n := int(b[0])
+				b = b[1:]
+				if n == 255 {
+					padding += 254
+				} else {
+					padding += n
+				}
+				if padding > len(b) {
+					return 0, false
+				}
+				if n != 255 {
+					break
+				}
+			}
+			if len(bytes.Trim(b[len(b)-padding:], "\x00")) != 0 {
+				return 0, false
+			}
+			b = b[:len(b)-padding]
+		}
+	}
+	if count == 0 || samples*uint64(count) > 5760 {
+		return 0, false
+	}
+	if !vbr {
+		if len(b)%count != 0 || len(b)/count > 1275 {
+			return 0, false
+		}
+	} else {
+		total := 0
+		for range count - 1 {
+			if len(b) == 0 {
+				return 0, false
+			}
+			n := int(b[0])
+			b = b[1:]
+			if n >= 252 {
+				if len(b) == 0 {
+					return 0, false
+				}
+				n += 4 * int(b[0])
+				b = b[1:]
+			}
+			total += n
+			if total > len(b) {
+				return 0, false
+			}
+		}
+		if len(b)-total > 1275 {
+			return 0, false
+		}
+	}
+	return samples * uint64(count), true
+}
+
 // Qualify a single, non-chained audio logical stream. Validate every page,
 // complete packet envelope, codec identification and comment packet. This is
 // not a full audio decode; audio packet internals remain codec payload.
@@ -110,6 +203,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 		pos += int64(27 + n + total)
 		completed := 0
 		before := audioPackets
+		var pageSamples uint64
 		for _, l := range lace {
 			length := int(l)
 			limit := maxTagBytes
@@ -177,6 +271,13 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					if len(packet) == 0 || family == mediaVorbis && packet[0]&1 != 0 {
 						return mediaGeneric, errMediaHeld
 					}
+					if family == mediaOpus {
+						samples, ok := opusPacketSamples(packet)
+						if !ok {
+							return mediaGeneric, errMediaHeld
+						}
+						pageSamples += samples
+					}
 					audioPackets++
 				}
 			}
@@ -195,6 +296,15 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 		} else {
 			if before == audioPackets && audioPackets == 0 && granule != 0 {
 				return mediaGeneric, errMediaHeld
+			}
+			if family == mediaOpus && pageSamples > 0 {
+				if before == 0 {
+					if flags&4 == 0 && granule < pageSamples {
+						return mediaGeneric, errMediaHeld
+					}
+				} else if granule-lastGranule > pageSamples || flags&4 == 0 && granule-lastGranule != pageSamples {
+					return mediaGeneric, errMediaHeld
+				}
 			}
 			lastGranule = granule
 		}
