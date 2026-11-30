@@ -21,6 +21,7 @@ import (
 )
 
 type App struct {
+	rss             *rssDelivery
 	Roots           *archiveRoots
 	DataDir         string
 	Client          HTTPClient
@@ -46,6 +47,8 @@ type EpisodeView struct {
 	FileSize     int64
 	ID           string `json:",omitempty"`
 	CheckedAt    time.Time
+	RequalifyID  string `json:",omitempty"`
+	HoldReason   string `json:",omitempty"`
 	RepairState  string `json:",omitempty"`
 }
 type PodcastDetailView struct {

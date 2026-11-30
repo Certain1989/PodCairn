@@ -261,6 +261,9 @@ func prepareAcquisition(ctx context.Context, r *archiveRoots, id, name, raw stri
 	return prepareAcquisitionWithFault(ctx, r, id, name, raw, nil)
 }
 func prepareAcquisitionWithFault(ctx context.Context, r *archiveRoots, id, name, raw string, fault acquisitionFault) error {
+	return prepareQualifiedAcquisition(ctx, r, id, name, raw, mediaForFormat("mp3"), fault)
+}
+func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name, raw string, q qualifiedMedia, fault acquisitionFault) error {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" || v.podcastHold != "" || v.paused || v.source != v.currentSource || v.generation != v.currentGeneration || v.final != "" && v.final != name {
 		return errAcquisitionHeld
@@ -268,7 +271,7 @@ func prepareAcquisitionWithFault(ctx context.Context, r *archiveRoots, id, name,
 	if v.rawID.inode != "" || pathExistsAt(r.staging, id+".raw") {
 		return errAcquisitionHeld
 	}
-	if !safeComponent(name) || filepath.Ext(name) != ".mp3" || (v.final == "" && len(name) > 180) {
+	if !safeComponent(name) || !validQualifiedMedia(q.format, q.tagStatus, name) || (v.final == "" && len(name) > 180) {
 		return errAcquisitionHeld
 	}
 	if e = checkFolderName(ctx, r.media, v.folder); e != nil {
@@ -321,6 +324,9 @@ func prepareAcquisitionWithFault(ctx context.Context, r *archiveRoots, id, name,
 		return e
 	}
 	size := st2.size
+	if q.tagStatus == "passthrough" && hash != raw {
+		return errMediaHeld
+	}
 	if e = tripAcquisition(fault, "before-final-close"); e != nil {
 		return e
 	}
@@ -348,7 +354,7 @@ func prepareAcquisitionWithFault(ctx context.Context, r *archiveRoots, id, name,
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='prepared' WHERE episode_id=? AND phase='acquiring' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0 AND p.held_reason IS NULL)`, v.episode, v.source, v.generation)); e != nil {
 			return e
 		}
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='prepared',final_name=?,prepared_size=?,prepared_sha256=?,prepared_format='mp3',prepared_tag_status='verified',raw_sha256=? WHERE txn_id=? AND kind='acquire' AND phase='acquiring' AND held_reason IS NULL`, name, size, hash, raw, id)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='prepared',final_name=?,prepared_size=?,prepared_sha256=?,prepared_format=?,prepared_tag_status=?,raw_sha256=? WHERE txn_id=? AND kind='acquire' AND phase='acquiring' AND held_reason IS NULL`, name, size, hash, q.format, q.tagStatus, raw, id)); e != nil {
 			return e
 		}
 		return tripAcquisition(fault, "before-prepared-commit")

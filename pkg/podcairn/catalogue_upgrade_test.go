@@ -85,7 +85,7 @@ func TestAutomaticCatalogueUpgradeStartup(t *testing.T) {
 	for _, init := range []bool{false, true, false} {
 		r, _, e = openStartupArchive(ctx, cfg, false, init)
 		catMust(t, e)
-		if r.id != id || r.catalogue.version != 3 {
+		if r.id != id || r.catalogue.version != catalogueVersion {
 			t.Fatal("wrong upgraded version/binding")
 		}
 		catalogueCount(t, r.catalogue, "episodes", 1)
@@ -150,7 +150,7 @@ SELECT * FROM nonexistent_migration_test_table;`); !errors.Is(e, errUpgradeSchem
 	catMust(t, e)
 	r, _, e = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, e)
-	if r.catalogue.version != 3 {
+	if r.catalogue.version != catalogueVersion {
 		t.Fatal("retry not upgraded")
 	}
 	catMust(t, r.Close())
@@ -227,7 +227,7 @@ func TestAutomaticCatalogueUpgradeBackupRestore(t *testing.T) {
 		assertUpgradeBytes(t, upgradeBackupPath(clone), before)
 		r, _, e := openStartupArchive(ctx, clone, false, false)
 		catMust(t, e)
-		if r.catalogue.version != 3 || r.id != id {
+		if r.catalogue.version != catalogueVersion || r.id != id {
 			t.Fatal("restored version/binding")
 		}
 		catalogueCount(t, r.catalogue, "episodes", 1)
@@ -260,7 +260,7 @@ func TestAutomaticCatalogueUpgradeRefusesInsufficientBackupBudget(t *testing.T) 
 	r, _, e = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, e)
 	defer r.Close()
-	if r.catalogue.version != 3 {
+	if r.catalogue.version != catalogueVersion {
 		t.Fatal("retry after budget admission")
 	}
 	assertUpgradeBytes(t, upgradeBackupPath(cfg), before)

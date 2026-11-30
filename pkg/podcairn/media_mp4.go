@@ -1,0 +1,940 @@
+package podcairn
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"os"
+	"sort"
+)
+
+// Bounded nonfragmented ISO-BMFF audio profile. All non-media boxes are
+// inspected in their parent context; unknown or encrypted/external layouts
+// fail closed. Validate the complete sample map against mdat, not just ftyp.
+type mp4Box struct {
+	kind string
+	data []byte
+}
+type mp4Span struct {
+	start, end int64
+	chapter    bool
+}
+type mp4Inspector struct {
+	ctx        context.Context
+	meta       passthroughMetadata
+	count      int
+	duration   uint64
+	scale      uint32
+	chpl       bool
+	chapterRef uint32
+	tracks     []mp4Track
+	spans      []mp4Span
+}
+type mp4Track struct {
+	id, scale        uint32
+	duration         uint64
+	kind             string
+	sampleSizes      []uint32
+	fixedSize, count uint32
+	chunks           []uint64
+	mapping          []mp4Map
+	timings          []mp4Time
+	ref              uint32
+	roll             bool
+	groupCount       uint64
+	codec            string
+}
+type mp4Map struct{ first, count uint32 }
+type mp4Time struct{ count, delta uint32 }
+
+const maxMP4Samples = 2_000_000
+
+func mp4U32(b []byte) uint32 { return binary.BigEndian.Uint32(b) }
+func mp4U64(b []byte) uint64 { return binary.BigEndian.Uint64(b) }
+func mp4Zero(b []byte) bool  { return len(bytes.Trim(b, "\x00")) == 0 }
+func (p *mp4Inspector) boxes(b []byte) ([]mp4Box, error) {
+	var out []mp4Box
+	for len(b) > 0 {
+		if p.ctx.Err() != nil {
+			return nil, p.ctx.Err()
+		}
+		p.count++
+		if p.count > maxID3Frames || len(b) < 8 {
+			return nil, errMediaHeld
+		}
+		n := uint64(mp4U32(b))
+		header := 8
+		if n == 1 {
+			if len(b) < 16 {
+				return nil, errMediaHeld
+			}
+			n = mp4U64(b[8:])
+			header = 16
+		}
+		if n < uint64(header) || n > uint64(len(b)) {
+			return nil, errMediaHeld
+		}
+		out = append(out, mp4Box{string(b[4:8]), b[header:n]})
+		b = b[n:]
+	}
+	return out, nil
+}
+func mp4Full(b []byte, version byte) bool { return len(b) >= 4 && b[0] == version && mp4Zero(b[1:4]) }
+func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) (string, error) {
+	if size < 32 || size > maxEpisodeBytes {
+		return "", errMediaHeld
+	}
+	p := mp4Inspector{ctx: ctx, meta: passthroughMetadata{ctx: ctx, meta: meta}}
+	var mdats []mp4Span
+	var brand string
+	moov := false
+	var metadataBytes int64
+	for pos := int64(0); pos < size; {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		p.count++
+		if p.count > maxID3Frames || size-pos < 8 {
+			return "", errMediaHeld
+		}
+		var h [16]byte
+		if _, e := f.ReadAt(h[:8], pos); e != nil {
+			return "", errMediaHeld
+		}
+		n := uint64(mp4U32(h[:]))
+		kind := string(h[4:8])
+		header := int64(8)
+		if n == 1 {
+			if size-pos < 16 {
+				return "", errMediaHeld
+			}
+			if _, e := f.ReadAt(h[8:], pos+8); e != nil {
+				return "", errMediaHeld
+			}
+			n = mp4U64(h[8:])
+			header = 16
+		}
+		if n == 0 && kind == "mdat" {
+			n = uint64(size - pos)
+		}
+		if n < uint64(header) || n > uint64(size-pos) {
+			return "", errMediaHeld
+		}
+		start, end := pos+header, pos+int64(n)
+		if pos == 0 && kind != "ftyp" {
+			return "", errMediaHeld
+		}
+		if kind == "mdat" {
+			if end == start {
+				return "", errMediaHeld
+			}
+			mdats = append(mdats, mp4Span{start: start, end: end})
+		} else {
+			metadataBytes += end - start
+			if metadataBytes > maxTagBytes {
+				return "", errMediaHeld
+			}
+			data := make([]byte, end-start)
+			if _, e := f.ReadAt(data, start); e != nil {
+				return "", errMediaHeld
+			}
+			switch kind {
+			case "ftyp":
+				if brand != "" || len(data) < 12 || len(data)%4 != 0 || len(data) > 256 {
+					return "", errMediaHeld
+				}
+				brand = string(data[:4])
+				for i := 0; i < len(data); i += 4 {
+					if i == 4 {
+						continue
+					}
+					switch string(data[i : i+4]) {
+					case "M4A ", "M4B ", "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "mp41", "mp42", "qt  ":
+					default:
+						return "", errMediaHeld
+					}
+				}
+			case "moov":
+				if moov {
+					return "", errMediaHeld
+				}
+				moov = true
+				if e := p.movie(data); e != nil {
+					return "", e
+				}
+			case "free", "skip", "wide":
+				if !mp4Zero(data) {
+					return "", errMediaHeld
+				}
+			default:
+				return "", errMediaHeld
+			}
+		}
+		pos = end
+	}
+	if !moov || brand == "" || len(mdats) == 0 {
+		return "", errMediaHeld
+	}
+	if e := p.validateTracks(f, mdats); e != nil {
+		return "", e
+	}
+	if brand == "M4B " {
+		return ".m4b", nil
+	}
+	return ".m4a", nil
+}
+func (p *mp4Inspector) movie(b []byte) error {
+	boxes, e := p.boxes(b)
+	if e != nil {
+		return e
+	}
+	seen := map[string]bool{}
+	for _, a := range boxes {
+		if seen[a.kind] && a.kind != "trak" {
+			return errMediaHeld
+		}
+		seen[a.kind] = true
+		switch a.kind {
+		case "mvhd":
+			p.scale, p.duration, e = mp4HeaderTime(a.data, true)
+			if e != nil {
+				return e
+			}
+		case "trak":
+			if len(p.tracks) >= 2 {
+				return errMediaHeld
+			}
+			t, e := p.track(a.data)
+			if e != nil {
+				return e
+			}
+			p.tracks = append(p.tracks, t)
+		case "udta":
+			if e := p.userData(a.data); e != nil {
+				return e
+			}
+		case "free", "skip":
+			if !mp4Zero(a.data) {
+				return errMediaHeld
+			}
+		default:
+			return errMediaHeld
+		}
+	}
+	if !seen["mvhd"] || p.scale == 0 || p.duration == 0 || len(p.tracks) == 0 {
+		return errMediaHeld
+	}
+	return nil
+}
+func mp4HeaderTime(b []byte, movie bool) (uint32, uint64, error) {
+	n := 24
+	if movie {
+		n = 100
+	}
+	if len(b) == n && mp4Full(b, 0) {
+		return mp4U32(b[12:]), uint64(mp4U32(b[16:])), nil
+	}
+	if len(b) == n+12 && mp4Full(b, 1) {
+		return mp4U32(b[20:]), mp4U64(b[24:]), nil
+	}
+	return 0, 0, errMediaHeld
+}
+func (p *mp4Inspector) track(b []byte) (mp4Track, error) {
+	var t mp4Track
+	boxes, e := p.boxes(b)
+	if e != nil {
+		return t, e
+	}
+	seen := map[string]bool{}
+	for _, a := range boxes {
+		if seen[a.kind] {
+			return t, errMediaHeld
+		}
+		seen[a.kind] = true
+		switch a.kind {
+		case "tkhd":
+			d := a.data
+			if len(d) == 84 && d[0] == 0 {
+				t.id = mp4U32(d[12:])
+			} else if len(d) == 96 && d[0] == 1 {
+				t.id = mp4U32(d[20:])
+			} else {
+				return t, errMediaHeld
+			}
+			if d[1] != 0 || d[2] != 0 || d[3]&^byte(15) != 0 || t.id == 0 || !mp4Zero(d[len(d)-8:]) {
+				return t, errMediaHeld
+			}
+		case "edts":
+			if e := p.edits(a.data); e != nil {
+				return t, e
+			}
+		case "tref":
+			refs, e := p.boxes(a.data)
+			if e != nil || len(refs) != 1 || refs[0].kind != "chap" || len(refs[0].data) != 4 {
+				return t, errMediaHeld
+			}
+			t.ref = mp4U32(refs[0].data)
+			if t.ref == 0 {
+				return t, errMediaHeld
+			}
+		case "mdia":
+			if e := p.media(a.data, &t); e != nil {
+				return t, e
+			}
+		default:
+			return t, errMediaHeld
+		}
+	}
+	if !seen["tkhd"] || !seen["mdia"] {
+		return t, errMediaHeld
+	}
+	return t, nil
+}
+func (p *mp4Inspector) edits(b []byte) error {
+	a, e := p.boxes(b)
+	if e != nil || len(a) != 1 || a[0].kind != "elst" {
+		return errMediaHeld
+	}
+	d := a[0].data
+	if len(d) < 8 || !mp4Zero(d[1:4]) || d[0] > 1 {
+		return errMediaHeld
+	}
+	n := int(mp4U32(d[4:]))
+	width := 12
+	if d[0] == 1 {
+		width = 20
+	}
+	if n < 1 || n > 16 || len(d) != 8+n*width {
+		return errMediaHeld
+	}
+	for i := 0; i < n; i++ {
+		v := d[8+i*width:]
+		if mp4U32(v[width-4:]) != 0x00010000 {
+			return errMediaHeld
+		}
+		if width == 12 {
+			if mp4U32(v) == 0 || int32(mp4U32(v[4:])) < -1 {
+				return errMediaHeld
+			}
+		} else if mp4U64(v) == 0 || int64(mp4U64(v[8:])) < -1 {
+			return errMediaHeld
+		}
+	}
+	return nil
+}
+func (p *mp4Inspector) handler(b []byte, metadata bool) (string, error) {
+	if len(b) < 24 || !mp4Full(b, 0) || !mp4Zero(b[4:8]) {
+		return "", errMediaHeld
+	}
+	kind := string(b[8:12])
+	if metadata {
+		if kind != "mdir" || string(b[12:16]) != "appl" || !mp4Zero(b[16:24]) {
+			return "", errMediaHeld
+		}
+	} else if !mp4Zero(b[12:24]) || kind != "soun" && kind != "text" {
+		return "", errMediaHeld
+	}
+	name := string(bytes.TrimRight(b[24:], "\x00"))
+	if !p.meta.text(name) {
+		return "", errMediaHeld
+	}
+	return kind, nil
+}
+func (p *mp4Inspector) media(b []byte, t *mp4Track) error {
+	boxes, e := p.boxes(b)
+	if e != nil {
+		return e
+	}
+	seen := map[string]bool{}
+	var minf []byte
+	for _, a := range boxes {
+		if seen[a.kind] {
+			return errMediaHeld
+		}
+		seen[a.kind] = true
+		switch a.kind {
+		case "mdhd":
+			t.scale, t.duration, e = mp4HeaderTime(a.data, false)
+			if e != nil || t.scale == 0 || t.duration == 0 {
+				return errMediaHeld
+			}
+		case "hdlr":
+			t.kind, e = p.handler(a.data, false)
+			if e != nil {
+				return e
+			}
+		case "minf":
+			minf = a.data
+		default:
+			return errMediaHeld
+		}
+	}
+	if !seen["mdhd"] || !seen["hdlr"] || minf == nil {
+		return errMediaHeld
+	}
+	return p.mediaInfo(minf, t)
+}
+func (p *mp4Inspector) mediaInfo(b []byte, t *mp4Track) error {
+	boxes, e := p.boxes(b)
+	if e != nil {
+		return e
+	}
+	seen := map[string]bool{}
+	for _, a := range boxes {
+		if seen[a.kind] {
+			return errMediaHeld
+		}
+		seen[a.kind] = true
+		switch a.kind {
+		case "smhd":
+			if t.kind != "soun" || len(a.data) != 8 || !mp4Full(a.data, 0) || !mp4Zero(a.data[6:]) {
+				return errMediaHeld
+			}
+		case "gmhd":
+			if t.kind != "text" {
+				return errMediaHeld
+			}
+			v, e := p.boxes(a.data)
+			if e != nil || len(v) != 2 || v[0].kind != "gmin" || len(v[0].data) != 16 || v[1].kind != "text" || len(v[1].data) != 36 {
+				return errMediaHeld
+			}
+		case "dinf":
+			v, e := p.boxes(a.data)
+			if e != nil || len(v) != 1 || v[0].kind != "dref" || len(v[0].data) < 8 || !mp4Full(v[0].data, 0) || mp4U32(v[0].data[4:]) != 1 {
+				return errMediaHeld
+			}
+			refs, e := p.boxes(v[0].data[8:])
+			if e != nil || len(refs) != 1 || refs[0].kind != "url " || !bytes.Equal(refs[0].data, []byte{0, 0, 0, 1}) {
+				return errMediaHeld
+			}
+		case "stbl":
+			if e := p.sampleTable(a.data, t); e != nil {
+				return e
+			}
+		default:
+			return errMediaHeld
+		}
+	}
+	if !seen["dinf"] || !seen["stbl"] || t.kind == "soun" && !seen["smhd"] || t.kind == "text" && !seen["gmhd"] {
+		return errMediaHeld
+	}
+	return nil
+}
+func mp4Table(b []byte, width int) (int, []byte, error) {
+	if len(b) < 8 || !mp4Full(b, 0) {
+		return 0, nil, errMediaHeld
+	}
+	n := uint64(mp4U32(b[4:]))
+	if n == 0 || n > maxMP4Samples || n*uint64(width) != uint64(len(b)-8) {
+		return 0, nil, errMediaHeld
+	}
+	return int(n), b[8:], nil
+}
+func (p *mp4Inspector) sampleTable(b []byte, t *mp4Track) error {
+	boxes, e := p.boxes(b)
+	if e != nil {
+		return e
+	}
+	seen := map[string]bool{}
+	for _, a := range boxes {
+		if seen[a.kind] {
+			return errMediaHeld
+		}
+		seen[a.kind] = true
+		d := a.data
+		switch a.kind {
+		case "stsd":
+			if len(d) < 8 || !mp4Full(d, 0) || mp4U32(d[4:]) != 1 {
+				return errMediaHeld
+			}
+			entries, e := p.boxes(d[8:])
+			if e != nil || len(entries) != 1 {
+				return errMediaHeld
+			}
+			if e = p.sampleEntry(entries[0], t); e != nil {
+				return e
+			}
+		case "stts":
+			n, v, e := mp4Table(d, 8)
+			if e != nil {
+				return e
+			}
+			for i := 0; i < n; i++ {
+				c, delta := mp4U32(v[i*8:]), mp4U32(v[i*8+4:])
+				if c == 0 || delta == 0 {
+					return errMediaHeld
+				}
+				t.timings = append(t.timings, mp4Time{c, delta})
+			}
+		case "stsc":
+			n, v, e := mp4Table(d, 12)
+			if e != nil {
+				return e
+			}
+			var last uint32
+			for i := 0; i < n; i++ {
+				f, c, idx := mp4U32(v[i*12:]), mp4U32(v[i*12+4:]), mp4U32(v[i*12+8:])
+				if f <= last || c == 0 || idx != 1 || i == 0 && f != 1 {
+					return errMediaHeld
+				}
+				t.mapping = append(t.mapping, mp4Map{f, c})
+				last = f
+			}
+		case "stsz":
+			if len(d) < 12 || !mp4Full(d, 0) {
+				return errMediaHeld
+			}
+			t.fixedSize, t.count = mp4U32(d[4:]), mp4U32(d[8:])
+			if t.count == 0 || t.count > maxMP4Samples {
+				return errMediaHeld
+			}
+			if t.fixedSize == 0 {
+				if uint64(len(d)-12) != 4*uint64(t.count) {
+					return errMediaHeld
+				}
+				t.sampleSizes = make([]uint32, t.count)
+				for i := range t.sampleSizes {
+					t.sampleSizes[i] = mp4U32(d[12+i*4:])
+					if t.sampleSizes[i] == 0 {
+						return errMediaHeld
+					}
+				}
+			} else if len(d) != 12 {
+				return errMediaHeld
+			}
+		case "stco", "co64":
+			width := 4
+			if a.kind == "co64" {
+				width = 8
+			}
+			n, v, e := mp4Table(d, width)
+			if e != nil || len(t.chunks) != 0 {
+				return errMediaHeld
+			}
+			t.chunks = make([]uint64, n)
+			for i := range t.chunks {
+				if width == 4 {
+					t.chunks[i] = uint64(mp4U32(v[i*width:]))
+				} else {
+					t.chunks[i] = mp4U64(v[i*width:])
+				}
+				if i > 0 && t.chunks[i] <= t.chunks[i-1] {
+					return errMediaHeld
+				}
+			}
+		case "sgpd":
+			if len(d) != 18 || !mp4Full(d, 1) || string(d[4:8]) != "roll" || mp4U32(d[8:]) != 2 || mp4U32(d[12:]) != 1 {
+				return errMediaHeld
+			}
+			t.roll = true
+		case "sbgp":
+			if len(d) < 12 || !mp4Full(d, 0) || string(d[4:8]) != "roll" {
+				return errMediaHeld
+			}
+			n := uint64(mp4U32(d[8:]))
+			if n == 0 || n > maxMP4Samples || n*8 != uint64(len(d)-12) {
+				return errMediaHeld
+			}
+			for i := uint64(0); i < n; i++ {
+				count, idx := mp4U32(d[12+i*8:]), mp4U32(d[16+i*8:])
+				if count == 0 || idx > 1 {
+					return errMediaHeld
+				}
+				t.groupCount += uint64(count)
+			}
+		default:
+			return errMediaHeld
+		}
+	}
+	if !seen["stsd"] || !seen["stts"] || !seen["stsc"] || !seen["stsz"] || len(t.chunks) == 0 || t.roll != seen["sbgp"] || t.roll && t.groupCount != uint64(t.count) {
+		return errMediaHeld
+	}
+	return nil
+}
+func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
+	d := a.data
+	if len(d) < 8 || !mp4Zero(d[:6]) || binary.BigEndian.Uint16(d[6:]) != 1 {
+		return errMediaHeld
+	}
+	if t.kind == "text" {
+		if a.kind != "text" || len(d) < 38 {
+			return errMediaHeld
+		} // bounded QuickTime chapter text style, optional font table
+		if !mp4Zero(d[8:12]) && mp4U32(d[8:]) != 1 {
+			return errMediaHeld
+		}
+		v, e := p.boxes(d[38:])
+		if e != nil || len(v) != 1 || v[0].kind != "ftab" || !bytes.Equal(v[0].data, []byte{0, 1, 0, 1, 0}) {
+			return errMediaHeld
+		}
+		t.codec = "text"
+		return nil
+	}
+	if a.kind != "mp4a" && a.kind != "alac" || len(d) < 28 || !mp4Zero(d[8:16]) || binary.BigEndian.Uint16(d[16:]) == 0 || binary.BigEndian.Uint16(d[16:]) > 8 || !mp4Zero(d[20:24]) || mp4U32(d[24:]) == 0 {
+		return errMediaHeld
+	}
+	children, e := p.boxes(d[28:])
+	if e != nil {
+		return e
+	}
+	seen := map[string]bool{}
+	for _, c := range children {
+		if seen[c.kind] {
+			return errMediaHeld
+		}
+		seen[c.kind] = true
+		switch c.kind {
+		case "esds":
+			if a.kind != "mp4a" || !mp4AAC(c.data) {
+				return errMediaHeld
+			}
+			t.codec = "aac"
+		case "alac":
+			if a.kind != "alac" || len(c.data) != 28 || !mp4Full(c.data, 0) || mp4U32(c.data[4:]) == 0 || c.data[8] != 0 || c.data[9] < 8 || c.data[9] > 32 || c.data[13] == 0 || c.data[13] > 8 || mp4U32(c.data[24:]) == 0 {
+				return errMediaHeld
+			}
+			t.codec = "alac"
+		case "btrt":
+			if len(c.data) != 12 {
+				return errMediaHeld
+			}
+		default:
+			return errMediaHeld
+		}
+	}
+	if t.codec == "" {
+		return errMediaHeld
+	}
+	return nil
+}
+
+// MPEG-4 ES descriptors: no URLs, dependency or OCR references. Decoder
+// configuration must identify MPEG-4 audio and a bounded AAC config.
+func mp4Descriptor(b []byte, tag byte) (data, rest []byte, ok bool) {
+	if len(b) < 2 || b[0] != tag {
+		return nil, nil, false
+	}
+	b = b[1:]
+	n := uint64(0)
+	for i := 0; i < 4 && len(b) > 0; i++ {
+		v := b[0]
+		b = b[1:]
+		n = n<<7 | uint64(v&127)
+		if v&128 == 0 {
+			if n > uint64(len(b)) {
+				return nil, nil, false
+			}
+			return b[:n], b[n:], true
+		}
+	}
+	return nil, nil, false
+}
+func mp4AAC(b []byte) bool {
+	if !mp4Full(b, 0) {
+		return false
+	}
+	es, rest, ok := mp4Descriptor(b[4:], 3)
+	if !ok || len(rest) != 0 || len(es) < 3 || es[2] != 0 {
+		return false
+	}
+	dec, rest, ok := mp4Descriptor(es[3:], 4)
+	if !ok || len(dec) < 13 || dec[0] != 0x40 || dec[1] != 0x15 {
+		return false
+	}
+	sl, tail, ok := mp4Descriptor(rest, 6)
+	if !ok || len(tail) != 0 || !bytes.Equal(sl, []byte{2}) {
+		return false
+	}
+	asc, tail, ok := mp4Descriptor(dec[13:], 5)
+	if !ok || len(tail) != 0 || len(asc) < 2 || len(asc) > 16 {
+		return false
+	}
+	object, rate, channels := asc[0]>>3, (asc[0]&7)<<1|asc[1]>>7, asc[1]>>3&15
+	return object == 2 && rate < 13 && channels > 0 && channels <= 7
+}
+func (p *mp4Inspector) userData(b []byte) error {
+	boxes, e := p.boxes(b)
+	if e != nil {
+		return e
+	}
+	seen := map[string]bool{}
+	for _, a := range boxes {
+		if seen[a.kind] {
+			return errMediaHeld
+		}
+		seen[a.kind] = true
+		switch a.kind {
+		case "meta":
+			if e := p.metadata(a.data); e != nil {
+				return e
+			}
+		case "chpl":
+			if e := p.chapterList(a.data); e != nil {
+				return e
+			}
+		case "free", "skip":
+			if !mp4Zero(a.data) {
+				return errMediaHeld
+			}
+		default:
+			return errMediaHeld
+		}
+	}
+	return nil
+}
+func (p *mp4Inspector) metadata(b []byte) error {
+	if !mp4Full(b, 0) {
+		return errMediaHeld
+	}
+	boxes, e := p.boxes(b[4:])
+	if e != nil {
+		return e
+	}
+	seen := map[string]bool{}
+	for _, a := range boxes {
+		if seen[a.kind] {
+			return errMediaHeld
+		}
+		seen[a.kind] = true
+		switch a.kind {
+		case "hdlr":
+			if _, e := p.handler(a.data, true); e != nil {
+				return e
+			}
+		case "ilst":
+			if e := p.items(a.data); e != nil {
+				return e
+			}
+		case "free":
+			if !mp4Zero(a.data) {
+				return errMediaHeld
+			}
+		default:
+			return errMediaHeld
+		}
+	}
+	if !seen["hdlr"] || !seen["ilst"] {
+		return errMediaHeld
+	}
+	return nil
+}
+func (p *mp4Inspector) items(b []byte) error {
+	items, e := p.boxes(b)
+	if e != nil {
+		return e
+	}
+	for _, a := range items {
+		entries, e := p.boxes(a.data)
+		if e != nil || len(entries) == 0 {
+			return errMediaHeld
+		}
+		if a.kind == "----" {
+			if len(entries) != 3 || entries[0].kind != "mean" || entries[1].kind != "name" || entries[2].kind != "data" || !mp4Full(entries[0].data, 0) || !mp4Full(entries[1].data, 0) || string(entries[0].data[4:]) != "com.apple.iTunes" {
+				return errMediaHeld
+			}
+			name := string(entries[1].data[4:])
+			d := entries[2].data
+			if len(d) < 8 || mp4U32(d) != 1 || !mp4Zero(d[4:8]) || !p.meta.text(name) || !p.meta.text(string(d[8:])) {
+				return errMediaHeld
+			}
+			switch name {
+			case "iTunSMPB", "iTunNORM", "replaygain_track_gain", "replaygain_track_peak", "replaygain_album_gain", "replaygain_album_peak":
+			default:
+				return errMediaHeld
+			}
+			continue
+		}
+		for _, v := range entries {
+			if v.kind != "data" || len(v.data) < 8 || !mp4Zero(v.data[4:8]) {
+				return errMediaHeld
+			}
+			typ := mp4U32(v.data)
+			d := v.data[8:]
+			switch a.kind {
+			case "\xa9nam", "\xa9ART", "aART", "\xa9alb", "\xa9day", "\xa9gen", "\xa9too", "\xa9wrt", "\xa9cmt", "desc", "ldes", "cprt", "\xa9grp", "\xa9lyr", "\xa9pub", "\xa9cpy", "catg", "keyw":
+				if typ != 1 || !p.meta.text(string(d)) {
+					return errMediaHeld
+				}
+			case "covr":
+				mime := ""
+				if typ == 13 {
+					mime = "image/jpeg"
+				} else if typ == 14 {
+					mime = "image/png"
+				}
+				if e := p.meta.picture(mime, d, 0, 0); e != nil {
+					return e
+				}
+			case "trkn", "disk":
+				if typ != 0 || len(d) != 6 && len(d) != 8 || !mp4Zero(d[:2]) || len(d) == 8 && !mp4Zero(d[6:]) {
+					return errMediaHeld
+				}
+			case "cpil", "pgap", "pcst", "stik", "rtng", "tmpo":
+				if typ != 21 || len(d) != 1 && len(d) != 2 {
+					return errMediaHeld
+				}
+			default:
+				return errMediaHeld
+			}
+		}
+	}
+	return nil
+}
+func (p *mp4Inspector) chapterList(b []byte) error {
+	if p.chpl || len(b) < 5 || b[0] > 1 || !mp4Zero(b[1:4]) {
+		return errMediaHeld
+	}
+	p.chpl = true
+	d := b[4:]
+	if b[0] == 1 {
+		if len(d) < 5 || !mp4Zero(d[:4]) {
+			return errMediaHeld
+		}
+		d = d[4:]
+	}
+	count := int(d[0])
+	d = d[1:]
+	if count == 0 {
+		return errMediaHeld
+	}
+	var prior uint64
+	for i := 0; i < count; i++ {
+		if len(d) < 9 {
+			return errMediaHeld
+		}
+		stamp, n := mp4U64(d), int(d[8])
+		d = d[9:]
+		if n > len(d) || n == 0 || i > 0 && stamp <= prior || !p.meta.text(string(d[:n])) {
+			return errMediaHeld
+		}
+		prior = stamp
+		d = d[n:]
+	}
+	if len(d) != 0 {
+		return errMediaHeld
+	}
+	return nil
+}
+func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
+	var audio, chap *mp4Track
+	for i := range p.tracks {
+		t := &p.tracks[i]
+		if t.kind == "soun" {
+			if audio != nil {
+				return errMediaHeld
+			}
+			audio = t
+		} else {
+			if chap != nil {
+				return errMediaHeld
+			}
+			chap = t
+		}
+	}
+	if audio == nil || chap == nil && audio.ref != 0 || chap != nil && (audio.ref != chap.id || chap.ref != 0 || audio.id == chap.id || chap.count > maxID3Chapters) {
+		return errMediaHeld
+	}
+	if p.scale == 0 || p.duration > uint64(maxEpisodeBytes)*uint64(p.scale) {
+		return errMediaHeld
+	}
+	for _, t := range p.tracks {
+		var count, duration uint64
+		for _, v := range t.timings {
+			count += uint64(v.count)
+			if count > uint64(t.count) || uint64(v.count)*uint64(v.delta) > ^uint64(0)-duration {
+				return errMediaHeld
+			}
+			duration += uint64(v.count) * uint64(v.delta)
+		}
+		if count != uint64(t.count) || duration != t.duration {
+			return errMediaHeld
+		}
+		if len(t.mapping) == 0 || int(t.mapping[len(t.mapping)-1].first) > len(t.chunks) {
+			return errMediaHeld
+		}
+		var index uint32
+		mapping := 0
+		for i, offset := range t.chunks {
+			if p.ctx.Err() != nil {
+				return p.ctx.Err()
+			}
+			if mapping+1 < len(t.mapping) && t.mapping[mapping+1].first == uint32(i+1) {
+				mapping++
+			}
+			n := t.mapping[mapping].count
+			if n > t.count-index || offset > uint64(maxEpisodeBytes) {
+				return errMediaHeld
+			}
+			end := offset
+			for range n {
+				size := t.fixedSize
+				if size == 0 {
+					size = t.sampleSizes[index]
+				}
+				if size == 0 || uint64(size) > uint64(maxEpisodeBytes)-end {
+					return errMediaHeld
+				}
+				if t.kind == "text" {
+					if size > 2048 {
+						return errMediaHeld
+					}
+					sample := make([]byte, size)
+					if _, e := f.ReadAt(sample, int64(end)); e != nil || !p.chapterSample(sample) {
+						return errMediaHeld
+					}
+				}
+				end += uint64(size)
+				index++
+			}
+			p.spans = append(p.spans, mp4Span{int64(offset), int64(end), t.kind == "text"})
+		}
+		if index != t.count {
+			return errMediaHeld
+		}
+	}
+	// Ensure every referenced byte is in an mdat, ranges never alias, and no
+	// unreferenced opaque payload remains (only bounded zero padding).
+	sort.Slice(p.spans, func(i, j int) bool { return p.spans[i].start < p.spans[j].start })
+	i := 0
+	for _, m := range mdats {
+		pos := m.start
+		for i < len(p.spans) && p.spans[i].start < m.end {
+			s := p.spans[i]
+			if s.start < pos || s.end > m.end || s.end <= s.start || !mp4Padding(f, pos, s.start) {
+				return errMediaHeld
+			}
+			pos = s.end
+			i++
+		}
+		if !mp4Padding(f, pos, m.end) {
+			return errMediaHeld
+		}
+	}
+	if i != len(p.spans) {
+		return errMediaHeld
+	}
+	return nil
+}
+func mp4Padding(f *os.File, start, end int64) bool {
+	if start == end {
+		return true
+	}
+	if start > end || end-start > 4096 {
+		return false
+	}
+	b := make([]byte, end-start)
+	_, e := f.ReadAt(b, start)
+	return e == nil && mp4Zero(b)
+}
+func (p *mp4Inspector) chapterSample(b []byte) bool {
+	if len(b) < 2 {
+		return false
+	}
+	n := int(binary.BigEndian.Uint16(b))
+	b = b[2:]
+	if n == 0 || n > len(b) || !p.meta.text(string(b[:n])) {
+		return false
+	}
+	b = b[n:]
+	return len(b) == 0 || bytes.Equal(b, []byte{0, 0, 0, 12, 'e', 'n', 'c', 'd', 0, 0, 1, 0})
+}

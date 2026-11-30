@@ -197,6 +197,9 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 	req.Host = ""
 	// Construct requests from the URL and purpose, not caller-controlled headers.
 	req.Header = make(http.Header)
+	if total == 60*time.Minute {
+		req.Header.Set("Accept-Encoding", "identity")
+	}
 	// Only the catalogue caller can supply previously committed direct-scope
 	// validators. checkedRedirect strips them on every redirect.
 	if total == 2*time.Minute {

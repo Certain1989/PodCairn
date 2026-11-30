@@ -1,0 +1,6 @@
+{{define "title"}}Requalify held episode — PodCairn{{end}}
+{{define "content"}}
+<h1>Requalify held episode</h1><p>Recorded reason: {{.Reason}}.</p>
+<p>This episode has no recorded publication history and passed the local namespace checks. A fresh, unconditionally accepted source snapshot must independently corroborate the same episode. An unavailable source, conflict or unsafe path will leave it held. No existing archived bytes will be replaced.</p>
+<form method="POST" action="{{.Action}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Generation}}"><input type="hidden" name="source" value="{{.Source}}"><label><input type="checkbox" name="confirm" value="requalify" required>Confirm requalification of this episode only</label><button>Requalify</button></form><p><a href="/">Back to podcasts</a></p>
+{{end}}

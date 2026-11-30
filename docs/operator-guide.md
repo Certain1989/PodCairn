@@ -14,7 +14,7 @@ A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store 
 
 - Subscribe to podcasts via RSS feed URL or OPML import
 - Automatic periodic feed refresh and episode download
-- Bounded MP3 tagging (title, artist, album); unqualified formats/metadata held
+- Bounded MP3 tagging and inspected unchanged-byte audio formats; unqualified media held
 - Skip patterns: regex filters to skip rebroadcasts or unwanted episodes
 - Server-rendered web UI for managing subscriptions
 - OPML export for portability
@@ -158,8 +158,7 @@ reconstructed, including when a refresh saves observations but fails to save
 metadata. Existing paths and bytes remain unchanged.
 Uncertain names and interrupted publications are held rather than adopted or
 redownloaded; no archive deletion. A pending publication commits its stable claim and exact prepared inode and digest before linking. A durable cleanup intent survives interruption. Do not remove the marker or reservation to force a retry;
-retain the affected archive for investigation. Portable-name aliases are held. New media is restricted to structurally
-qualified MP3; complex tags and other formats are held. Structural plausibility
+retain the affected archive for investigation. Portable-name aliases are held. New media is restricted to the structurally qualified profiles below. Structural plausibility
 is not audio decode or provenance verification. Every acquired episode has a
 final digest baseline; known metadata risks remain held rather than silently
 exposed.
@@ -204,8 +203,32 @@ the subscription URL changes.
 
 Use a read-only media consumer mount with the private subtree independently
 masked. Existing owned filenames are not renamed or retagged.
-MP3 is the qualified new-media format; other formats and complex
-unqualified tags remain held. Keep complete stopped backups of both mounts.
+Keep complete stopped backups of both mounts.
+
+### Media qualification
+
+MP3: bounded ID3v2.2/2.3/2.4, canonical podcast tags, inspected chapters and TOCs,
+locally decoded/reencoded JPEG or PNG artwork; unchanged MPEG payload.
+Unsafe or uninspectable structures are held. Audio-only, nonfragmented MP4
+(AAC-LC or ALAC; `.m4a`, `.m4b`, `.mp4`), FLAC, single-stream Ogg Vorbis
+and Ogg Opus (mapping family 0) are inspected and archived without rewriting
+any bytes. Unsafe or opaque metadata is held, not removed from passthrough media.
+Unsupported codecs, video, encryption, external references, chained Ogg,
+unknown boxes/metadata and malformed/truncated framing are held. The parsers
+provide bounded structural checks, not full codec decoding. In particular,
+AAC/ALAC and Vorbis audio payload internals are not decoded. Synthetic fixture
+PCM and chapter checks use FFmpeg/FFprobe in development only.
+
+An HTTP declaration or filename alone never qualifies media. Complete identity-encoded
+responses with recognized aliases or generic MIME are inspected; contradictory
+media type or partial responses are refused. To retry a held never-published
+episode, open its Requalify page and confirm the single episode. The operation
+checks the local namespace and requires a fresh unconditionally accepted feed
+snapshot. Unconfirmed rotation, unknown history or names, publication evidence,
+repair/deletion/staging holds, paused/retired archives and unavailable identities
+remain held. No archived bytes are replaced. Headless equivalents are
+`requalify-plan` and `requalify` with `archive`, `episode` and `confirm: true`
+for the latter. A requeue is not a promise of acquisition success.
 
 ## Backup and restore
 
@@ -383,8 +406,8 @@ or zero-based `index` as applicable. `rotate`, `new`, and `export` require
 history or arguments. `podcairn manage import` reads OPML from stdin;
 confirmed export writes credential-bearing OPML to stdout and must be
 redirected to a private destination. A failed new subscription may leave the
-old one paused; inspect its state before resuming it. Native RSS and media
-serving are disabled. `show` returns up to 500 episode entries and, when more
+old one paused; inspect its state before resuming it. Private archive RSS
+is optional and remains disabled until deliberately enabled. `show` returns up to 500 episode entries and, when more
 exist, a `next` cursor; pass it as `after` in a subsequent `show` for the same
 archive. The browser detail page offers the same bounded continuation.
 For a published version use an immutable verified image digest, not a moving tag.
@@ -448,7 +471,7 @@ The backup must belong to this archive and the entry must match the recorded
 final digest and size. The backup itself is not changed. Select `repair_source:
 "upstream"` to consider the current accepted, corroborated enclosure for this
 episode. A plan does not promise that upstream media remains available. Preview
-uses the same checked transport, limits and qualified MP3 preparation as normal
+uses the same checked transport, limits and qualified media preparation as normal
 acquisition; arbitrary source URLs and paths are not accepted.
 
 Use `repair_mode: "missing-exact"` (default) for a missing owned path, or
@@ -521,7 +544,7 @@ catalogue if its folder is empty and it has no path claims, held state,
 acquisition or repair intents. The directory and reserved name are retained;
 no filesystem objects are deleted.
 
-On catalogue version 3, either an active or an unsubscribed archive can be
+On catalogue version 3 or later, either an active or an unsubscribed archive can be
 deleted explicitly. Direct deletion of an active subscription commits retirement
 and the deletion plan together. The confirmation binds the current generation
 and owned episode count. Before unlinking anything, PodCairn records a durable
@@ -538,20 +561,24 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue version 3. Normal startup automatically upgrades
-an existing, valid version 2 catalogue under both exclusive archive locks,
+Fresh archives use catalogue version 4. Normal startup automatically upgrades
+an existing, valid version 2 or 3 catalogue in sequential steps under both exclusive archive locks,
 before scheduling or opening the management listener. A consistent, byte-for-byte
 verified version 2 database backup is retained in the private config directory
-at `backups/catalogue-v2-to-v3/podcairn.sqlite` (0600; directories 0700).
+at `backups/catalogue-v2-to-v3/podcairn.sqlite` and a verified version 3
+copy at `backups/catalogue-v3-to-v4/podcairn.sqlite` (0600; directories 0700).
 The copy is independently checked for schema, archive binding and integrity.
-The additive schema change runs in a transaction; the resulting catalogue is
-validated before service startup. No media, names, or deletion approvals change.
+Each schema change runs in a transaction; all preexisting rows are compared
+by canonical row-stream digest and the resulting catalogue is validated before service startup. No media, names, or deletion approvals change.
 An exact existing backup may be reused after interruption; a conflicting or
 incomplete backup is preserved and startup refuses. Unresolved acquisition or
-repair intents or private staging/recovery evidence also block the upgrade;
-reconcile these using the compatible version 2 writer before updating.
+repair/deletion intents or private staging/recovery evidence also block the upgrade;
+reconcile these using the compatible old writer before updating.
 Check startup diagnostics and disk space if the upgrade fails. Do not run an
-older writer against an upgraded catalogue. Retain independent verified backups
+older writer against an upgraded catalogue. Before any new writes, rollback requires
+a stopped writer and the verified pre-upgrade database with the matching media tree.
+After new writes, do not blindly restore an older database; reconcile the complete
+archive with the current writer. Retain independent verified backups
 of both roots; the automatic database-only backup is not a complete archive
 backup. The former offline `upgrade-catalogue --confirmed-backup` command
 remains available and now also creates or verifies the same database backup;
@@ -566,3 +593,40 @@ logged, and incomplete transport, caps, identity conflicts and media validation
 still cause refusal. Artwork uses bounded safe local reencoding and no-clobber
 publication from private staging. An interrupted or occupied artwork path is
 held, not adopted or overwritten.
+
+## Optional private archive RSS
+
+This feature is disabled globally and for every podcast on initialization,
+upgrade and restore. Open **Private RSS** in management to enable distribution
+globally, then enable individual podcasts and create per-feed credentials.
+Use the displayed HTTPS feed URL and the separate generated username/password
+in a client supporting Basic authentication on feed, artwork and media requests.
+Store the password securely: it is displayed once, never included in URLs,
+RSS, OPML or persisted plaintext. Rotate or revoke a grant on that podcast's
+management page. Global and individual disable deny new admissions; they retain
+grants for deliberate later re-enablement. Native and logical restore revoke
+all grants and disable distribution even when the backup contained grants.
+The archive OPML export contains local feed URLs, not passwords; it is distinct
+from sensitive upstream-subscription OPML.
+
+Only the configured HTTPS host and existing trusted TLS/proxy boundary are
+accepted. A reverse proxy must allow the archive path to reach PodCairn's own
+Basic authentication, forwarding Authorization on archive requests. In
+external-management mode the proxy must independently authenticate management
+paths and overwrite identity/TLS/client headers as documented. Do not put
+credentials in URLs, expose a static media directory, or add a bypass for
+a client unable to authenticate. No unauthenticated distribution mode exists.
+
+Local GUIDs and enclosure URLs are stable across credential rotation. Feeds
+include eligible archived history (maximum 10,000 items and 10 MiB; an
+over-limit feed fails, not silently truncates). Missing, unowned, held,
+prepared, aliased or unverified entries are omitted. The media route checks
+the owned file's size, inode, permissions and digest before serving; a bounded
+stat/digest cache avoids rehashing each range. External archive writers are
+unsupported. Read-only streaming supports GET, HEAD and one byte range,
+with two concurrent stream slots, 10-second write-idle and 15-minute total
+deadlines; verification has a 25-second cap. A response admitted before
+revocation or deletion may finish within those bounds. No playback state,
+tracking or client sync is implemented. Paused and unsubscribed archives can
+remain available if explicitly enabled. Actual client interoperability must
+be verified on the target client before deployment.

@@ -28,7 +28,11 @@ var catalogueMigration string
 var catalogueMigrationV3 string
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 3
+
+//go:embed catalogue_v4.sql
+var catalogueMigrationV4 string
+
+const catalogueVersion = 4
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
@@ -217,8 +221,11 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 	tx, err := conn.BeginTx(ctx, nil)
 	if err == nil {
 		_, err = tx.ExecContext(ctx, catalogueMigration)
-		if err == nil && version == 3 {
+		if err == nil && version >= 3 {
 			_, err = tx.ExecContext(ctx, catalogueMigrationV3)
+		}
+		if err == nil && version >= 4 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV4)
 		}
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
@@ -424,7 +431,7 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 	if q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || !supportedCatalogueVersion(version) {
 		return errCatalogue
 	}
-	if version == 3 {
+	if version >= 3 {
 		checks = append(checks,
 			`SELECT EXISTS(SELECT 1 FROM artwork_evidence a JOIN path_claims p ON p.podcast_id=a.podcast_id AND p.claim_key=a.claim_key WHERE p.reason!='sidecar' OR p.exact_name!='cover.jpg')`,
 			`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE p.held_reason='deletion-in-progress' AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id))`,
@@ -432,6 +439,13 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 			`SELECT EXISTS(SELECT 1 FROM deletion_files f LEFT JOIN path_claims p ON p.podcast_id=f.podcast_id AND p.claim_key=f.claim_key LEFT JOIN episodes e ON e.episode_id=f.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=f.podcast_id AND a.claim_key=f.claim_key WHERE p.claim_key IS NULL OR p.exact_name!=f.exact_name OR p.episode_id IS NOT f.episode_id OR (f.episode_id IS NOT NULL AND (p.reason!='owned' OR e.phase!='archived' OR e.final_sha256 IS NOT f.sha256 OR e.final_size IS NOT f.size)) OR (f.episode_id IS NULL AND (p.reason!='sidecar' OR a.sha256 IS NOT f.sha256 OR a.size IS NOT f.size)))`,
 			`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN path_claims p ON p.podcast_id=d.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.claim_key=p.claim_key))`,
 			`SELECT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.phase='catalogue' AND EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.phase!='removed'))`,
+		)
+	}
+	if version >= 4 {
+		checks = append(checks,
+			`SELECT EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id WHERE e.phase='archived' AND (substr(n.exact_name,-length(e.format)-1)!='.'||e.format OR NOT ((e.format='mp3' AND e.tag_status='verified') OR (e.format IN ('m4a','m4b','mp4','flac','ogg','opus') AND e.tag_status='passthrough' AND e.raw_sha256=e.final_sha256))))`,
+			`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.prepared_format IS NOT NULL AND (i.prepared_format IS NOT e.format OR i.prepared_tag_status IS NOT e.tag_status))`,
+			`SELECT EXISTS(SELECT 1 FROM rss_grants GROUP BY podcast_id HAVING count(*)>8) OR (SELECT count(*) FROM rss_grants)>128`,
 		)
 	}
 	for _, query := range checks {
@@ -466,7 +480,7 @@ func schemaDigest(ctx context.Context, q catalogueQuery) (string, error) {
 
 // Compare the actual schema with the executable migration, not a hash stored
 // in the potentially corrupt DB. This also detects missing triggers/indexes.
-func supportedCatalogueVersion(version int) bool { return version == 2 || version == 3 }
+func supportedCatalogueVersion(version int) bool { return version >= 2 && version <= catalogueVersion }
 func expectedSchemaDigest(ctx context.Context, version int) (string, error) {
 	if !supportedCatalogueVersion(version) {
 		return "", errCatalogue
@@ -480,8 +494,13 @@ func expectedSchemaDigest(ctx context.Context, version int) (string, error) {
 	if _, err = db.ExecContext(ctx, catalogueMigration); err != nil {
 		return "", errCatalogue
 	}
-	if version == 3 {
+	if version >= 3 {
 		if _, err = db.ExecContext(ctx, catalogueMigrationV3); err != nil {
+			return "", errCatalogue
+		}
+	}
+	if version >= 4 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV4); err != nil {
 			return "", errCatalogue
 		}
 	}

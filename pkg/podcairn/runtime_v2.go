@@ -492,8 +492,16 @@ func (s *legacyScheduler) mediaStatus(id string) string {
 		return "Incomplete response"
 	case "outbound-policy":
 		return "Destination rejected by outbound policy"
-	case "unqualified-media", "unsupported-content-type", "unsupported-content-encoding":
-		return "Unsupported media response; held"
+	case "unqualified-media":
+		return "Media structure or metadata not qualified; held"
+	case "unsupported-content-type":
+		return "Media content type not qualified; held"
+	case "unsupported-content-encoding":
+		return "Media content encoding not qualified; held"
+	case "unexpected-content-range":
+		return "Unexpected partial response; held"
+	case "name-occupied":
+		return "Archive name occupied; held"
 	case "":
 		return ""
 	default:

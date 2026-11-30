@@ -1,0 +1,212 @@
+package podcairn
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"io"
+	"math"
+	"os"
+)
+
+// Ogg's CRC is MSB-first, with no initial/final XOR. The standard Go CRC32
+// implementation is reflected and is not the Ogg page checksum.
+var oggCRCTable = func() [256]uint32 {
+	var table [256]uint32
+	for i := range table {
+		v := uint32(i) << 24
+		for range 8 {
+			if v&0x80000000 != 0 {
+				v = v<<1 ^ 0x04c11db7
+			} else {
+				v <<= 1
+			}
+		}
+		table[i] = v
+	}
+	return table
+}()
+
+func oggCRC(data []byte) uint32 {
+	var crc uint32
+	for _, b := range data {
+		crc = crc<<8 ^ oggCRCTable[byte(crc>>24)^b]
+	}
+	return crc
+}
+
+// Qualify a single, non-chained audio logical stream. Validate every page,
+// complete packet envelope, codec identification and comment packet. This is
+// not a full audio decode; audio packet internals remain codec payload.
+func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) (mediaFamily, error) {
+	if size < 27 || size > maxEpisodeBytes {
+		return mediaGeneric, errMediaHeld
+	}
+	r := io.NewSectionReader(f, 0, size)
+	p := passthroughMetadata{ctx: ctx, meta: meta}
+	var family mediaFamily
+	var serial, seq uint32
+	var lastGranule uint64
+	var preskip uint16
+	var packet []byte
+	packets := 0
+	audioPackets := 0
+	pageCount := 0
+	continued := false
+	eos := false
+	var page [27 + 255 + 255*255]byte
+	for pos := int64(0); pos < size; {
+		if ctx.Err() != nil {
+			return mediaGeneric, ctx.Err()
+		}
+		if eos || pageCount >= 4_000_000 || size-pos < 27 {
+			return mediaGeneric, errMediaHeld
+		}
+		pageCount++
+		h := page[:27]
+		if _, e := io.ReadFull(r, h); e != nil || string(h[:4]) != "OggS" || h[4] != 0 || h[5]&^byte(7) != 0 {
+			return mediaGeneric, errMediaHeld
+		}
+		flags := h[5]
+		granule := binary.LittleEndian.Uint64(h[6:14])
+		s := binary.LittleEndian.Uint32(h[14:18])
+		number := binary.LittleEndian.Uint32(h[18:22])
+		want := binary.LittleEndian.Uint32(h[22:26])
+		n := int(h[26])
+		if n == 0 {
+			return mediaGeneric, errMediaHeld
+		}
+		if pageCount == 1 {
+			serial = s
+			if number != 0 || flags != 2 || granule != 0 {
+				return mediaGeneric, errMediaHeld
+			}
+		} else if s != serial || number != seq+1 || flags&2 != 0 {
+			return mediaGeneric, errMediaHeld
+		}
+		seq = number
+		if (flags&1 != 0) != continued {
+			return mediaGeneric, errMediaHeld
+		}
+		lace := page[27 : 27+n]
+		if _, e := io.ReadFull(r, lace); e != nil {
+			return mediaGeneric, errMediaHeld
+		}
+		total := 0
+		for _, l := range lace {
+			total += int(l)
+		}
+		if int64(27+n+total) > size-pos {
+			return mediaGeneric, errMediaHeld
+		}
+		body := page[27+n : 27+n+total]
+		if _, e := io.ReadFull(r, body); e != nil {
+			return mediaGeneric, errMediaHeld
+		}
+		clear(h[22:26])
+		if oggCRC(page[:27+n+total]) != want {
+			return mediaGeneric, errMediaHeld
+		}
+		pos += int64(27 + n + total)
+		completed := 0
+		before := audioPackets
+		for _, l := range lace {
+			length := int(l)
+			limit := maxTagBytes
+			if packets >= 3 || family == mediaOpus && packets >= 2 {
+				limit = 1 << 20
+			}
+			if length > limit-len(packet) {
+				return mediaGeneric, errMediaHeld
+			}
+			packet = append(packet, body[:length]...)
+			body = body[length:]
+			continued = l == 255
+			if continued {
+				continue
+			}
+			completed++
+			switch packets {
+			case 0:
+				switch {
+				case bytes.HasPrefix(packet, []byte("OpusHead")):
+					// Mapping family 0 is the ordinary mono/stereo Opus profile. Other
+					// mappings require separately qualified multichannel semantics.
+					if len(packet) != 19 || packet[8] != 1 || packet[9] == 0 || packet[9] > 2 || packet[18] != 0 {
+						return mediaGeneric, errMediaHeld
+					}
+					family = mediaOpus
+					preskip = binary.LittleEndian.Uint16(packet[10:12])
+				case bytes.HasPrefix(packet, []byte("\x01vorbis")):
+					if len(packet) != 30 || binary.LittleEndian.Uint32(packet[7:11]) != 0 || packet[11] == 0 || packet[11] > 8 || binary.LittleEndian.Uint32(packet[12:16]) == 0 || packet[28]&15 < 6 || packet[28]>>4 > 13 || packet[28]&15 > packet[28]>>4 || packet[29] != 1 {
+						return mediaGeneric, errMediaHeld
+					}
+					family = mediaVorbis
+				default:
+					return mediaGeneric, errMediaHeld
+				}
+			case 1:
+				var rest []byte
+				var e error
+				if family == mediaOpus {
+					if !bytes.HasPrefix(packet, []byte("OpusTags")) {
+						return mediaGeneric, errMediaHeld
+					}
+					rest, e = p.comments(packet[8:])
+					if e != nil || len(bytes.Trim(rest, "\x00")) != 0 {
+						return mediaGeneric, errMediaHeld
+					}
+				} else {
+					if !bytes.HasPrefix(packet, []byte("\x03vorbis")) {
+						return mediaGeneric, errMediaHeld
+					}
+					rest, e = p.comments(packet[7:])
+					if e != nil || !bytes.Equal(rest, []byte{1}) {
+						return mediaGeneric, errMediaHeld
+					}
+				}
+			default:
+				if family == mediaVorbis && packets == 2 {
+					if len(packet) < 8 || !bytes.HasPrefix(packet, []byte("\x05vorbis")) {
+						return mediaGeneric, errMediaHeld
+					}
+					if e := p.budget(len(packet)); e != nil {
+						return mediaGeneric, e
+					}
+				} else {
+					if len(packet) == 0 || family == mediaVorbis && packet[0]&1 != 0 {
+						return mediaGeneric, errMediaHeld
+					}
+					audioPackets++
+				}
+			}
+			packets++
+			packet = packet[:0]
+		}
+		if pageCount == 1 && (packets != 1 || continued) {
+			return mediaGeneric, errMediaHeld
+		}
+		if completed == 0 {
+			if granule != math.MaxUint64 {
+				return mediaGeneric, errMediaHeld
+			}
+		} else if granule == math.MaxUint64 || granule > math.MaxInt64 || granule < lastGranule {
+			return mediaGeneric, errMediaHeld
+		} else {
+			if before == audioPackets && audioPackets == 0 && granule != 0 {
+				return mediaGeneric, errMediaHeld
+			}
+			lastGranule = granule
+		}
+		if flags&4 != 0 {
+			if continued || completed == 0 || audioPackets == 0 || lastGranule == 0 || family == mediaOpus && lastGranule <= uint64(preskip) {
+				return mediaGeneric, errMediaHeld
+			}
+			eos = true
+		}
+	}
+	if !eos || continued || audioPackets == 0 {
+		return mediaGeneric, errMediaHeld
+	}
+	return family, nil
+}

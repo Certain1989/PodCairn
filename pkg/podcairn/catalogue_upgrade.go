@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -12,6 +13,7 @@ import (
 )
 
 const catalogueUpgradeBackup = "catalogue-v2-to-v3"
+const catalogueUpgradeBackupV4 = "catalogue-v3-to-v4"
 
 var (
 	errUpgradeBackup = errors.New("catalogue upgrade backup unavailable or unverified")
@@ -95,7 +97,11 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 		return e
 	}
 	defer backups.Close()
-	d, e := upgradeBackupDir(backups, catalogueUpgradeBackup)
+	name := catalogueUpgradeBackup
+	if c.version == 3 {
+		name = catalogueUpgradeBackupV4
+	}
+	d, e := upgradeBackupDir(backups, name)
 	if e != nil {
 		return e
 	}
@@ -138,25 +144,30 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 }
 
 func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
-	if r.catalogue.version == catalogueVersion {
-		return nil
-	}
-	if r.catalogue.version != 2 {
+	if !supportedCatalogueVersion(r.catalogue.version) {
 		return errCatalogue
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	if e := upgradeCatalogueStep(ctx, r, catalogueMigrationV3); e != nil {
-		return e
+	for r.catalogue.version < catalogueVersion {
+		from := r.catalogue.version
+		migration := catalogueMigrationV3
+		if from == 3 {
+			migration = catalogueMigrationV4
+		}
+		if e := upgradeCatalogueStep(ctx, r, migration); e != nil {
+			return e
+		}
+		slog.Info("catalogue schema upgraded", "from", from, "to", from+1)
 	}
-	slog.Info("catalogue schema upgraded", "from", 2, "to", 3)
 	return nil
 }
 
 // The SQL argument is an internal seam for testing transaction rollback; the
 // only production caller uses the embedded, exact v2-to-v3 migration.
 func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string) error {
-	if r.catalogue.version != 2 || r.catalogue.readOnly {
+	from := r.catalogue.version
+	if (from != 2 && from != 3) || r.catalogue.readOnly {
 		return errCatalogue
 	}
 	// Preserve the existing precondition. No recovery, deletion, media write,
@@ -173,8 +184,12 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		}
 	}
 	var busy bool
+	busyQuery := `SELECT EXISTS(SELECT 1 FROM intents) OR EXISTS(SELECT 1 FROM staging_holds)`
+	if from == 3 {
+		busyQuery += ` OR EXISTS(SELECT 1 FROM deletion_intents)`
+	}
 	if e := r.catalogue.read(ctx, func(conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents) OR EXISTS(SELECT 1 FROM staging_holds)`).Scan(&busy)
+		return conn.QueryRowContext(ctx, busyQuery).Scan(&busy)
 	}); e != nil {
 		return errUpgradeSchema
 	}
@@ -185,17 +200,27 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		return e
 	}
 	e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents) OR EXISTS(SELECT 1 FROM staging_holds)`).Scan(&busy); e != nil {
+		if e := tx.QueryRowContext(ctx, busyQuery).Scan(&busy); e != nil {
 			return e
 		}
 		if busy {
 			return errUpgradeHeld
 		}
+		before := sha256.New()
+		n, e := exportLogicalRows(ctx, tx, before, catalogueLogicalTables(from))
+		if e != nil {
+			return e
+		}
 		if _, e := tx.ExecContext(ctx, migration); e != nil {
 			return e
 		}
 		var v int
-		if e := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); e != nil || v != 3 {
+		if e := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); e != nil || v != from+1 {
+			return errUpgradeSchema
+		}
+		after := sha256.New()
+		m, e := exportLogicalRows(ctx, tx, after, catalogueLogicalTables(from))
+		if e != nil || n != m || !bytes.Equal(before.Sum(nil), after.Sum(nil)) {
 			return errUpgradeSchema
 		}
 		return validateCatalogueQuery(ctx, tx, r.id, false, true)
@@ -209,7 +234,7 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		}
 		return errUpgradeSchema
 	}
-	r.catalogue.version = 3
+	r.catalogue.version = from + 1
 	if r.config.Sync() != nil || r.catalogue.fullIntegrity(ctx) != nil {
 		return errCatalogueUncertain
 	}

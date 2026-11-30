@@ -133,7 +133,7 @@ media/
 ```
 
 Only collisions get numeric suffixes; the stable episode ID stays in the
-catalogue. New media is qualified MP3 only. Unsupported formats are held, not
+catalogue. New media supports qualified MP3, audio-only MP4 (M4A/M4B), FLAC and Ogg Vorbis/Opus. Unsupported formats are held, not
 silently treated as MP3. Default metadata filtering protects recognized
 credentials and URLs on a best-effort basis; it is not a detector of arbitrary
 unmarked secrets. Protect both the catalogue and any credential-bearing OPML.

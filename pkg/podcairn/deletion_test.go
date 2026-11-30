@@ -213,7 +213,7 @@ func TestExplicitCatalogueUpgradePreservesV2(t *testing.T) {
 	r, e = acquireArchiveRoots(ctx, config, media, false)
 	catMust(t, e)
 	defer r.Close()
-	if r.catalogue.version != 3 || r.id != id {
+	if r.catalogue.version != catalogueVersion || r.id != id {
 		t.Fatal("upgrade binding")
 	}
 	catalogueCount(t, r.catalogue, "episodes", 1)

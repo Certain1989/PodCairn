@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
-	"strings"
 	"time"
 )
 
@@ -24,7 +22,7 @@ type catalogueJob struct {
 
 // Build a bounded complete redaction context. Never expose a partial context
 // after overflow, and never erase the operational effect of unknown context.
-func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta) error {
+func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta, effective ...string) error {
 	var unknown bool
 	var filter string
 	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1),p.filters FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown, &filter); e != nil {
@@ -53,6 +51,14 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 	defer rows.Close()
 	idx := &EpisodeIndex{}
 	n := 0
+	for _, value := range effective {
+		n += len(value)
+		if n > byteLimit || len(idx.Episodes) >= limit {
+			classifyMetadata(m, nil)
+			return nil
+		}
+		idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: value})
+	}
 	for rows.Next() {
 		var value string
 		var guid bool
@@ -99,6 +105,12 @@ func nextCatalogueJobAfter(ctx context.Context, c *catalogue, podcast string, af
 }
 
 func catalogueFilename(ctx context.Context, r *archiveRoots, j catalogueJob) (string, error) {
+	return qualifiedCatalogueFilename(ctx, r, j, mediaForFormat("mp3"))
+}
+func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogueJob, q qualifiedMedia) (string, error) {
+	if !validQualifiedMedia(q.format, q.tagStatus, "episode"+q.extension) {
+		return "", errMediaHeld
+	}
 	if j.reserved != "" {
 		return j.reserved, nil
 	}
@@ -152,9 +164,9 @@ func catalogueFilename(ctx context.Context, r *archiveRoots, j catalogueJob) (st
 		return "", e
 	}
 	for i := 1; i <= len(occupied)+1; i++ {
-		name := base + ".mp3"
+		name := base + q.extension
 		if i > 1 {
-			name = fmt.Sprintf("%s-%d.mp3", base, i)
+			name = fmt.Sprintf("%s-%d%s", base, i, q.extension)
 		}
 		if len(name) > 180 {
 			return "", errOccupied
@@ -208,7 +220,7 @@ func ingestCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	}
 	if errors.Is(err, errMediaHeld) || errors.Is(err, errOccupied) {
 		if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='held',error_code='media-or-name-unqualified' WHERE episode_id=? AND phase='pending'`, j.id))
+			return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='held',error_code=? WHERE episode_id=? AND phase='pending'`, failureReason(err), j.id))
 		}); e != nil {
 			return e
 		}
@@ -219,7 +231,7 @@ func streamCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPCli
 	return streamCatalogueEpisodeWithFault(ctx, r, client, j, id, nil)
 }
 func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, id string, fault acquisitionFault) error {
-	raw, n, rawHash, e := receiveCatalogueRaw(ctx, r, client, j, id, fault)
+	raw, n, rawHash, declared, e := receiveCatalogueRaw(ctx, r, client, &j, id, fault)
 	if e != nil {
 		return e
 	}
@@ -231,7 +243,8 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	defer stage.Close()
 	tagCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if e = writeQualifiedMP3WithFault(tagCtx, stage, raw, n, &j.meta, &j.ep, j.ordinal, j.publisher, fault); e != nil {
+	qualified, e := qualifyCatalogueMedia(tagCtx, stage, raw, n, declared, j, fault)
+	if e != nil {
 		return e
 	}
 	if e = tripAcquisition(fault, "after-tag-readback"); e != nil {
@@ -258,11 +271,11 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	if e = clearAcquisitionRawWithFault(ctx, r, id, fault); e != nil {
 		return e
 	}
-	name, e := catalogueFilename(ctx, r, j)
+	name, e := qualifiedCatalogueFilename(ctx, r, j, qualified)
 	if e != nil {
 		return e
 	}
-	if e = prepareAcquisitionWithFault(ctx, r, id, name, rawHash, fault); e != nil {
+	if e = prepareQualifiedAcquisition(ctx, r, id, name, rawHash, qualified, fault); e != nil {
 		return e
 	}
 	return finishAcquisition(ctx, r, id, fault)
@@ -309,28 +322,36 @@ func (w *firstWriteFault) Write(p []byte) (int, error) {
 }
 
 // Both acquisition and repair use the same bounded, checked media stream.
-func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, id string, fault acquisitionFault) (*os.File, int64, string, error) {
+func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient, j *catalogueJob, id string, fault acquisitionFault) (*os.File, int64, string, mediaFamily, error) {
 	resp, e := fetchURL(client, j.ep.EnclosureURL, 60*time.Minute)
 	if e != nil {
-		return nil, 0, "", safeFetchFailure(e)
+		return nil, 0, "", mediaGeneric, safeFetchFailure(e)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, 0, "", &mediaHTTPFailure{status: resp.StatusCode}
-	}
-	if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" || resp.Uncompressed {
-		return nil, 0, "", errMediaEncoding
+	declared, e := mediaResponseDeclaration(resp)
+	if e != nil {
+		return nil, 0, "", mediaGeneric, e
 	}
 	if resp.ContentLength > maxEpisodeBytes || j.ep.EnclosureLength > maxEpisodeBytes {
-		return nil, 0, "", errBodyLimit
+		return nil, 0, "", mediaGeneric, errBodyLimit
 	}
-	ctype := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
-	if ctype != "" && ctype != "audio/mpeg" && ctype != "audio/mp3" && ctype != "application/octet-stream" {
-		return nil, 0, "", errMediaType
+	// The checked client's effective redirect chain may carry credentials not
+	// present in the accepted RSS locator. Include these in the ephemeral
+	// classification before any media metadata or final filename is emitted.
+	effective, e := mediaEffectiveLocators(resp, j.ep.EnclosureURL)
+	if e != nil {
+		return nil, 0, "", mediaGeneric, e
+	}
+	if len(effective) != 0 {
+		if e = r.catalogue.read(ctx, func(conn *sql.Conn) error {
+			return classifyCatalogue(ctx, conn, j.podcast, &j.meta, effective...)
+		}); e != nil {
+			return nil, 0, "", mediaGeneric, e
+		}
 	}
 	raw, e := createAcquisitionRawWithFault(ctx, r, id, fault)
 	if e != nil {
-		return nil, 0, "", e
+		return nil, 0, "", mediaGeneric, e
 	}
 	complete := false
 	defer func() {
@@ -346,13 +367,13 @@ func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient
 	n, e := io.Copy(w, io.LimitReader(resp.Body, maxEpisodeBytes+1))
 	closeErr := resp.Body.Close()
 	if e != nil || closeErr != nil || n <= 0 {
-		return nil, 0, "", errBodyRead
+		return nil, 0, "", mediaGeneric, errBodyRead
 	}
 	if n > maxEpisodeBytes {
-		return nil, 0, "", errBodyLimit
+		return nil, 0, "", mediaGeneric, errBodyLimit
 	}
 	if resp.ContentLength >= 0 && resp.ContentLength != n {
-		return nil, 0, "", errMediaLength
+		return nil, 0, "", mediaGeneric, errMediaLength
 	}
 	// RSS enclosure size is advisory, not HTTP message framing. When a
 	// complete, explicitly sized response disagrees, record the discrepancy
@@ -360,19 +381,19 @@ func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient
 	// a transport length, retain the conservative mismatch refusal.
 	if j.ep.EnclosureLength > 0 && j.ep.EnclosureLength != n {
 		if resp.ContentLength < 0 {
-			return nil, 0, "", errMediaLength
+			return nil, 0, "", mediaGeneric, errMediaLength
 		}
 		slog.Warn("media enclosure size differs from complete response", "reason", "advisory-length-mismatch", "podcast", publicID(j.podcast), "episode", j.id)
 	}
 	if e = tripAcquisition(fault, "after-raw-stream"); e != nil {
-		return nil, 0, "", e
+		return nil, 0, "", mediaGeneric, e
 	}
 	if raw.Sync() != nil {
-		return nil, 0, "", errAcquisitionHeld
+		return nil, 0, "", mediaGeneric, errAcquisitionHeld
 	}
 	if e = tripAcquisition(fault, "after-raw-file-sync"); e != nil {
-		return nil, 0, "", e
+		return nil, 0, "", mediaGeneric, e
 	}
 	complete = true
-	return raw, n, fmt.Sprintf("%x", h.Sum(nil)), nil
+	return raw, n, fmt.Sprintf("%x", h.Sum(nil)), declared, nil
 }

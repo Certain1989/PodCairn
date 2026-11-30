@@ -28,6 +28,9 @@ func (j legacyJob) key() string {
 	if j.isRepair() {
 		return j.repairKey()
 	}
+	if j.kind == "requalify" {
+		return fmt.Sprintf("requalify:%s:%s:%d:%d", j.slug, j.episode, j.generation, j.sourceGeneration)
+	}
 	if j.kind == "verify" {
 		return "verify:" + j.slug + ":" + j.episode
 	}
@@ -130,9 +133,12 @@ func (s *legacyScheduler) enqueue(jobs []legacyJob) ([]string, error) {
 		s.keys[job.key()] = job.id
 		s.status[job.id] = "queued"
 		info := jobNavigation{back: "/", kind: "Subscription"}
-		if job.kind == "refresh" || job.kind == "verify" {
+		if job.kind == "refresh" || job.kind == "verify" || job.kind == "requalify" {
 			info.back = "/podcasts/" + publicID(job.slug)
 			info.kind = "Feed refresh"
+			if job.kind == "requalify" {
+				info.kind = "Episode requalification"
+			}
 			if job.kind == "verify" {
 				info.kind = "Verification"
 			}
@@ -380,6 +386,15 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 		}
 		s.finish(job, state)
 		return
+	case "requalify":
+		if s.app.Roots != nil {
+			ctx, cancel := context.WithTimeout(s.ctx, 5*time.Minute)
+			defer cancel()
+			success = requalifyEpisode(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job) == nil
+			if success {
+				readyID = job.slug
+			}
+		}
 	case "refresh":
 		success = s.refresh(job.slug, budget, &job)
 		if success {

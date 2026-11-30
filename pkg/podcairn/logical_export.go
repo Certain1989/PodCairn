@@ -16,10 +16,14 @@ import (
 var logicalTablesV2 = []string{"archive", "podcasts", "folder_claims", "folder_aliases", "episodes", "path_claims", "path_aliases", "observations", "accepted_items", "private_locators", "intents", "repair_history", "staging_holds"}
 
 func catalogueLogicalTables(version int) []string {
-	if version == 3 {
-		return append(append([]string{}, logicalTablesV2...), "artwork_evidence", "deletion_intents", "deletion_files")
+	tables := append([]string{}, logicalTablesV2...)
+	if version >= 3 {
+		tables = append(tables, "artwork_evidence", "deletion_intents", "deletion_files")
 	}
-	return logicalTablesV2
+	if version >= 4 {
+		tables = append(tables, "rss_global", "rss_podcasts", "rss_grants")
+	}
+	return tables
 }
 
 type logicalRecord struct {
@@ -74,11 +78,20 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 	if e = enc.Encode(logicalRecord{Kind: "header", Version: version, Schema: schema}); e != nil {
 		return e
 	}
+	count, e := exportLogicalRows(ctx, conn, w, logicalTables)
+	if e != nil {
+		return e
+	}
+	return enc.Encode(logicalRecord{Kind: "end", Count: count})
+}
+
+// The row stream is also used to prove migration preserves every preexisting row.
+func exportLogicalRows(ctx context.Context, conn catalogueQuery, w io.Writer, tables []string) (int64, error) {
 	var count int64
-	for _, table := range logicalTables {
+	for _, table := range tables {
 		cols, e := logicalColumns(ctx, conn, table)
 		if e != nil {
-			return e
+			return 0, e
 		}
 		names := make([]string, len(cols))
 		for i, col := range cols {
@@ -86,12 +99,12 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 		}
 		rows, e := conn.QueryContext(ctx, "SELECT "+strings.Join(names, ",")+" FROM "+table+" ORDER BY "+strings.Join(names, ","))
 		if e != nil {
-			return e
+			return 0, e
 		}
 		for rows.Next() {
 			if ctx.Err() != nil || count >= maxLogicalRows {
 				rows.Close()
-				return errBudget
+				return 0, errBudget
 			}
 			count++
 			values := make([]any, len(cols))
@@ -101,37 +114,37 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 			}
 			if e = rows.Scan(ptrs...); e != nil {
 				rows.Close()
-				return e
+				return 0, e
 			}
 			rec := logicalRecord{Kind: "row", Table: table, Values: make([]json.RawMessage, len(cols))}
 			for i, v := range values {
 				raw, e := json.Marshal(v)
 				if e != nil {
 					rows.Close()
-					return e
+					return 0, e
 				}
 				rec.Values[i] = raw
 			}
 			raw, e := json.Marshal(rec)
 			if e != nil || len(raw) > maxLogicalRecord {
 				rows.Close()
-				return errBudget
+				return 0, errBudget
 			}
 			if _, e = w.Write(append(raw, '\n')); e != nil {
 				rows.Close()
-				return e
+				return 0, e
 			}
 		}
 		e = rows.Err()
 		ce := rows.Close()
 		if e != nil {
-			return e
+			return 0, e
 		}
 		if ce != nil {
-			return ce
+			return 0, ce
 		}
 	}
-	return enc.Encode(logicalRecord{Kind: "end", Count: count})
+	return count, nil
 }
 
 // Only a new pending catalogue may receive an import. The restore caller

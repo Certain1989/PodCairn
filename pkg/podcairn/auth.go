@@ -158,6 +158,7 @@ type clientLimit struct {
 	last             time.Time
 }
 type authGate struct {
+	rss                           *rssDelivery
 	mode, user, origin, host      string
 	proxy                         netip.Addr
 	proxyHost                     *proxyHostTrust
@@ -476,7 +477,7 @@ func (g *authGate) sessionToken(r *http.Request, ip netip.Addr, now time.Time) s
 // The successful HTML renderer, not the path, decides whether to issue it.
 // Asset/cover requests must not replace the cookie for a rendered form.
 func managementDocument(path string) bool {
-	return path == "/" || path == "/add" || strings.HasPrefix(path, "/jobs/") ||
+	return path == "/" || path == "/add" || path == "/distribution" || strings.HasPrefix(path, "/jobs/") ||
 		(strings.HasPrefix(path, "/podcasts/") && !strings.HasSuffix(path, "/cover.jpg"))
 }
 
@@ -496,12 +497,15 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		select {
-		case g.inflight <- struct{}{}:
-			defer func() { <-g.inflight }()
-		default:
-			http.Error(w, "busy", http.StatusTooManyRequests)
-			return
+		archive := g.rss != nil && rssPath(r.URL.Path)
+		if !archive {
+			select {
+			case g.inflight <- struct{}{}:
+				defer func() { <-g.inflight }()
+			default:
+				http.Error(w, "busy", http.StatusTooManyRequests)
+				return
+			}
 		}
 		size := len(r.Method) + len(r.RequestURI) + len(r.Host) + 32
 		for name, values := range r.Header {
@@ -520,6 +524,10 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			return
 		}
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		if archive {
+			g.rss.serve(w, r, ip)
+			return
+		}
 		if !g.admit(ip, false) {
 			http.Error(w, "busy", http.StatusTooManyRequests)
 			return

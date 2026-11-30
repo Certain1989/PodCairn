@@ -92,6 +92,11 @@ func removeEmptySubscription(ctx context.Context, r *archiveRoots, id string, ge
 		if e = exactlyOne(tx.ExecContext(ctx, `UPDATE folder_claims SET podcast_id=NULL,reason='unknown' WHERE podcast_id=? AND reason='owned'`, id)); e != nil {
 			return e
 		}
+		if r.catalogue.version >= 4 {
+			if e := deleteRSSScope(ctx, tx, id); e != nil {
+				return e
+			}
+		}
 		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM podcasts WHERE podcast_id=? AND generation=?`, id, generation))
 	})
 }
@@ -119,7 +124,7 @@ func (app *App) handleRemoveEmpty(w http.ResponseWriter, r *http.Request) {
 }
 
 func (app *App) handleDeleteSubscription(w http.ResponseWriter, r *http.Request) {
-	if app.Roots == nil || app.Roots.catalogue.version != 3 {
+	if app.Roots == nil || app.Roots.catalogue.version < 3 {
 		http.Error(w, "Full deletion requires an explicitly upgraded catalogue", 409)
 		return
 	}

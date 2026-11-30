@@ -92,7 +92,7 @@ func checkDeletionInventory(ctx context.Context, d *os.File, p deletionPlan) err
 func loadDeletionPlan(ctx context.Context, c *catalogue, id string) (deletionPlan, error) {
 	var p deletionPlan
 	p.id = id
-	if c.version != 3 {
+	if c.version < 3 {
 		return p, errSettings
 	}
 	e := c.read(ctx, func(q *sql.Conn) error {
@@ -124,7 +124,7 @@ func loadDeletionPlan(ctx context.Context, c *catalogue, id string) (deletionPla
 // before each unlink. An unexpected name or unverifiable path stops the plan.
 func planDeletion(ctx context.Context, r *archiveRoots, id string, generation uint64, expectedOwned int, retire bool) (deletionPlan, error) {
 	p := deletionPlan{id: id, generation: generation, phase: "files", retire: retire}
-	if r.catalogue.version != 3 || expectedOwned < 0 || expectedOwned > maxDirectoryEntries || retire && generation >= math.MaxInt64 {
+	if r.catalogue.version < 3 || expectedOwned < 0 || expectedOwned > maxDirectoryEntries || retire && generation >= math.MaxInt64 {
 		return p, errSettings
 	}
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -425,6 +425,11 @@ func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan, faul
 		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM deletion_intents WHERE podcast_id=? AND phase='catalogue'`, p.id)); e != nil {
 			return e
 		}
+		if r.catalogue.version >= 4 {
+			if e := deleteRSSScope(ctx, tx, p.id); e != nil {
+				return e
+			}
+		}
 		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM podcasts WHERE podcast_id=? AND generation=? AND held_reason='deletion-in-progress'`, p.id, p.generation))
 	})
 }
@@ -505,7 +510,7 @@ func beginConfirmedDeletion(ctx context.Context, r *archiveRoots, id string, gen
 	return commitDeletionPlan(ctx, r.catalogue, p)
 }
 func nextDeletion(ctx context.Context, c *catalogue) (string, error) {
-	if c.version != 3 {
+	if c.version < 3 {
 		return "", sql.ErrNoRows
 	}
 	var id string
@@ -537,7 +542,7 @@ func (s *legacyScheduler) deletionPass() {
 
 // A compact durable status; do not expose private filenames or raw errors.
 func deletionStatus(ctx context.Context, c *catalogue, id string) string {
-	if c.version != 3 {
+	if c.version < 3 {
 		return ""
 	}
 	var held bool

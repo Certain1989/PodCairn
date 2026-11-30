@@ -195,6 +195,59 @@ type RSSEnclosure struct {
 	Type   string `xml:"type,attr"`
 }
 
+// A repeated identical standard enclosure is benign, but selecting one of
+// several different enclosures would acknowledge an ambiguous observation.
+// Extension namespaces must not masquerade as the standard enclosure.
+var errAmbiguousEnclosure = errors.New("conflicting RSS enclosures")
+
+func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	var seen bool
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			var dst any
+			switch {
+			case t.Name.Space == "" && t.Name.Local == "enclosure":
+				var v RSSEnclosure
+				if err := d.DecodeElement(&v, &t); err != nil {
+					return err
+				}
+				if seen && item.Enclosure != v {
+					return errAmbiguousEnclosure
+				}
+				item.Enclosure, seen = v, true
+				continue
+			case t.Name.Space == itunesNS && t.Name.Local == "duration":
+				dst = &item.ITunesDuration
+			case t.Name.Space == itunesNS && t.Name.Local == "image":
+				dst = &item.ITunesImage
+			case t.Name.Local == "title":
+				dst = &item.Title
+			case t.Name.Local == "description":
+				dst = &item.Description
+			case t.Name.Local == "guid":
+				dst = &item.GUID
+			case t.Name.Local == "pubDate":
+				dst = &item.PubDate
+			default:
+				if err := d.Skip(); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := d.DecodeElement(dst, &t); err != nil {
+				return err
+			}
+		case xml.EndElement:
+			return nil
+		}
+	}
+}
+
 // ParseFeed parses RSS XML bytes into an RSSFeed.
 func ParseFeed(data []byte) (*RSSFeed, error) {
 	if len(data) > maxFeedSize {
@@ -206,6 +259,9 @@ func ParseFeed(data []byte) (*RSSFeed, error) {
 	}
 	var feed RSSFeed
 	if err := xml.Unmarshal(data, &feed); err != nil {
+		if errors.Is(err, errAmbiguousEnclosure) {
+			return nil, errAmbiguousEnclosure
+		}
 		return nil, errXMLBounds
 	}
 	if len(feed.Channel.ImageURL()) > maxLocatorBytes || len(feed.Channel.Link) > maxLocatorBytes {

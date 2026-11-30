@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -30,78 +29,6 @@ func syncSafe(b []byte) (int64, bool) {
 		n = n<<7 | int64(v)
 	}
 	return n, true
-}
-
-// Skip bounded ID3v2 text/comment/URL frames, never retain them. Hold complex
-// metadata (including pictures, chapters, private/unknown frames and extended
-// or unsynchronised headers) until a qualified inspector can preserve it.
-func mp3AudioRange(f *os.File, size int64) (int64, int64, error) {
-	var h [10]byte
-	if _, err := f.ReadAt(h[:], 0); err != nil {
-		return 0, 0, errMediaHeld
-	}
-	var start int64
-	if string(h[:3]) == "ID3" {
-		if (h[3] != 3 && h[3] != 4) || h[4] != 0 || h[5] != 0 {
-			return 0, 0, errMediaHeld
-		}
-		n, ok := syncSafe(h[6:])
-		if !ok || n > maxTagBytes || n+10 >= size {
-			return 0, 0, errMediaHeld
-		}
-		data := make([]byte, n)
-		if _, err := f.ReadAt(data, 10); err != nil {
-			return 0, 0, errMediaHeld
-		}
-		for len(data) > 0 {
-			if data[0] == 0 {
-				if len(bytes.Trim(data, "\x00")) != 0 {
-					return 0, 0, errMediaHeld
-				}
-				break
-			}
-			if len(data) < 10 {
-				return 0, 0, errMediaHeld
-			}
-			id := string(data[:4])
-			for _, c := range id {
-				if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
-					return 0, 0, errMediaHeld
-				}
-			}
-			if !(id[0] == 'T' || id[0] == 'W' || id == "COMM") || data[8] != 0 || data[9] != 0 {
-				return 0, 0, errMediaHeld
-			}
-			var length int64
-			if h[3] == 4 {
-				length, ok = syncSafe(data[4:8])
-				if !ok {
-					return 0, 0, errMediaHeld
-				}
-			} else {
-				length = int64(binary.BigEndian.Uint32(data[4:8]))
-			}
-			if length <= 0 || length > int64(len(data)-10) {
-				return 0, 0, errMediaHeld
-			}
-			data = data[10+length:]
-		}
-		start = n + 10
-	}
-	end := size
-	if size-start >= 128 {
-		var marker [3]byte
-		if _, err := f.ReadAt(marker[:], size-128); err != nil {
-			return 0, 0, errMediaHeld
-		}
-		if string(marker[:]) == "TAG" {
-			end -= 128
-		} // ID3v1 text is not copied.
-	}
-	if end <= start {
-		return 0, 0, errMediaHeld
-	}
-	return start, end, nil
 }
 
 // Check a complete MPEG Layer III frame sequence, rejecting arbitrary trailing
@@ -136,6 +63,7 @@ func copyMP3Frames(ctx context.Context, dst io.Writer, src io.Reader, length int
 	r := bufio.NewReaderSize(src, 64<<10)
 	var header [4]byte
 	var frames int
+	var clock byte
 	for length > 0 {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -144,6 +72,11 @@ func copyMP3Frames(ctx context.Context, dst io.Writer, src io.Reader, length int
 			return errMediaHeld
 		}
 		n := mp3FrameLength(header[:])
+		currentClock := (header[1] & 0x18) | (header[2] & 0x0c)
+		if frames != 0 && currentClock != clock {
+			return errMediaHeld
+		}
+		clock = currentClock
 		if n < 4 || int64(n) > length {
 			return errMediaHeld
 		}
@@ -163,19 +96,18 @@ func copyMP3Frames(ctx context.Context, dst io.Writer, src io.Reader, length int
 }
 
 // Write only an allowlisted new tag to an exclusively owned destination. No
-// Tag.Save scratch rename, no remote description/comment or artwork frames.
+// Tag.Save scratch rename, no remote description/comment or linked artwork.
 func writeSafeMP3(ctx context.Context, dst, src *os.File, size int64, meta *PodcastMeta, ep *EpisodeEntry) error {
 	return writeQualifiedMP3(ctx, dst, src, size, meta, ep, 0, "")
 }
 
-// Nonzero ordinal is the immutable catalogue sequence. Complex frames are
-// held by mp3AudioRange until a qualified preservation path exists; we do
-// not silently discard chapters or artwork merely to publish a file.
+// Nonzero ordinal is the immutable catalogue sequence. Preserve qualified
+// chapters and decoded/reencoded artwork alongside canonical feed text.
 func writeQualifiedMP3(ctx context.Context, dst, src *os.File, size int64, meta *PodcastMeta, ep *EpisodeEntry, ordinal uint32, publisher string) error {
 	return writeQualifiedMP3WithFault(ctx, dst, src, size, meta, ep, ordinal, publisher, nil)
 }
 func writeQualifiedMP3WithFault(ctx context.Context, dst, src *os.File, size int64, meta *PodcastMeta, ep *EpisodeEntry, ordinal uint32, publisher string, fault acquisitionFault) error {
-	start, end, err := mp3AudioRange(src, size)
+	start, end, frames, err := inspectMP3Tag(src, size)
 	if err != nil {
 		return err
 	}
@@ -209,13 +141,21 @@ func writeQualifiedMP3WithFault(ctx context.Context, dst, src *os.File, size int
 	if e := tripAcquisition(fault, "before-tag-write"); e != nil {
 		return e
 	}
-	if err := writeDeterministicTag(dst, tag); err != nil {
+	var canonical bytes.Buffer
+	if err := writeDeterministicTag(&canonical, tag); err != nil {
+		return errMediaHeld
+	}
+	prefix, err := preserveID3(ctx, src, start, end, frames, meta, canonical.Bytes())
+	if err != nil {
+		return err
+	}
+	if n, err := dst.Write(prefix); err != nil || n != len(prefix) {
 		return errMediaHeld
 	}
 	if e := tripAcquisition(fault, "after-tag-prefix"); e != nil {
 		return e
 	}
-	if err := copyMP3Frames(ctx, &limitWriter{w: dst, remaining: maxEpisodeBytes - int64(tag.Size())}, io.NewSectionReader(src, start, end-start), end-start); err != nil {
+	if err := copyMP3Frames(ctx, &limitWriter{w: dst, remaining: maxEpisodeBytes - int64(len(prefix))}, io.NewSectionReader(src, start, end-start), end-start); err != nil {
 		return err
 	}
 	st, err := dst.Stat()
@@ -229,7 +169,20 @@ func writeQualifiedMP3WithFault(ctx context.Context, dst, src *os.File, size int
 	if _, err := dst.Seek(0, io.SeekStart); err != nil {
 		return errMediaHeld
 	}
-	readback, err := id3v2.ParseReader(dst, id3v2.Options{Parse: true})
+	// Read back the exact canonical prefix, including every chapter, TOC,
+	// image and nested frame, before the final file is eligible for hashing.
+	actualPrefix := make([]byte, len(prefix))
+	if _, err := dst.ReadAt(actualPrefix, 0); err != nil || !bytes.Equal(actualPrefix, prefix) {
+		return errMediaHeld
+	}
+	if st.Size() != int64(len(prefix))+end-start {
+		return errMediaHeld
+	}
+	var textIDs []string
+	for id := range tag.AllFrames() {
+		textIDs = append(textIDs, id)
+	}
+	readback, err := id3v2.ParseReader(dst, id3v2.Options{Parse: true, ParseFrames: textIDs})
 	if err != nil {
 		return errMediaHeld
 	}

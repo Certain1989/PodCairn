@@ -1,0 +1,22 @@
+{{define "title"}}Private archive RSS — PodCairn{{end}}
+{{define "content"}}
+<h1>{{.Title}}</h1>
+<p>Archive distribution is read-only. Use the HTTPS address and separate archive credentials in a client that supports HTTP Basic authentication on both feeds and media.</p>
+{{if .PerPodcast}}
+<p>Global distribution: {{if .Global}}enabled{{else}}disabled{{end}}. <a href="/distribution">Global settings</a></p>
+<p>Feed: {{if .Enabled}}enabled{{else}}disabled{{end}}</p>
+<form method="POST" action="{{.Action}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="{{if .Enabled}}disable{{else}}enable{{end}}">{{if .Enabled}}Disable{{else}}Enable{{end}} this archive</button></form>
+<p>Feed address: <code>{{.FeedURL}}</code></p>
+{{if .CreatedPassword}}<article class="card"><h2>New archive credential</h2><p>Copy this password now. It is not stored or shown again.</p><p>Username: <code>{{.CreatedUser}}</code></p><p>Password: <code>{{.CreatedPassword}}</code></p></article>{{end}}
+<h2>Archive credentials</h2>
+<form method="POST" action="{{.Action}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="create">Create credential</button></form>
+{{range .Grants}}<form method="POST" action="{{$.Action}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="grant" value="{{.}}"><code>{{.}}</code> <button name="action" value="rotate">Rotate</button> <button name="action" value="revoke">Revoke</button></form>{{end}}
+<p>Revocation and disabling deny new admissions. An already admitted response can finish within its bounded transfer time.</p>
+{{else}}
+<p>Distribution is {{if .Global}}enabled{{else}}disabled{{end}} globally. Every podcast must also be explicitly enabled.</p>
+<form method="POST" action="{{.Action}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="{{if .Global}}disable{{else}}enable{{end}}">{{if .Global}}Disable{{else}}Enable{{end}} global distribution</button></form>
+<form method="POST" action="/distribution/opml"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Export archive-feed OPML (no credentials)</button></form>
+<p>Open a podcast to manage its distribution and credentials.</p>
+{{end}}
+<p><a href="/">Back to podcasts</a></p>
+{{end}}

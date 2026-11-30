@@ -59,7 +59,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		if e != nil {
 			return e
 		}
-		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),` + integrityBucket + integrityFrom
+		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + integrityBucket + integrityFrom
 		args := []any{now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id}
 		s.first = 1
 		if after != "" {
@@ -99,15 +99,19 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 				s.next = last
 				break
 			}
-			var episode, title, date, phase, checked, intent, hold, bucket string
+			var episode, title, date, phase, checked, intent, hold, code, bucket string
 			var size int64
-			if e = rows.Scan(&episode, &title, &date, &phase, &size, &checked, &intent, &hold, &bucket); e != nil {
+			if e = rows.Scan(&episode, &title, &date, &phase, &size, &checked, &intent, &hold, &code, &bucket); e != nil {
 				return e
 			}
 			last = episode
 			t, _ := time.Parse(time.RFC3339Nano, date)
 			c, _ := time.Parse(time.RFC3339Nano, checked)
 			v := EpisodeView{Title: episodeLabel(&s.meta, &EpisodeEntry{Title: title}), State: bucket, PubDate: t, FileSize: size, CheckedAt: c}
+			if phase == "held" && requalifiable(code) {
+				v.RequalifyID = episode
+				v.HoldReason = code
+			}
 			if phase == "archived" {
 				v.ID = episode
 			}
@@ -288,6 +292,25 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		return e
 	}
 	switch req.Action {
+	case "requalify-plan":
+		report, e := planRequalification(ctx, r, id, req.Episode)
+		if e != nil {
+			_ = encode(report)
+			return e
+		}
+		return encode(report)
+	case "requalify":
+		if !req.Confirm {
+			return errSettings
+		}
+		m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+		if e != nil {
+			return e
+		}
+		if e = requalifyEpisode(ctx, r, scopedClient(ctx, client, budget), legacyJob{slug: id, episode: req.Episode, generation: m.Generation, sourceGeneration: m.SourceGeneration}); e != nil {
+			return e
+		}
+		return encode(map[string]string{"status": "pending"})
 	case "repair-plan", "repair-preview", "repair-confirm", "repair-cancel":
 		report, e := runLocalRepair(ctx, r, client, id, req)
 		if e != nil {
@@ -374,7 +397,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 // Catalogue-only eligibility hints. The worker still checks the complete
 // namespace, identity, current generation/count and actual bytes before unlink.
 func deletionEligibility(ctx context.Context, q catalogueQuery, version int, id string, held bool) (string, error) {
-	if version != 3 {
+	if version < 3 {
 		return "Catalogue version 2: restart the current writer to perform the backed-up automatic schema upgrade. If startup refuses, inspect its upgrade diagnostic.", nil
 	}
 	if held {

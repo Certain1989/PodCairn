@@ -20,6 +20,7 @@ var errVerificationDeferred = errors.New("verification exceeds remaining pass bu
 
 type verificationTarget struct {
 	podcast, episode, folder, name, hash, origin string
+	format, tag                                  string
 	size, generation                             int64
 	held                                         bool
 }

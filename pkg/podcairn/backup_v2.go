@@ -693,8 +693,11 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	// intents and claims, but require explicit reconciliation before mutation.
 	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
-		if e == nil && r.catalogue.version == 3 {
+		if e == nil && r.catalogue.version >= 3 {
 			_, e = tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
+		}
+		if e == nil && r.catalogue.version >= 4 {
+			_, e = tx.ExecContext(ctx, `DELETE FROM rss_grants;DELETE FROM rss_podcasts;DELETE FROM rss_global`)
 		}
 		return e
 	}); e != nil {
