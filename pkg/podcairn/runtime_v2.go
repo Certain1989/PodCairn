@@ -93,7 +93,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 	var m PodcastMeta
 	var filter, changed, held string
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,filters,coalesce(last_changed_at,''),metadata_history_unknown OR index_history_unknown,coalesce(held_reason,'') FROM podcasts WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &filter, &changed, &m.MetadataHistoryUnknown, &held)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,filters,coalesce(last_changed_at,''),metadata_history_unknown OR index_history_unknown OR `+mediaProtectionIncompleteSQL+`,coalesce(held_reason,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &filter, &changed, &m.MetadataHistoryUnknown, &held)
 	if e != nil {
 		return m, e
 	}

@@ -201,8 +201,16 @@ this can produce generic names. Unknown or oversized protected contexts
 also fall back. Existing paths are not renamed. The choice persists when
 the subscription URL changes. Observed effective media redirect locators are
 retained as private protection history before following them, not as new
-acquisition authority. If bounded history cannot be retained, the unknown
-history hold prevents further acquisition and distribution.
+acquisition authority. Before either acquisition or upstream repair makes its
+media request, a durable intent temporarily blocks distribution (503 for valid
+read credentials) and descriptive classification.
+Successful retention of all observed redirect context clears that marker;
+interrupted or unprovable retention becomes a permanent unknown-history hold
+on recovery (including restore). It prevents further acquisition and
+distribution for that podcast and uses conservative display labels, without
+changing existing archive paths or media. Even a crash before any redirect
+is observed may conservatively leave the hold. A normal network/status
+failure with complete retained context does not create that permanent hold.
 
 Use a read-only media consumer mount with the private subtree independently
 masked. Existing owned filenames are not renamed or retagged.

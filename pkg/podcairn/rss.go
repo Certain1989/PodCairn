@@ -26,7 +26,8 @@ import (
 
 // Archive distribution uses separate random, scoped read-only credentials.
 // No upstream request is made by any of these handlers.
-const rssScopeSQL = `EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id) AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=p.podcast_id) AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.locator_history_unknown!=0) AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key))`
+const rssGrantScopeSQL = `EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id) AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=p.podcast_id) AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.locator_history_unknown!=0) AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key))`
+const rssScopeSQL = rssGrantScopeSQL + ` AND NOT ` + mediaProtectionIncompleteSQL
 const rssEpisodeSQL = `e.phase='archived' AND e.error_code IS NULL AND e.verification_status='verified' AND e.final_sha256 IS NOT NULL AND e.final_size>0 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))`
 
 // One complete feed fits in the bounded cache, even when it takes several
@@ -99,15 +100,30 @@ func rssID(s string) bool {
 	return true
 }
 func rssPath(p string) bool { return p == "/archive" || strings.HasPrefix(p, "/archive/") }
-func (d *rssDelivery) authorized(ctx context.Context, podcast, user, secret string) bool {
+
+// A valid grant for an otherwise eligible podcast is temporarily unavailable
+// while a media request has an incomplete protection context. Do not trigger
+// a client credential prompt for this ordinary busy interval. An invalid or
+// permanently disabled grant still gets the same authentication denial.
+func (d *rssDelivery) authorize(w http.ResponseWriter, ctx context.Context, podcast, user, secret string) bool {
 	if !rssID(user) || len(secret) != 43 {
+		rssDenied(w)
 		return false
 	}
 	var salt, verifier string
+	var incomplete bool
 	e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
-		return c.QueryRowContext(ctx, `SELECT g.salt,g.verifier FROM rss_grants g JOIN podcasts p ON p.podcast_id=g.podcast_id WHERE g.grant_id=? AND p.podcast_id=? AND `+rssScopeSQL, user, podcast).Scan(&salt, &verifier)
+		return c.QueryRowContext(ctx, `SELECT g.salt,g.verifier,`+mediaProtectionIncompleteSQL+` FROM rss_grants g JOIN podcasts p ON p.podcast_id=g.podcast_id WHERE g.grant_id=? AND p.podcast_id=? AND `+rssGrantScopeSQL, user, podcast).Scan(&salt, &verifier, &incomplete)
 	})
-	return e == nil && subtle.ConstantTimeCompare([]byte(verifier), []byte(rssVerifier(salt, secret))) == 1
+	if e != nil || subtle.ConstantTimeCompare([]byte(verifier), []byte(rssVerifier(salt, secret))) != 1 {
+		rssDenied(w)
+		return false
+	}
+	if incomplete {
+		http.Error(w, "archive busy", 503)
+		return false
+	}
+	return true
 }
 func rssDenied(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Basic realm="PodCairn archive", charset="UTF-8"`)
@@ -154,8 +170,11 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	r = r.WithContext(ctx)
 	auth, ok := singleHeader(r.Header, "Authorization")
 	user, secret, parsed := r.BasicAuth()
-	if !ok || len(auth) > 512 || !parsed || !d.authorized(ctx, p[2], user, secret) {
+	if !ok || len(auth) > 512 || !parsed {
 		rssDenied(w)
+		return
+	}
+	if !d.authorize(w, ctx, p[2], user, secret) {
 		return
 	}
 	for name := range r.Header {
@@ -185,9 +204,8 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	}
 	// Recheck the grant at admission under the same podcast lock used for
 	// repair/deletion. The open file pins the admitted inode, not a pathname.
-	if !d.authorized(ctx, p[2], user, secret) {
+	if !d.authorize(w, ctx, p[2], user, secret) {
 		unlock()
-		rssDenied(w)
 		return
 	}
 	var item rssFile
@@ -489,8 +507,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 		return
 	}
 	defer unlock()
-	if !d.authorized(ctx, podcast, user, secret) {
-		rssDenied(w)
+	if !d.authorize(w, ctx, podcast, user, secret) {
 		return
 	}
 	var meta PodcastMeta

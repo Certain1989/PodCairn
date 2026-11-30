@@ -101,3 +101,57 @@ func TestRSSPartialDigestCacheBound(t *testing.T) {
 		t.Fatal("cache should retain bounded progress")
 	}
 }
+
+// Model two cold feeds making alternating bounded verification requests. Use
+// real, distinct files (even identical contents need separate inode evidence).
+// Neither feed can publish a complete snapshot while any digest is partial.
+func TestRSSInterleavedDigestProgress(t *testing.T) {
+	ctx := context.Background()
+	d := newRSSDelivery(ctx, nil, "https://example.invalid")
+	data := bytes.Repeat([]byte("synthetic digest evidence"), 10000)
+	const filesPerFeed = 3
+	var dirs [2]*os.File
+	var items [2][]rssFile
+	for feed := range dirs {
+		path := t.TempDir()
+		fd, e := os.Open(path)
+		catMust(t, e)
+		defer fd.Close()
+		dirs[feed] = fd
+		for i := range filesPerFeed {
+			name := string(rune('a'+i)) + ".mp3"
+			catMust(t, os.WriteFile(filepath.Join(path, name), data, 0640))
+			items[feed] = append(items[feed], rssFile{name: name, size: int64(len(data)), hash: catalogueDigest(data)})
+		}
+	}
+	var finished [2]bool
+	for pass := 0; pass < filesPerFeed*5; pass++ {
+		for feed, dir := range dirs {
+			complete := true
+			for _, item := range items[feed] {
+				f, e := rssOpenAt(dir, item)
+				catMust(t, e)
+				e = d.verifyStep(ctx, f, item.hash, 64<<10)
+				f.close()
+				if errors.Is(e, errRSSVerificationIncomplete) {
+					complete = false
+					break
+				}
+				catMust(t, e)
+			}
+			if finished[feed] && !complete {
+				t.Fatal("interleaving discarded complete feed evidence")
+			}
+			finished[feed] = complete
+			if len(d.partial) > 2 || len(d.verified) > 2*filesPerFeed {
+				t.Fatal("unexpected cache growth")
+			}
+		}
+		if finished[0] && finished[1] {
+			break
+		}
+	}
+	if !finished[0] || !finished[1] || len(d.verified) != 2*filesPerFeed || len(d.partial) != 0 {
+		t.Fatal("bounded interleaved feeds did not converge")
+	}
+}

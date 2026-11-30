@@ -145,7 +145,7 @@ func beginAcquisitionWithFault(ctx context.Context, c *catalogue, episode string
 		return "", errCatalogue
 	}
 	err = c.write(ctx, func(tx *sql.Tx) error {
-		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='acquiring' WHERE episode_id=? AND phase='pending' AND ordinal IS NOT NULL AND current_locator IS NOT NULL AND locator_source_generation=? AND locator_history_unknown=0 AND error_code IS NULL AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0 AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1))`, episode, source, source, generation)); err != nil {
+		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='acquiring' WHERE episode_id=? AND phase='pending' AND ordinal IS NOT NULL AND current_locator IS NOT NULL AND locator_source_generation=? AND locator_history_unknown=0 AND error_code IS NULL AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0 AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT `+mediaProtectionIncompleteSQL+` AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1))`, episode, source, source, generation)); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO intents(txn_id,episode_id,kind,phase,source_generation,generation,staged_basename,final_name) VALUES(?,?,'acquire','acquiring',?,?,?,(SELECT exact_name FROM path_claims WHERE episode_id=?))`, id, episode, source, generation, id+".mp3", episode)
@@ -575,6 +575,9 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 // prevent unrelated episodes from being examined. Repair intents are routed
 // to their own recovery protocol, never treated as acquisitions.
 func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
+	if e := recoverMediaProtection(ctx, r.catalogue); e != nil {
+		return e
+	}
 	cursor := ""
 	for {
 		type entry struct{ id, kind, phase, hold string }
