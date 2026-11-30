@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -16,7 +17,7 @@ func TestInspectPlayablePassthrough(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		family mediaFamily
-	}{{"audio.flac", mediaFLAC}, {"vorbis.ogg", mediaVorbis}, {"audio.opus", mediaOpus}, {"aac.m4a", mediaMP4}, {"alac.m4a", mediaMP4}, {"audio.m4b", mediaMP4}, {"chapters.m4b", mediaMP4}, {"audio.mp4", mediaMP4}} {
+	}{{"audio.flac", mediaFLAC}, {"vorbis.ogg", mediaVorbis}, {"audio.opus", mediaOpus}, {"aac.m4a", mediaMP4}, {"alac.m4a", mediaMP4}, {"audio.m4b", mediaMP4}, {"chapters.m4b", mediaMP4}, {"chapters-cover.m4b", mediaMP4}, {"audio.mp4", mediaMP4}} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, e := os.Open("testdata/media/" + tc.name)
 			catMust(t, e)
@@ -42,7 +43,7 @@ func TestInspectPlayablePassthrough(t *testing.T) {
 }
 
 func TestNativePassthrough(t *testing.T) {
-	for _, tc := range []struct{ name, mime, format string }{{"audio.flac", "audio/flac", "flac"}, {"vorbis.ogg", "application/ogg", "ogg"}, {"audio.opus", "audio/opus", "opus"}, {"aac.m4a", "audio/mp4", "m4a"}, {"alac.m4a", "audio/x-m4a", "m4a"}, {"audio.m4b", "audio/mp4", "m4b"}, {"chapters.m4b", "audio/mp4", "m4b"}, {"audio.mp4", "video/mp4", "mp4"}} {
+	for _, tc := range []struct{ name, mime, format string }{{"audio.flac", "audio/flac", "flac"}, {"vorbis.ogg", "application/ogg", "ogg"}, {"audio.opus", "audio/opus", "opus"}, {"aac.m4a", "audio/mp4", "m4a"}, {"alac.m4a", "audio/x-m4a", "m4a"}, {"audio.m4b", "audio/mp4", "m4b"}, {"chapters.m4b", "audio/mp4", "m4b"}, {"chapters-cover.m4b", "audio/mp4", "m4b"}, {"audio.mp4", "video/mp4", "mp4"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			r, _, media := syntheticArchive(t)
@@ -74,6 +75,34 @@ func TestNativePassthrough(t *testing.T) {
 			catalogueCount(t, r.catalogue, "intents", 0)
 			if !bytes.Equal(decodedPCM(t, path), decodedPCM(t, out)) {
 				t.Fatal("PCM mismatch")
+			}
+			if tc.name == "chapters-cover.m4b" {
+				var probe struct {
+					Chapters []struct {
+						Start string            `json:"start_time"`
+						End   string            `json:"end_time"`
+						Tags  map[string]string `json:"tags"`
+					} `json:"chapters"`
+					Streams []struct {
+						Codec       string         `json:"codec_name"`
+						Width       int            `json:"width"`
+						Height      int            `json:"height"`
+						Disposition map[string]int `json:"disposition"`
+					} `json:"streams"`
+				}
+				catMust(t, json.Unmarshal(mediaTool(t, "ffprobe", "-v", "error", "-show_chapters", "-show_streams", "-of", "json", out), &probe))
+				if len(probe.Chapters) != 2 || probe.Chapters[0].Start != "0.000000" || probe.Chapters[0].End != "1.500000" || probe.Chapters[1].Start != "1.500000" || probe.Chapters[1].End != "3.000000" || probe.Chapters[0].Tags["title"] != "First chapter" || probe.Chapters[1].Tags["title"] != "Second chapter" {
+					t.Fatal("chapter metadata changed")
+				}
+				found := false
+				for _, s := range probe.Streams {
+					if s.Codec == "png" && s.Width == 16 && s.Height == 16 && s.Disposition["attached_pic"] == 1 {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatal("embedded cover lost")
+				}
 			}
 		})
 	}
@@ -124,6 +153,7 @@ func TestAdverseMediaNative(t *testing.T) {
 		mutate     func([]byte) []byte
 	}{
 		{"truncated.mp3", "audio/mpeg", func(b []byte) []byte { return b }},
+		{"unsafe-cover.m4b", "audio/mp4", func(b []byte) []byte { return b }},
 		{"aac.m4a", "audio/mp4", func(b []byte) []byte { return b[:len(b)-1] }},
 		{"audio.flac", "audio/flac", func(b []byte) []byte { b[len(b)-1] ^= 1; return b }},
 		{"vorbis.ogg", "audio/ogg", func(b []byte) []byte { b[len(b)-1] ^= 1; return b }},

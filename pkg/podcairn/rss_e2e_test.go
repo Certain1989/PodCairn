@@ -36,6 +36,10 @@ type rssTestGateway struct {
 // only httptest's local test certificate and has no external destinations.
 func newRSSNativeTLS(t *testing.T, r *archiveRoots) *rssTestGateway {
 	t.Helper()
+	return newRSSNativeTLSConfigured(t, r, nil)
+}
+func newRSSNativeTLSConfigured(t *testing.T, r *archiveRoots, configure func(*httptest.Server, *App)) *rssTestGateway {
+	t.Helper()
 	ctx := context.Background()
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 	hash := testGate(t, app).password
@@ -46,6 +50,9 @@ func newRSSNativeTLS(t *testing.T, r *archiveRoots) *rssTestGateway {
 	app.rss = newRSSDelivery(ctx, r, origin)
 	g.rss = app.rss
 	s.Config.Handler = g.middleware(app.routes())
+	if configure != nil {
+		configure(s, app)
+	}
 	s.StartTLS()
 	t.Cleanup(s.Close)
 	cookie, token, e := g.newSession(netip.MustParseAddr("127.0.0.1"), time.Now())
@@ -132,6 +139,7 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 		{name: "aac.m4a", mime: "audio/mp4", format: "m4a"},
 		{name: "alac.m4a", mime: "audio/x-m4a", format: "m4a"},
 		{name: "chapters.m4b", mime: "audio/mp4", format: "m4b"},
+		{name: "chapters-cover.m4b", mime: "audio/mp4", format: "m4b"},
 		{name: "audio.mp4", mime: "video/mp4", format: "mp4"},
 		{name: "audio.flac", mime: "audio/x-flac", format: "flac"},
 		{name: "vorbis.ogg", mime: "application/ogg", format: "ogg"},
@@ -512,4 +520,121 @@ func TestRSSConcurrentDeletionAdmission(t *testing.T) {
 	if len(app.rss.streams) != 0 {
 		t.Fatal("stream slots leaked")
 	}
+}
+
+func TestRSSConcurrentRepairAdmission(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+	raw, e := os.ReadFile("testdata/media/chapters-cover.m4b")
+	catMust(t, e)
+	changed := bytes.ReplaceAll(raw, []byte("Synthetic tone"), []byte("Synthetic song"))
+	if bytes.Equal(raw, changed) {
+		t.Fatal("missing fixture tag")
+	}
+	item := sampleItem("synthetic-rss-repair", "Synthetic episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/audio/episode.m4b")
+	item.Enclosure.Length = fmt.Sprint(len(raw))
+	item.Enclosure.Type = "audio/mp4"
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(item)))
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	client := func(data []byte) HTTPClient {
+		return fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+			if req.URL.String() != item.Enclosure.URL {
+				t.Fatal("unexpected fixture locator")
+			}
+			return &http.Response{StatusCode: 200, Request: req, ContentLength: int64(len(data)), Header: http.Header{"Content-Type": {"audio/mp4"}}, Body: io.NopCloser(bytes.NewReader(data))}, nil
+		})
+	}
+	catMust(t, ingestCatalogueEpisode(ctx, r, client(raw), j))
+	var name string
+	catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
+		return c.QueryRowContext(ctx, `SELECT exact_name FROM path_claims WHERE episode_id=?`, j.id).Scan(&name)
+	}))
+	path := filepath.Join(media, j.folder, name)
+	app := &App{Roots: r, DataDir: media, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
+	gate := testGate(t, app)
+	app.rss = newRSSDelivery(ctx, r, gate.origin)
+	gate.rss = app.rss
+	h := gate.middleware(app.routes())
+	session := sessionFor(t, gate)
+	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	post := func(path, action string) *httptest.ResponseRecorder {
+		return request(h, postRequest(path, session, url.Values{"action": {action}}))
+	}
+	w := post(manage, "create")
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	m := regexp.MustCompile(`Username: <code>([0-9a-f]{32})</code>.*Password: <code>([A-Za-z0-9_-]{43})</code>`).FindStringSubmatch(w.Body.String())
+	if len(m) != 3 {
+		t.Fatal("no grant")
+	}
+	if post("/distribution", "enable").Code != 303 || post(manage, "enable").Code != 303 {
+		t.Fatal("enable failed")
+	}
+	feedPath := "/archive/" + testPodcastID + "/feed.xml"
+	mediaPath := "/archive/" + testPodcastID + "/media/" + j.id
+	get := func(path string) *http.Request {
+		q := protectedRequest("GET", path, nil)
+		q.SetBasicAuth(m[1], m[2])
+		return q
+	}
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	bw := &blockedArchiveWriter{httptest.NewRecorder(), make(chan struct{}), release}
+	done := make(chan struct{})
+	go func() { defer close(done); h.ServeHTTP(bw, get(mediaPath)) }()
+	select {
+	case <-bw.entered:
+	case <-done:
+		t.Fatal("stream not admitted", bw.Code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream not started")
+	}
+	// Simulate a missing archived name; the admitted read descriptor still pins
+	// the original immutable inode. No in-place writes to an open media file.
+	catMust(t, os.Remove(path))
+	p, e := previewRepair(ctx, r, testPodcastID, j.id, "", "missing-exact", "upstream", localRepairAuthority(), client(changed), qualifiedRepairExchange, nil)
+	catMust(t, e)
+	if !repairReplacement(p.Mode) || p.Candidate != catalogueDigest(changed) {
+		t.Fatal("incorrect repair classification")
+	}
+	if w := request(h, get(mediaPath)); w.Code != 404 {
+		t.Fatal("preview exposed a candidate", w.Code)
+	}
+	w = request(h, get(feedPath))
+	if w.Code != 200 {
+		t.Fatal("feed during preview", w.Code)
+	}
+	var doc rssDocument
+	catMust(t, xml.Unmarshal(w.Body.Bytes(), &doc))
+	if len(doc.Channel.Items) != 0 {
+		t.Fatal("preview listed an uncommitted file")
+	}
+	catMust(t, confirmExactRepair(ctx, r, testPodcastID, j.id, p.Transaction, p.Token, p.Mode, qualifiedRepairExchange, nil))
+	repairBytes(t, path, changed)
+	w = request(h, get(mediaPath))
+	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), changed) {
+		t.Fatal("committed candidate not served", w.Code)
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("old stream failed to finish")
+	}
+	if bw.Code != 200 || !bytes.Equal(bw.Body.Bytes(), raw) {
+		t.Fatal("previous admission switched inode")
+	}
+	catalogueCount(t, r.catalogue, "repair_history", 1)
+	catalogueCount(t, r.catalogue, "intents", 0)
 }

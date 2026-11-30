@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"hash"
 	"io"
 	"net/http"
 	"net/netip"
@@ -33,6 +35,20 @@ const rssEpisodeSQL = `e.phase='archived' AND e.error_code IS NULL AND e.verific
 const rssFileLimit = maxFeedItems + 128
 
 var errRSSDigestMismatch = errors.New("archive digest mismatch")
+var errRSSVerificationIncomplete = errors.New("archive digest verification incomplete")
+
+// Retain bounded hash prefixes across request deadlines, not file descriptors.
+// Only one request may advance a given prefix. The complete cache is separate
+// so an unfinished verification cannot displace all evidence for a feed.
+const rssPartialLimit = 16
+
+type rssDigestProgress struct {
+	stat   unix.Stat_t
+	hash   hash.Hash
+	offset int64
+	busy   bool
+	used   time.Time
+}
 
 type rssDigestKey struct {
 	identity intentIdentity
@@ -48,10 +64,11 @@ type rssDelivery struct {
 	limiter  authGate
 	mu       sync.Mutex
 	verified map[rssDigestKey]unix.Stat_t
+	partial  map[rssDigestKey]*rssDigestProgress
 }
 
 func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rssDelivery {
-	return &rssDelivery{ctx: ctx, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, verified: make(map[rssDigestKey]unix.Stat_t)}
+	return &rssDelivery{ctx: ctx, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, verified: make(map[rssDigestKey]unix.Stat_t), partial: make(map[rssDigestKey]*rssDigestProgress)}
 }
 func rssVerifier(salt, secret string) string {
 	return catalogueDigest([]byte("podcairn/archive-read/v1\x00" + salt + "\x00" + secret))
@@ -312,33 +329,108 @@ func rssOpenAt(dir *os.File, item rssFile) (*intentFile, error) {
 	return f, nil
 }
 func (d *rssDelivery) verify(ctx context.Context, f *intentFile, expected string) error {
+	return d.verifyStep(ctx, f, expected, maxEpisodeBytes)
+}
+
+// A request may stop at a deadline or byte limit and resume on a later safe
+// open. No prefix is evidence of a valid file until its entire digest matches.
+// The caller still owns the checked descriptor; the cache keeps only hash
+// state and identity/stat evidence, and never reopens a path itself.
+func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected string, budget int64) error {
 	if e := ctx.Err(); e != nil {
 		return e
 	}
-	var before, after unix.Stat_t
-	if unix.Fstat(int(f.file.Fd()), &before) != nil {
+	if f == nil || f.size <= 0 || f.size > maxEpisodeBytes || budget <= 0 {
 		return errAcquisitionHeld
 	}
-	d.mu.Lock()
-	key := rssDigestKey{f.id, expected}
-	old, ok := d.verified[key]
-	d.mu.Unlock()
-	if ok && statStable(old, before) {
-		return nil
+	var before, after unix.Stat_t
+	if unix.Fstat(int(f.file.Fd()), &before) != nil || before.Size != f.size || before.Nlink != f.links || before.Mode&07777 != f.mode {
+		return errAcquisitionHeld
 	}
-	hash, e := digestIntentFile(ctx, f)
-	if e != nil {
-		return e
+	key := rssDigestKey{f.id, expected}
+	d.mu.Lock()
+	if old, ok := d.verified[key]; ok {
+		if statStable(old, before) {
+			d.mu.Unlock()
+			return nil
+		}
+		delete(d.verified, key)
+	}
+	p := d.partial[key]
+	if p != nil && p.busy {
+		d.mu.Unlock()
+		return errRSSVerificationIncomplete
+	}
+	if p != nil && !statStable(p.stat, before) {
+		delete(d.partial, key)
+		p = nil
+	}
+	if p == nil {
+		if len(d.partial) >= rssPartialLimit {
+			var oldest rssDigestKey
+			var oldestTime time.Time
+			found := false
+			for k, v := range d.partial {
+				if !v.busy && (!found || v.used.Before(oldestTime)) {
+					oldest, oldestTime, found = k, v.used, true
+				}
+			}
+			if !found {
+				d.mu.Unlock()
+				return errRSSVerificationIncomplete
+			}
+			delete(d.partial, oldest)
+		}
+		p = &rssDigestProgress{stat: before, hash: sha256.New()}
+		d.partial[key] = p
+	}
+	p.busy = true
+	d.mu.Unlock()
+	// A busy entry cannot be removed or mutated by another verifier. All
+	// error paths discard it unless the prefix was read from a stable inode.
+	keep := false
+	defer func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if keep {
+			p.busy = false
+			p.used = time.Now()
+		} else {
+			delete(d.partial, key)
+		}
+	}()
+	buf := make([]byte, 64<<10)
+	var stopped error
+	for p.offset < f.size {
+		if e := ctx.Err(); e != nil {
+			stopped = e
+			break
+		}
+		if budget == 0 {
+			stopped = errRSSVerificationIncomplete
+			break
+		}
+		n := min(int64(len(buf)), f.size-p.offset, budget)
+		got, e := f.file.ReadAt(buf[:int(n)], p.offset)
+		if e != nil || int64(got) != n {
+			return errAcquisitionHeld
+		}
+		_, _ = p.hash.Write(buf[:got])
+		p.offset += int64(got)
+		budget -= int64(got)
 	}
 	if unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
 		return errAcquisitionHeld
 	}
-	if hash != expected {
+	if stopped != nil {
+		keep = true
+		return stopped
+	}
+	if hex.EncodeToString(p.hash.Sum(nil)) != expected {
 		return errRSSDigestMismatch
 	}
 	d.mu.Lock()
 	if _, exists := d.verified[key]; !exists && len(d.verified) >= rssFileLimit {
-		// Evict just one entry, not the evidence for an entire large feed.
 		for k := range d.verified {
 			delete(d.verified, k)
 			break
@@ -346,7 +438,7 @@ func (d *rssDelivery) verify(ctx context.Context, f *intentFile, expected string
 	}
 	d.verified[key] = after
 	d.mu.Unlock()
-	return nil
+	return ctx.Err()
 }
 
 type rssEnclosure struct {
@@ -486,7 +578,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 		}
 		if e != nil {
 			// A deadline or failed verification is not permission to emit a
-			// partial history. Successful cache entries survive the retry.
+			// partial history. Successful digests and stable incomplete prefixes survive the retry.
 			http.Error(w, "archive feed verification incomplete", 503)
 			return
 		}

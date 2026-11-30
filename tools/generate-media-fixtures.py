@@ -38,10 +38,10 @@ def png_chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", binascii.crc32(kind + data))
 
 
-def picture():
+def picture(with_metadata=True):
     # A 16x16 RGB checkerboard with a synthetic ancillary metadata sentinel.
     raw = b"".join(b"\0" + b"".join(bytes([40, 90, 180]) if (x // 4 + y // 4) % 2 else bytes([200, 120, 30]) for x in range(16)) for y in range(16))
-    return b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0)) + png_chunk(b"tEXt", b"Comment\0SyntheticArtworkCredential123") + png_chunk(b"IDAT", zlib.compress(raw)) + png_chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0)) + (png_chunk(b"tEXt", b"Comment\0SyntheticArtworkCredential123") if with_metadata else b"") + png_chunk(b"IDAT", zlib.compress(raw)) + png_chunk(b"IEND", b"")
 
 
 def chapters(version=4):
@@ -92,6 +92,11 @@ def main():
         metadata = pathlib.Path(tmp) / "chapters.txt"
         metadata.write_text(";FFMETADATA1\ntitle=Synthetic tone\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1500\ntitle=First chapter\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1500\nEND=3000\ntitle=Second chapter\n", encoding="utf-8")
         run("-i", OUT / "aac.m4a", "-f", "ffmetadata", "-i", metadata, "-map", "0:a:0", "-map_metadata", "1", "-map_chapters", "1", "-c:a", "copy", OUT / "chapters.m4b")
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, with_metadata in [("chapters-cover.m4b", False), ("unsafe-cover.m4b", True)]:
+            cover = pathlib.Path(tmp) / "cover.png"
+            cover.write_bytes(picture(with_metadata))
+            run("-i", OUT / "chapters.m4b", "-i", cover, "-map", "0:a:0", "-map", "1:v:0", "-map_metadata", "0", "-map_chapters", "0", "-c:a", "copy", "-c:v", "copy", "-disposition:v:0", "attached_pic", OUT / name)
     for path in sorted(OUT.iterdir()):
         if path.name == "truncated.mp3" or not path.is_file():
             continue

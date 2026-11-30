@@ -224,7 +224,10 @@ responses with recognized aliases or generic MIME are inspected; contradictory
 media type or partial responses are refused. To retry a held never-published
 episode, open its Requalify page and confirm the single episode. The operation
 checks the local namespace and requires a fresh unconditionally accepted feed
-snapshot. Unconfirmed rotation, unknown history or names, publication evidence,
+snapshot. A rotated GUID locator requires independently matching original title
+and publication time, no contradictory length, and consistent same-generation
+retained locator records; private history is preserved. Unconfirmed rotation,
+unknown history or names, publication evidence,
 repair/deletion/staging holds, paused/retired archives and unavailable identities
 remain held. No archived bytes are replaced. Headless equivalents are
 `requalify-plan` and `requalify` with `archive`, `episode` and `confirm: true`
@@ -625,8 +628,12 @@ and media admission check the owned file's size, inode, permissions and digest.
 A bounded in-memory cache keys digest evidence to the exact file identity and
 stat metadata; it avoids rehashing unchanged files on refresh and range requests.
 A cold feed that cannot verify its complete history within eight seconds returns
-503 rather than a partial feed. Successfully verified entries remain cached for
-the next request. External archive writers are
+503 rather than a partial feed. Successfully verified entries and up to 16
+incomplete hash prefixes remain in memory for subsequent requests, so even
+a single slow file can make progress across deadlines while its identity and
+stat metadata remain unchanged. Concurrent requests for the same incomplete
+file may receive 503; cache eviction or a restart requires fresh verification.
+External archive writers are
 unsupported. Read-only streaming supports GET, HEAD and one byte range,
 with two concurrent stream slots, 10-second write-idle and 15-minute total
 deadlines; verification has a 25-second cap. A response admitted before
