@@ -117,7 +117,7 @@ func TestPremiumSubscriptionLifecycle(t *testing.T) {
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
 	catMust(t, e)
-	mp3 := filepath.Join(media, folder, "2026-01-01-episode-1-"+j.id+".mp3")
+	mp3 := filepath.Join(media, folder, "2026-01-01-episode-1.mp3")
 	tag, e := id3v2.Open(mp3, id3v2.Options{Parse: true})
 	catMust(t, e)
 	if tag.Album() != "The Podcast Workshop" || tag.Title() != "Episode 1" {
@@ -242,7 +242,7 @@ func TestPremiumLongBacklog(t *testing.T) {
 		}
 	}
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-	tag, e := id3v2.Open(filepath.Join(media, j.folder, "2026-01-01-episode-1-"+j.id+".mp3"), id3v2.Options{Parse: true})
+	tag, e := id3v2.Open(filepath.Join(media, j.folder, "2026-01-01-episode-1.mp3"), id3v2.Options{Parse: true})
 	catMust(t, e)
 	defer tag.Close()
 	if tag.Album() != "Readable Premium Archive" || tag.Title() != "Episode 1" {
@@ -281,7 +281,7 @@ func TestPublicPathGUIDHistory(t *testing.T) {
 			t.Fatal("GUID component was not redacted in complete context")
 		}
 		catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-		tag, e := id3v2.Open(filepath.Join(media, j.folder, day+"-episode-"+j.id+".mp3"), id3v2.Options{Parse: true})
+		tag, e := id3v2.Open(filepath.Join(media, j.folder, day+"-episode.mp3"), id3v2.Options{Parse: true})
 		catMust(t, e)
 		defer tag.Close()
 		if tag.Title() != "Episode" || tag.Album() != "Readable Archive" {

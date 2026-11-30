@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-const testFinalName = "undated-example-" + testEpisodeID + ".mp3"
+const testFinalName = "undated-example.mp3"
 
 func seedAcquisition(t *testing.T, r *archiveRoots, media string) string {
 	t.Helper()

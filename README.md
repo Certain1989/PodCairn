@@ -176,8 +176,15 @@ exposed.
     staging/
     recovery/
   example-podcast/
-    2026-01-01-episode-<stable-id>.mp3
+    2026-01-01-episode-title.mp3
+    2026-01-01-episode-title-2.mp3
 ```
+
+New episodes use the UTC publication date (or `undated`), a sanitized title,
+and the qualified extension. A numeric suffix starting at `-2` is added only
+when the name or stem is already occupied, including by an unrelated file.
+The full episode ID and exact assigned filename remain in the private
+catalogue; a reserved or archived filename never changes automatically.
 
 Public and premium subscriptions use descriptive podcast and episode titles by
 default, even when ordinary title slugs or episode numbers also appear in RSS

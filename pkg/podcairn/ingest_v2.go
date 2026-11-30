@@ -106,35 +106,59 @@ func catalogueFilename(ctx context.Context, r *archiveRoots, j catalogueJob) (st
 	if !j.ep.PubDate.IsZero() {
 		date = j.ep.PubDate.UTC().Format("2006-01-02")
 	}
-	base := date + "-" + sanitizeName(publicFilenameTitle(&j.meta, &j.ep), "episode", 100) + "-" + j.id
+	base := date + "-" + sanitizeName(publicFilenameTitle(&j.meta, &j.ep), "episode", 100)
+	// Snapshot occupied stems once, including unowned filesystem entries and
+	// retained claims for absent files. A large undated or same-title backlog
+	// must not exhaust an arbitrary small collision-suffix limit.
 	dir, e := openChildDir(r.media, j.folder)
 	if e != nil {
 		return "", e
 	}
 	defer dir.Close()
-	for i := 0; i < 32; i++ {
+	entries, e := dir.ReadDir(maxDirectoryEntries + 1)
+	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
+		return "", errBudget
+	}
+	occupied := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		occupied[claimStem(entry.Name())] = true
+	}
+	e = r.catalogue.read(ctx, func(c *sql.Conn) error {
+		rows, e := c.QueryContext(ctx, `SELECT claim_key,stem_key FROM path_claims WHERE podcast_id=? UNION SELECT claim_key,stem_key FROM path_aliases WHERE podcast_id=? LIMIT ?`, j.podcast, j.podcast, maxDirectoryEntries+1)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		count := 0
+		for rows.Next() {
+			count++
+			if count > maxDirectoryEntries {
+				return errBudget
+			}
+			var key, stem string
+			if e = rows.Scan(&key, &stem); e != nil {
+				return e
+			}
+			occupied[claimStem(key)] = true
+			occupied[stem] = true
+		}
+		return rows.Err()
+	})
+	if e != nil {
+		return "", e
+	}
+	for i := 1; i <= len(occupied)+1; i++ {
 		name := base + ".mp3"
-		if i != 0 {
+		if i > 1 {
 			name = fmt.Sprintf("%s-%d.mp3", base, i)
 		}
 		if len(name) > 180 {
 			return "", errOccupied
 		}
-		e = checkFinalNames(ctx, dir, name, false)
-		if e != nil {
-			if errors.Is(e, errOccupied) {
-				continue
-			}
-			return "", e
-		}
-		var occupied bool
-		e = r.catalogue.read(ctx, func(c *sql.Conn) error {
-			return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM path_claims WHERE podcast_id=? AND (claim_key=? OR stem_key=?))`, j.podcast, foldName(name), claimStem(name)).Scan(&occupied)
-		})
-		if e != nil {
-			return "", e
-		}
-		if !occupied {
+		if !occupied[claimStem(name)] {
 			return name, nil
 		}
 	}
