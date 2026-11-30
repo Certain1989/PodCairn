@@ -165,10 +165,16 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 	return nil
 }
 
-// A released journal must not prevent reaching the recovery engine when
-// its original physical authority can be proved. This preflight is read-only:
-// it neither adopts a foreign name nor changes an existing approval or hold.
-func upgradeJournalAllowance(ctx context.Context, r *archiveRoots) (bool, error) {
+type upgradeJournalRestrictions struct {
+	intents   []acquisitionIntent
+	deletions []deletionPlan
+}
+
+// Catalogue-only migration never grants physical authority. Native journals
+// that cannot currently prove their topology must enter the new recovery
+// engine restricted; a copied or already held journal keeps its restriction.
+// This preflight is read-only and allows only recorded scratch names.
+func upgradeJournalAllowance(ctx context.Context, r *archiveRoots, restricted *upgradeJournalRestrictions) (bool, error) {
 	var ids, deletions []string
 	err := r.catalogue.read(ctx, func(q *sql.Conn) error {
 		collect := func(query string, dst *[]string) error {
@@ -210,35 +216,55 @@ func upgradeJournalAllowance(ctx context.Context, r *archiveRoots) (bool, error)
 		if e != nil {
 			return false, e
 		}
-		if !replayableJournalHold(v.kind, v.hold) && !(v.kind == "acquire" && v.hold == "restored-identity-unverified" && proveEmptyAcquisition(ctx, r, v)) {
+		if v.stage != v.id+".mp3" || !validRootBinding(v.id) {
 			return false, nil
 		}
-		// Both held and interrupted unheld native work must prove their exact
-		// recorded topology. A journal's absence of a hold is not evidence.
-		if v.kind == "acquire" {
-			if !proveUpgradeAcquisition(ctx, r, v) {
-				return false, nil
-			}
-		} else if v.kind == "repair" {
-			if !proveUpgradeRepair(ctx, r, v.id) {
-				return false, nil
-			}
-		} else {
+		if v.stageID.inode != "" {
+			allowed[v.stage] = true
+		}
+		if v.rawID.inode != "" {
+			allowed[v.id+".raw"] = true
+		}
+		if v.hold == "restored-identity-unverified" {
+			continue // Never adopt or replay a copied inode.
+		}
+		if !replayableJournalHold(v.kind, v.hold) {
 			return false, nil
 		}
-		allowed[v.stage], allowed[v.id+".raw"] = true, true
+		var proved bool
+		switch v.kind {
+		case "acquire":
+			proved = proveUpgradeAcquisition(ctx, r, v)
+		case "repair":
+			proved = proveUpgradeRepair(ctx, r, v.id)
+		default:
+			return false, nil
+		}
+		if !proved && v.hold == "" {
+			restricted.intents = append(restricted.intents, v)
+		}
+
 	}
 	for _, id := range deletions {
 		p, e := loadDeletionPlan(ctx, r.catalogue, id)
 		if e != nil {
 			return false, e
 		}
-		if (p.held != "" && p.held != "identity-or-namespace-unverified") || proveDeletionTopology(ctx, r, p, true) != nil {
+		// Copied deletion approvals are equally ineligible for replay.
+		// Preserve the hold and plan through catalogue-only migration.
+		if p.held == "restored-identity-unverified" {
+			continue
+		}
+		if p.held != "" && p.held != "identity-or-namespace-unverified" {
 			return false, nil
 		}
+		if proveDeletionTopology(ctx, r, p, true) != nil && p.held == "" {
+			restricted.deletions = append(restricted.deletions, p)
+		}
 	}
-	// Every actual scratch name must belong to a journal proved above.
-	// Unknown scratch and recovery contents are still strict refusals.
+	// Every actual scratch name must be recorded by a journal. Unknown
+	// scratch and recovery contents remain strict refusals. Restricted
+	// journals grant no physical authority; no file changes in migration.
 	d, e := openChildDir(r.private, archiveStaging)
 	if e != nil {
 		return false, nil
@@ -396,8 +422,10 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 	// Preserve every journal row through the verified backup and schema
 	// transaction. Preflight again after the backup; exclusive root writer
 	// locks exclude another application writer throughout this operation.
+	var restricted upgradeJournalRestrictions
 	check := func() error {
-		allowed, e := upgradeJournalAllowance(ctx, r)
+		restricted = upgradeJournalRestrictions{}
+		allowed, e := upgradeJournalAllowance(ctx, r, &restricted)
 		if e != nil {
 			return errUpgradeSchema
 		}
@@ -432,6 +460,24 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		m, e := exportLogicalRows(ctx, tx, after, catalogueLogicalTables(from))
 		if e != nil || n != m || !bytes.Equal(before.Sum(nil), after.Sum(nil)) {
 			return errUpgradeSchema
+		}
+		// First prove preservation of every old row above. Then restrict only
+		// previously unheld journals whose current physical proof failed.
+		// Their original phase, identities, digest and approval are untouched.
+		for _, v := range restricted.intents {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason='reconciliation-incomplete' WHERE txn_id=? AND kind=? AND phase=? AND held_reason IS NULL`, v.id, v.kind, v.phase)); e != nil {
+				return e
+			}
+			if v.kind == "acquire" {
+				if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN phase='archived' THEN phase ELSE 'held' END,error_code=coalesce(error_code,'reconciliation-incomplete') WHERE episode_id=?`, v.episode)); e != nil {
+					return e
+				}
+			}
+		}
+		for _, p := range restricted.deletions {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='identity-or-namespace-unverified' WHERE podcast_id=? AND generation=? AND phase=? AND held_reason IS NULL`, p.id, p.generation, p.phase)); e != nil {
+				return e
+			}
 		}
 		return validateCatalogueQuery(ctx, tx, r.id, false, true)
 	})

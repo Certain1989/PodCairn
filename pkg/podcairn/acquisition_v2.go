@@ -851,9 +851,12 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) error {
 			f, e := inspectIntentFile(r.staging, name)
 			matches := e == nil && (f.matches(id) || f.matches(alternative[name]))
 			f.close()
-			// An incomplete inspection is not evidence of an unknown file.
+			// A per-file inspection failure is not evidence of either a
+			// match or an unknown file. Preserve existing reservations and
+			// let the owning journal record/recheck the operational hold.
+			// Stable directory inventory is still required below.
 			if errors.Is(e, errInspectionUncertain) {
-				return e
+				continue
 			}
 			if matches {
 				if recorded[name] {

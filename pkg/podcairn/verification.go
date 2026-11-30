@@ -262,7 +262,7 @@ func verificationRows(ctx context.Context, c *catalogue, podcast, cursor string)
 		query := `SELECT podcast_id,episode_id FROM episodes WHERE phase='archived' AND episode_id>? ORDER BY episode_id LIMIT 65`
 		args := []any{cursor}
 		if podcast != "" {
-			query = `SELECT podcast_id,episode_id FROM episodes WHERE phase='archived' AND podcast_id=? ORDER BY final_size>1073741824,checked_at IS NOT NULL,checked_at,episode_id LIMIT 65`
+			query = `SELECT podcast_id,episode_id FROM episodes WHERE phase='archived' AND podcast_id=? ORDER BY checked_at IS NOT NULL,checked_at,episode_id LIMIT 65`
 			args = []any{podcast}
 		}
 		rs, e := conn.QueryContext(ctx, query, args...)
@@ -310,17 +310,30 @@ func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string
 		report.Status = "partial"
 	}
 	for _, row := range rows[:min(len(rows), maxVerificationRows)] {
-		_, n, e := verifyCatalogueEpisode(ctx, r, row.podcast, row.episode, verificationPassBytes-report.Bytes)
+		remaining := verificationPassBytes - report.Bytes
+		_, n, e := verifyCatalogueEpisode(ctx, r, row.podcast, row.episode, remaining)
+		// An otherwise empty pass may verify one larger supported object.
+		// Do not split a digest across unstable reads or exceed the per-file
+		// bound. Retain oldest-first order instead of starving large files.
+		if errors.Is(e, errVerificationDeferred) && report.Bytes == 0 {
+			_, n, e = verifyCatalogueEpisode(ctx, r, row.podcast, row.episode, maxEpisodeBytes)
+		}
 		report.Bytes += n
 		if errors.Is(e, errVerificationDeferred) {
 			report.Status = "partial"
-			continue
+			break
 		}
 		if e != nil {
 			report.Status = "incomplete"
 			return report, e
 		}
 		report.Observed++
+		if report.Bytes >= verificationPassBytes {
+			if report.Observed < len(rows) {
+				report.Status = "partial"
+			}
+			break
+		}
 	}
 	return report, nil
 }
@@ -380,10 +393,15 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 		_, n, e := verifyCatalogueEpisodeCursor(ctx, r, row.podcast, row.episode, remaining, true)
 		remaining -= n
 		if errors.Is(e, errVerificationDeferred) {
-			// When a fresh pass cannot fit this file, it needs a manual full
-			// verify. Advance without changing its observation. Otherwise
-			// retain the previous cursor so the next pass can try this file.
-			if remaining == capBytes {
+			// A supported file larger than the normal production budget
+			// gets an isolated pass, with the same stable read and cursor
+			// commit. A partially consumed pass leaves it for next time.
+			if remaining == capBytes && capBytes == verificationPassBytes && !yield() {
+				_, _, e = verifyCatalogueEpisodeCursor(ctx, r, row.podcast, row.episode, maxEpisodeBytes, true)
+				return e
+			}
+			// A smaller explicitly supplied cap must still be respected.
+			if remaining == capBytes && capBytes < verificationPassBytes {
 				return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 					return exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_cursor=? WHERE singleton=1`, row.episode))
 				})

@@ -461,9 +461,11 @@ The built-in optional scheduled pass is disabled by default; set `VERIFY_INTERVA
 to at least `24h` when initializing/configuring the stopped archive. It runs after
 acquisition, uses a durable catalogue cursor and interval, and is limited to
 1 GiB, 64 episode observations and 10 minutes (or the remaining poll window).
-Files larger than the pass budget require a manual per-episode check. A manual
-podcast pass is likewise bounded to 1 GiB/64 episodes/10 minutes; a manual single
-episode check can read up to 2 GiB in 10 minutes. Cancelled or incomplete reads
+A supported file larger than 1 GiB receives an isolated pass of up to 2 GiB,
+with the same time and stable-read limits; a partially used pass defers it to
+the next pass instead of skipping it indefinitely. A manual podcast pass uses
+oldest observations first with the same limits and isolated-file allowance.
+A manual single episode check can read up to 2 GiB in 10 minutes. Cancelled or incomplete reads
 never create a verified observation. Use the authenticated Verify buttons and
 job status/cancel links, or the offline `verify` management action with an
 opaque archive ID and optional episode ID from `show`. A partial pass is not
@@ -567,9 +569,12 @@ reserved while present. Unrelated private scratch does not prohibit otherwise
 qualified operations. Schema upgrades preserve native journals whose recorded
 physical topology, namespace and authority can be positively verified, including
 interrupted acquisition, approved repair and deletion. The verified pre-upgrade
-backup retains every journal. Unknown scratch or unproved physical authority
-blocks migration; the upgraded writer performs normal reconciliation, not the
-migration itself. A restored acquisition that never created any file may be
+backup retains every journal. A copied journal that is already held for
+unverified physical identity can also migrate without changing that hold or
+any file. Native journals without current physical proof migrate with their
+existing hold or a new reconciliation hold; only the upgraded writer may
+recheck their original authority. Unrecorded private scratch still blocks
+migration. A restored acquisition that never created any file may be
 abandoned after anchored absence checks; actual copied physical authority is
 not rebound by digest alone.
 No past observation alone authorizes a duplicate or replacement archive file.
@@ -654,11 +659,15 @@ at `backups/catalogue-v2-to-v3/podcairn.sqlite` and a verified version 3
 copy at `backups/catalogue-v3-to-v4/podcairn.sqlite` (0600; directories 0700).
 The copy is independently checked for schema, archive binding and integrity.
 Each schema change runs in a transaction; all preexisting rows are compared
-by canonical row-stream digest and the resulting catalogue is validated before service startup. No media, names, or deletion approvals change.
+by canonical row-stream digest before adding any necessary reconciliation
+holds, and the resulting catalogue is validated before service startup. No
+media, names, or deletion approvals change.
 An exact existing backup may be reused after interruption; a conflicting or
-incomplete backup is preserved and startup refuses. Unresolved acquisition or
-repair/deletion intents or private staging/recovery evidence also block the upgrade;
-reconcile these using the compatible old writer before updating.
+incomplete backup is preserved and startup refuses. Native and already
+restricted copied journals retain their records through migration. Native
+journals without current physical proof remain restricted until the upgraded
+writer can verify their original authority. Unrecorded private staging/recovery
+evidence still blocks the upgrade; preserve the data and resolve the obstruction first.
 Check startup diagnostics and disk space if the upgrade fails. Do not run an
 older writer against an upgraded catalogue. Before any new writes, rollback requires
 a stopped writer and the verified pre-upgrade database with the matching media tree.

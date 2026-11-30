@@ -284,39 +284,53 @@ func TestUpgradeResolvedApprovedRepair(t *testing.T) {
 }
 
 func TestUpgradeResolvedApprovedDeletion(t *testing.T) {
-	ctx := context.Background()
-	r, config, media, id, gen := deletionFixtureVersion(t, 3)
-	catMust(t, beginDeletion(ctx, r, id, gen, 2))
-	p, e := loadDeletionPlan(ctx, r.catalogue, id)
-	catMust(t, e)
-	foreign := filepath.Join(media, p.folder, "foreign.txt")
-	catMust(t, os.WriteFile(foreign, []byte("unowned"), 0600))
-	done, e := processDeletion(ctx, r, id, nil)
-	if done || !errors.Is(e, errAcquisitionHeld) {
-		t.Fatal(done, e)
+	for _, alreadyHeld := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%t", alreadyHeld), func(t *testing.T) {
+			ctx := context.Background()
+			r, config, media, id, gen := deletionFixtureVersion(t, 3)
+			catMust(t, beginDeletion(ctx, r, id, gen, 2))
+			p, e := loadDeletionPlan(ctx, r.catalogue, id)
+			catMust(t, e)
+			foreign := filepath.Join(media, p.folder, "foreign.txt")
+			catMust(t, os.WriteFile(foreign, []byte("unowned"), 0600))
+			if alreadyHeld {
+				done, e := processDeletion(ctx, r, id, nil)
+				if done || !errors.Is(e, errAcquisitionHeld) {
+					t.Fatal(done, e)
+				}
+			}
+			before, e := os.ReadFile(filepath.Join(config, catalogueName))
+			catMust(t, e)
+			catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV4))
+			assertUpgradeBytes(t, filepath.Join(config, "backups", catalogueUpgradeBackupV4, catalogueName), before)
+			catalogueCount(t, r.catalogue, "deletion_intents", 1)
+			// Migration preserves the held plan even while the obstruction exists.
+			// Neither migration nor reconciliation may remove any file in this state.
+			after, e := loadDeletionPlan(ctx, r.catalogue, id)
+			catMust(t, e)
+			if after.held != "identity-or-namespace-unverified" {
+				t.Fatal(after.held)
+			}
+			done, e := processDeletion(ctx, r, id, nil)
+			if done || (!errors.Is(e, errAcquisitionHeld) && !errors.Is(e, errOccupied)) {
+				t.Fatal(done, e)
+			}
+			repairBytes(t, foreign, []byte("unowned"))
+			for _, f := range p.files {
+				if _, e = os.Stat(filepath.Join(media, p.folder, f.name)); e != nil {
+					t.Fatal(e)
+				}
+			}
+			catMust(t, os.Remove(foreign))
+			done, e = processDeletion(ctx, r, id, nil)
+			catMust(t, e)
+			if !done {
+				t.Fatal("approved deletion did not complete")
+			}
+			catalogueCount(t, r.catalogue, "deletion_intents", 0)
+			catalogueCount(t, r.catalogue, "podcasts", 0)
+		})
 	}
-	if e = upgradeCatalogueStep(ctx, r, catalogueMigrationV4); !errors.Is(e, errUpgradeHeld) {
-		t.Fatal(e)
-	}
-	repairBytes(t, foreign, []byte("unowned"))
-	catMust(t, os.Remove(foreign))
-	before, e := os.ReadFile(filepath.Join(config, catalogueName))
-	catMust(t, e)
-	catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV4))
-	assertUpgradeBytes(t, filepath.Join(config, "backups", catalogueUpgradeBackupV4, catalogueName), before)
-	catalogueCount(t, r.catalogue, "deletion_intents", 1)
-	for _, f := range p.files {
-		if _, e = os.Stat(filepath.Join(media, p.folder, f.name)); e != nil {
-			t.Fatal(e)
-		}
-	}
-	done, e = processDeletion(ctx, r, id, nil)
-	catMust(t, e)
-	if !done {
-		t.Fatal("approved deletion did not complete")
-	}
-	catalogueCount(t, r.catalogue, "deletion_intents", 0)
-	catalogueCount(t, r.catalogue, "podcasts", 0)
 }
 
 func TestFullIdentityCapacityKnownWork(t *testing.T) {

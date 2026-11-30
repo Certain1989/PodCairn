@@ -700,8 +700,8 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			// A copied physical identity cannot be revalidated as an ordinary
 			// operational hold, even if it was already held before backup.
 			_, e = tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
-		} else if e == nil && r.catalogue.version >= 3 {
-			_, e = tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
+		} else if e == nil && r.catalogue.version == 3 {
+			e = restrictRestoredV3Deletions(ctx, tx, r.id)
 		}
 		if e == nil && r.catalogue.version >= 4 {
 			_, e = tx.ExecContext(ctx, `DELETE FROM rss_grants;DELETE FROM rss_podcasts;DELETE FROM rss_global`)
@@ -734,6 +734,40 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	}
 	return r.config.Sync()
 }
+
+// The released v3 trigger freezes even an operational hold. While the
+// restored archive is still marked pending and both roots exclusively locked,
+// strengthen copied deletion holds in the same transaction that restores the
+// exact trigger. No physical approval, phase, digest or name changes. The
+// original schema is checked before and after the transaction-local change.
+func restrictRestoredV3Deletions(ctx context.Context, tx *sql.Tx, id string) error {
+	var alreadyHeld bool
+	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deletion_intents WHERE held_reason IS NOT NULL AND held_reason!='restored-identity-unverified')`).Scan(&alreadyHeld); e != nil {
+		return e
+	}
+	if !alreadyHeld {
+		_, e := tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
+		return e
+	}
+	if e := validateCatalogueQuery(ctx, tx, id, false, false); e != nil {
+		return e
+	}
+	var trigger string
+	if e := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='immutable_deletion_intent'`).Scan(&trigger); e != nil {
+		return e
+	}
+	if _, e := tx.ExecContext(ctx, `DROP TRIGGER immutable_deletion_intent`); e != nil {
+		return e
+	}
+	if _, e := tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`); e != nil {
+		return e
+	}
+	if _, e := tx.ExecContext(ctx, trigger); e != nil {
+		return e
+	}
+	return validateCatalogueQuery(ctx, tx, id, false, false)
+}
+
 func BackupArchive(cfg Config, dir string) error {
 	return backupArchive(context.Background(), cfg, dir, true)
 }

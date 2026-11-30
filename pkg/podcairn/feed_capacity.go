@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 )
 
 // A rejected snapshot is not a new accepted generation. At the hard
@@ -61,6 +62,11 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 			return e
 		}
 		budget := &observationBudget{}
+		f, e := decodeCatalogueFilters(p.filters)
+		if e != nil {
+			return e
+		}
+		filters := CompileSkipPatterns(f.SkipPatterns)
 		for _, key := range order {
 			if !p.accepted(scope) {
 				break
@@ -88,9 +94,25 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 			if m.currentLocator != ep.EnclosureURL || !m.source.Valid || m.source.Int64 != p.source || !independentlyCorroborated(m, ep, p.source) {
 				continue
 			}
-			// This is a proof of existing authority, not a way to reopen a held
-			// episode or to bypass an earlier recorded conflict or user choice.
-			if m.errorCode != "" || m.phase != "pending" && m.phase != "archived" {
+			// Resolve only this identity's operational conflict, using the
+			// original accepted metadata for selection. A rejected snapshot
+			// cannot update descriptive fields or override a user skip.
+			var title, description, published string
+			if e = tx.QueryRowContext(ctx, `SELECT title,description,coalesce(published,'') FROM episodes WHERE episode_id=?`, m.id).Scan(&title, &description, &published); e != nil {
+				return e
+			}
+			date, _ := time.Parse(time.RFC3339Nano, published)
+			skip := m.phase == "skipped" || MatchesSkipPattern(filters, title, description) || (f.DownloadAfter != nil && !date.IsZero() && date.Before(*f.DownloadAfter))
+			if e = clearMatchedObservationState(ctx, tx, podcast, m, ep, p.source, skip, false); e != nil {
+				return e
+			}
+			// A concurrent journal or unrelated error may have prevented
+			// clearance. Read the actual resulting state before granting proof.
+			var conflict bool
+			if e = tx.QueryRowContext(ctx, `SELECT phase,coalesce(error_code,''),EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') FROM episodes e WHERE episode_id=?`, m.id).Scan(&m.phase, &m.errorCode, &conflict); e != nil {
+				return e
+			}
+			if conflict || m.errorCode != "" || m.phase != "pending" && m.phase != "archived" {
 				continue
 			}
 			proofs[m.id] = ep.EnclosureURL

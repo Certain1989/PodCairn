@@ -17,6 +17,12 @@ func independentlyCorroborated(m matchedEpisode, ep EpisodeEntry, source int64) 
 // baseline provenance. Keep any unrelated observations, including an
 // unallocated GUID that cannot be associated with this episode.
 func clearMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip bool) error {
+	return clearMatchedObservationState(ctx, tx, podcast, m, ep, source, skip, true)
+}
+
+// A capacity-rejected snapshot can resolve an existing identity conflict,
+// but cannot change its accepted metadata or locator.
+func clearMatchedObservationState(ctx context.Context, tx *sql.Tx, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip, acceptMetadata bool) error {
 	var blocked bool
 	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE episode_id=? AND (kind!='repair' OR episodes.phase!='archived')) FROM episodes WHERE episode_id=?`, m.id, m.id).Scan(&blocked); e != nil {
 		return e
@@ -46,6 +52,9 @@ func clearMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, m 
 	phase := "pending"
 	if skip {
 		phase = "skipped"
+	}
+	if !acceptMetadata {
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL`, phase, m.id, m.errorCode))
 	}
 	return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL,current_locator=?,locator_source_generation=?,title=?,description=?,published=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL`, phase, ep.EnclosureURL, source, ep.Title, ep.Description, dbTime(ep.PubDate), dbPositive(ep.EnclosureLength), m.id, m.errorCode))
 }
@@ -179,9 +188,12 @@ func compactIdentity(guid, locator string, guidless bool) string {
 // Each independently known field is retained separately. Incomplete witnesses
 // are not contradictions, but may be completed only within their exact scope.
 type compactWitness struct {
-	title, date, partialLocator   string
-	length, source, partialSource int64
-	ambiguous                     bool
+	title, date, partialLocator string
+	length, partialSource       int64
+	// Source of an actually complete witness, not a combination of
+	// individually incomplete observations. Partial scope is separate.
+	source    sql.NullInt64
+	ambiguous bool
 }
 
 func witnessDigest(value string) string {
@@ -192,7 +204,7 @@ func witnessDigest(value string) string {
 }
 
 func currentWitness(ep EpisodeEntry, source int64) compactWitness {
-	w := compactWitness{title: witnessDigest(ep.Title), length: ep.EnclosureLength, source: source}
+	w := compactWitness{title: witnessDigest(ep.Title), length: ep.EnclosureLength}
 	if !ep.PubDate.IsZero() {
 		w.date = witnessDigest(ep.PubDate.UTC().Format(time.RFC3339Nano))
 	}
@@ -202,6 +214,8 @@ func currentWitness(ep EpisodeEntry, source int64) compactWitness {
 		// Neither field known (or incomplete GUID-less identity) cannot
 		// establish the independent historical corroboration required.
 		w.ambiguous = w.partialLocator == "" || (w.title == "" && w.date == "") || ep.IdentityKind == "locator"
+	} else {
+		w.source = sql.NullInt64{Int64: source, Valid: true}
 	}
 	return w
 }
@@ -211,8 +225,14 @@ func loadCompactWitness(ctx context.Context, tx *sql.Tx, podcast, key string) (c
 	return w, e
 }
 func knownDigestConflict(a, b string) bool { return a != "" && b != "" && a != b }
+func (w compactWitness) scopeSource() int64 {
+	if w.source.Valid {
+		return w.source.Int64
+	}
+	return w.partialSource
+}
 func (w compactWitness) conflicts(next compactWitness, guidless bool) bool {
-	return knownDigestConflict(w.title, next.title) || knownDigestConflict(w.date, next.date) || (w.length > 0 && next.length > 0 && w.length != next.length) || (guidless && w.source != next.source)
+	return knownDigestConflict(w.title, next.title) || knownDigestConflict(w.date, next.date) || (w.length > 0 && next.length > 0 && w.length != next.length) || (guidless && w.scopeSource() != next.scopeSource())
 }
 func rememberUnallocatedOverflow(ctx context.Context, tx *sql.Tx, podcast string, source int64, item RSSItem, budget *observationBudget) error {
 	return rememberCompactIdentity(ctx, tx, podcast, source, item, budget, maxCompactIdentities)
@@ -251,7 +271,16 @@ func rememberCompactIdentity(ctx context.Context, tx *sql.Tx, podcast string, so
 		return nil
 	}
 	merged := old
-	merged.ambiguous = next.ambiguous || old.conflicts(next, ep.IdentityKind == "locator") || (old.partialLocator != "" && next.partialLocator != "" && (old.partialLocator != next.partialLocator || old.partialSource != next.partialSource))
+	// A complete retained witness already covers omissions in a later
+	// observation. Compare every supplied field first, including length,
+	// but do not turn an omitted field into permanent ambiguity or add a
+	// new partial-scope restriction to a complete witness. Keep any scope
+	// restriction that was already necessary for older incomplete evidence.
+	complete := old.source.Valid
+	samePartialScope := old.partialLocator != "" && old.partialLocator == next.partialLocator && old.partialSource == next.partialSource
+	coveredFields := (old.title != "" || next.title == "") && (old.date != "" || next.date == "") && (old.length > 0 || next.length == 0)
+	coveredOmission := coveredFields && (complete || samePartialScope)
+	merged.ambiguous = old.conflicts(next, ep.IdentityKind == "locator") || (!coveredOmission && (next.ambiguous || (old.partialLocator != "" && next.partialLocator != "" && !samePartialScope)))
 	if merged.title == "" {
 		merged.title = next.title
 	}
@@ -261,14 +290,17 @@ func rememberCompactIdentity(ctx context.Context, tx *sql.Tx, podcast string, so
 	if merged.length == 0 {
 		merged.length = next.length
 	}
-	if merged.partialLocator == "" {
+	if !coveredOmission && merged.partialLocator == "" {
 		merged.partialLocator = next.partialLocator
 		merged.partialSource = next.partialSource
+	}
+	if !merged.source.Valid && next.source.Valid {
+		merged.source = next.source
 	}
 	if merged == old {
 		return nil
 	}
-	_, e = tx.ExecContext(ctx, `UPDATE identity_overflow SET title_sha256=?,published_sha256=?,partial_locator_sha256=?,advisory_length=?,partial_source_generation=?,ambiguous=? WHERE podcast_id=? AND identity_sha256=?`, merged.title, merged.date, merged.partialLocator, merged.length, merged.partialSource, merged.ambiguous, podcast, key)
+	_, e = tx.ExecContext(ctx, `UPDATE identity_overflow SET title_sha256=?,published_sha256=?,partial_locator_sha256=?,advisory_length=?,source_generation=?,partial_source_generation=?,ambiguous=? WHERE podcast_id=? AND identity_sha256=?`, merged.title, merged.date, merged.partialLocator, merged.length, merged.source, merged.partialSource, merged.ambiguous, podcast, key)
 	return e
 }
 func unallocatedOverflow(ctx context.Context, tx *sql.Tx, podcast string, ep EpisodeEntry, source int64) (bool, error) {

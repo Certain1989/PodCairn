@@ -79,8 +79,8 @@ CREATE TABLE intents_v4 (
     CHECK(kind!='repair' OR repair_mode NOT IN ('missing-exact','missing-replacement') OR (phase!='repair_exchanged' AND old_inode IS NULL AND damaged_sha256 IS NULL AND damaged_size IS NULL)),
     CHECK(kind!='repair' OR repair_mode NOT IN ('damaged-exact','damaged-replacement') OR (old_inode IS NOT NULL AND damaged_sha256 IS NOT NULL AND damaged_size IS NOT NULL AND (damaged_sha256!=expected_old_sha256 OR damaged_size!=expected_old_size)))
 ) STRICT;
--- The locked migration admits no active intents. Preserve the column order
--- and every prior constraint except the deliberately generalized format pair.
+-- The locked migration preserves admitted native and restricted copied journals.
+-- Preserve the column order and prior evidence, including copied-identity holds.
 INSERT INTO intents_v4 SELECT * FROM intents;
 DROP TABLE intents;
 ALTER TABLE intents_v4 RENAME TO intents;
@@ -144,7 +144,8 @@ CREATE TABLE identity_overflow (
  published_sha256 TEXT NOT NULL CHECK(length(published_sha256) IN (0,64) AND published_sha256 NOT GLOB '*[^0-9a-f]*'),
  partial_locator_sha256 TEXT NOT NULL CHECK(length(partial_locator_sha256) IN (0,64) AND partial_locator_sha256 NOT GLOB '*[^0-9a-f]*'),
  advisory_length INTEGER NOT NULL CHECK(advisory_length>=0),
- source_generation INTEGER NOT NULL CHECK(source_generation>=0),
+ -- NULL until an actual complete witness (not merely combined fields).
+ source_generation INTEGER CHECK(source_generation>=0),
  partial_source_generation INTEGER NOT NULL CHECK(partial_source_generation>=0),
  ambiguous INTEGER NOT NULL CHECK(ambiguous IN (0,1)),
  PRIMARY KEY(podcast_id,identity_sha256)
