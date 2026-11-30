@@ -10,6 +10,7 @@ mode=$1; shift
 tag=$1; revision=$2; run=$3; attempt=$4; index=$5; archive=$6
 work=$(mktemp -d "${RUNNER_TEMP:?}/podcairn-release.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
+[[ $(skopeo --version) == "skopeo version 1.13.3" ]] || fail "Unqualified registry transport version"
 python3 -B tools/prepare-release.py prepare "$@" "$work/candidate"
 cd "$(git rev-parse --show-toplevel)"
 image=$work/candidate/podcairn.oci.tar
@@ -44,5 +45,5 @@ python3 -B tools/compare-layout.py "$image" "$work/roundtrip" "$work/roundtrip-i
 # Do not publish the GitHub release automatically; retain a draft for owner review.
 cp "docs/releases/$tag.md" "$work/notes.md"
 printf '\n## Verified container image\n\n`ghcr.io/certain1989/podcairn:%s@%s`\n\nSource revision: `%s`\n\nOCI archive SHA-256: `%s`\n\nQualification run: %s (attempt %s).\n' "$version" "$index" "$revision" "$archive" "$run" "$attempt" >> "$work/notes.md"
-gh release create "$tag" --repo Certain1989/PodCairn --verify-tag --draft --latest=false --title "PodCairn $version" --notes-file "$work/notes.md" "$work/candidate/scans/amd64.json" "$work/candidate/scans/arm64.json"
+gh release create "$tag" --repo Certain1989/PodCairn --verify-tag --draft --latest=false --title "PodCairn $version" --notes-file "$work/notes.md" "$work/candidate/scans/amd64.json" "$work/candidate/scans/arm64.json" "$work/candidate/sboms/"*.json
 printf 'Verified version %s at %s; draft release created.\n' "$tag" "$index"

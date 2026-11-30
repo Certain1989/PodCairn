@@ -5,6 +5,11 @@ set -eu
 dir=/tmp/podcairn-builder-apks
 test "$(cut -d. -f1,2 /etc/alpine-release)" = 3.24
 arch=$(apk --print-arch)
+ca_version=20261020-r0
+# Keep the CA package identity checked against the pinned builder on both architectures.
+for package in ca-certificates ca-certificates-bundle; do
+    awk '/^P:/ { p=substr($0,3) } /^V:/ { print p "=" substr($0,3) }' /lib/apk/db/installed | grep -Fx "$package=$ca_version"
+done
 case "$arch" in
     x86_64)
         crypto=042026082cc9bc7872d1baa81755c50efa70b05f03b5369fdc5f0a1303009720

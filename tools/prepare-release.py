@@ -90,6 +90,8 @@ def select_artifacts(payload, revision, attempt):
     require(payload["total_count"] == len(records) and len(records) <= 100, "incomplete artifact inventory")
     names = {f"candidate-oci-{revision}": ("podcairn.oci.tar", LIMIT),
              **{f"scan-evidence-{arch}-{revision}-{attempt}": (f"{arch}.json", 16384)
+                for arch in ("amd64", "arm64")},
+             **{f"sbom-evidence-{arch}-{revision}-{attempt}": (f"{arch}-sboms.json", 12 * 1024 * 1024)
                 for arch in ("amd64", "arm64")}}
     result = []
     for name, (member, cap) in names.items():
@@ -154,7 +156,9 @@ def main(args):
     for arch in ("amd64", "arm64"):
         receipt = json.loads((scans / f"{arch}.json").read_text())
         require((receipt["run_id"], receipt["run_attempt"]) == (run, attempt), "receipt does not match approved run attempt")
-    print("Exact approved validation artifact and scan receipts verified")
+    subprocess.run([sys.executable, "-B", "tools/release-sbom.py", "check", str(scans),
+                    str(work / "inspection.txt"), str(work / "sboms")], check=True)
+    print("Exact approved validation artifact, scan receipts and SBOMs verified")
 
 
 if __name__ == "__main__":

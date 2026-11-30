@@ -22,14 +22,14 @@ trap 'rm -rf -- "$work"' EXIT
 cp -- "$archive" "$work/input.tar"
 [[ $(sha256sum "$work/input.tar" | cut -d ' ' -f1) == "$checksum" ]] || fail "archive checksum mismatch"
 python3 -B tools/inspect-oci.py "$work/input.tar" "$index" "$revision" --origin "$origin" | tee "$work/inspection.txt"
-skopeo --version
+[[ $(skopeo --version) == "skopeo version 1.13.3" ]] || fail "unqualified registry transport version"
 src="oci-archive:$work/input.tar"
 skopeo inspect --raw "$src" > "$work/index.json"
 [[ sha256:$(sha256sum "$work/index.json" | cut -d ' ' -f1) == "$index" ]] || fail "transfer tool resolves a different index"
 # Exercise the transfer path locally without contacting a registry.
 skopeo copy --all --preserve-digests "$src" "oci:$work/layout:verified"
 skopeo inspect --raw "oci:$work/layout:verified" > "$work/copied-index.json"
-cmp "$work/index.json" "$work/copied-index.json" || fail "local copy changed the index"
+python3 -B tools/compare-layout.py "$work/input.tar" "$work/layout" "$work/copied-index.json" "$index"
 if [[ $mode == verify ]]; then
     [[ $# == 5 ]] || fail "verify does not take a tag"
     echo "Local transfer verified; no registry write"
@@ -41,11 +41,13 @@ scan_dir=${PODCAIRN_RELEASE_SCAN_DIR:?set directory containing owner-verified ex
 mkdir "$work/scans"
 for arch in amd64 arm64; do
     cp -- "$scan_dir/$arch.json" "$work/scans/$arch.json"
+    cp -- "$scan_dir/$arch-sboms.json" "$work/scans/$arch-sboms.json"
 done
 check_scans() {
     python3 -B tools/release-scan-evidence.py check "$work/scans" "$work/inspection.txt" "$revision" "$index" "$checksum"
 }
 check_scans
+python3 -B tools/release-sbom.py check "$work/scans" "$work/inspection.txt"
 [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "only an explicit stable version tag is allowed"
 version=${tag#v}
 [[ $(cat pkg/podcairn/VERSION) == "$version" ]] || fail "version tag does not match application version"
@@ -91,6 +93,9 @@ src="oci:$work/layout:verified"
 skopeo inspect --raw "$src" > "$work/final-index.json"
 cmp "$work/index.json" "$work/final-index.json" || fail "staged index changed"
 skopeo copy --all --preserve-digests --dest-authfile "$auth" "$src" "$target"
-skopeo inspect --raw --authfile "$auth" "$target" > "$work/published.json"
+skopeo inspect --raw --no-creds "$target" > "$work/published.json" || fail "anonymous registry inspection failed"
 cmp "$work/index.json" "$work/published.json" || fail "published index differs; stop and investigate"
+skopeo copy --all --preserve-digests --src-no-creds "$target" "oci:$work/roundtrip:verified"
+skopeo inspect --raw "oci:$work/roundtrip:verified" > "$work/roundtrip-index.json"
+python3 -B tools/compare-layout.py "$work/input.tar" "$work/roundtrip" "$work/roundtrip-index.json" "$index"
 printf 'Published exact index %s at %s\n' "$index" "$target"

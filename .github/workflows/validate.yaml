@@ -148,6 +148,11 @@ jobs:
           python3 -B tools/test-publish-oci.py
           python3 -B tools/test-release-ci.py
           python3 -B tools/test-maintenance.py
+          python3 -B tools/test-release-sbom.py
+          test "$(skopeo --version)" = "skopeo version 1.13.3"
+          # A clean context must include the embedded version, not ignored local files.
+          grep -Fx "!pkg/podcairn/VERSION" .dockerignore
+          git archive --format=tar HEAD | tar -tf - | grep -x "pkg/podcairn/VERSION"
           docker buildx version
           docker buildx imagetools inspect moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           docker buildx create --name candidate --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
@@ -479,15 +484,25 @@ jobs:
           "$trivy" image --download-db-only
           "$trivy" --version
           python3 -B tools/check-db-age.py "$HOME/.cache/trivy/db/metadata.json" UpdatedAt
+          mkdir "$RUNNER_TEMP/scan-evidence"
+          docker image inspect --format '{{.Id}}' "$builder" > "$RUNNER_TEMP/builder-id.txt"
+          runtime_id=$(awk -v arch="$ARCH" '$1==arch && $2=="manifest" {print $5}' "$RUNNER_TEMP/inspection.txt")
+          test "$(docker image inspect --format '{{.Id}}' podcairn:candidate)" = "$runtime_id"
           for target in podcairn:candidate "$builder"; do
+            kind=runtime
+            if [ "$target" = "$builder" ]; then kind=builder; fi
+            sbom="$RUNNER_TEMP/scan-evidence/$ARCH-$kind.cdx.json"
             "$trivy" image --image-src docker --skip-db-update --scanners vuln --format json --output "$RUNNER_TEMP/vulns.json" "$target"
             jq '[.Results[]? | {Target, Type, Vulnerabilities: [(.Vulnerabilities // [])[] | {VulnerabilityID,PkgName,InstalledVersion,FixedVersion,Severity}]}]' "$RUNNER_TEMP/vulns.json"
             jq -e '[.Results[]?.Vulnerabilities[]?] | length == 0' "$RUNNER_TEMP/vulns.json"
-            "$trivy" image --image-src docker --skip-db-update --format cyclonedx --output "$RUNNER_TEMP/sbom.json" "$target"
-            sha256sum "$RUNNER_TEMP/sbom.json"
-            jq '[.components[]? | {name,version,purl}]' "$RUNNER_TEMP/sbom.json"
+            "$trivy" image --image-src docker --skip-db-update --format cyclonedx --output "$sbom" "$target"
+            sha256sum "$sbom"
+            jq '[.components[]? | {name,version,purl}]' "$sbom"
             if [ "$target" = "$builder" ]; then
-              jq -e '[.components[]? | select((.name == "libcrypto3" or .name == "libssl3") and .version == "3.5.9-r1" or .name == "zlib" and .version == "1.4-r0") | .name] | sort == ["libcrypto3","libssl3","zlib"]' "$RUNNER_TEMP/sbom.json"
+              test "$(docker image inspect --format '{{.Id}}' "$builder")" = "$(cat "$RUNNER_TEMP/builder-id.txt")"
+              jq -e '[.components[]? | select((.name == "libcrypto3" or .name == "libssl3") and .version == "3.5.9-r1" or .name == "zlib" and .version == "1.4-r0") | .name] | sort == ["libcrypto3","libssl3","zlib"]' "$sbom"
+            else
+              test "$(docker image inspect --format '{{.Id}}' podcairn:candidate)" = "$runtime_id"
             fi
           done
       - name: Record exact-artifact scanner freshness
@@ -497,12 +512,18 @@ jobs:
           INDEX: ${{ needs.candidate.outputs.index }}
           ARCHIVE_SHA: ${{ needs.candidate.outputs.archive-sha256 }}
         run: |
-          mkdir "$RUNNER_TEMP/scan-evidence"
           python3 -B tools/release-scan-evidence.py record "$ARCH" "$REVISION" "$INDEX" "$ARCHIVE_SHA" "$RUNNER_TEMP/distributed" "$RUNNER_TEMP/vulndb-before.json" "$HOME/.cache/trivy/db/metadata.json" "$RUNNER_TEMP/scan-evidence/$ARCH.json"
+          python3 -B tools/release-sbom.py record "$RUNNER_TEMP/scan-evidence" "$RUNNER_TEMP/inspection.txt" "$ARCH" "$(cat "$RUNNER_TEMP/builder-id.txt")"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scan-evidence-${{ matrix.arch }}-${{ needs.candidate.outputs.revision }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/scan-evidence/${{ matrix.arch }}.json
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-evidence-${{ matrix.arch }}-${{ needs.candidate.outputs.revision }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scan-evidence/${{ matrix.arch }}-sboms.json
           retention-days: 7
           if-no-files-found: error
 

@@ -40,6 +40,8 @@ if tool == "python3":
     elif args[0:2] == ["-B", "tools/release-scan-evidence.py"]:
         import subprocess
         sys.exit(subprocess.run([sys.executable, os.environ["MOCK_CHECKER"], *args[2:]]).returncode)
+    elif args[0:2] in (["-B", "tools/compare-layout.py"], ["-B", "tools/release-sbom.py"]):
+        pass
     else:
         raise AssertionError(args)
 elif tool == "git":
@@ -62,12 +64,14 @@ elif tool == "git":
         raise AssertionError(args)
 elif tool == "skopeo":
     if args == ["--version"]:
-        print("mock skopeo")
+        print("skopeo version 1.13.4" if scenario == "transport" else "skopeo version 1.13.3")
     elif args[0] == "inspect":
         target = args[-1]
         if target.startswith("docker://"):
             assert target == "docker://ghcr.io/example/podcairn:1.0.0"
             if (root / "published").exists():
+                assert "--no-creds" in args
+                if scenario == "private": sys.exit(1)
                 sys.stdout.buffer.write(b"synthetic index")
             else:
                 n = counter("absence")
@@ -89,6 +93,10 @@ elif tool == "skopeo":
             assert src.startswith("oci:") and src.endswith("/layout:verified")
             assert Path(src.removeprefix("oci:").removesuffix(":verified")).is_dir()
             (root / "published").write_text(src)
+        elif src.startswith("docker://"):
+            assert "--src-no-creds" in args
+            (root / "roundtrip").touch()
+            Path(dst.removeprefix("oci:").removesuffix(":verified")).mkdir()
         else:
             assert src.startswith("oci-archive:") and Path(src.removeprefix("oci-archive:")).read_bytes() == b"synthetic archive"
             Path(dst.removeprefix("oci:").removesuffix(":verified")).mkdir()
@@ -176,6 +184,7 @@ class Publisher(unittest.TestCase):
                 if arch == "arm64" and scenario == "mixed":
                     receipt["run_attempt"] = "2"
                 (scans / (arch + ".json")).write_text(json.dumps(receipt))
+                (scans / (arch + "-sboms.json")).write_text("{}")
             env = dict(os.environ, PATH=str(bin_dir) + ":" + os.environ["PATH"],
                        MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, PODCAIRN_RELEASE_AUTHFILE=str(auth),
                        PODCAIRN_RELEASE_SCAN_DIR=str(scans),
@@ -185,20 +194,27 @@ class Publisher(unittest.TestCase):
             answer = "cancel" if scenario == "cancel" else "publish v1.0.0 " + INDEX
             result = run_pty(cmd, checkout, env, answer)
             self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
-            self.assertEqual((root / "published").exists(), success)
+            self.assertEqual((root / "published").exists(), success or scenario == "private")
+            self.assertEqual((root / "roundtrip").exists(), success)
             if not success:
                 reason = {"refs": "live main/tag mismatch", "existing": "version tag already exists",
                           "ambiguous": "cannot establish tag absence", "auth": "auth file must be outside checkout",
                           "cancel": "publication not confirmed", "stale": "stale or future-dated release scan evidence",
                           "receipt": "scan evidence does not identify exact candidate bytes",
                           "mixed": "scan receipts are from different runs or attempts",
-                          "version": "version tag does not match application version"}[scenario]
+                          "version": "version tag does not match application version", "transport": "unqualified registry transport version", "private": "anonymous registry inspection failed"}[scenario]
                 self.assertIn(reason, result.stdout + result.stderr)
             if scenario == "replace":
                 self.assertEqual(archive.read_bytes(), b"replaced")
 
     def test_replaced_original_not_reopened(self):
         self.run_case("replace", True)
+
+    def test_wrong_transport(self):
+        self.run_case("transport", False)
+
+    def test_private_registry(self):
+        self.run_case("private", False)
 
     def test_wrong_version(self):
         self.run_case("version", False)

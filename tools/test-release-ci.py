@@ -77,10 +77,10 @@ class Admission(unittest.TestCase):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)})
 
     def test_artifacts(self):
-        names = [f"candidate-oci-{REV}", *(f"scan-evidence-{arch}-{REV}-1" for arch in ("amd64", "arm64"))]
+        names = [f"candidate-oci-{REV}", *(f"{kind}-evidence-{arch}-{REV}-1" for kind in ("scan", "sbom") for arch in ("amd64", "arm64"))]
         artifacts = [{"name": name, "id": i + 1, "size_in_bytes": 100,
                       "expired": False, "digest": "sha256:" + "a" * 64} for i, name in enumerate(names)]
-        p.select_artifacts({"artifacts": artifacts, "total_count": 3}, REV, "1")
+        p.select_artifacts({"artifacts": artifacts, "total_count": 5}, REV, "1")
         for entries in (artifacts[:-1], artifacts + artifacts[:1],
                         [dict(artifacts[0], expired=True)] + artifacts[1:],
                         [dict(artifacts[0], digest=None)] + artifacts[1:]):
@@ -122,13 +122,18 @@ if tool == 'python3':
     if args[1] == 'tools/prepare-release.py':
         if args[2] == 'prepare':
             if scenario == 'preflight': sys.exit(1)
-            d = Path(args[-1]); d.mkdir(); (d/'scans').mkdir(); (d/'podcairn.oci.tar').write_text('synthetic')
+            d = Path(args[-1]); d.mkdir(); (d/'scans').mkdir(); (d/'podcairn.oci.tar').write_text('synthetic'); (d/'sboms').mkdir()
+            for arch in ('amd64','arm64'):
+                for kind in ('runtime.cdx','builder.cdx','sbom-binding'):
+                    (d/'sboms'/f'{arch}-{kind}.json').write_text('{}')
         elif scenario == 'changed-ref': sys.exit(1)
     elif args[1] == 'tools/release-scan-evidence.py' and scenario == 'stale': sys.exit(1)
-    elif args[1] == 'tools/compare-layout.py' and scenario == 'local-copy': sys.exit(1)
+    elif args[1] == 'tools/compare-layout.py' and (scenario == 'local-copy' or (scenario == 'roundtrip-copy' and 'roundtrip' in args[3])): sys.exit(1)
 elif tool == 'git': print(root/'checkout')
 elif tool == 'skopeo':
-    if args[0] == 'login':
+    if args == ['--version']:
+        print('skopeo version 1.13.4' if scenario == 'transport' else 'skopeo version 1.13.3')
+    elif args[0] == 'login':
         assert sys.stdin.read() == 'synthetic-token'
         Path(args[args.index('--authfile')+1]).write_text('{}')
     elif args[0] == 'inspect':
@@ -150,6 +155,9 @@ elif tool == 'skopeo':
 elif tool == 'gh':
     assert args[:2] == ['release', 'create'] and '--draft' in args and '--verify-tag' in args
     assert (root/'roundtrip').exists()
+    for arch in ('amd64','arm64'):
+        for kind in ('runtime.cdx','builder.cdx','sbom-binding'):
+            assert any(x.endswith(f'{arch}-{kind}.json') for x in args)
     (root/'draft').touch()
 else: raise AssertionError(tool)
 '''
@@ -184,10 +192,10 @@ class Orchestration(unittest.TestCase):
         self.run_case("normal", "publish", True, True, True)
 
     def test_refusals(self):
-        for scenario in ("preflight", "existing", "uncertain", "changed-ref", "local-copy", "stale"):
+        for scenario in ("transport", "preflight", "existing", "uncertain", "changed-ref", "local-copy", "stale"):
             with self.subTest(scenario=scenario):
                 self.run_case(scenario, "publish", False, False, False)
-        for scenario in ("partial", "private"):
+        for scenario in ("partial", "private", "roundtrip-copy"):
             with self.subTest(scenario=scenario):
                 self.run_case(scenario, "publish", False, True, False)
 

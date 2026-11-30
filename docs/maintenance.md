@@ -15,13 +15,16 @@ replace a failed scan with an advisory-only report.
 
 The weekly **Dependency maintenance inventory** workflow measures the embedded
 SQLite version using the native probe, compares application/probe module pins,
-queries NVD for that exact version, and reports supported Go patches, Oat,
-BuildKit, Trivy, govulncheck and upstream Podstash versions. A possible SQLite
-CVE or incomplete query fails the monitor; a CPE match is a triage signal, not
-proof of reachable impact, and no matches are not proof of safety. Consult
-SQLite's own CVE list as well. Review the reported builder/overlay pins against
-actual Alpine availability and the existing builder SBOM and CA digest. The
-inventory does not automatically modify dependency pins. Scheduled failures
+queries NVD for that exact version and compares fixes in SQLite's own advisory
+table. It compares supported Go patches, Oat, BuildKit, Trivy and govulncheck
+against tracked pins, the current Go builder tag against its pinned multiarch
+digest, and both Alpine architectures' overlay and CA package versions against
+the official repository indexes. A possible SQLite CVE, dependency drift or
+incomplete query fails the monitor; a CPE match is a triage signal, not proof
+of reachable impact, and no matches are not proof of safety. The maintainer
+reviews upstream Podstash changes monthly using the reported head, and checks
+actual builder SBOM and CA digest whenever the base is updated. The inventory
+does not automatically modify dependency pins. Scheduled failures
 and recovery update one bot-owned incident per check, without copying logs into
 issues. Dependabot proposal volume is capped per ecosystem.
 
@@ -47,14 +50,18 @@ the same candidate. A successful main push does not itself authorize publication
 
 Use immutable version tags and digest-pinned deployments. Never republish or
 replace an existing release tag. Keep the validated original OCI archive and
-scan receipts, and preserve the index through any registry transfer. Verify
+scan receipts, runtime and builder CycloneDX SBOMs and their binding records, and preserve the index through any registry transfer. Verify
 both platform manifests and the public pull by digest before considering the
 release complete. Publish the GitHub release only after reviewing the draft notes
 and recorded digest. No mutable `latest` alias is assumed.
 
 The existing interactive `tools/publish-oci.sh` remains available for explicit
 owner-controlled recovery and manual release, as described in Development.
-Do not run a manual publisher concurrently with an automated release.
+Use qualified Skopeo 1.13.3 for the current candidate; a version change requires
+requalification. Manual publication requires both scan receipts and both SBOM
+bundles from the approved run and independently verifies anonymous registry
+access and every OCI blob. Do not run a manual publisher concurrently with an
+automated release.
 If a transfer partially succeeds or a tag is occupied, stop and verify the
 remote index and blobs; do not delete, overwrite or blindly retry the tag.
 
@@ -71,5 +78,7 @@ and archive checksum (shown in the candidate job summary). A distinct read-only 
 provenance and freshness. The privileged job repeats checks, stages an exact
 local transfer, refuses existing tags, publishes with the ephemeral token and
 checks the remote image anonymously before creating a draft GitHub release.
+The draft retains both platform runtime and builder SBOMs, their exact binding
+records, and scan receipts; builder SBOMs describe separately scanned builders.
 The release is not automatically made public. If any step after upload fails,
 inspect the existing tag and recover manually; do not rerun the dispatch blindly.
