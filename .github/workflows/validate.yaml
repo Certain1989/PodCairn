@@ -143,6 +143,8 @@ jobs:
           test -z "$(git status --porcelain)"
           python3 -B tools/test-inspect-oci.py
           python3 -B tools/test-publish-oci.py
+          python3 -B tools/test-release-ci.py
+          python3 -B tools/test-maintenance.py
           docker buildx version
           docker buildx imagetools inspect moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           docker buildx create --name candidate --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
@@ -158,6 +160,7 @@ jobs:
           archive=$(sha256sum "$RUNNER_TEMP/candidate/podcairn.oci.tar" | cut -d ' ' -f1)
           bash tools/publish-oci.sh verify "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$archive" "$index" "$revision"
           printf 'revision=%s\nindex=%s\narchive-sha256=%s\n' "$revision" "$index" "$archive" >> "$GITHUB_OUTPUT"
+          printf '### OCI candidate\n\n```text\nrevision=%s\nindex=%s\narchive-sha256=%s\nrun=%s\nattempt=%s\n```\n' "$revision" "$index" "$archive" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
@@ -587,3 +590,36 @@ jobs:
           cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
           exit "$rc"
 
+
+  maintenance-incident:
+    concurrency:
+      group: podcairn-scheduled-validation-incident
+      cancel-in-progress: false
+    needs: [source-check, race, check, candidate, image-smoke, qualification]
+    if: always() && github.event_name == 'schedule' && github.run_attempt == 1 && github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Report or close scheduled validation incident
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ needs.source-check.result }}
+          RACE: ${{ needs.race.result }}
+          CHECK: ${{ needs.check.result }}
+          CANDIDATE: ${{ needs.candidate.result }}
+          SMOKE: ${{ needs.image-smoke.result }}
+          NATIVE: ${{ needs.qualification.result }}
+        run: |
+          latest=$(gh api 'repos/Certain1989/PodCairn/actions/workflows/validate.yaml/runs?event=schedule&branch=main&per_page=1' --jq '.workflow_runs[0].id')
+          [[ "$latest" =~ ^[0-9]+$ ]] || exit 1
+          if [[ "$latest" != "$GITHUB_RUN_ID" ]]; then exit 0; fi
+          status=fail
+          if [[ "$SOURCE/$RACE/$CHECK/$CANDIDATE/$SMOKE/$NATIVE" == success/success/success/success/success/success ]]; then status=pass; fi
+          python3 -B tools/maintenance-incident.py validation "$status" "$GITHUB_RUN_ID"

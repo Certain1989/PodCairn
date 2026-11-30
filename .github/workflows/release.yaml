@@ -1,0 +1,84 @@
+name: Publish qualified release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Owner-created version tag (vX.Y.Z) at exact main'
+        required: true
+        type: string
+      revision:
+        description: 'Approved integrated 40-character commit SHA'
+        required: true
+        type: string
+      validation_run:
+        description: 'Successful canonical Validate run ID'
+        required: true
+        type: string
+      validation_attempt:
+        description: 'Successful validation run attempt'
+        required: true
+        type: string
+      index:
+        description: 'Approved OCI index digest (sha256:...)'
+        required: true
+        type: string
+      archive_sha256:
+        description: 'Approved OCI archive SHA-256 (64 hex characters)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: podcairn-version-publication
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+  REVISION: ${{ inputs.revision }}
+  VALIDATION_RUN: ${{ inputs.validation_run }}
+  VALIDATION_ATTEMPT: ${{ inputs.validation_attempt }}
+  INDEX: ${{ inputs.index }}
+  ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+
+jobs:
+  verify:
+    if: github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install registry transport
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+      - name: Verify exact approved artifact and local transfer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/publish-release-ci.sh verify "$RELEASE_TAG" "$REVISION" "$VALIDATION_RUN" "$VALIDATION_ATTEMPT" "$INDEX" "$ARCHIVE_SHA256"
+
+  publish:
+    needs: verify
+    if: github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install registry transport
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+      - name: Reverify and publish approved bytes, then create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/publish-release-ci.sh publish "$RELEASE_TAG" "$REVISION" "$VALIDATION_RUN" "$VALIDATION_ATTEMPT" "$INDEX" "$ARCHIVE_SHA256"

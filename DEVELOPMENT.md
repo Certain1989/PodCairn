@@ -21,7 +21,7 @@ task check
 For synthetic development, create the two empty bind mounts once with
 `task docker:init`, then run `task docker:run` as a non-root host user.
 Initialization refuses occupied roots. This starts headless; for protected
-web management, follow the configuration instructions in README.md.
+web management, follow the configuration instructions in docs/operator-guide.md.
 
 
 ## Build & Development Commands
@@ -178,3 +178,5 @@ qualify replacement pins rather than relaxing authentication.
 The vulnerable original base is used only for authenticated package
 acquisition/installation before module acquisition or application build.
 The scratch runtime does not contain these libraries.
+
+For the owner-dispatched publication workflow and required repository settings, see [Maintenance](docs/maintenance.md).
