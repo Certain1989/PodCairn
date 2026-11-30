@@ -18,6 +18,7 @@ type inspectedID3Frame struct {
 	id      string
 	data    []byte
 	version byte
+	opaque  bool // ignored grouping identity is not a public-text proof
 }
 
 type id3Inspector struct{ frames int }
@@ -213,6 +214,7 @@ func (p *id3Inspector) parse(data []byte, version byte, unsync, padding bool) ([
 			return nil, errMediaHeld
 		}
 		body := data[hlen : int64(hlen)+n]
+		opaque := false
 		if version == 3 {
 			if data[8]&0x1f != 0 || data[9]&0xdf != 0 {
 				return nil, errMediaHeld
@@ -221,6 +223,7 @@ func (p *id3Inspector) parse(data []byte, version byte, unsync, padding bool) ([
 				if len(body) < 2 || id == "CHAP" || id == "CTOC" || id == "APIC" {
 					return nil, errMediaHeld
 				}
+				opaque = true
 				body = body[1:]
 			}
 		} else if version == 4 {
@@ -238,6 +241,7 @@ func (p *id3Inspector) parse(data []byte, version byte, unsync, padding bool) ([
 				if len(body) < 2 || id == "CHAP" || id == "CTOC" || id == "APIC" {
 					return nil, errMediaHeld
 				}
+				opaque = true
 				body = body[1:]
 			}
 			if data[9]&1 != 0 {
@@ -254,7 +258,7 @@ func (p *id3Inspector) parse(data []byte, version byte, unsync, padding bool) ([
 		if len(body) == 0 {
 			return nil, errMediaHeld
 		}
-		frames = append(frames, inspectedID3Frame{id: id, data: body, version: version})
+		frames = append(frames, inspectedID3Frame{id: id, data: body, version: version, opaque: opaque})
 		data = data[int64(hlen)+n:]
 	}
 	return frames, nil

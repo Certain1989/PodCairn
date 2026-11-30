@@ -135,7 +135,7 @@ func TestAcquisitionPrepublicationFaultAndKill(t *testing.T) {
 						}
 						data, e := os.ReadFile(filepath.Join(media, "Example", name))
 						catMust(t, e)
-						if hash != catalogueDigest(data) || bytes.Equal(data, raw) {
+						if hash != catalogueDigest(data) || !bytes.Equal(data, raw) {
 							t.Fatal("invalid final digest")
 						}
 					} else if len(entries) != 1 || hash != "" {

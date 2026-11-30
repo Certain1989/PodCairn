@@ -20,7 +20,7 @@ func TestPrivateRSSNative(t *testing.T) {
 	nativeIngestFixture(t, r, media, 1)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
-	raw, e := os.ReadFile("testdata/media/chapters-v4.mp3")
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
 	app := &App{Roots: r, DataDir: media, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}

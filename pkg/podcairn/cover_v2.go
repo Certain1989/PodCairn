@@ -145,7 +145,7 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	if !budget.attempt() {
 		return false, errBudget
 	}
-	resp, e := fetchURL(client, scope.image, time.Minute)
+	resp, e := fetchAncillary(ctx, r.catalogue, client, id, scope.image, time.Minute)
 	if e != nil {
 		return false, safeFetchFailure(e)
 	}

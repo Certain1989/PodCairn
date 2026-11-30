@@ -86,6 +86,14 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 	if e != nil {
 		return nil, "", FeedValidators{}, e
 	}
+	for i := range feed.Channel.Items {
+		item := &feed.Channel.Items[i]
+		if item.Enclosure.URL != "" && !validNewLocator(item.Enclosure.URL) {
+			if loc := companionURL(effective, item.Enclosure.URL); loc != "" {
+				item.Enclosure.URL = loc
+			}
+		}
+	}
 	return feed, effective, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil
 }
 
@@ -184,7 +192,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 		return errAcquisitionHeld
 	}
 	var control feedControl
-	var limited bool
+	var limited, scanned bool
 	if e = r.catalogue.read(ctx, func(conn *sql.Conn) error {
 		var e error
 		control, e = loadFeedControl(ctx, conn, id)
@@ -192,13 +200,20 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 			return e
 		}
 		limited, e = capacityLimited(ctx, conn, id)
-		return e
+		if e != nil {
+			return e
+		}
+		scanned = true
+		if r.catalogue.version >= 4 {
+			return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_scans WHERE podcast_id=?)`, id).Scan(&scanned)
+		}
+		return nil
 	}); e != nil {
 		return e
 	}
 	scope := feedScope{requested: p.FeedURL, effective: p.FeedURL, source: int64(p.SourceGeneration), generation: int64(p.Generation)}
 	var sent FeedValidators
-	if !limited && control.current(scope) && control.accepted(scope) {
+	if scanned && !limited && control.current(scope) && control.accepted(scope) {
 		sent = FeedValidators{ETag: control.etag, LastModified: control.lastModified}
 	}
 	episode, e := scheduledRequalification(ctx, r.catalogue, id, time.Now())
@@ -625,11 +640,11 @@ func (s *legacyScheduler) hasQueued() bool {
 // A failed episode advances the ordinal cursor and backs off its podcast;
 // it cannot permanently block newer eligible episodes. The next pass wraps.
 type nativeMediaPass struct {
-	ids                             []string
-	pos                             int
-	progress                        bool
-	blocked, coverDone, inventoried map[string]bool
-	budget                          *passBudget
+	ids                                            []string
+	pos                                            int
+	progress                                       bool
+	blocked, coverDone, inventoried, companionDone map[string]bool
+	budget                                         *passBudget
 }
 
 func (s *legacyScheduler) startMediaV2(budget *passBudget) *nativeMediaPass {
@@ -645,7 +660,7 @@ func (s *legacyScheduler) startMediaV2(budget *passBudget) *nativeMediaPass {
 	ids = append(append([]string(nil), ids[i:]...), ids[:i]...)
 	// Rotate each pass even when resource pressure prevents any success.
 	s.mediaRound = (i + 1) % len(ids)
-	return &nativeMediaPass{ids: ids, budget: budget, blocked: map[string]bool{}, coverDone: map[string]bool{}, inventoried: map[string]bool{}}
+	return &nativeMediaPass{ids: ids, budget: budget, blocked: map[string]bool{}, coverDone: map[string]bool{}, inventoried: map[string]bool{}, companionDone: map[string]bool{}}
 }
 
 // One ready podcast per turn, keeping the same pass budget and round state
@@ -687,6 +702,16 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 				s.clearRetry(id, "cover")
 			}
 		}
+		if !p.companionDone[id] {
+			done, err := acquireCompanion(s.ctx, r, scopedClient(s.ctx, s.app.Client, p.budget), id, p.budget)
+			if err != nil {
+				slog.Warn("companion acquisition incomplete", "reason", failureReason(err), "podcast", publicID(id))
+			}
+			p.companionDone[id] = done || err != nil
+			if !done && err == nil {
+				p.progress = true
+			}
+		}
 		if s.retryBlocked(id, "media", s.retryNow()) {
 			p.blocked[id] = true
 			return false
@@ -696,8 +721,8 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 		if errors.Is(e, sql.ErrNoRows) {
 			s.clearRetry(id, "media")
 			delete(s.mediaAfter, id)
-			p.blocked[id] = true
-			if p.coverDone[id] {
+			p.blocked[id] = p.companionDone[id]
+			if p.coverDone[id] && p.companionDone[id] {
 				delete(s.mediaReady, id)
 			}
 			return false
@@ -984,7 +1009,13 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
 			if e != nil {
 				return e
 			}
-			if exact != name {
+			protected := false
+			if r.catalogue.version >= 4 && owner.Valid {
+				if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=?)`, owner.String).Scan(&protected); e != nil {
+					return e
+				}
+			}
+			if exact != name || protected {
 				if _, e = tx.ExecContext(ctx, `INSERT INTO folder_aliases(claim_key,exact_name) VALUES(?,?) ON CONFLICT DO NOTHING`, key, name); e != nil {
 					return e
 				}

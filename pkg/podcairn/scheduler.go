@@ -697,6 +697,11 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 		if continuationDue {
 			continuationDue = false
 			s.deletionPass()
+			if ids, err := dueCompanionPodcasts(s.ctx, s.app.Roots.catalogue, time.Now()); err == nil {
+				for _, id := range ids {
+					s.mediaReady[id] = true
+				}
+			}
 			if len(s.mediaReady) != 0 {
 				s.mediaDue = true
 			}

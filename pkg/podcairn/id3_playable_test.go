@@ -38,8 +38,6 @@ func decodedPCM(t *testing.T, path string) []byte {
 	return mediaTool(t, "ffmpeg", "-v", "error", "-xerror", "-i", path, "-map", "0:a:0", "-f", "s16le", "-acodec", "pcm_s16le", "-")
 }
 func TestPlayableMP3Native(t *testing.T) {
-	plain, e := os.ReadFile("testdata/media/plain.mp3")
-	catMust(t, e)
 	for _, tc := range []struct {
 		name          string
 		chapters, art bool
@@ -57,13 +55,17 @@ func TestPlayableMP3Native(t *testing.T) {
 			catMust(t, e)
 			catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
 			var name, finalHash, rawHash, phase string
+			var protected bool
 			catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
-				return c.QueryRowContext(ctx, `SELECT p.exact_name,e.final_sha256,e.raw_sha256,e.phase FROM episodes e JOIN path_claims p ON p.episode_id=e.episode_id WHERE e.episode_id=?`, j.id).Scan(&name, &finalHash, &rawHash, &phase)
+				return c.QueryRowContext(ctx, `SELECT p.exact_name,e.final_sha256,e.raw_sha256,e.phase,EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=e.episode_id) FROM episodes e JOIN path_claims p ON p.episode_id=e.episode_id WHERE e.episode_id=?`, j.id).Scan(&name, &finalHash, &rawHash, &phase, &protected)
 			}))
 			out := filepath.Join(media, j.folder, name)
+			if protected {
+				out = filepath.Join(media, archivePrivate, protectedFolder(j.podcast), name)
+			}
 			final, e := os.ReadFile(out)
 			catMust(t, e)
-			if phase != "archived" || rawHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || !bytes.HasSuffix(final, plain) || bytes.Contains(final, []byte("SyntheticArtworkCredential123")) {
+			if phase != "archived" || rawHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || !bytes.Equal(final, raw) || !protected && bytes.Contains(final, []byte("SyntheticArtworkCredential123")) {
 				t.Fatal("publication, MPEG payload or privacy mismatch")
 			}
 			catalogueCount(t, r.catalogue, "intents", 0)

@@ -443,8 +443,10 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 	}
 	if version >= 4 {
 		checks = append(checks,
-			`SELECT EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id WHERE e.phase='archived' AND (substr(n.exact_name,-length(e.format)-1)!='.'||e.format OR NOT ((e.format='mp3' AND e.tag_status='verified') OR (e.format IN ('m4a','m4b','mp4','flac','ogg','opus') AND e.tag_status='passthrough' AND e.raw_sha256=e.final_sha256))))`,
-			`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.prepared_format IS NOT NULL AND (i.prepared_format IS NOT e.format OR i.prepared_tag_status IS NOT e.tag_status))`,
+			`SELECT EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id WHERE e.phase='archived' AND (substr(n.exact_name,-length(e.format)-1)!='.'||e.format OR NOT ((e.format='mp3' AND e.tag_status='verified') OR (e.format IS NOT NULL AND e.tag_status='passthrough' AND e.raw_sha256=e.final_sha256))))`,
+			`SELECT EXISTS(SELECT 1 FROM companion_assets a JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id!=e.podcast_id) OR EXISTS(SELECT 1 FROM companion_assets a JOIN companion_assets p ON p.asset_id=a.parent_id WHERE a.podcast_id!=p.podcast_id OR a.episode_id IS NOT p.episode_id OR p.kind!='chapters' OR a.kind!='chapter-art') OR EXISTS(SELECT 1 FROM companion_assets WHERE (kind='chapter-art')!=(parent_id IS NOT NULL))`,
+			`SELECT EXISTS(SELECT 1 FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN path_claims n ON n.episode_id=e.episode_id WHERE n.reason IS NOT 'owned' OR e.phase NOT IN ('prepared','archived') OR (e.phase='archived' AND e.tag_status!='passthrough') OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id AND NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id)))`,
+			`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.prepared_format IS NOT NULL AND (i.prepared_format IS NOT e.format OR (i.prepared_tag_status IS NOT e.tag_status AND NOT (e.format='mp3' AND e.tag_status='verified' AND i.prepared_tag_status='passthrough' AND i.repair_mode IN ('missing-replacement','damaged-replacement') AND i.phase!='published_cleanup'))))`,
 			`SELECT EXISTS(SELECT 1 FROM artwork_intents i JOIN path_claims p ON p.podcast_id=i.podcast_id AND p.claim_key=i.claim_key LEFT JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE p.reason!='sidecar' OR p.exact_name!='cover.jpg' OR (i.phase='published_cleanup' AND (a.sha256 IS NOT i.sha256 OR a.size IS NOT i.size)) OR (i.phase!='published_cleanup' AND a.sha256 IS NOT NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=i.podcast_id))`,
 			`SELECT EXISTS(SELECT 1 FROM rss_grants GROUP BY podcast_id HAVING count(*)>8) OR (SELECT count(*) FROM rss_grants)>128`,
 			`SELECT EXISTS(SELECT 1 FROM capacity_revalidations v JOIN episodes e ON e.episode_id=v.episode_id WHERE e.podcast_id!=v.podcast_id)`,
@@ -547,7 +549,25 @@ func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID 
 	if bad || rows.Err() != nil || closeErr != nil {
 		return errCatalogue
 	}
-	return checkCatalogueInvariants(ctx, conn)
+	if err := checkCatalogueInvariants(ctx, conn); err != nil {
+		return err
+	}
+	if full && version >= 4 {
+		rows, e := conn.QueryContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE state='retained'`)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var b []byte
+			var h string
+			if e = rows.Scan(&b, &h); e != nil || catalogueDigest(b) != h {
+				return errCatalogue
+			}
+		}
+		return rows.Err()
+	}
+	return nil
 }
 
 // Classification never lets an unsupported repair fall through to acquiring

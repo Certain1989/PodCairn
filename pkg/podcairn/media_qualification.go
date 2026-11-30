@@ -3,6 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -25,6 +26,8 @@ const (
 	mediaOgg     mediaFamily = "ogg"
 	mediaOpus    mediaFamily = "opus"
 	mediaVorbis  mediaFamily = "vorbis"
+	mediaWAV     mediaFamily = "wav"
+	mediaAAC     mediaFamily = "aac"
 )
 
 // Qualified media is returned only after the final bytes have been inspected
@@ -34,6 +37,7 @@ type qualifiedMedia struct {
 	extension string
 	format    string
 	tagStatus string
+	protected bool
 }
 
 func declaredMediaType(h http.Header) (mediaFamily, error) {
@@ -66,6 +70,10 @@ func declaredMediaType(h http.Header) (mediaFamily, error) {
 		return mediaOpus, nil
 	case "audio/vorbis":
 		return mediaVorbis, nil
+	case "audio/wav", "audio/wave", "audio/x-wav", "audio/vnd.wave":
+		return mediaWAV, nil
+	case "audio/aac", "audio/aacp", "audio/x-aac":
+		return mediaAAC, nil
 	default:
 		return mediaGeneric, errMediaType
 	}
@@ -90,27 +98,31 @@ func mediaResponseDeclaration(resp *http.Response) (mediaFamily, error) {
 func mediaForFormat(format string) qualifiedMedia {
 	switch format {
 	case "mp3":
-		return qualifiedMedia{mediaMP3, ".mp3", "mp3", "verified"}
+		return qualifiedMedia{family: mediaMP3, extension: ".mp3", format: "mp3", tagStatus: "passthrough"}
 	case "m4a", "m4b", "mp4":
-		return qualifiedMedia{mediaMP4, "." + format, format, "passthrough"}
+		return qualifiedMedia{family: mediaMP4, extension: "." + format, format: format, tagStatus: "passthrough"}
 	case "flac":
-		return qualifiedMedia{mediaFLAC, ".flac", "flac", "passthrough"}
+		return qualifiedMedia{family: mediaFLAC, extension: ".flac", format: "flac", tagStatus: "passthrough"}
 	case "ogg":
-		return qualifiedMedia{mediaVorbis, ".ogg", "ogg", "passthrough"}
+		return qualifiedMedia{family: mediaVorbis, extension: ".ogg", format: "ogg", tagStatus: "passthrough"}
 	case "opus":
-		return qualifiedMedia{mediaOpus, ".opus", "opus", "passthrough"}
+		return qualifiedMedia{family: mediaOpus, extension: ".opus", format: "opus", tagStatus: "passthrough"}
+	case "wav":
+		return qualifiedMedia{family: mediaWAV, extension: ".wav", format: "wav", tagStatus: "passthrough"}
+	case "aac":
+		return qualifiedMedia{family: mediaAAC, extension: ".aac", format: "aac", tagStatus: "passthrough"}
 	default:
 		return qualifiedMedia{}
 	}
 }
 func validQualifiedMedia(format, tag, name string) bool {
 	q := mediaForFormat(format)
-	return q.format != "" && q.tagStatus == tag && filepath.Ext(name) == q.extension
+	return q.format != "" && (q.tagStatus == tag || format == "mp3" && tag == "verified") && filepath.Ext(name) == q.extension
 }
 func compatibleDeclaration(declared, actual mediaFamily) bool {
 	return declared == mediaGeneric || declared == actual || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus)
 }
-func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, declared mediaFamily, j catalogueJob, fault acquisitionFault) (qualifiedMedia, error) {
+func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declared mediaFamily, j catalogueJob) (qualifiedMedia, error) {
 	var h [12]byte
 	if size < 4 || size > maxEpisodeBytes {
 		return qualifiedMedia{}, errMediaHeld
@@ -165,17 +177,58 @@ func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, d
 			ext = hint
 		}
 		q = mediaForFormat(strings.TrimPrefix(ext, "."))
+	case n >= 12 && string(h[:4]) == "RIFF" && string(h[8:12]) == "WAVE":
+		if !compatibleDeclaration(declared, mediaWAV) {
+			return q, errMediaType
+		}
+		if e := inspectWAV(ctx, src, size, &j.meta); e != nil {
+			return q, e
+		}
+		q = mediaForFormat("wav")
+	case n >= 7 && h[0] == 0xff && h[1]&0xf6 == 0xf0:
+		if !compatibleDeclaration(declared, mediaAAC) {
+			return q, errMediaType
+		}
+		if e := inspectADTS(ctx, src, size); e != nil {
+			return q, e
+		}
+		q = mediaForFormat("aac")
 	default:
 		if !compatibleDeclaration(declared, mediaMP3) {
 			return q, errMediaType
 		}
-		if e := writeQualifiedMP3WithFault(ctx, dst, src, size, &j.meta, &j.ep, j.ordinal, j.publisher, fault); e != nil {
+		if e := inspectOriginalMP3(ctx, src, size, &j.meta); e != nil {
 			return q, e
 		}
 		q = mediaForFormat("mp3")
 	}
 	if j.reserved != "" && !validQualifiedMedia(q.format, q.tagStatus, j.reserved) {
 		return qualifiedMedia{}, errMediaHeld
+	}
+	return q, nil
+}
+
+func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, declared mediaFamily, j catalogueJob, fault acquisitionFault) (qualifiedMedia, error) {
+	// The historical writer is available only for legacy schemas or reconstruction
+	// of the exact digest of an already-normalized archive.
+	if j.legacyMP3 && (declared == mediaGeneric || declared == mediaMP3) {
+		if e := writeQualifiedMP3WithFault(ctx, dst, src, size, &j.meta, &j.ep, j.ordinal, j.publisher, fault); e != nil {
+			return qualifiedMedia{}, e
+		}
+		q := mediaForFormat("mp3")
+		q.tagStatus = "verified"
+		return q, nil
+	}
+	q, e := inspectCatalogueMedia(ctx, src, size, declared, j)
+	if errors.Is(e, errMediaHeld) && j.allowProtected && ctx.Err() == nil {
+		j.meta.retentionOnly = true
+		q, e = inspectCatalogueMedia(ctx, src, size, declared, j)
+		if e == nil {
+			q.protected = true
+		}
+	}
+	if e != nil {
+		return qualifiedMedia{}, e
 	}
 	if q.tagStatus == "passthrough" {
 		if e := tripAcquisition(fault, "before-tag-write"); e != nil {

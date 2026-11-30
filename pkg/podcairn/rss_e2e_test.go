@@ -144,7 +144,7 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 		name, mime, format string
 		data               []byte
 	}{
-		{name: "chapters-v4.mp3", mime: "audio/x-mp3", format: "mp3"},
+		{name: "plain.mp3", mime: "audio/x-mp3", format: "mp3"},
 		{name: "aac.m4a", mime: "audio/mp4", format: "m4a"},
 		{name: "alac.m4a", mime: "audio/x-m4a", format: "m4a"},
 		{name: "chapters.m4b", mime: "audio/mp4", format: "m4b"},

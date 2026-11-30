@@ -29,7 +29,7 @@ import (
 const rssGrantScopeSQL = `EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id) AND ` + rssArchiveScopeSQL
 const rssArchiveScopeSQL = `p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=p.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key))`
 const rssScopeSQL = rssGrantScopeSQL + ` AND NOT ` + mediaProtectionIncompleteSQL
-const rssEpisodeSQL = `e.phase='archived' AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.verification_status='verified' AND e.final_sha256 IS NOT NULL AND e.final_size>0 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))`
+const rssEpisodeSQL = `NOT EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=e.episode_id) AND e.phase='archived' AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.verification_status='verified' AND e.final_sha256 IS NOT NULL AND e.final_size>0 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))`
 
 // One complete feed fits in the bounded cache, even when it takes several
 // bounded requests to establish every digest after restart. Different files
@@ -163,7 +163,8 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	feed := len(p) == 4 && p[3] == "feed.xml"
 	cover := len(p) == 4 && p[3] == "cover.jpg"
 	media := len(p) == 5 && p[3] == "media" && rssID(p[4])
-	if !feed && !cover && !media {
+	asset := len(p) == 5 && p[3] == "asset" && len(p[4]) == 64 && strings.Trim(p[4], "0123456789abcdef") == ""
+	if !feed && !cover && !media && !asset {
 		http.NotFound(w, r)
 		return
 	}
@@ -210,6 +211,10 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	// repair/deletion. The open file pins the admitted inode, not a pathname.
 	if !d.authorize(w, ctx, p[2], user, secret) {
 		unlock()
+		return
+	}
+	if asset {
+		serveCompanion(ctx, d, w, r, p[2], p[4], unlock)
 		return
 	}
 	var item rssFile
@@ -306,6 +311,7 @@ type rssFile struct {
 	size                                           int64
 	ordinal                                        uint32
 	restricted                                     bool
+	tag                                            string
 }
 
 func rssMIME(format string) string {
@@ -316,6 +322,10 @@ func rssMIME(format string) string {
 		return "audio/mp4"
 	case "flac":
 		return "audio/flac"
+	case "wav":
+		return "audio/wav"
+	case "aac":
+		return "audio/aac"
 	case "ogg", "opus":
 		return "audio/ogg"
 	}
@@ -342,6 +352,7 @@ func (d *rssDelivery) episode(ctx context.Context, podcast, id string) (rssFile,
 		return f, errAcquisitionHeld
 	}
 	f.mime = rssMIME(format)
+	f.tag = tag
 	return f, nil
 }
 func (d *rssDelivery) cover(ctx context.Context, podcast string) (rssFile, error) {
@@ -510,10 +521,22 @@ type rssGUID struct {
 	Value     string `xml:",chardata"`
 }
 type rssItem struct {
-	Title     string       `xml:"title"`
-	GUID      rssGUID      `xml:"guid"`
-	Date      string       `xml:"pubDate,omitempty"`
-	Enclosure rssEnclosure `xml:"enclosure"`
+	Title       string         `xml:"title"`
+	GUID        rssGUID        `xml:"guid"`
+	Date        string         `xml:"pubDate,omitempty"`
+	Enclosure   rssEnclosure   `xml:"enclosure"`
+	Description string         `xml:"description,omitempty"`
+	Chapters    *rssAssetRef   `xml:"podcast:chapters,omitempty"`
+	Transcripts []rssAssetRef  `xml:"podcast:transcript,omitempty"`
+	Artwork     *rssAssetImage `xml:"itunes:image,omitempty"`
+}
+type rssAssetRef struct {
+	URL      string `xml:"url,attr"`
+	MIME     string `xml:"type,attr"`
+	Language string `xml:"language,attr,omitempty"`
+}
+type rssAssetImage struct {
+	Href string `xml:"href,attr"`
 }
 type rssImage struct {
 	URL   string `xml:"url"`
@@ -529,10 +552,11 @@ type rssChannel struct {
 	Items       []rssItem `xml:"item"`
 }
 type rssDocument struct {
-	XMLName xml.Name   `xml:"rss"`
-	Version string     `xml:"version,attr"`
-	ITunes  string     `xml:"xmlns:itunes,attr"`
-	Channel rssChannel `xml:"channel"`
+	XMLName   xml.Name   `xml:"rss"`
+	Version   string     `xml:"version,attr"`
+	ITunes    string     `xml:"xmlns:itunes,attr"`
+	PodcastNS string     `xml:"xmlns:podcast,attr,omitempty"`
+	Channel   rssChannel `xml:"channel"`
 }
 
 func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user, secret string) {
@@ -579,6 +603,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 				return errAcquisitionHeld
 			}
 			f.mime = rssMIME(format)
+			f.tag = tag
 			f.title = episodeLabel(&meta, &EpisodeEntry{Title: f.title})
 			files = append(files, f)
 		}
@@ -609,7 +634,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 	}
 	base := d.origin + "/archive/" + podcast
 	title := podcastLabel(&meta)
-	doc := rssDocument{Version: "2.0", ITunes: "http://www.itunes.com/dtds/podcast-1.0.dtd", Channel: rssChannel{Title: title, Link: base + "/feed.xml", Description: "Private podcast archive", Block: "Yes"}}
+	doc := rssDocument{Version: "2.0", PodcastNS: podcastNamespace, ITunes: "http://www.itunes.com/dtds/podcast-1.0.dtd", Channel: rssChannel{Title: title, Link: base + "/feed.xml", Description: "Private podcast archive", Block: "Yes"}}
 	if meta.MetadataContextRestricted {
 		doc.Channel.Description = "Private podcast archive. Media with unqualified historical metadata are withheld."
 	}
@@ -634,6 +659,17 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 				return
 			}
 		}
+	}
+	var show rssItem
+	if e = addCompanionRSS(ctx, d.roots, podcast, "", base, &show, &meta); e != nil {
+		http.Error(w, "archive companion qualification incomplete", 503)
+		return
+	}
+	if show.Description != "" && !meta.MetadataContextRestricted {
+		doc.Channel.Description = show.Description
+	}
+	if doc.Channel.Image == nil && show.Artwork != nil {
+		doc.Channel.Image = &rssImage{show.Artwork.Href, title, base + "/feed.xml"}
 	}
 	for _, item := range files {
 		if ctx.Err() != nil {
@@ -678,7 +714,12 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 		if t, e := time.Parse(time.RFC3339Nano, item.published); e == nil {
 			date = t.UTC().Format(time.RFC1123Z)
 		}
-		doc.Channel.Items = append(doc.Channel.Items, rssItem{Title: item.title, GUID: rssGUID{Value: "urn:podcairn:" + item.id}, Date: date, Enclosure: rssEnclosure{base + "/media/" + item.id, item.size, item.mime}})
+		entry := rssItem{Title: item.title, GUID: rssGUID{Value: "urn:podcairn:" + item.id}, Date: date, Enclosure: rssEnclosure{base + "/media/" + item.id, item.size, item.mime}}
+		if e = addCompanionRSS(ctx, d.roots, podcast, item.id, base, &entry, &meta); e != nil {
+			http.Error(w, "archive companion qualification incomplete", 503)
+			return
+		}
+		doc.Channel.Items = append(doc.Channel.Items, entry)
 	}
 	if ctx.Err() != nil {
 		http.Error(w, "archive feed verification incomplete", 503)

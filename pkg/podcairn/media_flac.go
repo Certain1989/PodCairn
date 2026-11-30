@@ -33,6 +33,7 @@ func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta)
 	p := passthroughMetadata{ctx: ctx, meta: meta}
 	var stream flacStreamInfo
 	var seeks []flacSeek
+	var cueEnd uint64
 	metadataEnd := int64(4)
 	var seen [128]bool
 	for blocks := 0; ; blocks++ {
@@ -121,8 +122,24 @@ func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta)
 			if e := p.flacPicture(data); e != nil {
 				return e
 			}
+		case 5:
+			if e := p.budget(n); e != nil {
+				return e
+			}
+			var e error
+			cueEnd, e = p.flacCueSheet(data, stream.total)
+			if e != nil {
+				return e
+			}
+		case 2:
+			if !meta.retentionOnly || n < 4 {
+				return errMediaHeld
+			}
+			if e := p.budget(n); e != nil {
+				return e
+			}
 		default:
-			return errMediaHeld // uninspected application/cuesheet/reserved blocks
+			return errMediaHeld // reserved metadata type
 		}
 		if header[0]&128 != 0 {
 			break
@@ -201,7 +218,7 @@ func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta)
 		}
 		frames++
 	}
-	if frames == 0 || stream.total != 0 && total != stream.total || seekIndex != len(seeks) {
+	if frames == 0 || stream.total != 0 && total != stream.total || seekIndex != len(seeks) || cueEnd != 0 && cueEnd != total {
 		return errMediaHeld
 	}
 	return p.validateChapters(total, uint64(stream.rate))

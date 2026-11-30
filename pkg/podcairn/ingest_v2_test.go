@@ -46,7 +46,7 @@ func TestCatalogueIngestQualifiedMP3(t *testing.T) {
 	}))
 	final, e := os.ReadFile(filepath.Join(media, "Example", name))
 	catMust(t, e)
-	if name != "2026-01-05-a-synthetic-episode.mp3" || phase != "archived" || rawHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || bytes.Equal(raw, final) {
+	if name != "2026-01-05-a-synthetic-episode.mp3" || phase != "archived" || rawHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || !bytes.Equal(raw, final) {
 		t.Fatal("invalid recorded publication")
 	}
 	catalogueCount(t, r.catalogue, "intents", 0)
@@ -74,7 +74,7 @@ func TestCatalogueAdvisoryLengthIsNotTransportLength(t *testing.T) {
 	}))
 	final, e := os.ReadFile(filepath.Join(media, "Example", name))
 	catMust(t, e)
-	if phase != "archived" || rawHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || bytes.Equal(raw, final) {
+	if phase != "archived" || rawHash != catalogueDigest(raw) || finalHash != catalogueDigest(final) || !bytes.Equal(raw, final) {
 		t.Fatal("invalid recorded publication")
 	}
 	catalogueCount(t, r.catalogue, "intents", 0)

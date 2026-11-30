@@ -23,7 +23,18 @@ func genericArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool
 	var e error
 	switch item.mime {
 	case "audio/mpeg":
-		allowed, e = genericMP3Proof(ctx, f, item)
+		if item.tag == "passthrough" {
+			e = inspectOriginalMP3(ctx, f.file, f.size, &PodcastMeta{})
+			allowed = e == nil
+		} else {
+			allowed, e = genericMP3Proof(ctx, f, item)
+		}
+	case "audio/wav":
+		e = inspectWAV(ctx, f.file, f.size, &PodcastMeta{})
+		allowed = e == nil
+	case "audio/aac":
+		e = inspectADTS(ctx, f.file, f.size)
+		allowed = e == nil
 	case "audio/flac":
 		e = inspectFLAC(ctx, f.file, f.size, &PodcastMeta{})
 		allowed = e == nil
@@ -43,7 +54,7 @@ func genericArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool
 	// Passthrough inspection does not distinguish every malformed structure
 	// from a read failure. Keep unqualified files excluded; propagate explicit
 	// operational errors so clients can retry.
-	if e != nil && item.mime != "audio/mpeg" && errors.Is(e, errMediaHeld) {
+	if e != nil && errors.Is(e, errMediaHeld) {
 		return false, nil
 	}
 	return allowed, e

@@ -19,6 +19,7 @@ type catalogueJob struct {
 	ordinal                                  uint32
 	meta                                     PodcastMeta
 	ep                                       EpisodeEntry
+	legacyMP3, allowProtected                bool
 }
 
 // Build a bounded complete redaction context. Never expose a partial context
@@ -118,6 +119,8 @@ func nextCatalogueJob(ctx context.Context, c *catalogue, podcast string) (catalo
 
 func nextCatalogueJobAfter(ctx context.Context, c *catalogue, podcast string, after uint32) (catalogueJob, error) {
 	var j catalogueJob
+	j.legacyMP3 = c.version < 4
+	j.allowProtected = c.version >= 4
 	e := c.read(ctx, func(conn *sql.Conn) error {
 		var pub string
 		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,coalesce(e.published,''),e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=? AND e.phase='pending' AND `+locatorEligibilitySQL(c.version, "e", "p")+` AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND ((SELECT user_version FROM pragma_user_version)>=4 OR (p.metadata_history_unknown=0 AND p.index_history_unknown=0)) AND NOT `+mediaProtectionIncompleteSQL+` AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1)) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND e.ordinal>? ORDER BY e.ordinal LIMIT 1`, podcast, after).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved); e != nil {
@@ -358,7 +361,7 @@ const mediaProtectionArmed = "media-protection-armed"
 const mediaProtectionHold = "media-protection-incomplete"
 const mediaProtectionRetained = "media-protection-retained"
 const mediaProtectionStatesSQL = `('` + mediaProtectionArmed + `','` + mediaProtectionHold + `','` + mediaProtectionRetained + `')`
-const mediaProtectionIncompleteSQL = `EXISTS(SELECT 1 FROM intents mpi JOIN episodes mpe ON mpe.episode_id=mpi.episode_id WHERE mpe.podcast_id=p.podcast_id AND mpi.held_reason IN ` + mediaProtectionStatesSQL + `)`
+const mediaProtectionIncompleteSQL = `(p.held_reason IS 'ancillary-fetch' OR EXISTS(SELECT 1 FROM intents mpi JOIN episodes mpe ON mpe.episode_id=mpi.episode_id WHERE mpe.podcast_id=p.podcast_id AND mpi.held_reason IN ` + mediaProtectionStatesSQL + `))`
 
 func beginMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, id string, fault acquisitionFault) error {
 	return c.write(ctx, func(tx *sql.Tx) error {
@@ -388,6 +391,9 @@ func sealInterruptedMediaProtection(ctx context.Context, tx *sql.Tx, restored bo
 		return e
 	}
 	if version >= 4 {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO media_context_restrictions(podcast_id,reason) SELECT podcast_id,'interrupted-context' FROM podcasts WHERE held_reason='ancillary-fetch' ON CONFLICT(podcast_id) DO NOTHING; UPDATE podcasts SET held_reason=NULL WHERE held_reason='ancillary-fetch'`); e != nil {
+			return e
+		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO media_context_restrictions(podcast_id,reason) SELECT DISTINCT e.podcast_id,'interrupted-context' FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.held_reason=? ON CONFLICT(podcast_id) DO NOTHING`, mediaProtectionHold); e != nil {
 			return e
 		}
@@ -405,7 +411,7 @@ func sealInterruptedMediaProtection(ctx context.Context, tx *sql.Tx, restored bo
 func recoverMediaProtection(ctx context.Context, c *catalogue) error {
 	var pending bool
 	if e := c.read(ctx, func(conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE held_reason IN `+mediaProtectionStatesSQL+`)`).Scan(&pending)
+		return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE held_reason IN `+mediaProtectionStatesSQL+`) OR EXISTS(SELECT 1 FROM podcasts WHERE held_reason='ancillary-fetch')`).Scan(&pending)
 	}); e != nil || !pending {
 		return e
 	}

@@ -9,7 +9,7 @@ not a podcast player or listening-progress synchronizer. No external scheduler,
 database server or additional service is required for headless operation.
 
 - RSS and OPML subscriptions, periodic downloads and date/regex filters.
-- Readable podcast folders, dated episode filenames, MP3 tags and artwork.
+- Readable podcast folders, dated episode filenames, original publisher metadata and artwork.
 - Verification against recorded digests, explicit repair and deletion, and
   coherent offline backup and restore.
 - Optional authenticated browser management; headless local management.
@@ -133,10 +133,15 @@ media/
 ```
 
 Only collisions get numeric suffixes; the stable episode ID stays in the
-catalogue. New media supports qualified MP3, audio-only MP4 (M4A/M4B), FLAC and Ogg Vorbis/Opus. Unsupported formats are held, not
-silently treated as MP3. Default metadata filtering protects recognized
-credentials and URLs on a best-effort basis; it is not a detector of arbitrary
-unmarked secrets. Protect both the catalogue and any credential-bearing OPML.
+catalogue. New acquisitions preserve qualified publisher originals byte-for-byte,
+including MP3, audio-only MP4, FLAC, Ogg Vorbis/Opus, PCM WAV and ADTS AAC.
+Structurally qualified media with unsafe or unqualified metadata are retained
+once in a private owned directory instead of being silently rewritten or exposed.
+Unrecognized or malformed media are held. Publisher-declared chapter files,
+transcripts, artwork and notes are retained separately with their own digest and
+retry state. Default metadata filtering protects recognized credentials and URLs
+on a best-effort basis; it is not a detector of arbitrary unmarked secrets.
+Protect both the catalogue and any credential-bearing OPML.
 Mount consumer media read-only, independently masking `.podcairn-private`.
 
 Pause and unsubscribe retain media. Explicit permanent deletion removes verified

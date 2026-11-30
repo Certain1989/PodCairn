@@ -9,7 +9,7 @@ import (
 	"sort"
 )
 
-// Bounded nonfragmented ISO-BMFF audio profile. All non-media boxes are
+// Bounded self-contained ISO-BMFF audio profiles. All non-media boxes are
 // inspected in their parent context; unknown or encrypted/external layouts
 // fail closed. Validate the complete sample map against mdat, not just ftyp.
 type mp4Box struct {
@@ -21,17 +21,21 @@ type mp4Span struct {
 	chapter    bool
 }
 type mp4Inspector struct {
-	ctx              context.Context
-	meta             passthroughMetadata
-	count            int
-	duration         uint64
-	scale            uint32
-	chpl             bool
-	lastChapterStamp uint64
-	chapterStamps    []uint64
-	chapterRef       uint32
-	tracks           []mp4Track
-	spans            []mp4Span
+	ctx                               context.Context
+	meta                              passthroughMetadata
+	count                             int
+	duration                          uint64
+	scale                             uint32
+	chpl                              bool
+	lastChapterStamp                  uint64
+	chapterStamps                     []uint64
+	chapterRef                        uint32
+	tracks                            []mp4Track
+	spans                             []mp4Span
+	fragmented, indexed               bool
+	defaults                          fragmentDefaults
+	fragments                         []fragmentPoint
+	fragmentDuration, fragmentSamples uint64
 }
 type mp4Track struct {
 	id, scale        uint32
@@ -173,6 +177,17 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 				if e := p.movie(data); e != nil {
 					return "", e
 				}
+			case "moof":
+				if e := p.fragment(data, pos); e != nil {
+					return "", e
+				}
+			case "mfra":
+				if end != size {
+					return "", errMediaHeld
+				}
+				if e := p.fragmentIndex(data, int64(n)); e != nil {
+					return "", e
+				}
 			case "free", "skip", "wide":
 				if !mp4Zero(data) {
 					return "", errMediaHeld
@@ -186,7 +201,11 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	if !moov || brand == "" || len(mdats) == 0 {
 		return "", errMediaHeld
 	}
-	if e := p.validateTracks(f, mdats); e != nil {
+	validate := p.validateTracks
+	if p.fragmented {
+		validate = p.validateFragments
+	}
+	if e := validate(f, mdats); e != nil {
 		return "", e
 	}
 	if brand == "M4B " {
@@ -200,6 +219,11 @@ func (p *mp4Inspector) movie(b []byte) error {
 		return e
 	}
 	seen := map[string]bool{}
+	for _, a := range boxes {
+		if a.kind == "mvex" {
+			p.fragmented = true
+		}
+	}
 	for _, a := range boxes {
 		if seen[a.kind] && a.kind != "trak" {
 			return errMediaHeld
@@ -220,6 +244,10 @@ func (p *mp4Inspector) movie(b []byte) error {
 				return e
 			}
 			p.tracks = append(p.tracks, t)
+		case "mvex":
+			if e := p.fragmentDefaults(a.data); e != nil {
+				return e
+			}
 		case "udta":
 			if e := p.userData(a.data); e != nil {
 				return e
@@ -232,7 +260,7 @@ func (p *mp4Inspector) movie(b []byte) error {
 			return errMediaHeld
 		}
 	}
-	if !seen["mvhd"] || p.scale == 0 || p.duration == 0 || len(p.tracks) == 0 {
+	if !seen["mvhd"] || p.scale == 0 || p.duration == 0 && !p.fragmented || len(p.tracks) == 0 {
 		return errMediaHeld
 	}
 	return nil
@@ -371,7 +399,7 @@ func (p *mp4Inspector) media(b []byte, t *mp4Track) error {
 		switch a.kind {
 		case "mdhd":
 			t.scale, t.duration, e = mp4HeaderTime(a.data, false)
-			if e != nil || t.scale == 0 || t.duration == 0 {
+			if e != nil || t.scale == 0 || t.duration == 0 && !p.fragmented {
 				return errMediaHeld
 			}
 		case "hdlr":
@@ -471,6 +499,9 @@ func (p *mp4Inspector) sampleTable(b []byte, t *mp4Track) error {
 				return e
 			}
 		case "stts":
+			if p.fragmented && len(d) == 8 && mp4Full(d, 0) && mp4U32(d[4:]) == 0 {
+				continue
+			}
 			n, v, e := mp4Table(d, 8)
 			if e != nil {
 				return e
@@ -483,6 +514,9 @@ func (p *mp4Inspector) sampleTable(b []byte, t *mp4Track) error {
 				t.timings = append(t.timings, mp4Time{c, delta})
 			}
 		case "stsc":
+			if p.fragmented && len(d) == 8 && mp4Full(d, 0) && mp4U32(d[4:]) == 0 {
+				continue
+			}
 			n, v, e := mp4Table(d, 12)
 			if e != nil {
 				return e
@@ -501,6 +535,9 @@ func (p *mp4Inspector) sampleTable(b []byte, t *mp4Track) error {
 				return errMediaHeld
 			}
 			t.fixedSize, t.count = mp4U32(d[4:]), mp4U32(d[8:])
+			if t.count == 0 && p.fragmented && t.fixedSize == 0 && len(d) == 12 {
+				continue
+			}
 			if t.count == 0 || t.count > maxMP4Samples {
 				return errMediaHeld
 			}
@@ -519,6 +556,9 @@ func (p *mp4Inspector) sampleTable(b []byte, t *mp4Track) error {
 				return errMediaHeld
 			}
 		case "stco", "co64":
+			if p.fragmented && len(d) == 8 && mp4Full(d, 0) && mp4U32(d[4:]) == 0 {
+				continue
+			}
 			width := 4
 			if a.kind == "co64" {
 				width = 8
@@ -562,7 +602,7 @@ func (p *mp4Inspector) sampleTable(b []byte, t *mp4Track) error {
 			return errMediaHeld
 		}
 	}
-	if !seen["stsd"] || !seen["stts"] || !seen["stsc"] || !seen["stsz"] || len(t.chunks) == 0 || t.roll != seen["sbgp"] || t.roll && t.groupCount != uint64(t.count) {
+	if !seen["stsd"] || !seen["stts"] || !seen["stsc"] || !seen["stsz"] || !seen["stco"] && !seen["co64"] || len(t.chunks) == 0 && !p.fragmented || t.roll != seen["sbgp"] || t.roll && t.groupCount != uint64(t.count) {
 		return errMediaHeld
 	}
 	return nil
@@ -592,7 +632,7 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 	entryChannels := uint32(binary.BigEndian.Uint16(d[16:]))
 	entryDepth := uint32(binary.BigEndian.Uint16(d[18:]))
 	entryRate := mp4U32(d[24:])
-	if entryRate&65535 != 0 || entryRate>>16 != t.scale {
+	if entryRate&65535 != 0 || entryRate>>16 == 0 {
 		return errMediaHeld
 	}
 	children, e := p.boxes(d[28:])
@@ -610,17 +650,20 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 			config, ok := mp4AAC(c.data)
 			// ISO sample entries may use the conventional two-channel
 			// placeholder for AAC; the ASC defines the actual channels.
-			if a.kind != "mp4a" || !ok || config.rate != t.scale || entryChannels != config.channels && entryChannels != 2 || entryDepth != 16 {
+			if a.kind != "mp4a" || !ok || (config.rate != t.scale && config.coreRate != t.scale) || (entryRate>>16 != config.rate && entryRate>>16 != config.coreRate) || entryChannels != config.channels && entryChannels != 2 || entryDepth != 16 {
 				return errMediaHeld
 			}
 			t.codec, t.frameLimit = "aac", config.frames
+			if t.scale == config.coreRate && config.rate != config.coreRate {
+				t.frameLimit /= 2
+			}
 		case "alac":
 			if a.kind != "alac" || len(c.data) != 28 || !mp4Full(c.data, 0) {
 				return errMediaHeld
 			}
 			frames, depth := mp4U32(c.data[4:]), uint32(c.data[9])
 			// A bounded ALAC profile, including normal 4096-frame packets.
-			if frames == 0 || frames > 65536 || c.data[8] != 0 || depth != 16 && depth != 20 && depth != 24 && depth != 32 || entryDepth != depth && !(depth == 20 && entryDepth == 24) || c.data[12] == 0 || c.data[12] > 31 || uint32(c.data[13]) != entryChannels || mp4U32(c.data[24:]) != t.scale {
+			if frames == 0 || frames > 65536 || c.data[8] != 0 || depth != 16 && depth != 20 && depth != 24 && depth != 32 || entryDepth != depth && !(depth == 20 && entryDepth == 24) || c.data[12] == 0 || c.data[12] > 31 || uint32(c.data[13]) != entryChannels || mp4U32(c.data[24:]) != t.scale || entryRate>>16 != t.scale {
 				return errMediaHeld
 			}
 			t.codec, t.frameLimit, t.frameBytes = "alac", frames, mp4U32(c.data[16:])
@@ -660,7 +703,7 @@ func mp4Descriptor(b []byte, tag byte) (data, rest []byte, ok bool) {
 	return nil, nil, false
 }
 
-type aacConfiguration struct{ rate, channels, frames uint32 }
+type aacConfiguration struct{ rate, channels, frames, coreRate uint32 }
 type aacBits struct {
 	b   []byte
 	pos int
@@ -704,32 +747,62 @@ func mp4AAC(b []byte) (aacConfiguration, bool) {
 	r := aacBits{b: asc}
 	object, rate, channels := r.take(5), r.take(4), r.take(4)
 	rates := [...]uint32{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}
-	if object != 2 || rate >= uint32(len(rates)) || channels == 0 || channels > 7 {
+	if rate >= uint32(len(rates)) || channels == 0 || channels > 7 {
 		return config, false
 	}
-	config = aacConfiguration{rates[rate], channels, 1024}
+	config = aacConfiguration{rate: rates[rate], coreRate: rates[rate], channels: channels, frames: 1024}
 	if channels == 7 {
 		config.channels = 8
+	}
+	// Explicit SBR/PS AudioSpecificConfig: the base AAC-LC stream and
+	// extension output rates are both defined. No opaque extension data.
+	sbr, ps := object == 5 || object == 29, object == 29
+	if sbr {
+		ext := r.take(4)
+		if ext >= uint32(len(rates)) || rates[ext] != 2*config.coreRate {
+			return config, false
+		}
+		config.rate = rates[ext]
+		object = r.take(5)
+	}
+	if object != 2 {
+		return config, false
 	}
 	if r.take(1) == 1 {
 		config.frames = 960
 	}
-	// AAC-LC GASpecificConfig, without core-coder dependency or opaque extension.
 	if r.take(1) != 0 || r.take(1) != 0 {
 		return config, false
 	}
-	// Common backward-compatible SBR signalling explicitly saying SBR is
-	// absent is admissible; HE-AAC and unknown extension payloads are not.
-	if r.left() > 7 {
-		if r.take(11) != 0x2b7 || r.take(5) != 5 || r.take(1) != 0 {
+	if !sbr && r.left() > 7 {
+		if r.take(11) != 0x2b7 || r.take(5) != 5 {
 			return config, false
 		}
-		if r.left() > 7 {
-			if r.take(11) != 0x548 || r.take(1) != 0 {
+		sbr = r.take(1) == 1
+		if sbr {
+			ext := r.take(4)
+			if ext >= uint32(len(rates)) || rates[ext] != 2*config.coreRate {
 				return config, false
 			}
+			config.rate = rates[ext]
+		}
+		if r.left() > 7 {
+			if r.take(11) != 0x548 {
+				return config, false
+			}
+			ps = r.take(1) == 1
 		}
 	}
+	if ps {
+		if !sbr || channels != 1 {
+			return config, false
+		}
+		config.channels = 2
+	}
+	if sbr {
+		config.frames *= 2
+	}
+
 	return config, !r.bad && r.left() <= 7 && r.take(r.left()) == 0 && !r.bad
 }
 func (p *mp4Inspector) userData(b []byte) error {
@@ -820,7 +893,9 @@ func (p *mp4Inspector) items(b []byte) error {
 			switch name {
 			case "iTunSMPB", "iTunNORM", "replaygain_track_gain", "replaygain_track_peak", "replaygain_album_gain", "replaygain_album_peak":
 			default:
-				return errMediaHeld
+				if !p.meta.meta.retentionOnly {
+					return errMediaHeld
+				}
 			}
 			continue
 		}
@@ -858,7 +933,9 @@ func (p *mp4Inspector) items(b []byte) error {
 					return errMediaHeld
 				}
 			default:
-				return errMediaHeld
+				if !p.meta.meta.retentionOnly || len(d) > maxTagBytes {
+					return errMediaHeld
+				}
 			}
 		}
 	}
@@ -1079,6 +1156,9 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 			return errMediaHeld
 		}
 	}
+	return p.validateSpans(f, mdats)
+}
+func (p *mp4Inspector) validateSpans(f *os.File, mdats []mp4Span) error {
 	// Ensure every referenced byte is in an mdat, ranges never alias, and no
 	// unreferenced opaque payload remains (only bounded zero padding).
 	sort.Slice(p.spans, func(i, j int) bool { return p.spans[i].start < p.spans[j].start })

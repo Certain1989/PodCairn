@@ -46,7 +46,10 @@ func protectionRecoveryFixture(t *testing.T, repair bool) (*archiveRoots, Config
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feed))
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
-	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
+	// First original carries qualified descriptive metadata, unlike the
+	// second metadata-free input. Lost history must still exclude the first.
+	retainedRaw := chapterTestTag(4, 0, chapterTestFrame(4, "TIT2", append([]byte{3}, []byte("Retained publisher title")...)), raw)
+	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(retainedRaw), j))
 	var retainedName string
 	catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
 		return c.QueryRowContext(ctx, `SELECT exact_name FROM path_claims WHERE episode_id=?`, j.id).Scan(&retainedName)

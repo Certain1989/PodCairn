@@ -14,7 +14,7 @@ A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store 
 
 - Subscribe to podcasts via RSS feed URL or OPML import
 - Automatic periodic feed refresh and episode download
-- Bounded MP3 tagging and inspected unchanged-byte audio formats; unqualified media held
+- Original-first inspected media, protected retention and independent publisher companion acquisition
 - Skip patterns: regex filters to skip rebroadcasts or unwanted episodes
 - Server-rendered web UI for managing subscriptions
 - OPML export for portability
@@ -230,23 +230,43 @@ Keep complete stopped backups of both mounts.
 
 ### Media qualification
 
-MP3: bounded ID3v2.2/2.3/2.4, canonical podcast tags, inspected chapters and TOCs,
-locally decoded/reencoded JPEG or PNG artwork; unchanged MPEG payload.
-Unsafe or uninspectable structures are held. Audio-only, nonfragmented MP4
-(AAC-LC or ALAC; `.m4a`, `.m4b`, `.mp4`), FLAC, single-stream Ogg Vorbis
-and Ogg Opus (mapping family 0) are inspected and archived without rewriting
-any bytes. Unsafe or opaque metadata is held, not removed from passthrough media.
-Unsupported codecs, video, encryption, external references, chained Ogg,
-unknown boxes/metadata and malformed/truncated framing are held. The parsers
-provide bounded structural checks, not full codec decoding. In particular,
-AAC/ALAC and Vorbis compressed audio payload internals are not decoded.
-Vorbis setup tables, packet modes and granule plausibility are checked.
-MP4 uses bounded AAC-LC configurations (without core dependency or SBR/PS),
-ALAC frame lengths up to 65,536 samples, and corroborated sample and chapter
-presentation timing. The supported version-zero audio sample entry requires
-a representable integral sample rate. Synthetic fixture PCM and chapter
-checks require FFmpeg/FFprobe in the dedicated CI qualification step; neither
-is a runtime dependency.
+Native acquisitions preserve the qualified original byte-for-byte. MP3 tags
+are not synthesized or canonicalized. Previously owned media are unchanged;
+the historical MP3 normalization algorithm remains available for exact repair
+of an older normalized baseline, not ordinary acquisition.
+
+| Format | Inspected variants |
+| --- | --- |
+| MPEG audio | MP3 with bounded ID3v2.2/2.3/2.4, chapters and TOCs |
+| Audio-only MP4 | AAC/ALAC, self-contained fragmented audio, bounded chapter structures |
+| FLAC | Native FLAC, Vorbis comments, pictures and bounded CUESHEET |
+| Ogg | Vorbis/Opus, supported multichannel mappings and sequential same-codec chains |
+| WAV | RIFF PCM and IEEE float |
+| Raw AAC | ADTS frames |
+
+Ordinary inspected embedded JPEG/PNG artwork and publisher notes remain in
+original media. Where structure is qualified but metadata cannot be safely
+exposed, the original is retained once under `.podcairn-private/owned-<id>`;
+its catalogue identity, digest, verification, exact repair and approved deletion
+remain available. Protected files are not advertised by private RSS and must
+not be visible to read-only media consumers. No automatic rewrite of originals
+is performed. Metadata or container variants not yet structurally understood
+can still be held; structural inspection is not full codec decoding. Video,
+encryption, external media references and malformed or truncated audio remain
+outside this path. FFmpeg and FFprobe are test tools, not runtime dependencies.
+
+Publisher-declared artwork, chapter JSON, chapter images, transcripts and notes
+are retained with hashes in the private SQLite catalogue (up to 5 MiB per asset,
+50,000 asset identities per podcast). Pending companion work retries separately
+from audio, with backoff; incomplete material is visible in integrity status.
+The original remains private; eligible RSS grants receive qualified local asset
+links, safe plain-text notes, and bounded image derivatives. Unqualified markup
+and unsafe chapter metadata remain private rather than being emitted as active
+content. Description links are not crawled. A unique audio alternate enclosure can
+be selected when no ordinary enclosure is declared; ambiguous alternatives
+remain unresolved rather than selecting a different edition arbitrarily.
+Both archive mounts are required for
+complete backup and restore, including these companion originals.
 
 An HTTP declaration or filename alone never qualifies media. Complete identity-encoded
 responses with recognized aliases or generic MIME are inspected; contradictory

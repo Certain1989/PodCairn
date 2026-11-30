@@ -14,9 +14,9 @@ import (
 // expectation. The cache is in memory, so a policy change or restart starts
 // from no evidence. Keep one full feed's evidence, independent of hash progress.
 type rssProofKey struct {
-	digest          rssDigestKey
-	mime, published string
-	ordinal         uint32
+	digest               rssDigestKey
+	mime, published, tag string
+	ordinal              uint32
 }
 
 type rssProofEvidence struct {
@@ -38,7 +38,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	if e := ctx.Err(); e != nil {
 		return false, e
 	}
-	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.mime, item.published, item.ordinal}
+	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.mime, item.published, item.tag, item.ordinal}
 	var before unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &before) != nil {
 		return false, errInspectionUncertain

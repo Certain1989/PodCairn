@@ -24,7 +24,7 @@ func TestMediaDeclaration(t *testing.T) {
 		{"Audio/X-MP3; charset=binary", mediaMP3, false}, {"audio/mpeg3", mediaMP3, false},
 		{"video/mp4", mediaMP4, false}, {"audio/x-m4a", mediaMP4, false}, {"audio/flac", mediaFLAC, false}, {"audio/x-flac", mediaFLAC, false},
 		{"application/ogg", mediaOgg, false}, {"audio/opus", mediaOpus, false}, {"audio/vorbis", mediaVorbis, false},
-		{"text/html", mediaGeneric, true}, {"audio/aac", mediaGeneric, true}, {"audio/mpeg, audio/flac", mediaGeneric, true},
+		{"text/html", mediaGeneric, true}, {"audio/aac", mediaAAC, false}, {"audio/mpeg, audio/flac", mediaGeneric, true},
 	} {
 		t.Run(tc.mime, func(t *testing.T) {
 			h := http.Header{}

@@ -30,6 +30,12 @@ func (p *passthroughMetadata) budget(n int) error {
 	return p.ctx.Err()
 }
 func (p *passthroughMetadata) text(s string) bool {
+	if p.meta.retentionOnly {
+		return utf8.ValidString(s) && len(s) <= maxMediaNoteBytes
+	}
+	if s == "" {
+		return true
+	}
 	return utf8.ValidString(s) && p.meta.metadataClassified && p.meta.descriptiveMetadata && publicText(p.meta, s, "") == s
 }
 func (p *passthroughMetadata) comment(key, value string) error {
@@ -57,7 +63,9 @@ func (p *passthroughMetadata) comment(key, value string) error {
 		return nil
 	case "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "DATE", "TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "DISCNUMBER", "DISCTOTAL", "TOTALDISCS", "GENRE", "COMPOSER", "PERFORMER", "COPYRIGHT", "LICENSE", "ENCODER", "ENCODED-BY", "PUBLISHER", "ORGANIZATION", "LANGUAGE", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK":
 	default:
-		return errMediaHeld
+		if !p.meta.retentionOnly {
+			return errMediaHeld
+		}
 	}
 	if !p.text(value) {
 		return errMediaHeld
@@ -169,11 +177,11 @@ func (p *passthroughMetadata) picture(mime string, data []byte, w, h int) error 
 	}
 	switch mime {
 	case "image/png":
-		if !metadataFreePNG(data) {
+		if !p.meta.retentionOnly && !p.metadataFreePNG(data) {
 			return errMediaHeld
 		}
 	case "image/jpeg":
-		if !metadataFreeJPEG(data) {
+		if !p.meta.retentionOnly && !p.metadataFreeJPEG(data) {
 			return errMediaHeld
 		}
 	default:
@@ -203,7 +211,7 @@ func (p *passthroughMetadata) picture(mime string, data []byte, w, h int) error 
 // Unknown ancillary chunks are not safe merely because an image decoder
 // ignores them. Restrict retained PNG to image-critical and fixed-size colour
 // information. Full decoding is still mandatory after this envelope check.
-func metadataFreePNG(b []byte) bool {
+func (p *passthroughMetadata) metadataFreePNG(b []byte) bool {
 	if !bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n")) {
 		return false
 	}
@@ -252,6 +260,38 @@ func metadataFreePNG(b []byte) bool {
 			if n != 32 {
 				return false
 			}
+		case "eXIf":
+			if !p.imageEXIF(data) {
+				return false
+			}
+		case "tEXt", "zTXt":
+			at := bytes.IndexByte(data, 0)
+			if at < 1 || at > 79 || !p.text(string(data[:at])) {
+				return false
+			}
+			v := data[at+1:]
+			if kind == "zTXt" {
+				if len(v) < 2 || v[0] != 0 {
+					return false
+				}
+				var ok bool
+				v, ok = boundedImageInflate(v[1:])
+				if !ok {
+					return false
+				}
+			}
+			if !p.imageText(string(v)) {
+				return false
+			}
+		case "iCCP":
+			at := bytes.IndexByte(data, 0)
+			if at < 1 || at > 79 || at+2 >= len(data) || data[at+1] != 0 || !p.text(string(data[:at])) {
+				return false
+			}
+			profile, ok := boundedImageInflate(data[at+2:])
+			if !ok || !p.imageICC(profile) {
+				return false
+			}
 		case "pHYs":
 			if n != 9 || data[8] > 1 {
 				return false
@@ -266,13 +306,15 @@ func metadataFreePNG(b []byte) bool {
 // Only image coding markers and a fixed, thumbnail-free JFIF/Adobe header.
 // Follow entropy-coded scans to the next marker, including stuffing/restarts;
 // reject appended data, comments, EXIF, ICC and other opaque APP segments.
-func metadataFreeJPEG(b []byte) bool {
+func (p *passthroughMetadata) metadataFreeJPEG(b []byte) bool {
 	if len(b) < 4 || b[0] != 0xff || b[1] != 0xd8 {
 		return false
 	}
 	b = b[2:]
 	scanned := false
 	count := 0
+	var icc [][]byte
+	var iccSize int
 	for len(b) >= 2 {
 		count++
 		if count > maxID3Frames || b[0] != 0xff {
@@ -284,6 +326,16 @@ func metadataFreeJPEG(b []byte) bool {
 		m := b[1]
 		b = b[2:]
 		if m == 0xd9 {
+			if len(icc) > 0 {
+				for _, part := range icc {
+					if len(part) == 0 {
+						return false
+					}
+				}
+				if !p.imageICC(bytes.Join(icc, nil)) {
+					return false
+				}
+			}
 			return scanned && len(b) == 0
 		}
 		if len(b) < 2 {
@@ -298,6 +350,33 @@ func metadataFreeJPEG(b []byte) bool {
 		switch m {
 		case 0xe0:
 			if len(d) != 14 || !bytes.HasPrefix(d, []byte("JFIF\x00")) || d[12] != 0 || d[13] != 0 {
+				return false
+			}
+		case 0xe1:
+			if !bytes.HasPrefix(d, []byte("Exif\x00\x00")) || !p.imageEXIF(d[6:]) {
+				return false
+			}
+		case 0xe2:
+			if len(d) < 15 || !bytes.HasPrefix(d, []byte("ICC_PROFILE\x00")) {
+				return false
+			}
+			idx, total := int(d[12]), int(d[13])
+			if idx < 1 || idx > total || total > 64 {
+				return false
+			}
+			if icc == nil {
+				icc = make([][]byte, total)
+			}
+			if len(icc) != total || icc[idx-1] != nil {
+				return false
+			}
+			icc[idx-1] = d[14:]
+			iccSize += len(d) - 14
+			if iccSize > 2<<20 {
+				return false
+			}
+		case 0xfe:
+			if !p.imageText(string(d)) {
 				return false
 			}
 		case 0xee:

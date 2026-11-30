@@ -38,8 +38,13 @@ func oggCRC(data []byte) uint32 {
 // Validate the Opus packet envelope (RFC 6716 section 3). This does not
 // decode the compressed frames. Opaque nonzero padding is not admitted.
 func opusPacketSamples(packet []byte) (uint64, bool) {
+	samples, _, ok := opusStreamPacket(packet, false)
+	return samples, ok
+}
+
+func opusStreamPacket(packet []byte, selfDelimited bool) (uint64, int, bool) {
 	if len(packet) == 0 {
-		return 0, false
+		return 0, 0, false
 	}
 	toc := packet[0]
 	b := packet[1:]
@@ -53,6 +58,7 @@ func opusPacketSamples(packet []byte) (uint64, bool) {
 	default:
 		samples = [...]uint64{120, 240, 480, 960}[config%4]
 	}
+	padding := 0
 	count := 1
 	vbr := false
 	switch toc & 3 {
@@ -62,17 +68,17 @@ func opusPacketSamples(packet []byte) (uint64, bool) {
 		count, vbr = 2, true
 	case 3:
 		if len(b) == 0 {
-			return 0, false
+			return 0, 0, false
 		}
 		control := b[0]
 		b = b[1:]
 		count = int(control & 63)
 		vbr = control&128 != 0
 		if control&64 != 0 {
-			padding := 0
+			padding = 0
 			for {
 				if len(b) == 0 {
-					return 0, false
+					return 0, 0, false
 				}
 				n := int(b[0])
 				b = b[1:]
@@ -82,50 +88,83 @@ func opusPacketSamples(packet []byte) (uint64, bool) {
 					padding += n
 				}
 				if padding > len(b) {
-					return 0, false
+					return 0, 0, false
 				}
 				if n != 255 {
 					break
 				}
 			}
-			if len(bytes.Trim(b[len(b)-padding:], "\x00")) != 0 {
-				return 0, false
-			}
-			b = b[:len(b)-padding]
+
 		}
 	}
 	if count == 0 || samples*uint64(count) > 5760 {
-		return 0, false
+		return 0, 0, false
 	}
-	if !vbr {
-		if len(b)%count != 0 || len(b)/count > 1275 {
+	total := 0
+	readLen := func() (int, bool) {
+		if len(b) == 0 {
 			return 0, false
 		}
-	} else {
-		total := 0
-		for range count - 1 {
+		n := int(b[0])
+		b = b[1:]
+		if n >= 252 {
 			if len(b) == 0 {
 				return 0, false
 			}
-			n := int(b[0])
+			n += 4 * int(b[0])
 			b = b[1:]
-			if n >= 252 {
-				if len(b) == 0 {
-					return 0, false
-				}
-				n += 4 * int(b[0])
-				b = b[1:]
+		}
+		return n, n <= 1275
+	}
+	if vbr {
+		for range count - 1 {
+			n, ok := readLen()
+			if !ok {
+				return 0, 0, false
 			}
 			total += n
-			if total > len(b) {
-				return 0, false
-			}
-		}
-		if len(b)-total > 1275 {
-			return 0, false
 		}
 	}
-	return samples * uint64(count), true
+	if selfDelimited {
+		n, ok := readLen()
+		if !ok {
+			return 0, 0, false
+		}
+		if vbr {
+			total += n
+		} else {
+			total = n * count
+		}
+	} else {
+		if len(b) < padding+total {
+			return 0, 0, false
+		}
+		if vbr {
+			if len(b)-padding-total > 1275 {
+				return 0, 0, false
+			}
+		} else if (len(b)-padding)%count != 0 || (len(b)-padding)/count > 1275 {
+			return 0, 0, false
+		}
+		total = len(b) - padding
+	}
+	if total+padding > len(b) || len(bytes.Trim(b[total:total+padding], "\x00")) != 0 {
+		return 0, 0, false
+	}
+	return samples * uint64(count), len(packet) - len(b) + total + padding, true
+}
+
+func opusMultiSamples(packet []byte, streams int) (uint64, bool) {
+	var samples uint64
+	for i := 0; i < streams; i++ {
+		n, used, ok := opusStreamPacket(packet, i < streams-1)
+		if !ok || i > 0 && n != samples || used <= 0 || used > len(packet) {
+			return 0, false
+		}
+		samples = n
+		packet = packet[used:]
+	}
+	return samples, len(packet) == 0
 }
 
 // Qualify a single, non-chained audio logical stream. Validate every page,
@@ -139,6 +178,10 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	p := passthroughMetadata{ctx: ctx, meta: meta}
 	var family mediaFamily
 	var serial, seq uint32
+	seenSerial := map[uint32]bool{}
+	var chainFamily mediaFamily
+	var streams int
+	streamPages := 0
 	var lastGranule uint64
 	var preskip uint16
 	var vorbis *vorbisSetup
@@ -156,10 +199,34 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 		if ctx.Err() != nil {
 			return mediaGeneric, ctx.Err()
 		}
-		if eos || pageCount >= 4_000_000 || size-pos < 27 {
+		if pageCount >= 4_000_000 || size-pos < 27 {
 			return mediaGeneric, errMediaHeld
 		}
+		if eos {
+			duration := lastGranule
+			if family == mediaOpus {
+				duration -= uint64(preskip)
+			}
+			if e := p.validateChapters(duration, sampleRate); e != nil {
+				return mediaGeneric, e
+			}
+			chainFamily = family
+			streamPages = 0
+			packets = 0
+			audioPackets = 0
+			lastGranule = 0
+			preskip = 0
+			vorbis = nil
+			channels = 0
+			sampleRate = 0
+			small = 0
+			large = 0
+			continued = false
+			eos = false
+			p.chapters = nil
+		}
 		pageCount++
+		streamPages++
 		h := page[:27]
 		if _, e := io.ReadFull(r, h); e != nil || string(h[:4]) != "OggS" || h[4] != 0 || h[5]&^byte(7) != 0 {
 			return mediaGeneric, errMediaHeld
@@ -173,7 +240,11 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 		if n == 0 {
 			return mediaGeneric, errMediaHeld
 		}
-		if pageCount == 1 {
+		if streamPages == 1 {
+			if seenSerial[s] || len(seenSerial) >= maxID3Frames {
+				return mediaGeneric, errMediaHeld
+			}
+			seenSerial[s] = true
 			serial = s
 			if number != 0 || flags != 2 || granule != 0 {
 				return mediaGeneric, errMediaHeld
@@ -228,9 +299,32 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			case 0:
 				switch {
 				case bytes.HasPrefix(packet, []byte("OpusHead")):
-					// Mapping family 0 is the ordinary mono/stereo Opus profile. Other
-					// mappings require separately qualified multichannel semantics.
-					if len(packet) != 19 || packet[8] != 1 || packet[9] == 0 || packet[9] > 2 || packet[18] != 0 {
+					if len(packet) < 19 || packet[8] != 1 || packet[9] == 0 {
+						return mediaGeneric, errMediaHeld
+					}
+					ch := int(packet[9])
+					streams = 1
+					if packet[18] == 0 {
+						if len(packet) != 19 || ch > 2 {
+							return mediaGeneric, errMediaHeld
+						}
+					} else if packet[18] == 1 {
+						if ch > 8 || len(packet) != 21+ch {
+							return mediaGeneric, errMediaHeld
+						}
+						streams = int(packet[19])
+						coupled := int(packet[20])
+						if streams < 1 || coupled > streams || streams+coupled != ch {
+							return mediaGeneric, errMediaHeld
+						}
+						seen := map[byte]bool{}
+						for _, mapping := range packet[21:] {
+							if int(mapping) >= ch || seen[mapping] {
+								return mediaGeneric, errMediaHeld
+							}
+							seen[mapping] = true
+						}
+					} else {
 						return mediaGeneric, errMediaHeld
 					}
 					family = mediaOpus
@@ -248,6 +342,9 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					return mediaGeneric, errMediaHeld
 				}
 			case 1:
+				if chainFamily != mediaGeneric && chainFamily != family {
+					return mediaGeneric, errMediaHeld
+				}
 				var rest []byte
 				var e error
 				if family == mediaOpus {
@@ -285,7 +382,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 						return mediaGeneric, errMediaHeld
 					}
 					if family == mediaOpus {
-						samples, ok := opusPacketSamples(packet)
+						samples, ok := opusMultiSamples(packet, streams)
 						if !ok {
 							return mediaGeneric, errMediaHeld
 						}
@@ -303,7 +400,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			packets++
 			packet = packet[:0]
 		}
-		if pageCount == 1 && (packets != 1 || continued) {
+		if streamPages == 1 && (packets != 1 || continued) {
 			return mediaGeneric, errMediaHeld
 		}
 		if completed == 0 {

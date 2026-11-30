@@ -159,6 +159,7 @@ func insertFeedObservationBounded(ctx context.Context, tx *sql.Tx, podcast, epis
 			// item; all locators are protected separately before commit.
 			v.Description = ""
 			v.ITunesImage.Href = ""
+			v.CompanionJSON = ""
 			item = v
 		}
 	}
@@ -351,7 +352,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 	lm := usableLastModified(scope.validators.LastModified, scope.requested)
 	if create == nil {
 		var before feedControl
-		var limited bool
+		var limited, scanned bool
 		e = c.read(ctx, func(conn *sql.Conn) error {
 			var e error
 			before, e = loadFeedControl(ctx, conn, podcast)
@@ -359,7 +360,14 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				return e
 			}
 			limited, e = capacityLimited(ctx, conn, podcast)
-			return e
+			if e != nil {
+				return e
+			}
+			scanned = true
+			if c.version >= 4 {
+				return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_scans WHERE podcast_id=?)`, podcast).Scan(&scanned)
+			}
+			return nil
 		})
 		if e != nil {
 			return e
@@ -367,7 +375,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		if !before.current(scope) {
 			return errAcquisitionHeld
 		}
-		if !limited && before.accepted(scope) && before.hash == hash {
+		if scanned && !limited && before.accepted(scope) && before.hash == hash {
 			if e = reconcileQuietIdentity(ctx, c, podcast, scope, groups); e != nil {
 				return e
 			}
@@ -415,6 +423,13 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 			return e
 		}
 		lastDate, _ := time.Parse(time.RFC3339Nano, latest)
+		var companions *companionBatch
+		if c.version >= 4 {
+			companions, e = newCompanionBatch(ctx, tx, podcast)
+			if e != nil {
+				return e
+			}
+		}
 		var newItems []catalogueObservation
 		budget := &observationBudget{}
 		var deferred []func() error
@@ -447,6 +462,11 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 						return e
 					}
 					continue
+				}
+				if c.version >= 4 {
+					if e = recordEpisodeCompanions(ctx, tx, companions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
+						return e
+					}
 				}
 				// A fresh singleton must independently corroborate the immutable
 				// first identity before removing an earlier contradiction. An
@@ -612,6 +632,11 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 					return e
 				}
 			}
+			if c.version >= 4 {
+				if e = recordEpisodeCompanions(ctx, tx, companions, podcast, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
+					return e
+				}
+			}
 			p.next++
 		}
 		// Release proven records before reserving new evidence. Recount after
@@ -641,9 +666,37 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 			locators[item.GUID] = true
 			locators[item.Enclosure.URL] = true
 			locators[item.ITunesImage.Href] = true
+			if c.version >= 4 && item.AlternateOverflow {
+				if e = restrictMediaContext(ctx, tx, podcast, "locator-capacity"); e != nil {
+					return e
+				}
+			}
+			if item.AlternateJSON != "" {
+				var variants []RSSEnclosure
+				if e = json.Unmarshal([]byte(item.AlternateJSON), &variants); e != nil {
+					return errXMLBounds
+				}
+				for _, v := range variants {
+					locators[v.URL] = true
+					if loc := companionURL(scope.effective, v.URL); loc != "" {
+						locators[loc] = true
+					}
+				}
+			}
 		}
 		if e = retainPrivateLocators(ctx, tx, podcast, locators); e != nil {
 			return e
+		}
+		if c.version >= 4 {
+			if e = recordShowCompanions(ctx, tx, companions, podcast, p.source, p.generation+1, scope.effective, feed.Channel); e != nil {
+				return e
+			}
+			if e = retainPrivateLocators(ctx, tx, podcast, companions.locators); e != nil {
+				return e
+			}
+			if _, e = tx.ExecContext(ctx, `INSERT INTO companion_scans VALUES(?) ON CONFLICT DO NOTHING`, podcast); e != nil {
+				return e
+			}
 		}
 		image := feed.Channel.ImageURL()
 		unknown := p.metadataUnknown

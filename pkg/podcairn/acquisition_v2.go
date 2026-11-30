@@ -112,14 +112,21 @@ type acquisitionIntent struct {
 	stageID, rawID                                                                                      intentIdentity
 	size, source, generation                                                                            int64
 	currentSource, currentGeneration                                                                    int64
-	paused                                                                                              bool
+	paused, protected                                                                                   bool
 	podcastHold                                                                                         string
 }
 
 func loadAcquisitionIntent(ctx context.Context, c *catalogue, id string) (acquisitionIntent, error) {
 	var v acquisitionIntent
 	err := c.read(ctx, func(conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT i.txn_id,i.episode_id,e.podcast_id,p.folder_name,i.kind,i.phase,i.staged_basename,coalesce(i.final_name,''),coalesce(i.prepared_sha256,''),coalesce(i.raw_sha256,''),coalesce(i.prepared_format,''),coalesce(i.prepared_tag_status,''),coalesce(i.held_reason,''),e.phase,coalesce(i.stage_mount,''),coalesce(i.stage_device,''),coalesce(i.stage_inode,''),coalesce(i.raw_mount,''),coalesce(i.raw_device,''),coalesce(i.raw_inode,''),coalesce(i.prepared_size,0),i.source_generation,i.generation,p.source_generation,p.generation,p.paused,coalesce(p.held_reason,'') FROM intents i JOIN episodes e ON e.episode_id=i.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE i.txn_id=?`, id).Scan(&v.id, &v.episode, &v.podcast, &v.folder, &v.kind, &v.phase, &v.stage, &v.final, &v.hash, &v.raw, &v.format, &v.tag, &v.hold, &v.episodePhase, &v.stageID.mount, &v.stageID.device, &v.stageID.inode, &v.rawID.mount, &v.rawID.device, &v.rawID.inode, &v.size, &v.source, &v.generation, &v.currentSource, &v.currentGeneration, &v.paused, &v.podcastHold)
+		e := conn.QueryRowContext(ctx, `SELECT i.txn_id,i.episode_id,e.podcast_id,p.folder_name,i.kind,i.phase,i.staged_basename,coalesce(i.final_name,''),coalesce(i.prepared_sha256,''),coalesce(i.raw_sha256,''),coalesce(i.prepared_format,''),coalesce(i.prepared_tag_status,''),coalesce(i.held_reason,''),e.phase,coalesce(i.stage_mount,''),coalesce(i.stage_device,''),coalesce(i.stage_inode,''),coalesce(i.raw_mount,''),coalesce(i.raw_device,''),coalesce(i.raw_inode,''),coalesce(i.prepared_size,0),i.source_generation,i.generation,p.source_generation,p.generation,p.paused,coalesce(p.held_reason,'') FROM intents i JOIN episodes e ON e.episode_id=i.episode_id JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE i.txn_id=?`, id).Scan(&v.id, &v.episode, &v.podcast, &v.folder, &v.kind, &v.phase, &v.stage, &v.final, &v.hash, &v.raw, &v.format, &v.tag, &v.hold, &v.episodePhase, &v.stageID.mount, &v.stageID.device, &v.stageID.inode, &v.rawID.mount, &v.rawID.device, &v.rawID.inode, &v.size, &v.source, &v.generation, &v.currentSource, &v.currentGeneration, &v.paused, &v.podcastHold)
+		if e != nil {
+			return e
+		}
+		if c.version >= 4 {
+			return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=?)`, v.episode).Scan(&v.protected)
+		}
+		return nil
 	})
 	return v, err
 }
@@ -270,7 +277,9 @@ func prepareAcquisition(ctx context.Context, r *archiveRoots, id, name, raw stri
 	return prepareAcquisitionWithFault(ctx, r, id, name, raw, nil)
 }
 func prepareAcquisitionWithFault(ctx context.Context, r *archiveRoots, id, name, raw string, fault acquisitionFault) error {
-	return prepareQualifiedAcquisition(ctx, r, id, name, raw, mediaForFormat("mp3"), fault)
+	q := mediaForFormat("mp3")
+	q.tagStatus = "verified"
+	return prepareQualifiedAcquisition(ctx, r, id, name, raw, q, fault)
 }
 func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name, raw string, q qualifiedMedia, fault acquisitionFault) error {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
@@ -293,6 +302,19 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 	defer dir.Close()
 	if e = checkFinalNames(ctx, dir, name, false); e != nil {
 		return holdAcquisition(ctx, r.catalogue, v, "occupied-or-conflicting-name")
+	}
+	if q.protected {
+		if r.catalogue.version < 4 {
+			return errMediaHeld
+		}
+		private, e := protectedDirectory(ctx, r, v.podcast, true)
+		if e != nil {
+			return e
+		}
+		defer private.Close()
+		if e = checkFinalNames(ctx, private, name, false); e != nil {
+			return e
+		}
 	}
 	st, e := inspectIntentFile(r.staging, v.stage)
 	if e != nil || !st.matches(v.stageID) || st.links != 1 {
@@ -360,6 +382,11 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 				return e
 			}
 		}
+		if q.protected {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO protected_originals(episode_id) VALUES(?)`, v.episode); e != nil {
+				return e
+			}
+		}
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='prepared' WHERE episode_id=? AND phase='acquiring' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0 AND p.held_reason IS NULL)`, v.episode, v.source, v.generation)); e != nil {
 			return e
 		}
@@ -393,6 +420,11 @@ func abandonAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent) 
 		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='acquire' AND phase=? AND held_reason IS NULL`, v.id, v.phase)); e != nil {
 			return e
 		}
+		if v.protected {
+			if _, e := tx.ExecContext(ctx, `DELETE FROM protected_originals WHERE episode_id=?`, v.episode); e != nil {
+				return e
+			}
+		}
 		phase := "pending"
 		var reason any
 		if v.source != v.currentSource || v.generation != v.currentGeneration || v.paused {
@@ -422,7 +454,7 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 	if e = checkFolderName(ctx, r.media, v.folder); e != nil {
 		return holdAcquisition(ctx, r.catalogue, v, "folder-name-ambiguous")
 	}
-	dir, e := openChildDir(r.media, v.folder)
+	dir, e := acquisitionDirectory(ctx, r, v)
 	if e != nil {
 		return holdAcquisition(ctx, r.catalogue, v, "folder-unavailable")
 	}

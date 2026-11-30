@@ -74,6 +74,7 @@ type PodcastMeta struct {
 	privateMetadata     []string        // bounded, ephemeral redaction context; nil means unclassified
 	metadataClassified  bool
 	metadataAttempted   bool
+	retentionOnly       bool // structural inspection for protected original storage, never public qualification
 	Invalid             bool `json:"-"`
 }
 

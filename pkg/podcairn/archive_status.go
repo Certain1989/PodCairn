@@ -12,7 +12,7 @@ const verificationFreshness = 7 * 24 * time.Hour
 
 type archiveStatus struct {
 	Total, Owned, Eligible, SelectionSkipped, Verified, Unchecked, Stale, Pending, Missing, Damaged, Unreadable, Ambiguous, Held, Skipped int
-	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths                                                           int
+	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths, Protected, CompanionRetained, CompanionIncomplete        int
 	Bytes                                                                                                                                 int64
 	LastVerification                                                                                                                      time.Time
 	Health                                                                                                                                string
@@ -109,13 +109,19 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 			return a, e
 		}
 		a.Conflicts += compact
+		if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(state='retained'),0),coalesce(sum(state!='retained'),0)+(SELECT count(*) FROM companion_limits WHERE podcast_id=?) FROM companion_assets WHERE podcast_id=?`, id, id).Scan(&a.CompanionRetained, &a.CompanionIncomplete); e != nil {
+			return a, e
+		}
+		if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=? AND e.phase='archived'`, id).Scan(&a.Protected); e != nil {
+			return a, e
+		}
 	}
 	e = conn.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM path_claims WHERE podcast_id=? AND reason IN ('unknown','ambiguous'))+(SELECT count(*) FROM path_aliases WHERE podcast_id=? AND reason='nonportable-name')`, id, id).Scan(&a.UnknownPaths)
 	if e != nil {
 		return a, e
 	}
 	a.Health = "Unchecked"
-	if privacyHeld || a.Held+a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.Conflicts+a.UnknownPaths+a.IntentHeld+a.RepairPending+a.CleanupPending > 0 {
+	if privacyHeld || a.Held+a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.Conflicts+a.UnknownPaths+a.IntentHeld+a.RepairPending+a.CleanupPending+a.CompanionIncomplete > 0 {
 		a.Health = "Degraded"
 	} else if a.Owned > 0 && a.Verified == a.Owned && a.Pending == 0 && a.Preview == 0 {
 		a.Health = "Healthy"

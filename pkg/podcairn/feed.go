@@ -3,10 +3,12 @@ package podcairn
 import (
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -180,13 +182,17 @@ type RSSITunesImage struct {
 }
 
 type RSSItem struct {
-	Title          string         `xml:"title"`
-	Description    string         `xml:"description"`
-	Enclosure      RSSEnclosure   `xml:"enclosure"`
-	GUID           string         `xml:"guid"`
-	PubDate        string         `xml:"pubDate"`
-	ITunesDuration string         `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd duration"`
-	ITunesImage    RSSITunesImage `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd image"`
+	AlternateJSON     string         `xml:"-" json:",omitempty"`
+	AlternateOverflow bool           `xml:"-" json:",omitempty"`
+	CompanionOverflow bool           `xml:"-" json:",omitempty"`
+	CompanionJSON     string         `xml:"-" json:",omitempty"`
+	Title             string         `xml:"title"`
+	Description       string         `xml:"description"`
+	Enclosure         RSSEnclosure   `xml:"enclosure"`
+	GUID              string         `xml:"guid"`
+	PubDate           string         `xml:"pubDate"`
+	ITunesDuration    string         `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd duration"`
+	ITunesImage       RSSITunesImage `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd image"`
 }
 
 type RSSEnclosure struct {
@@ -202,6 +208,8 @@ var errAmbiguousEnclosure = errors.New("conflicting RSS enclosures")
 
 func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	var seen bool
+	var companions []companionDeclaration
+	var alternates []RSSEnclosure
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -220,6 +228,54 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 					return errAmbiguousEnclosure
 				}
 				item.Enclosure, seen = v, true
+				continue
+			case t.Name.Space == podcastNamespace && t.Name.Local == "alternateEnclosure":
+				// A unique audio alternative is usable when no standard
+				// enclosure was declared. Retain every bounded source
+				// privately; never fetch multiple editions speculatively.
+				var v struct {
+					Type    string `xml:"type,attr"`
+					Length  string `xml:"length,attr"`
+					Sources []struct {
+						URI  string `xml:"uri,attr"`
+						Name xml.Name
+					} `xml:"https://podcastindex.org/namespace/1.0 source"`
+				}
+				if err := d.DecodeElement(&v, &t); err != nil {
+					return err
+				}
+				for _, src := range v.Sources {
+					if len(alternates) >= 64 || len(src.URI) > maxLocatorBytes || len(v.Type) > 128 || len(v.Length) > 32 {
+						item.AlternateOverflow = true
+						continue
+					}
+					alternates = append(alternates, RSSEnclosure{URL: src.URI, Type: v.Type, Length: v.Length})
+				}
+				continue
+			case t.Name.Space == podcastNamespace && (t.Name.Local == "chapters" || t.Name.Local == "transcript"):
+				var v companionDeclaration
+				v.Kind = t.Name.Local
+				for _, a := range t.Attr {
+					if a.Name.Space != "" {
+						continue
+					}
+					switch a.Name.Local {
+					case "url":
+						v.URL = a.Value
+					case "type":
+						v.MIME = a.Value
+					case "language":
+						v.Language = a.Value
+					}
+				}
+				if len(companions) >= 256 || len(v.URL) > maxLocatorBytes || len(v.MIME) > 128 || len(v.Language) > 64 {
+					item.CompanionOverflow = true
+				} else {
+					companions = append(companions, v)
+				}
+				if err := d.Skip(); err != nil {
+					return err
+				}
 				continue
 			case t.Name.Space == itunesNS && t.Name.Local == "duration":
 				dst = &item.ITunesDuration
@@ -243,6 +299,38 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				return err
 			}
 		case xml.EndElement:
+			if len(alternates) > 0 {
+				b, e := json.Marshal(alternates)
+				if e != nil {
+					return e
+				}
+				item.AlternateJSON = string(b)
+			}
+			if !seen && !item.AlternateOverflow {
+				var candidate RSSEnclosure
+				ambiguous := false
+				for _, v := range alternates {
+					typ, _, e := mime.ParseMediaType(v.Type)
+					if e != nil || !strings.HasPrefix(typ, "audio/") || v.URL == "" {
+						continue
+					}
+					if candidate.URL != "" && candidate != v {
+						ambiguous = true
+						break
+					}
+					candidate = v
+				}
+				if !ambiguous {
+					item.Enclosure = candidate
+				}
+			}
+			if len(companions) > 0 {
+				b, e := json.Marshal(companions)
+				if e != nil {
+					return e
+				}
+				item.CompanionJSON = string(b)
+			}
 			return nil
 		}
 	}

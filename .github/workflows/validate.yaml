@@ -57,12 +57,14 @@ jobs:
           sudo apt-get update -qq
           candidate=$(apt-cache policy ffmpeg | awk '/Candidate:/ {print $2; exit}')
           test -n "$candidate" && test "$candidate" != '(none)'
-          sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate"
-          dpkg-query -W ffmpeg
+          flac_candidate=$(apt-cache policy flac | awk '/Candidate:/ {print $2; exit}')
+          test -n "$flac_candidate" && test "$flac_candidate" != '(none)'
+          sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate" "flac=$flac_candidate"
+          dpkg-query -W ffmpeg flac
           ffmpeg -version
           ffprobe -version
-          sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)"
-          GOPROXY=off go test -count=1 -v -timeout=120s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles|TestPublisherMetadataNative|TestRSSLongGenericProofProgress)$' ./pkg/podcairn
+          sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)" "$(command -v metaflac)"
+          GOPROXY=off go test -count=1 -v -timeout=240s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles|TestPublisherMetadataNative|TestRSSLongGenericProofProgress|TestOriginalPublicationAndProtectedRetention|TestOrdinaryEmbeddedArtworkNative|TestOriginalPublicationVariants|TestProtectedOriginalAndCompanionBackupDeletion|TestCompanionAssetsNative|TestNativeFLACCueSheet|TestUniqueAudioAlternateEnclosure|TestLegacyNormalizedRepairOriginalReplacement)$' ./pkg/podcairn
       - name: Real browser management forms
         run: |
           set -euo pipefail

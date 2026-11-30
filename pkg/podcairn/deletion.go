@@ -27,13 +27,15 @@ type deletionFile struct {
 	key, name, episode, hash, phase string
 	size                            int64
 	identity                        intentIdentity
+	protected                       bool
 }
 type deletionPlan struct {
-	id, folder, phase, held string
-	generation              uint64
-	retire                  bool
-	identity                intentIdentity
-	files                   []deletionFile
+	id, folder, phase, held   string
+	generation                uint64
+	retire                    bool
+	identity, privateIdentity intentIdentity
+	private                   bool
+	files                     []deletionFile
 }
 
 func directoryIdentity(d *os.File) (intentIdentity, error) {
@@ -44,16 +46,73 @@ func directoryIdentity(d *os.File) (intentIdentity, error) {
 	}
 	return intentIdentity{strconv.FormatUint(mount, 10), strconv.FormatUint(uint64(st.Dev), 10), strconv.FormatUint(uint64(st.Ino), 10)}, nil
 }
+
+// A single approval covers both disjoint owned namespaces, each with its
+// own recorded parent identity. Never interpret a protected claim as public.
+func deletionRoot(r *archiveRoots, p deletionPlan) *os.File {
+	if p.private {
+		return r.private
+	}
+	return r.media
+}
+func deletionScopes(p deletionPlan) []deletionPlan {
+	public, private := p, p
+	public.files = nil
+	private.files = nil
+	private.folder = protectedFolder(p.id)
+	private.identity = p.privateIdentity
+	private.private = true
+	for _, f := range p.files {
+		if f.protected {
+			private.files = append(private.files, f)
+		} else {
+			public.files = append(public.files, f)
+		}
+	}
+	if p.privateIdentity.inode != "" {
+		return []deletionPlan{public, private}
+	}
+	return []deletionPlan{public}
+}
+func deletionProtection(ctx context.Context, q catalogueQuery, p *deletionPlan, version int) error {
+	if version < 4 {
+		return nil
+	}
+	rows, e := q.QueryContext(ctx, `SELECT pr.episode_id FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=?`, p.id)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	ids := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if e = rows.Scan(&id); e != nil {
+			return e
+		}
+		ids[id] = true
+	}
+	if e = rows.Err(); e != nil {
+		return e
+	}
+	for i := range p.files {
+		p.files[i].protected = ids[p.files[i].episode]
+	}
+	return nil
+}
 func deletionDirectory(ctx context.Context, r *archiveRoots, p deletionPlan) (*os.File, error) {
-	if e := checkFolderName(ctx, r.media, p.folder); e != nil {
+	if e := checkFolderName(ctx, deletionRoot(r, p), p.folder); e != nil {
 		return nil, e
 	}
-	d, e := verificationOpen(r.media, p.folder, unix.O_DIRECTORY)
+	d, e := verificationOpen(deletionRoot(r, p), p.folder, unix.O_DIRECTORY)
 	if e != nil {
 		return nil, e
 	}
+	if p.private && !ownedPrivateDir(d) {
+		d.Close()
+		return nil, errUnsafePath
+	}
 	id, e := directoryIdentity(d)
-	root, e2 := mountIdentity(r.media)
+	root, e2 := mountIdentity(deletionRoot(r, p))
 	if e != nil || e2 != nil || id.mount != strconv.FormatUint(root, 10) || p.identity.inode != "" && id != p.identity {
 		d.Close()
 		return nil, errUnsafePath
@@ -114,7 +173,20 @@ func loadDeletionPlan(ctx context.Context, c *catalogue, id string) (deletionPla
 				return errBudget
 			}
 		}
-		return rows.Err()
+		if e = rows.Err(); e != nil {
+			return e
+		}
+		rows.Close()
+		if e = deletionProtection(ctx, q, &p, c.version); e != nil {
+			return e
+		}
+		if c.version >= 4 {
+			e = q.QueryRowContext(ctx, `SELECT folder_mount,folder_device,folder_inode FROM protected_deletion_dirs WHERE podcast_id=?`, id).Scan(&p.privateIdentity.mount, &p.privateIdentity.device, &p.privateIdentity.inode)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return e
+			}
+		}
+		return nil
 	})
 	return p, e
 }
@@ -184,35 +256,60 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 		if count != owned {
 			return errAcquisitionHeld
 		}
-		return nil
+		rows.Close()
+		return deletionProtection(ctx, q, &p, r.catalogue.version)
 	})
 	if e != nil {
 		return p, e
 	}
-	d, e := deletionDirectory(ctx, r, p)
-	if e != nil {
-		return p, e
-	}
-	defer d.Close()
-	p.identity, e = directoryIdentity(d)
-	if e != nil {
-		return p, e
-	}
-	if e = checkDeletionInventory(ctx, d, p); e != nil {
-		return p, e
-	}
-	for i := range p.files {
-		if ctx.Err() != nil {
-			return p, ctx.Err()
+	if r.catalogue.version >= 4 {
+		for _, f := range p.files {
+			if f.protected {
+				d, e := protectedDirectory(ctx, r, p.id, false)
+				if e != nil {
+					return p, e
+				}
+				p.privateIdentity, e = directoryIdentity(d)
+				d.Close()
+				if e != nil {
+					return p, e
+				}
+				break
+			}
 		}
-		f := &p.files[i]
-		v, e := inspectIntentFile(d, f.name)
-		if e != nil || v == nil || v.links != 1 || v.size != f.size || v.mode != 0640 {
+	}
+	// Validate both entire directories before committing any unlink authority.
+	for _, scope := range deletionScopes(p) {
+		d, e := deletionDirectory(ctx, r, scope)
+		if e != nil {
+			return p, e
+		}
+		defer d.Close()
+		if !scope.private {
+			p.identity, e = directoryIdentity(d)
+			if e != nil {
+				return p, e
+			}
+		}
+		if e = checkDeletionInventory(ctx, d, scope); e != nil {
+			return p, e
+		}
+		for i := range p.files {
+			f := &p.files[i]
+			if f.protected != scope.private {
+				continue
+			}
+			if ctx.Err() != nil {
+				return p, ctx.Err()
+			}
+			v, e := inspectIntentFile(d, f.name)
+			if e != nil || v == nil || v.links != 1 || v.size != f.size || v.mode != 0640 {
+				v.close()
+				return p, errAcquisitionHeld
+			}
+			f.identity = v.id
 			v.close()
-			return p, errAcquisitionHeld
 		}
-		f.identity = v.id
-		v.close()
 	}
 	return p, nil
 }
@@ -234,6 +331,11 @@ func commitDeletionPlan(ctx context.Context, c *catalogue, p deletionPlan) error
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO deletion_intents(podcast_id,generation,folder_mount,folder_device,folder_inode,phase,approved_at) VALUES(?,?,?,?,?,'files',?)`, p.id, p.generation, p.identity.mount, p.identity.device, p.identity.inode, time.Now().UTC().Format(time.RFC3339Nano)); e != nil {
 			return e
+		}
+		if p.privateIdentity.inode != "" {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO protected_deletion_dirs VALUES(?,?,?,?)`, p.id, p.privateIdentity.mount, p.privateIdentity.device, p.privateIdentity.inode); e != nil {
+				return e
+			}
 		}
 		for _, f := range p.files {
 			if _, e := tx.ExecContext(ctx, `INSERT INTO deletion_files(podcast_id,claim_key,exact_name,episode_id,sha256,size,file_mount,file_device,file_inode,phase) VALUES(?,?,?,?,?,?,?,?,?,'pending')`, p.id, f.key, f.name, dbText(f.episode), f.hash, f.size, f.identity.mount, f.identity.device, f.identity.inode); e != nil {
@@ -333,19 +435,22 @@ func unlinkDeletionFile(ctx context.Context, r *archiveRoots, d *os.File, p dele
 // Keep the claim until the parent directory has been synchronized.
 func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan, fault acquisitionFault) error {
 	if p.phase == "files" {
-		d, e := deletionDirectory(ctx, r, p)
-		if e != nil {
-			return e
-		}
-		if !emptyDir(d) {
+		for _, scope := range deletionScopes(p) {
+			d, e := deletionDirectory(ctx, r, scope)
+			if e != nil {
+				return e
+			}
+			if !emptyDir(d) {
+				d.Close()
+				return errOccupied
+			}
+			e = d.Sync()
 			d.Close()
-			return errOccupied
+			if e != nil {
+				return errAcquisitionHeld
+			}
 		}
-		e = d.Sync()
-		d.Close()
-		if e != nil {
-			return errAcquisitionHeld
-		}
+		var e error
 		if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_intents SET phase='catalogue' WHERE podcast_id=? AND phase='files' AND held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_files WHERE podcast_id=? AND phase!='removed')`, p.id, p.id))
 		}); e != nil {
@@ -361,57 +466,10 @@ func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan, faul
 	}
 	// On restart, the original mount/device must still be known even if
 	// rmdir already succeeded. An alias or replacement is never removed.
-	root, e := directoryIdentity(r.media)
-	if e != nil || root.mount != p.identity.mount || root.device != p.identity.device {
-		return errUnsafePath
-	}
-	present, e := folderNamePresent(ctx, r.media, p.folder)
-	if e != nil {
-		return e
-	}
-	if present {
-		d, e := deletionDirectory(ctx, r, p)
-		if e != nil {
+	for _, scope := range deletionScopes(p) {
+		if e := removeDeletionDirectory(ctx, r, scope, fault); e != nil {
 			return e
 		}
-		defer d.Close()
-		if !emptyDir(d) {
-			return errOccupied
-		}
-		if d.Sync() != nil {
-			return errAcquisitionHeld
-		}
-		if e = ctx.Err(); e != nil {
-			return e
-		}
-		// Recheck the name against the open verified inode immediately before
-		// rmdir. AT_REMOVEDIR cannot remove files or nonempty directories.
-		var st unix.Stat_t
-		if e = unix.Fstatat(int(r.media.Fd()), p.folder, &st, unix.AT_SYMLINK_NOFOLLOW); e != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || strconv.FormatUint(uint64(st.Dev), 10) != p.identity.device || strconv.FormatUint(uint64(st.Ino), 10) != p.identity.inode {
-			return errUnsafePath
-		}
-		if e = unix.Unlinkat(int(r.media.Fd()), p.folder, unix.AT_REMOVEDIR); e != nil {
-			return e
-		}
-		if e = tripAcquisition(fault, "deletion-folder-removed"); e != nil {
-			return e
-		}
-	}
-	if r.media.Sync() != nil {
-		return errAcquisitionHeld
-	}
-	if e = tripAcquisition(fault, "deletion-root-synced"); e != nil {
-		return e
-	}
-	// A directory scan checks portable aliases; an exact no-follow lookup
-	// distinguishes definite absence from other failures.
-	present, e = folderNamePresent(ctx, r.media, p.folder)
-	if e != nil {
-		return e
-	}
-	var st unix.Stat_t
-	if present || !errors.Is(unix.Fstatat(int(r.media.Fd()), p.folder, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT) {
-		return errOccupied
 	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		for _, q := range []string{
@@ -441,6 +499,62 @@ func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan, faul
 	})
 }
 
+func removeDeletionDirectory(ctx context.Context, r *archiveRoots, p deletionPlan, fault acquisitionFault) error {
+	root, e := directoryIdentity(deletionRoot(r, p))
+	if e != nil || root.mount != p.identity.mount || root.device != p.identity.device {
+		return errUnsafePath
+	}
+	present, e := folderNamePresent(ctx, deletionRoot(r, p), p.folder)
+	if e != nil {
+		return e
+	}
+	if present {
+		d, e := deletionDirectory(ctx, r, p)
+		if e != nil {
+			return e
+		}
+		defer d.Close()
+		if !emptyDir(d) {
+			return errOccupied
+		}
+		if d.Sync() != nil {
+			return errAcquisitionHeld
+		}
+		if e = ctx.Err(); e != nil {
+			return e
+		}
+		// Recheck the name against the open verified inode immediately before
+		// rmdir. AT_REMOVEDIR cannot remove files or nonempty directories.
+		var st unix.Stat_t
+		if e = unix.Fstatat(int(deletionRoot(r, p).Fd()), p.folder, &st, unix.AT_SYMLINK_NOFOLLOW); e != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || strconv.FormatUint(uint64(st.Dev), 10) != p.identity.device || strconv.FormatUint(uint64(st.Ino), 10) != p.identity.inode {
+			return errUnsafePath
+		}
+		if e = unix.Unlinkat(int(deletionRoot(r, p).Fd()), p.folder, unix.AT_REMOVEDIR); e != nil {
+			return e
+		}
+		if e = tripAcquisition(fault, "deletion-folder-removed"); e != nil {
+			return e
+		}
+	}
+	if deletionRoot(r, p).Sync() != nil {
+		return errAcquisitionHeld
+	}
+	if e = tripAcquisition(fault, "deletion-root-synced"); e != nil {
+		return e
+	}
+	// A directory scan checks portable aliases; an exact no-follow lookup
+	// distinguishes definite absence from other failures.
+	present, e = folderNamePresent(ctx, deletionRoot(r, p), p.folder)
+	if e != nil {
+		return e
+	}
+	var st unix.Stat_t
+	if present || !errors.Is(unix.Fstatat(int(deletionRoot(r, p).Fd()), p.folder, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT) {
+		return errOccupied
+	}
+	return nil
+}
+
 // A held plan is not a new approval. Revalidate the original root, folder,
 // complete namespace and every remaining inode before lifting only the
 // operational hold. Every individual unlink still requires its original
@@ -462,17 +576,25 @@ func revalidateDeletion(ctx context.Context, r *archiveRoots, p deletionPlan) er
 
 // Read-only proof, also usable on the released schema before migration.
 func proveDeletionTopology(ctx context.Context, r *archiveRoots, p deletionPlan, allDigests bool) error {
-	root, e := directoryIdentity(r.media)
+	for _, scope := range deletionScopes(p) {
+		if e := proveDeletionScope(ctx, r, scope, allDigests); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func proveDeletionScope(ctx context.Context, r *archiveRoots, p deletionPlan, allDigests bool) error {
+	root, e := directoryIdentity(deletionRoot(r, p))
 	if e != nil || root.mount != p.identity.mount || root.device != p.identity.device {
 		return errUnsafePath
 	}
-	present, e := folderNamePresent(ctx, r.media, p.folder)
+	present, e := folderNamePresent(ctx, deletionRoot(r, p), p.folder)
 	if e != nil {
 		return e
 	}
 	if !present {
 		var st unix.Stat_t
-		if p.phase != "catalogue" || !errors.Is(unix.Fstatat(int(r.media.Fd()), p.folder, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT) {
+		if p.phase != "catalogue" || !errors.Is(unix.Fstatat(int(deletionRoot(r, p).Fd()), p.folder, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT) {
 			return errAcquisitionHeld
 		}
 	} else {
@@ -554,33 +676,46 @@ func processDeletion(ctx context.Context, r *archiveRoots, id string, fault acqu
 		}
 		return true, nil
 	}
-	d, e := deletionDirectory(ctx, r, p)
-	if e != nil {
-		return false, holdDeletion(ctx, r.catalogue, id, e)
-	}
-	defer d.Close()
-	if e = checkDeletionInventory(ctx, d, p); e != nil {
-		return false, holdDeletion(ctx, r.catalogue, id, e)
-	}
 	n := 0
 	var bytes int64
-	for _, f := range p.files {
-		if f.phase == "removed" {
-			continue
+	scopes := deletionScopes(p)
+	// Validate both owned namespaces before making progress in either.
+	for _, scope := range scopes {
+		d, err := deletionDirectory(ctx, r, scope)
+		if err != nil {
+			return false, holdDeletion(ctx, r.catalogue, id, err)
 		}
-		if n >= deletionPassFiles || bytes+f.size > deletionPassBytes {
-			return false, nil
+		err = checkDeletionInventory(ctx, d, scope)
+		d.Close()
+		if err != nil {
+			return false, holdDeletion(ctx, r.catalogue, id, err)
 		}
-		if e = unlinkDeletionFile(ctx, r, d, p, f, fault); e != nil {
-			// A test-injected interruption models abrupt process loss, not a
-			// classified real-world identity failure. Leave the journal as-is.
-			if fault != nil {
-				return false, e
-			}
+	}
+	for _, scope := range scopes {
+		d, e := deletionDirectory(ctx, r, scope)
+		if e != nil {
 			return false, holdDeletion(ctx, r.catalogue, id, e)
 		}
-		n++
-		bytes += f.size
+		defer d.Close()
+		if e = checkDeletionInventory(ctx, d, scope); e != nil {
+			return false, holdDeletion(ctx, r.catalogue, id, e)
+		}
+		for _, f := range scope.files {
+			if f.phase == "removed" {
+				continue
+			}
+			if n >= deletionPassFiles || bytes+f.size > deletionPassBytes {
+				return false, nil
+			}
+			if e = unlinkDeletionFile(ctx, r, d, scope, f, fault); e != nil {
+				if fault != nil {
+					return false, e
+				}
+				return false, holdDeletion(ctx, r.catalogue, id, e)
+			}
+			n++
+			bytes += f.size
+		}
 	}
 	if e = finalizeDeletion(ctx, r, p, fault); e != nil {
 		if fault != nil {
