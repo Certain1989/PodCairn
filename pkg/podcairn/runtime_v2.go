@@ -62,7 +62,7 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 		return nil, effective, validators, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", FeedValidators{}, errOutboundFetch
+		return nil, "", FeedValidators{}, upstreamHTTPFailure(resp)
 	}
 	var body io.Reader = resp.Body
 	if resp.Header.Get("Content-Encoding") == "gzip" && !resp.Uncompressed {
@@ -108,6 +108,10 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 	}
 	m.Retired = f.Retired
 	m.descriptiveMetadata = !f.StrictMetadata
+	m.MetadataContextRestricted, e = contextRestricted(ctx, q, id)
+	if e != nil {
+		return m, e
+	}
 	if m.Retired && !m.Paused {
 		return m, errCatalogue
 	}
@@ -157,6 +161,22 @@ func resolveCatalogue(ctx context.Context, c *catalogue, id string) (string, err
 
 func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *legacyJob) error {
 	p, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	if e != nil || p.Paused || p.Deleting {
+		return errAcquisitionHeld
+	}
+	// Reconcile physical evidence before checking eligibility, including a
+	// previously unavailable folder. Never hold the podcast lock over I/O
+	// to the upstream server.
+	unlock, ok := tryLockPodcast(id)
+	if !ok {
+		return errWriterBusy
+	}
+	e = inventoryPodcastClaims(ctx, r, id)
+	unlock()
+	if e != nil {
+		return e
+	}
+	p, e = loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil || p.Paused || p.Invalid {
 		return errAcquisitionHeld
 	}
@@ -172,11 +192,18 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 	if control.current(scope) && control.accepted(scope) {
 		sent = FeedValidators{ETag: control.etag, LastModified: control.lastModified}
 	}
+	episode, e := scheduledRequalification(ctx, r.catalogue, id, time.Now())
+	if e != nil {
+		return e
+	}
+	if episode != "" {
+		sent = FeedValidators{}
+	}
 	feed, effective, validators, e := fetchScopedCatalogueSnapshot(client, p.FeedURL, sent)
 	if e != nil {
 		return e
 	}
-	unlock, ok := tryLockPodcast(id)
+	unlock, ok = tryLockPodcast(id)
 	if !ok {
 		return errWriterBusy
 	}
@@ -189,7 +216,16 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 	if feed == nil {
 		return acceptCatalogueNotModified(ctx, r.catalogue, id, scope, sent)
 	}
-	return mergeCatalogueFeed(ctx, r.catalogue, id, scope, feed)
+	if e = mergeCatalogueFeed(ctx, r.catalogue, id, scope, feed); e != nil {
+		return e
+	}
+	if episode != "" {
+		e = requalifyAccepted(ctx, r, legacyJob{slug: id, episode: episode}, scope, feed)
+		if e != nil && !errors.Is(e, errAcquisitionHeld) && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errOccupied) {
+			return e
+		}
+	}
+	return nil
 }
 
 func createCatalogueSubscription(ctx context.Context, r *archiveRoots, client HTTPClient, locator string) (string, error) {
@@ -342,7 +378,10 @@ func editCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change f
 }
 
 func (s *legacyScheduler) refreshV2(id string, budget *passBudget, expected *legacyJob) bool {
-	if !budget.attempt() {
+	if e := s.loadNativeRetries(); e != nil {
+		return false
+	}
+	if s.retryBlocked(id, "feed", s.retryNow()) || !budget.attempt() {
 		return false
 	}
 	ctx, done := s.begin(id)
@@ -350,6 +389,7 @@ func (s *legacyScheduler) refreshV2(id string, budget *passBudget, expected *leg
 	e := refreshCatalogue(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), id, expected)
 	if e != nil {
 		s.app.Heartbeat.Fail(id)
+		s.recordRetry(id, "feed", e)
 		slog.Warn("feed refresh incomplete", "reason", failureReason(e), "podcast", publicID(id))
 		return false
 	}
@@ -357,6 +397,10 @@ func (s *legacyScheduler) refreshV2(id string, budget *passBudget, expected *leg
 		return false
 	}
 	s.app.Heartbeat.Mark(id, time.Now().UTC())
+	s.clearRetry(id, "feed")
+	if !s.retryNow().Before(s.serverRetries[id].next) {
+		s.clearRetry(id, "server")
+	}
 	return true
 }
 
@@ -371,6 +415,20 @@ type nativePollPass struct {
 
 func (s *legacyScheduler) startPollV2() *nativePollPass {
 	r := s.app.Roots
+	if e := s.loadNativeRetries(); e != nil {
+		slog.Warn("retry state unavailable")
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, min(max(s.pollInterval, time.Second), verificationTimeout))
+	s.retryHeldDeletion(ctx)
+	cancel()
+	if e := inventoryStagingHolds(s.ctx, r); e != nil {
+		slog.Warn("staging inventory incomplete", "reason", failureReason(e))
+	} else {
+		ctx, cancel := context.WithTimeout(s.ctx, verificationTimeout)
+		s.retryHeldJournal(ctx)
+		cancel()
+	}
 	ids, e := catalogueIDs(s.ctx, r.catalogue)
 	if e != nil {
 		slog.Warn("catalogue unavailable")
@@ -381,6 +439,7 @@ func (s *legacyScheduler) startPollV2() *nativePollPass {
 		clear(s.mediaRetries)
 		clear(s.retries)
 		clear(s.coverRetries)
+		clear(s.serverRetries)
 		clear(s.mediaAfter)
 		s.mu.Lock()
 		clear(s.mediaState)
@@ -398,7 +457,7 @@ func (s *legacyScheduler) startPollV2() *nativePollPass {
 			delete(s.mediaReady, id)
 		}
 	}
-	for _, states := range []map[string]retryState{s.retries, s.mediaRetries, s.coverRetries} {
+	for _, states := range []map[string]retryState{s.retries, s.mediaRetries, s.coverRetries, s.serverRetries} {
 		for id := range states {
 			if _, ok := keep[id]; !ok {
 				delete(states, id)
@@ -435,20 +494,19 @@ func (s *legacyScheduler) stepPollV2(p *nativePollPass) bool {
 		p.pos++
 		s.cursor = (p.start + p.pos) % len(p.ids)
 		m, e := loadCatalogueMeta(s.ctx, r.catalogue, id)
-		if e != nil || m.Invalid || m.Paused {
+		if e != nil || m.Deleting || m.Paused {
 			delete(s.mediaReady, id)
 			continue
 		}
-		if time.Now().Before(s.retries[id].next) {
+		if s.retryBlocked(id, "feed", s.retryNow()) {
 			continue
 		}
 		p.attempted++
 		if s.refreshV2(id, p.budget, nil) {
-			delete(s.retries, id)
+			s.clearRetry(id, "feed")
 			s.mediaReady[id] = true
 		} else {
 			delete(s.mediaReady, id)
-			s.retries[id] = advanceRetry(s.retries[id])
 		}
 		return p.pos == len(p.ids) || p.attempted == 25
 	}
@@ -463,11 +521,17 @@ func (s *legacyScheduler) pollV2() {
 	}
 }
 
-func advanceRetry(old retryState) retryState {
+func advanceRetryFor(old retryState, e error) retryState { return advanceRetryAt(old, e, time.Now()) }
+func advanceRetryAt(old retryState, e error, now time.Time) retryState {
 	old.failures = min(old.failures+1, 7)
-	old.next = time.Now().Add(min(time.Hour, time.Minute*time.Duration(1<<(old.failures-1))))
+	old.next = now.Add(min(time.Hour, time.Minute*time.Duration(1<<(old.failures-1))))
+	var failure *mediaHTTPFailure
+	if errors.As(e, &failure) && failure.retryAt.After(old.next) {
+		old.next = minTime(failure.retryAt, now.Add(time.Hour))
+	}
 	return old
 }
+func advanceRetry(old retryState) retryState { return advanceRetryAt(old, nil, time.Now()) }
 
 func (s *legacyScheduler) setMediaState(id, state string) {
 	s.mu.Lock()
@@ -571,24 +635,24 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 			delete(s.mediaReady, id)
 			return false
 		}
-		if !p.coverDone[id] && !time.Now().Before(s.coverRetries[id].next) {
+		if !p.coverDone[id] && !s.retryBlocked(id, "cover", s.retryNow()) {
 			done, err := s.acquireCoverV2(id, p.budget)
 			p.coverDone[id] = done
 			if err != nil {
-				s.coverRetries[id] = advanceRetry(s.coverRetries[id])
+				s.recordRetry(id, "cover", err)
 				slog.Warn("cover acquisition incomplete", "reason", failureReason(err), "podcast", publicID(id))
 			} else if done {
-				delete(s.coverRetries, id)
+				s.clearRetry(id, "cover")
 			}
 		}
-		if time.Now().Before(s.mediaRetries[id].next) {
+		if s.retryBlocked(id, "media", s.retryNow()) {
 			p.blocked[id] = true
 			return false
 		}
 		// Avoid reserving worst-case disk space when there is no eligible episode.
 		_, e = nextCatalogueJob(s.ctx, r.catalogue, id)
 		if errors.Is(e, sql.ErrNoRows) {
-			delete(s.mediaRetries, id)
+			s.clearRetry(id, "media")
 			delete(s.mediaAfter, id)
 			p.blocked[id] = true
 			if p.coverDone[id] {
@@ -607,7 +671,7 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 		if e != nil {
 			s.setMediaState(id, failureReason(e))
 			logAcquisitionFailure(id, "", e)
-			s.mediaRetries[id] = advanceRetry(s.mediaRetries[id])
+			s.recordRetry(id, "media", e)
 			p.blocked[id] = true
 			return false
 		}
@@ -637,7 +701,7 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 		unlock()
 		release()
 		if errors.Is(e, sql.ErrNoRows) {
-			delete(s.mediaRetries, id)
+			s.clearRetry(id, "media")
 			delete(s.mediaAfter, id)
 			p.blocked[id] = true
 			if p.coverDone[id] {
@@ -649,7 +713,7 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 			s.mediaAfter[id] = j.ordinal
 		}
 		if e == nil {
-			delete(s.mediaRetries, id)
+			s.clearRetry(id, "media")
 			s.setMediaState(id, "episode-archived")
 			slog.Info("episode archived", "podcast", publicID(id), "episode", j.id)
 			p.progress = true
@@ -665,7 +729,7 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 			p.progress = true
 			return false
 		}
-		s.mediaRetries[id] = advanceRetry(s.mediaRetries[id])
+		s.recordRetry(id, "media", e)
 		p.blocked[id] = true
 		return false
 	}
@@ -688,6 +752,16 @@ func catalogueFolder(ctx context.Context, c *catalogue, id string) (string, erro
 func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, error) {
 	var owned bool
 	if e := r.catalogue.read(ctx, func(c *sql.Conn) error {
+		meta, e := catalogueMeta(ctx, c, id)
+		if e != nil {
+			return e
+		}
+		if e = classifyCatalogue(ctx, c, id, &meta); e != nil {
+			return e
+		}
+		if meta.MetadataHistoryUnknown || meta.MetadataContextRestricted {
+			return errCover
+		}
 		return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM path_claims WHERE podcast_id=? AND exact_name=? AND reason='sidecar')`, id, coverFilename).Scan(&owned)
 	}); e != nil || !owned {
 		return nil, errCover
@@ -831,11 +905,75 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 		})
 	}
 	defer d.Close()
+	var before, after unix.Stat_t
+	if unix.Fstat(int(d.Fd()), &before) != nil {
+		return errInspectionUncertain
+	}
 	entries, e := d.ReadDir(maxDirectoryEntries + 1)
 	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
 		return errBudget
 	}
+	if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
+		return errInspectionUncertain
+	}
+	if e = checkFolderName(ctx, r.media, folder); e != nil {
+		return e
+	}
+	current, e := openChildDir(r.media, folder)
+	if e != nil {
+		return e
+	}
+	defer current.Close()
+	if unix.Fstat(int(current.Fd()), &after) != nil || !statStable(before, after) {
+		return errInspectionUncertain
+	}
+	present := make(map[string]bool, len(entries))
+	for _, v := range entries {
+		present[v.Name()] = true
+	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		// These records describe current physical aliases, not ownership.
+		// A complete anchored inventory is required before pruning them.
+		if _, e := tx.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key IN (SELECT claim_key FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?)`, id, folder); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=NULL WHERE podcast_id=? AND held_reason IN ('folder-alias','folder-unavailable') AND EXISTS(SELECT 1 FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?) `, id, id, folder); e != nil {
+			return e
+		}
+		rows, e := tx.QueryContext(ctx, `SELECT exact_name FROM path_aliases WHERE podcast_id=? UNION SELECT exact_name FROM path_claims WHERE podcast_id=? AND reason='unknown' AND episode_id IS NULL LIMIT ?`, id, id, maxDirectoryEntries+1)
+		if e != nil {
+			return e
+		}
+		var absent []string
+		count := 0
+		for rows.Next() {
+			var name string
+			if e = rows.Scan(&name); e != nil {
+				rows.Close()
+				return e
+			}
+			count++
+			if count > maxDirectoryEntries {
+				rows.Close()
+				return errBudget
+			}
+			if !present[name] {
+				absent = append(absent, name)
+			}
+		}
+		e = rows.Err()
+		rows.Close()
+		if e != nil {
+			return e
+		}
+		for _, name := range absent {
+			if _, e = tx.ExecContext(ctx, `DELETE FROM path_aliases WHERE podcast_id=? AND exact_name=?`, id, name); e != nil {
+				return e
+			}
+			if _, e = tx.ExecContext(ctx, `DELETE FROM path_claims WHERE podcast_id=? AND exact_name=? AND reason='unknown' AND episode_id IS NULL`, id, name); e != nil {
+				return e
+			}
+		}
 		for _, v := range entries {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -862,12 +1000,16 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 					return e
 				}
 				if owner.Valid {
-					if _, e = tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN phase='archived' THEN phase ELSE 'held' END,error_code=coalesce(error_code,'physical-name-alias') WHERE episode_id=? AND phase NOT IN ('prepared','acquiring')`, owner.String); e != nil {
+					if _, e = tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN phase IN ('archived','skipped') THEN phase ELSE 'held' END,error_code=coalesce(error_code,'physical-name-alias'),verification_status=CASE WHEN phase='archived' THEN 'ambiguous' ELSE verification_status END WHERE episode_id=? AND phase NOT IN ('prepared','acquiring')`, owner.String); e != nil {
 						return e
 					}
 				}
 			}
 		}
-		return nil
+		// For archived files, clearing the namespace diagnostic is not a
+		// successful digest check. Verification must re-establish integrity.
+		// Never change an owned path, phase or immutable digest here.
+		_, e = tx.ExecContext(ctx, `UPDATE episodes SET error_code=NULL,verification_status=CASE WHEN phase='archived' THEN 'unknown' ELSE verification_status END WHERE podcast_id=? AND phase IN ('archived','skipped') AND error_code='physical-name-alias' AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id) AND EXISTS(SELECT 1 FROM path_claims n WHERE n.episode_id=episodes.episode_id AND n.reason='owned' AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=n.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, id)
+		return e
 	})
 }

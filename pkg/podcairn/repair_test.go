@@ -232,7 +232,9 @@ func TestMissingRepairPreviewInterruptions(t *testing.T) {
 				catMust(t, recoverAcquisitions(ctx, reopened))
 				repairAbsent(t, path)
 				catalogueCount(t, reopened.catalogue, "repair_history", 0)
-				if step == "after-preview-intent" {
+				if step == "after-preview-intent" || step == "after-preview-identity" || step == "after-preview-sync" {
+					// A positively identified, unapproved partial can be
+					// cancelled safely; pre-identity scratch remains held.
 					catalogueCount(t, reopened.catalogue, "intents", 0)
 				} else {
 					catalogueCount(t, reopened.catalogue, "intents", 1)

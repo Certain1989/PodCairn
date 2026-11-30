@@ -8,10 +8,10 @@ import (
 )
 
 type rssManagementView struct {
-	CSRF, Action, FeedURL, Title string
-	Global, Enabled, PerPodcast  bool
-	Grants                       []string
-	CreatedUser, CreatedPassword string
+	CSRF, Action, FeedURL, Title                   string
+	Global, Enabled, PerPodcast, ContextRestricted bool
+	Grants                                         []string
+	CreatedUser, CreatedPassword                   string
 }
 
 func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
@@ -149,6 +149,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 			return e
 		}
 		v.Title = podcastLabel(&m)
+		v.ContextRestricted = m.MetadataContextRestricted
 		rows, e := conn.QueryContext(ctx, `SELECT grant_id FROM rss_grants WHERE podcast_id=? ORDER BY created_at,grant_id LIMIT 9`, id)
 		if e != nil {
 			return e

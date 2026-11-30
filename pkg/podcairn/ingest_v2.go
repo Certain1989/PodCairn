@@ -34,11 +34,31 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 		return e
 	}
 	m.descriptiveMetadata = !f.StrictMetadata
+	m.MetadataContextRestricted, e = contextRestricted(ctx, q, podcast)
+	if e != nil {
+		return e
+	}
 	if unknown {
 		m.MetadataHistoryUnknown = true
 		classifyMetadata(m, nil)
 		return nil
 	}
+	if m.MetadataContextRestricted {
+		classifyMetadata(m, nil)
+		return nil
+	}
+	// Even complete stored history can exceed the bounded classification
+	// working set. In v4 use the same conservative generic-only policy as
+	// incomplete context, rather than a terminal acquisition hold.
+	var version int
+	if e = q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
+		return e
+	}
+	defer func() {
+		if version >= 4 && !m.metadataClassified {
+			m.MetadataContextRestricted = true
+		}
+	}()
 	// Every actual RSS GUID is retained as an immutable episode identity
 	// or an unresolved/conflict observation in the same transaction as
 	// private_locators. Neither history is pruned independently. Use these
@@ -87,7 +107,7 @@ func nextCatalogueJobAfter(ctx context.Context, c *catalogue, podcast string, af
 	var j catalogueJob
 	e := c.read(ctx, func(conn *sql.Conn) error {
 		var pub string
-		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,coalesce(e.published,''),e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=? AND e.phase='pending' AND e.error_code IS NULL AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT `+mediaProtectionIncompleteSQL+` AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND e.ordinal>? ORDER BY e.ordinal LIMIT 1`, podcast, after).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved); e != nil {
+		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,coalesce(e.published,''),e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=? AND e.phase='pending' AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT `+mediaProtectionIncompleteSQL+` AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND e.ordinal>? ORDER BY e.ordinal LIMIT 1`, podcast, after).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved); e != nil {
 			return e
 		}
 		j.meta.SourceGeneration = uint64(j.source)
@@ -187,6 +207,9 @@ func ingestCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	// stop the writer and let startup reconcile under the exclusive root locks.
 	defer func() {
 		if result == nil {
+			return
+		}
+		if fault == nil && markOperationalJournal(ctx, r, id) {
 			return
 		}
 		v, check := loadAcquisitionIntent(ctx, r.catalogue, id)
@@ -315,41 +338,61 @@ func (w *firstWriteFault) Write(p []byte) (int, error) {
 }
 
 // Effective media locators protect later display and tag classification, not
-// acquisition authority. The intent journal carries a durable, temporary
-// protection hold before network I/O; no additional schema or file is needed.
-// A process that cannot prove complete history must never clear its hold.
+// acquisition authority. The intent carries a durable barrier before network
+// I/O. Distinguish no request yet, uncertain context, and proven retention;
+// only the middle state can establish genuinely missing historical evidence.
+const mediaProtectionArmed = "media-protection-armed"
 const mediaProtectionHold = "media-protection-incomplete"
-const mediaProtectionIncompleteSQL = `EXISTS(SELECT 1 FROM intents mpi JOIN episodes mpe ON mpe.episode_id=mpi.episode_id WHERE mpe.podcast_id=p.podcast_id AND mpi.held_reason='` + mediaProtectionHold + `')`
+const mediaProtectionRetained = "media-protection-retained"
+const mediaProtectionStatesSQL = `('` + mediaProtectionArmed + `','` + mediaProtectionHold + `','` + mediaProtectionRetained + `')`
+const mediaProtectionIncompleteSQL = `EXISTS(SELECT 1 FROM intents mpi JOIN episodes mpe ON mpe.episode_id=mpi.episode_id WHERE mpe.podcast_id=p.podcast_id AND mpi.held_reason IN ` + mediaProtectionStatesSQL + `)`
 
 func beginMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, id string, fault acquisitionFault) error {
 	return c.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason=? WHERE txn_id=? AND episode_id=? AND held_reason IS NULL AND raw_inode IS NULL AND stage_inode IS NULL AND (kind='acquire' AND phase='acquiring' OR kind='repair' AND phase='repair_preview' AND repair_source_kind='upstream') AND EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.episode_id=intents.episode_id AND p.podcast_id=? AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND p.held_reason IS NULL AND p.source_generation=intents.source_generation AND p.generation=intents.generation AND NOT `+mediaProtectionIncompleteSQL+`)`, mediaProtectionHold, id, j.id, j.podcast)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason=? WHERE txn_id=? AND episode_id=? AND held_reason IS NULL AND raw_inode IS NULL AND stage_inode IS NULL AND (kind='acquire' AND phase='acquiring' OR kind='repair' AND phase='repair_preview' AND repair_source_kind='upstream') AND EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.episode_id=intents.episode_id AND p.podcast_id=? AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND p.held_reason IS NULL AND p.source_generation=intents.source_generation AND p.generation=intents.generation AND NOT `+mediaProtectionIncompleteSQL+`)`, mediaProtectionArmed, id, j.id, j.podcast)); e != nil {
 			return e
 		}
 		return tripAcquisition(fault, "before-media-protection-begin-commit")
 	})
 }
 
+func advanceMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, id, from string, to any, fault acquisitionFault, point string) error {
+	return c.write(ctx, func(tx *sql.Tx) error {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason=? WHERE txn_id=? AND episode_id=? AND held_reason=? AND raw_inode IS NULL AND stage_inode IS NULL AND EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.episode_id=intents.episode_id AND p.podcast_id=? AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND p.held_reason IS NULL AND p.source_generation=intents.source_generation AND p.generation=intents.generation)`, to, id, j.id, from, j.podcast)); e != nil {
+			return e
+		}
+		return tripAcquisition(fault, point)
+	})
+}
+
 // Called before startup reconciliation, and during restore before any restored
-// intent may be resolved. Transfer the hold to the existing sticky history flag
-// in the SAME transaction as releasing the temporary marker. Restored physical
-// identities remain held, just like every other restored intent.
+// intent may be resolved. Only an active request without a retention proof
+// can have lost context. An armed request never began; a retained request has
+// already proven the complete context in a committed transaction.
 func sealInterruptedMediaProtection(ctx context.Context, tx *sql.Tx, restored bool) error {
-	if _, e := tx.ExecContext(ctx, `UPDATE podcasts AS p SET metadata_history_unknown=1 WHERE `+mediaProtectionIncompleteSQL); e != nil {
+	var version int
+	if e := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
+		return e
+	}
+	if version >= 4 {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO media_context_restrictions(podcast_id,reason) SELECT DISTINCT e.podcast_id,'interrupted-context' FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.held_reason=? ON CONFLICT(podcast_id) DO NOTHING`, mediaProtectionHold); e != nil {
+			return e
+		}
+	} else if _, e := tx.ExecContext(ctx, `UPDATE podcasts SET metadata_history_unknown=1 WHERE podcast_id IN (SELECT e.podcast_id FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.held_reason=?)`, mediaProtectionHold); e != nil {
 		return e
 	}
 	var reason any
 	if restored {
 		reason = "restored-identity-unverified"
 	}
-	_, e := tx.ExecContext(ctx, `UPDATE intents SET held_reason=? WHERE held_reason=?`, reason, mediaProtectionHold)
+	_, e := tx.ExecContext(ctx, `UPDATE intents SET held_reason=? WHERE held_reason IN `+mediaProtectionStatesSQL, reason)
 	return e
 }
 
 func recoverMediaProtection(ctx context.Context, c *catalogue) error {
 	var pending bool
 	if e := c.read(ctx, func(conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE held_reason=?)`, mediaProtectionHold).Scan(&pending)
+		return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE held_reason IN `+mediaProtectionStatesSQL+`)`).Scan(&pending)
 	}); e != nil || !pending {
 		return e
 	}
@@ -358,15 +401,14 @@ func recoverMediaProtection(ctx context.Context, c *catalogue) error {
 
 func completeMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob, id string, fault acquisitionFault) error {
 	// Network cancellation is not evidence that the committed history is lost.
-	// Allow bounded, independent cleanup once all observed redirects are retained.
+	// Commit the positive proof separately so failure/uncertainty while clearing
+	// the barrier cannot turn complete history into a terminal hold.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return c.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason=NULL WHERE txn_id=? AND episode_id=? AND held_reason=? AND EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE e.episode_id=intents.episode_id AND p.podcast_id=? AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND p.held_reason IS NULL AND p.source_generation=intents.source_generation AND p.generation=intents.generation)`, id, j.id, mediaProtectionHold, j.podcast)); e != nil {
-			return e
-		}
-		return tripAcquisition(fault, "before-media-protection-clear-commit")
-	})
+	if e := advanceMediaProtection(ctx, c, j, id, mediaProtectionHold, mediaProtectionRetained, fault, "before-media-protection-retained-commit"); e != nil {
+		return e
+	}
+	return advanceMediaProtection(ctx, c, j, id, mediaProtectionRetained, nil, fault, "before-media-protection-clear-commit")
 }
 
 func retainMediaProtection(ctx context.Context, c *catalogue, podcast string, values ...string) error {
@@ -399,20 +441,28 @@ func retainMediaProtectionWithFault(ctx context.Context, c *catalogue, podcast s
 	if err == nil {
 		return nil
 	}
-	// Prefer the permanent flag if storage is still healthy. Safety does not
-	// depend on this write: the pre-network journal marker remains durable.
+	// A clean rollback does not imply lost history: the locator is still
+	// available here. Retry once, preserving the original durable barrier.
 	fallback, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	if e := c.write(fallback, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(fallback, `UPDATE podcasts SET metadata_history_unknown=1 WHERE podcast_id=?`, podcast)); e != nil {
+		if e := tripAcquisition(fault, "before-media-history-fallback-commit"); e != nil {
 			return e
 		}
-		return tripAcquisition(fault, "before-media-history-fallback-commit")
-	}); e != nil {
-		c.requireRecovery()
-		return errCatalogueUncertain
+		return retainPrivateLocators(fallback, tx, podcast, locators)
+	}); e == nil {
+		return nil
+	} else if errors.Is(err, errXMLBounds) || errors.Is(err, errBudget) {
+		// Bounded refusal means the actual locator context cannot be retained.
+		// Preserve the existing privacy protection until it can be qualified.
+		if writeErr := c.write(fallback, func(tx *sql.Tx) error {
+			return restrictMediaContext(fallback, tx, podcast, "locator-unqualified")
+		}); writeErr == nil {
+			return err
+		}
 	}
-	return err
+	c.requireRecovery()
+	return errCatalogueUncertain
 }
 
 // Record every checked destination before following it, including chains
@@ -462,6 +512,9 @@ func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient
 		return nil, 0, "", mediaGeneric, errCatalogueUncertain
 	}
 	if e := tripAcquisition(fault, "after-media-protection-begin"); e != nil {
+		return failClosed()
+	}
+	if e := advanceMediaProtection(ctx, c, j, id, mediaProtectionArmed, mediaProtectionHold, fault, "before-media-protection-active-commit"); e != nil {
 		return failClosed()
 	}
 	incomplete := false

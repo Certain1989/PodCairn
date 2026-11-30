@@ -3,7 +3,7 @@ CREATE TABLE intents_v4 (
     txn_id TEXT PRIMARY KEY CHECK(length(txn_id)=32 AND txn_id NOT GLOB '*[^0-9a-f]*'),
     episode_id TEXT NOT NULL UNIQUE REFERENCES episodes(episode_id),
     kind TEXT NOT NULL CHECK(kind IN ('acquire','repair')),
-    phase TEXT NOT NULL CHECK(phase IN ('acquiring','prepared','repair_preview','repair_cancel_cleanup','repair_approved','repair_exchanged','published_cleanup')),
+    phase TEXT NOT NULL CHECK(phase IN ('acquiring','prepared','repair_preview','repair_cancel_cleanup','repair_approved','repair_exchanged','repair_abandon_cleanup','published_cleanup')),
     source_generation INTEGER NOT NULL CHECK(source_generation>=0),
     generation INTEGER NOT NULL CHECK(generation>=0),
     staged_basename TEXT NOT NULL UNIQUE CHECK(length(staged_basename) BETWEEN 1 AND 255 AND staged_basename NOT IN ('.','..') AND instr(staged_basename,'/')=0 AND instr(staged_basename,char(92))=0 AND instr(staged_basename,char(0))=0),
@@ -62,7 +62,7 @@ CREATE TABLE intents_v4 (
     CHECK(kind!='acquire' OR phase='acquiring' OR raw_inode IS NULL),
     CHECK((final_mount IS NULL AND final_device IS NULL AND final_inode IS NULL) OR (final_mount IS NOT NULL AND final_device IS NOT NULL AND final_inode IS NOT NULL)),
     CHECK((old_mount IS NULL AND old_device IS NULL AND old_inode IS NULL) OR (old_mount IS NOT NULL AND old_device IS NOT NULL AND old_inode IS NOT NULL)),
-    CHECK((kind='acquire' AND phase IN ('acquiring','prepared','published_cleanup')) OR (kind='repair' AND phase IN ('repair_preview','repair_cancel_cleanup','repair_approved','repair_exchanged','published_cleanup'))),
+    CHECK((kind='acquire' AND phase IN ('acquiring','prepared','published_cleanup')) OR (kind='repair' AND phase IN ('repair_preview','repair_cancel_cleanup','repair_approved','repair_exchanged','repair_abandon_cleanup','published_cleanup'))),
     CHECK(kind!='acquire' OR phase='acquiring' OR (stage_inode IS NOT NULL AND final_name IS NOT NULL AND prepared_size IS NOT NULL AND prepared_sha256 IS NOT NULL AND prepared_format IS NOT NULL AND prepared_tag_status IS NOT NULL AND raw_sha256 IS NOT NULL)),
     CHECK(kind!='repair' OR (repair_mode IS NOT NULL AND repair_source_kind IS NOT NULL AND expected_old_raw_sha256 IS NOT NULL AND repair_source_ref IS NOT NULL AND repair_authority IS NOT NULL AND target_dir_mount IS NOT NULL AND target_dir_device IS NOT NULL AND target_dir_inode IS NOT NULL AND expected_old_sha256 IS NOT NULL AND expected_old_size IS NOT NULL AND expected_old_size>0 AND expected_old_origin IS NOT NULL AND final_name IS NOT NULL AND reserved_bytes BETWEEN 1 AND 2147483648 AND (repair_source_kind!='backup' OR reserved_bytes=expected_old_size))),
     CHECK(kind!='repair' OR phase NOT IN ('repair_preview','repair_cancel_cleanup') OR (approved_sha256 IS NULL AND confirmation_fingerprint IS NULL)),
@@ -99,4 +99,47 @@ CREATE TABLE rss_grants (
     created_at TEXT NOT NULL
 ) STRICT;
 CREATE INDEX rss_grants_scope ON rss_grants(podcast_id);
+-- Preserve the exact deletion authorization and monotonic progress. Only
+-- the operational hold can be lifted by physical revalidation; copied
+-- restores may strengthen any prior hold, never release it.
+DROP TRIGGER immutable_deletion_intent;
+CREATE TRIGGER immutable_deletion_intent BEFORE UPDATE ON deletion_intents WHEN
+    NEW.podcast_id!=OLD.podcast_id OR NEW.generation!=OLD.generation OR NEW.folder_mount!=OLD.folder_mount OR NEW.folder_device!=OLD.folder_device OR NEW.folder_inode!=OLD.folder_inode OR NEW.approved_at!=OLD.approved_at OR
+    (OLD.phase='catalogue' AND NEW.phase!='catalogue') OR
+    (OLD.held_reason IS NOT NULL AND NEW.held_reason IS NOT OLD.held_reason AND NOT (OLD.held_reason='identity-or-namespace-unverified' AND NEW.held_reason IS NULL) AND NEW.held_reason IS NOT 'restored-identity-unverified')
+BEGIN SELECT RAISE(ABORT,'immutable deletion authorization'); END;
 PRAGMA user_version=4;
+
+-- A bounded, durable privacy restriction for incomplete observed media
+-- context. Unlike legacy missing identity/history, this does not forbid
+-- acquisition whose output uses generic labels and qualified media.
+CREATE TABLE media_context_restrictions (
+    podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+    reason TEXT NOT NULL CHECK(reason IN ('interrupted-context','locator-capacity','locator-unqualified'))
+) STRICT;
+
+-- One bounded recovery cursor per subscription, never a per-attempt log.
+CREATE TABLE requalification_retry (
+ podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+ retry_at INTEGER NOT NULL CHECK(retry_at>=0),
+ last_ordinal INTEGER NOT NULL CHECK(last_ordinal BETWEEN 1 AND 4294967295)
+) STRICT;
+
+-- Fixed cardinality per subscription; no row per attempt or episode.
+CREATE TABLE upstream_retry (
+ podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+ operation TEXT NOT NULL CHECK(operation IN ('feed','media','cover','server')),
+ failures INTEGER NOT NULL CHECK(failures BETWEEN 1 AND 7),
+ retry_at INTEGER NOT NULL CHECK(retry_at>=0),
+ PRIMARY KEY(podcast_id,operation)
+) STRICT;
+
+-- Bounded fail-closed summary for genuinely unallocated identity evidence
+-- beyond the observation working budget. No allocated identity is replaced.
+CREATE TABLE identity_overflow (
+ podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+ bucket INTEGER NOT NULL CHECK(bucket BETWEEN 0 AND 65535),
+ PRIMARY KEY(podcast_id,bucket)
+) STRICT;
+
+CREATE INDEX observation_episode_kind ON observations(podcast_id,episode_id,kind);

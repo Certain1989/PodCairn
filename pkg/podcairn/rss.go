@@ -28,7 +28,7 @@ import (
 // No upstream request is made by any of these handlers.
 const rssGrantScopeSQL = `EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id) AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=p.podcast_id) AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.locator_history_unknown!=0) AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key))`
 const rssScopeSQL = rssGrantScopeSQL + ` AND NOT ` + mediaProtectionIncompleteSQL
-const rssEpisodeSQL = `e.phase='archived' AND e.error_code IS NULL AND e.verification_status='verified' AND e.final_sha256 IS NOT NULL AND e.final_size>0 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))`
+const rssEpisodeSQL = `e.phase='archived' AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.verification_status='verified' AND e.final_sha256 IS NOT NULL AND e.final_size>0 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))`
 
 // One complete feed fits in the bounded cache, even when it takes several
 // bounded requests to establish every digest after restart. Different files
@@ -243,6 +243,19 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
+	if item.restricted {
+		proofCtx, stop := context.WithTimeout(ctx, 25*time.Second)
+		allowed, proofErr := genericArchiveProof(proofCtx, f, item)
+		stop()
+		if proofErr != nil {
+			http.Error(w, "archive unavailable", 503)
+			return
+		}
+		if !allowed {
+			http.NotFound(w, r)
+			return
+		}
+	}
 	w.Header().Set("Content-Type", item.mime)
 	w.Header().Set("ETag", `"`+item.hash+`"`)
 	w.Header().Set("Accept-Ranges", "bytes")
@@ -287,6 +300,8 @@ func (w *rssStreamWriter) WriteHeader(code int) {
 type rssFile struct {
 	id, folder, name, hash, mime, title, published string
 	size                                           int64
+	ordinal                                        uint32
+	restricted                                     bool
 }
 
 func rssMIME(format string) string {
@@ -306,7 +321,15 @@ func (d *rssDelivery) episode(ctx context.Context, podcast, id string) (rssFile,
 	var f rssFile
 	var format, tag string
 	e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
-		return c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssEpisodeSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &tag)
+		meta, e := catalogueMeta(ctx, c, podcast)
+		if e != nil {
+			return e
+		}
+		if e := classifyCatalogue(ctx, c, podcast, &meta); e != nil {
+			return e
+		}
+		f.restricted = meta.MetadataContextRestricted
+		return c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.ordinal,coalesce(e.published,'') FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssEpisodeSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &tag, &f.ordinal, &f.published)
 	})
 	if e != nil {
 		return f, e
@@ -321,6 +344,16 @@ func (d *rssDelivery) cover(ctx context.Context, podcast string) (rssFile, error
 	var f rssFile
 	f.mime = "image/jpeg"
 	e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
+		meta, e := catalogueMeta(ctx, c, podcast)
+		if e != nil {
+			return e
+		}
+		if e := classifyCatalogue(ctx, c, podcast, &meta); e != nil {
+			return e
+		}
+		if meta.MetadataContextRestricted {
+			return sql.ErrNoRows
+		}
 		return c.QueryRowContext(ctx, `SELECT p.folder_name,n.exact_name,a.sha256,a.size FROM podcasts p JOIN path_claims n ON n.podcast_id=p.podcast_id AND n.reason='sidecar' JOIN artwork_evidence a ON a.podcast_id=n.podcast_id AND a.claim_key=n.claim_key WHERE p.podcast_id=? AND n.exact_name=? AND `+rssScopeSQL+` AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=n.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key))`, podcast, coverFilename).Scan(&f.folder, &f.name, &f.hash, &f.size)
 	})
 	return f, e
@@ -525,7 +558,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 		if e = classifyCatalogue(ctx, c, podcast, &meta); e != nil {
 			return e
 		}
-		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.title,coalesce(e.published,'') FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, maxFeedItems+1)
+		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.title,coalesce(e.published,''),e.ordinal FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, maxFeedItems+1)
 		if e != nil {
 			return e
 		}
@@ -534,7 +567,8 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			var f rssFile
 			var format, tag string
 			f.folder = folder
-			if e = rows.Scan(&f.id, &f.name, &f.hash, &f.size, &format, &tag, &f.title, &f.published); e != nil {
+			f.restricted = meta.MetadataContextRestricted
+			if e = rows.Scan(&f.id, &f.name, &f.hash, &f.size, &format, &tag, &f.title, &f.published, &f.ordinal); e != nil {
 				return e
 			}
 			if !validQualifiedMedia(format, tag, f.name) {
@@ -572,6 +606,9 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 	base := d.origin + "/archive/" + podcast
 	title := podcastLabel(&meta)
 	doc := rssDocument{Version: "2.0", ITunes: "http://www.itunes.com/dtds/podcast-1.0.dtd", Channel: rssChannel{Title: title, Link: base + "/feed.xml", Description: "Private podcast archive", Block: "Yes"}}
+	if meta.MetadataContextRestricted {
+		doc.Channel.Description = "Private podcast archive. Media with unqualified historical metadata are withheld."
+	}
 	cover, coverErr := d.cover(ctx, podcast)
 	if coverErr != nil && !errors.Is(coverErr, sql.ErrNoRows) {
 		http.Error(w, "archive feed unavailable", 503)
@@ -611,6 +648,18 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			continue
 		}
 		e = d.verify(ctx, f, item.hash)
+		if e == nil && item.restricted {
+			allowed, proofErr := genericArchiveProof(ctx, f, item)
+			if proofErr != nil {
+				f.close()
+				http.Error(w, "archive feed qualification incomplete", 503)
+				return
+			}
+			if !allowed {
+				f.close()
+				continue
+			}
+		}
 		f.close()
 		if errors.Is(e, errRSSDigestMismatch) {
 			continue

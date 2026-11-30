@@ -134,7 +134,7 @@ func assertMediaProtectionState(t *testing.T, r *archiveRoots, unknown, marker, 
 	ctx := context.Background()
 	catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
 		var u, m, prior, retained int
-		e := c.QueryRowContext(ctx, `SELECT metadata_history_unknown,(SELECT count(*) FROM intents WHERE held_reason=?),(SELECT count(*) FROM private_locators WHERE podcast_id=p.podcast_id AND value=?),(SELECT count(*) FROM private_locators WHERE podcast_id=p.podcast_id AND value=?) FROM podcasts p WHERE podcast_id=?`, mediaProtectionHold, protectionPrior, "https://example.com/final?token="+protectionSentinel, testPodcastID).Scan(&u, &m, &prior, &retained)
+		e := c.QueryRowContext(ctx, `SELECT metadata_history_unknown OR EXISTS(SELECT 1 FROM media_context_restrictions WHERE podcast_id=p.podcast_id),(SELECT count(*) FROM intents WHERE held_reason IN `+mediaProtectionStatesSQL+`),(SELECT count(*) FROM private_locators WHERE podcast_id=p.podcast_id AND value=?),(SELECT count(*) FROM private_locators WHERE podcast_id=p.podcast_id AND value=?) FROM podcasts p WHERE podcast_id=?`, protectionPrior, "https://example.com/final?token="+protectionSentinel, testPodcastID).Scan(&u, &m, &prior, &retained)
 		if e != nil {
 			return e
 		}
@@ -249,8 +249,14 @@ func TestMediaProtectionDurableRecovery(t *testing.T) {
 				assertMediaProtectionState(t, reopened, 0, 1, newHistory)
 				assertMediaProtectionOutputsHeld(t, reopened, cred, 503)
 				catMust(t, recoverAcquisitions(ctx, reopened))
-				assertMediaProtectionState(t, reopened, 1, 0, newHistory)
-				assertMediaProtectionOutputsHeld(t, reopened, cred, 401)
+				unknown := 1
+				if step == "after-media-protection-begin" || step == "before-media-protection-clear-commit" {
+					unknown = 0
+				}
+				assertMediaProtectionState(t, reopened, unknown, 0, newHistory)
+				if unknown != 0 {
+					assertRestrictedProtection(t, reopened, cred, 0)
+				}
 				catalogueCount(t, reopened.catalogue, "intents", 0)
 				catalogueCount(t, reopened.catalogue, "repair_history", 0)
 				catMust(t, reopened.catalogue.read(ctx, func(c *sql.Conn) error {
@@ -274,8 +280,21 @@ func TestMediaProtectionDurableRecovery(t *testing.T) {
 				catMust(t, e)
 				defer reopened.Close()
 				catMust(t, recoverAcquisitions(ctx, reopened))
-				assertMediaProtectionState(t, reopened, 1, 0, newHistory)
-				assertMediaProtectionOutputsHeld(t, reopened, cred, 401)
+				assertMediaProtectionState(t, reopened, unknown, 0, newHistory)
+				// Actual useful work succeeds after a second restart, without
+				// mutating the unrelated archive or approving replacement.
+				catMust(t, protectionRequest(t, reopened, target, repair, nil))
+				if unknown != 0 {
+					assertMediaProtectionState(t, reopened, 1, 0, 0)
+					want := 1
+					if repair {
+						want = 0
+					}
+					assertRestrictedProtection(t, reopened, cred, want)
+				} else {
+					assertMediaProtectionState(t, reopened, 0, 0, 1)
+				}
+				repairBytes(t, path, retained)
 			})
 		}
 	}
@@ -359,14 +378,59 @@ func TestMediaProtectionInterruptedBackupRestore(t *testing.T) {
 					catalogueCount(t, rest.catalogue, "rss_grants", 0)
 					g := newRSSNativeTLS(t, rest)
 					g.action(t, "/distribution", "enable", "", 303)
-					code, _, _ := g.exchange(t, "POST", "/podcasts/"+publicID(testPodcastID)+"/distribution", rssTestCredential{}, nil, url.Values{"action": {"enable"}})
-					if code == 303 || code == 200 {
-						t.Fatal("held restored feed enabled", code)
+					code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+					if code != 401 {
+						t.Fatal("revoked grant resurrected", code)
 					}
-					assertMediaProtectionOutputsHeld(t, rest, cred, 401)
+					manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+					g.action(t, manage, "enable", "", 303)
+					newCred := g.action(t, manage, "create", "", 200)
+					assertRestrictedProtection(t, rest, newCred, 0)
 					repairBytes(t, filepath.Join(rcfg.MediaDir, "Example", filepath.Base(path)), retained)
 				})
 			}
 		})
+	}
+}
+
+func assertRestrictedProtection(t *testing.T, r *archiveRoots, cred rssTestCredential, want int) {
+	t.Helper()
+	ctx := context.Background()
+	var legacy, restricted bool
+	var archived string
+	catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
+		if e := c.QueryRowContext(ctx, `SELECT metadata_history_unknown,EXISTS(SELECT 1 FROM media_context_restrictions WHERE podcast_id=p.podcast_id) FROM podcasts p WHERE podcast_id=?`, testPodcastID).Scan(&legacy, &restricted); e != nil {
+			return e
+		}
+		return c.QueryRowContext(ctx, `SELECT episode_id FROM episodes WHERE podcast_id=? AND phase='archived' ORDER BY ordinal LIMIT 1`, testPodcastID).Scan(&archived)
+	}))
+	if legacy || !restricted {
+		t.Fatal("operational failure became legacy history ban")
+	}
+	g := newRSSNativeTLS(t, r)
+	defer g.server.Close()
+	base := "/archive/" + testPodcastID
+	g.feed(t, testPodcastID, cred, want)
+	code, _, body := g.exchange(t, "GET", base+"/feed.xml", cred, nil, nil)
+	if code != 200 || bytes.Contains(body, []byte(protectionSentinel)) || !bytes.Contains(body, []byte("unqualified historical metadata")) {
+		t.Fatal("unsafe generic feed", code, string(body))
+	}
+	code, _, _ = g.exchange(t, "GET", base+"/media/"+archived, cred, nil, nil)
+	if code != 404 {
+		t.Fatal("unqualified archive admitted", code)
+	}
+	code, _, _ = g.exchange(t, "GET", base+"/cover.jpg", cred, nil, nil)
+	if code != 404 {
+		t.Fatal("unqualified cover admitted", code)
+	}
+	if want > 0 {
+		var newest string
+		catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
+			return c.QueryRowContext(ctx, `SELECT episode_id FROM episodes WHERE podcast_id=? AND phase='archived' ORDER BY ordinal DESC LIMIT 1`, testPodcastID).Scan(&newest)
+		}))
+		code, _, body = g.exchange(t, "GET", base+"/media/"+newest, cred, nil, nil)
+		if code != 200 || bytes.Contains(body, []byte(protectionSentinel)) {
+			t.Fatal("qualified generic media unavailable", code)
+		}
 	}
 }

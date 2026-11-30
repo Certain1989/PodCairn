@@ -358,7 +358,7 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		var count int
 		var total int64
-		if e := tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(reserved_bytes),0) FROM intents WHERE kind='repair'`).Scan(&count, &total); e != nil {
+		if e := tx.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE held_reason IS NULL),coalesce(sum(reserved_bytes) FILTER(WHERE held_reason IS NULL),0) FROM intents WHERE kind='repair'`).Scan(&count, &total); e != nil {
 			return e
 		}
 		if count >= 2 || total > maxPassBytes-reserved {
@@ -392,6 +392,9 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 						return
 					}
 				}
+			}
+			if !interrupted && markOperationalJournal(ctx, r, id) {
+				return
 			}
 			r.catalogue.requireRecovery()
 		}
@@ -685,13 +688,17 @@ func repairExpiry(v repairIntent, now time.Time) bool {
 // Validate archived ownership, provenance, privacy, and generation without
 // rejecting this repair's own intent. No other intent may exist for the row.
 func repairBaseline(ctx context.Context, c *catalogue, v repairIntent) error {
+	return repairBaselineFor(ctx, c, v, false)
+}
+
+func repairBaselineFor(ctx context.Context, c *catalogue, v repairIntent, alreadyPublished bool) error {
 	hash, size, origin, raw := v.expected, v.expectedSize, v.origin, v.oldRaw
 	if v.phase == "published_cleanup" && repairReplacement(v.mode) {
 		hash, size, origin, raw = v.hash, v.size, "approved_replacement", v.raw
 	}
 	return c.read(ctx, func(conn *sql.Conn) error {
 		var valid bool
-		e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.podcast_id=e.podcast_id AND n.reason='owned' WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived' AND e.final_sha256=? AND e.final_size=? AND e.hash_origin=? AND e.raw_sha256=? AND e.format=? AND e.tag_status=? AND e.error_code IS NULL AND e.locator_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=e.podcast_id AND u.locator_history_unknown=1) AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND p.source_generation=? AND p.generation=? AND n.exact_name=? AND NOT EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, v.episode, v.podcast, hash, size, origin, raw, v.format, v.tag, v.source, v.generation, v.final).Scan(&valid)
+		e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.podcast_id=e.podcast_id AND n.reason='owned' WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived' AND e.final_sha256=? AND e.final_size=? AND e.hash_origin=? AND e.raw_sha256=? AND e.format=? AND e.tag_status=? AND e.error_code IS NULL AND e.locator_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=e.podcast_id AND u.locator_history_unknown=1) AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND (? OR (p.source_generation=? AND p.generation=?)) AND n.exact_name=? AND NOT EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, v.episode, v.podcast, hash, size, origin, raw, v.format, v.tag, alreadyPublished && c.version >= 4, v.source, v.generation, v.final).Scan(&valid)
 		if e != nil {
 			return e
 		}
@@ -775,6 +782,9 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 	}
 	defer func() {
 		if result != nil {
+			if fault == nil && markOperationalJournal(ctx, r, id) {
+				return
+			}
 			current, e := loadRepair(ctx, r.catalogue, id)
 			if !errors.Is(e, sql.ErrNoRows) && (e != nil || current.hold == "") {
 				r.catalogue.requireRecovery()
@@ -805,7 +815,7 @@ func recoverRepairWithQualification(ctx context.Context, r *archiveRoots, id str
 	}
 	if v.phase == "repair_preview" {
 		if v.hash == "" && v.token == "" && v.expires == "" {
-			return cancelRepairPreview(ctx, r, v)
+			return beginRepairCancellation(ctx, r, v, r.catalogue.version >= 4, nil)
 		}
 		expires, parseErr := time.Parse(time.RFC3339Nano, v.expires)
 		now := time.Now()
@@ -862,7 +872,7 @@ func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) e
 			if parse == nil && !now.Before(expiry) {
 				e = cancelRepairPreview(ctx, r, v)
 			}
-			if e != nil {
+			if e != nil && !markOperationalJournal(ctx, r, a.id) {
 				current, check := loadRepair(ctx, r.catalogue, a.id)
 				if !errors.Is(check, sql.ErrNoRows) && (check != nil || current.hold == "") {
 					r.catalogue.requireRecovery()

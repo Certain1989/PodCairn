@@ -22,7 +22,7 @@ type verificationTarget struct {
 	podcast, episode, folder, name, hash, origin string
 	format, tag                                  string
 	size, generation                             int64
-	held                                         bool
+	held, namespaceHold                          bool
 }
 
 // Load only a known archived episode. Retain privacy, alias and recovery holds;
@@ -32,11 +32,12 @@ func loadVerificationTarget(ctx context.Context, c *catalogue, podcast, episode 
 	err := c.read(ctx, func(conn *sql.Conn) error {
 		return conn.QueryRowContext(ctx, `SELECT p.folder_name,coalesce(n.exact_name,''),coalesce(e.final_sha256,''),coalesce(e.hash_origin,''),coalesce(e.final_size,-1),p.generation,
 			(p.held_reason IS NOT NULL OR p.metadata_history_unknown!=0 OR p.index_history_unknown!=0 OR `+mediaProtectionIncompleteSQL+` OR e.locator_history_unknown!=0 OR e.error_code IS NOT NULL OR n.episode_id IS NULL OR
-			EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) OR
+			EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') OR EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) OR
 			EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) OR
-			EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))
+			EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))),
+ (coalesce(p.held_reason,'') IN ('folder-alias','folder-unavailable') OR coalesce(e.error_code,'')='physical-name-alias')
 			FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned'
-			WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived'`, episode, podcast).Scan(&v.folder, &v.name, &v.hash, &v.origin, &v.size, &v.generation, &v.held)
+			WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived'`, episode, podcast).Scan(&v.folder, &v.name, &v.hash, &v.origin, &v.size, &v.generation, &v.held, &v.namespaceHold)
 	})
 	return v, err
 }
@@ -217,6 +218,17 @@ func verifyCatalogueEpisodeCursor(ctx context.Context, r *archiveRoots, podcast,
 	v, e := loadVerificationTarget(ctx, r.catalogue, podcast, episode)
 	if e != nil {
 		return "", 0, e
+	}
+	if v.namespaceHold {
+		// A namespace hold is not a permanent integrity verdict. Restrict
+		// recovery to fresh physical evidence; other holds remain unchanged.
+		if e = inventoryPodcastClaims(ctx, r, podcast); e != nil {
+			return "", 0, e
+		}
+		v, e = loadVerificationTarget(ctx, r.catalogue, podcast, episode)
+		if e != nil {
+			return "", 0, e
+		}
 	}
 	status, n, e := observeVerification(ctx, r.media, v, remaining, nil)
 	if e != nil {

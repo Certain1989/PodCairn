@@ -130,7 +130,7 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
 		var eligible bool
 		var owned int
-		e := q.QueryRowContext(ctx, `SELECT p.folder_name,(SELECT count(*) FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.phase='archived'),(p.generation=? AND ((?=0 AND p.paused=1 AND json_extract(p.filters,'$.retired')=1) OR (?=1 AND coalesce(json_extract(p.filters,'$.retired'),0)=0)) AND p.held_reason IS NULL AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM staging_holds)) FROM podcasts p JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE p.podcast_id=?`, generation, retire, retire, id).Scan(&p.folder, &owned, &eligible)
+		e := q.QueryRowContext(ctx, `SELECT p.folder_name,(SELECT count(*) FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.phase='archived'),(p.generation=? AND ((?=0 AND p.paused=1 AND json_extract(p.filters,'$.retired')=1) OR (?=1 AND coalesce(json_extract(p.filters,'$.retired'),0)=0)) AND p.held_reason IS NULL AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id) AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM staging_holds))) FROM podcasts p JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE p.podcast_id=?`, generation, retire, retire, id).Scan(&p.folder, &owned, &eligible)
 		if e != nil {
 			return e
 		}
@@ -434,6 +434,81 @@ func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan, faul
 	})
 }
 
+// A held plan is not a new approval. Revalidate the original root, folder,
+// complete namespace and every remaining inode before lifting only the
+// operational hold. Every individual unlink still requires its original
+// digest and phase proof immediately before the syscall.
+func revalidateDeletion(ctx context.Context, r *archiveRoots, p deletionPlan) error {
+	if r.catalogue.version < 4 || p.held != "identity-or-namespace-unverified" {
+		return errAcquisitionHeld
+	}
+	root, e := directoryIdentity(r.media)
+	if e != nil || root.mount != p.identity.mount || root.device != p.identity.device {
+		return errUnsafePath
+	}
+	present, e := folderNamePresent(ctx, r.media, p.folder)
+	if e != nil {
+		return e
+	}
+	if !present {
+		var st unix.Stat_t
+		if p.phase != "catalogue" || !errors.Is(unix.Fstatat(int(r.media.Fd()), p.folder, &st, unix.AT_SYMLINK_NOFOLLOW), unix.ENOENT) {
+			return errAcquisitionHeld
+		}
+	} else {
+		d, e := deletionDirectory(ctx, r, p)
+		if e != nil {
+			return e
+		}
+		defer d.Close()
+		var before, after unix.Stat_t
+		if unix.Fstat(int(d.Fd()), &before) != nil {
+			return errInspectionUncertain
+		}
+		if e = checkDeletionInventory(ctx, d, p); e != nil {
+			return e
+		}
+		checkedDigest := false
+		for _, f := range p.files {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			v, e := inspectIntentFile(d, f.name)
+			if e != nil {
+				v.close()
+				return e
+			}
+			valid := v == nil && f.phase != "pending" || v != nil && f.phase != "removed" && v.matches(f.identity) && v.links == 1 && v.size == f.size && v.mode == 0640
+			if valid && v != nil && !checkedDigest {
+				hash, he := digestIntentFile(ctx, v)
+				valid = he == nil && hash == f.hash
+				checkedDigest = true
+			}
+			v.close()
+			if !valid {
+				return errAcquisitionHeld
+			}
+		}
+		if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
+			return errInspectionUncertain
+		}
+		current, e := deletionDirectory(ctx, r, p)
+		if e != nil {
+			return e
+		}
+		defer current.Close()
+		if unix.Fstat(int(current.Fd()), &after) != nil || !statStable(before, after) {
+			return errInspectionUncertain
+		}
+	}
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key IN (SELECT claim_key FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?)`, p.id, p.folder); e != nil {
+			return e
+		}
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason=NULL WHERE podcast_id=? AND generation=? AND phase=? AND held_reason='identity-or-namespace-unverified'`, p.id, p.generation, p.phase))
+	})
+}
+
 // Process a bounded amount of previously approved work, on the serialized
 // coordinator. Unknown/changed files cause a durable hold, not another unlink.
 func processDeletion(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) (bool, error) {
@@ -446,8 +521,14 @@ func processDeletion(ctx context.Context, r *archiveRoots, id string, fault acqu
 	if e != nil {
 		return false, e
 	}
-	if p.held != "" || (p.phase != "files" && p.phase != "catalogue") {
+	if p.phase != "files" && p.phase != "catalogue" {
 		return false, errAcquisitionHeld
+	}
+	if p.held != "" {
+		if e = revalidateDeletion(ctx, r, p); e != nil {
+			return false, e
+		}
+		p.held = ""
 	}
 	if p.phase == "catalogue" {
 		if e = finalizeDeletion(ctx, r, p, fault); e != nil {
@@ -537,6 +618,30 @@ func (s *legacyScheduler) deletionPass() {
 	if done {
 		s.app.Heartbeat.Forget(id)
 		slog.Info("confirmed subscription deletion completed", "podcast", publicID(id))
+	}
+}
+
+// Reinspect at most one held approval per ordinary poll, round-robin. The
+// fast continuation tick still handles only unheld work, so a persistent
+// contradiction cannot starve other approved deletions or spin the writer.
+func (s *legacyScheduler) retryHeldDeletion(ctx context.Context) {
+	r := s.app.Roots
+	if r.catalogue.version < 4 || r.catalogue.recoveryRequired() {
+		return
+	}
+	var id string
+	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT podcast_id FROM deletion_intents WHERE held_reason='identity-or-namespace-unverified' ORDER BY podcast_id<=?,podcast_id LIMIT 1`, s.deletionRecoveryCursor).Scan(&id)
+	})
+	if e != nil {
+		return
+	}
+	s.deletionRecoveryCursor = id
+	done, e := processDeletion(ctx, r, id, nil)
+	if e != nil {
+		slog.Warn("deletion recheck incomplete", "reason", failureReason(e), "podcast", publicID(id))
+	} else if done {
+		s.app.Heartbeat.Forget(id)
 	}
 }
 

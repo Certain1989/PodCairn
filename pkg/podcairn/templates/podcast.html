@@ -17,6 +17,7 @@
       {{if not .Integrity}}{{.TotalEpisodes}} episodes · {{.DownloadedEpisodes}} recorded (unverified){{if .SkippedEpisodes}} · {{.SkippedEpisodes}} skipped{{end}}{{end}}
       {{if .Meta.Retired}} · <span class="badge" data-variant="warning">Unsubscribed</span>{{else if .Meta.Paused}} · <span class="badge" data-variant="warning">Paused</span>{{end}}
     </p>
+    {{if .Meta.MetadataContextRestricted}}<p>Historical metadata context incomplete. Acquisition may continue with generic labels; private RSS excludes unqualified files.</p>{{end}}
     {{if .Meta.Description}}<p class="text-lighter">{{truncate .Meta.Description 300}}</p>{{end}}
   </div>
 </div>

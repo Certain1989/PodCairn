@@ -16,7 +16,7 @@ import (
 // accounted namespace before explicitly requeueing a never-published episode.
 func requalifiable(code string) bool {
 	switch code {
-	case "media-or-name-unqualified", "unqualified-media", "unsupported-content-type", "unsupported-content-encoding", "unexpected-content-range":
+	case "media-or-name-unqualified", "unqualified-media", "unsupported-content-type", "unsupported-content-encoding", "unexpected-content-range", "name-occupied", "physical-name-alias", "stale-generation":
 		return true
 	}
 	return false
@@ -51,7 +51,7 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 		if e != nil || f.Retired {
 			return errAcquisitionHeld
 		}
-		e = c.QueryRowContext(ctx, `SELECT e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),coalesce(e.first_published,''),coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,''),coalesce(e.guid,''),p.folder_name,e.ordinal,coalesce(n.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=? AND e.phase='held' AND e.locator_history_unknown=0 AND e.final_sha256 IS NULL AND e.final_size IS NULL AND e.raw_sha256 IS NULL AND e.hash_origin IS NULL AND e.format IS NULL AND e.ordinal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM repair_history h WHERE h.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND (o.episode_id=e.episode_id OR o.identity_guid=e.guid OR o.identity_locator=e.exact_locator OR o.identity_locator=e.current_locator) AND NOT (o.kind='unresolved' AND o.reason='retained-historic-locator' AND o.episode_id IS e.episode_id AND o.identity_guid IS e.guid AND e.identity_kind='guid')) AND NOT EXISTS(SELECT 1 FROM staging_holds) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims a WHERE a.podcast_id=e.podcast_id AND a.reason='owned' AND a.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases x WHERE x.claim_key=a.claim_key)) AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=e.podcast_id) AND NOT EXISTS(SELECT 1 FROM path_claims x WHERE x.podcast_id=e.podcast_id AND x.reason NOT IN ('owned','sidecar')) AND NOT EXISTS(SELECT 1 FROM episodes x WHERE x.podcast_id=e.podcast_id AND x.locator_history_unknown!=0)`, podcast, id).Scan(&t.m.id, &t.m.phase, &t.m.kind, &t.m.firstTitle, &t.m.firstLocator, &t.m.currentLocator, &t.m.firstPublished, &t.m.length, &t.m.source, &t.m.errorCode, &t.guid, &t.folder, &t.ordinal, &t.reserved)
+		e = c.QueryRowContext(ctx, `SELECT e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),coalesce(e.first_published,''),coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,''),coalesce(e.guid,''),p.folder_name,e.ordinal,coalesce(n.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=? AND e.phase='held' AND e.locator_history_unknown=0 AND e.final_sha256 IS NULL AND e.final_size IS NULL AND e.raw_sha256 IS NULL AND e.hash_origin IS NULL AND e.format IS NULL AND e.ordinal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM repair_history h WHERE h.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND (o.episode_id=e.episode_id OR o.identity_guid=e.guid OR o.identity_locator=e.exact_locator OR o.identity_locator=e.current_locator) AND NOT (o.kind='unresolved' AND o.reason='retained-historic-locator' AND o.episode_id IS e.episode_id AND o.identity_guid IS e.guid AND e.identity_kind='guid')) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims a WHERE a.podcast_id=e.podcast_id AND a.reason='owned' AND a.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases x WHERE x.claim_key=a.claim_key)) AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=e.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key)) AND NOT EXISTS(SELECT 1 FROM episodes x WHERE x.podcast_id=e.podcast_id AND x.locator_history_unknown!=0)`, podcast, id).Scan(&t.m.id, &t.m.phase, &t.m.kind, &t.m.firstTitle, &t.m.firstLocator, &t.m.currentLocator, &t.m.firstPublished, &t.m.length, &t.m.source, &t.m.errorCode, &t.guid, &t.folder, &t.ordinal, &t.reserved)
 		if e != nil {
 			return e
 		}
@@ -68,12 +68,12 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 		// episode rather than adopting it. For explicit requalification only,
 		// distinguish proven same-generation GUID rotations from unresolved
 		// identity conflicts. Keep the private history; never delete a record.
-		if t.m.kind == "guid" {
+		if r.catalogue.version < 4 && t.m.kind == "guid" {
 			if e = corroborateRetainedRotations(ctx, c, podcast, t); e != nil {
 				return e
 			}
 		}
-		rows, e := c.QueryContext(ctx, `SELECT n.exact_name,n.reason FROM path_claims n LEFT JOIN episodes x ON x.episode_id=n.episode_id WHERE n.podcast_id=? AND (n.reason='sidecar' OR (n.reason='owned' AND x.phase='archived' AND x.final_sha256 IS NOT NULL)) LIMIT ?`, podcast, maxDirectoryEntries+1)
+		rows, e := c.QueryContext(ctx, `SELECT exact_name,reason FROM path_claims WHERE podcast_id=? UNION SELECT exact_name,'alias' FROM path_aliases WHERE podcast_id=? LIMIT ?`, podcast, podcast, maxDirectoryEntries+1)
 		if e != nil {
 			return e
 		}
@@ -106,21 +106,15 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 	if e != nil && !errors.Is(e, io.EOF) || len(names) > maxDirectoryEntries {
 		return t, errAcquisitionHeld
 	}
-	stems := map[string]bool{}
 	for _, name := range names {
 		if ctx.Err() != nil {
 			return t, ctx.Err()
 		}
-		if t.claims[name] == "" || stems[claimStem(name)] {
+		if t.claims[name] == "" {
 			return t, errAcquisitionHeld
 		}
-		stems[claimStem(name)] = true
-		f, e := inspectIntentFile(dir, name)
-		if e != nil || f == nil || f.links != 1 || f.mode != 0640 {
-			f.close()
-			return t, errAcquisitionHeld
-		}
-		f.close()
+		// An unrelated accounted name is neither publication nor cleanup
+		// authority. The exact reserved destination is checked below.
 	}
 	if t.reserved != "" {
 		if e = checkFinalNames(ctx, dir, t.reserved, false); e != nil {
@@ -195,7 +189,10 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 		return errAcquisitionHeld
 	}
 	feed, effective, validators, e := fetchScopedCatalogueSnapshot(client, p.locator, FeedValidators{})
-	if e != nil || feed == nil {
+	if e != nil {
+		return e
+	}
+	if feed == nil {
 		return errAcquisitionHeld
 	}
 	// Only an unconditional newly accepted representation can authorize retry.
@@ -208,12 +205,17 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 	if e = mergeCatalogueFeed(ctx, r.catalogue, job.slug, scope, feed); e != nil {
 		return e
 	}
+	return requalifyAccepted(ctx, r, job, scope, feed)
+}
+
+// The caller holds the podcast lock and has accepted a fresh 200 response.
+func requalifyAccepted(ctx context.Context, r *archiveRoots, job legacyJob, scope feedScope, feed *RSSFeed) error {
 	_, _, hash, e := validatedFeedObservations(feed)
 	if e != nil {
 		return e
 	}
-	t, e = loadRequalTarget(ctx, r, job.slug, job.episode)
-	if e != nil || t.control.hash != hash || t.control.generation < p.generation || t.control.generation > p.generation+1 {
+	t, e := loadRequalTarget(ctx, r, job.slug, job.episode)
+	if e != nil || t.control.hash != hash || t.control.generation < scope.generation || t.control.generation > scope.generation+1 {
 		return errAcquisitionHeld
 	}
 	scope.generation = t.control.generation
@@ -276,7 +278,7 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 			return errAcquisitionHeld
 		}
 		meta := PodcastMeta{FeedURL: cur.locator, Title: cur.title, Author: cur.author, ImageURL: cur.image}
-		if e = classifyCatalogue(ctx, tx, job.slug, &meta); e != nil || !meta.metadataClassified || meta.MetadataHistoryUnknown {
+		if e = classifyCatalogue(ctx, tx, job.slug, &meta); e != nil || (!meta.metadataClassified && !meta.MetadataContextRestricted) || meta.MetadataHistoryUnknown {
 			return errAcquisitionHeld
 		}
 		// Fresh identity only; never replace an archived file or change its ordinal.
@@ -331,4 +333,28 @@ func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app.render(w, r, "requalify.html", requalView{csrfToken(r), "/podcasts/" + publicID(id) + "/requalify/" + episode, episode, report.Reason, m.Generation, m.SourceGeneration})
+}
+
+// Schedule one held-media recheck at a time, independently of feed validators.
+// A durable ordinal cursor provides fairness across restarts without a row per error.
+func scheduledRequalification(ctx context.Context, c *catalogue, id string, now time.Time) (string, error) {
+	if c.version < 4 {
+		return "", nil
+	}
+	var episode string
+	var ordinal uint32
+	e := c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT e.episode_id,e.ordinal FROM episodes e LEFT JOIN requalification_retry r ON r.podcast_id=e.podcast_id WHERE e.podcast_id=? AND e.phase='held' AND e.final_sha256 IS NULL AND e.raw_sha256 IS NULL AND e.ordinal IS NOT NULL AND e.error_code IN ('media-or-name-unqualified','unqualified-media','unsupported-content-type','unsupported-content-encoding','unexpected-content-range','name-occupied','physical-name-alias','stale-generation') AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND coalesce(r.retry_at,0)<=? ORDER BY e.ordinal<=coalesce(r.last_ordinal,0),e.ordinal LIMIT 1`, id, now.Unix()).Scan(&episode, &ordinal)
+	})
+	if errors.Is(e, sql.ErrNoRows) {
+		return "", nil
+	}
+	if e != nil {
+		return "", e
+	}
+	e = c.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `INSERT INTO requalification_retry VALUES(?,?,?) ON CONFLICT(podcast_id) DO UPDATE SET retry_at=excluded.retry_at,last_ordinal=excluded.last_ordinal`, id, now.Add(15*time.Minute).Unix(), ordinal)
+		return e
+	})
+	return episode, e
 }

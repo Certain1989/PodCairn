@@ -5,7 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
 	"syscall"
+	"time"
 )
 
 var (
@@ -15,7 +19,40 @@ var (
 	errMediaType     = fmt.Errorf("media type unqualified: %w", errMediaHeld)
 )
 
-type mediaHTTPFailure struct{ status int }
+type mediaHTTPFailure struct {
+	status  int
+	retryAt time.Time
+}
+
+// Only a bounded parsed deadline survives; never retain an upstream header.
+func upstreamHTTPFailure(resp *http.Response) *mediaHTTPFailure {
+	return &mediaHTTPFailure{status: resp.StatusCode, retryAt: retryAfter(resp, time.Now())}
+}
+
+func retryAfter(resp *http.Response, now time.Time) time.Time {
+	if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable {
+		return time.Time{}
+	}
+	values := resp.Header.Values("Retry-After")
+	if len(values) != 1 || len(values[0]) > 128 {
+		return time.Time{}
+	}
+	value := strings.TrimSpace(values[0])
+	if n, err := strconv.ParseUint(value, 10, 64); err == nil {
+		return now.Add(time.Duration(min(n, uint64(3600))) * time.Second)
+	}
+	if when, err := http.ParseTime(value); err == nil && when.After(now) {
+		return minTime(when, now.Add(time.Hour))
+	}
+	return time.Time{}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
 
 func (e *mediaHTTPFailure) Error() string { return "media HTTP status rejected" }
 func (e *mediaHTTPFailure) Unwrap() error { return errOutboundFetch }

@@ -88,7 +88,7 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		return a, e
 	}
 	var last string
-	e = conn.QueryRowContext(ctx, `SELECT coalesce(max(checked_at),''),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase IN ('published_cleanup','repair_cancel_cleanup')),0),coalesce(sum(i.held_reason IS NOT NULL),0)`+integrityFrom, id).Scan(&last, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld)
+	e = conn.QueryRowContext(ctx, `SELECT coalesce(max(checked_at),''),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase IN ('published_cleanup','repair_cancel_cleanup','repair_abandon_cleanup')),0),coalesce(sum(i.held_reason IS NOT NULL),0)`+integrityFrom, id).Scan(&last, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld)
 	if e != nil {
 		return a, e
 	}

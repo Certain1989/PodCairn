@@ -91,7 +91,7 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 		if e = classifyCatalogue(ctx, conn, podcast, &j.meta); e != nil {
 			return e
 		}
-		if j.meta.MetadataHistoryUnknown || !j.meta.metadataClassified {
+		if j.meta.MetadataHistoryUnknown || (!j.meta.metadataClassified && !j.meta.MetadataContextRestricted) {
 			return errRepairHeld
 		}
 		evidence, e := json.Marshal(struct {

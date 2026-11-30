@@ -170,6 +170,8 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 	reject.Store(true)
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: nativeTestClient(t, ctx, &count, &reject), Heartbeat: NewPollHeartbeat()}
 	s := newScheduler(ctx, app)
+	now := time.Now()
+	s.retryClock = func() time.Time { return now }
 	app.scheduler = s
 	ids, e := s.enqueue([]legacyJob{{kind: "add", locator: "https://media.invalid/feed"}})
 	catMust(t, e)
@@ -190,10 +192,15 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 	if n != 0 || s.mediaState[id] != "http-status" || s.mediaRetries[id].failures != 1 {
 		t.Fatal("transient failure not recorded")
 	}
-	// Advance the scheduler's test-only retry clock, not the production bound.
-	retry := s.mediaRetries[id]
-	retry.next = time.Now().Add(-time.Second)
-	s.mediaRetries[id] = retry
+	// A 503 blocks other upstream operations until the shared deadline.
+	s.acquireReadyV2(newPassBudget(app.DataDir))
+	n, e = nativeTestArchived(ctx, r)
+	catMust(t, e)
+	if n != 0 {
+		t.Fatal("503 did not defer later episodes")
+	}
+	// Advance only the test clock; retain both durable retry records.
+	now = s.serverRetries[id].next.Add(time.Second)
 	s.acquireReadyV2(newPassBudget(app.DataDir))
 	n, e = nativeTestArchived(ctx, r)
 	catMust(t, e)
@@ -201,9 +208,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 		t.Fatalf("failed first episode blocked later episodes: %d", n)
 	}
 	reject.Store(false)
-	retry = s.mediaRetries[id]
-	retry.next = time.Now().Add(-time.Second)
-	s.mediaRetries[id] = retry
+	now = now.Add(time.Hour + time.Second)
 	s.acquireReadyV2(newPassBudget(app.DataDir))
 	n, e = nativeTestArchived(ctx, r)
 	catMust(t, e)

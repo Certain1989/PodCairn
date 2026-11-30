@@ -202,6 +202,9 @@ func commitRepairCancellation(ctx context.Context, r *archiveRoots, v repairInte
 	}
 	defer func() {
 		if result != nil {
+			if fault == nil && markOperationalJournal(ctx, r, v.id) {
+				return
+			}
 			checkCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer stop()
 			current, check := loadRepairForCleanup(checkCtx, r.catalogue, v.id)

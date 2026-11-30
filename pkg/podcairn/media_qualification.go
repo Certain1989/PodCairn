@@ -73,7 +73,7 @@ func declaredMediaType(h http.Header) (mediaFamily, error) {
 
 func mediaResponseDeclaration(resp *http.Response) (mediaFamily, error) {
 	if resp.StatusCode != http.StatusOK {
-		return mediaGeneric, &mediaHTTPFailure{status: resp.StatusCode}
+		return mediaGeneric, upstreamHTTPFailure(resp)
 	}
 	// A full acquisition never requests a range. A 200 carrying Content-Range
 	// is contradictory even if its body and Content-Length appear complete.

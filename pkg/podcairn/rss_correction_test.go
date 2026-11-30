@@ -282,7 +282,7 @@ func TestMediaProtectionOverflow(t *testing.T) {
 	}
 	catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
 		var unknown, n int
-		if e := c.QueryRowContext(ctx, `SELECT metadata_history_unknown,(SELECT count(*) FROM private_locators WHERE podcast_id=? AND value=?) FROM podcasts WHERE podcast_id=?`, testPodcastID, retained, testPodcastID).Scan(&unknown, &n); e != nil {
+		if e := c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM media_context_restrictions WHERE podcast_id=podcasts.podcast_id),(SELECT count(*) FROM private_locators WHERE podcast_id=? AND value=?) FROM podcasts WHERE podcast_id=?`, testPodcastID, retained, testPodcastID).Scan(&unknown, &n); e != nil {
 			return e
 		}
 		if unknown != 1 || n != 1 {
@@ -291,7 +291,7 @@ func TestMediaProtectionOverflow(t *testing.T) {
 		return nil
 	}))
 	code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
-	if code != 401 {
-		t.Fatal("unknown history did not deny distribution", code)
+	if code != 200 {
+		t.Fatal("restricted context disabled entire feed", code)
 	}
 }

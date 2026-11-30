@@ -387,6 +387,25 @@ func tripAcquisition(f acquisitionFault, step string) error {
 	return nil
 }
 
+// A crash after a private unlink but before this commit is recovered by the
+// prepared/no-names branch. The claim and first identity are never released.
+func abandonAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent) error {
+	return c.write(ctx, func(tx *sql.Tx) error {
+		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='acquire' AND phase=? AND held_reason IS NULL`, v.id, v.phase)); e != nil {
+			return e
+		}
+		phase := "pending"
+		var reason any
+		if v.source != v.currentSource || v.generation != v.currentGeneration || v.paused {
+			phase = "held"
+			if c.version >= 4 {
+				reason = "stale-generation"
+			}
+		}
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase=?,error_code=? WHERE episode_id=? AND phase=?`, phase, reason, v.episode, v.phase))
+	})
+}
+
 func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) error {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil {
@@ -449,12 +468,7 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 		if r.staging.Sync() != nil {
 			return errAcquisitionHeld
 		}
-		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='acquire' AND phase=? AND held_reason IS NULL`, id, v.phase)); e != nil {
-				return e
-			}
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0) THEN 'pending' ELSE 'held' END WHERE episode_id=? AND phase=?`, v.source, v.generation, v.episode, v.phase))
-		})
+		return abandonAcquisition(ctx, r.catalogue, v)
 	}
 	// Both aliases must prove the prepared physical identity, digest, mode and
 	// exact link topology. Final-only recovery does not accept equal bytes from
@@ -477,8 +491,32 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 		return hold("archived-final-missing")
 	}
 	if v.phase == "prepared" {
-		if v.paused || v.source != v.currentSource || v.generation != v.currentGeneration {
+		if r.catalogue.version < 4 && (v.paused || v.source != v.currentSource || v.generation != v.currentGeneration) {
 			return hold("stale-generation")
+		}
+		if final == nil && (v.paused || v.source != v.currentSource || v.generation != v.currentGeneration) {
+			if r.catalogue.version < 4 {
+				return hold("stale-generation")
+			}
+			// No final publication occurred. The private candidate is proven
+			// by the original prepared identity and digest. Abandon it, not
+			// the immutable claim, so a fresh scope can acquire later.
+			cur, err := inspectIntentFile(r.staging, v.stage)
+			if err != nil || !valid(cur, 1) {
+				cur.close()
+				return hold("prepared-identity-or-digest-mismatch")
+			}
+			cur.close()
+			if err = checkFinalNames(ctx, dir, v.final, false); err != nil {
+				return hold("final-name-ambiguous")
+			}
+			if err = unix.Unlinkat(int(r.staging.Fd()), v.stage, 0); err != nil {
+				return hold("cleanup-unlink-failed")
+			}
+			if err = r.staging.Sync(); err != nil {
+				return err
+			}
+			return abandonAcquisition(ctx, r.catalogue, v)
 		}
 		if final == nil {
 			if stage == nil {
@@ -519,7 +557,7 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 			return e
 		}
 		e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format=?,tag_status=?,raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='verified',error_code=NULL WHERE episode_id=? AND phase='prepared' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.source_generation=? AND p.generation=? AND p.paused=0 AND p.held_reason IS NULL)`, v.format, v.tag, v.raw, v.size, v.hash, v.episode, v.source, v.generation)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format=?,tag_status=?,raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='verified',error_code=NULL WHERE episode_id=? AND phase='prepared' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.held_reason IS NULL AND ( (SELECT user_version FROM pragma_user_version)>=4 OR (p.source_generation=? AND p.generation=? AND p.paused=0)))`, v.format, v.tag, v.raw, v.size, v.hash, v.episode, v.source, v.generation)); e != nil {
 				return e
 			}
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='published_cleanup',final_mount=?,final_device=?,final_inode=? WHERE txn_id=? AND kind='acquire' AND phase='prepared'`, v.stageID.mount, v.stageID.device, v.stageID.inode, id))
@@ -578,6 +616,11 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 	if e := recoverMediaProtection(ctx, r.catalogue); e != nil {
 		return e
 	}
+	if r.catalogue.version >= 4 {
+		if e := inventoryStagingHolds(ctx, r); e != nil {
+			return e
+		}
+	}
 	cursor := ""
 	for {
 		type entry struct{ id, kind, phase, hold string }
@@ -608,31 +651,8 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 				return ctx.Err()
 			}
 			cursor = v.id
-			if v.hold != "" {
-				continue
-			}
-			if v.kind == "repair" {
-				err = recoverRepair(ctx, r, v.id)
-				if err != nil {
-					if !errors.Is(err, errRepairHeld) {
-						return err
-					}
-					current, e := loadRepair(ctx, r.catalogue, v.id)
-					if e != nil || current.hold == "" {
-						return err
-					}
-				}
-				continue
-			}
-			if err = finishAcquisition(ctx, r, v.id, nil); err != nil {
-				if !errors.Is(err, errAcquisitionHeld) {
-					return err
-				}
-				// Distinguish recorded holds from transient sync/IO failures.
-				current, e := loadAcquisitionIntent(ctx, r.catalogue, v.id)
-				if e != nil || current.hold == "" {
-					return err
-				}
+			if err = reconcileJournal(ctx, r, v.id); err != nil {
+				return err
 			}
 		}
 	}
@@ -740,22 +760,25 @@ func clearAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id strin
 	return tripAcquisition(fault, "after-raw-clear-commit")
 }
 
-// Inventory unknown scratch after intent reconciliation. Keep evidence even
-// if the file later disappears; names and inode values never leave config.
+// Inventory current unknown scratch. Preserve unresolved intent evidence and
+// never remove physical files. Retire a reservation for an absent, unreferenced
+// name only after a complete stable inventory.
 func inventoryStagingHolds(ctx context.Context, r *archiveRoots) error {
 	d, e := openArchiveDir(anchorDir(r.staging))
 	if e != nil {
 		return e
 	}
 	defer d.Close()
+	var before, after unix.Stat_t
+	if unix.Fstat(int(d.Fd()), &before) != nil {
+		return errInspectionUncertain
+	}
 	entries, e := d.ReadDir(maxDirectoryEntries + 1)
 	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
 		return errBudget
 	}
-	if len(entries) == 0 {
-		return nil
-	}
 	known := map[string]intentIdentity{}
+	alternative := map[string]intentIdentity{}
 	recorded := map[string]bool{}
 	e = r.catalogue.read(ctx, func(conn *sql.Conn) error {
 		rows, e := conn.QueryContext(ctx, `SELECT staged_basename,coalesce(stage_mount,''),coalesce(stage_device,''),coalesce(stage_inode,''),txn_id,coalesce(raw_mount,''),coalesce(raw_device,''),coalesce(raw_inode,''),kind,phase,coalesce(repair_mode,''),coalesce(old_mount,''),coalesce(old_device,''),coalesce(old_inode,'') FROM intents LIMIT ?`, maxDirectoryEntries+1)
@@ -773,6 +796,9 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) error {
 			var stage, raw, old intentIdentity
 			if e = rows.Scan(&name, &stage.mount, &stage.device, &stage.inode, &id, &raw.mount, &raw.device, &raw.inode, &kind, &phase, &mode, &old.mount, &old.device, &old.inode); e != nil {
 				return e
+			}
+			if kind == "repair" && repairDamaged(mode) && phase == "repair_approved" {
+				alternative[name] = old
 			}
 			if kind == "repair" && repairDamaged(mode) && (phase == "repair_exchanged" || phase == "published_cleanup") {
 				stage = old
@@ -810,7 +836,8 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) error {
 	if e != nil {
 		return e
 	}
-	var unknown []string
+	var unknown, resolved []string
+	present := map[string]bool{}
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -819,29 +846,50 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) error {
 		if !safeComponent(name) || !utf8.ValidString(name) {
 			return errUnsafePath
 		}
-		if recorded[name] {
-			continue
-		}
+		present[name] = true
 		if id, ok := known[name]; ok {
 			f, e := inspectIntentFile(r.staging, name)
-			matches := e == nil && f.matches(id)
+			matches := e == nil && (f.matches(id) || f.matches(alternative[name]))
 			f.close()
+			// An incomplete inspection is not evidence of an unknown file.
+			if errors.Is(e, errInspectionUncertain) {
+				return e
+			}
 			if matches {
+				if recorded[name] {
+					resolved = append(resolved, name)
+				}
 				continue
 			}
 		}
-		unknown = append(unknown, name)
+		if !recorded[name] {
+			unknown = append(unknown, name)
+		}
 	}
-	if len(recorded)+len(unknown) > 0 {
-		slog.Warn("unknown staging evidence held", "count", len(recorded)+len(unknown))
+	for name := range recorded {
+		if !present[name] {
+			resolved = append(resolved, name)
+		}
 	}
-	if len(unknown) == 0 {
+	if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
+		return errInspectionUncertain
+	}
+	count := len(recorded) + len(unknown) - len(resolved)
+	if count > 0 {
+		slog.Warn("unknown staging evidence held", "count", count)
+	}
+	if len(unknown) == 0 && len(resolved) == 0 {
 		return nil
 	}
-	if len(recorded)+len(unknown) > maxDirectoryEntries {
+	if count > maxDirectoryEntries {
 		return errBudget
 	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		for _, name := range resolved {
+			if _, e := tx.ExecContext(ctx, `DELETE FROM staging_holds WHERE basename=?`, name); e != nil {
+				return e
+			}
+		}
 		for _, name := range unknown {
 			if _, e := tx.ExecContext(ctx, `INSERT INTO staging_holds VALUES(?,'unknown-scratch') ON CONFLICT DO NOTHING`, name); e != nil {
 				return e

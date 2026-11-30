@@ -1,5 +1,6 @@
 {{define "title"}}Private archive RSS — PodCairn{{end}}
 {{define "content"}}
+{{if .ContextRestricted}}<p>Some historical metadata cannot be safely qualified. Only independently qualified media and generic labels are distributed; archived files are unchanged.</p>{{end}}
 <h1>{{.Title}}</h1>
 <p>Archive distribution is read-only. Use the HTTPS address and separate archive credentials in a client that supports HTTP Basic authentication on both feeds and media.</p>
 {{if .PerPodcast}}

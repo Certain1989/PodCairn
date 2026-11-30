@@ -74,6 +74,9 @@ func inspectRepairTopology(ctx context.Context, r *archiveRoots, d *os.File, v r
 			return proved("post")
 		}
 	}
+	if v.phase == "repair_abandon_cleanup" && s == nil && ((!repairDamaged(v.mode) && f == nil) || (repairDamaged(v.mode) && damaged(f))) {
+		return proved("abandoned")
+	}
 	if s == nil && candidate(f, 1) {
 		return proved("cleaned")
 	}
@@ -138,23 +141,16 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 	}
 	hold := func(reason string) error { return holdRepair(ctx, r, id, reason) }
 	damaged := repairDamaged(v.mode)
-	if !repairRawAbsent(r, v) || !validRepairCandidate(v) || v.stage != id+".mp3" || v.approved != v.hash || v.fingerprint != v.token || v.token == "" || (v.phase != "repair_approved" && v.phase != "published_cleanup" && !(damaged && v.phase == "repair_exchanged")) {
+	if !repairRawAbsent(r, v) || !validRepairCandidate(v) || v.stage != id+".mp3" || v.approved != v.hash || v.fingerprint != v.token || v.token == "" || (v.phase != "repair_approved" && v.phase != "published_cleanup" && v.phase != "repair_abandon_cleanup" && !(damaged && v.phase == "repair_exchanged")) {
 		return hold("repair-evidence-invalid")
 	}
-	if e = repairBaseline(ctx, r.catalogue, v); e != nil {
-		if errors.Is(e, errRepairHeld) {
-			return hold("repair-baseline-changed")
-		}
-		return e
-	}
+
 	d, _, e := repairTargetDir(ctx, r, v.folder, v.parent)
 	if e != nil {
 		return hold("repair-parent-changed")
 	}
 	defer d.Close()
-	if damaged && (qualify == nil || qualify(r.staging, d) != nil) {
-		return hold("repair-exchange-unqualified")
-	}
+
 	topology := func() (string, error) {
 		state, s, f, e := inspectRepairTopology(ctx, r, d, v)
 		s.close()
@@ -165,6 +161,60 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 	state, e := topology()
 	if e != nil {
 		return hold("repair-topology-uncertain")
+	}
+	stale := v.source != v.currentSource || v.generation != v.currentGeneration
+	abandoning := v.phase == "repair_abandon_cleanup" || (r.catalogue.version >= 4 && v.phase == "repair_approved" && state == "pre" && stale)
+	if e = repairBaselineFor(ctx, r.catalogue, v, state == "post" || state == "cleaned" || abandoning); e != nil {
+		if errors.Is(e, errRepairHeld) {
+			return hold("repair-baseline-changed")
+		}
+		return e
+	}
+	// An obsolete approval must not authorize a new publication. With exact
+	// pre-publication topology, journal abandonment of the private candidate
+	// instead. Preserve approval and old baseline until durable cleanup.
+	if abandoning {
+		if v.phase != "repair_abandon_cleanup" {
+			if !require("pre") {
+				return hold("repair-prelink-changed")
+			}
+			if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+				return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='repair_abandon_cleanup' WHERE txn_id=? AND kind='repair' AND phase='repair_approved' AND held_reason IS NULL`, id))
+			}); e != nil {
+				return e
+			}
+			v.phase = "repair_abandon_cleanup"
+		}
+		if e = tripAcquisition(fault, "after-repair-abandon-decision"); e != nil {
+			return e
+		}
+		state, e = topology()
+		if e != nil || (state != "pre" && state != "abandoned") {
+			return hold("repair-cleanup-uncertain")
+		}
+		if state == "pre" {
+			if !require("pre") {
+				return hold("repair-precleanup-changed")
+			}
+			if e = unix.Unlinkat(int(r.staging.Fd()), v.stage, 0); e != nil {
+				return hold("repair-cleanup-failed")
+			}
+		}
+		if e = tripAcquisition(fault, "after-repair-abandon-unlink"); e != nil {
+			return e
+		}
+		if e = r.staging.Sync(); e != nil {
+			return e
+		}
+		if !require("abandoned") {
+			return hold("repair-cleanup-uncertain")
+		}
+		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='repair' AND phase='repair_abandon_cleanup' AND held_reason IS NULL`, id))
+		})
+	}
+	if damaged && (state == "pre" || r.catalogue.version < 4) && (qualify == nil || qualify(r.staging, d) != nil) {
+		return hold("repair-exchange-unqualified")
 	}
 	if v.phase == "repair_approved" {
 		if state == "pre" {

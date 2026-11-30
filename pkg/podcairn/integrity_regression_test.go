@@ -289,6 +289,33 @@ func TestFailedRepairPreviewsReleaseReservations(t *testing.T) {
 		}
 		return nil
 	}))
+	// Both previews encounter a temporary loss of their exact private name.
+	// Keep their bytes and journals; neither may reserve a future transfer slot.
+	for _, p := range []repairReport{p0, p1} {
+		v, e := loadRepair(ctx, r.catalogue, p.Transaction)
+		catMust(t, e)
+		stage := filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging, v.stage)
+		catMust(t, os.Rename(stage, stage+".saved"))
+		catMust(t, reconcileJournal(ctx, r, p.Transaction))
+		v, e = loadRepair(ctx, r.catalogue, p.Transaction)
+		catMust(t, e)
+		if v.hold == "" {
+			t.Fatal("missing candidate not held")
+		}
+	}
+	third, e := preview(ctx, ids[2], repairFixtureClient(t, locators[2], raw))
+	catMust(t, e)
+	for _, p := range []repairReport{p0, p1} {
+		v, e := loadRepair(ctx, r.catalogue, p.Transaction)
+		catMust(t, e)
+		stage := filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging, v.stage)
+		catMust(t, os.Rename(stage+".saved", stage))
+		catMust(t, reconcileJournal(ctx, r, p.Transaction))
+	}
+	v3, e := loadRepair(ctx, r.catalogue, third.Transaction)
+	catMust(t, e)
+	catMust(t, cancelRepairPreview(ctx, r, v3))
+	catMust(t, reconcileJournal(ctx, r, p1.Transaction))
 	for _, p := range []repairReport{p0, p1} {
 		v, e := loadRepair(ctx, r.catalogue, p.Transaction)
 		catMust(t, e)

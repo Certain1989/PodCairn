@@ -57,7 +57,7 @@ func TestHeldRequalificationNative(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Request: req, ContentLength: int64(len(data)), Header: http.Header{"Content-Type": {"application/rss+xml"}}, Body: io.NopCloser(bytes.NewReader(data))}, nil
 	})
-	catMust(t, requalifyEpisode(ctx, r, client, legacyJob{slug: testPodcastID, episode: j.id, generation: uint64(j.generation), sourceGeneration: uint64(j.source)}))
+	catMust(t, refreshCatalogue(ctx, r, client, testPodcastID, nil))
 	requeued, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
 	if requeued.id != j.id || requeued.ordinal != j.ordinal {
@@ -124,18 +124,18 @@ func TestHeldRequalificationRotatedSource(t *testing.T) {
 			}
 			var phase, loc, first string
 			var ordinal uint32
-			var observations int
+			var retained int
 			catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
 				if e := c.QueryRowContext(ctx, `SELECT phase,current_locator,exact_locator,ordinal FROM episodes WHERE episode_id=?`, j.id).Scan(&phase, &loc, &first, &ordinal); e != nil {
 					return e
 				}
-				return c.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE episode_id=?`, j.id).Scan(&observations)
+				return c.QueryRowContext(ctx, `SELECT count(*) FROM private_locators WHERE podcast_id=? AND value=?`, testPodcastID, item.Enclosure.URL).Scan(&retained)
 			}))
 			if first != original || ordinal != j.ordinal {
 				t.Fatal("original identity changed")
 			}
 			if tc.allow {
-				if phase != "pending" || loc != item.Enclosure.URL || observations < 1 {
+				if phase != "pending" || loc != item.Enclosure.URL || retained != 1 {
 					t.Fatal("rotation not safely retained")
 				}
 			} else if phase != "held" || loc != original {

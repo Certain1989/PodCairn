@@ -22,7 +22,7 @@ func (s *legacyScheduler) acquireCoverV2(id string, budget *passBudget) (bool, e
 	if e != nil {
 		return false, e
 	}
-	if m.Paused || m.Invalid || m.ImageURL == "" {
+	if m.Paused || m.Invalid || m.MetadataContextRestricted || m.ImageURL == "" {
 		return true, nil
 	}
 	release, e := reserveSharedDisk(r.media, 3*maxCoverBytes)
@@ -62,7 +62,20 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	e := r.catalogue.read(ctx, func(c *sql.Conn) error {
 		var e error
 		scope, e = loadFeedControl(ctx, c, id)
-		return e
+		if e != nil {
+			return e
+		}
+		meta, e := catalogueMeta(ctx, c, id)
+		if e != nil {
+			return e
+		}
+		if e = classifyCatalogue(ctx, c, id, &meta); e != nil {
+			return e
+		}
+		if meta.MetadataHistoryUnknown || meta.MetadataContextRestricted {
+			scope.image = ""
+		}
+		return nil
 	})
 	if e != nil {
 		return false, e
@@ -128,7 +141,7 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false, &mediaHTTPFailure{status: resp.StatusCode}
+		return false, upstreamHTTPFailure(resp)
 	}
 	if resp.ContentLength > maxCoverBytes || resp.Uncompressed {
 		return false, errCover

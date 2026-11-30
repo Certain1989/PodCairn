@@ -32,18 +32,19 @@ var multiHyphenRe = regexp.MustCompile(`-{2,}`)
 
 // PodcastMeta holds podcast-level metadata, stored in .podcairn.meta.json.
 type PodcastMeta struct {
-	FeedURL                string    `json:"feed_url"`
-	Title                  string    `json:"title"`
-	Author                 string    `json:"author"`
-	Description            string    `json:"description"`
-	ImageURL               string    `json:"image_url"`
-	AddedAt                time.Time `json:"added_at"`
-	Paused                 bool      `json:"paused"`
-	Retired                bool      `json:"-"`
-	Deleting               bool      `json:"-"`
-	Generation             uint64    `json:"generation,omitzero"`
-	SourceGeneration       uint64    `json:"source_generation,omitzero"`
-	MetadataHistoryUnknown bool      `json:"metadata_history_unknown,omitzero"`
+	FeedURL                   string    `json:"feed_url"`
+	Title                     string    `json:"title"`
+	Author                    string    `json:"author"`
+	Description               string    `json:"description"`
+	ImageURL                  string    `json:"image_url"`
+	AddedAt                   time.Time `json:"added_at"`
+	Paused                    bool      `json:"paused"`
+	Retired                   bool      `json:"-"`
+	Deleting                  bool      `json:"-"`
+	Generation                uint64    `json:"generation,omitzero"`
+	SourceGeneration          uint64    `json:"source_generation,omitzero"`
+	MetadataHistoryUnknown    bool      `json:"metadata_history_unknown,omitzero"`
+	MetadataContextRestricted bool      `json:"metadata_context_restricted,omitzero"`
 
 	// LastChangedAt is when the feed last returned something new, not when it
 	// was last polled. A per-poll timestamp would rewrite this file on every

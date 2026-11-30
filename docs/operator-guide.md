@@ -204,13 +204,16 @@ retained as private protection history before following them, not as new
 acquisition authority. Before either acquisition or upstream repair makes its
 media request, a durable intent temporarily blocks distribution (503 for valid
 read credentials) and descriptive classification.
-Successful retention of all observed redirect context clears that marker;
-interrupted or unprovable retention becomes a permanent unknown-history hold
-on recovery (including restore). It prevents further acquisition and
-distribution for that podcast and uses conservative display labels, without
-changing existing archive paths or media. Even a crash before any redirect
-is observed may conservatively leave the hold. A normal network/status
-failure with complete retained context does not create that permanent hold.
+Successful retention of all observed redirect context clears that marker.
+A proven pre-request interruption or retained-context interruption is recovered
+without a lasting restriction. If an interruption genuinely loses protection
+context, recovery uses generic labels and permits only media whose independence
+from that missing context can be established. Incomplete historical evidence
+is not restored by obtaining a new URL. Files that cannot be safely qualified
+remain undistributed; existing archive paths and bytes are not changed.
+Legacy unknown-history flags still require independent evidence.
+The retained locator set has finite count and byte limits; exceeding them
+selects the same conservative mode rather than accumulating unlimited history.
 
 Use a read-only media consumer mount with the private subtree independently
 masked. Existing owned filenames are not renamed or retagged.
@@ -512,15 +515,45 @@ confirmation and recovery (including the container mount namespace). A
 copied archive or changed identity is not authorization to publish or remove
 files. Approval expires after 15 minutes if not started; durable approved
 operations reconcile on restart rather than using the token again. At most two
-unresolved repair intents and 4 GiB of candidate reservations are permitted;
-upstream preparation also reserves raw scratch capacity. Ordinary failed or
+active repair intents and 4 GiB of candidate reservations are permitted;
+upstream preparation also reserves raw scratch capacity. Held private files
+retain their recorded identities and occupy real disk space, but do not
+reserve additional transfer slots indefinitely. A ready held preview may
+resume when a slot is free; expired previews are eligible for safe cancellation. Ordinary failed or
 cancelled previews release their reservation only after positively identified
 private scratch is verified, cancellation is durably recorded and cleanup is
-synced. Unknown or changed evidence retains its hold and reservation. Stop
+synced. Unknown or changed evidence retains its hold and recorded ownership.
+The scheduler rechecks native journals in bounded passes; a restored exact
+identity permits progress without a new approval for already-authorized work.
+If the subscription changes before publication, a proven unpublished private
+candidate is cancelled; a fresh repair requires a fresh approval. Stop
 the writer and preserve a complete protected backup for verified reconciliation
 on a separate clone; do not remove held files or edit catalogue rows to force
 retries. A plan or preview is not a repair,
 and a failed job or command does not imply that publication never started.
+
+### Operational recovery and retry limits
+
+Ordinary refresh, verification and startup recheck previously held folder and
+file namespaces. A temporary obstruction is not an enduring archive decision.
+Known episode conflicts can clear only when a fresh current feed independently
+corroborates the original identity; original ordinals, claims and hashes remain
+unchanged. Unallocated ambiguous identities retain bounded independent evidence
+(200,000 observations or 64 MiB per subscription, whichever comes first).
+At exhaustion a fixed-size conservative fingerprint summary prevents admission
+where historical evidence is insufficient; an affected new identity may remain
+held, including fingerprint collisions. This does not deny known episode work.
+No past observation alone authorizes a duplicate or replacement archive file.
+
+Feed, media and cover failures use per-subscription exponential backoff from
+one minute to one hour, with bounded Retry-After handling for HTTP 429 and 503.
+These statuses also defer other upstream operations for the affected subscription.
+At most four current retry records per subscription survive restart; successful
+work clears the corresponding records. Ordinary scheduler refresh can requalify
+one eligible never-published held episode per subscription every 15 minutes.
+User pause, filtering, retirement and explicit archive actions remain separate
+from operational recovery. Restore copies with changed physical identities,
+unknown files and genuinely contradictory evidence still need investigation.
 
 ## OPML
 
@@ -574,7 +607,9 @@ namespace, verifies bytes immediately before each unlink, and synchronizes the
 directory before recording progress. Previously approved work can resume in
 bounded passes after restart. Unknown files, aliases, changed identities or
 unresolved intents block deletion; unknown contents are never recursively
-removed. A held deletion requires investigation or restoration from backup.
+removed. Native approved deletion journals are rechecked automatically when
+their original namespace and remaining exact evidence can be established.
+A changed or copied identity does not authorize removal.
 After all owned files are removed, PodCairn removes the verified empty
 podcast directory (never recursively), synchronizes the media root, and
 releases its name reservation. A new subscription can reuse that name.

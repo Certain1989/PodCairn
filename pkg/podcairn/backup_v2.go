@@ -695,8 +695,12 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		if e := sealInterruptedMediaProtection(ctx, tx, true); e != nil {
 			return e
 		}
-		_, e := tx.ExecContext(ctx, `UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
-		if e == nil && r.catalogue.version >= 3 {
+		_, e := tx.ExecContext(ctx, `UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
+		if e == nil && r.catalogue.version >= 4 {
+			// A copied physical identity cannot be revalidated as an ordinary
+			// operational hold, even if it was already held before backup.
+			_, e = tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
+		} else if e == nil && r.catalogue.version >= 3 {
 			_, e = tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
 		}
 		if e == nil && r.catalogue.version >= 4 {

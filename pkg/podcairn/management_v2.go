@@ -120,7 +120,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 				v.RepairState = "Repair preview"
 			case "repair_approved", "repair_exchanged":
 				v.RepairState = "Repair pending"
-			case "published_cleanup", "repair_cancel_cleanup":
+			case "published_cleanup", "repair_cancel_cleanup", "repair_abandon_cleanup":
 				v.RepairState = "Cleanup pending"
 			case "acquiring", "prepared":
 				v.RepairState = "Acquisition incomplete"

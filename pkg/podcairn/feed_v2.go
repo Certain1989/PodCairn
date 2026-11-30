@@ -128,9 +128,37 @@ func validatedFeedObservations(feed *RSSFeed) (map[string][]catalogueObservation
 }
 
 // Reuse identical observation records, including unresolved GUID-less items.
-// Every conflict retains the exact private observation; a cap failure rolls
-// back the entire feed rather than acknowledging an incomplete snapshot.
-func insertFeedObservation(ctx context.Context, tx *sql.Tx, podcast, episode string, source int64, kind, reason string, item any) error {
+// A v4 snapshot transaction loads the historical budget at most once;
+// physical storage is bounded independently of ordinary feed refresh.
+type observationBudget struct {
+	loaded bool
+	count  int
+	bytes  int64
+}
+
+func insertFeedObservation(ctx context.Context, tx *sql.Tx, podcast, episode string, source int64, kind, reason string, item any, budgets ...*observationBudget) error {
+	return insertFeedObservationBounded(ctx, tx, podcast, episode, source, kind, reason, item, maxObservationsPerPodcast, 64<<20, budgets...)
+}
+
+func insertFeedObservationBounded(ctx context.Context, tx *sql.Tx, podcast, episode string, source int64, kind, reason string, item any, maxCount int, maxBytes int64, budgets ...*observationBudget) error {
+	budget := &observationBudget{}
+	if len(budgets) > 0 {
+		budget = budgets[0]
+	}
+	var version int
+	if e := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
+		return e
+	}
+	if version >= 4 {
+		if v, ok := item.(RSSItem); ok {
+			// Only independent identity evidence belongs in a historical
+			// observation. The accepted snapshot retains the exact current
+			// item; all locators are protected separately before commit.
+			v.Description = ""
+			v.ITunesImage.Href = ""
+			item = v
+		}
+	}
 	data, e := json.Marshal(item)
 	if e != nil || len(data) > maxPrivateObservation {
 		return errXMLBounds
@@ -143,12 +171,63 @@ func insertFeedObservation(ctx context.Context, tx *sql.Tx, podcast, episode str
 	if exists {
 		return nil
 	}
-	var n int
-	if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE podcast_id=?`, podcast).Scan(&n); e != nil {
-		return e
+	if version >= 4 && episode == "" {
+		if v, ok := item.(RSSItem); ok {
+			if v.GUID == "" && v.Enclosure.URL == "" {
+				return nil
+			}
+			// A stable identity signature, not a signed locator or changing
+			// description, determines whether the evidence is new.
+			var same bool
+			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM observations WHERE podcast_id=? AND episode_id IS NULL AND kind IN ('conflict','unresolved') AND identity_guid IS ? AND (identity_guid IS NOT NULL OR identity_locator IS ?) AND json_extract(CAST(private_data AS TEXT),'$.Title')=? AND json_extract(CAST(private_data AS TEXT),'$.PubDate')=? AND json_extract(CAST(private_data AS TEXT),'$.Enclosure.Length')=?)`, podcast, dbText(v.GUID), dbText(v.Enclosure.URL), v.Title, v.PubDate, v.Enclosure.Length).Scan(&same); e != nil {
+				return e
+			}
+			if same {
+				return nil
+			}
+			var variants int
+			if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE podcast_id=? AND episode_id IS NULL AND kind IN ('conflict','unresolved') AND identity_guid IS ? AND (identity_guid IS NOT NULL OR identity_locator IS ?)`, podcast, dbText(v.GUID), dbText(v.Enclosure.URL)).Scan(&variants); e != nil {
+				return e
+			}
+			// Two contradictory stable signatures already establish unresolved
+			// ambiguity. Later signed URLs or conflicting descriptions cannot
+			// supply a third independent identity; their secrets are retained
+			// by the separate locator context, not by an event log.
+			if variants >= 2 {
+				// Do not forget a third independent contradiction, even if
+				// the first two can later be corroborated. Compact it into
+				// the existing evidence instead of allocating another row.
+				_, e = tx.ExecContext(ctx, `UPDATE observations SET reason='historical-ambiguity-overflow' WHERE podcast_id=? AND episode_id IS NULL AND kind IN ('conflict','unresolved') AND identity_guid IS ? AND (identity_guid IS NOT NULL OR identity_locator IS ?)`, podcast, dbText(v.GUID), dbText(v.Enclosure.URL))
+				return e
+			}
+		}
 	}
-	if n >= maxObservationsPerPodcast {
-		return errBudget
+	// Allocated identities retain at most the current conflict per episode;
+	// unallocated identity history has its own finite working budget.
+	if version < 4 || episode == "" {
+		if !budget.loaded {
+			query := `SELECT count(*),coalesce(sum(length(private_data)),0) FROM observations WHERE podcast_id=?`
+			if version >= 4 {
+				query += ` AND episode_id IS NULL`
+			}
+			if e = tx.QueryRowContext(ctx, query, podcast).Scan(&budget.count, &budget.bytes); e != nil {
+				return e
+			}
+			budget.loaded = true
+		}
+		if budget.count >= maxCount || (version >= 4 && int64(len(data)) > maxBytes-budget.bytes) {
+			if version < 4 {
+				return errBudget
+			}
+			v, ok := item.(RSSItem)
+			if !ok {
+				return errBudget
+			}
+			// No authority to forget an unresolved identity. At capacity,
+			// conservatively remember its hash bucket, without retaining an
+			// unbounded item log or preventing unrelated known work.
+			return rememberUnallocatedOverflow(ctx, tx, podcast, v)
+		}
 	}
 	id, e := randomName("")
 	if e != nil {
@@ -159,6 +238,10 @@ func insertFeedObservation(ctx context.Context, tx *sql.Tx, podcast, episode str
 		guid, locator = dbText(v.GUID), dbText(v.Enclosure.URL)
 	}
 	_, e = tx.ExecContext(ctx, `INSERT INTO observations(observation_id,podcast_id,episode_id,source_generation,kind,fingerprint,private_data,reason,identity_guid,identity_locator) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, podcast, dbText(episode), source, kind, fingerprint, data, reason, guid, locator)
+	if e == nil && (version < 4 || episode == "") {
+		budget.count++
+		budget.bytes += int64(len(data))
+	}
 	return e
 }
 
@@ -208,9 +291,9 @@ func corroborateCatalogue(m matchedEpisode, ep EpisodeEntry, source int64) bool 
 	}
 	return independent
 }
-func holdMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, source int64, found []matchedEpisode, variants []catalogueObservation, reason string) error {
+func holdMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, source int64, found []matchedEpisode, variants []catalogueObservation, reason string, budget *observationBudget) error {
 	for _, m := range found {
-		if _, e := tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN phase='archived' THEN phase ELSE 'held' END,error_code=coalesce(error_code,?),availability='present' WHERE episode_id=? AND phase NOT IN ('acquiring','prepared')`, reason, m.id); e != nil {
+		if _, e := tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN phase IN ('archived','skipped') THEN phase ELSE 'held' END,error_code=coalesce(error_code,?),availability='present' WHERE episode_id=? AND phase NOT IN ('acquiring','prepared')`, reason, m.id); e != nil {
 			return e
 		}
 	}
@@ -218,8 +301,23 @@ func holdMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, sou
 	if len(found) == 1 {
 		episode = found[0].id
 	}
+	var version int
+	if e := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
+		return e
+	}
+	if version >= 4 && episode != "" {
+		// The known episode and current accepted snapshot retain the identity
+		// and current contradiction. Retaining every old response is not
+		// needed; all seen locators remain protected independently.
+		if _, e := tx.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id=? AND kind='conflict' AND reason IN ('identity-conflict','identity-uncertain') AND (identity_guid IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=observations.episode_id AND e.guid=observations.identity_guid))`, podcast, episode); e != nil {
+			return e
+		}
+	}
+	if version >= 4 && episode != "" {
+		variants = variants[:1]
+	}
 	for _, v := range variants {
-		if e := insertFeedObservation(ctx, tx, podcast, episode, source, "conflict", reason, v.item); e != nil {
+		if e := insertFeedObservation(ctx, tx, podcast, episode, source, "conflict", reason, v.item, budget); e != nil {
 			return e
 		}
 	}
@@ -255,6 +353,9 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 			return errAcquisitionHeld
 		}
 		if before.accepted(scope) && before.hash == hash {
+			if e = reconcileQuietIdentity(ctx, c, podcast, scope, groups); e != nil {
+				return e
+			}
 			// Only a previously absent validator may be gained on a quiet poll.
 			if (before.etag != "" || etag == "") && (before.lastModified != "" || lm == "") {
 				return nil
@@ -300,6 +401,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		}
 		lastDate, _ := time.Parse(time.RFC3339Nano, latest)
 		var newItems []catalogueObservation
+		budget := &observationBudget{}
 		for _, key := range order {
 			variants := groups[key]
 			ep := variants[0].ep
@@ -308,7 +410,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				return e
 			}
 			if len(variants) > 1 || len(found) > 1 {
-				if e = holdMatchedObservation(ctx, tx, podcast, p.source, found, variants, "identity-conflict"); e != nil {
+				if e = holdMatchedObservation(ctx, tx, podcast, p.source, found, variants, "identity-conflict", budget); e != nil {
 					return e
 				}
 				continue
@@ -316,17 +418,33 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 			if len(found) == 1 {
 				m := found[0]
 				if ep.EnclosureURL == "" || !corroborateCatalogue(m, ep, p.source) {
-					if e = holdMatchedObservation(ctx, tx, podcast, p.source, found, variants, "identity-uncertain"); e != nil {
+					if e = holdMatchedObservation(ctx, tx, podcast, p.source, found, variants, "identity-uncertain", budget); e != nil {
 						return e
 					}
 					continue
+				}
+				// A fresh singleton must independently corroborate the immutable
+				// first identity before removing an earlier contradiction. An
+				// unchanged locator alone is not sufficient after a conflict.
+				if c.version >= 4 {
+					independent := independentlyCorroborated(m, ep, p.source)
+					if independent {
+						if e = clearMatchedObservation(ctx, tx, podcast, m, ep, p.source, skipped(ep)); e != nil {
+							return e
+						}
+						if m.errorCode == "identity-conflict" || m.errorCode == "identity-uncertain" {
+							// Reopen only never-published work; archived identity and
+							// bytes remain immutable and must be verified separately.
+							continue
+						}
+					}
 				}
 				if m.phase == "archived" || m.phase == "held" || m.errorCode != "" {
 					if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='present' WHERE episode_id=?`, m.id); e != nil {
 						return e
 					}
-					if ep.EnclosureURL != m.currentLocator && ep.EnclosureURL != m.firstLocator {
-						if e = insertFeedObservation(ctx, tx, podcast, m.id, p.source, "unresolved", "retained-historic-locator", variants[0].item); e != nil {
+					if c.version < 4 && ep.EnclosureURL != m.currentLocator && ep.EnclosureURL != m.firstLocator {
+						if e = insertFeedObservation(ctx, tx, podcast, m.id, p.source, "unresolved", "retained-historic-locator", variants[0].item, budget); e != nil {
 							return e
 						}
 					}
@@ -344,10 +462,19 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				continue
 			}
 			if ep.EnclosureURL == "" || ep.IdentityKind == "locator" && (ep.PubDate.IsZero() || ep.Title == "") {
-				if e = insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "insufficient-identity", variants[0].item); e != nil {
+				if e = insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "insufficient-identity", variants[0].item, budget); e != nil {
 					return e
 				}
 				continue
+			}
+			if c.version >= 4 {
+				blocked, err := unallocatedOverflow(ctx, tx, podcast, ep.GUID, ep.EnclosureURL, ep.IdentityKind == "locator")
+				if err != nil {
+					return err
+				}
+				if blocked {
+					continue
+				}
 			}
 			// A previous unresolved conflict must not become an ordinary new
 			// identity when only one variant remains visible. Check exact
@@ -363,7 +490,17 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				return e
 			}
 			if historic {
-				if e = insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "historical-ambiguity", variants[0].item); e != nil {
+				if c.version >= 4 {
+					resolved, err := corroborateUnallocated(ctx, tx, podcast, ep, p.source)
+					if err != nil {
+						return err
+					}
+					if resolved {
+						newItems = append(newItems, variants[0])
+					}
+					continue
+				}
+				if e = insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "historical-ambiguity", variants[0].item, budget); e != nil {
 					return e
 				}
 				continue
@@ -382,8 +519,17 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		})
 		for _, v := range newItems {
 			ep := v.ep
+			if c.version >= 4 {
+				blocked, err := unallocatedOverflow(ctx, tx, podcast, ep.GUID, ep.EnclosureURL, ep.IdentityKind == "locator")
+				if err != nil {
+					return err
+				}
+				if blocked {
+					continue
+				}
+			}
 			if p.next > math.MaxUint32 {
-				if e = insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "ordinal-overflow", v.item); e != nil {
+				if e = insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "ordinal-overflow", v.item, budget); e != nil {
 					return e
 				}
 				continue
@@ -405,6 +551,11 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 			backfill := !lastDate.IsZero() && !ep.PubDate.IsZero() && ep.PubDate.Before(lastDate)
 			if _, e = tx.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,exact_locator,first_title,first_published,advisory_length,current_locator,locator_source_generation,title,description,published,availability,phase,ordinal,backfill) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'present',?,?,?)`, id, podcast, time.Now().UTC().Format(time.RFC3339Nano), kind, guid, ep.EnclosureURL, ep.Title, dbTime(ep.PubDate), dbPositive(ep.EnclosureLength), ep.EnclosureURL, p.source, ep.Title, ep.Description, dbTime(ep.PubDate), phase, p.next, backfill); e != nil {
 				return e
+			}
+			if c.version >= 4 {
+				if _, e = tx.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id IS NULL AND kind IN ('conflict','unresolved') AND identity_guid IS ? AND (identity_guid IS NOT NULL OR identity_locator=?)`, podcast, guid, ep.EnclosureURL); e != nil {
+					return e
+				}
 			}
 			p.next++
 		}
@@ -449,6 +600,9 @@ func acceptCatalogueNotModified(ctx context.Context, c *catalogue, podcast strin
 	if !p.current(scope) || !p.accepted(scope) || sent.ETag == "" && sent.LastModified == "" || sent.ETag != p.etag || sent.LastModified != p.lastModified {
 		return ErrFeedNotModified
 	}
+	if e = reconcileQuietIdentity(ctx, c, podcast, scope, nil); e != nil {
+		return e
+	}
 	etag, lm := boundedValidator(scope.validators.ETag), usableLastModified(scope.validators.LastModified, scope.requested)
 	if (p.etag != "" || etag == "") && (p.lastModified != "" || lm == "") {
 		return nil
@@ -486,20 +640,51 @@ func rotateCatalogueSource(ctx context.Context, c *catalogue, podcast, locator s
 	})
 }
 
-// Storage has a finite per-podcast bound. Refuse new observations rather than
-// evicting credential context. Display/tag classification has its own much
-// smaller working-set bound and falls back to generic labels.
+// Preserve historic credential evidence; at the count or byte bound,
+// restrict future output to independently qualified generic metadata.
 func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, values map[string]bool) error {
-	var count int
-	if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM private_locators WHERE podcast_id=?`, podcast).Scan(&count); e != nil {
+	return retainPrivateLocatorsBounded(ctx, tx, podcast, values, maxObservationsPerPodcast, 64<<20)
+}
+
+func retainPrivateLocatorsBounded(ctx context.Context, tx *sql.Tx, podcast string, values map[string]bool, maxCount int, maxBytes int64) error {
+	for v := range values {
+		if len(v) > maxLocatorBytes {
+			return errXMLBounds
+		}
+	}
+	restricted, e := contextRestricted(ctx, tx, podcast)
+	if e != nil {
+		return e
+	}
+	// In restricted mode no arbitrary descriptive output is eligible. Keep all
+	// existing evidence; future source authority is still separately recorded.
+	if restricted {
+		return nil
+	}
+	var count, version int
+	var size int64
+	if e = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(length(CAST(value AS BLOB))),0) FROM private_locators WHERE podcast_id=?`, podcast).Scan(&count, &size); e != nil {
+		return e
+	}
+	if e = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
 		return e
 	}
 	for v := range values {
 		if v == "" {
 			continue
 		}
-		if len(v) > maxLocatorBytes {
-			return errXMLBounds
+		if count >= maxCount || int64(len(v)) > maxBytes-size {
+			var exists bool
+			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM private_locators WHERE podcast_id=? AND value=?)`, podcast, v).Scan(&exists); e != nil {
+				return e
+			}
+			if exists {
+				continue
+			}
+			if version < 4 {
+				return errBudget
+			}
+			return restrictMediaContext(ctx, tx, podcast, "locator-capacity")
 		}
 		result, e := tx.ExecContext(ctx, `INSERT INTO private_locators VALUES(?,?) ON CONFLICT DO NOTHING`, podcast, v)
 		if e != nil {
@@ -510,9 +695,7 @@ func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, valu
 			return e
 		}
 		count += int(n)
-		if count > maxObservationsPerPodcast {
-			return errBudget
-		}
+		size += n * int64(len(v))
 	}
 	return nil
 }

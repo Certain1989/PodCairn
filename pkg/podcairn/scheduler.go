@@ -46,6 +46,7 @@ func (j legacyJob) key() string {
 type jobNavigation struct{ back, kind, deletionID string }
 
 type legacyScheduler struct {
+	retryClock                         func() time.Time // optional deterministic scheduler clock
 	app                                *App
 	ctx                                context.Context
 	mu                                 sync.Mutex
@@ -64,12 +65,16 @@ type legacyScheduler struct {
 	runningVerifyID, runningVerifySlug string
 	runningVerifyCancel                context.CancelFunc
 	retries, mediaRetries              map[string]retryState
+	serverRetries                      map[string]retryState
+	nativeRetriesLoaded                bool
 	// Owned exclusively by the scheduler goroutine; bounded by subscriptions.
-	mediaReady   map[string]bool
-	mediaAfter   map[string]uint32
-	coverRetries map[string]retryState
-	mediaRound   int
-	mediaDue     bool
+	mediaReady             map[string]bool
+	mediaAfter             map[string]uint32
+	coverRetries           map[string]retryState
+	mediaRound             int
+	deletionRecoveryCursor string
+	journalRecoveryCursor  string
+	mediaDue               bool
 	// Management readers see only fixed diagnostic categories.
 	mediaState map[string]string
 }
@@ -80,7 +85,7 @@ type retryState struct {
 }
 
 func newScheduler(ctx context.Context, app *App) *legacyScheduler {
-	return &legacyScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string)}
+	return &legacyScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), serverRetries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string)}
 }
 
 // Admit an entire bounded batch or none. Coalesce matching queued/active

@@ -248,7 +248,7 @@ func TestUpstreamPreviewInterruption(t *testing.T) {
 				repairAbsent(t, path)
 				catalogueCount(t, reopened.catalogue, "repair_history", 0)
 				switch step {
-				case "after-preview-intent", "after-repair-raw-removal-decision", "before-raw-unlink", "after-raw-unlink", "after-raw-dir-sync", "before-raw-clear-commit":
+				case "after-preview-intent", "after-raw-record-commit", "after-raw-stream", "before-tag-readback", "after-repair-raw-removal-decision", "before-raw-unlink", "after-raw-unlink", "after-raw-dir-sync", "before-raw-clear-commit":
 					catalogueCount(t, reopened.catalogue, "intents", 0)
 					entries, e := os.ReadDir(filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging))
 					catMust(t, e)
