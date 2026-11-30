@@ -18,7 +18,7 @@ func independentlyCorroborated(m matchedEpisode, ep EpisodeEntry, source int64) 
 // unallocated GUID that cannot be associated with this episode.
 func clearMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip bool) error {
 	var blocked bool
-	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE episode_id=?) FROM episodes WHERE episode_id=?`, m.id, m.id).Scan(&blocked); e != nil {
+	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE episode_id=? AND (kind!='repair' OR episodes.phase!='archived')) FROM episodes WHERE episode_id=?`, m.id, m.id).Scan(&blocked); e != nil {
 		return e
 	}
 	if blocked {
@@ -55,7 +55,7 @@ func locatorEligibilitySQL(version int, episode, podcast string) string {
 	if version < 4 {
 		return episode + ".locator_history_unknown=0"
 	}
-	return "(" + episode + ".locator_history_unknown=0 OR EXISTS(SELECT 1 FROM locator_revalidations l WHERE l.episode_id=" + episode + ".episode_id AND l.source_generation=" + podcast + ".source_generation AND l.generation=" + podcast + ".generation AND l.locator=" + episode + ".current_locator))"
+	return "((" + episode + ".locator_history_unknown=0 OR EXISTS(SELECT 1 FROM locator_revalidations l WHERE l.episode_id=" + episode + ".episode_id AND l.source_generation=" + podcast + ".source_generation AND l.generation=" + podcast + ".generation AND l.locator=" + episode + ".current_locator)) AND " + capacityEligibilitySQL(episode, podcast) + ")"
 }
 
 // Called only for a unique independently corroborated current item, in the
@@ -176,16 +176,47 @@ func compactIdentity(guid, locator string, guidless bool) string {
 	return catalogueDigest([]byte(key))
 }
 
-func compactEvidence(ep EpisodeEntry) (string, bool) {
-	// Length is independently compared: an absent length is not a contradiction.
-	raw, _ := json.Marshal([]string{ep.Title, ep.PubDate.UTC().Format(time.RFC3339Nano)})
-	return catalogueDigest(raw), ep.Title != "" && !ep.PubDate.IsZero()
+// Each independently known field is retained separately. Incomplete witnesses
+// are not contradictions, but may be completed only within their exact scope.
+type compactWitness struct {
+	title, date, partialLocator   string
+	length, source, partialSource int64
+	ambiguous                     bool
 }
 
+func witnessDigest(value string) string {
+	if value == "" {
+		return ""
+	}
+	return catalogueDigest([]byte(value))
+}
+
+func currentWitness(ep EpisodeEntry, source int64) compactWitness {
+	w := compactWitness{title: witnessDigest(ep.Title), length: ep.EnclosureLength, source: source}
+	if !ep.PubDate.IsZero() {
+		w.date = witnessDigest(ep.PubDate.UTC().Format(time.RFC3339Nano))
+	}
+	if w.title == "" || w.date == "" {
+		w.partialLocator = witnessDigest(ep.EnclosureURL)
+		w.partialSource = source
+		// Neither field known (or incomplete GUID-less identity) cannot
+		// establish the independent historical corroboration required.
+		w.ambiguous = w.partialLocator == "" || (w.title == "" && w.date == "") || ep.IdentityKind == "locator"
+	}
+	return w
+}
+func loadCompactWitness(ctx context.Context, tx *sql.Tx, podcast, key string) (compactWitness, error) {
+	var w compactWitness
+	e := tx.QueryRowContext(ctx, `SELECT title_sha256,published_sha256,partial_locator_sha256,advisory_length,source_generation,partial_source_generation,ambiguous FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?`, podcast, key).Scan(&w.title, &w.date, &w.partialLocator, &w.length, &w.source, &w.partialSource, &w.ambiguous)
+	return w, e
+}
+func knownDigestConflict(a, b string) bool { return a != "" && b != "" && a != b }
+func (w compactWitness) conflicts(next compactWitness, guidless bool) bool {
+	return knownDigestConflict(w.title, next.title) || knownDigestConflict(w.date, next.date) || (w.length > 0 && next.length > 0 && w.length != next.length) || (guidless && w.source != next.source)
+}
 func rememberUnallocatedOverflow(ctx context.Context, tx *sql.Tx, podcast string, source int64, item RSSItem, budget *observationBudget) error {
 	return rememberCompactIdentity(ctx, tx, podcast, source, item, budget, maxCompactIdentities)
 }
-
 func rememberCompactIdentity(ctx context.Context, tx *sql.Tx, podcast string, source int64, item RSSItem, budget *observationBudget, limit int) error {
 	if item.GUID == "" && item.Enclosure.URL == "" {
 		return nil
@@ -195,60 +226,69 @@ func rememberCompactIdentity(ctx context.Context, tx *sql.Tx, podcast string, so
 		return e
 	}
 	key := compactIdentity(item.GUID, item.Enclosure.URL, item.GUID == "")
-	evidence, sufficient := compactEvidence(ep)
-	var exists bool
-	if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?)`, podcast, key).Scan(&exists); e != nil {
+	next := currentWitness(ep, source)
+	old, e := loadCompactWitness(ctx, tx, podcast, key)
+	if e == sql.ErrNoRows {
+		if !budget.compactLoaded {
+			if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM identity_overflow WHERE podcast_id=?`, podcast).Scan(&budget.compactCount); e != nil {
+				return e
+			}
+			budget.compactLoaded = true
+		}
+		if budget.compactCount >= limit {
+			return errIdentityCapacity
+		}
+		_, e = tx.ExecContext(ctx, `INSERT INTO identity_overflow VALUES(?,?,?,?,?,?,?,?,?)`, podcast, key, next.title, next.date, next.partialLocator, next.length, next.source, next.partialSource, next.ambiguous)
+		if e == nil {
+			budget.compactCount++
+		}
 		return e
 	}
-	if !exists && !budget.compactLoaded {
-		if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM identity_overflow WHERE podcast_id=?`, podcast).Scan(&budget.compactCount); e != nil {
-			return e
-		}
-		budget.compactLoaded = true
+	if e != nil {
+		return e
 	}
-	if !exists && budget.compactCount >= limit {
-		return errBudget
-
+	if old.ambiguous {
+		return nil
 	}
-	if !exists {
-		if _, e = tx.ExecContext(ctx, `INSERT INTO identity_overflow VALUES(?,?,?,?,?,?)`, podcast, key, evidence, ep.EnclosureLength, source, !sufficient); e != nil {
-			return e
-		}
-		budget.compactCount++
-	} else {
-		// Missing fields in a later response are not positive contradictory
-		// evidence. An initially insufficient record remains conservative.
-		if _, e = tx.ExecContext(ctx, `UPDATE identity_overflow SET ambiguous=ambiguous OR (? AND evidence_sha256!=?) OR (advisory_length>0 AND ?>0 AND advisory_length!=?) OR (? AND source_generation!=?),advisory_length=max(advisory_length,?) WHERE podcast_id=? AND identity_sha256=? AND ambiguous=0 AND ((? AND evidence_sha256!=?) OR (?>0 AND advisory_length!=?) OR (? AND source_generation!=?))`, sufficient, evidence, ep.EnclosureLength, ep.EnclosureLength, item.GUID == "", source, ep.EnclosureLength, podcast, key, sufficient, evidence, ep.EnclosureLength, ep.EnclosureLength, item.GUID == "", source); e != nil {
-			return e
-		}
+	merged := old
+	merged.ambiguous = next.ambiguous || old.conflicts(next, ep.IdentityKind == "locator") || (old.partialLocator != "" && next.partialLocator != "" && (old.partialLocator != next.partialLocator || old.partialSource != next.partialSource))
+	if merged.title == "" {
+		merged.title = next.title
 	}
-	// The feed transaction independently retains private locators. Their GUID
-	// role is recoverable by comparing the domain-separated compact identity.
-	return nil
+	if merged.date == "" {
+		merged.date = next.date
+	}
+	if merged.length == 0 {
+		merged.length = next.length
+	}
+	if merged.partialLocator == "" {
+		merged.partialLocator = next.partialLocator
+		merged.partialSource = next.partialSource
+	}
+	if merged == old {
+		return nil
+	}
+	_, e = tx.ExecContext(ctx, `UPDATE identity_overflow SET title_sha256=?,published_sha256=?,partial_locator_sha256=?,advisory_length=?,partial_source_generation=?,ambiguous=? WHERE podcast_id=? AND identity_sha256=?`, merged.title, merged.date, merged.partialLocator, merged.length, merged.partialSource, merged.ambiguous, podcast, key)
+	return e
 }
-
 func unallocatedOverflow(ctx context.Context, tx *sql.Tx, podcast string, ep EpisodeEntry, source int64) (bool, error) {
-	var evidence string
-	var length, gen int64
-	var ambiguous bool
-	e := tx.QueryRowContext(ctx, `SELECT evidence_sha256,advisory_length,source_generation,ambiguous FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?`, podcast, compactIdentity(ep.GUID, ep.EnclosureURL, ep.IdentityKind == "locator")).Scan(&evidence, &length, &gen, &ambiguous)
+	key := compactIdentity(ep.GUID, ep.EnclosureURL, ep.IdentityKind == "locator")
+	old, e := loadCompactWitness(ctx, tx, podcast, key)
 	if e == sql.ErrNoRows {
 		return false, nil
 	}
 	if e != nil {
 		return false, e
 	}
-
-	current, sufficient := compactEvidence(ep)
-	contradiction := sufficient && current != evidence || (length > 0 && ep.EnclosureLength > 0 && length != ep.EnclosureLength) || (ep.IdentityKind == "locator" && gen != source)
-	if contradiction && !ambiguous {
-		// A contradictory singleton is evidence too; do not later forget it
-		// just because the original variant becomes visible again.
-		if _, e = tx.ExecContext(ctx, `UPDATE identity_overflow SET ambiguous=1 WHERE podcast_id=? AND identity_sha256=?`, podcast, compactIdentity(ep.GUID, ep.EnclosureURL, ep.IdentityKind == "locator")); e != nil {
+	next := currentWitness(ep, source)
+	contradiction := old.conflicts(next, ep.IdentityKind == "locator")
+	if contradiction && !old.ambiguous {
+		if _, e = tx.ExecContext(ctx, `UPDATE identity_overflow SET ambiguous=1 WHERE podcast_id=? AND identity_sha256=?`, podcast, key); e != nil {
 			return false, e
 		}
 	}
-	return ambiguous || contradiction || !sufficient || !validNewLocator(ep.EnclosureURL), nil
+	scopeMismatch := old.partialLocator != "" && (old.partialLocator != witnessDigest(ep.EnclosureURL) || old.partialSource != source)
+	return old.ambiguous || contradiction || scopeMismatch || next.title == "" || next.date == "" || !validNewLocator(ep.EnclosureURL), nil
 }
 
 // A conditional 304 or byte-identical fresh feed is still current evidence.
@@ -260,7 +300,7 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 	}
 	var pending bool
 	if e := c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=? AND (e.locator_history_unknown=1 AND NOT EXISTS(SELECT 1 FROM locator_revalidations l JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE l.episode_id=e.episode_id AND l.source_generation=p.source_generation AND l.generation=p.generation) OR e.error_code IN ('identity-conflict','identity-uncertain') OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict')) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id))`, podcast).Scan(&pending)
+		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=? AND (e.locator_history_unknown=1 AND NOT EXISTS(SELECT 1 FROM locator_revalidations l JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE l.episode_id=e.episode_id AND l.source_generation=p.source_generation AND l.generation=p.generation) OR e.error_code IN ('identity-conflict','identity-uncertain') OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict')) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id AND (i.kind!='repair' OR e.phase!='archived')))`, podcast).Scan(&pending)
 	}); e != nil || !pending {
 		return e
 	}

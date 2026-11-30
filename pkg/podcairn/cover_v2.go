@@ -54,7 +54,8 @@ func acceptedArtwork(p feedControl) bool {
 
 func currentArtwork(ctx context.Context, q catalogueQuery, id string, expected feedControl) bool {
 	p, e := loadFeedControl(ctx, q, id)
-	return e == nil && ctx.Err() == nil && acceptedArtwork(p) && p.source == expected.source && p.generation == expected.generation && p.locator == expected.locator && p.effective == expected.effective && p.hash == expected.hash && p.image == expected.image
+	limited, limitErr := capacityLimited(ctx, q, id)
+	return e == nil && limitErr == nil && !limited && ctx.Err() == nil && acceptedArtwork(p) && p.source == expected.source && p.generation == expected.generation && p.locator == expected.locator && p.effective == expected.effective && p.hash == expected.hash && p.image == expected.image
 }
 
 func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClient, id string, budget *passBudget) (done bool, result error) {
@@ -72,7 +73,11 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 		if e = classifyCatalogue(ctx, c, id, &meta); e != nil {
 			return e
 		}
-		if meta.MetadataHistoryUnknown || meta.MetadataContextRestricted {
+		limited, e := capacityLimited(ctx, c, id)
+		if e != nil {
+			return e
+		}
+		if limited || meta.MetadataHistoryUnknown || meta.MetadataContextRestricted {
 			scope.image = ""
 		}
 		return nil

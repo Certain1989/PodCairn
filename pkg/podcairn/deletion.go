@@ -442,6 +442,19 @@ func revalidateDeletion(ctx context.Context, r *archiveRoots, p deletionPlan) er
 	if r.catalogue.version < 4 || p.held != "identity-or-namespace-unverified" {
 		return errAcquisitionHeld
 	}
+	if e := proveDeletionTopology(ctx, r, p, false); e != nil {
+		return e
+	}
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key IN (SELECT claim_key FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?)`, p.id, p.folder); e != nil {
+			return e
+		}
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason=NULL WHERE podcast_id=? AND generation=? AND phase=? AND held_reason='identity-or-namespace-unverified'`, p.id, p.generation, p.phase))
+	})
+}
+
+// Read-only proof, also usable on the released schema before migration.
+func proveDeletionTopology(ctx context.Context, r *archiveRoots, p deletionPlan, allDigests bool) error {
 	root, e := directoryIdentity(r.media)
 	if e != nil || root.mount != p.identity.mount || root.device != p.identity.device {
 		return errUnsafePath
@@ -479,7 +492,7 @@ func revalidateDeletion(ctx context.Context, r *archiveRoots, p deletionPlan) er
 				return e
 			}
 			valid := v == nil && f.phase != "pending" || v != nil && f.phase != "removed" && v.matches(f.identity) && v.links == 1 && v.size == f.size && v.mode == 0640
-			if valid && v != nil && !checkedDigest {
+			if valid && v != nil && (allDigests || !checkedDigest) {
 				hash, he := digestIntentFile(ctx, v)
 				valid = he == nil && hash == f.hash
 				checkedDigest = true
@@ -501,12 +514,7 @@ func revalidateDeletion(ctx context.Context, r *archiveRoots, p deletionPlan) er
 			return errInspectionUncertain
 		}
 	}
-	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if _, e := tx.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key IN (SELECT claim_key FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?)`, p.id, p.folder); e != nil {
-			return e
-		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason=NULL WHERE podcast_id=? AND generation=? AND phase=? AND held_reason='identity-or-namespace-unverified'`, p.id, p.generation, p.phase))
-	})
+	return nil
 }
 
 // Process a bounded amount of previously approved work, on the serialized

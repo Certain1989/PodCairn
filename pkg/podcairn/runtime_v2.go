@@ -184,12 +184,21 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 		return errAcquisitionHeld
 	}
 	var control feedControl
-	if e = r.catalogue.read(ctx, func(conn *sql.Conn) error { var e error; control, e = loadFeedControl(ctx, conn, id); return e }); e != nil {
+	var limited bool
+	if e = r.catalogue.read(ctx, func(conn *sql.Conn) error {
+		var e error
+		control, e = loadFeedControl(ctx, conn, id)
+		if e != nil {
+			return e
+		}
+		limited, e = capacityLimited(ctx, conn, id)
+		return e
+	}); e != nil {
 		return e
 	}
 	scope := feedScope{requested: p.FeedURL, effective: p.FeedURL, source: int64(p.SourceGeneration), generation: int64(p.Generation)}
 	var sent FeedValidators
-	if control.current(scope) && control.accepted(scope) {
+	if !limited && control.current(scope) && control.accepted(scope) {
 		sent = FeedValidators{ETag: control.etag, LastModified: control.lastModified}
 	}
 	episode, e := scheduledRequalification(ctx, r.catalogue, id, time.Now())
@@ -391,6 +400,13 @@ func (s *legacyScheduler) refreshV2(id string, budget *passBudget, expected *leg
 		s.app.Heartbeat.Fail(id)
 		s.recordRetry(id, "feed", e)
 		slog.Warn("feed refresh incomplete", "reason", failureReason(e), "podcast", publicID(id))
+		delete(s.mediaReady, id)
+		if errors.Is(e, errIdentityCapacity) {
+			if _, proofErr := nextCatalogueJob(ctx, s.app.Roots.catalogue, id); proofErr == nil {
+				s.mediaReady[id] = true
+				s.mediaDue = true
+			}
+		}
 		return false
 	}
 	if ctx.Err() != nil {
@@ -508,8 +524,6 @@ func (s *legacyScheduler) stepPollV2(p *nativePollPass) bool {
 		if s.refreshV2(id, p.budget, nil) {
 			s.clearRetry(id, "feed")
 			s.mediaReady[id] = true
-		} else {
-			delete(s.mediaReady, id)
 		}
 		return p.pos == len(p.ids) || p.attempted == 25
 	}
@@ -1061,7 +1075,7 @@ func inventoryPodcastClaims(ctx context.Context, r *archiveRoots, id string) err
 		// For archived files, clearing the namespace diagnostic is not a
 		// successful digest check. Verification must re-establish integrity.
 		// Never change an owned path, phase or immutable digest here.
-		_, e = tx.ExecContext(ctx, `UPDATE episodes SET error_code=NULL,verification_status=CASE WHEN phase='archived' THEN 'unknown' ELSE verification_status END WHERE podcast_id=? AND phase IN ('archived','skipped') AND error_code='physical-name-alias' AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id) AND EXISTS(SELECT 1 FROM path_claims n WHERE n.episode_id=episodes.episode_id AND n.reason='owned' AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=n.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, id)
+		_, e = tx.ExecContext(ctx, `UPDATE episodes SET error_code=NULL,verification_status=CASE WHEN phase='archived' THEN 'unknown' ELSE verification_status END WHERE podcast_id=? AND phase IN ('archived','skipped') AND error_code='physical-name-alias' AND (NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id) OR (phase='archived' AND EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id AND kind='repair'))) AND EXISTS(SELECT 1 FROM path_claims n WHERE n.episode_id=episodes.episode_id AND n.reason='owned' AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=n.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, id)
 		return e
 	})
 }

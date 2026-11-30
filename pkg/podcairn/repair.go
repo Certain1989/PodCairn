@@ -338,6 +338,9 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		if client == nil {
 			return report, errRepairHeld
 		}
+		if e = nativeRetryGate(ctx, r.catalogue, podcast, "media", time.Now()); e != nil {
+			return report, e
+		}
 		job, source, e = loadUpstreamRepairJob(ctx, r.catalogue, podcast, episode)
 		if e != nil {
 			return report, e
@@ -409,10 +412,17 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 	var declared mediaFamily
 	if sourceKind == "upstream" {
 		raw, rawSize, rawHash, declared, e = receiveCatalogueRaw(ctx, r, client, &job, id, fault)
+		if raw != nil {
+			defer raw.Close()
+		}
+		// A fault hook models process interruption; do not make further
+		// durable writes after the simulated crash boundary.
+		if !interrupted && !r.catalogue.recoveryRequired() {
+			e = nativeUpstreamOutcome(ctx, r.catalogue, podcast, "media", e, time.Now())
+		}
 		if e != nil {
 			return report, e
 		}
-		defer raw.Close()
 	}
 	name := id + ".mp3"
 	f, e := openRegularAt(r.staging, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0600)
@@ -699,7 +709,7 @@ func repairBaselineFor(ctx context.Context, c *catalogue, v repairIntent, alread
 	}
 	return c.read(ctx, func(conn *sql.Conn) error {
 		var valid bool
-		e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.podcast_id=e.podcast_id AND n.reason='owned' WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived' AND e.final_sha256=? AND e.final_size=? AND e.hash_origin=? AND e.raw_sha256=? AND e.format=? AND e.tag_status=? AND e.error_code IS NULL AND ((SELECT user_version FROM pragma_user_version)>=4 OR e.locator_history_unknown=0) AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=e.podcast_id AND u.locator_history_unknown=1)) AND p.held_reason IS NULL AND ((SELECT user_version FROM pragma_user_version)>=4 OR (p.metadata_history_unknown=0 AND p.index_history_unknown=0)) AND (? OR (p.source_generation=? AND p.generation=?)) AND n.exact_name=? AND NOT EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, v.episode, v.podcast, hash, size, origin, raw, v.format, v.tag, alreadyPublished && c.version >= 4, v.source, v.generation, v.final).Scan(&valid)
+		e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.podcast_id=e.podcast_id AND n.reason='owned' WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived' AND e.final_sha256=? AND e.final_size=? AND e.hash_origin=? AND e.raw_sha256=? AND e.format=? AND e.tag_status=? AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND ((SELECT user_version FROM pragma_user_version)>=4 OR e.locator_history_unknown=0) AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=e.podcast_id AND u.locator_history_unknown=1)) AND p.held_reason IS NULL AND ((SELECT user_version FROM pragma_user_version)>=4 OR (p.metadata_history_unknown=0 AND p.index_history_unknown=0)) AND (? OR (p.source_generation=? AND p.generation=?)) AND n.exact_name=? AND NOT EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, v.episode, v.podcast, hash, size, origin, raw, v.format, v.tag, alreadyPublished && c.version >= 4, v.source, v.generation, v.final).Scan(&valid)
 		if e != nil {
 			return e
 		}

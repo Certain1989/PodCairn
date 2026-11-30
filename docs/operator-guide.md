@@ -550,24 +550,34 @@ corroborates the original identity; original ordinals, claims and hashes remain
 unchanged. Unallocated ambiguous identities retain bounded independent evidence
 (200,000 observations or 64 MiB per subscription, whichever comes first).
 At raw-history exhaustion, a second bounded tier retains up to 200,000
-full-width identity digests and independent evidence digests per subscription.
-A matching singleton can resolve a compact record and release capacity;
-contradictory or insufficient historical evidence remains held. No truncated
-fingerprint buckets are used. If the compact tier itself fills, the snapshot
-that requires another reservation is rejected atomically; previous accepted
-state remains intact. A later snapshot that does not require more capacity
-can succeed. Stable root inventory releases absent unowned unknown names in
+full-width identity digests and separate title, date, and locator evidence per
+subscription. Missing fields are not contradictions; incomplete GUID evidence
+can recover with a sufficiently corroborated singleton in the same source and
+locator scope. Conflicting known fields remain held. Proven resolutions release
+capacity before new reservations are counted. No truncated fingerprint buckets
+are used. If the compact tier itself fills, a snapshot requiring another
+reservation is rejected atomically: no new identities, ordinals, locators,
+metadata or validators are accepted. A bounded current proof permits only
+existing exact locators independently corroborated by the rejected response;
+contradictory, changed or absent items do not gain that authority. Full refresh
+is required until a complete snapshot can be accepted again. Stable root inventory releases absent unowned unknown names in
 bounded batches, but retains owned, ambiguous and physically present names.
 Empty-only subscription removal does not delete the directory; its name remains
 reserved while present. Unrelated private scratch does not prohibit otherwise
-qualified operations. Schema upgrades still require physically empty scratch
-and no unresolved intent; stale scratch records are preserved in upgrade
-backups and can be reconciled by the upgraded writer.
+qualified operations. Schema upgrades preserve native journals whose recorded
+physical topology, namespace and authority can be positively verified, including
+interrupted acquisition, approved repair and deletion. The verified pre-upgrade
+backup retains every journal. Unknown scratch or unproved physical authority
+blocks migration; the upgraded writer performs normal reconciliation, not the
+migration itself. A restored acquisition that never created any file may be
+abandoned after anchored absence checks; actual copied physical authority is
+not rebound by digest alone.
 No past observation alone authorizes a duplicate or replacement archive file.
 
 Feed, media and cover failures use per-subscription exponential backoff from
 one minute to one hour, with bounded Retry-After handling for HTTP 429 and 503.
-These statuses also defer other upstream operations for the affected subscription.
+These statuses also defer other upstream operations for the affected subscription,
+including manual refresh, explicit requalification and upstream repair previews.
 At most four current retry records per subscription survive restart; successful
 work clears the corresponding records. Ordinary scheduler refresh can requalify
 one eligible never-published held episode per subscription every 15 minutes.

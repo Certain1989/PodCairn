@@ -446,6 +446,8 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 			`SELECT EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id WHERE e.phase='archived' AND (substr(n.exact_name,-length(e.format)-1)!='.'||e.format OR NOT ((e.format='mp3' AND e.tag_status='verified') OR (e.format IN ('m4a','m4b','mp4','flac','ogg','opus') AND e.tag_status='passthrough' AND e.raw_sha256=e.final_sha256))))`,
 			`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.prepared_format IS NOT NULL AND (i.prepared_format IS NOT e.format OR i.prepared_tag_status IS NOT e.tag_status))`,
 			`SELECT EXISTS(SELECT 1 FROM rss_grants GROUP BY podcast_id HAVING count(*)>8) OR (SELECT count(*) FROM rss_grants)>128`,
+			`SELECT EXISTS(SELECT 1 FROM capacity_revalidations v JOIN episodes e ON e.episode_id=v.episode_id WHERE e.podcast_id!=v.podcast_id)`,
+			`SELECT EXISTS(SELECT 1 FROM capacity_revalidations GROUP BY podcast_id HAVING count(*)>10000)`,
 		)
 	}
 	for _, query := range checks {

@@ -332,7 +332,11 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		}
 		return encode(v)
 	case "refresh":
-		if e = refreshCatalogue(ctx, r, scopedClient(ctx, client, budget), id, nil); e != nil {
+		if e = nativeRetryGate(ctx, r.catalogue, id, "feed", time.Now()); e != nil {
+			return e
+		}
+		e = refreshCatalogue(ctx, r, scopedClient(ctx, client, budget), id, nil)
+		if e = nativeUpstreamOutcome(ctx, r.catalogue, id, "feed", e, time.Now()); e != nil {
 			return e
 		}
 	case "pause", "resume", "unsubscribe", "resubscribe", "date", "filter-add", "filter-remove", "rotate", "new":

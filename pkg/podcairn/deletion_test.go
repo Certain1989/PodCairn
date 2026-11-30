@@ -16,8 +16,12 @@ import (
 
 func deletionFixture(t *testing.T) (*archiveRoots, string, string, string, uint64) {
 	t.Helper()
+	return deletionFixtureVersion(t, catalogueVersion)
+}
+func deletionFixtureVersion(t *testing.T, version int) (*archiveRoots, string, string, string, uint64) {
+	t.Helper()
 	ctx := context.Background()
-	r, config, media := syntheticArchive(t)
+	r, config, media := syntheticArchiveVersion(t, version)
 	var count atomic.Int32
 	count.Store(2)
 	var reject atomic.Bool

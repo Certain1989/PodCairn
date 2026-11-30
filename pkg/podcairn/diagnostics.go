@@ -71,6 +71,10 @@ func safeFetchFailure(err error) error {
 func failureReason(err error) string {
 	var status *mediaHTTPFailure
 	switch {
+	case errors.Is(err, errIdentityCapacity):
+		return "identity-evidence-capacity"
+	case errors.Is(err, errUpstreamDeferred):
+		return "upstream-retry-deferred"
 	case errors.Is(err, errCatalogueUncertain):
 		return "catalogue-recovery-required"
 	case errors.As(err, &status):

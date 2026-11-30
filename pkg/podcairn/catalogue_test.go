@@ -27,12 +27,24 @@ func catMust(t *testing.T, err error) {
 }
 func syntheticArchive(t *testing.T) (*archiveRoots, string, string) {
 	t.Helper()
+	return syntheticArchiveVersion(t, catalogueVersion)
+}
+func syntheticArchiveVersion(t *testing.T, version int) (*archiveRoots, string, string) {
+	t.Helper()
 	root := t.TempDir()
 	config, media := filepath.Join(root, "config"), filepath.Join(root, "media")
 	catMust(t, os.Mkdir(config, 0700))
 	catMust(t, os.Mkdir(media, 0750))
 	r, err := initializeEmptyArchive(context.Background(), config, media, false)
 	catMust(t, err)
+	if version != catalogueVersion {
+		catMust(t, r.catalogue.Close())
+		r.catalogue = nil
+		catMust(t, os.Remove(filepath.Join(config, catalogueName)))
+		r.catalogue, err = initCatalogueVersion(context.Background(), r.config, r.id, version)
+		catMust(t, err)
+		catMust(t, r.catalogue.write(context.Background(), func(tx *sql.Tx) error { _, e := tx.Exec(`UPDATE archive SET state='active'`); return e }))
+	}
 	t.Cleanup(func() { _ = r.Close() })
 	return r, config, media
 }

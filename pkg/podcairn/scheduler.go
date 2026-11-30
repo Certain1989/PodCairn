@@ -395,7 +395,16 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 		if s.app.Roots != nil {
 			ctx, cancel := context.WithTimeout(s.ctx, 5*time.Minute)
 			defer cancel()
-			success = requalifyEpisode(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job) == nil
+			if e := s.loadNativeRetries(); e != nil || s.retryBlocked(job.slug, "feed", s.retryNow()) {
+				s.finish(job, "upstream retry deferred")
+				return
+			}
+			e := requalifyEpisode(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job)
+			if errors.Is(e, errUpstreamDeferred) {
+				s.finish(job, "upstream retry deferred")
+				return
+			}
+			success = e == nil
 			if success {
 				readyID = job.slug
 			}
@@ -404,8 +413,6 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 		success = s.refresh(job.slug, budget, &job)
 		if success {
 			readyID = job.slug
-		} else if s.app.Roots != nil {
-			delete(s.mediaReady, job.slug)
 		}
 	case "add":
 		var err error

@@ -16,8 +16,12 @@ import (
 // media or actual deployment data are involved.
 func missingRepairFixture(t *testing.T) (*archiveRoots, Config, string, string, []byte) {
 	t.Helper()
+	return missingRepairFixtureVersion(t, catalogueVersion)
+}
+func missingRepairFixtureVersion(t *testing.T, version int) (*archiveRoots, Config, string, string, []byte) {
+	t.Helper()
 	ctx := context.Background()
-	r, config, media := syntheticArchive(t)
+	r, config, media := syntheticArchiveVersion(t, version)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	id := seedAcquisition(t, r, media)
@@ -47,12 +51,24 @@ func repairAbsent(t *testing.T, path string) {
 		t.Fatalf("expected absence: %v", e)
 	}
 }
-func assertExactHistory(t *testing.T, r *archiveRoots, id string, data []byte) {
+func assertExactHistory(t *testing.T, r *archiveRoots, id string, data []byte, extraUnknownClaims ...int) {
 	t.Helper()
 	catalogueCount(t, r.catalogue, "repair_history", 1)
 	catalogueCount(t, r.catalogue, "intents", 0)
-	catalogueCount(t, r.catalogue, "path_claims", 1)
+	claims := 1
+	if len(extraUnknownClaims) > 0 {
+		claims += extraUnknownClaims[0]
+	}
+	catalogueCount(t, r.catalogue, "path_claims", claims)
 	catMust(t, r.catalogue.read(context.Background(), func(c *sql.Conn) error {
+		var owned int
+		if e := c.QueryRowContext(context.Background(), `SELECT count(*) FROM path_claims WHERE reason='owned' AND episode_id=?`, testEpisodeID).Scan(&owned); e != nil {
+			return e
+		}
+		if owned != 1 {
+			t.Fatal("owned claim changed")
+		}
+
 		var prev, origin, next, mode, source, status, currentOrigin, currentHash, checked string
 		var before, after int64
 		e := c.QueryRowContext(context.Background(), `SELECT h.previous_sha256,h.previous_origin,h.candidate_sha256,h.mode,h.source_kind,h.previous_size,h.candidate_size,e.verification_status,e.hash_origin,e.final_sha256,coalesce(e.checked_at,'') FROM repair_history h JOIN episodes e ON e.episode_id=h.episode_id WHERE h.txn_id=?`, id).Scan(&prev, &origin, &next, &mode, &source, &before, &after, &status, &currentOrigin, &currentHash, &checked)

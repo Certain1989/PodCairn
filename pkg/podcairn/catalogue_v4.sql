@@ -140,9 +140,12 @@ CREATE TABLE upstream_retry (
 CREATE TABLE identity_overflow (
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
  identity_sha256 TEXT NOT NULL CHECK(length(identity_sha256)=64 AND identity_sha256 NOT GLOB '*[^0-9a-f]*'),
- evidence_sha256 TEXT NOT NULL CHECK(length(evidence_sha256)=64 AND evidence_sha256 NOT GLOB '*[^0-9a-f]*'),
+ title_sha256 TEXT NOT NULL CHECK(length(title_sha256) IN (0,64) AND title_sha256 NOT GLOB '*[^0-9a-f]*'),
+ published_sha256 TEXT NOT NULL CHECK(length(published_sha256) IN (0,64) AND published_sha256 NOT GLOB '*[^0-9a-f]*'),
+ partial_locator_sha256 TEXT NOT NULL CHECK(length(partial_locator_sha256) IN (0,64) AND partial_locator_sha256 NOT GLOB '*[^0-9a-f]*'),
  advisory_length INTEGER NOT NULL CHECK(advisory_length>=0),
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
+ partial_source_generation INTEGER NOT NULL CHECK(partial_source_generation>=0),
  ambiguous INTEGER NOT NULL CHECK(ambiguous IN (0,1)),
  PRIMARY KEY(podcast_id,identity_sha256)
 ) STRICT, WITHOUT ROWID;
@@ -157,3 +160,18 @@ CREATE TABLE locator_revalidations (
 ) STRICT;
 
 CREATE INDEX observation_episode_kind ON observations(podcast_id,episode_id,kind);
+
+-- A hard identity-capacity refusal does not accept a new feed snapshot.
+-- Bounded proof rows permit only independently corroborated existing work
+-- under the previous exact accepted source/generation/locator.
+CREATE TABLE feed_capacity_limits (
+ podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE
+) STRICT;
+CREATE TABLE capacity_revalidations (
+ episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE,
+ podcast_id TEXT NOT NULL REFERENCES feed_capacity_limits(podcast_id) ON DELETE CASCADE,
+ source_generation INTEGER NOT NULL CHECK(source_generation>=0),
+ generation INTEGER NOT NULL CHECK(generation>=0),
+ locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192)
+) STRICT;
+CREATE INDEX capacity_revalidations_scope ON capacity_revalidations(podcast_id);

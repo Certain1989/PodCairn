@@ -209,6 +209,16 @@ func TestFailedRepairPreviewsReleaseReservations(t *testing.T) {
 			t.Fatalf("truncation: %v", e)
 		}
 		check()
+		// The same subscription is now subject to its durable media retry
+		// deadline. Prove refusal before advancing synthetic time so each
+		// subsequent case still exercises an actual transfer and cleanup.
+		if _, e := preview(ctx, ids[i], truncatedRepairClient(t, locators[i], raw)); !errors.Is(e, errUpstreamDeferred) {
+			t.Fatalf("expected retry deferral: %v", e)
+		}
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.Exec(`UPDATE upstream_retry SET retry_at=? WHERE podcast_id=?`, time.Now().Add(-time.Minute).Unix(), testPodcastID)
+			return e
+		}))
 	}
 	// Cancellation occurs after the recorded raw file has been created.
 	cc, cancel := context.WithCancel(ctx)

@@ -71,6 +71,28 @@ func (s *legacyScheduler) loadNativeRetries() error {
 }
 
 func (s *legacyScheduler) retryBlocked(id, operation string, now time.Time) bool {
+	if s.app.Roots != nil && s.app.Roots.catalogue.version >= 4 {
+		state, shared, e := nativeRetryPair(s.ctx, s.app.Roots.catalogue, id, operation, now)
+		if e != nil {
+			return true
+		}
+		// A failed persistence attempt may still have a live in-memory
+		// deadline. Never shorten it because another caller wrote a row.
+		merge := func(states map[string]retryState, durable retryState) {
+			cached := states[id]
+			if cached.next.After(now.Add(time.Hour)) {
+				cached.next = now.Add(time.Hour)
+			}
+			if durable.next.After(cached.next) {
+				cached = durable
+			}
+			if cached.failures != 0 {
+				states[id] = cached
+			}
+		}
+		merge(s.retryMap(operation), state)
+		merge(s.serverRetries, shared)
+	}
 	return now.Before(s.retryMap(operation)[id].next) || now.Before(s.serverRetries[id].next)
 }
 
@@ -140,4 +162,130 @@ func (s *legacyScheduler) clearRetry(id, operation string) {
 		}
 	}
 	delete(states, id)
+}
+
+// Explicit upstream operations are not a rate-limit override. Use the same
+// durable operation/server rows as the poll coordinator, including headless
+// commands after a service restart. Local backup work does not call this gate.
+var errUpstreamDeferred = errors.New("upstream retry deadline has not elapsed")
+
+func readNativeRetryPair(ctx context.Context, q catalogueQuery, id, operation string) (state, shared retryState, err error) {
+	rows, err := q.QueryContext(ctx, `SELECT operation,failures,retry_at FROM upstream_retry WHERE podcast_id=? AND operation IN (?,'server')`, id, operation)
+	if err != nil {
+		return state, shared, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var op string
+		var v retryState
+		var at int64
+		if err = rows.Scan(&op, &v.failures, &at); err != nil {
+			return state, shared, err
+		}
+		v.next = time.Unix(at, 0)
+		if op == "server" {
+			shared = v
+		} else {
+			state = v
+		}
+	}
+	return state, shared, rows.Err()
+}
+
+func nativeRetryPair(ctx context.Context, c *catalogue, id, operation string, now time.Time) (state, shared retryState, err error) {
+	if c.version < 4 {
+		return
+	}
+	err = c.read(ctx, func(q *sql.Conn) error {
+		var e error
+		state, shared, e = readNativeRetryPair(ctx, q, id, operation)
+		return e
+	})
+	if err != nil {
+		return
+	}
+	// Persist the clamp once, rather than recalculating a sliding one-hour
+	// deadline forever when the wall clock moved backwards across a restart.
+	limit := now.Add(time.Hour).Unix()
+	if state.next.Unix() > limit || shared.next.Unix() > limit {
+		err = c.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.ExecContext(ctx, `UPDATE upstream_retry SET retry_at=? WHERE podcast_id=? AND operation IN (?,'server') AND retry_at>?`, limit, id, operation, limit)
+			return e
+		})
+		if err != nil {
+			return
+		}
+		if state.next.Unix() > limit {
+			state.next = time.Unix(limit, 0)
+		}
+		if shared.next.Unix() > limit {
+			shared.next = time.Unix(limit, 0)
+		}
+	}
+	return
+}
+
+func nativeRetryGate(ctx context.Context, c *catalogue, id, operation string, now time.Time) error {
+	state, shared, e := nativeRetryPair(ctx, c, id, operation, now)
+	if e != nil {
+		return e
+	}
+	if now.Before(state.next) || now.Before(shared.next) {
+		return errUpstreamDeferred
+	}
+	return nil
+}
+
+// Record only an actual upstream attempt, not a local refusal or an explicit
+// cancellation. Preserve the previous shared deadline if a different request
+// observed a rate limit before this completion.
+func nativeUpstreamOutcome(ctx context.Context, c *catalogue, id, operation string, result error, now time.Time) error {
+	if c.version < 4 {
+		return result
+	}
+	if result != nil && !errors.Is(result, errOutboundFetch) && !errors.Is(result, errBodyRead) && !errors.Is(result, context.DeadlineExceeded) {
+		return result
+	}
+	if errors.Is(result, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return result
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	e := c.write(ctx, func(tx *sql.Tx) error {
+		state, shared, e := readNativeRetryPair(ctx, tx, id, operation)
+		if e != nil {
+			return e
+		}
+		if result == nil {
+			if !now.Before(state.next) {
+				if e = writeRetry(ctx, tx, id, operation, retryState{}); e != nil {
+					return e
+				}
+			}
+			if !now.Before(shared.next) {
+				return writeRetry(ctx, tx, id, "server", retryState{})
+			}
+			return nil
+		}
+		next := advanceRetryAt(state, result, now)
+		if state.next.After(next.next) {
+			next.next = state.next
+		}
+		if e = writeRetry(ctx, tx, id, operation, next); e != nil {
+			return e
+		}
+		var status *mediaHTTPFailure
+		if errors.As(result, &status) && (status.status == http.StatusTooManyRequests || status.status == http.StatusServiceUnavailable) {
+			v := advanceRetryAt(shared, result, now)
+			if next.next.After(v.next) {
+				v.next = next.next
+			}
+			if shared.next.After(v.next) {
+				v.next = shared.next
+			}
+			return writeRetry(ctx, tx, id, "server", v)
+		}
+		return nil
+	})
+	return errors.Join(result, e)
 }

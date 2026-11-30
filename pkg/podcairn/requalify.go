@@ -189,7 +189,11 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 	if uint64(p.generation) != job.generation || uint64(p.source) != job.sourceGeneration {
 		return errAcquisitionHeld
 	}
+	if e = nativeRetryGate(ctx, r.catalogue, job.slug, "feed", time.Now()); e != nil {
+		return e
+	}
 	feed, effective, validators, e := fetchScopedCatalogueSnapshot(client, p.locator, FeedValidators{})
+	e = nativeUpstreamOutcome(ctx, r.catalogue, job.slug, "feed", e, time.Now())
 	if e != nil {
 		return e
 	}

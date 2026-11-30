@@ -374,7 +374,14 @@ func TestMediaProtectionInterruptedBackupRestore(t *testing.T) {
 					defer rest.Close()
 					assertMediaProtectionState(t, rest, 1, 0, 0)
 					catMust(t, recoverAcquisitions(ctx, rest))
-					catalogueCount(t, rest.catalogue, "intents", 1)
+					// No-file acquisitions need no copied inode authority. Losing the
+					// journal must not clear the durable privacy restriction.
+					wantIntents := 0
+					if repair {
+						wantIntents = 1
+					}
+					catalogueCount(t, rest.catalogue, "intents", wantIntents)
+					assertMediaProtectionState(t, rest, 1, 0, 0)
 					catalogueCount(t, rest.catalogue, "rss_grants", 0)
 					g := newRSSNativeTLS(t, rest)
 					g.action(t, "/distribution", "enable", "", 303)

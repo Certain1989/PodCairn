@@ -87,6 +87,15 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 				return errRepairHeld
 			}
 		}
+		if c.version >= 4 {
+			var allowed bool
+			if e = conn.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM feed_capacity_limits WHERE podcast_id=?) OR EXISTS(SELECT 1 FROM capacity_revalidations WHERE podcast_id=? AND episode_id=? AND source_generation=? AND generation=? AND locator=?)`, podcast, podcast, episode, p.source, p.generation, j.ep.EnclosureURL).Scan(&allowed); e != nil {
+				return e
+			}
+			if !allowed {
+				return errRepairHeld
+			}
+		}
 		j.id, j.podcast, j.source, j.generation = episode, podcast, p.source, p.generation
 		j.meta = PodcastMeta{FeedURL: p.locator, Title: p.title, Author: p.author, ImageURL: p.image, SourceGeneration: uint64(p.source)}
 		if e = classifyCatalogue(ctx, conn, podcast, &j.meta); e != nil {
