@@ -152,10 +152,15 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 			}
 		}
 		for id, locator := range proofs {
-			if _, e = tx.ExecContext(ctx, `INSERT INTO capacity_revalidations VALUES(?,?,?,?,?) ON CONFLICT(episode_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,locator=excluded.locator WHERE source_generation!=excluded.source_generation OR generation!=excluded.generation OR locator!=excluded.locator`, id, podcast, p.source, p.generation, locator); e != nil {
+			if e = recordCapacityProof(ctx, tx, podcast, id, locator, p); e != nil {
 				return e
 			}
 		}
 		return nil
 	})
+}
+
+func recordCapacityProof(ctx context.Context, tx *sql.Tx, podcast, id, locator string, p feedControl) error {
+	_, e := tx.ExecContext(ctx, `INSERT INTO capacity_revalidations VALUES(?,?,?,?,?) ON CONFLICT(episode_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,locator=excluded.locator WHERE source_generation!=excluded.source_generation OR generation!=excluded.generation OR locator!=excluded.locator`, id, podcast, p.source, p.generation, locator)
+	return e
 }

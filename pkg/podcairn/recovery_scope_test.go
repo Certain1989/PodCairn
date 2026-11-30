@@ -1,11 +1,14 @@
 package podcairn
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,13 +66,13 @@ func TestCompactWitnessOmissionRecovery(t *testing.T) {
 func TestCapacityLimitedConflictRecovery(t *testing.T) {
 	ctx := context.Background()
 	r, _, media := syntheticArchive(t)
-	raw := nativeIngestFixture(t, r, media, 3)
+	raw := nativeIngestFixture(t, r, media, 4)
 	item := func(i int) RSSItem {
 		v := sampleItem(fmt.Sprintf("sample-%d", i), fmt.Sprintf("Episode %d", i), "Mon, 05 Jan 2026 00:00:00 GMT", fmt.Sprintf("https://example.invalid/media/%d", i))
 		v.Enclosure.Length = fmt.Sprint(len(raw))
 		return v
 	}
-	a, b, c := item(0), item(1), item(2)
+	a, b, c, d := item(0), item(1), item(2), item(3)
 	conflict := b
 	conflict.PubDate = "Tue, 06 Jan 2026 00:00:00 GMT"
 	x := sampleItem("synthetic-unallocated", "First", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/x")
@@ -85,7 +88,10 @@ func TestCapacityLimitedConflictRecovery(t *testing.T) {
 		if _, e := tx.Exec(`UPDATE episodes SET phase='skipped' WHERE guid=?`, c.GUID); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(`UPDATE episodes SET locator_history_unknown=1 WHERE guid IN (?,?)`, b.GUID, c.GUID); e != nil {
+		if _, e := tx.Exec(`UPDATE episodes SET phase='held',error_code='unqualified-media' WHERE guid=?`, d.GUID); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`UPDATE episodes SET locator_history_unknown=1 WHERE guid IN (?,?,?)`, b.GUID, c.GUID, d.GUID); e != nil {
 			return e
 		}
 		_, e := tx.Exec(`WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<?) INSERT INTO identity_overflow SELECT ?,printf('%064x',x),printf('%064x',x),'','',0,0,0,1 FROM seq`, maxCompactIdentities, testPodcastID)
@@ -106,7 +112,7 @@ func TestCapacityLimitedConflictRecovery(t *testing.T) {
 		return
 	}
 	_, _, originalDescription := check(b.GUID)
-	if e := mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, feedWith(x, z, a, conflict, c)); !errors.Is(e, errIdentityCapacity) {
+	if e := mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, feedWith(x, z, a, conflict, c, d)); !errors.Is(e, errIdentityCapacity) {
 		t.Fatal(e)
 	}
 	if code, _, _ := check(b.GUID); code != "identity-conflict" {
@@ -115,7 +121,7 @@ func TestCapacityLimitedConflictRecovery(t *testing.T) {
 	catalogueCount(t, r.catalogue, "locator_revalidations", 0)
 	b.Description = "unaccepted descriptive change"
 	for range 2 {
-		if e := mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, feedWith(x, z, a, b, c)); !errors.Is(e, errIdentityCapacity) {
+		if e := mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, feedWith(x, z, a, b, c, d)); !errors.Is(e, errIdentityCapacity) {
 			t.Fatal(e)
 		}
 	}
@@ -144,12 +150,53 @@ func TestCapacityLimitedConflictRecovery(t *testing.T) {
 		t.Fatal("historical privacy restriction erased")
 	}
 	catalogueCount(t, r.catalogue, "identity_overflow", maxCompactIdentities)
-	catalogueCount(t, r.catalogue, "episodes", 3)
+	catalogueCount(t, r.catalogue, "episodes", 4)
 	after := control()
 	if after.hash != before.hash || after.next != before.next || after.generation != before.generation || after.etag != before.etag {
 		t.Fatal("accepted snapshot changed")
 	}
-	for _, want := range []RSSItem{a, b} {
+	// A held media candidate must not bypass the ordinary physical preflight,
+	// but its unchanged accepted locator can compose both current proofs.
+	var mediaID string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT episode_id FROM episodes WHERE guid=?`, d.GUID).Scan(&mediaID)
+	}))
+	catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
+	rotated := d
+	rotated.Enclosure.URL = "https://example.invalid/rotated"
+	if e := requalifyCapacityLimited(ctx, r, legacyJob{slug: testPodcastID, episode: mediaID}, scope, feedWith(x, z, a, b, c, rotated)); !errors.Is(e, errAcquisitionHeld) {
+		t.Fatalf("rotated locator granted authority: %v", e)
+	}
+	if code, phase, _ := check(d.GUID); code != "unqualified-media" || phase != "held" {
+		t.Fatalf("negative control changed media hold: %q %q", code, phase)
+	}
+	catalogueCount(t, r.catalogue, "capacity_revalidations", 2)
+	_, _, mediaDescription := check(d.GUID)
+	d.Description = "unaccepted media description"
+	var response bytes.Buffer
+	response.WriteString("<rss><channel><title>Example</title>")
+	for _, v := range []RSSItem{x, z, a, b, c, d} {
+		fmt.Fprintf(&response, `<item><guid>%s</guid><title>%s</title><description>%s</description><pubDate>%s</pubDate><enclosure url="%s" length="%s" type="%s"/></item>`, v.GUID, v.Title, v.Description, v.PubDate, v.Enclosure.URL, v.Enclosure.Length, v.Enclosure.Type)
+	}
+	response.WriteString("</channel></rss>")
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("If-None-Match") != "" {
+			t.Fatal("conditional capacity requalification")
+		}
+		return &http.Response{StatusCode: 200, Request: req, ContentLength: int64(response.Len()), Header: http.Header{"Content-Type": {"application/rss+xml"}}, Body: io.NopCloser(bytes.NewReader(response.Bytes()))}, nil
+	})
+	if e := refreshCatalogue(ctx, r, client, testPodcastID, nil); !errors.Is(e, errIdentityCapacity) {
+		t.Fatalf("capacity snapshot unexpectedly accepted: %v", e)
+	}
+	if code, phase, description := check(d.GUID); code != "" || phase != "pending" || description != mediaDescription {
+		t.Fatalf("media not requalified: %q %q %q", code, phase, description)
+	}
+	catalogueCount(t, r.catalogue, "capacity_revalidations", 3)
+	catalogueCount(t, r.catalogue, "locator_revalidations", 2)
+	if after = control(); after.hash != before.hash || after.generation != before.generation || after.etag != before.etag {
+		t.Fatal("requalification accepted rejected snapshot")
+	}
+	for _, want := range []RSSItem{a, b, d} {
 		j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 		catMust(t, e)
 		if j.ep.EnclosureURL != want.Enclosure.URL {

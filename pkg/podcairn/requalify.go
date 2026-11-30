@@ -208,9 +208,95 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 	defer unlock()
 	scope := feedScope{requested: p.locator, effective: effective, source: p.source, generation: p.generation, validators: validators}
 	if e = mergeCatalogueFeed(ctx, r.catalogue, job.slug, scope, feed); e != nil {
+		if errors.Is(e, errIdentityCapacity) {
+			return requalifyCapacityLimited(ctx, r, job, scope, feed)
+		}
 		return e
 	}
 	return requalifyAccepted(ctx, r, job, scope, feed)
+}
+
+// A rejected capacity-limited response may qualify only an already accepted,
+// exact unchanged locator. Require the same physical preflight as ordinary
+// requalification and independently corroborate the current response. Do not
+// admit a rotated locator, new metadata or a new accepted generation.
+// The caller holds the podcast lock after a fresh 200 and capacity rejection.
+func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job legacyJob, scope feedScope, feed *RSSFeed) error {
+	if r.catalogue.version < 4 {
+		return errAcquisitionHeld
+	}
+	t, e := loadRequalTarget(ctx, r, job.slug, job.episode)
+	if e != nil {
+		return e
+	}
+	if !t.control.current(scope) || !t.control.accepted(scope) || !t.m.source.Valid || t.m.source.Int64 != scope.source {
+		return errAcquisitionHeld
+	}
+	groups, _, _, e := validatedFeedObservations(feed)
+	if e != nil {
+		return e
+	}
+	var ep EpisodeEntry
+	seen := false
+	for _, variants := range groups {
+		v := variants[0].ep
+		if t.m.kind == "guid" && v.GUID != t.guid || t.m.kind == "guidless" && (v.GUID != "" || v.EnclosureURL != t.m.firstLocator) {
+			continue
+		}
+		if seen || len(variants) != 1 || v.EnclosureURL != t.m.currentLocator || !independentlyCorroborated(t.m, v, scope.source) || v.EnclosureLength > maxEpisodeBytes {
+			return errAcquisitionHeld
+		}
+		ep, seen = v, true
+	}
+	if !seen {
+		return errAcquisitionHeld
+	}
+	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		cur, e := loadFeedControl(ctx, tx, job.slug)
+		if e != nil {
+			return e
+		}
+		if !cur.current(scope) || !cur.accepted(scope) || cur.hash != t.control.hash {
+			return errAcquisitionHeld
+		}
+		limited, e := capacityLimited(ctx, tx, job.slug)
+		if e != nil {
+			return e
+		}
+		if !limited {
+			return errAcquisitionHeld
+		}
+		found, e := lookupFeedIdentity(ctx, tx, job.slug, ep)
+		if e != nil {
+			return e
+		}
+		if len(found) != 1 || found[0].id != t.m.id || found[0].currentLocator != ep.EnclosureURL || !found[0].source.Valid || found[0].source.Int64 != cur.source || !independentlyCorroborated(found[0], ep, cur.source) {
+			return errAcquisitionHeld
+		}
+		f, e := decodeCatalogueFilters(cur.filters)
+		if e != nil || f.Retired {
+			return errAcquisitionHeld
+		}
+		var title, description, published string
+		if e = tx.QueryRowContext(ctx, `SELECT title,description,coalesce(published,'') FROM episodes WHERE episode_id=?`, t.m.id).Scan(&title, &description, &published); e != nil {
+			return e
+		}
+		date, _ := time.Parse(time.RFC3339Nano, published)
+		if MatchesSkipPattern(CompileSkipPatterns(f.SkipPatterns), title, description) || f.DownloadAfter != nil && !date.IsZero() && date.Before(*f.DownloadAfter) {
+			return errAcquisitionHeld
+		}
+		meta := PodcastMeta{FeedURL: cur.locator, Title: cur.title, Author: cur.author, ImageURL: cur.image}
+		if e = classifyCatalogue(ctx, tx, job.slug, &meta); e != nil || (!meta.metadataClassified && !meta.MetadataContextRestricted) || (meta.MetadataHistoryUnknown && !meta.MetadataContextRestricted) {
+			return errAcquisitionHeld
+		}
+		if e = exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='pending',error_code=NULL,availability='present' WHERE podcast_id=? AND episode_id=? AND phase='held' AND error_code=? AND current_locator=? AND locator_source_generation=? AND final_sha256 IS NULL AND raw_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=?)`, job.slug, t.m.id, t.m.errorCode, ep.EnclosureURL, cur.source, t.m.id)); e != nil {
+			return e
+		}
+		if e = recordLocatorRevalidation(ctx, tx, t.m, ep, cur.source, cur.generation); e != nil {
+			return e
+		}
+		return recordCapacityProof(ctx, tx, job.slug, t.m.id, ep.EnclosureURL, cur)
+	})
 }
 
 // The caller holds the podcast lock and has accepted a fresh 200 response.

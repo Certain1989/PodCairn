@@ -21,7 +21,7 @@ COST = {
     "TestPassthroughReplacementRecovery": 85,
     "TestFullIdentityCapacityKnownWork": 80,
     "TestMissingRepairRestarts": 40,
-    "TestCapacityLimitedConflictRecovery": 40,
+    "TestCapacityLimitedConflictRecovery": 65,
     "TestCapacityNeutralIdentitySnapshot": 35,
     "TestRepairRawRemovalUncertainEvidence": 35,
     "TestUpstreamReplacementRecovery": 30,

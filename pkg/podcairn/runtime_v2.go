@@ -226,6 +226,12 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 		return acceptCatalogueNotModified(ctx, r.catalogue, id, scope, sent)
 	}
 	if e = mergeCatalogueFeed(ctx, r.catalogue, id, scope, feed); e != nil {
+		if episode != "" && errors.Is(e, errIdentityCapacity) {
+			re := requalifyCapacityLimited(ctx, r, legacyJob{slug: id, episode: episode}, scope, feed)
+			if re != nil && !errors.Is(re, errAcquisitionHeld) && !errors.Is(re, sql.ErrNoRows) && !errors.Is(re, errOccupied) {
+				return re
+			}
+		}
 		return e
 	}
 	if episode != "" {
