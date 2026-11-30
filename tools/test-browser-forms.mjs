@@ -304,11 +304,9 @@ try {
   await navigate(deletionPath, 'Synthetic archive');
   assert(await evaluate(`document.querySelectorAll('.episode-table tbody tr').length===1 && document.querySelector('.episode-table tbody tr').cells[1].textContent.trim()==='2026-01-01'`), 'refresh fixture must start with one episode');
   await inline('/refresh');
-  // The numeric enclosure path components are private. The existing
-  // privacy classifier intentionally renders both titles as 'Episode'.
-  // Require a genuinely new dated pending row, not the unredacted title.
+  // Ordinary numeric path components must not suppress episode titles.
   await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('feed refreshed')}`, 'refresh completes without navigation');
-  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && (()=>{const rows=[...document.querySelectorAll('.episode-table tbody tr')];return rows.length===2 && rows[0].cells[0].textContent.trim()==='Episode' && rows[0].cells[1].textContent.trim()==='2026-01-02' && rows[0].cells[2].textContent.trim()==='Pending' && rows[1].cells[1].textContent.trim()==='2026-01-01'})()`, 'refreshed view contains new pending episode with redacted title');
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && (()=>{const rows=[...document.querySelectorAll('.episode-table tbody tr')];return rows.length===2 && rows[0].cells[0].textContent.trim()==='Episode 2' && rows[0].cells[1].textContent.trim()==='2026-01-02' && rows[0].cells[2].textContent.trim()==='Pending' && rows[1].cells[1].textContent.trim()==='2026-01-01'})()`, 'refreshed view contains new pending episode with descriptive title');
   await evaluate(`document.querySelector('#delete-confirmation').open=true; true`);
   assert(!await evaluate(`document.querySelector('form[action$="/delete"]').checkValidity()`), 'deletion lacks explicit confirmation');
   await evaluate(`document.querySelector('#delete-confirm').value='DELETE'; true`);

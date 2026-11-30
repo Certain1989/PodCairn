@@ -34,7 +34,7 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 	if e != nil {
 		return e
 	}
-	m.publicPaths = f.PublicPaths
+	m.descriptiveMetadata = !f.StrictMetadata
 	if unknown {
 		m.MetadataHistoryUnknown = true
 		classifyMetadata(m, nil)
@@ -43,10 +43,9 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 	// Every actual RSS GUID is retained as an immutable episode identity
 	// or an unresolved/conflict observation in the same transaction as
 	// private_locators. Neither history is pruned independently. Use these
-	// roles, not URL spelling; a mixed-role value is always a GUID. Public
-	// opt-in is only available on new subscriptions, and unknown history
-	// above and source rotation keep the conservative behavior.
-	limit, byteLimit := redactionInputLimits(m.publicPaths)
+	// roles, not URL spelling; a mixed-role value is always a GUID. Unknown
+	// history still fails closed; the stored strict preference is retained.
+	limit, byteLimit := redactionInputLimits(m.descriptiveMetadata)
 	rows, e := q.QueryContext(ctx, `SELECT l.value, EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=l.podcast_id AND e.guid=l.value) OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=l.podcast_id AND o.identity_guid=l.value) FROM private_locators l WHERE l.podcast_id=? ORDER BY l.value LIMIT ?`, podcast, limit+1)
 	if e != nil {
 		return e

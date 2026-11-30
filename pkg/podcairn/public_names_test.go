@@ -25,19 +25,25 @@ func TestPublicPathNames(t *testing.T) {
 	idx := &EpisodeIndex{Episodes: []EpisodeEntry{ep}}
 	classifyMetadata(m, idx)
 	if publicFolderName(m) != "podcast" || episodeLabel(m, &ep) != "Episode" {
-		t.Fatal("private path protection changed without opt-in")
+		t.Fatal("conservative path protection changed")
 	}
-	m.publicPaths = true
+	m.descriptiveMetadata = true
 	classifyMetadata(m, idx)
 	if podcastLabel(m) != m.Title || publicFolderName(m) != "the-podcast-workshop" || episodeLabel(m, &ep) != ep.Title || publicFilenameTitle(m, &ep) != ep.Title {
 		t.Fatal("public descriptive path overlap suppressed names")
 	}
-	idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: "synthetic-private-guid", EnclosureURL: "https://synthetic-user:synthetic-password@example.invalid/synthetic%2Dpath?key=synthetic%2Dquery"})
+	idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: "synthetic-private-guid", EnclosureURL: "https://synthetic-user:synthetic-password@example.invalid/auth/synthetic%2Dpath?key=synthetic%2Dquery"})
 	classifyMetadata(m, idx)
 	for _, s := range []string{"synthetic-private-guid", "synthetic-user", "synthetic-password", "synthetic-path", "synthetic-query", "synthetic%2Dquery", m.FeedURL, "https://unrelated.invalid/x", "bad\nlabel"} {
 		if publicText(m, s, "held") != "held" {
 			t.Fatal("explicit private value or unsafe label was accepted")
 		}
+	}
+	// Typical unmarked high-entropy path credentials are also filtered.
+	idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: "https://media.invalid/AbC7f9e2A4b6C8d0E2f4a6b8c0d2e4f6/episode.mp3"})
+	classifyMetadata(m, idx)
+	if publicText(m, "AbC7f9e2A4b6C8d0E2f4a6b8c0d2e4f6", "held") != "held" {
+		t.Fatal("opaque token not filtered")
 	}
 	m.Title = "Synthetic Path"
 	if publicFolderName(m) != "podcast" {
@@ -50,7 +56,7 @@ func TestPublicPathNames(t *testing.T) {
 	}
 }
 
-func TestPublicPathSubscriptionLifecycle(t *testing.T) {
+func TestPremiumSubscriptionLifecycle(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/episode.mp3")
@@ -58,9 +64,11 @@ func TestPublicPathSubscriptionLifecycle(t *testing.T) {
 	var cover bytes.Buffer
 	catMust(t, png.Encode(&cover, image.NewRGBA(image.Rect(0, 0, 16, 16))))
 	feed := bytes.ReplaceAll(nativeTestFeed(1), []byte("Synthetic archive"), []byte("The Podcast Workshop"))
+	feed = bytes.ReplaceAll(feed, []byte("/audio/1"), []byte("/audio/1?signature=synthetic-audio-secret&amp;episode=1"))
+	feed = bytes.ReplaceAll(feed, []byte("/art.png"), []byte("/art.png?token=synthetic-art-secret"))
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
-		case "/podcast-workshop/feed.xml", "/other/podcast-workshop/feed.xml":
+		case "/podcast-workshop/auth/synthetic-subscription-secret/feed.xml", "/other/podcast-workshop/feed.xml", "/strict/podcast-workshop/feed.xml":
 			return syntheticResponse(req, feed, "application/rss+xml"), nil
 		case "/art.png":
 			return syntheticResponse(req, cover.Bytes(), "image/png"), nil
@@ -77,17 +85,17 @@ func TestPublicPathSubscriptionLifecycle(t *testing.T) {
 	h := g.middleware(app.routes())
 	session := sessionFor(t, g)
 	page := request(h, protectedRequest("GET", "/add", nil))
-	if page.Code != 200 || !strings.Contains(page.Body.String(), `name="public_paths" value="yes"`) {
-		t.Fatal("public path choice not rendered")
+	if page.Code != 200 || !strings.Contains(page.Body.String(), `name="strict_metadata" value="yes"`) {
+		t.Fatal("metadata privacy choice not rendered")
 	}
-	loc := "https://media.invalid/podcast-workshop/feed.xml"
-	if w := inlinePost(h, "/podcasts", session, url.Values{"url": {loc}, "public_paths": {"yes", "yes"}}); w.Code != 400 {
-		t.Fatal("ambiguous path choice accepted")
+	loc := "https://media.invalid/podcast-workshop/auth/synthetic-subscription-secret/feed.xml?token=synthetic-feed-secret"
+	if w := inlinePost(h, "/podcasts", session, url.Values{"url": {loc}, "strict_metadata": {"yes", "yes"}}); w.Code != 400 {
+		t.Fatal("ambiguous privacy choice accepted")
 	}
-	p := inlineReply(t, inlinePost(h, "/podcasts", session, url.Values{"url": {loc}, "public_paths": {"yes"}}), 202)
+	p := inlineReply(t, inlinePost(h, "/podcasts", session, url.Values{"url": {loc}}), 202)
 	job, ok := app.scheduler.pop()
-	if !ok || !job.publicPaths || len(p.Jobs) != 1 {
-		t.Fatal("public path choice not admitted")
+	if !ok || job.strictMetadata || len(p.Jobs) != 1 {
+		t.Fatal("metadata privacy choice not admitted")
 	}
 	app.scheduler.runJob(job)
 	if app.scheduler.jobStatus(p.Jobs[0]) != "complete" {
@@ -126,10 +134,10 @@ func TestPublicPathSubscriptionLifecycle(t *testing.T) {
 	defer r.Close()
 	s, e := summarizeCatalogue(ctx, r.catalogue, id, true)
 	catMust(t, e)
-	if !s.meta.publicPaths || podcastLabel(&s.meta) != "The Podcast Workshop" || len(s.rows) != 1 || s.rows[0].Title != "Episode 1" || s.archived != 1 {
+	if !s.meta.descriptiveMetadata || podcastLabel(&s.meta) != "The Podcast Workshop" || len(s.rows) != 1 || s.rows[0].Title != "Episode 1" || s.archived != 1 {
 		t.Fatal("readable labels not retained across restart or settings change")
 	}
-	other, e := createCatalogueSubscriptionWithPaths(ctx, r, client, "https://media.invalid/other/podcast-workshop/feed.xml", true)
+	other, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/other/podcast-workshop/feed.xml")
 	catMust(t, e)
 	otherFolder, e := catalogueFolder(ctx, r.catalogue, other)
 	catMust(t, e)
@@ -139,8 +147,8 @@ func TestPublicPathSubscriptionLifecycle(t *testing.T) {
 	catMust(t, rotateCatalogueSource(ctx, r.catalogue, other, "https://media.invalid/new-private-path"))
 	m, e := loadCatalogueMeta(ctx, r.catalogue, other)
 	catMust(t, e)
-	if m.publicPaths {
-		t.Fatal("public path assertion inherited by changed source")
+	if !m.descriptiveMetadata {
+		t.Fatal("descriptive naming lost on source rotation")
 	}
 	got, e := catalogueFolder(ctx, r.catalogue, other)
 	catMust(t, e)
@@ -164,43 +172,80 @@ func TestPublicPathSubscriptionLifecycle(t *testing.T) {
 		t.Fatal("owned files not removed")
 	}
 	catalogueCount(t, r.catalogue, "podcasts", 1)
+	// The same feed can be deliberately subscribed in conservative mode.
+	p = inlineReply(t, inlinePost(h, "/podcasts", session, url.Values{"url": {"https://media.invalid/strict/podcast-workshop/feed.xml"}, "strict_metadata": {"yes"}}), 202)
+	job, ok = app.scheduler.pop()
+	if !ok || !job.strictMetadata {
+		t.Fatal("strict preference not admitted")
+	}
+	app.scheduler.runJob(job)
+	if app.scheduler.jobStatus(p.Jobs[0]) != "complete" {
+		t.Fatal("strict add failed")
+	}
+	ids, e = catalogueIDs(ctx, r.catalogue)
+	catMust(t, e)
+	for _, strictID := range ids {
+		if strictID == other {
+			continue
+		}
+		m, e := loadCatalogueMeta(ctx, r.catalogue, strictID)
+		catMust(t, e)
+		if m.descriptiveMetadata {
+			t.Fatal("strict preference not persisted")
+		}
+		strictFolder, e := catalogueFolder(ctx, r.catalogue, strictID)
+		catMust(t, e)
+		if strictFolder != "podcast" {
+			t.Fatal("strict path overlap not redacted")
+		}
+		catMust(t, editCatalogueMeta(ctx, r, strictID, func(m *PodcastMeta) bool { m.Paused = true; return true }))
+		catMust(t, rotateCatalogueSource(ctx, r.catalogue, strictID, "https://media.invalid/strict-new-source"))
+		m, e = loadCatalogueMeta(ctx, r.catalogue, strictID)
+		catMust(t, e)
+		if m.descriptiveMetadata {
+			t.Fatal("strict preference lost on source rotation")
+		}
+	}
+	catalogueCount(t, r.catalogue, "podcasts", 2)
 }
 
 // Use a realistic large RSS window: the URL-shaped GUIDs are distinct from
 // the media URLs and their opaque path components must still be protected.
-func TestPublicPathLongBacklog(t *testing.T) {
+func TestPremiumLongBacklog(t *testing.T) {
 	ctx := context.Background()
 	r, _, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/episode.mp3")
 	catMust(t, e)
 	var b strings.Builder
-	b.WriteString(`<rss version="2.0"><channel><title>Readable Public Archive</title><image><url>https://media.invalid/readable-public-archive/cover.png</url></image>`)
+	b.WriteString(`<rss version="2.0"><channel><title>Readable Premium Archive</title><image><url>https://media.invalid/readable-premium-archive/cover.png?token=synthetic-cover-secret</url></image>`)
 	for i := 1; i <= 1000; i++ {
-		fmt.Fprintf(&b, `<item><guid>https://publisher.invalid/podcasts/identifiers/opaque-%032x</guid><title>Episode %d</title><pubDate>%s</pubDate><enclosure url="https://media.invalid/readable-public-archive/audio/episode-%d-long-descriptive-filename.mp3" length="1" type="audio/mpeg"/></item>`, i, i, time.Date(2026, 1, i, 0, 0, 0, 0, time.UTC).Format(time.RFC1123Z), i)
+		fmt.Fprintf(&b, `<item><guid>https://publisher.invalid/podcasts/identifiers/opaque-%032x</guid><title>Episode %d</title><pubDate>%s</pubDate><enclosure url="https://media.invalid/readable-premium-archive/audio/episode-%d-long-descriptive-filename.mp3?episode=%d&amp;signature=synthetic-signature-%032x" length="1" type="audio/mpeg"/></item>`, i, i, time.Date(2026, 1, i, 0, 0, 0, 0, time.UTC).Format(time.RFC1123Z), i, i, i)
 	}
 	b.WriteString(`</channel></rss>`)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path == "/readable-public-archive/feed.xml" {
+		if req.URL.Path == "/readable-premium-archive/token/synthetic-premium-secret/feed.xml" {
 			return syntheticResponse(req, []byte(b.String()), "application/rss+xml"), nil
 		}
 		return syntheticResponse(req, raw, "audio/mpeg"), nil
 	})
-	id, e := createCatalogueSubscriptionWithPaths(ctx, r, client, "https://media.invalid/readable-public-archive/feed.xml", true)
+	id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/readable-premium-archive/token/synthetic-premium-secret/feed.xml?auth=synthetic-feed-secret")
 	catMust(t, e)
 	catalogueCount(t, r.catalogue, "episodes", 1000)
 	j, e := nextCatalogueJob(ctx, r.catalogue, id)
 	catMust(t, e)
-	if j.folder != "readable-public-archive" || !j.meta.metadataClassified || episodeLabel(&j.meta, &j.ep) != "Episode 1" {
-		t.Fatal("large public backlog suppressed descriptive names")
+	if j.folder != "readable-premium-archive" || !j.meta.metadataClassified || episodeLabel(&j.meta, &j.ep) != "Episode 1" {
+		t.Fatal("large premium backlog suppressed descriptive names")
 	}
-	if publicText(&j.meta, "opaque-000000000000000000000000000003e8", "held") != "held" {
-		t.Fatal("late GUID path component lost")
+	for _, secret := range []string{"opaque-000000000000000000000000000003e8", "synthetic-premium-secret", "synthetic-feed-secret", "synthetic-cover-secret", "synthetic-signature-000000000000000000000000000003e8"} {
+		if publicText(&j.meta, secret, "held") != "held" {
+			t.Fatal("retained credential or opaque GUID not filtered")
+		}
 	}
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	tag, e := id3v2.Open(filepath.Join(media, j.folder, "2026-01-01-episode-1-"+j.id+".mp3"), id3v2.Options{Parse: true})
 	catMust(t, e)
 	defer tag.Close()
-	if tag.Album() != "Readable Public Archive" || tag.Title() != "Episode 1" {
+	if tag.Album() != "Readable Premium Archive" || tag.Title() != "Episode 1" {
 		t.Fatal("large backlog MP3 tags suppressed")
 	}
 }
@@ -210,8 +255,8 @@ func TestPublicPathGUIDHistory(t *testing.T) {
 	r, _, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/episode.mp3")
 	catMust(t, e)
-	const mixed = "https://media.invalid/audio/synthetic-mixed-component"
-	const conflict = "https://publisher.invalid/identifiers/synthetic-historical-component"
+	const mixed = "https://media.invalid/audio/token/synthetic-mixed-component"
+	const conflict = "https://publisher.invalid/identifiers/token/synthetic-historical-component"
 	item := func(guid, title, enclosure, day string) string {
 		return `<item><guid>` + guid + `</guid><title>` + title + `</title><pubDate>` + day + `</pubDate><enclosure url="` + enclosure + `" length="1" type="audio/mpeg"/></item>`
 	}
@@ -226,7 +271,7 @@ func TestPublicPathGUIDHistory(t *testing.T) {
 		}
 		return syntheticResponse(req, raw, "audio/mpeg"), nil
 	})
-	id, e := createCatalogueSubscriptionWithPaths(ctx, r, client, "https://media.invalid/feed.xml", true)
+	id, e := createCatalogueSubscriptionWithPrivacy(ctx, r, client, "https://media.invalid/feed.xml", false)
 	catMust(t, e)
 	check := func(day string) {
 		t.Helper()
@@ -267,18 +312,24 @@ func TestPublicPathGUIDHistory(t *testing.T) {
 
 func TestPublicPathRedactionBoundsAndURLForms(t *testing.T) {
 	const raw = "https://example.invalid/public-name/feed.xml"
-	m := &PodcastMeta{FeedURL: raw, Title: "Public Name", publicPaths: true}
+	m := &PodcastMeta{FeedURL: raw, Title: "Public Name", descriptiveMetadata: true}
 	idx := &EpisodeIndex{Episodes: []EpisodeEntry{{EnclosureURL: raw, GUID: raw}}}
+	m.descriptiveMetadata = false
 	classifyMetadata(m, idx)
 	if !m.metadataClassified || publicFolderName(m) != "podcast" {
-		t.Fatal("mixed-role URL lost GUID path protection")
+		t.Fatal("strict mode lost unmarked GUID path protection")
+	}
+	m.descriptiveMetadata = true
+	classifyMetadata(m, idx)
+	if !m.metadataClassified || publicFolderName(m) != "public-name" {
+		t.Fatal("ordinary mixed-role URL suppressed descriptive title")
 	}
 	for _, v := range []string{raw, url.QueryEscape(raw), url.PathEscape(raw), url.QueryEscape(url.QueryEscape(raw))} {
 		if publicText(m, v, "held") != "held" {
 			t.Fatal("complete URL escaped redaction")
 		}
 	}
-	for i := 0; i <= maxRedactionInputs; i++ {
+	for i := 0; i <= maxDescriptiveSecrets; i++ {
 		idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: fmt.Sprintf("opaque-%08x", i)})
 	}
 	classifyMetadata(m, idx)

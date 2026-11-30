@@ -107,7 +107,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 		return m, e
 	}
 	m.Retired = f.Retired
-	m.publicPaths = f.PublicPaths
+	m.descriptiveMetadata = !f.StrictMetadata
 	if m.Retired && !m.Paused {
 		return m, errCatalogue
 	}
@@ -193,10 +193,10 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 }
 
 func createCatalogueSubscription(ctx context.Context, r *archiveRoots, client HTTPClient, locator string) (string, error) {
-	return createCatalogueSubscriptionWithPaths(ctx, r, client, locator, false)
+	return createCatalogueSubscriptionWithPrivacy(ctx, r, client, locator, false)
 }
 
-func createCatalogueSubscriptionWithPaths(ctx context.Context, r *archiveRoots, client HTTPClient, locator string, publicPaths bool) (string, error) {
+func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots, client HTTPClient, locator string, strictMetadata bool) (string, error) {
 	if !validNewLocator(locator) {
 		return "", errOutboundPolicy
 	}
@@ -226,7 +226,7 @@ func createCatalogueSubscriptionWithPaths(ctx context.Context, r *archiveRoots, 
 	if e != nil {
 		return "", e
 	}
-	meta := &PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), publicPaths: publicPaths}
+	meta := &PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strictMetadata}
 	idx := &EpisodeIndex{}
 	for _, item := range feed.Channel.Items {
 		ep, e := observe(item)
@@ -275,7 +275,7 @@ func createCatalogueSubscriptionWithPaths(ctx context.Context, r *archiveRoots, 
 	if unix.Mkdirat(int(r.media.Fd()), name, 0750) != nil || r.media.Sync() != nil {
 		return "", errAcquisitionHeld
 	}
-	filters, e := json.Marshal(catalogueFilters{Version: 1, PublicPaths: publicPaths})
+	filters, e := json.Marshal(catalogueFilters{Version: 1, StrictMetadata: strictMetadata})
 	if e != nil {
 		return "", e
 	}
@@ -322,7 +322,7 @@ func editCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change f
 	if m.FeedURL != old.FeedURL {
 		return rotateCatalogueSource(ctx, r.catalogue, id, m.FeedURL)
 	}
-	f, e := json.Marshal(catalogueFilters{Version: 1, Retired: m.Retired, PublicPaths: m.publicPaths, SkipPatterns: m.SkipPatterns, DownloadAfter: m.DownloadAfter})
+	f, e := json.Marshal(catalogueFilters{Version: 1, Retired: m.Retired, StrictMetadata: !m.descriptiveMetadata, SkipPatterns: m.SkipPatterns, DownloadAfter: m.DownloadAfter})
 	if e != nil {
 		return e
 	}

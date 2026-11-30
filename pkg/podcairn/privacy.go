@@ -11,15 +11,78 @@ import (
 // cannot be built within these bounds, publish only generic descriptive labels.
 const maxRedactionInputs = 4096
 const maxRedactionBytes = 256 << 10
+const maxDescriptiveSecrets = 32768
+const maxDescriptiveSecretBytes = 4 << 20
 
-// Public path assertions avoid expanding ordinary complete URLs into the
+// Descriptive metadata avoids expanding complete HTTP(S) URLs into the
 // matching set. Still bound the total history inspected, separately from
-// the protected-component matching budget (which is unchanged).
-func redactionInputLimits(publicPaths bool) (int, int) {
-	if publicPaths {
+// the protected-component matching budget.
+func redactionInputLimits(descriptive bool) (int, int) {
+	if descriptive {
 		return 3*maxFeedItems + 8, maxFeedSize
 	}
 	return maxRedactionInputs, maxRedactionBytes
+}
+
+// These are recognition rules, not proof that other path components are public.
+// A provider can use an arbitrary word as a password. Strict mode remains
+// available when the operator cannot accept incidental descriptive overlap.
+func credentialKey(s string) bool {
+	s = strings.ToLower(s)
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "-", ""), "_", "")
+	for _, k := range []string{"auth", "authorization", "token", "key", "apikey", "accesstoken", "accesskey", "secret", "password", "credential", "credentials", "signature", "sig", "subscriptiontoken", "subscribertoken"} {
+		if s == k || strings.HasSuffix(s, k) && (strings.HasPrefix(s, "xamz") || strings.HasPrefix(s, "xgoog")) {
+			return true
+		}
+	}
+	return false
+}
+
+func decimalIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// Recognize common opaque path tokens without treating ordinary hyphenated
+// title slugs, dates, short episode numbers or file extensions as credentials.
+func opaquePathComponent(s string) bool {
+	if len(s) < 16 {
+		return false
+	}
+	var upper, lower, digit, hexCount int
+	for _, r := range s {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			upper++
+		case r >= 'a' && r <= 'z':
+			lower++
+		case r >= '0' && r <= '9':
+			digit++
+		case r == '-' || r == '_' || r == '=': // token separators
+		default:
+			return false
+		}
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') {
+			hexCount++
+		}
+	}
+	// Prefixes and UUID-style separators are common in opaque identifiers.
+	last := strings.LastIndexAny(s, "-_")
+	if last >= 0 && len(s[last+1:]) >= 20 {
+		if opaquePathComponent(s[last+1:]) {
+			return true
+		}
+	}
+	return hexCount >= 16 && hexCount == upper+lower+digit ||
+		len(s) >= 20 && upper+lower+digit == len(s) ||
+		upper > 0 && lower > 0 && digit > 0
 }
 
 func decodedForms(s string) []string {
@@ -48,7 +111,11 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	seen := map[string]bool{}
 	rawSeen := map[string]bool{} // true means processed with GUID protection
 	rawBytes := 0
-	inputLimit, byteLimit := redactionInputLimits(meta.publicPaths)
+	inputLimit, byteLimit := redactionInputLimits(meta.descriptiveMetadata)
+	secretLimit, secretBytes := maxRedactionInputs, maxRedactionBytes
+	if meta.descriptiveMetadata {
+		secretLimit, secretBytes = maxDescriptiveSecrets, maxDescriptiveSecretBytes
+	}
 	add := func(secret string) bool {
 		if secret == "" {
 			return true
@@ -60,7 +127,7 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 					continue
 				}
 				total += len(v)
-				if total > maxRedactionBytes || len(seen) >= maxRedactionInputs {
+				if total > secretBytes || len(seen) >= secretLimit {
 					return false
 				}
 				seen[v] = true
@@ -73,7 +140,7 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 			return true
 		}
 		// A value used in both roles must receive the stronger protection,
-		// even if it was first encountered as an asserted-public URL.
+		// even if it was first encountered as an ordinary locator.
 		if protected, exists := rawSeen[raw]; exists {
 			if protected || !guid {
 				return true
@@ -86,12 +153,11 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 		}
 		rawSeen[raw] = guid
 		u, err := url.Parse(raw)
-		// Complete plain HTTP(S) URLs, including escaped forms, are already
-		// rejected structurally by publicText. Do not spend the secret budget
-		// on redundant full URL variants. Still retain GUID path components,
-		// and all explicit credential values and non-URL GUIDs.
-		plain := err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
-		if (!meta.publicPaths || !plain) && !add(raw) {
+		// Complete HTTP(S) URLs are rejected structurally by publicText, even
+		// when signed. Non-URL GUIDs remain protected, except ordinary numeric
+		// identifiers in descriptive mode. Never deliberately copy a GUID.
+		webURL := err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http")
+		if (!meta.descriptiveMetadata || !webURL && !(guid && len(raw) < 16 && decimalIdentifier(raw))) && !add(raw) {
 			return false
 		}
 		if err != nil || u.Host == "" {
@@ -105,24 +171,36 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 				return false
 			}
 		}
-		// A public subscription is an explicit operator assertion, not a
-		// guess based on the spelling of a path. Keep full locators, GUIDs
-		// and query/userinfo values protected in both modes. A URL with
-		// query or userinfo may also carry path credentials, so retain all
-		// its path components even in public mode.
-		if !meta.publicPaths || guid || !plain {
-			for _, segment := range strings.Split(u.EscapedPath(), "/") {
-				if !add(segment) {
+		marked := false
+		// Split after decoding too, so escaped credential markers/separators
+		// do not bypass the recognizer.
+		for _, path := range decodedForms(u.EscapedPath()) {
+			marked = false
+			for _, segment := range strings.Split(path, "/") {
+				if segment == "" {
+					continue
+				}
+				key, value, assigned := strings.Cut(segment, "=")
+				if !meta.descriptiveMetadata || marked || opaquePathComponent(segment) {
+					if !add(segment) {
+						return false
+					}
+				}
+				if assigned && credentialKey(key) && !add(value) {
 					return false
 				}
+				marked = !assigned && credentialKey(segment)
 			}
 		}
 		query, err := url.ParseQuery(u.RawQuery)
 		if err != nil {
 			return false
 		}
-		for _, values := range query {
+		for key, values := range query {
 			for _, v := range values {
+				if meta.descriptiveMetadata && !credentialKey(key) && len(v) < 16 && decimalIdentifier(v) {
+					continue
+				}
 				if !add(v) {
 					return false
 				}
@@ -153,7 +231,7 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 // Percent-encoded forms and private path components are also checked. This is
 // intentionally conservative, not a general arbitrary-secret detector.
 func publicText(meta *PodcastMeta, text, fallback string) string {
-	if !meta.metadataClassified || meta.SourceGeneration != 0 || len(text) > 1024 || !utf8.ValidString(text) {
+	if !meta.metadataClassified || (!meta.descriptiveMetadata && meta.SourceGeneration != 0) || len(text) > 1024 || !utf8.ValidString(text) {
 		return fallback
 	}
 	for _, r := range text {
