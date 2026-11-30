@@ -253,17 +253,23 @@ try {
     await navigate(dist,'Example');
     assert(await evaluate(`document.querySelector('[data-copy-value]').hidden && !!document.querySelector('#archive-feed-url').textContent`),'manual copy unavailable');
     await page('DOM.enable');
-    const root=(await page('DOM.getDocument')).root;
-    const nodeId=(await page('DOM.querySelector',{nodeId:root.nodeId,selector:action('prepare-disable')})).nodeId;
-    await page('DOM.focus',{nodeId});
-    await page('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
-    await page('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    const keyboardSubmit = async value => {
+      await settle();
+      const selector=action(value);
+      const root=(await page('DOM.getDocument')).root;
+      const nodeId=(await page('DOM.querySelector',{nodeId:root.nodeId,selector})).nodeId;
+      assert(nodeId,'keyboard target missing');
+      await page('DOM.focus',{nodeId});
+      assert(await evaluate(`document.activeElement===document.querySelector(${JSON.stringify(selector)})`),'keyboard focus missing');
+      // Enter requires the character event as well as the physical key. A
+      // rawKeyDown alone does not activate a native submit button in Chromium.
+      const key={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13};
+      await page('Input.dispatchKeyEvent',{type:'keyDown',...key,text:'\r',unmodifiedText:'\r'});
+      await page('Input.dispatchKeyEvent',{type:'keyUp',...key});
+    };
+    await keyboardSubmit('prepare-disable');
     await waitFor(text('Confirm disable'),'no-JS keyboard confirmation');
-    const nextRoot=(await page('DOM.getDocument')).root;
-    const confirmNode=(await page('DOM.querySelector',{nodeId:nextRoot.nodeId,selector:action('disable')})).nodeId;
-    await page('DOM.focus',{nodeId:confirmNode});
-    await page('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
-    await page('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await keyboardSubmit('disable');
     await waitFor(text('Enable this archive'),'no-JS disable');
     await page('Emulation.setScriptExecutionDisabled',{value:false});
     await navigate(detail+'/requalify/'+episode,'Recheck held episode');
