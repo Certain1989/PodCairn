@@ -1,5 +1,6 @@
 """Offline input and issue-state tests; no live network or issue writes."""
 import datetime
+import hashlib
 import importlib.util
 import io
 import tarfile
@@ -70,15 +71,33 @@ class Maintenance(unittest.TestCase):
         pins = {"libcrypto3": "3.5.9-r2", "libssl3": "3.5.9-r2", "zlib": "1.4-r0",
                 "ca-certificates": "20261020-r0", "ca-certificates-bundle": "20261020-r0"}
         dockerfile = "FROM golang:1.27.4-alpine@sha256:" + "a"*64
-        overlay = "ca_version=20261020-r0\nfor package in libcrypto3-3.5.9-r2 libssl3-3.5.9-r2 zlib-1.4-r0; do\nhttps://example.invalid/alpine/v3.24/main/"
+        overlay = "ca_version=20261020-r0\nhttps://example.invalid/alpine/v3.24/main/"
+        apk = b"synthetic APK bytes"
+        digest = hashlib.sha256(apk).hexdigest()
+        lock = "\n".join(f"{arch} {digest} {name} {value}" for arch in report.builder_pins.ARCHES
+                         for name, value in pins.items() if not name.startswith("ca-certificates"))
         with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"a"*64), patch.object(report, "fetch_bytes", return_value=archive(pins)):
-            self.assertEqual(report.builder_drift(dockerfile, overlay), [])
-        with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"b"*64), patch.object(report, "fetch_bytes", return_value=archive(dict(pins, zlib="1.4-r1"))):
-            changes = report.builder_drift(dockerfile, overlay)
+            self.assertEqual(report.builder_drift(dockerfile, overlay, lock), [])
+        with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"b"*64), patch.object(report, "fetch_bytes", side_effect=lambda url: archive(dict(pins, zlib="1.4-r1")) if url.endswith("APKINDEX.tar.gz") else apk):
+            changes = report.builder_drift(dockerfile, overlay, lock)
             self.assertEqual(len(changes), 3)
             self.assertIn("digest changed", changes[0])
         with self.assertRaises(ValueError):
             report.apk_versions(archive({"zlib": "1.4-r0"}), pins)
+        # A missing exact package does not hide the other architecture's drift.
+        unavailable = []
+        def fetch(url):
+            if "x86_64" in url:
+                raise OSError("synthetic unavailable")
+            return archive(dict(pins, zlib="1.4-r1")) if url.endswith("APKINDEX.tar.gz") else b"changed"
+        with patch.object(report.subprocess, "check_output", side_effect=OSError()), patch.object(report, "fetch_bytes", side_effect=fetch):
+            changes = report.builder_drift(dockerfile, overlay, lock, unavailable)
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(unavailable, ["Go builder manifest", "Alpine x86_64 index", "Locked Alpine APK aarch64 zlib"])
+        for bad in (lock + "\n" + lock.splitlines()[0], "\n".join(lock.splitlines()[:-1]), lock.replace(digest, "bad", 1), lock.replace("zlib 1.4-r0", "zlib 1.4-r1", 1)):
+            with self.assertRaises(ValueError):
+                report.builder_pins.parse(bad)
+
 
     def test_inventory_classification(self):
         unavailable = []

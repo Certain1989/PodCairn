@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import sys
 
+import builder_pins
+
 LIMIT = 64 * 1024 * 1024
 MAIN_MODULE = "github.com/Certain1989/PodCairn"
 
@@ -32,7 +34,7 @@ def validate(report, target, image_id, kind):
     results = report.get("Results")
     require(type(results) is list and results, "missing Trivy results")
     expected = ({"modernc.org/sqlite", "golang.org/x/crypto"} if kind == "runtime" else
-                {"libcrypto3", "libssl3", "zlib", "ca-certificates-bundle"})
+                set(builder_pins.expected()))
     found = False
     for result in results:
         name, cls, typ = (result.get(key) for key in ("Target", "Class", "Type"))
@@ -58,6 +60,12 @@ def validate(report, target, image_id, kind):
         if ((kind == "runtime" and cls == "lang-pkgs" and typ == "gobinary" and name.lstrip("/") == "podcairn")
                 or (kind == "builder" and cls == "os-pkgs" and typ == "alpine")):
             if expected <= {p["Name"] for p in packages}:
+                if kind == "builder":
+                    # Confirm the scanner sees the exact locked package versions,
+                    # not a clean report about different package bytes.
+                    for package_name, version in builder_pins.expected().items():
+                        require([p.get("Version") for p in packages if p["Name"] == package_name] == [version],
+                                "Trivy builder overlay version mismatch")
                 found = True
     require(found, "Trivy did not detect the expected runtime or builder components")
     print("Trivy exact image and expected component inventory verified; no reported vulnerabilities")

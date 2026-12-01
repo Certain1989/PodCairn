@@ -112,14 +112,6 @@ jobs:
           node --version
           GOPROXY=off go test -tags=browser -run '^TestRealBrowserForms$' -count=1 -timeout=120s ./pkg/podcairn
           GOPROXY=off go test -tags=browser -run '^TestRealBrowserRSSManagement$' -count=1 -timeout=120s ./pkg/podcairn
-      - name: Static builds
-        run: |
-          for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOPROXY=off go build -trimpath -o "$RUNNER_TEMP/podcairn-$arch" .
-            go version -m "$RUNNER_TEMP/podcairn-$arch"
-            sha256sum "$RUNNER_TEMP/podcairn-$arch"
-          done
-          git diff --exit-code
       - name: Scan production source on both target architectures with pinned Go scanner
         run: |
           export GOBIN="$RUNNER_TEMP/scanner"
@@ -130,7 +122,9 @@ jobs:
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOPROXY=off python3 -B tools/go-vulndb.py scan "$RUNNER_TEMP/go-db" "$scanner" ./...
           done
-          # Exact distributed binaries are scanned in the native image jobs.
+          # Exact static amd64/arm64 builds and binary scans are qualified by
+          # the candidate and native image jobs; do not rebuild host copies.
+          git diff --exit-code
 
   race:
     runs-on: ubuntu-24.04
@@ -302,8 +296,9 @@ jobs:
           revision=$(git rev-parse HEAD)
           version=$(cat pkg/podcairn/VERSION)
           [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          test -z "$(git status --porcelain)"
+          test -z "$(git status --porcelain --untracked-files=all --ignored)"
           python3 -B tools/test-inspect-oci.py
+          python3 -B tools/test-build-context.py
           python3 -B tools/test-publish-oci.py
           python3 -B tools/test-release-ci.py
           python3 -B tools/test-maintenance.py
@@ -639,6 +634,10 @@ jobs:
           docker buildx build --builder patched-builder --platform "linux/$ARCH" --target builder-base --provenance=false --load --tag "$builder" .
           docker image inspect --format '{{.Id}} {{.Architecture}}' "$builder"
           docker run --rm --network none "$builder" sh -ec 'apk list --installed; sha256sum /etc/ssl/certs/ca-certificates.crt; ldd /usr/local/go/bin/go || true; ldd /bin/sh'
+          # Compare the native builder CA bundle to the actual archived runtime bytes.
+          builder_ca=$(docker run --rm --network none "$builder" sha256sum /etc/ssl/certs/ca-certificates.crt | cut -d ' ' -f1)
+          expected_ca=$(awk -v arch="$ARCH" '$1==arch && $2=="manifest" {print $9}' "$RUNNER_TEMP/inspection.txt")
+          test "sha256:$builder_ca" = "$expected_ca"
           export TRIVY_CACHE_DIR="$RUNNER_TEMP/trivy-cache"
           "$trivy" image --download-db-only
           "$trivy" --version
@@ -659,7 +658,7 @@ jobs:
             jq '[.components[]? | {name,version,purl}]' "$sbom"
             if [ "$target" = "$builder" ]; then
               test "$(docker image inspect --format '{{.Id}}' "$builder")" = "$(cat "$RUNNER_TEMP/builder-id.txt")"
-              jq -e '[.components[]? | select((.name == "libcrypto3" or .name == "libssl3") and .version == "3.5.9-r2" or .name == "zlib" and .version == "1.4-r0") | .name] | sort == ["libcrypto3","libssl3","zlib"]' "$sbom"
+              python3 -B tools/builder_pins.py check-sbom "$sbom"
             else
               test "$(docker image inspect --format '{{.Id}}' podcairn:candidate)" = "$runtime_id"
             fi
@@ -702,28 +701,6 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Inspect signed BusyBox security update inputs
-        if: github.event_name == 'pull_request'
-        run: |
-          set -euo pipefail
-          # Inspect exact candidate package bytes without changing the builder
-          # or admitting an unpinned dependency to the production build.
-          docker run --rm golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf sh -ec '
-            arch=$(apk --print-arch)
-            test "$(cut -d. -f1,2 /etc/alpine-release)" = 3.24
-            cd "$(mktemp -d)"
-            for package in busybox busybox-binsh ssl_client; do
-              filename="$package-1.37.0-r32.apk"
-              wget -T 30 -O "$filename" "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/$arch/$filename"
-            done
-            apk verify ./*.apk
-            echo "Verified Alpine package SHA256 for $arch"
-            sha256sum ./*.apk
-            apk --no-network --repositories-file /dev/null --no-cache add --upgrade ./*.apk
-            for package in busybox busybox-binsh ssl_client; do
-              apk list --installed "$package" | grep -F "$package-1.37.0-r32 "
-            done
-          '
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.4'

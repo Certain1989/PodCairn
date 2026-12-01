@@ -2,36 +2,61 @@
 # Rebuild the official pinned builder with only the exact Alpine fixes.
 # Acquire signed files in a network-enabled step; install offline.
 set -eu
+export LC_ALL=C
 dir=/tmp/podcairn-builder-apks
+lock=/tmp/builder-apks.lock
 test "$(cut -d. -f1,2 /etc/alpine-release)" = 3.24
 arch=$(apk --print-arch)
+case "$arch" in x86_64|aarch64) ;; *) echo "unsupported builder architecture" >&2; exit 1 ;; esac
 ca_version=20261020-r0
 # Keep the CA package identity checked against the pinned builder on both architectures.
 for package in ca-certificates ca-certificates-bundle; do
     awk '/^P:/ { p=substr($0,3) } /^V:/ { print p "=" substr($0,3) }' /lib/apk/db/installed | grep -Fx "$package=$ca_version"
 done
-case "$arch" in
-    x86_64)
-        crypto=aeefa2c86329553f6303cec6eeff7a36fd4045828ad94116d6a0cbf1e3d1fef5
-        ssl=d7650314d10804e342c36b73f7258c3420376933689ebe985a65627767666daa
-        zlib=7b05bc778b8b25cd880835b40114182bd4d1581717504d0129c810c0a14291cb
-        ;;
-    aarch64)
-        crypto=80d6fd375a428a828742f094ef2211adc0fb1d7307fbb70ffb3e8064782bbc6a
-        ssl=0c9b58b12c5f26c0b59cae1c1d88b2c8357d0c327abf1769647147ab2109a269
-        zlib=d3e30d012a3445222b0b4a28f1d4d97ce67387f8b48561921111696da174f0de
-        ;;
-    *) echo "unsupported builder architecture" >&2; exit 1 ;;
-esac
+
+# The tracked lock is the single source for exact versions and per-arch hashes.
+# Validate its complete schema and symmetry before forming filenames or URLs.
+prepare_lock() {
+    awk -v arch="$arch" '
+        NF != 4 || ($1 != "x86_64" && $1 != "aarch64") ||
+        length($2) != 64 || $2 !~ /^[0-9a-f]+$/ ||
+        $3 !~ /^[a-z0-9][a-z0-9_-]*$/ || $4 !~ /^[0-9][0-9a-z.]*-r[0-9]+$/ { bad=1; next }
+        {
+            key=$1 SUBSEP $3
+            if (key in pins) bad=1
+            pins[key]=$4
+            count++
+            if ($1==arch) {
+                print $2 "  " $3 "-" $4 ".apk" > "SHA256SUMS"
+                print $3 "=" $4 > "expected.txt"
+            }
+        }
+        END {
+            if (count==0) bad=1
+            for (key in pins) {
+                split(key, pair, SUBSEP)
+                other=(pair[1]=="x86_64" ? "aarch64" : "x86_64") SUBSEP pair[2]
+                if (!(other in pins) || pins[other]!=pins[key]) bad=1
+            }
+            if (bad) exit 1
+        }
+    ' "$lock"
+    test -s SHA256SUMS && test -s expected.txt
+}
 
 check_packages() {
-    printf '%s  %s\n' "$crypto" libcrypto3-3.5.9-r2.apk \
-        "$ssl" libssl3-3.5.9-r2.apk "$zlib" zlib-1.4-r0.apk | sha256sum -c -
-    apk verify ./*.apk
+    sha256sum -c SHA256SUMS
+    set --
+    while read -r hash filename; do set -- "$@" "./$filename"; done < SHA256SUMS
+    apk verify "$@"
 }
 
 inventory() {
     awk '/^P:/ { p=substr($0,3) } /^V:/ { print p "=" substr($0,3) }' /lib/apk/db/installed | sort
+}
+
+unchanged_packages() {
+    awk -F= 'NR==FNR { pinned[$1]=1; next } !($1 in pinned)' expected.txt "$1"
 }
 
 case "${1:-}" in
@@ -39,25 +64,28 @@ case "${1:-}" in
         umask 077
         mkdir "$dir"
         cd "$dir"
-        for package in libcrypto3-3.5.9-r2 libssl3-3.5.9-r2 zlib-1.4-r0; do
-            wget -q -O "$package.apk" "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/$arch/$package.apk"
-        done
+        prepare_lock
+        while read -r hash filename; do
+            wget -q -T 30 -O "$filename" "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/$arch/$filename"
+        done < SHA256SUMS
         check_packages
         ;;
     install)
         cd "$dir"
+        rm SHA256SUMS expected.txt
+        prepare_lock
         check_packages
         inventory > before.txt
         sha256sum /etc/passwd /etc/ssl/certs/ca-certificates.crt > runtime-files.sha256
-        apk --no-network --repositories-file /dev/null --no-cache add --upgrade ./*.apk
+        set --
+        while read -r hash filename; do set -- "$@" "./$filename"; done < SHA256SUMS
+        apk --no-network --repositories-file /dev/null --no-cache add --upgrade "$@"
         inventory > after.txt
-        # Fail if any package other than the three expected ones changed.
-        grep -Ev '^(libcrypto3|libssl3|zlib)=' before.txt > before-other.txt
-        grep -Ev '^(libcrypto3|libssl3|zlib)=' after.txt > after-other.txt
+        # No package outside the explicit lock may change, appear or disappear.
+        unchanged_packages before.txt > before-other.txt
+        unchanged_packages after.txt > after-other.txt
         cmp before-other.txt after-other.txt
-        for item in libcrypto3=3.5.9-r2 libssl3=3.5.9-r2 zlib=1.4-r0; do
-            grep -Fx "$item" after.txt
-        done
+        while IFS= read -r item; do grep -Fx "$item" after.txt; done < expected.txt
         sha256sum -c runtime-files.sha256
         test "$(go env GOVERSION)" = go1.27.4
         cd /

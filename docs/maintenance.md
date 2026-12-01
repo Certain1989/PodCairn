@@ -6,11 +6,19 @@ Dependabot proposes Go application module, Docker and GitHub Actions updates.
 The isolated native probes use the application module lock, not a second graph.
 Review the graph when changing SQLite or its generated libc. Keep Go's exact patch synchronized across the
 builder, validation and development tools; review Alpine builder package pins,
-CA bundle, BuildKit, scanners and vendored UI assets. Check upstream Podstash
+CA bundle, BuildKit, Skopeo, scanners and vendored UI assets. The tracked
+`tools/builder-apks.lock` contains the exact signed Alpine overlay package versions
+and architecture-specific SHA-256 digests. The build downloads and verifies only
+those files, installs them offline and refuses any other package changes. Review
+new versions and signatures before updating both architecture records. The
+maintenance inventory distinguishes newer packages from unavailable or changed
+locked APKs. Check upstream Podstash
 for independently applicable fixes without importing incompatible code or
 changing archive scope. Review these items monthly and address urgent reachable
 vulnerabilities promptly. Weekly Validate runs already check Go advisories,
-native builds, race tests, runtime/builder images and exact binary scans; do not
+native builds, race tests, runtime/builder images and exact binary scans; the
+immutable multiarch candidate proves the actual distributed static builds, rather
+than separately compiled host binaries. Do not
 replace a failed scan with an advisory-only report. Go scanner jobs retrieve
 and validate the authoritative bulk vulnerability database independently, use
 an immutable local snapshot for their scans, and record its SHA-256, retrieval

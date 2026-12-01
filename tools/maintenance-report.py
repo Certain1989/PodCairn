@@ -5,6 +5,7 @@ A CVE match is a triage signal, not a reachable-vulnerability finding. Absence
 from NVD is not proof of safety; consult SQLite's own CVE list as well.
 """
 import gzip
+import hashlib
 import io
 import json
 from html.parser import HTMLParser
@@ -16,6 +17,8 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+
+import builder_pins
 
 LIMIT = 8 * 1024 * 1024
 
@@ -178,28 +181,45 @@ def pinned(pattern, source):
     return matches.pop()
 
 
-def builder_drift(dockerfile, overlay):
+def builder_drift(dockerfile, overlay, lock, unavailable=None):
     tag, digest = pinned(r"golang:([0-9.]+-alpine)@(sha256:[a-f0-9]{64})", dockerfile)
-    output = subprocess.check_output(["docker", "buildx", "imagetools", "inspect", "golang:" + tag], text=True, timeout=60)
-    actual = pinned(r"^Digest:\s+(sha256:[a-f0-9]{64})\s*$", output)
-    changes = []
-    if actual != digest:
-        changes.append("Go builder tag digest changed; review new multiarch base")
     branch = pinned(r"/alpine/v(\d+\.\d+)/main/", overlay)
-    items = pinned(r"for package in (libcrypto3-[^;]+); do", overlay).split()
-    packages = {}
-    for item in items:
-        match = re.fullmatch(r"(.+)-(\d[^ ]*-r\d+)", item)
-        require(match is not None and match[1] not in packages, "invalid overlay pin")
-        packages[match[1]] = match[2]
-    ca = pinned(r"^ca_version=([0-9]+-r[0-9]+)$", overlay)
-    packages.update({"ca-certificates": ca, "ca-certificates-bundle": ca})
-    for arch in ("x86_64", "aarch64"):
-        index = fetch_bytes(f"https://dl-cdn.alpinelinux.org/alpine/v{branch}/main/{arch}/APKINDEX.tar.gz")
-        current = apk_versions(index, packages)
+    pins = builder_pins.parse(lock)
+    ca = builder_pins.ca_version(overlay)
+    changes = []
+
+    def compare_base():
+        output = subprocess.check_output(["docker", "buildx", "imagetools", "inspect", "golang:" + tag], text=True, timeout=60)
+        actual = pinned(r"^Digest:\s+(sha256:[a-f0-9]{64})\s*$", output)
+        if actual != digest:
+            changes.append("Go builder tag digest changed; review new multiarch base")
+
+    def compare_alpine(arch):
+        base = f"https://dl-cdn.alpinelinux.org/alpine/v{branch}/main/{arch}/"
+        packages = {name: v for name, (v, _) in pins[arch].items()}
+        packages.update({"ca-certificates": ca, "ca-certificates-bundle": ca})
+        current = apk_versions(fetch_bytes(base + "APKINDEX.tar.gz"), packages)
         for name, pin in packages.items():
             if current[name] != pin:
                 changes.append(f"Alpine {arch} {name}: pinned {pin}, repository {current[name]}; review availability/update")
+        # Index drift is informational. A missing or changed exact overlay
+        # file is a reproducibility failure, not merely a newer version.
+        for name, (pin, digest) in pins[arch].items():
+            if current[name] != pin:
+                operation = lambda: require(hashlib.sha256(fetch_bytes(base + f"{name}-{pin}.apk")).hexdigest() == digest,
+                                            "locked Alpine APK bytes changed")
+                if unavailable is None:
+                    operation()
+                else:
+                    collect(f"Locked Alpine APK {arch} {name}", operation, unavailable)
+
+    operations = [("Go builder manifest", compare_base)] + [
+        (f"Alpine {arch} index", lambda arch=arch: compare_alpine(arch)) for arch in builder_pins.ARCHES]
+    for label, operation in operations:
+        if unavailable is None:
+            operation()
+        else:
+            collect(label, operation, unavailable)
     return changes
 
 
@@ -254,16 +274,15 @@ def main(probe):
         ("Oat", pinned(r"MIT, v(\d+\.\d+\.\d+)", Path("THIRD_PARTY_NOTICES.md").read_text()), lambda: version(fetch("https://registry.npmjs.org/@knadh%2foat/latest")["version"])),
         ("BuildKit", pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", validate), lambda: release("moby/buildkit")),
         ("Trivy", pinned(r"trivy/releases/download/(v\d+\.\d+\.\d+)/", validate), lambda: release("aquasecurity/trivy")),
-        ("govulncheck", pinned(r"govulncheck@(v\d+\.\d+\.\d+)", validate), lambda: version(fetch("https://proxy.golang.org/golang.org/x/vuln/@latest")["Version"]))]
+        ("govulncheck", pinned(r"govulncheck@(v\d+\.\d+\.\d+)", validate), lambda: version(fetch("https://proxy.golang.org/golang.org/x/vuln/@latest")["Version"])),
+        ("Skopeo", pinned(r"skopeo version (\d+\.\d+\.\d+)", validate), lambda: release("containers/skopeo"))]
     for label, old, operation in comparisons:
         new = collect(label, operation, unavailable)
         if new is not None:
             print(f"- {label}: pinned {old}, upstream {new}")
             if numeric(new) > numeric(old):
                 changes.append(f"{label} update available: {old} -> {new}")
-    drift = collect("Go builder and Alpine pins", lambda: builder_drift(dockerfile, overlay), unavailable)
-    if drift is not None:
-        changes.extend(drift)
+    changes.extend(builder_drift(dockerfile, overlay, Path("tools/builder-apks.lock").read_text(), unavailable))
     def upstream_head():
         branch = gh("repos/lucasroesler/podstash")["default_branch"]
         require(re.fullmatch(r"[A-Za-z0-9_.-]+", branch), "unexpected upstream branch")

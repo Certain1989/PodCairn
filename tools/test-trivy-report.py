@@ -15,9 +15,9 @@ def report(kind):
     return {"SchemaVersion": 2, "ArtifactType": "container_image", "ArtifactName": "synthetic:image",
             "Metadata": {"ImageID": IMAGE}, "Results": [{"Target": "podcairn" if runtime else "synthetic:image (alpine)",
                 "Class": "lang-pkgs" if runtime else "os-pkgs", "Type": "gobinary" if runtime else "alpine",
-                "Packages": [{"Name": p, "Version": "1.2.3"} for p in
-                    (["modernc.org/sqlite", "golang.org/x/crypto"] if runtime else
-                     ["libcrypto3", "libssl3", "zlib", "ca-certificates-bundle"])]}]}
+                "Packages": [{"Name": p, "Version": v} for p, v in
+                    ({"modernc.org/sqlite": "v1.2.3", "golang.org/x/crypto": "v1.2.3"} if runtime else
+                     check.builder_pins.expected()).items()]}]}
 
 
 class Trivy(unittest.TestCase):
@@ -38,6 +38,12 @@ class Trivy(unittest.TestCase):
             value["Results"][0]["Packages"].append({"Name": name})
             with self.assertRaises(ValueError):
                 check.validate(value, "synthetic:image", IMAGE, kind)
+
+    def test_builder_pin_mismatch(self):
+        value = report("builder")
+        value["Results"][0]["Packages"][0]["Version"] = "0.0.0-r0"
+        with self.assertRaisesRegex(ValueError, "overlay version mismatch"):
+            check.validate(value, "synthetic:image", IMAGE, "builder")
 
     def test_not_clean(self):
         base = report("runtime")

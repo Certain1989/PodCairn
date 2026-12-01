@@ -10,18 +10,7 @@
 !pkg/podcairn/
 !pkg/podcairn/*.go
 !pkg/podcairn/VERSION
-!pkg/podcairn/catalogue_v2.sql
-!pkg/podcairn/catalogue_v3.sql
-!pkg/podcairn/catalogue_v4.sql
-!pkg/podcairn/catalogue_v5.sql
-!pkg/podcairn/catalogue_v6.sql
-!pkg/podcairn/catalogue_v7.sql
-!pkg/podcairn/catalogue_v8.sql
-!pkg/podcairn/catalogue_v9.sql
-!pkg/podcairn/catalogue_v10.sql
-!pkg/podcairn/catalogue_v11.sql
-!pkg/podcairn/catalogue_v12.sql
-!pkg/podcairn/catalogue_v13.sql
+!pkg/podcairn/catalogue_v*.sql
 pkg/podcairn/*_test.go
 !pkg/podcairn/static/
 !pkg/podcairn/static/**
@@ -31,3 +20,4 @@ pkg/podcairn/*_test.go
 !tools/
 tools/**
 !tools/patch-builder.sh
+!tools/builder-apks.lock
