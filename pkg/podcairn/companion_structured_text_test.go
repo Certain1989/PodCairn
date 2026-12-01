@@ -68,7 +68,12 @@ func fetchLargeStructuredTranscript(t *testing.T, typ, header string, original [
 	req, e := http.NewRequest("GET", g.server.URL+route, nil)
 	catMust(t, e)
 	req.SetBasicAuth(cred.user, cred.secret)
-	res, e := g.server.Client().Do(req)
+	// Projection has a 25-second server proof budget, plus authentication
+	// and response transfer. Do not cut it short with the ordinary 15s
+	// management test client deadline. Production deadlines are unchanged.
+	tlsClient := *g.server.Client()
+	tlsClient.Timeout = 40 * time.Second
+	res, e := tlsClient.Do(req)
 	catMust(t, e)
 	got, e := io.ReadAll(io.LimitReader(res.Body, 3*int64(len(original))+1))
 	catMust(t, e)
@@ -76,7 +81,7 @@ func fetchLargeStructuredTranscript(t *testing.T, typ, header string, original [
 	if res.StatusCode != 200 || res.Header.Get("ETag") != `"`+catalogueDigest(got)+`"` {
 		t.Fatal("invalid projection", res.StatusCode)
 	}
-	code, hdr, part := g.exchange(t, "GET", route, cred, http.Header{"Range": {"bytes=65530-65600"}}, nil)
+	code, hdr, part := g.exchangeWithin(t, "GET", route, cred, http.Header{"Range": {"bytes=65530-65600"}}, nil, 40*time.Second)
 	if code != 206 || hdr.Get("ETag") != res.Header.Get("ETag") || !bytes.Equal(part, got[65530:65601]) {
 		t.Fatal("projection range", code)
 	}

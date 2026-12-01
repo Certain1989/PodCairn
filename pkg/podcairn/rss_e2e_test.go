@@ -63,6 +63,11 @@ func newRSSNativeTLSConfigured(t *testing.T, r *archiveRoots, configure func(*ht
 
 func (g *rssTestGateway) exchange(t *testing.T, method, path string, cred rssTestCredential, headers http.Header, form url.Values) (int, http.Header, []byte) {
 	t.Helper()
+	return g.exchangeWithin(t, method, path, cred, headers, form, 15*time.Second)
+}
+
+func (g *rssTestGateway) exchangeWithin(t *testing.T, method, path string, cred rssTestCredential, headers http.Header, form url.Values, timeout time.Duration) (int, http.Header, []byte) {
+	t.Helper()
 	var body io.Reader
 	if form != nil {
 		form.Set("csrf", g.csrf)
@@ -84,7 +89,7 @@ func (g *rssTestGateway) exchange(t *testing.T, method, path string, cred rssTes
 	}
 	client := *g.server.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	client.Timeout = 15 * time.Second
+	client.Timeout = timeout
 	res, e := client.Do(req)
 	catMust(t, e)
 	defer res.Body.Close()

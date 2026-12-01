@@ -188,7 +188,9 @@ jobs:
             rm -rf -- "$scratch"
           }
           trap cleanup EXIT
-          truncate -s 2G "$image"
+          # Sparse virtual capacity must accommodate the unchanged 2 GiB
+          # free-space floor and 6 GiB worst-case acquisition reservation.
+          truncate -s 16G "$image"
           test -f "$image" && test ! -L "$image"
           case "$PODCAIRN_REQUIRE_FILESYSTEM" in
             ext4) mkfs.ext4 -F "$image" ;;

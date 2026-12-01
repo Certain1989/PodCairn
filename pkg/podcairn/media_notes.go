@@ -51,23 +51,28 @@ func (p *passthroughMetadata) notesBounded(s string, limit int) bool {
 				return false
 			}
 		}
-		for _, link := range noteLink.FindAllString(form, -1) {
-			u, e := url.Parse(strings.TrimRight(link, ".,;!:"))
-			if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Port() != "" || u.Opaque != "" || u.RawPath != "" {
-				return false
-			}
-			host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-			if !strings.Contains(host, ".") || net.ParseIP(host) != nil || strings.HasSuffix(host, ".local") || m.privateNoteURLs[noteURLKey(u)] {
-				return false
-			}
-			for _, seg := range strings.Split(u.Path, "/") {
-				key, _, _ := strings.Cut(seg, "=")
-				if seg == "." || seg == ".." || credentialKey(key) || opaquePathComponent(seg) || strings.ContainsAny(seg, "?&#%\\") {
+		// Every noteLink match contains the literal :// delimiter. Avoid
+		// two complete regexp scans of already URL-free transcript windows.
+		other := lower
+		if strings.Contains(form, "://") {
+			for _, link := range noteLink.FindAllString(form, -1) {
+				u, e := url.Parse(strings.TrimRight(link, ".,;!:"))
+				if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Port() != "" || u.Opaque != "" || u.RawPath != "" {
 					return false
 				}
+				host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+				if !strings.Contains(host, ".") || net.ParseIP(host) != nil || strings.HasSuffix(host, ".local") || m.privateNoteURLs[noteURLKey(u)] {
+					return false
+				}
+				for _, seg := range strings.Split(u.Path, "/") {
+					key, _, _ := strings.Cut(seg, "=")
+					if seg == "." || seg == ".." || credentialKey(key) || opaquePathComponent(seg) || strings.ContainsAny(seg, "?&#%\\") {
+						return false
+					}
+				}
 			}
+			other = strings.ToLower(noteLink.ReplaceAllString(form, ""))
 		}
-		other := strings.ToLower(noteLink.ReplaceAllString(form, ""))
 		if strings.Contains(other, "://") || strings.Contains(other, "www.") || strings.Contains(other, "http%3a") || strings.Contains(other, "https%3a") || strings.Contains(other, "javascript:") || strings.Contains(other, "vbscript:") || strings.Contains(other, "file:") || strings.Contains(other, "data:") {
 			return false
 		}
