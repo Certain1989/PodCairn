@@ -359,7 +359,7 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 					return e
 				}
 				total += len(raw)
-				if len(raw) > maxPrivateObservation || total > 4*maxFeedSize || len(feed.Channel.Items) >= maxFeedItems {
+				if len(raw) > maxAcceptedItem(c.version) || total > 4*maxFeedSize || len(feed.Channel.Items) >= maxFeedItems {
 					return errBudget
 				}
 				var item RSSItem

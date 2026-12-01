@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 // A response declaration constrains the possible container; it never proves
 // what the response contains. Empty means no usable declaration (generic).
 type mediaFamily string
+
+var errMediaUnrecognized = fmt.Errorf("unrecognized audio representation: %w", errMediaHeld)
 
 const (
 	mediaGeneric mediaFamily = ""
@@ -226,6 +229,9 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 		}
 		q = mediaForFormat("caf")
 	default:
+		if declared == mediaGeneric && string(h[:3]) != "ID3" && !(h[0] == 0xff && h[1]&0xe0 == 0xe0) {
+			return q, errMediaUnrecognized
+		}
 		if !compatibleDeclaration(declared, mediaMP3) {
 			return q, errMediaType
 		}

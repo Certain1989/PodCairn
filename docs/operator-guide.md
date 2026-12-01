@@ -259,7 +259,8 @@ digest. Unknown credential history, conflicting destinations and uncertain
 identity remain held. Copied in-flight promotion journals require reconciliation;
 copying files does not establish physical identity. No automatic rewrite of
 originals is performed. Metadata or container variants not yet structurally understood
-can still be held; structural inspection is not full codec decoding. Video,
+can still be held; an unrecognized representation is reported separately from
+failed structural qualification, not diagnosed as corruption. Structural inspection is not full codec decoding. Video,
 encryption, external media references and malformed or truncated audio remain
 outside this path. FFmpeg and FFprobe are test tools, not runtime dependencies.
 

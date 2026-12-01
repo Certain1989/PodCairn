@@ -322,3 +322,49 @@ func TestAlternateAudioFallbackNative(t *testing.T) {
 		})
 	}
 }
+
+func TestLargePublisherNotesAcceptedSnapshot(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+	description := strings.Repeat("Ordinary synthetic description. ", 1600)
+	summary := strings.Repeat("Ordinary synthetic summary. ", 1800)
+	encoded := strings.Repeat("<p>Ordinary synthetic detail.</p>", 1600)
+	feed, e := ParseFeed([]byte(`<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Example</title><item><title>Episode</title><guid>large-notes</guid><description>` + description + `</description><itunes:summary>` + summary + `</itunes:summary><content:encoded><![CDATA[` + encoded + `]]></content:encoded><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/></item></channel></rss>`))
+	catMust(t, e)
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feed))
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) { return syntheticResponse(req, raw, "audio/mpeg"), nil }), j))
+	v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
+	catMust(t, e)
+	repairBytes(t, filepath.Join(media, v.folder, v.name), raw)
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var b []byte
+		if e := q.QueryRowContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=?`, testPodcastID).Scan(&b); e != nil {
+			return e
+		}
+		if len(b) <= maxPrivateObservation {
+			t.Fatal("fixture did not exceed former limit")
+		}
+		var item RSSItem
+		catMust(t, json.Unmarshal(b, &item))
+		if item.Description != description || item.ITunesSummary != summary || item.ContentEncoded != encoded {
+			t.Fatal("lost notes")
+		}
+		var retained int
+		if e := q.QueryRowContext(ctx, `SELECT count(*) FROM companion_assets WHERE episode_id=? AND kind='notes' AND state='retained'`, j.id).Scan(&retained); e != nil {
+			return e
+		}
+		if retained != 3 {
+			t.Fatal("missing companion notes")
+		}
+		return nil
+	}))
+	_, _, e = loadUpstreamRepairJob(ctx, r.catalogue, testPodcastID, j.id)
+	catMust(t, e)
+}

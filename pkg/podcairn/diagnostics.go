@@ -99,6 +99,8 @@ func failureReason(err error) string {
 		return "unexpected-content-range"
 	case errors.Is(err, errMediaType):
 		return "unsupported-content-type"
+	case errors.Is(err, errMediaUnrecognized):
+		return "unrecognized-audio-format"
 	case errors.Is(err, errMediaHeld):
 		return "unqualified-media"
 	case errors.Is(err, errCover):

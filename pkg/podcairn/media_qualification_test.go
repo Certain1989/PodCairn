@@ -24,7 +24,7 @@ func TestMediaDeclaration(t *testing.T) {
 		{"Audio/X-MP3; charset=binary", mediaMP3, false}, {"audio/mpeg3", mediaMP3, false},
 		{"video/mp4", mediaMP4, false}, {"audio/x-m4a", mediaMP4, false}, {"audio/flac", mediaFLAC, false}, {"audio/x-flac", mediaFLAC, false},
 		{"application/ogg", mediaOgg, false}, {"audio/opus", mediaOpus, false}, {"audio/vorbis", mediaVorbis, false},
-		{"text/html", mediaGeneric, true}, {"audio/aac", mediaAAC, false}, {"audio/mpeg, audio/flac", mediaGeneric, true},
+		{"audio/x-unknown-synthetic", mediaGeneric, false}, {"text/html", mediaGeneric, true}, {"audio/aac", mediaAAC, false}, {"audio/mpeg, audio/flac", mediaGeneric, true},
 	} {
 		t.Run(tc.mime, func(t *testing.T) {
 			h := http.Header{}
@@ -163,5 +163,23 @@ func TestEffectiveRedirectCredentialClassification(t *testing.T) {
 	catMust(t, e)
 	if bytes.Contains(bytes.ToLower([]byte(name)), bytes.ToLower([]byte(sentinel))) || bytes.Contains(final, []byte(sentinel)) {
 		t.Fatal("redirect credential propagated")
+	}
+}
+
+func TestUnrecognizedAudioDiagnostic(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "synthetic.bin")
+	catMust(t, os.WriteFile(p, []byte("unrecognized synthetic representation"), 0600))
+	f, e := os.Open(p)
+	catMust(t, e)
+	defer f.Close()
+	st, e := f.Stat()
+	catMust(t, e)
+	_, e = inspectCatalogueMedia(context.Background(), f, st.Size(), mediaGeneric, catalogueJob{})
+	if !errors.Is(e, errMediaHeld) || failureReason(e) != "unrecognized-audio-format" {
+		t.Fatalf("unexpected classification: %v", e)
+	}
+	_, e = inspectCatalogueMedia(context.Background(), f, st.Size(), mediaMP3, catalogueJob{})
+	if !errors.Is(e, errMediaHeld) || failureReason(e) != "unqualified-media" {
+		t.Fatalf("unexpected declared MP3 classification: %v", e)
 	}
 }

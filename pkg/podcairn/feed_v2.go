@@ -15,6 +15,15 @@ import (
 // production callers always fetch unconditionally and reject 304 responses.
 const feedRepresentation = "rss-v1"
 const maxPrivateObservation = 128 << 10
+const maxAcceptedItemV4 = 4 << 20
+
+func maxAcceptedItem(version int) int {
+	if version >= 4 {
+		return maxAcceptedItemV4
+	}
+	return maxPrivateObservation
+}
+
 const maxObservationsPerPodcast = 200000
 
 type feedScope struct {
@@ -666,7 +675,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		locators := map[string]bool{p.locator: true, scope.effective: true, p.image: true, feed.Channel.Image.URL: true, feed.Channel.ITunesImage: true}
 		for i, item := range feed.Channel.Items {
 			raw, e := json.Marshal(item)
-			if e != nil || len(raw) > maxPrivateObservation {
+			if e != nil || len(raw) > maxAcceptedItem(c.version) {
 				return errXMLBounds
 			}
 			if _, e = tx.ExecContext(ctx, `INSERT INTO accepted_items VALUES(?,?,?)`, podcast, i, raw); e != nil {

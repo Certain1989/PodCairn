@@ -383,6 +383,19 @@ CREATE INDEX companion_rss ON companion_assets(podcast_id,episode_id,state,gener
 CREATE TABLE companion_limits (podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE) STRICT;
 CREATE TABLE companion_scans (podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE) STRICT;
 
+-- Current accepted item JSON may contain several independently bounded note
+-- fields and escaped text. Keep the aggregate snapshot budget unchanged.
+CREATE TEMP TABLE saved_accepted_items AS SELECT * FROM accepted_items;
+DROP TABLE accepted_items;
+CREATE TABLE accepted_items (
+    podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
+    item_ordinal INTEGER NOT NULL CHECK(item_ordinal>=0 AND item_ordinal<10000),
+    raw_item BLOB NOT NULL CHECK(length(raw_item)<=4194304),
+    PRIMARY KEY(podcast_id,item_ordinal)
+) STRICT;
+INSERT INTO accepted_items SELECT * FROM saved_accepted_items;
+DROP TABLE saved_accepted_items;
+
 -- A promotion changes only the location of an already owned original. Both
 -- names and their parents are bound before the no-replace rename. The private
 -- claim remains authoritative until the two parents have been synced.
