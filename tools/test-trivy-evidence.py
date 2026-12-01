@@ -1,6 +1,7 @@
 """Synthetic Trivy metadata, snapshot integrity, and freshness tests."""
 import datetime as dt
 import json
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,6 +15,28 @@ def stamp(delta):
 
 
 class Evidence(unittest.TestCase):
+    def test_database_beyond_old_ceiling_and_bounded_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trivy.db"
+            size = 1024 ** 3 + 1
+            with path.open("wb") as f:
+                f.truncate(size)
+            expected = hashlib.sha256()
+            block = bytes(1024 ** 2)
+            for _ in range(1024):
+                expected.update(block)
+            expected.update(b"\0")
+            self.assertEqual(t.digest(path), expected.hexdigest())
+            with self.assertRaisesRegex(ValueError, "oversize"):
+                t.digest(path, 16384)
+            alias = path.with_name("alias")
+            alias.symlink_to(path)
+            with self.assertRaisesRegex(ValueError, "non-regular"):
+                t.digest(alias)
+            path.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "empty"):
+                t.digest(path)
+
     def test_snapshot_and_reports(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)

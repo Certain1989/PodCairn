@@ -2,12 +2,13 @@
 import datetime as dt
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 import re
 import sys
 
 SOURCE = "mirror.gcr.io/aquasec/trivy-db:2"  # Trivy's published default mirror
-MAX_DB = 1024 * 1024 * 1024
 KEYS = {"source", "sha256", "metadata_sha256", "updated", "next_update", "downloaded"}
 REPORT_KEYS = {"runtime_report_sha256", "builder_report_sha256"}
 
@@ -36,11 +37,25 @@ def load(path):
     return json.loads(path.read_bytes(), object_pairs_hook=unique)
 
 
-def digest(path, cap):
-    require(not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= cap,
-            "invalid Trivy evidence file")
+def digest(path, cap=None):
+    # The scanner has already downloaded its database to the runner disk.
+    # Stream its bytes without imposing an unrelated database size ceiling.
+    # JSON evidence retains explicit size bounds.
+    def identity(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    before = path.lstat()
+    require(stat.S_ISREG(before.st_mode) and before.st_size > 0,
+            "missing, empty or non-regular Trivy evidence file")
+    require(cap is None or before.st_size <= cap, "oversize Trivy JSON evidence file")
     with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        require(identity(os.fstat(f.fileno())) == identity(before), "Trivy evidence file replaced")
+        result = hashlib.file_digest(f, "sha256").hexdigest()
+        require(identity(os.fstat(f.fileno())) == identity(before) == identity(path.lstat()),
+                "Trivy evidence file changed while hashing")
+    if cap is None:
+        print("Trivy database bytes:", before.st_size)
+    return result
 
 
 def validate(item, completed, now):
@@ -65,7 +80,7 @@ def snapshot(directory, now):
     metadata = directory / "metadata.json"
     value = load(metadata)
     require(type(value.get("Version")) is int and value["Version"] == 2, "unsupported Trivy database schema")
-    item = {"source": SOURCE, "sha256": digest(directory / "trivy.db", MAX_DB),
+    item = {"source": SOURCE, "sha256": digest(directory / "trivy.db"),
             "metadata_sha256": digest(metadata, 16384), "updated": value["UpdatedAt"],
             "next_update": value["NextUpdate"], "downloaded": value["DownloadedAt"]}
     validate(dict(item, **{key: "0" * 64 for key in REPORT_KEYS}), now, now)
