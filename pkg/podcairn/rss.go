@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -34,7 +33,7 @@ const rssEpisodeSQL = `NOT EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.
 // Four full feed working sets fit, matching the request concurrency limit.
 // Different files with identical bytes still require independent identity
 // evidence. Completed digest and disclosure evidence have separate LRUs.
-const rssFileLimit = 4 * (maxFeedItems + 128)
+const rssFileLimit = 4 * (maxDirectoryEntries + 128)
 
 var errRSSDigestMismatch = errors.New("archive digest mismatch")
 var errRSSVerificationIncomplete = errors.New("archive digest verification incomplete")
@@ -66,6 +65,8 @@ type rssDelivery struct {
 	origin          string
 	requests        chan struct{}
 	streams         chan struct{}
+	longFeeds       chan struct{}
+	assemblies      map[string]*rssAssembly
 	limiter         authGate
 	mu              sync.Mutex
 	verified        rssEvidenceCache[rssDigestKey, unix.Stat_t]
@@ -78,7 +79,7 @@ type rssDelivery struct {
 
 func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rssDelivery {
 	work, cancel := context.WithCancel(ctx)
-	return &rssDelivery{ctx: work, cancel: cancel, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool)}
+	return &rssDelivery{ctx: work, cancel: cancel, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), longFeeds: make(chan struct{}, 1), assemblies: make(map[string]*rssAssembly), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool)}
 }
 
 // Join bounded proof workers before closing archive descriptors. Admission and
@@ -134,6 +135,10 @@ func (d *rssDelivery) authorize(w http.ResponseWriter, ctx context.Context, podc
 	e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
 		return c.QueryRowContext(ctx, `SELECT g.salt,g.verifier,`+mediaProtectionIncompleteSQL+` FROM rss_grants g JOIN podcasts p ON p.podcast_id=g.podcast_id WHERE g.grant_id=? AND p.podcast_id=? AND `+rssGrantScopeSQL, user, podcast).Scan(&salt, &verifier, &incomplete)
 	})
+	if ctx.Err() != nil || errors.Is(e, errWriterBusy) {
+		http.Error(w, "archive busy", 503)
+		return false
+	}
 	if e != nil || subtle.ConstantTimeCompare([]byte(verifier), []byte(rssVerifier(salt, secret))) != 1 {
 		rssDenied(w)
 		return false
@@ -617,6 +622,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 	var meta PodcastMeta
 	var files []rssFile
 	var folder string
+	var large bool
 	e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
 		if e := c.QueryRowContext(ctx, `SELECT p.folder_name FROM podcasts p WHERE p.podcast_id=? AND `+rssScopeSQL, podcast).Scan(&folder); e != nil {
 			return e
@@ -630,7 +636,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			return e
 		}
 		proofContext := archiveProofContext(&meta)
-		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.title,coalesce(e.published,''),e.ordinal FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, maxFeedItems+1)
+		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.title,coalesce(e.published,''),e.ordinal FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, maxDirectoryEntries+1)
 		if e != nil {
 			return e
 		}
@@ -653,11 +659,36 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			f.title = episodeLabel(&meta, &EpisodeEntry{Title: f.title})
 			files = append(files, f)
 		}
-		return rows.Err()
+		if e = rows.Err(); e != nil {
+			return e
+		}
+		if e = rows.Close(); e != nil {
+			return e
+		}
+		large = len(files) > rssLargeEpisodeThreshold
+		if !large && d.roots.catalogue.version >= 4 {
+			return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets WHERE podcast_id=? AND state='retained' AND kind='transcript' LIMIT 1 OFFSET ?)`, podcast, rssLargeCompanionThreshold).Scan(&large)
+		}
+		return nil
 	})
-	if e != nil || len(files) > maxFeedItems {
+	if e != nil || len(files) > maxDirectoryEntries {
 		http.Error(w, "archive feed unavailable or exceeds limit", 503)
 		return
+	}
+	finishAssembly := unlock
+	if large {
+		var ok bool
+		ctx, finishAssembly, ok = d.beginLongAssembly(r.Context(), podcast, unlock)
+		if !ok {
+			rssBusy(w)
+			return
+		}
+		defer finishAssembly()
+		// The server's ordinary management write timeout is deliberately not
+		// the deadline of a large admitted RSS response.
+		if e := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(rssLongAssemblyTimeout + 10*time.Second)); e != nil && !errors.Is(e, http.ErrNotSupported) {
+			return
+		}
 	}
 	if e = checkFolderName(ctx, d.roots.media, folder); e != nil {
 		http.Error(w, "archive unavailable", 503)
@@ -706,22 +737,47 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			}
 		}
 	}
-	refs, e := loadCompanionRSSRefs(ctx, d.roots.catalogue, podcast)
+	companionContext := archiveProofContext(&meta)
+	var showState companionRSSState
+	e = visitCompanionRSSRefs(ctx, d.roots.catalogue, podcast, []string{""}, func(page []companionRSSRow) error {
+		for _, row := range page {
+			if row.ref.kind != "notes" && row.ref.kind != "artwork" {
+				continue
+			}
+			if e := d.emitCompanionRSS(ctx, podcast, base, "", row.ref, &showState, &meta, companionContext, func(a companionRSSRef, p companionProof) error {
+				if a.kind == "notes" && p.excerpt != "" && !meta.MetadataContextRestricted {
+					doc.Channel.Description = p.excerpt
+				}
+				if a.kind == "artwork" && doc.Channel.Image == nil {
+					doc.Channel.Image = &rssImage{base + "/asset/" + a.id, title, base + "/feed.xml"}
+				}
+				return nil
+			}); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
 	if e != nil {
 		http.Error(w, "archive companion qualification incomplete", 503)
 		return
 	}
-	companionContext := archiveProofContext(&meta)
-	var show rssItem
-	if e = d.addCompanionRSS(ctx, podcast, base, "", refs[""], &show, &meta, companionContext); e != nil {
-		http.Error(w, "archive companion qualification incomplete", 503)
+	spool := &rssSpool{ctx: ctx, dir: d.roots.private}
+	defer spool.close()
+	if _, e = spool.Write([]byte(xml.Header)); e != nil {
+		http.Error(w, "archive feed unavailable", 503)
 		return
 	}
-	if show.Description != "" && !meta.MetadataContextRestricted {
-		doc.Channel.Description = show.Description
+	enc := xml.NewEncoder(spool)
+	if e = beginRSSDocument(enc, doc); e != nil {
+		http.Error(w, "archive feed unavailable", 503)
+		return
 	}
-	if doc.Channel.Image == nil && show.Artwork != nil {
-		doc.Channel.Image = &rssImage{show.Artwork.Href, title, base + "/feed.xml"}
+	batch := make([]rssFile, 0, rssEpisodeBatch)
+	flush := func() error {
+		e := d.encodeRSSBatch(ctx, enc, podcast, base, batch, &meta, companionContext)
+		batch = batch[:0]
+		return e
 	}
 	for _, item := range files {
 		if ctx.Err() != nil {
@@ -762,45 +818,50 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			http.Error(w, "archive feed verification incomplete", 503)
 			return
 		}
-		date := ""
-		if t, e := time.Parse(time.RFC3339Nano, item.published); e == nil {
-			date = t.UTC().Format(time.RFC1123Z)
+		batch = append(batch, item)
+		if len(batch) == rssEpisodeBatch {
+			if e = flush(); e != nil {
+				http.Error(w, "archive companion qualification incomplete", 503)
+				return
+			}
 		}
-		entry := rssItem{Title: item.title, GUID: rssGUID{Value: "urn:podcairn:" + item.id}, Date: date, Enclosure: rssEnclosure{base + "/media/" + item.id, item.size, item.mime}}
-		if e = d.addCompanionRSS(ctx, podcast, base, item.id, refs[item.id], &entry, &meta, companionContext); e != nil {
-			http.Error(w, "archive companion qualification incomplete", 503)
+	}
+	if e = flush(); e != nil {
+		http.Error(w, "archive companion qualification incomplete", 503)
+		return
+	}
+	if e = endRSSDocument(enc); e != nil || ctx.Err() != nil {
+		http.Error(w, "archive feed unavailable or exceeds response budget", 503)
+		return
+	}
+	body, e := spool.reader()
+	if e != nil {
+		http.Error(w, "archive feed unavailable", 503)
+		return
+	}
+	// Grant and all catalogue/ownership evidence were checked under the
+	// podcast lock. The response is now complete and immutable. Release the
+	// lock before transfer, just as for admitted media streams.
+	if spool.file != nil && r.Method != http.MethodHead {
+		select {
+		case d.streams <- struct{}{}:
+			defer func() { <-d.streams }()
+		default:
+			rssBusy(w)
 			return
 		}
-		doc.Channel.Items = append(doc.Channel.Items, entry)
 	}
-	if ctx.Err() != nil {
-		http.Error(w, "archive feed verification incomplete", 503)
+	if !d.authorize(w, ctx, podcast, user, secret) {
 		return
 	}
-	// Marshal one bounded document; never emit a truncated feed.
-	var out bytes.Buffer
-	out.WriteString(xml.Header)
-	enc := xml.NewEncoder(&rssBoundedBuffer{&out})
-	if e = enc.Encode(doc); e != nil {
-		http.Error(w, "archive feed exceeds limit", 503)
-		return
-	}
-	unlock()
+	finishAssembly()
 	w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
-	w.Header().Set("Content-Length", strconv.Itoa(out.Len()))
+	w.Header().Set("Content-Length", strconv.FormatInt(spool.size, 10))
 	if r.Method != http.MethodHead {
-		_, _ = w.Write(out.Bytes())
+		sw := &rssStreamWriter{ResponseWriter: w, controller: http.NewResponseController(w), ctx: r.Context()}
+		if sw.deadline() != nil {
+			return
+		}
+		_, _ = io.CopyBuffer(sw, body, make([]byte, 64<<10))
 	}
-}
-
-// Bound complete history output independently of publisher input size.
-const maxRSSOutputBytes = 64 << 20
-
-type rssBoundedBuffer struct{ *bytes.Buffer }
-
-func (b *rssBoundedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > maxRSSOutputBytes {
-		return 0, errBudget
-	}
-	return b.Buffer.Write(p)
 }

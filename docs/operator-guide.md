@@ -287,9 +287,7 @@ per member, 10,000 entries). The raster dimension/pixel and JPEG derivative
 limits are unchanged. Other large formats remain unqualified rather than
 silently dropping content. There are at most 256 explicit chapter/transcript
 declarations per episode. These per-input limits do not impose a lifetime
-companion identity quota. Duplicate chapter/transcript declarations are counted once. A single RSS response has a 50,000 eligible asset reference working-set
-limit; ineligible rows and older single-valued notes, chapters and artwork do not consume it. Older candidates remain available as fallback. If that delivery limit is
-exceeded, RSS reports incomplete qualification, not a truncated feed. Pending
+companion identity quota. Duplicate chapter/transcript declarations are counted once. RSS selects current companion representations in bounded catalogue pages, not a fixed lifetime reference quota. Ineligible rows and obsolete single-valued notes, chapters and artwork do not inflate the selected presentation. Older qualified candidates remain available as fallback. Response assembly has its own time and storage budgets (see private RSS delivery below); exhaustion fails the whole feed rather than truncating it. Pending
 companion work retries separately
 from audio, including selected episodes not yet published, with backoff and shared upstream throttling; previous declarations remain eligible after withdrawal
 within the same accepted source generation. Retained external declarations are rechecked at most daily while still declared, or earlier on a changed publisher observation, with conditional validators scoped to the unchanged source and direct locator. Corrected content is retained as a new immutable version; exact duplicate bytes within the same episode and representation share storage. Failed refreshes preserve the last original, and private RSS selects the current qualified version with historical fallback. Withdrawn originals are not periodically re-fetched. Distinct declarations omitted by the per-episode limit are tracked by bounded private fingerprints. A subsequent corroborated observation of the exact declaration in the same source scope resolves its witness; withdrawal or unrelated observations do not. Unknown legacy or exhausted evidence stays incomplete, and resolution does not relax confidentiality restrictions. Retained companion originals also prevent empty-only subscription removal. Incomplete material is visible in
@@ -842,8 +840,17 @@ credentials in URLs, expose a static media directory, or add a bypass for
 a client unable to authenticate. No unauthenticated distribution mode exists.
 
 Local GUIDs and enclosure URLs are stable across credential rotation. Feeds
-include eligible archived history (maximum 10,000 items and 10 MiB; an
-over-limit feed fails, not silently truncates). Missing, unowned, held,
+include eligible archived history, within the existing physical directory
+inventory limit (32,768 entries). The upstream input-window limits do not
+limit the accumulated history. XML is assembled in bounded episode batches
+and companion-reference pages, with no separate lifetime companion-reference
+ceiling. A complete response is staged before sending HTTP success: up to
+1 MiB in memory, then an anonymous, mode-0600 file in the existing protected
+media directory, subject to shared disk reservations and a 2 GiB response
+budget. No named spool files or persistent duplicate archive are created. On
+filesystems without anonymous staging, the bounded 64 MiB memory fallback
+remains. Insufficient time, storage or inventory capacity fails the entire
+feed, not silently truncates it. Missing, unowned, held,
 prepared, aliased, mismatched or unverified entries are omitted. Both feed
 and media admission check the owned file's size, inode, permissions and digest.
 An uncertain operational error opening or inspecting a file or cover fails
@@ -853,14 +860,27 @@ metadata qualification evidence for four maximum-sized feed working sets.
 Evidence is keyed to the exact file identity, stat metadata and, for metadata
 qualification, the current disclosure context. This avoids rehashing or
 reinspecting unchanged files on refresh and range requests.
-A cold feed that cannot verify its complete history within eight seconds returns
-503 rather than a partial feed. Successfully verified entries and up to 16
+Ordinary cold feed assembly has an eight-second budget. A feed with more
+than 512 eligible episodes or 8,192 retained transcript rows can use one
+separate large-assembly slot with a 60-second budget, following ordinary
+admission and catalogue selection. It holds the podcast lock during assembly;
+authenticated management mutations for that podcast can request cancellation.
+Other work for that podcast may temporarily be busy. Large staged transfers
+share the existing stream slots and release the podcast lock before sending
+bytes; grant eligibility is checked again at admission. An incomplete feed
+returns 503 rather than partial history. Successfully verified entries and up to 16
 incomplete hash prefixes remain in memory for subsequent requests, so even
 a single slow file can make progress across deadlines while its identity and
 stat metadata remain unchanged. Concurrent requests for the same incomplete
 file may receive 503; cache eviction or a restart requires fresh verification.
 Interleaved cold feeds share these bounded caches and may delay progress;
-client retry behavior is not guaranteed. Admission limits return HTTP 429
+client retry behavior is not guaranteed. Repeated failures on large feeds
+can indicate insufficient free disk, unavailable anonymous-file staging,
+verification or assembly cost, or physical inventory limits. Check storage
+and integrity status without modifying archived originals. Local archive
+access and previously known eligible authenticated media URLs remain available
+when their own admission checks pass; no complete RSS result is claimed if
+assembly exhausts its budget. Admission limits return HTTP 429
 with `Retry-After: 1`; callers should respect the hint rather than retry in a
 tight loop.
 External archive writers are

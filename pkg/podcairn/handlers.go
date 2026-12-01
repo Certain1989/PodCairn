@@ -120,6 +120,12 @@ func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
 	}
 	switch err {
 	case nil:
+		// An authenticated, CSRF-checked management mutation has priority
+		// over a long RSS assembly for the same podcast. No stream already
+		// admitted for transmission is cancelled by this operation.
+		if r.Method == http.MethodPost && app.rss != nil {
+			app.rss.interruptAssembly(r.Context(), slug)
+		}
 		return slug, true
 	case errArchiveNotFound:
 		http.NotFound(w, r)

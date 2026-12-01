@@ -1,0 +1,322 @@
+package podcairn
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// Synthetic but genuinely selected current declarations and actual independent
+// files. Each episode has the same synthetic recorded audio and the same set
+// of publisher representations; sharing locators across episodes is valid
+// archive history and does not manufacture duplicate refs within an episode.
+// This bulk seed tests delivery capacity, not the native acquisition path
+// (covered separately by the native companion/episode regressions).
+func rssScaleArchive(t *testing.T, episodes, representations int) (*archiveRoots, string) {
+	t.Helper()
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	hash := catalogueDigest(raw)
+	for i := 1; i <= episodes; i++ {
+		catMust(t, os.WriteFile(filepath.Join(media, "Example", fmt.Sprintf("synthetic-%d.mp3", i)), raw, 0640))
+	}
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.Exec(`DELETE FROM episodes`); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`UPDATE podcasts SET next_ordinal=? WHERE podcast_id=?`, episodes+1, testPodcastID); e != nil {
+			return e
+		}
+		for i := 1; i <= episodes; i++ {
+			id := fmt.Sprintf("%032x", i)
+			name := fmt.Sprintf("synthetic-%d.mp3", i)
+			guid := strconv.Itoa(i)
+			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,tag_status,raw_sha256,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,'Synthetic episode','Synthetic episode','2026-01-01T00:00:00Z','archived',?,'mp3','passthrough',?,?,?,'acquired_final','verified')`, id, testPodcastID, guid, i, hash, len(raw), hash); e != nil {
+				return e
+			}
+			if _, e := tx.Exec(`INSERT INTO path_claims VALUES(?,?,?,?,?,'owned')`, testPodcastID, name, foldName(name), claimStem(name), id); e != nil {
+				return e
+			}
+			if _, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?) ON CONFLICT DO NOTHING`, testPodcastID, guid); e != nil {
+				return e
+			}
+		}
+		// Cross join the actual episode set with one bounded publisher-style
+		// representation table. Keep each version association and exact digest.
+		if _, e := tx.Exec(`CREATE TEMP TABLE rss_scale_representations(n INTEGER PRIMARY KEY,locator TEXT,body BLOB,sha TEXT)`); e != nil {
+			return e
+		}
+		for n := 1; n <= representations; n++ {
+			locator := fmt.Sprintf("https://example.invalid/transcripts/edition-%d.txt", n)
+			body := []byte(fmt.Sprintf("Synthetic transcript representation number %d.\n", n))
+			if _, e := tx.Exec(`INSERT INTO rss_scale_representations VALUES(?,?,?,?)`, n, locator, body, catalogueDigest(body)); e != nil {
+				return e
+			}
+			if _, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?) ON CONFLICT DO NOTHING`, testPodcastID, locator); e != nil {
+				return e
+			}
+		}
+		if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,body,sha256,effective) SELECT printf('%064x',e.ordinal*1000+r.n),e.podcast_id,e.episode_id,'transcript',r.locator,'text/plain','en',0,0,'retained',r.body,r.sha,r.locator FROM episodes e CROSS JOIN rss_scale_representations r WHERE e.podcast_id=?`, testPodcastID); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`INSERT INTO companion_declarations(declaration_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,current_id) SELECT asset_id,podcast_id,episode_id,kind,locator,mime,language,0,0,asset_id FROM companion_assets WHERE podcast_id=?`, testPodcastID); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`INSERT INTO companion_versions SELECT declaration_id,current_id,source_generation,locator,generation,generation FROM companion_declarations WHERE podcast_id=?`, testPodcastID); e != nil {
+			return e
+		}
+		_, e := tx.Exec(`DROP TABLE rss_scale_representations`)
+		return e
+	}))
+	catalogueCount(t, r.catalogue, "companion_assets", episodes*representations)
+	catalogueCount(t, r.catalogue, "companion_declarations", episodes*representations)
+	return r, media
+}
+
+func readRSSScaleFeed(t *testing.T, g *rssTestGateway, cred rssTestCredential, episodes, representations int, wantMissing string) int64 {
+	t.Helper()
+	req, e := http.NewRequest("GET", g.server.URL+"/archive/"+testPodcastID+"/feed.xml", nil)
+	catMust(t, e)
+	req.SetBasicAuth(cred.user, cred.secret)
+	client := *g.server.Client()
+	client.Timeout = 75 * time.Second
+	started := time.Now()
+	var res *http.Response
+	for {
+		res, e = client.Do(req)
+		catMust(t, e)
+		if res.StatusCode == 200 {
+			break
+		}
+		message, _ := io.ReadAll(io.LimitReader(res.Body, 1024))
+		res.Body.Close()
+		if (res.StatusCode != 503 && res.StatusCode != 429) || time.Since(started) > 90*time.Second {
+			t.Fatalf("complete feed unavailable after %s: %d %q", time.Since(started), res.StatusCode, message)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	defer res.Body.Close()
+	if res.ContentLength < 1 || res.Header.Get("Cache-Control") != "private, no-store" {
+		t.Fatal("unstaged or unqualified response")
+	}
+	dec := xml.NewDecoder(res.Body)
+	n, refCount, within := 0, 0, 0
+	expected := map[string]bool{}
+	for {
+		token, e := dec.Token()
+		if e == io.EOF {
+			break
+		}
+		catMust(t, e)
+		switch v := token.(type) {
+		case xml.StartElement:
+			if v.Name.Local == "item" {
+				n++
+				within = 0
+				expected = map[string]bool{}
+				for k := 1; k <= representations; k++ {
+					id := fmt.Sprintf("%064x", n*1000+k)
+					if id != wantMissing {
+						expected[g.server.URL+"/archive/"+testPodcastID+"/asset/"+id] = true
+					}
+				}
+			}
+			if v.Name.Space == podcastNamespace && v.Name.Local == "transcript" {
+				var link, mime, language string
+				for _, a := range v.Attr {
+					switch a.Name.Local {
+					case "url":
+						link = a.Value
+					case "type":
+						mime = a.Value
+					case "language":
+						language = a.Value
+					}
+				}
+				if !expected[link] || mime != "text/plain; charset=utf-8" || language != "en" {
+					t.Fatalf("wrong or duplicate qualified transcript in item %d", n)
+				}
+				delete(expected, link)
+				within++
+				refCount++
+			}
+		case xml.EndElement:
+			if v.Name.Local == "item" && len(expected) != 0 {
+				t.Fatalf("item %d missing %d references; got %d", n, len(expected), within)
+			}
+		}
+	}
+	want := episodes * representations
+	if wantMissing != "" {
+		want--
+	}
+	if n != episodes || refCount != want || dec.InputOffset() != res.ContentLength {
+		t.Fatalf("incomplete XML: %d/%d items, %d/%d refs, %d/%d bytes", n, episodes, refCount, want, dec.InputOffset(), res.ContentLength)
+	}
+	t.Logf("complete feed: %d items, %d references, %d bytes in %s", n, refCount, res.ContentLength, time.Since(started))
+	return res.ContentLength
+}
+
+func TestRSSCurrentCompanionPages(t *testing.T) {
+	episodes, representations := 17, 256
+	switch os.Getenv("PODCAIRN_RSS_COMPANION_STRESS") {
+	case "1":
+		episodes = 201
+	case "2":
+		episodes = 1150
+	}
+	r, _ := rssScaleArchive(t, episodes, representations)
+	g := newRSSNativeTLS(t, r)
+	g.action(t, "/distribution", "enable", "", 303)
+	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, path, "enable", "", 303)
+	cred := g.action(t, path, "create", "", 200)
+	n := readRSSScaleFeed(t, g, cred, episodes, representations, "")
+	if episodes > 17 && (episodes*representations <= maxRSSCompanionRefs || n <= rssSpoolMemory) {
+		t.Fatal("stress did not exceed former reference limit")
+	}
+	if episodes == 1150 && n <= maxRSSOutputBytes {
+		t.Fatal("stress did not exceed former output ceiling")
+	}
+	// A previously cached positive proof cannot hide a changed inline BLOB.
+	// This is synthetic fault injection, not a supported write to an archive.
+	damaged := fmt.Sprintf("%064x", episodes*1000+representations)
+	catMust(t, r.catalogue.write(context.Background(), func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE companion_assets SET body=? WHERE asset_id=?`, []byte("Synthetic changed bytes"), damaged)
+		return e
+	}))
+	readRSSScaleFeed(t, g, cred, episodes, representations, damaged)
+	g.action(t, path, "revoke", cred.user, 303)
+	code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+	if code != 401 {
+		t.Fatal("revoked grant admitted", code)
+	}
+}
+
+func TestRSSAnonymousSpool(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &rssSpool{ctx: ctx, dir: r.private}
+	defer s.close()
+	block := bytes.Repeat([]byte("synthetic\n"), 1<<17)
+	want := int64(0)
+	// Exercise the previous memory ceiling without allocating a large buffer.
+	for want <= maxRSSOutputBytes {
+		n, e := s.Write(block)
+		catMust(t, e)
+		want += int64(n)
+	}
+	if s.file == nil {
+		t.Fatal("large response not anonymously staged")
+	}
+	var st unix.Stat_t
+	catMust(t, unix.Fstat(int(s.file.Fd()), &st))
+	if st.Nlink != 0 || st.Mode&0777 != 0600 || s.mem.Len() != 0 || s.size != want {
+		t.Fatal("unsafe spool identity or memory accounting")
+	}
+	rd, e := s.reader()
+	catMust(t, e)
+	n, e := io.Copy(io.Discard, rd)
+	catMust(t, e)
+	if n != want {
+		t.Fatal("truncated spool")
+	}
+	cancel()
+	if _, e = s.Write([]byte("late")); e == nil {
+		t.Fatal("cancelled response accepted more data")
+	}
+	s.close()
+	if s.reserved != 0 || len(s.releases) != 0 {
+		t.Fatal("spool reservation leaked")
+	}
+	// Explicit fallback has the previous memory limit and does not silently
+	// truncate when no anonymous spool is available.
+	fallback := &rssSpool{ctx: context.Background(), dir: r.private, noSpill: true, size: maxRSSOutputBytes}
+	if _, e = fallback.Write([]byte("extra")); e == nil {
+		t.Fatal("fallback exceeded budget")
+	}
+}
+
+// Regression/diagnostic collector. The delivery path consumes pages directly.
+func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (map[string][]companionRSSRef, error) {
+	refs := map[string][]companionRSSRef{}
+	e := visitCompanionRSSRefs(ctx, c, podcast, nil, func(page []companionRSSRow) error {
+		for _, row := range page {
+			refs[row.episode] = append(refs[row.episode], row.ref)
+		}
+		return nil
+	})
+	return refs, e
+}
+
+// Admin mutations use the actual authenticated management route and its
+// confirmation flow. A long assembly has cancellable ownership, not authority
+// to keep the administrator out until a large response completes.
+func TestRSSLongAssemblyPreemption(t *testing.T) {
+	r, _ := rssScaleArchive(t, 1, 1)
+	g := newRSSNativeTLS(t, r)
+	g.action(t, "/distribution", "enable", "", 303)
+	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, path, "enable", "", 303)
+	cred := g.action(t, path, "create", "", 200)
+	unlock, ok := tryLockPodcast(testPodcastID)
+	if !ok {
+		t.Fatal("fixture lock unavailable")
+	}
+	ctx, finish, ok := g.delivery.beginLongAssembly(context.Background(), testPodcastID, unlock)
+	if !ok {
+		unlock()
+		t.Fatal("long assembly admission failed")
+	}
+	defer finish()
+	if _, otherFinish, ok := g.delivery.beginLongAssembly(context.Background(), "different-synthetic-podcast", func() {}); ok {
+		otherFinish()
+		t.Fatal("second long assembly admitted")
+	}
+	stopped := make(chan struct{})
+	go func() { <-ctx.Done(); finish(); close(stopped) }()
+	g.action(t, path, "revoke", cred.user, 303)
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("assembly did not yield to management")
+	}
+	if _, nextFinish, ok := g.delivery.beginLongAssembly(context.Background(), "different-synthetic-podcast", func() {}); !ok {
+		t.Fatal("assembly slot leaked")
+	} else {
+		nextFinish()
+	}
+	code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+	if code != 401 {
+		t.Fatal("revoked grant admitted", code)
+	}
+}
+
+func TestRSSLargeEpisodeHistory(t *testing.T) {
+	if os.Getenv("PODCAIRN_RSS_EPISODE_STRESS") != "1" {
+		t.Skip("enable large physical-file history stress explicitly")
+	}
+	r, _ := rssScaleArchive(t, maxFeedItems+1, 0)
+	g := newRSSNativeTLS(t, r)
+	g.action(t, "/distribution", "enable", "", 303)
+	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, path, "enable", "", 303)
+	cred := g.action(t, path, "create", "", 200)
+	readRSSScaleFeed(t, g, cred, maxFeedItems+1, 0, "")
+}
