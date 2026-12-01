@@ -3,23 +3,19 @@ package podcairn
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
 )
 
-// Offline inventory and copy limits are admission limits, not eviction or
-// truncation rules. Oversized/unstable archives remain untouched and held.
-const maxInventoryEntries = 100000
-const maxInventoryManifest = 64 << 20
+// Depth is a per-path traversal safety limit, not a total archive limit.
 const maxInventoryDepth = 32
 
 type inventoryEntry struct {
@@ -39,9 +35,10 @@ type inventoryEntry struct {
 	Alias     string `json:"alias,omitempty"`
 }
 type treeInventory struct {
-	Mount   uint64           `json:"mount"`
-	Root    inventoryEntry   `json:"root"`
-	Entries []inventoryEntry `json:"entries"`
+	Mount   uint64         `json:"mount"`
+	Root    inventoryEntry `json:"root"`
+	index   *sql.DB
+	exclude string
 }
 
 func inventoryStat(path, kind string, s unix.Stat_t) inventoryEntry {
@@ -84,7 +81,7 @@ func hashInventoryFile(ctx context.Context, d *os.File, name string, before unix
 	} else {
 		w = h
 	}
-	buf := make([]byte, 128<<10)
+	buf := make([]byte, min(before.Size, 128<<10))
 	var n int64
 	for n < before.Size {
 		if ctx.Err() != nil {
@@ -111,8 +108,22 @@ func hashInventoryFile(ctx context.Context, d *os.File, name string, before unix
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
-func inventoryTree(ctx context.Context, root *os.File) (treeInventory, error) {
-	var out treeInventory
+func inventoryTree(ctx context.Context, root *os.File) (out treeInventory, result error) {
+	var e error
+	out.index, e = newInventoryIndex(ctx)
+	if e != nil {
+		return out, e
+	}
+	defer func() {
+		if result != nil {
+			out.close()
+		}
+	}()
+	tx, e := out.index.BeginTx(ctx, nil)
+	if e != nil {
+		return out, e
+	}
+	defer tx.Rollback()
 	var st unix.Stat_t
 	if unix.Fstat(int(root.Fd()), &st) != nil {
 		return out, errUnsafePath
@@ -141,77 +152,86 @@ func inventoryTree(ctx context.Context, root *os.File) (treeInventory, error) {
 		if unix.Fstat(int(fresh.Fd()), &before) != nil {
 			return errUnsafePath
 		}
-		entries, e := fresh.ReadDir(maxInventoryEntries - len(out.Entries) + 1)
-		if e != nil && e != io.EOF || len(entries)+len(out.Entries) > maxInventoryEntries {
-			return errBudget
-		}
-		slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
-		for _, entry := range entries {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		for {
+			entries, re := fresh.ReadDir(256)
+			if re != nil && re != io.EOF {
+				return re
 			}
-			if len(out.Entries) >= maxInventoryEntries {
-				return errBudget
-			}
-			name := entry.Name()
-			if !safeComponent(name) {
-				return errUnsafePath
-			}
-			p := name
-			if prefix != "" {
-				p = prefix + "/" + name
-			}
-			if len(p) > 4096 {
-				return errBudget
-			}
-			var s unix.Stat_t
-			if unix.Fstatat(int(fresh.Fd()), name, &s, unix.AT_SYMLINK_NOFOLLOW) != nil {
-				return errUnsafePath
-			}
-			switch s.Mode & unix.S_IFMT {
-			case unix.S_IFDIR:
-				child, e := openChildDir(fresh, name)
-				if e != nil {
+			for _, entry := range entries {
+				if e := ctx.Err(); e != nil {
 					return e
 				}
-				var opened unix.Stat_t
-				if unix.Fstat(int(child.Fd()), &opened) != nil || !statStable(s, opened) {
-					child.Close()
+
+				name := entry.Name()
+				if !safeComponent(name) {
 					return errUnsafePath
 				}
-				out.Entries = append(out.Entries, inventoryStat(p, "dir", s))
-				e = walk(child, p, depth+1)
-				ce := child.Close()
-				if e != nil || ce != nil {
-					return errAcquisitionHeld
+				p := name
+				if prefix != "" {
+					p = prefix + "/" + name
 				}
-			case unix.S_IFREG:
-				total, e = checkedArchiveBytes(total, s.Size)
-				if e != nil {
-					return e
+				if len(p) > 4096 {
+					return errBudget
 				}
-				v := inventoryStat(p, "file", s)
-				v.SHA256, e = hashInventoryFile(ctx, fresh, name, s, nil)
-				if e != nil {
-					return e
-				}
-				out.Entries = append(out.Entries, v)
-			case unix.S_IFLNK:
-				b := make([]byte, 4097)
-				n, e := unix.Readlinkat(int(fresh.Fd()), name, b)
-				if e != nil || n >= len(b) {
+				var s unix.Stat_t
+				if unix.Fstatat(int(fresh.Fd()), name, &s, unix.AT_SYMLINK_NOFOLLOW) != nil {
 					return errUnsafePath
 				}
-				var cur unix.Stat_t
-				if unix.Fstatat(int(fresh.Fd()), name, &cur, unix.AT_SYMLINK_NOFOLLOW) != nil || !statStable(s, cur) {
-					return errAcquisitionHeld
+				switch s.Mode & unix.S_IFMT {
+				case unix.S_IFDIR:
+					child, e := openChildDir(fresh, name)
+					if e != nil {
+						return e
+					}
+					var opened unix.Stat_t
+					if unix.Fstat(int(child.Fd()), &opened) != nil || !statStable(s, opened) {
+						child.Close()
+						return errUnsafePath
+					}
+					if e = insertInventory(ctx, tx, inventoryStat(p, "dir", s)); e != nil {
+						child.Close()
+						return e
+					}
+					e = walk(child, p, depth+1)
+					ce := child.Close()
+					if e != nil || ce != nil {
+						return errAcquisitionHeld
+					}
+				case unix.S_IFREG:
+					total, e = checkedArchiveBytes(total, s.Size)
+					if e != nil {
+						return e
+					}
+					v := inventoryStat(p, "file", s)
+					v.SHA256, e = hashInventoryFile(ctx, fresh, name, s, nil)
+					if e != nil {
+						return e
+					}
+					if e = insertInventory(ctx, tx, v); e != nil {
+						return e
+					}
+				case unix.S_IFLNK:
+					b := make([]byte, 4097)
+					n, e := unix.Readlinkat(int(fresh.Fd()), name, b)
+					if e != nil || n >= len(b) {
+						return errUnsafePath
+					}
+					var cur unix.Stat_t
+					if unix.Fstatat(int(fresh.Fd()), name, &cur, unix.AT_SYMLINK_NOFOLLOW) != nil || !statStable(s, cur) {
+						return errAcquisitionHeld
+					}
+					v := inventoryStat(p, "symlink", s)
+					v.Target = string(b[:n])
+					v.SHA256 = catalogueDigest(b[:n])
+					if e = insertInventory(ctx, tx, v); e != nil {
+						return e
+					}
+				default:
+					return errUnsafePath // never read devices, FIFOs or sockets
 				}
-				v := inventoryStat(p, "symlink", s)
-				v.Target = string(b[:n])
-				v.SHA256 = catalogueDigest(b[:n])
-				out.Entries = append(out.Entries, v)
-			default:
-				return errUnsafePath // never read devices, FIFOs or sockets
+			}
+			if re == io.EOF {
+				break
 			}
 		}
 		if unix.Fstat(int(fresh.Fd()), &after) != nil || !statStable(before, after) {
@@ -224,42 +244,29 @@ func inventoryTree(ctx context.Context, root *os.File) (treeInventory, error) {
 	}
 	// Determine aliases only after a complete inventory. An out-of-tree
 	// alias is not a portable topology and cannot be qualified for a portable backup.
-	slices.SortFunc(out.Entries, func(a, b inventoryEntry) int { return strings.Compare(a.Path, b.Path) })
-	first := map[string]string{}
-	counts := map[string]uint64{}
-	for i := range out.Entries {
-		v := &out.Entries[i]
-		if v.Kind != "file" {
-			continue
-		}
-		k := v.Device + ":" + v.Inode
-		counts[k]++
-		if f, ok := first[k]; ok {
-			v.Alias = f
-		} else {
-			first[k] = v.Path
-		}
+	if e = finishInventory(ctx, tx); e != nil {
+		return out, e
 	}
-	for _, v := range out.Entries {
-		if v.Kind == "file" && counts[v.Device+":"+v.Inode] != v.Links {
-			return out, errAcquisitionHeld
-		}
-	}
+
 	var after unix.Stat_t
 	if unix.Fstat(int(root.Fd()), &after) != nil || !statStable(st, after) {
 		return out, errAcquisitionHeld
 	}
-	raw, e := json.Marshal(out)
-	if e != nil || len(raw) > maxInventoryManifest {
-		return out, errBudget
+	if e = tx.Commit(); e != nil {
+		return out, e
 	}
 	return out, nil
 }
 
 // Compare portable content, names, metadata and alias topology, deliberately
 // excluding physical identity. This is restore evidence, not intent rebind.
-func samePortableInventory(a, b treeInventory) bool {
-	if len(a.Entries) != len(b.Entries) {
+func samePortableInventory(ctx context.Context, a, b treeInventory) bool {
+	na, e := a.count(ctx)
+	if e != nil {
+		return false
+	}
+	nb, e := b.count(ctx)
+	if e != nil || na != nb {
 		return false
 	}
 	norm := func(v inventoryEntry) inventoryEntry {
@@ -271,12 +278,13 @@ func samePortableInventory(a, b treeInventory) bool {
 		}
 		return v
 	}
-	for i, v := range a.Entries {
-		if norm(v) != norm(b.Entries[i]) {
-			return false
+	return a.each(ctx, false, func(v inventoryEntry) error {
+		w, ok, e := b.entry(ctx, v.Path)
+		if e != nil || !ok || norm(v) != norm(w) {
+			return errCatalogue
 		}
-	}
-	return true
+		return nil
+	}) == nil
 }
 func inventoryParent(root *os.File, path string) (*os.File, string, error) {
 	if path == "" || filepath.IsAbs(path) || filepath.Clean(path) != path {
@@ -315,7 +323,7 @@ func setInventoryOwnership(f *os.File, v inventoryEntry) error {
 // creation. Symlink targets are copied as text, never followed. Intentional
 // hardlinks are recreated inside the destination; all other aliases fail.
 func copyInventoryTree(ctx context.Context, source, dest *os.File, inventory treeInventory, preexisting map[string]bool) error {
-	for _, v := range inventory.Entries {
+	if e := inventory.each(ctx, false, func(v inventoryEntry) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -422,13 +430,15 @@ func copyInventoryTree(ctx context.Context, source, dest *os.File, inventory tre
 		if e != nil || se != nil || ce != nil {
 			return errors.Join(e, se, ce)
 		}
+		return nil
+	}); e != nil {
+		return e
 	}
 	// Child creation changes directory mtimes; restore directory metadata
 	// from leaves to root after all entries have been copied.
-	for i := len(inventory.Entries) - 1; i >= 0; i-- {
-		v := inventory.Entries[i]
+	if e := inventory.each(ctx, true, func(v inventoryEntry) error {
 		if v.Kind != "dir" {
-			continue
+			return nil
 		}
 		d, name, e := inventoryParent(dest, v.Path)
 		if e != nil {
@@ -445,6 +455,9 @@ func copyInventoryTree(ctx context.Context, source, dest *os.File, inventory tre
 		if e != nil || se != nil || ce != nil {
 			return errors.Join(e, se, ce)
 		}
+		return nil
+	}); e != nil {
+		return e
 	}
 	return dest.Sync()
 }

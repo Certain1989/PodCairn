@@ -161,8 +161,8 @@ func TestForeignMediaBlocksWholeFolderDeletion(t *testing.T) {
 	}
 }
 
-// Exercise the real directory limit, not a smaller synthetic limit. Overflow
-// cannot release prior reservations and must not strand unrelated exact work.
+// Exercise real directories beyond the former entry limit. Complete namespace
+// scans must preserve unknown evidence without stranding unrelated exact work.
 func TestForeignDirectoryInventoryBudgetScope(t *testing.T) {
 	ctx := context.Background()
 	for _, scope := range []string{"podcast", "staging", "root"} {
@@ -197,8 +197,9 @@ func TestForeignDirectoryInventoryBudgetScope(t *testing.T) {
 				}
 				catMust(t, recoverAcquisitions(ctx, r))
 			case "root":
-				if e := inventoryRootClaims(ctx, r); !errors.Is(e, errDirectoryInventoryBudget) {
-					t.Fatal(e)
+				catMust(t, inventoryRootClaims(ctx, r))
+				if r.rootInventoryIncomplete.Load() {
+					t.Fatal("complete root scan marked incomplete")
 				}
 				catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
 				m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
@@ -220,12 +221,19 @@ func TestForeignDirectoryInventoryBudgetScope(t *testing.T) {
 				catMust(t, inventoryPodcastClaims(ctx, r, testIntentID))
 				m, e := loadCatalogueMeta(ctx, r.catalogue, testIntentID)
 				catMust(t, e)
-				if !m.Invalid {
-					t.Fatal("incomplete namespace not held")
+				if m.Invalid {
+					t.Fatal("large complete namespace held")
+				}
+				var unknown int
+				catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+					return q.QueryRowContext(ctx, `SELECT count(*) FROM path_claims WHERE podcast_id=? AND reason='unknown'`, testIntentID).Scan(&unknown)
+				}))
+				if unknown != maxDirectoryEntries+1 {
+					t.Fatal("unknown names lost", unknown)
 				}
 				catMust(t, recoverAcquisitions(ctx, r))
 			}
-			if scope == "root" || scope == "staging" {
+			if scope == "staging" {
 				w := httptest.NewRecorder()
 				(&App{Roots: r}).handleHealthz(w, httptest.NewRequest("GET", "/healthz", nil))
 				if !strings.Contains(w.Body.String(), `"status":"degraded"`) || !strings.Contains(w.Body.String(), `"`+scope+`_inventory_incomplete":true`) {

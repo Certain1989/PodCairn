@@ -186,8 +186,9 @@ def partition(tests, count):
 
 # These tests are deliberately exercised in separate actual qualification modes.
 DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
-        "TestCollisionScansBeyondHistoricalDirectoryLimit", "TestRSSCurrentCompanionPages"}
-SEPARATE = {"TestCompanionActualFilesystemRepair"} | (DEEP - {"TestRSSCurrentCompanionPages"})
+        "TestCollisionScansBeyondHistoricalDirectoryLimit", "TestRSSCurrentCompanionPages",
+        "TestArchiveInventoryBeyondHistoricalLimits"}
+SEPARATE = {"TestCompanionActualFilesystemRepair"} | (DEEP - {"TestRSSCurrentCompanionPages", "TestArchiveInventoryBeyondHistoricalLimits"})
 # External decoder coverage is mandatory in source-check; a race worker
 # may lack a test-only tool, but no other unexpected skip is accepted.
 OPTIONAL_MEDIA = re.compile(r"(?:independent (?:ffmpeg|ffprobe|metaflac|iconv|HE-AAC encoder) not installed|optional independent libwavpack decoder not installed)\s*$")

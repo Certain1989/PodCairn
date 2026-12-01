@@ -223,7 +223,7 @@ func (d *rssDelivery) projectLargeJSON(ctx context.Context, v companionFilePrese
 	if dst == nil {
 		dst = io.Discard
 	}
-	out := &limitWriter{w: dst, remaining: maxRSSStagedBytes}
+	out := &limitWriter{w: dst, remaining: maxCompanionProjectionBytes}
 	p := passthroughMetadata{ctx: ctx, meta: &v.meta}
 	array, capEntries := "segments", 50000
 	if v.kind == "chapters" {

@@ -242,7 +242,7 @@ func TestRSSAnonymousSpool(t *testing.T) {
 		t.Fatal("cancelled response accepted more data")
 	}
 	s.close()
-	if s.reserved != 0 || len(s.releases) != 0 {
+	if s.reserved != 0 || s.release != nil {
 		t.Fatal("spool reservation leaked")
 	}
 	// Explicit fallback has the previous memory limit and does not silently
@@ -312,11 +312,11 @@ func TestRSSLargeEpisodeHistory(t *testing.T) {
 	if os.Getenv("PODCAIRN_RSS_EPISODE_STRESS") != "1" {
 		t.Skip("enable large physical-file history stress explicitly")
 	}
-	r, _ := rssScaleArchive(t, maxFeedItems+1, 0)
+	r, _ := rssScaleArchive(t, maxDirectoryEntries+1, 0)
 	g := newRSSNativeTLS(t, r)
 	g.action(t, "/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
-	readRSSScaleFeed(t, g, cred, maxFeedItems+1, 0, "")
+	readRSSScaleFeed(t, g, cred, maxDirectoryEntries+1, 0, "")
 }

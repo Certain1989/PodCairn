@@ -71,33 +71,17 @@ func backupCompanionBlob(ctx context.Context, r *archiveRoots, podcast, asset, b
 		return nil, "", errRepairHeld
 	}
 	defer b.Close()
-	raw, e := privateInput(b, backupManifestName, 2*maxInventoryManifest)
-	if e != nil {
+	m, digest, e := readBackupManifest(ctx, b)
+	if e != nil || m.ArchiveID != r.id {
+		m.close()
 		return nil, "", errRepairHeld
 	}
-	var m backupManifest
-	if preflightLegacyJSON(raw, false) != nil || json.Unmarshal(raw, &m) != nil || m.Version != 1 || m.Kind != "v2" || m.ArchiveID != r.id {
+	defer m.close()
+	entry, ok, e := m.Trees["config"].entry(ctx, catalogueName)
+	if e != nil || !ok || entry.Kind != "file" || entry.Alias != "" || entry.Links != 1 || entry.Size <= 0 || !validCompanionID(entry.SHA256) {
 		return nil, "", errRepairHeld
 	}
-	inv, ok := m.Trees["config"]
-	if !ok || len(inv.Entries) > maxInventoryEntries {
-		return nil, "", errRepairHeld
-	}
-	var want string
-	var size int64
-	count := 0
-	for _, entry := range inv.Entries {
-		if entry.Path == catalogueName {
-			count++
-			if entry.Kind != "file" || entry.Alias != "" || entry.Links != 1 || entry.Size <= 0 || !validCompanionID(entry.SHA256) {
-				return nil, "", errRepairHeld
-			}
-			want, size = entry.SHA256, entry.Size
-		}
-	}
-	if count != 1 {
-		return nil, "", errRepairHeld
-	}
+	want, size := entry.SHA256, entry.Size
 	d, e := verificationOpen(b, "config", unix.O_DIRECTORY)
 	if e != nil {
 		return nil, "", errRepairHeld
@@ -137,7 +121,7 @@ func backupCompanionBlob(ctx context.Context, r *archiveRoots, podcast, asset, b
 	if e != nil || got != want {
 		return nil, "", errRepairHeld
 	}
-	return body, catalogueDigest(raw), nil
+	return body, digest, nil
 }
 
 func expireCompanionBlobPreviews(ctx context.Context, c *catalogue, now time.Time) error {

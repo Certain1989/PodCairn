@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"time"
@@ -164,54 +165,68 @@ func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogu
 		return "", e
 	}
 	defer dir.Close()
-	entries, e := dir.ReadDir(maxDirectoryEntries + 1)
-	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
-		return "", errBudget
+	snap, e := snapshotDirectory(ctx, dir)
+	if e != nil {
+		return "", e
 	}
-	occupied := make(map[string]bool, len(entries))
-	for _, entry := range entries {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		occupied[inventoryStemKey(entry.Name())] = true
+	defer snap.close()
+	// Include reserved-but-absent names in the same disk-backed collision index.
+	if _, e = snap.db.ExecContext(ctx, `CREATE TABLE claims(stem TEXT PRIMARY KEY) WITHOUT ROWID`); e != nil {
+		return "", e
 	}
 	e = r.catalogue.read(ctx, func(c *sql.Conn) error {
-		rows, e := c.QueryContext(ctx, `SELECT claim_key,stem_key FROM path_claims WHERE podcast_id=? UNION SELECT claim_key,stem_key FROM path_aliases WHERE podcast_id=? LIMIT ?`, j.podcast, j.podcast, maxDirectoryEntries+1)
+		rows, e := c.QueryContext(ctx, `SELECT claim_key,stem_key FROM path_claims WHERE podcast_id=? UNION ALL SELECT claim_key,stem_key FROM path_aliases WHERE podcast_id=?`, j.podcast, j.podcast)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
-		count := 0
+		tx, e := snap.db.BeginTx(ctx, nil)
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback()
 		for rows.Next() {
-			count++
-			if count > maxDirectoryEntries {
-				return errBudget
-			}
 			var key, stem string
 			if e = rows.Scan(&key, &stem); e != nil {
 				return e
 			}
-			occupied[claimStem(key)] = true
-			occupied[stem] = true
+			if _, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO claims VALUES(?),(?)`, claimStem(key), stem); e != nil {
+				return e
+			}
 		}
-		return rows.Err()
+		if e = rows.Err(); e != nil {
+			return e
+		}
+		return tx.Commit()
 	})
 	if e != nil {
 		return "", e
 	}
-	for i := 1; i <= len(occupied)+1; i++ {
+	for i := int64(1); ; i++ {
+		if e = ctx.Err(); e != nil {
+			return "", e
+		}
 		name := base + q.extension
 		if i > 1 {
 			name = fmt.Sprintf("%s-%d%s", base, i, q.extension)
 		}
-		if len(name) > 180 {
+		if len(name) > 180 || i == math.MaxInt64 {
 			return "", errOccupied
 		}
-		if !occupied[claimStem(name)] {
+		stem := claimStem(name)
+		var occupied bool
+		e = snap.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM names WHERE stem=?) OR EXISTS(SELECT 1 FROM claims WHERE stem=?)`, stem, stem).Scan(&occupied)
+		if e != nil {
+			return "", e
+		}
+		if !occupied {
+			if !snap.stable(dir) {
+				return "", errInspectionUncertain
+			}
 			return name, nil
 		}
 	}
-	return "", errOccupied
+
 }
 
 // Actual checked stream, raw hash, exclusively owned scratch and final tag

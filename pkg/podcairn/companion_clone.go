@@ -31,13 +31,15 @@ type cloneProof struct {
 	identities []string
 }
 
-func (p *cloneProof) entry(path string) *inventoryEntry {
-	for i := range p.inv.Entries {
-		if p.inv.Entries[i].Path == path {
-			return &p.inv.Entries[i]
-		}
+func (p *cloneProof) entry(ctx context.Context, path string) (*inventoryEntry, error) {
+	v, ok, e := p.inv.entry(ctx, path)
+	if e != nil {
+		return nil, e
 	}
-	return nil
+	if !ok {
+		return nil, nil
+	}
+	return &v, nil
 }
 func (p *cloneProof) originalID(e *inventoryEntry) intentIdentity {
 	if e == nil {
@@ -52,10 +54,10 @@ func (p *cloneProof) record(path string, old, new intentIdentity, hash string) {
 	p.identities = append(p.identities, identityParts(new)...)
 	p.identities = append(p.identities, hash)
 }
-func (p *cloneProof) directory(d *os.File, path string, want intentIdentity) (intentIdentity, error) {
-	e := p.entry(path)
+func (p *cloneProof) directory(ctx context.Context, d *os.File, path string, want intentIdentity) (intentIdentity, error) {
+	e, entryErr := p.entry(ctx, path)
 	id, err := directoryIdentity(d)
-	if err != nil || e == nil || e.Kind != "dir" || p.originalID(e) != want || want.inode == "" {
+	if entryErr != nil || err != nil || e == nil || e.Kind != "dir" || p.originalID(e) != want || want.inode == "" {
 		return intentIdentity{}, errRepairHeld
 	}
 	var st unix.Stat_t
@@ -70,7 +72,10 @@ func (p *cloneProof) directory(d *os.File, path string, want intentIdentity) (in
 // mode evidence at a selected name in the restored archive. Record both
 // physical identities. Original ownership is checked separately by the caller.
 func (p *cloneProof) file(ctx context.Context, d *os.File, path, name string) (*inventoryEntry, intentIdentity, error) {
-	e := p.entry(path)
+	e, entryErr := p.entry(ctx, path)
+	if entryErr != nil {
+		return nil, intentIdentity{}, errRepairHeld
+	}
 	f, err := inspectIntentFile(d, name)
 	defer f.close()
 	if err != nil {
@@ -127,19 +132,21 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 		return report, e
 	}
 	defer bd.Close()
-	raw, e := privateInput(bd, backupManifestName, 2*maxInventoryManifest)
-	if e != nil || preflightLegacyJSON(raw, false) != nil {
+	digest, e := currentManifestDigest(ctx, bd)
+	if e != nil {
 		return report, errRepairHeld
 	}
 	manifest, e := readBackup(ctx, bd)
 	if e != nil || manifest.ArchiveID != r.id {
+		manifest.close()
 		return report, errRepairHeld
 	}
-	again, e := privateInput(bd, backupManifestName, 2*maxInventoryManifest)
-	if e != nil || catalogueDigest(raw) != catalogueDigest(again) {
+	defer manifest.close()
+	again, e := currentManifestDigest(ctx, bd)
+	if e != nil || again != digest {
 		return report, errRepairHeld
 	}
-	proof := cloneProof{inv: manifest.Trees["media"], manifest: catalogueDigest(raw)}
+	proof := cloneProof{inv: manifest.Trees["media"], manifest: digest}
 	report.Manifest = proof.manifest
 	bc, e := openChildDir(bd, "config")
 	if e != nil {
@@ -156,16 +163,8 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 	}
 	// Recheck the original database against its manifest entry, not simply
 	// a valid database opened at the same path after the inventory check.
-	var dbEntry *inventoryEntry
-	for _, entry := range manifest.Trees["config"].Entries {
-		if entry.Path == catalogueName {
-			if dbEntry != nil {
-				return report, errRepairHeld
-			}
-			dbEntry = &entry
-		}
-	}
-	if dbEntry == nil || dbEntry.Kind != "file" || dbEntry.Alias != "" || dbEntry.Links != 1 || dbEntry.Mode != 0600 {
+	dbEntry, e := manifestEntry(ctx, manifest.Trees["config"], catalogueName)
+	if e != nil || dbEntry.Kind != "file" || dbEntry.Alias != "" || dbEntry.Links != 1 || dbEntry.Mode != 0600 {
 		return report, errRepairHeld
 	}
 	checkSource := func() error {
@@ -205,7 +204,7 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 			return report, errRepairHeld
 		}
 		phase, subject, authority = v.phase, v.stage, v.declaration
-		parent, e := proof.directory(target, prefix, v.dirID)
+		parent, e := proof.directory(ctx, target, prefix, v.dirID)
 		if e != nil {
 			return report, e
 		}
@@ -278,7 +277,7 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 			return report, errRepairHeld
 		}
 		phase, subject, authority = v.phase, v.txn, v.authority
-		parent, e := proof.directory(target, prefix, v.parent)
+		parent, e := proof.directory(ctx, target, prefix, v.parent)
 		if e != nil {
 			return report, e
 		}
@@ -404,7 +403,7 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 
 // Validate the narrowly permitted prepublication topology in a backup's
 // original inventory. A copied, unverified journal is not proof of ownership.
-func verifyCompanionRepairBackup(ctx context.Context, q catalogueQuery, inv treeInventory, paths map[string]inventoryEntry, claim companionFileClaim) bool {
+func verifyCompanionRepairBackup(ctx context.Context, q catalogueQuery, inv treeInventory, claim companionFileClaim) bool {
 	var v companionFileRepair
 	v.companionFileClaim = claim
 	var restored bool
@@ -414,11 +413,14 @@ func verifyCompanionRepairBackup(ctx context.Context, q catalogueQuery, inv tree
 	}
 	proof := cloneProof{inv: inv}
 	path := archivePrivate + "/" + protectedFolder(v.podcast)
-	dir, ok := paths[path]
-	if !ok || dir.Kind != "dir" || !proof.owns(&dir, v.parent) {
+	dir, ok, e := inv.entry(ctx, path)
+	if e != nil || !ok || dir.Kind != "dir" || !proof.owns(&dir, v.parent) {
 		return false
 	}
-	stage, exists := paths[archivePrivate+"/"+archiveStaging+"/"+companionRepairStage(v.txn)]
+	stage, exists, e := inv.entry(ctx, archivePrivate+"/"+archiveStaging+"/"+companionRepairStage(v.txn))
+	if e != nil {
+		return false
+	}
 	if exists {
 		if !proof.owns(&stage, v.stage) || stage.Kind != "file" || stage.Alias != "" || stage.Links != 1 || stage.Size < 0 || stage.Size > v.size || stage.Mode != 0600 && stage.Mode != 0640 {
 			return false
@@ -429,7 +431,10 @@ func verifyCompanionRepairBackup(ctx context.Context, q catalogueQuery, inv tree
 	} else if v.phase == "preview" || v.phase == "approved" {
 		return false
 	}
-	final, exists := paths[path+"/"+companionFilename(v.id)]
+	final, exists, e := inv.entry(ctx, path+"/"+companionFilename(v.id))
+	if e != nil {
+		return false
+	}
 	if v.mode == "missing-exact" {
 		return !exists
 	}

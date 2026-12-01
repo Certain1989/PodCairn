@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"html"
 	"io"
 	"math"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 )
@@ -141,4 +143,115 @@ func qualifyJSONTranscript(p *passthroughMetadata, raw []byte) ([]byte, string, 
 
 func validTranscriptSegment(p *passthroughMetadata, s transcriptSegment, previous float64) bool {
 	return s.Start != nil && s.End != nil && !math.IsNaN(*s.Start) && !math.IsInf(*s.Start, 0) && !math.IsNaN(*s.End) && !math.IsInf(*s.End, 0) && *s.Start >= 0 && *s.Start >= previous && *s.End >= *s.Start && p.notes(s.Body) && p.notes(s.Speaker)
+}
+
+// Only emit inert, balanced markup. All other attributes, active elements,
+// remote embeds, and unqualified links stay in the private original.
+func publisherNoteHTML(p *passthroughMetadata, b []byte) (string, error) {
+	if len(b) > maxMediaNoteBytes || !utf8.Valid(b) {
+		return "", errMediaHeld
+	}
+	text := string(b)
+	if !strings.ContainsAny(text, "<>") {
+		if !p.notes(text) {
+			return "", errMediaHeld
+		}
+		return text, nil
+	}
+	d := xml.NewDecoder(strings.NewReader("<note>" + text + "</note>"))
+	d.Strict = false
+	d.AutoClose = xml.HTMLAutoClose
+	d.Entity = xml.HTMLEntity
+	type frame struct {
+		tag    string
+		hidden bool
+	}
+	var stack []frame
+	var out, visible strings.Builder
+	for count := 0; ; count++ {
+		if err := p.ctx.Err(); err != nil {
+			return "", err
+		}
+		if count > 65536 {
+			return "", errMediaHeld
+		}
+		tok, e := d.Token()
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			return "", errMediaHeld
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			tag := strings.ToLower(t.Name.Local)
+			f := frame{hidden: publisherExcludedElement(tag) || t.Name.Space != ""}
+			if len(stack) > 0 && stack[len(stack)-1].hidden {
+				f.hidden = true
+			}
+			var href string
+			for _, a := range t.Attr {
+				if a.Name.Space != "" {
+					continue
+				}
+				switch strings.ToLower(a.Name.Local) {
+				case "hidden", "style":
+					f.hidden = true
+				case "href":
+					href = a.Value
+				}
+			}
+			if !f.hidden {
+				switch tag {
+				case "p", "div", "br", "li", "ul", "ol", "blockquote", "pre", "code", "h1", "h2", "h3", "h4", "h5", "h6", "b", "strong", "i", "em", "u", "s", "del", "span", "hr", "sub", "sup", "dl", "dt", "dd":
+					f.tag = tag
+				case "a":
+					f.tag = tag
+				}
+				if f.tag != "" {
+					out.WriteString("<" + f.tag)
+					if f.tag == "a" && safePublisherHref(p, href) {
+						out.WriteString(` href="` + html.EscapeString(href) + `"`)
+					}
+					out.WriteByte('>')
+				}
+			}
+			stack = append(stack, f)
+			if len(stack) > 64 {
+				return "", errMediaHeld
+			}
+		case xml.EndElement:
+			if len(stack) == 0 {
+				return "", errMediaHeld
+			}
+			f := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if f.tag != "" && f.tag != "br" && f.tag != "hr" {
+				out.WriteString("</" + f.tag + ">")
+			}
+		case xml.CharData:
+			if len(stack) > 0 && !stack[len(stack)-1].hidden {
+				visible.Write(t)
+				out.WriteString(html.EscapeString(string(t)))
+			}
+		case xml.Directive:
+			if !strings.EqualFold(strings.TrimSpace(string(t)), "doctype html") {
+				return "", errMediaHeld
+			}
+		case xml.ProcInst:
+			return "", errMediaHeld
+		}
+		if out.Len() > 6*maxMediaNoteBytes || visible.Len() > maxMediaNoteBytes {
+			return "", errMediaHeld
+		}
+	}
+	if len(stack) != 0 || !p.notes(visible.String()) {
+		return "", errMediaHeld
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+func safePublisherHref(p *passthroughMetadata, href string) bool {
+	u, e := url.Parse(href)
+	return e == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && noteLink.FindString(href) == href && p.notes(href)
 }

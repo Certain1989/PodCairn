@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -34,7 +33,6 @@ type requalTarget struct {
 	ordinal                uint32
 	locatorUnknown         bool
 	control                feedControl
-	claims                 map[string]string
 }
 
 func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) (requalTarget, error) {
@@ -75,23 +73,7 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 				return e
 			}
 		}
-		rows, e := c.QueryContext(ctx, `SELECT exact_name,reason FROM path_claims WHERE podcast_id=? UNION SELECT exact_name,'alias' FROM path_aliases WHERE podcast_id=? LIMIT ?`, podcast, podcast, maxDirectoryEntries+1)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		t.claims = map[string]string{}
-		for rows.Next() {
-			var name, reason string
-			if e = rows.Scan(&name, &reason); e != nil {
-				return e
-			}
-			if len(t.claims) >= maxDirectoryEntries {
-				return errBudget
-			}
-			t.claims[name] = reason
-		}
-		return rows.Err()
+		return nil
 	})
 	if e != nil {
 		return t, e
@@ -104,20 +86,32 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 		return t, e
 	}
 	defer dir.Close()
-	names, e := dir.Readdirnames(maxDirectoryEntries + 1)
-	if e != nil && !errors.Is(e, io.EOF) || len(names) > maxDirectoryEntries {
-		return t, errAcquisitionHeld
+	snap, e := snapshotDirectory(ctx, dir)
+	if e != nil {
+		return t, e
 	}
-	for _, name := range names {
-		if ctx.Err() != nil {
-			return t, ctx.Err()
-		}
-		if t.claims[inventoryName(name)] == "" {
-			return t, errAcquisitionHeld
-		}
-		// An unrelated accounted name is neither publication nor cleanup
-		// authority. The exact reserved destination is checked below.
+	defer snap.close()
+	e = r.catalogue.read(ctx, func(c *sql.Conn) error {
+		return snap.each(ctx, func(v directoryRecord) error {
+			var found bool
+			name := inventoryName(v.Name())
+			e := c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM path_claims WHERE podcast_id=? AND claim_key=? AND exact_name=?) OR EXISTS(SELECT 1 FROM path_aliases WHERE podcast_id=? AND exact_name=?)`, podcast, foldName(name), name, podcast, name).Scan(&found)
+			if e != nil {
+				return e
+			}
+			if !found {
+				return errAcquisitionHeld
+			}
+			return nil
+		})
+	})
+	if e != nil {
+		return t, e
 	}
+	if !snap.stable(dir) {
+		return t, errInspectionUncertain
+	}
+
 	if t.reserved != "" {
 		if e = checkFinalNames(ctx, dir, t.reserved, false); e != nil {
 			return t, e

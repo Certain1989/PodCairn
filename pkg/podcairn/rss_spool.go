@@ -13,12 +13,13 @@ import (
 // A complete response is staged before any success status or XML bytes leave
 // the server. Small feeds stay in memory; larger feeds spill into an anonymous
 // private file, never into the owned media inventory or a persistent cache.
-// A killed process leaves no name to reconcile. The staged size uses the
-// existing single-object archive bound and shared device reservation ledger.
+// A killed process leaves no name to reconcile. Reserve only the next
+// increment: prior writes already consume filesystem blocks.
 const rssSpoolMemory = 1 << 20
 const rssSpoolReservation = 4 << 20
 const maxRSSOutputBytes = 64 << 20 // fallback if anonymous staging is unavailable
-const maxRSSStagedBytes = maxEpisodeBytes
+// A single projected companion remains individually bounded.
+const maxCompanionProjectionBytes = maxEpisodeBytes
 
 type rssSpool struct {
 	ctx            context.Context
@@ -26,7 +27,7 @@ type rssSpool struct {
 	mem            bytes.Buffer
 	file           *os.File
 	size, reserved int64
-	releases       []func()
+	release        func()
 	noSpill        bool
 }
 
@@ -34,13 +35,29 @@ func (s *rssSpool) reserve(n int64) error {
 	if n <= s.reserved {
 		return nil
 	}
-	amount := min(int64(maxRSSStagedBytes)-s.reserved, max(int64(rssSpoolReservation), n-s.reserved))
+	if s.release != nil {
+		s.release()
+		s.release = nil
+	}
+	s.reserved = s.size
+	need := n - s.size
+	amount := max(int64(rssSpoolReservation), need)
+	end, e := checkedArchiveBytes(s.size, amount)
+	if e != nil {
+		amount = need
+		end = n
+	}
 	release, e := reserveSharedDisk(s.dir, amount)
+	if e != nil && amount != need {
+		amount = need
+		end = n
+		release, e = reserveSharedDisk(s.dir, amount)
+	}
 	if e != nil {
 		return e
 	}
-	s.reserved += amount
-	s.releases = append(s.releases, release)
+	s.reserved = end
+	s.release = release
 	return nil
 }
 
@@ -69,13 +86,13 @@ func (s *rssSpool) Write(p []byte) (int, error) {
 	if e := s.ctx.Err(); e != nil {
 		return 0, e
 	}
-	if int64(len(p)) > int64(maxRSSStagedBytes)-s.size {
-		return 0, errBudget
+	next, err := checkedArchiveBytes(s.size, int64(len(p)))
+	if err != nil {
+		return 0, err
 	}
-	next := s.size + int64(len(p))
 	if s.file == nil && !s.noSpill && next > rssSpoolMemory {
 		if e := s.spill(next); e != nil {
-			if errors.Is(e, errUnsafePath) {
+			if !errors.Is(e, unix.EOPNOTSUPP) && !errors.Is(e, unix.EINVAL) && !errors.Is(e, unix.ENOSYS) {
 				return 0, e
 			}
 			// No named scratch fallback. Keep the existing bounded in-memory
@@ -119,10 +136,10 @@ func (s *rssSpool) reader() (io.ReadSeeker, error) {
 }
 
 func (s *rssSpool) releaseReservations() {
-	for _, release := range s.releases {
-		release()
+	if s.release != nil {
+		s.release()
+		s.release = nil
 	}
-	s.releases = nil
 	s.reserved = 0
 }
 func (s *rssSpool) close() {

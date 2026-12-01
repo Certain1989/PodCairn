@@ -81,6 +81,14 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		return allowed, nil
 	}
 
+	// In a cancellable long assembly qualify the current object before
+	// moving on. Cache eviction cannot make large histories retry forever.
+	if ctx.Value(rssLongContextKey{}) != nil {
+		work, cancel := context.WithTimeout(ctx, 15*time.Minute)
+		defer cancel()
+		allowed, e := currentArchiveProof(work, f, item)
+		return finish(f, allowed, e)
+	}
 	if f.size <= rssInlineProofBytes {
 		allowed, e := currentArchiveProof(ctx, f, item)
 		if !errors.Is(e, context.DeadlineExceeded) {

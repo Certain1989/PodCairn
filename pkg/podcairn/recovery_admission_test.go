@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,6 +162,7 @@ func TestRestoreAdmissionIncludesFinalJournal(t *testing.T) {
 	defer bd.Close()
 	m, e := readBackup(ctx, bd)
 	catMust(t, e)
+	defer m.close()
 	_, logicalBytes, e := preflightBackupConfig(ctx, bd, cfg, m)
 	catMust(t, e)
 	for _, logical := range []bool{false, true} {
@@ -171,7 +171,7 @@ func TestRestoreAdmissionIncludesFinalJournal(t *testing.T) {
 			catMust(t, e)
 			copyInventory := m.Trees["config"]
 			if logical {
-				copyInventory.Entries = slices.DeleteFunc(slices.Clone(copyInventory.Entries), func(v inventoryEntry) bool { return v.Path == catalogueName })
+				copyInventory = copyInventory.without(catalogueName)
 			}
 			copyConfig, e := inventoryReservation(copyInventory)
 			catMust(t, e)

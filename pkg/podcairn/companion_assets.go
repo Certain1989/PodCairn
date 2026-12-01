@@ -28,6 +28,7 @@ const maxEpisodeCompanionDeclarations = 256
 type companionDeclaration struct {
 	Kind, URL, MIME, Language string
 	Inline                    string `json:",omitempty"`
+	NoteRole                  string `json:",omitempty"`
 }
 type companionAsset struct {
 	id, podcast, episode, kind, locator, mime, language, parent, hash, effective string
@@ -140,6 +141,14 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 		body = inline
 		digest = catalogueDigest(inline)
 		locator = "inline:" + digest.(string)
+		if d.Kind == "notes" && d.NoteRole != "" {
+			switch d.NoteRole {
+			case "description", "summary", "encoded":
+				locator = "inline:notes:" + d.NoteRole + ":" + digest.(string)
+			default:
+				return errXMLBounds
+			}
+		}
 		if d.Kind == "chapters" {
 			locator = inlineChapterLocator(base, inline)
 			effective = base
@@ -268,8 +277,8 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 }
 
 func recordPublisherNotes(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base, description, summary, encoded string) error {
-	for _, note := range []struct{ body, typ string }{{description, "text/plain"}, {summary, "text/plain"}, {encoded, "text/html"}} {
-		if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, companionDeclaration{Kind: "notes", MIME: note.typ}, "", []byte(note.body)); e != nil {
+	for _, note := range []struct{ body, typ, role string }{{description, "text/plain", "description"}, {summary, "text/plain", "summary"}, {encoded, "text/html", "encoded"}} {
+		if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, companionDeclaration{Kind: "notes", MIME: note.typ, NoteRole: note.role}, "", []byte(note.body)); e != nil {
 			return e
 		}
 	}
@@ -690,6 +699,10 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 }
 
 func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base string, classified ...*PodcastMeta) ([]byte, string, error) {
+	return companionContentMode(ctx, r, podcast, id, base, false, classified...)
+}
+
+func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, base string, formatted bool, classified ...*PodcastMeta) ([]byte, string, error) {
 	var a companionAsset
 	var meta PodcastMeta
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -754,6 +767,10 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 		}
 		return body, "text/plain; charset=utf-8", nil
 	case "notes":
+		if formatted {
+			text, e := publisherNoteHTML(&p, a.body)
+			return []byte(text), "text/plain; charset=utf-8", e
+		}
 		text, e := publisherNoteText(ctx, a.body)
 		if e != nil || !p.notes(text) {
 			return nil, "", errMediaHeld

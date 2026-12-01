@@ -592,10 +592,7 @@ func verifyCompanionInventory(ctx context.Context, c *catalogue, inv treeInvento
 	if c.version < 8 {
 		return nil
 	}
-	paths := make(map[string]inventoryEntry, len(inv.Entries))
-	for _, v := range inv.Entries {
-		paths[v.Path] = v
-	}
+
 	return c.read(ctx, func(q *sql.Conn) error {
 		rows, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,a.sha256,f.size,coalesce(d.phase,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id LEFT JOIN deletion_files d ON d.podcast_id=a.podcast_id AND d.exact_name='companion-'||a.asset_id||'.asset' ORDER BY a.asset_id`)
 		if e != nil {
@@ -609,7 +606,10 @@ func verifyCompanionInventory(ctx context.Context, c *catalogue, inv treeInvento
 				return e
 			}
 			p := archivePrivate + "/" + protectedFolder(v.podcast) + "/" + companionFilename(v.id)
-			entry, exists := paths[p]
+			entry, exists, e := inv.entry(ctx, p)
+			if e != nil {
+				return e
+			}
 			if phase == "removed" || phase == "unlinking" && !exists {
 				if exists {
 					return errCatalogue
@@ -620,7 +620,7 @@ func verifyCompanionInventory(ctx context.Context, c *catalogue, inv treeInvento
 				// A verified in-flight exact repair may still have the original
 				// damaged inode (or an absent final name). Preserve this state
 				// losslessly in backup; never change the expected baseline.
-				if c.version < 9 || !verifyCompanionRepairBackup(ctx, q, inv, paths, v) {
+				if c.version < 9 || !verifyCompanionRepairBackup(ctx, q, inv, v) {
 					return errCatalogue
 				}
 			}

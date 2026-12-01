@@ -11,7 +11,8 @@ import (
 // released between pages, and the slot is released before response streaming.
 const rssLargeEpisodeThreshold = 512
 const rssLargeCompanionThreshold = 8192
-const rssLongAssemblyTimeout = 60 * time.Second
+
+type rssLongContextKey struct{}
 
 type rssAssembly struct {
 	cancel context.CancelFunc
@@ -24,11 +25,14 @@ func (d *rssDelivery) beginLongAssembly(parent context.Context, podcast string, 
 	default:
 		return parent, nil, false
 	}
-	ctx, cancel := context.WithTimeout(parent, rssLongAssemblyTimeout)
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(d.ctx, cancel)
+	ctx = context.WithValue(ctx, rssLongContextKey{}, true)
 	a := &rssAssembly{cancel: cancel, done: make(chan struct{})}
 	d.mu.Lock()
 	if d.stopping || parent.Err() != nil {
 		d.mu.Unlock()
+		stop()
 		cancel()
 		<-d.longFeeds
 		return parent, nil, false
@@ -38,6 +42,7 @@ func (d *rssDelivery) beginLongAssembly(parent context.Context, podcast string, 
 	var once sync.Once
 	return ctx, func() {
 		once.Do(func() {
+			stop()
 			cancel()
 			d.mu.Lock()
 			delete(d.assemblies, podcast)

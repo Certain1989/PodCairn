@@ -953,7 +953,7 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
 	defer func() {
 		if result == nil {
 			r.rootInventoryIncomplete.Store(false)
-		} else if errors.Is(result, errDirectoryInventoryBudget) {
+		} else {
 			r.rootInventoryIncomplete.Store(true)
 		}
 	}()
@@ -962,64 +962,31 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
 		return e
 	}
 	defer d.Close()
-	var before, after unix.Stat_t
-	if unix.Fstat(int(d.Fd()), &before) != nil {
-		return errInspectionUncertain
+	snap, e := snapshotDirectory(ctx, d)
+	if e != nil {
+		return e
 	}
-	entries, e := d.ReadDir(maxDirectoryEntries + 1)
-	if e != nil && e != io.EOF {
-		return errInspectionUncertain
-	}
-	if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
-		return errInspectionUncertain
-	}
-	if len(entries) > maxDirectoryEntries {
-		return errDirectoryInventoryBudget
-	}
-	present := make(map[string]bool, len(entries))
-	for _, entry := range entries {
-		present[inventoryComparisonKey(inventoryName(entry.Name()))] = true
-	}
+	defer snap.close()
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
+		if !snap.stable(d) {
 			return errInspectionUncertain
 		}
 		if r.catalogue.version >= 4 {
-			rows, e := tx.QueryContext(ctx, `SELECT f.claim_key FROM folder_claims f WHERE f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key) ORDER BY f.claim_key LIMIT ?`, maxDirectoryEntries+512)
-			if e != nil {
-				return e
-			}
-			var absent []string
-			for rows.Next() {
-				var key string
-				if e = rows.Scan(&key); e != nil {
-					rows.Close()
+			if e := pruneDirectoryRecords(ctx, tx, snap, `SELECT f.claim_key FROM folder_claims f WHERE f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key) AND f.claim_key>? ORDER BY f.claim_key LIMIT 512`, nil, true, func(key string) error {
+				if _, e := tx.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key=? AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.claim_key=? AND f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key))`, key, key); e != nil {
 					return e
 				}
-				if !present[key] && len(absent) < 512 {
-					absent = append(absent, key)
-				}
-			}
-			if e = rows.Err(); e != nil {
-				rows.Close()
+				_, e := tx.ExecContext(ctx, `DELETE FROM folder_claims WHERE claim_key=? AND reason='unknown' AND podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=folder_claims.claim_key)`, key)
+				return e
+			}); e != nil {
 				return e
 			}
-			if e = rows.Close(); e != nil {
-				return e
-			}
-			for _, key := range absent {
-				if _, e = tx.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key=? AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.claim_key=? AND f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key))`, key, key); e != nil {
-					return e
-				}
-				if _, e = tx.ExecContext(ctx, `DELETE FROM folder_claims WHERE claim_key=? AND reason='unknown' AND podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=folder_claims.claim_key)`, key); e != nil {
-					return e
-				}
-			}
+
 		}
-		for _, entry := range entries {
+		if e := snap.each(ctx, func(entry directoryRecord) error {
 			name := entry.Name()
 			if name == archivePrivate {
-				continue
+				return nil
 			}
 			name = inventoryName(name)
 			key := foldName(name)
@@ -1030,7 +997,7 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
 				if _, e = tx.ExecContext(ctx, `INSERT INTO folder_claims VALUES(?,?,NULL,'unknown')`, key, name); e != nil {
 					return e
 				}
-				continue
+				return nil
 			}
 			if e != nil {
 				return e
@@ -1050,8 +1017,11 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
 					return e
 				}
 			}
+			return nil
+		}); e != nil {
+			return e
 		}
-		if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
+		if !snap.stable(d) {
 			return errInspectionUncertain
 		}
 		return nil
@@ -1103,20 +1073,11 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 		})
 	}
 	defer d.Close()
-	var before, after unix.Stat_t
-	if unix.Fstat(int(d.Fd()), &before) != nil {
-		return errInspectionUncertain
+	snap, e := snapshotDirectory(ctx, d)
+	if e != nil {
+		return e
 	}
-	entries, e := d.ReadDir(maxDirectoryEntries + 1)
-	if e != nil && e != io.EOF {
-		return errInspectionUncertain
-	}
-	if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
-		return errInspectionUncertain
-	}
-	if len(entries) > maxDirectoryEntries {
-		return errDirectoryInventoryBudget
-	}
+	defer snap.close()
 	if e = checkFolderName(ctx, r.media, folder); e != nil {
 		return e
 	}
@@ -1125,12 +1086,8 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 		return e
 	}
 	defer current.Close()
-	if unix.Fstat(int(current.Fd()), &after) != nil || !statStable(before, after) {
+	if !snap.stable(current) {
 		return errInspectionUncertain
-	}
-	present := make(map[string]bool, len(entries))
-	for _, v := range entries {
-		present[inventoryName(v.Name())] = true
 	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		// These records describe current physical aliases, not ownership.
@@ -1141,41 +1098,17 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 		if _, e := tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=NULL WHERE podcast_id=? AND held_reason IN ('folder-alias','folder-unavailable') AND EXISTS(SELECT 1 FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?) `, id, id, folder); e != nil {
 			return e
 		}
-		rows, e := tx.QueryContext(ctx, `SELECT exact_name FROM path_aliases WHERE podcast_id=? UNION SELECT exact_name FROM path_claims WHERE podcast_id=? AND reason='unknown' AND episode_id IS NULL LIMIT ?`, id, id, maxDirectoryEntries+1)
-		if e != nil {
+		if e := pruneDirectoryRecords(ctx, tx, snap, `SELECT exact_name FROM (SELECT exact_name FROM path_aliases WHERE podcast_id=? UNION SELECT exact_name FROM path_claims WHERE podcast_id=? AND reason='unknown' AND episode_id IS NULL) WHERE exact_name>? ORDER BY exact_name LIMIT 512`, []any{id, id}, false, func(name string) error {
+			if _, e := tx.ExecContext(ctx, `DELETE FROM path_aliases WHERE podcast_id=? AND exact_name=?`, id, name); e != nil {
+				return e
+			}
+			_, e := tx.ExecContext(ctx, `DELETE FROM path_claims WHERE podcast_id=? AND claim_key=? AND exact_name=? AND reason='unknown' AND episode_id IS NULL`, id, foldName(name), name)
+			return e
+		}); e != nil {
 			return e
 		}
-		var absent []string
-		count := 0
-		for rows.Next() {
-			var name string
-			if e = rows.Scan(&name); e != nil {
-				rows.Close()
-				return e
-			}
-			count++
-			if count > maxDirectoryEntries {
-				rows.Close()
-				return errBudget
-			}
-			if !present[name] {
-				absent = append(absent, name)
-			}
-		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return e
-		}
-		for _, name := range absent {
-			if _, e = tx.ExecContext(ctx, `DELETE FROM path_aliases WHERE podcast_id=? AND exact_name=?`, id, name); e != nil {
-				return e
-			}
-			if _, e = tx.ExecContext(ctx, `DELETE FROM path_claims WHERE podcast_id=? AND exact_name=? AND reason='unknown' AND episode_id IS NULL`, id, name); e != nil {
-				return e
-			}
-		}
-		for _, v := range entries {
+
+		if e := snap.each(ctx, func(v directoryRecord) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -1188,17 +1121,20 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 				if _, e = tx.ExecContext(ctx, `INSERT INTO path_aliases VALUES(?,?,?,?,'nonportable-name') ON CONFLICT(podcast_id,exact_name) DO NOTHING`, id, inventoryName(name), key, stem); e != nil {
 					return e
 				}
-				continue
+				return nil
 			}
 			key, stem := foldName(name), claimStem(name)
 			var exact, reason string
 			var owner sql.NullString
-			e := tx.QueryRowContext(ctx, `SELECT exact_name,reason,episode_id FROM path_claims WHERE podcast_id=? AND (claim_key=? OR (stem_key=? AND reason='owned')) ORDER BY claim_key=? DESC LIMIT 1`, id, key, stem, key).Scan(&exact, &reason, &owner)
+			e := tx.QueryRowContext(ctx, `SELECT exact_name,reason,episode_id FROM path_claims WHERE podcast_id=? AND claim_key=?`, id, key).Scan(&exact, &reason, &owner)
+			if errors.Is(e, sql.ErrNoRows) {
+				e = tx.QueryRowContext(ctx, `SELECT exact_name,reason,episode_id FROM path_claims WHERE podcast_id=? AND stem_key=? AND reason='owned' ORDER BY claim_key LIMIT 1`, id, stem).Scan(&exact, &reason, &owner)
+			}
 			if errors.Is(e, sql.ErrNoRows) {
 				if _, e = tx.ExecContext(ctx, `INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,reason) VALUES(?,?,?,?,'unknown')`, id, name, key, stem); e != nil {
 					return e
 				}
-				continue
+				return nil
 			}
 			if e != nil {
 				return e
@@ -1219,8 +1155,11 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 					}
 				}
 			}
+			return nil
+		}); e != nil {
+			return e
 		}
-		if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
+		if !snap.stable(d) || !snap.stable(current) {
 			return errInspectionUncertain
 		}
 		// For archived files, clearing the namespace diagnostic is not a

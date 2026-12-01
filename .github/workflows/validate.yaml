@@ -251,6 +251,7 @@ jobs:
       PODCAIRN_RSS_COMPANION_STRESS: '2'
       PODCAIRN_RSS_EPISODE_STRESS: '1'
       PODCAIRN_DIRECTORY_STRESS: '1'
+      PODCAIRN_INVENTORY_STRESS: '1'
       PODCAIRN_REQUIRE_MEDIA_TOOLS: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -273,7 +274,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate"
           ffmpeg -version
           sha256sum "$(command -v ffmpeg)"
-          GOPROXY=off go test -count=1 -timeout=15m -json -run '^(TestRSSLargeAggregateProofProgress|TestRSSCurrentCompanionPages|TestRSSLargeEpisodeHistory|TestCollisionScansBeyondHistoricalDirectoryLimit)$' ./pkg/podcairn | tee "$RUNNER_TEMP/deep-tests.jsonl"
+          GOPROXY=off go test -count=1 -timeout=15m -json -run '^(TestRSSLargeAggregateProofProgress|TestRSSCurrentCompanionPages|TestRSSLargeEpisodeHistory|TestCollisionScansBeyondHistoricalDirectoryLimit|TestArchiveInventoryBeyondHistoricalLimits)$' ./pkg/podcairn | tee "$RUNNER_TEMP/deep-tests.jsonl"
           python3 -B tools/race-shard.py --check-events "$RUNNER_TEMP/deep-tests.jsonl" --deep
 
   candidate:

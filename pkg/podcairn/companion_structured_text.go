@@ -123,7 +123,7 @@ func projectLargeSubtitle(ctx context.Context, v companionFilePresentation, dst 
 	if dst == nil {
 		dst = io.Discard
 	}
-	out := &limitWriter{w: dst, remaining: maxRSSStagedBytes}
+	out := &limitWriter{w: dst, remaining: maxCompanionProjectionBytes}
 	return withDecodedTranscript(ctx, v, func(input io.Reader) error {
 		reader := bufio.NewReaderSize(input, 64<<10)
 		first := true
@@ -207,7 +207,7 @@ func projectLargeHTML(ctx context.Context, v companionFilePresentation, dst io.W
 	if dst == nil {
 		dst = io.Discard
 	}
-	out := &limitWriter{w: dst, remaining: maxRSSStagedBytes}
+	out := &limitWriter{w: dst, remaining: maxCompanionProjectionBytes}
 	proof, e := newStructuredTextProof(ctx, &v.meta, out)
 	if e != nil {
 		return e

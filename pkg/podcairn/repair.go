@@ -160,33 +160,18 @@ func repairBackupEntry(ctx context.Context, r *archiveRoots, root string, v veri
 		return nil, st, "", errRepairHeld
 	}
 	defer b.Close()
-	raw, e := privateInput(b, backupManifestName, 2*maxInventoryManifest)
-	if e != nil {
+	m, digest, e := readBackupManifest(ctx, b)
+	if e != nil || m.ArchiveID != r.id {
+		m.close()
 		return nil, st, "", errRepairHeld
 	}
-	var m backupManifest
-	if preflightLegacyJSON(raw, false) != nil || json.Unmarshal(raw, &m) != nil || m.Version != 1 || m.Kind != "v2" || m.ArchiveID != r.id {
-		return nil, st, "", errRepairHeld
-	}
-	media, ok := m.Trees["media"]
-	if !ok || len(media.Entries) > maxInventoryEntries {
-		return nil, st, "", errRepairHeld
-	}
-	n := 0
+	defer m.close()
 	relative := v.folder + "/" + v.name
 	if v.protected {
 		relative = archivePrivate + "/" + protectedFolder(v.podcast) + "/" + v.name
 	}
-	for _, entry := range media.Entries {
-		if entry.Path != relative {
-			continue
-		}
-		n++
-		if entry.Kind != "file" || entry.Alias != "" || entry.Links != 1 || entry.Size != v.size || entry.SHA256 != v.hash {
-			return nil, st, "", errRepairHeld
-		}
-	}
-	if n != 1 || ctx.Err() != nil {
+	entry, ok, e := m.Trees["media"].entry(ctx, relative)
+	if e != nil || !ok || entry.Kind != "file" || entry.Alias != "" || entry.Links != 1 || entry.Size != v.size || entry.SHA256 != v.hash || ctx.Err() != nil {
 		return nil, st, "", errRepairHeld
 	}
 	md, e := verificationOpen(b, "media", unix.O_DIRECTORY)
@@ -212,7 +197,7 @@ func repairBackupEntry(ctx context.Context, r *archiveRoots, root string, v veri
 		d.Close()
 		return nil, st, "", errRepairHeld
 	}
-	return d, st, catalogueDigest(raw), nil
+	return d, st, digest, nil
 }
 
 // Only acquisition-qualified native bytes may be restored. Unknown

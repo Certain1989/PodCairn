@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
@@ -129,49 +128,46 @@ func mountPhysicalPath(id uint64, path string) (string, error) {
 	}
 	return "", errUnsafePath
 }
-func readBackup(ctx context.Context, d *os.File) (backupManifest, error) {
-	var m backupManifest
-	raw, e := privateInput(d, backupManifestName, 2*maxInventoryManifest)
+func readBackup(ctx context.Context, d *os.File) (m backupManifest, result error) {
+	m, digest, e := readBackupManifest(ctx, d)
 	if e != nil {
 		return m, e
 	}
-	if json.Unmarshal(raw, &m) != nil || m.Version != 1 || !filepath.IsAbs(m.ConfigRoot) || filepath.Clean(m.ConfigRoot) != m.ConfigRoot || m.Kind != "v2" || !validRootBinding(m.ArchiveID) {
-		return m, errCatalogue
-	}
-	names := []string{"config", "media"}
-	if len(m.Trees) != len(names) {
-		return m, errCatalogue
-	}
-	for _, name := range names {
-		want, ok := m.Trees[name]
-		if !ok {
-			return m, errCatalogue
+	defer func() {
+		if result != nil {
+			m.close()
 		}
+	}()
+	for _, name := range []string{"config", "media"} {
 		child, e := openChildDir(d, name)
 		if e != nil {
 			return m, e
 		}
 		got, e := inventoryTree(ctx, child)
 		child.Close()
-		if e != nil || !samePortableInventory(want, got) {
+		if e != nil {
+			return m, e
+		}
+		same := samePortableInventory(ctx, m.Trees[name], got)
+		got.close()
+		if !same {
 			return m, errCatalogue
 		}
 	}
+	again, e := currentManifestDigest(ctx, d)
+	if e != nil || again != digest {
+		return m, errCatalogue
+	}
 	return m, nil
 }
-
-// Reserve conservatively for allocated file blocks, directories, metadata,
-// and bounded export. Count aliases as full copies (overestimates space).
 func inventoryReservation(inv treeInventory) (int64, error) {
 	var total int64 = 64 << 20
-	for _, v := range inv.Entries {
+	e := inv.each(context.Background(), false, func(v inventoryEntry) error {
 		var e error
 		total, e = checkedArchiveBytes(total, v.Size, 8192)
-		if e != nil {
-			return 0, e
-		}
-	}
-	return total, nil
+		return e
+	})
+	return total, e
 }
 
 type backupContextReader struct {
@@ -396,6 +392,7 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 		return errOccupied
 	}
 	m := backupManifest{Version: 1, Kind: "v2", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
+	defer m.close()
 	if _, e = readArchiveConfig(r, cfg); e != nil {
 		return e
 	}
@@ -438,11 +435,11 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	if e != nil {
 		return e
 	}
-	manifestBytes, e := json.Marshal(m)
-	if e != nil || len(manifestBytes)+1 > 2*maxInventoryManifest {
-		return errBudget
+	manifestCount := &boundedCounter{limit: math.MaxInt64}
+	if e = writeBackupManifest(ctx, manifestCount, m); e != nil {
+		return e
 	}
-	need, e := checkedArchiveBytes(a, b, count.n, int64(len(manifestBytes)), 8192)
+	need, e := checkedArchiveBytes(a, b, count.n, manifestCount.n, 8192)
 	if e != nil {
 		return e
 	}
@@ -473,8 +470,11 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 		if e == nil {
 			var got treeInventory
 			got, e = inventoryTree(ctx, child)
-			if e == nil && !samePortableInventory(inv, got) {
-				e = errCatalogue
+			if e == nil {
+				if !samePortableInventory(ctx, inv, got) {
+					e = errCatalogue
+				}
+				got.close()
 			}
 		}
 		ce := child.Close()
@@ -487,7 +487,7 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 		return e
 	}
 
-	return privateOutput(d, backupManifestName, func(w io.Writer) error { _, e := w.Write(append(manifestBytes, '\n')); return e })
+	return privateOutput(d, backupManifestName, func(w io.Writer) error { return writeBackupManifest(ctx, w, m) })
 }
 
 // Admission covers the entire restore before either target is modified.
@@ -496,17 +496,13 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 // new database by max_page_count and allow a full journal plus growth room.
 func restoreSpaceBudget(m backupManifest, logicalBytes int64, logical bool) (config, media, rebuildLimit int64, err error) {
 	inv := m.Trees["config"]
-	var dbSize int64
-	for _, entry := range inv.Entries {
-		if entry.Path == catalogueName && entry.Kind == "file" {
-			dbSize = entry.Size
-		}
-	}
-	if dbSize <= 0 || logicalBytes <= 0 {
+	entry, ok, e := inv.entry(context.Background(), catalogueName)
+	if e != nil || !ok || entry.Kind != "file" || entry.Size <= 0 || logicalBytes <= 0 {
 		return 0, 0, 0, errBudget
 	}
+	dbSize := entry.Size
 	if logical {
-		inv.Entries = slices.DeleteFunc(slices.Clone(inv.Entries), func(v inventoryEntry) bool { return v.Path == catalogueName })
+		inv = inv.without(catalogueName)
 	}
 	config, err = inventoryReservation(inv)
 	if err != nil {
@@ -551,6 +547,7 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	if e != nil {
 		return e
 	}
+	defer m.close()
 	if !emptyDir(r.config) || !emptyDir(r.media) {
 		return errOccupied
 	}
@@ -598,12 +595,16 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			return e
 		}
 		inv, e := inventoryTree(ctx, src)
+		if e == nil && !samePortableInventory(ctx, m.Trees[name], inv) {
+			e = errCatalogue
+		}
 		if logical && name == "config" {
-			inv.Entries = slices.DeleteFunc(inv.Entries, func(v inventoryEntry) bool { return v.Path == catalogueName })
+			inv = inv.without(catalogueName)
 		}
 		if e == nil {
 			e = copyInventoryTree(ctx, src, root, inv, map[string]bool{archiveLock: true, archivePrivate: true, archivePrivate + "/" + archiveLock: true})
 		}
+		inv.close()
 		src.Close()
 		if e != nil {
 			return e
@@ -613,18 +614,15 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			return e
 		}
 		if name == "config" {
-			for i, v := range got.Entries {
-				if v.Path == restoreMarker {
-					got.Entries = append(got.Entries[:i], got.Entries[i+1:]...)
-					break
-				}
-			}
+			got = got.without(restoreMarker)
 		}
 		want := m.Trees[name]
 		if logical && name == "config" {
-			want.Entries = slices.DeleteFunc(slices.Clone(want.Entries), func(v inventoryEntry) bool { return v.Path == catalogueName })
+			want = want.without(catalogueName)
 		}
-		if !samePortableInventory(want, got) {
+		same := samePortableInventory(ctx, want, got)
+		got.close()
+		if !same {
 			return errCatalogue
 		}
 		if e = tripAcquisition(fault, "restore-copy-"+name); e != nil {
