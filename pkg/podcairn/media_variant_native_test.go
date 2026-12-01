@@ -17,6 +17,11 @@ func TestOriginalPublicationVariants(t *testing.T) {
 		args       []string
 		chain      bool
 	}{
+		{"g711-mulaw.wav", "audio/wav", []string{"-c:a", "pcm_mulaw", "-ar", "8000"}, false},
+		{"g711-alaw.wav", "audio/wav", []string{"-c:a", "pcm_alaw", "-ar", "8000"}, false},
+		{"ima-adpcm.wav", "audio/wav", []string{"-c:a", "adpcm_ima_wav"}, false},
+		{"ms-adpcm.wav", "audio/wav", []string{"-c:a", "adpcm_ms"}, false},
+		{"indexed-tags.m4a", "audio/mp4", []string{"-c:a", "aac", "-movflags", "use_metadata_tags", "-metadata", "description=Ordinary publisher notes", "-metadata", "show=Synthetic Show"}, false},
 		{"ordinary.aiff", "audio/aiff", []string{"-c:a", "pcm_s16be"}, false},
 		{"ordinary.caf", "audio/x-caf", []string{"-c:a", "pcm_s16le"}, false},
 		{"ordinary-float.caf", "audio/x-caf", []string{"-c:a", "pcm_f32le"}, false},
@@ -63,6 +68,21 @@ func TestOriginalPublicationVariants(t *testing.T) {
 			if !bytes.Equal(decodedPCM(t, input), decodedPCM(t, out)) {
 				t.Fatal("decoded PCM changed")
 			}
+			g := newRSSNativeTLS(t, r)
+			g.action(t, "/distribution", "enable", "", 303)
+			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+			g.action(t, path, "enable", "", 303)
+			cred := g.action(t, path, "create", "", 200)
+			g.feed(t, testPodcastID, cred, 1)
+			code, _, delivered := g.exchange(t, "GET", "/archive/"+testPodcastID+"/media/"+j.id, cred, nil, nil)
+			if code != 200 || !bytes.Equal(raw, delivered) {
+				t.Fatalf("RSS publication: %d", code)
+			}
+			catMust(t, os.Remove(out))
+			preview, e := previewRepair(ctx, r, testPodcastID, j.id, "", "missing-exact", "upstream", localRepairAuthority(), client, qualifiedRepairExchange, nil)
+			catMust(t, e)
+			catMust(t, confirmExactRepair(ctx, r, testPodcastID, j.id, preview.Transaction, preview.Token, preview.Mode, qualifiedRepairExchange, nil))
+			repairBytes(t, out, raw)
 		})
 	}
 }
@@ -144,7 +164,20 @@ func TestNativeHEAACPublication(t *testing.T) {
 			catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(item)))
 			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 			catMust(t, e)
-			catMust(t, ingestCatalogueEpisode(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) { return syntheticResponse(req, raw, "audio/mp4"), nil }), j))
+			if e := ingestCatalogueEpisode(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) { return syntheticResponse(req, raw, "audio/mp4"), nil }), j); e != nil {
+				// This input is exclusively the independently generated sine
+				// fixture; log only its codec and timing information.
+				t.Logf("independent stream: %s", mediaTool(t, "ffprobe", "-v", "error", "-show_entries", "stream=codec_name,profile,sample_rate,channels,time_base,duration_ts,extradata", "-show_data", "-of", "json", input))
+				for _, kind := range []string{"esds", "stts", "mdhd", "mp4a", "elst"} {
+					if at := bytes.Index(raw, []byte(kind)); at >= 4 && at+4 <= len(raw) {
+						n := int(mp4U32(raw[at-4:]))
+						if n >= 8 && n <= 512 && at-4+n <= len(raw) {
+							t.Logf("%s: %x", kind, raw[at-4:at-4+n])
+						}
+					}
+				}
+				t.Fatal(e)
+			}
 			v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
 			catMust(t, e)
 			if v.protected {

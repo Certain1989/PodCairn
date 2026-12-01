@@ -372,7 +372,7 @@ func (p *mp4Inspector) handler(b []byte, metadata bool) (string, error) {
 	}
 	kind := string(b[8:12])
 	if metadata {
-		if kind != "mdir" || string(b[12:16]) != "appl" || !mp4Zero(b[16:24]) {
+		if (kind != "mdir" || string(b[12:16]) != "appl" || !mp4Zero(b[16:24])) && (kind != "mdta" || !mp4Zero(b[12:24])) {
 			return "", errMediaHeld
 		}
 	} else if !mp4Zero(b[12:24]) || kind != "soun" && kind != "text" {
@@ -650,13 +650,14 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 			config, ok := mp4AAC(c.data)
 			// ISO sample entries may use the conventional two-channel
 			// placeholder for AAC; the ASC defines the actual channels.
-			if a.kind != "mp4a" || !ok || (config.rate != t.scale && config.coreRate != t.scale) || (entryRate>>16 != config.rate && entryRate>>16 != config.coreRate) || entryChannels != config.channels && entryChannels != 2 || entryDepth != 16 {
+			if a.kind != "mp4a" || !ok || !config.validClock(t.scale) || !config.validClock(entryRate>>16) || entryChannels != config.channels && entryChannels != 2 || entryDepth != 16 {
 				return errMediaHeld
 			}
-			t.codec, t.frameLimit = "aac", config.frames
-			if t.scale == config.coreRate && config.rate != config.coreRate {
-				t.frameLimit /= 2
-			}
+			// An implicitly signalled SBR stream can carry only the AAC-LC
+			// core ASC (e.g. after ADTS remux), with the track clock at the
+			// doubled output rate. Validate frame duration in track ticks;
+			// the ASC alone is not proof of the decoded profile.
+			t.codec, t.frameLimit = "aac", uint32((uint64(config.frames)*uint64(t.scale)+uint64(config.rate)-1)/uint64(config.rate))
 		case "alac":
 			if a.kind != "alac" || len(c.data) != 28 || !mp4Full(c.data, 0) {
 				return errMediaHeld
@@ -703,7 +704,15 @@ func mp4Descriptor(b []byte, tag byte) (data, rest []byte, ok bool) {
 	return nil, nil, false
 }
 
-type aacConfiguration struct{ rate, channels, frames, coreRate uint32 }
+type aacConfiguration struct {
+	rate, channels, frames, coreRate uint32
+	implicit                         bool
+}
+
+func (c aacConfiguration) validClock(rate uint32) bool {
+	return rate == c.rate || rate == c.coreRate || c.implicit && rate == 2*c.coreRate
+}
+
 type aacBits struct {
 	b   []byte
 	pos int
@@ -773,6 +782,9 @@ func mp4AAC(b []byte) (aacConfiguration, bool) {
 	}
 	if r.take(1) != 0 || r.take(1) != 0 {
 		return config, false
+	}
+	if !sbr && r.left() <= 7 {
+		config.implicit = true
 	}
 	if !sbr && r.left() > 7 {
 		if r.take(11) != 0x2b7 || r.take(5) != 5 {
@@ -844,6 +856,8 @@ func (p *mp4Inspector) metadata(b []byte) error {
 		return e
 	}
 	seen := map[string]bool{}
+	var handler string
+	var keys, items []byte
 	for _, a := range boxes {
 		if seen[a.kind] {
 			return errMediaHeld
@@ -851,15 +865,16 @@ func (p *mp4Inspector) metadata(b []byte) error {
 		seen[a.kind] = true
 		switch a.kind {
 		case "hdlr":
-			if _, e := p.handler(a.data, true); e != nil {
+			handler, e = p.handler(a.data, true)
+			if e != nil {
 				return e
 			}
 		case "ilst":
-			if e := p.items(a.data); e != nil {
-				return e
-			}
+			items = a.data
+		case "keys":
+			keys = a.data
 		case "free":
-			if !mp4Zero(a.data) {
+			if !mp4Zero(a.data) && !p.meta.meta.retentionOnly {
 				return errMediaHeld
 			}
 		default:
@@ -869,7 +884,16 @@ func (p *mp4Inspector) metadata(b []byte) error {
 	if !seen["hdlr"] || !seen["ilst"] {
 		return errMediaHeld
 	}
-	return nil
+	if handler == "mdta" {
+		if !seen["keys"] {
+			return errMediaHeld
+		}
+		return p.indexedMetadata(keys, items)
+	}
+	if seen["keys"] {
+		return errMediaHeld
+	}
+	return p.items(items)
 }
 func (p *mp4Inspector) items(b []byte) error {
 	items, e := p.boxes(b)

@@ -238,10 +238,10 @@ of an older normalized baseline, not ordinary acquisition.
 | Format | Inspected variants |
 | --- | --- |
 | MPEG audio | MP3 with bounded ID3v2.2/2.3/2.4, chapters and TOCs |
-| Audio-only MP4 | AAC/ALAC, self-contained fragmented audio, bounded chapter structures |
+| Audio-only MP4 | AAC/ALAC, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata |
 | FLAC | Native FLAC, Vorbis comments, pictures and bounded CUESHEET |
 | Ogg | Vorbis/Opus, supported multichannel mappings and sequential same-codec chains |
-| WAV | RIFF PCM and IEEE float |
+| WAV | RIFF PCM, IEEE float, G.711 and IMA/MS ADPCM |
 | Raw AAC | ADTS frames |
 | AIFF / AIFC | Bounded PCM, float and companded audio representations |
 | CAF | Bounded constant-packet PCM, float and companded audio representations |

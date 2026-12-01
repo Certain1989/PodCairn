@@ -9,8 +9,120 @@ import (
 	"os"
 )
 
-// Validate a complete RIFF/WAVE PCM or IEEE float stream. Unknown ancillary
-// chunks are retained only in protected storage, not exposed by default.
+// Validate a complete RIFF/WAVE stream, including ordinary companded and
+// block-compressed PCM variants. Unknown ancillary chunks are retained only
+// in protected storage, not exposed by default. Codec payload is not decoded.
+type wavFormat struct {
+	kind, channels, block, samples uint64
+	coefficients                   byte
+}
+
+func parseWAVFormat(d []byte) (wavFormat, error) {
+	var w wavFormat
+	if len(d) < 16 || len(d) > 1024 {
+		return w, errMediaHeld
+	}
+	u16 := func(i int) uint64 { return uint64(binary.LittleEndian.Uint16(d[i:])) }
+	w.kind, w.channels, w.block = u16(0), u16(2), u16(12)
+	rate, byteRate, bits := uint64(binary.LittleEndian.Uint32(d[4:])), uint64(binary.LittleEndian.Uint32(d[8:])), u16(14)
+	if w.channels == 0 || w.channels > 64 || rate == 0 || rate > 768000 || w.block == 0 || byteRate == 0 || bits == 0 || bits > 64 {
+		return w, errMediaHeld
+	}
+	if len(d) != 16 && (len(d) < 18 || u16(16) != uint64(len(d)-18)) {
+		return w, errMediaHeld
+	}
+	if w.kind == 0xfffe {
+		if len(d) != 40 || !bytes.Equal(d[26:], []byte{0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}) || u16(18) == 0 || u16(18) > bits {
+			return w, errMediaHeld
+		}
+		w.kind = u16(24)
+		// Extensible PCM/float has valid-bits and channel-mask fields, not
+		// the codec-specific compressed extensions parsed below.
+		if w.kind != 1 && w.kind != 3 {
+			return w, errMediaHeld
+		}
+	} else if w.kind == 1 || w.kind == 3 || w.kind == 6 || w.kind == 7 {
+		if len(d) != 16 && len(d) != 18 {
+			return w, errMediaHeld
+		}
+	}
+	switch w.kind {
+	case 1, 3:
+		if bits%8 != 0 || w.block != w.channels*(bits/8) || byteRate != rate*w.block || w.kind == 3 && bits != 32 && bits != 64 {
+			return w, errMediaHeld
+		}
+		w.samples = 1
+	case 6, 7: // G.711 A-law and mu-law
+		if bits != 8 || w.block != w.channels || byteRate != rate*w.block {
+			return w, errMediaHeld
+		}
+		w.samples = 1
+	case 0x11: // Microsoft IMA ADPCM (four bits per sample)
+		if bits != 4 || len(d) != 20 || w.channels > 8 || w.block <= 4*w.channels || (w.block-4*w.channels)%(4*w.channels) != 0 {
+			return w, errMediaHeld
+		}
+		w.samples = 1 + 2*(w.block-4*w.channels)/w.channels
+		if u16(18) != w.samples {
+			return w, errMediaHeld
+		}
+	case 2: // Microsoft ADPCM, with a bounded coefficient table
+		if bits != 4 || len(d) < 26 || w.channels > 2 || w.block <= 7*w.channels || 2*(w.block-7*w.channels)%w.channels != 0 {
+			return w, errMediaHeld
+		}
+		coeff := u16(20)
+		if coeff == 0 || coeff > 256 || uint64(len(d)) != 22+4*coeff {
+			return w, errMediaHeld
+		}
+		// Predictor is a byte: permit all 256 possible coefficient indices.
+		w.coefficients = byte(coeff - 1)
+		w.samples = 2 + 2*(w.block-7*w.channels)/w.channels
+		if u16(18) != w.samples {
+			return w, errMediaHeld
+		}
+	default:
+		return w, errMediaHeld
+	}
+	return w, nil
+}
+
+func (w wavFormat) checkBlocks(ctx context.Context, f *os.File, pos, n int64) error {
+	if n <= 0 || uint64(n)%w.block != 0 {
+		return errMediaHeld
+	}
+	if w.kind != 0x11 && w.kind != 2 {
+		return nil
+	}
+	width := 4 * w.channels
+	if w.kind == 2 {
+		width = 7 * w.channels
+	}
+	buf := make([]byte, width)
+	// Verify every block's independently interpretable predictor header.
+	// Read through a bounded buffer to avoid a syscall per small block.
+	r := bufio.NewReaderSize(io.NewSectionReader(f, pos, n), 64<<10)
+	for left := n; left > 0; left -= int64(w.block) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, e := io.ReadFull(r, buf); e != nil {
+			return errBodyRead
+		}
+		for i := uint64(0); i < w.channels; i++ {
+			if w.kind == 0x11 {
+				if buf[4*i+2] > 88 || buf[4*i+3] != 0 {
+					return errMediaHeld
+				}
+			} else if buf[i] > w.coefficients || binary.LittleEndian.Uint16(buf[w.channels+2*i:]) == 0 {
+				return errMediaHeld
+			}
+		}
+		if _, e := io.CopyN(io.Discard, r, int64(w.block-width)); e != nil {
+			return errBodyRead
+		}
+	}
+	return nil
+}
+
 func inspectWAV(ctx context.Context, f *os.File, size int64, m *PodcastMeta) error {
 	var head [12]byte
 	if size < 44 || size > maxEpisodeBytes {
@@ -22,8 +134,9 @@ func inspectWAV(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 	if string(head[:4]) != "RIFF" || string(head[8:]) != "WAVE" || int64(binary.LittleEndian.Uint32(head[4:]))+8 != size {
 		return errMediaHeld
 	}
-	var block uint16
-	var gotData bool
+	var w wavFormat
+	var gotData, gotFact bool
+	var fact, capacity uint64
 	p := passthroughMetadata{ctx: ctx, meta: m}
 	for pos, count := int64(12), 0; pos < size; count++ {
 		if ctx.Err() != nil {
@@ -43,43 +156,37 @@ func inspectWAV(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 		}
 		switch string(h[:4]) {
 		case "fmt ":
-			if block != 0 || gotData || n < 16 || n > 64 {
+			if w.block != 0 || gotData || n < 16 || n > 1024 {
 				return errMediaHeld
 			}
 			d := make([]byte, n)
 			if _, e := f.ReadAt(d, pos); e != nil {
 				return errBodyRead
 			}
-			kind := binary.LittleEndian.Uint16(d)
-			channels := binary.LittleEndian.Uint16(d[2:])
-			rate := binary.LittleEndian.Uint32(d[4:])
-			byteRate := binary.LittleEndian.Uint32(d[8:])
-			block = binary.LittleEndian.Uint16(d[12:])
-			bits := binary.LittleEndian.Uint16(d[14:])
-			if kind == 0xfffe {
-				if n != 40 || binary.LittleEndian.Uint16(d[16:]) != 22 || !bytes.Equal(d[26:], []byte{0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}) {
-					return errMediaHeld
-				}
-				kind = binary.LittleEndian.Uint16(d[24:])
-				valid := binary.LittleEndian.Uint16(d[18:])
-				if valid == 0 || valid > bits {
-					return errMediaHeld
-				}
-			} else if n != 16 && (n != 18 || binary.LittleEndian.Uint16(d[16:]) != 0) {
-				return errMediaHeld
-			}
-			if channels == 0 || channels > 64 || rate == 0 || rate > 768000 || bits == 0 || bits > 64 || bits%8 != 0 || uint32(block) != uint32(channels)*uint32(bits/8) || uint64(byteRate) != uint64(rate)*uint64(block) || (kind != 1 && kind != 3) || (kind == 3 && bits != 32 && bits != 64) {
-				return errMediaHeld
+			var e error
+			w, e = parseWAVFormat(d)
+			if e != nil {
+				return e
 			}
 		case "data":
-			if block == 0 || gotData || n == 0 || n%int64(block) != 0 {
+			if w.block == 0 || gotData {
 				return errMediaHeld
 			}
+			if e := w.checkBlocks(ctx, f, pos, n); e != nil {
+				return e
+			}
+			capacity = uint64(n) / w.block * w.samples
 			gotData = true
 		case "fact":
-			if n != 4 {
+			if gotFact || n != 4 {
 				return errMediaHeld
 			}
+			var b [4]byte
+			if _, e := f.ReadAt(b[:], pos); e != nil {
+				return errBodyRead
+			}
+			fact = uint64(binary.LittleEndian.Uint32(b[:]))
+			gotFact = true
 		case "LIST":
 			if n < 4 || n > maxTagBytes {
 				return errMediaHeld
@@ -107,7 +214,9 @@ func inspectWAV(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 		}
 		pos += n + n%2
 	}
-	if !gotData {
+	// fact can trim the final compressed block; it must not claim samples
+	// outside the available complete block envelope.
+	if !gotData || gotFact && (fact == 0 || fact > capacity || capacity-fact >= w.samples) {
 		return errMediaHeld
 	}
 	return ctx.Err()
