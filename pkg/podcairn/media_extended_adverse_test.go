@@ -3,6 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,6 +17,9 @@ func TestExtendedMediaRejectsMalformedOriginals(t *testing.T) {
 		mutate func([]byte) []byte
 	}{
 		{"truncated-rf64.wav", []string{"-c:a", "pcm_s16le", "-rf64", "always"}, func(b []byte) []byte { return b[:len(b)-1] }},
+		{"truncated.w64", []string{"-c:a", "pcm_s16le", "-f", "w64"}, func(b []byte) []byte { return b[:len(b)-1] }},
+		{"oversized-chunk.w64", []string{"-c:a", "pcm_s16le", "-f", "w64"}, func(b []byte) []byte { binary.LittleEndian.PutUint64(b[56:64], ^uint64(0)); return b }},
+		{"wrong-guid.w64", []string{"-c:a", "pcm_s16le", "-f", "w64"}, func(b []byte) []byte { b[31] ^= 1; return b }},
 		{"corrupt.tta", []string{"-c:a", "tta"}, func(b []byte) []byte {
 			// Damage encoded frame bytes, not just an optional metadata tag.
 			b[100] ^= 1

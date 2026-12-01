@@ -110,7 +110,7 @@ func declaredMediaType(h http.Header) (mediaFamily, error) {
 		return mediaSpeex, nil
 	case "audio/vorbis":
 		return mediaVorbis, nil
-	case "audio/wav", "audio/wave", "audio/x-wav", "audio/vnd.wave":
+	case "audio/wav", "audio/wave", "audio/x-wav", "audio/vnd.wave", "audio/w64", "audio/x-w64", "audio/x-wave64":
 		return mediaWAV, nil
 	case "audio/aac", "audio/aacp", "audio/x-aac":
 		return mediaAAC, nil
@@ -176,8 +176,8 @@ func mediaForFormat(format string) qualifiedMedia {
 		return qualifiedMedia{family: mediaSpeex, extension: ".spx", format: "spx", tagStatus: "passthrough"}
 	case "opus":
 		return qualifiedMedia{family: mediaOpus, extension: ".opus", format: "opus", tagStatus: "passthrough"}
-	case "wav":
-		return qualifiedMedia{family: mediaWAV, extension: ".wav", format: "wav", tagStatus: "passthrough"}
+	case "wav", "w64":
+		return qualifiedMedia{family: mediaWAV, extension: "." + format, format: format, tagStatus: "passthrough"}
 	case "aac":
 		return qualifiedMedia{family: mediaAAC, extension: ".aac", format: "aac", tagStatus: "passthrough"}
 	case "amr":
@@ -298,6 +298,14 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			ext = hint
 		}
 		q = mediaForFormat(strings.TrimPrefix(ext, "."))
+	case n >= 12 && string(h[:12]) == wave64RIFF[:12]:
+		if !compatibleDeclaration(declared, mediaWAV) {
+			return q, errMediaType
+		}
+		if e := inspectWave64(ctx, src, size, &j.meta); e != nil {
+			return q, e
+		}
+		q = mediaForFormat("w64")
 	case n >= 12 && (string(h[:4]) == "RIFF" || string(h[:4]) == "RF64" || string(h[:4]) == "BW64") && string(h[8:12]) == "WAVE":
 		if !compatibleDeclaration(declared, mediaWAV) {
 			return q, errMediaType

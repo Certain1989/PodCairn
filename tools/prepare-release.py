@@ -16,7 +16,7 @@ import zipfile
 REPO = "Certain1989/PodCairn"
 REPO_ID = 1476064868
 WORKFLOW = ".github/workflows/validate.yaml"
-RACE_JOBS = {f"race ({i})" for i in range(8)}
+RACE_JOBS = {f"race ({i})" for i in range(16)}
 JOBS = {"source-check", "check", "candidate", *RACE_JOBS,
         *(f"{kind} ({runner}, {arch})" for kind in ("qualification", "image-smoke")
           for runner, arch in (("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")))}

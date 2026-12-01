@@ -241,7 +241,7 @@ of an older normalized baseline, not ordinary acquisition.
 | Audio-only MP4 | AAC/ALAC, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata; 3GP/3G2 AAC and single-channel AMR/AMR-WB samples in ordinary and self-contained fragmented files |
 | FLAC | Native FLAC, Vorbis comments, pictures and bounded CUESHEET |
 | Ogg | Vorbis/Opus/FLAC, Speex narrowband/wideband/ultrawideband and mono/stereo framing, supported multichannel mappings and sequential same-codec chains |
-| WAV | RIFF, RF64/BW64 PCM, IEEE float, G.711 and IMA/MS ADPCM |
+| WAV | RIFF, RF64/BW64 PCM, IEEE float, G.711 and IMA/MS ADPCM; Wave64 PCM and float |
 | Raw AAC | ADTS frames |
 | Raw AMR / AMR-WB | Single-channel file storage frames, including ordinary speech modes |
 | AIFF / AIFC | Bounded PCM, float and companded audio representations |

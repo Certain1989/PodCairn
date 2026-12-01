@@ -121,7 +121,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,7 +140,7 @@ jobs:
       - name: Run complete race-test shard
         env:
           SHARD: ${{ matrix.shard }}
-        run: GOPROXY=off python3 -B tools/race-shard.py "$SHARD" 8
+        run: GOPROXY=off python3 -B tools/race-shard.py "$SHARD" 16
 
   # Keep the existing source qualification gate name; no shard is optional.
   check:

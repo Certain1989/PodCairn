@@ -357,6 +357,8 @@ func rssMIME(format string) string {
 		return "audio/flac"
 	case "wav":
 		return "audio/wav"
+	case "w64":
+		return "audio/x-w64"
 	case "aac":
 		return "audio/aac"
 	case "amr":

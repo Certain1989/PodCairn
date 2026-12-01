@@ -215,18 +215,23 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	catMust(t, e)
 	wait := func(want int) {
 		t.Helper()
-		deadline := time.Now().Add(15 * time.Second)
+		// Race instrumentation and slower runners increase catalogue and
+		// filesystem work. Keep a bounded test-only completion deadline;
+		// this does not change any scheduler or publication timeout.
+		deadline := time.Now().Add(90 * time.Second)
+		var n, intents, covers int
+		var lastErr error
 		for time.Now().Before(deadline) {
-			var n, intents, covers int
 			e := r.catalogue.read(ctx, func(c *sql.Conn) error {
 				return c.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM episodes WHERE phase='archived'),(SELECT count(*) FROM intents),(SELECT count(*) FROM artwork_evidence)`).Scan(&n, &intents, &covers)
 			})
+			lastErr = e
 			if e == nil && n == want && intents == 0 && covers == 1 {
 				return
 			}
 			time.Sleep(25 * time.Millisecond)
 		}
-		t.Fatalf("native scheduler did not archive %d playable fixtures", want)
+		t.Fatalf("native scheduler: archived=%d/%d intents=%d covers=%d last read=%v", n, want, intents, covers, lastErr)
 	}
 	wait(len(fixtures) - 1)
 	ids, e := catalogueIDs(ctx, r.catalogue)
