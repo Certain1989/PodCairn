@@ -217,7 +217,7 @@ func createAcquisitionStageWithFault(ctx context.Context, r *archiveRoots, id st
 
 func claimStem(s string) string { return foldName(strings.TrimSuffix(s, filepath.Ext(s))) }
 
-// Scan bounded directory inventory. Exact existing final is allowed only for
+// Scan directory inventory in bounded pages. Exact existing final is allowed only for
 // reconciliation, never for a new link; case/stem aliases always hold.
 func checkFinalNames(ctx context.Context, dir *os.File, name string, allowExact bool) error {
 	if !safeComponent(name) {
@@ -228,16 +228,11 @@ func checkFinalNames(ctx context.Context, dir *os.File, name string, allowExact 
 		return e
 	}
 	defer d.Close()
-	scanned := 0
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if scanned >= maxDirectoryEntries {
-			return errBudget
-		}
-		es, e := d.ReadDir(min(256, maxDirectoryEntries-scanned))
-		scanned += len(es)
+		es, e := d.ReadDir(256)
 		for _, x := range es {
 			n := x.Name()
 			if allowExact && n == name {

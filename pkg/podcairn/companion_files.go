@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"image"
 	"image/jpeg"
 	"io"
 	"log/slog"
@@ -86,25 +85,9 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 			return nil, inspectWebPStillReader(ctx, f.file, f.size)
 		}
 	}
-	reader := func() io.Reader { return backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)} }
-	cfg, kind, e := image.DecodeConfig(reader())
-	if e != nil || (kind != "jpeg" && kind != "png") || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 || int64(cfg.Width)*int64(cfg.Height) > 16_000_000 {
-		return nil, errCover
-	}
-	suffix := []byte{0xff, 0xd9}
-	if kind == "png" {
-		suffix = []byte{0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82}
-	}
-	end := make([]byte, len(suffix))
-	if f.size < int64(len(end)) {
-		return nil, errCover
-	}
-	if _, e = f.file.ReadAt(end, f.size-int64(len(end))); e != nil || !bytes.Equal(end, suffix) {
-		return nil, errCover
-	}
-	im, actual, e := image.Decode(reader())
-	if e != nil || actual != kind || im.Bounds().Dx() != cfg.Width || im.Bounds().Dy() != cfg.Height {
-		return nil, errCover
+	im, e := decodeCoverReader(ctx, f.file, f.size)
+	if e != nil {
+		return nil, e
 	}
 	if !render {
 		return nil, ctx.Err()

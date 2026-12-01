@@ -125,8 +125,9 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 	// complete response instead of perpetuating the now ambiguous validator.
 	if c.version >= 11 && a.kind == "transcript" {
 		header := resp.Header.Get("Content-Type")
-		_, params, _ := mime.ParseMediaType(header)
-		if params["charset"] != "" {
+		// A type-only header may also change the recorded interpretation.
+		// An omitted header says nothing about the previous representation.
+		if header != "" {
 			proposed, he := transcriptResponseMIME(a.mime, header)
 			var stored string
 			if e := c.read(ctx, func(q *sql.Conn) error {
@@ -134,7 +135,21 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 			}); e != nil {
 				return e
 			}
-			if he != nil || proposed != stored {
+			changed := proposed != stored
+			if _, params, e := mime.ParseMediaType(header); e == nil && params["charset"] == "" {
+				previous := stored
+				if previous == "" {
+					previous = a.mime
+				}
+				next := proposed
+				if next == "" {
+					next = a.mime
+				}
+				pt, _, _ := mime.ParseMediaType(previous)
+				nt, _, _ := mime.ParseMediaType(next)
+				changed = !equivalentTranscriptMIME(pt, nt)
+			}
+			if he != nil || changed {
 				if e := c.write(ctx, func(tx *sql.Tx) error {
 					return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET etag='',last_modified='' WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, a.id, a.source, a.generation, a.current))
 				}); e != nil {

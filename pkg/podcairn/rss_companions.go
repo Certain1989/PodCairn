@@ -217,10 +217,24 @@ const rssNotePreviewBytes = 512
 const rssCompanionProofLimit = 2 * maxRSSCompanionRefs
 
 func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, a companionRSSRef, meta *PodcastMeta, contextKey string) (companionProof, error) {
-	if len(a.inlineBody) != 0 && !a.file {
-		// These bytes came from the same eligible, integrity-filtered row in a
-		// bounded page. Always compare the body before using cached evidence.
-		if catalogueDigest(a.inlineBody) != a.hash {
+	if !a.file {
+		// The recorded digest is a baseline, not evidence that the current
+		// BLOB still matches it. Small plain transcripts already carry their
+		// bytes in the selected page. Read other bodies individually, bounded
+		// by the existing per-original storage limit, before reusing a proof.
+		body := a.inlineBody
+		if len(body) == 0 {
+			e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, `SELECT CASE WHEN length(a.body) BETWEEN 1 AND ? THEN a.body END FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.sha256=? AND a.state='retained' AND `+companionIntegritySQL(d.roots.catalogue.version, "a"), maxCompanionBytes, a.id, podcast, a.hash).Scan(&body)
+			})
+			if errors.Is(e, sql.ErrNoRows) {
+				return companionProof{}, nil
+			}
+			if e != nil {
+				return companionProof{}, e
+			}
+		}
+		if len(body) == 0 || catalogueDigest(body) != a.hash {
 			return companionProof{}, nil
 		}
 	}

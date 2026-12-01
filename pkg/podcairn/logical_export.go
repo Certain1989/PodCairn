@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 )
 
@@ -82,7 +83,6 @@ func logicalColumns(ctx context.Context, q catalogueQuery, table string) ([]logi
 	return cols, rows.Err()
 }
 
-const maxLogicalRows int64 = 2000000
 const maxLogicalRecord = 16 << 20
 
 func exportLogical(ctx context.Context, c *catalogue, w io.Writer) error {
@@ -126,7 +126,7 @@ func exportLogicalRows(ctx context.Context, conn catalogueQuery, w io.Writer, ta
 			return 0, e
 		}
 		for rows.Next() {
-			if ctx.Err() != nil || count >= maxLogicalRows {
+			if ctx.Err() != nil || count == math.MaxInt64 {
 				rows.Close()
 				return 0, errBudget
 			}
@@ -239,7 +239,7 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 				}
 				break
 			}
-			if rec.Kind != "row" || count >= maxLogicalRows || ctx.Err() != nil {
+			if rec.Kind != "row" || count == math.MaxInt64 || ctx.Err() != nil {
 				return errCatalogue
 			}
 			count++

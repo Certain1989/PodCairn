@@ -40,6 +40,9 @@ func TestEncodedCompanionTranscriptsNative(t *testing.T) {
 		{"bom-utf8", "text/plain", unicodeText, append([]byte{0xef, 0xbb, 0xbf}, []byte(unicodeText)...)},
 		{"latin", "text/plain; charset=iso-8859-1", latinText, encodedTranscriptFixture(t, latinText, "ISO-8859-1")},
 		{"windows", "text/plain; charset=windows-1252", windowsText, encodedTranscriptFixture(t, windowsText, "WINDOWS-1252")},
+		{"cyrillic", "text/plain; charset=windows-1251", "Обычная запись. Привет, мир.\n", encodedTranscriptFixture(t, "Обычная запись. Привет, мир.\n", "WINDOWS-1251")},
+		{"latin9", "text/plain; charset=iso-8859-15", "Grüße, € und œ.\n", encodedTranscriptFixture(t, "Grüße, € und œ.\n", "ISO-8859-15")},
+		{"japanese", "text/plain; charset=shift_jis", "普通の記録。世界。\n", encodedTranscriptFixture(t, "普通の記録。世界。\n", "SHIFT_JIS")},
 		{"subtitles", "application/x-subrip; charset=utf-16le", "1\n00:00:00,000 --> 00:00:01,000\n" + unicodeText, encodedTranscriptFixture(t, "1\n00:00:00,000 --> 00:00:01,000\n"+unicodeText, "UTF-16LE")},
 	}
 	var feed strings.Builder

@@ -912,24 +912,28 @@ func folderNamePresent(ctx context.Context, root *os.File, folder string) (bool,
 		return false, e
 	}
 	defer d.Close()
-	entries, e := d.ReadDir(maxDirectoryEntries + 1)
-	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
-		return false, errBudget
-	}
 	found := false
-	for _, entry := range entries {
+	for {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		if inventoryComparisonKey(entry.Name()) != foldName(folder) {
-			continue
+		entries, e := d.ReadDir(256)
+		for _, entry := range entries {
+			if inventoryComparisonKey(entry.Name()) != foldName(folder) {
+				continue
+			}
+			if entry.Name() != folder || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				return false, errUnsafePath
+			}
+			found = true
 		}
-		if entry.Name() != folder || !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+		if e == io.EOF {
+			return found, nil
+		}
+		if e != nil {
 			return false, errUnsafePath
 		}
-		found = true
 	}
-	return found, nil
 }
 
 func checkFolderName(ctx context.Context, root *os.File, folder string) error {

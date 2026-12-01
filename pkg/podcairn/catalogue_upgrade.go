@@ -24,6 +24,7 @@ const catalogueUpgradeBackupV9 = "catalogue-v8-to-v9"
 const catalogueUpgradeBackupV10 = "catalogue-v9-to-v10"
 const catalogueUpgradeBackupV11 = "catalogue-v10-to-v11"
 const catalogueUpgradeBackupV12 = "catalogue-v11-to-v12"
+const catalogueUpgradeBackupV13 = "catalogue-v12-to-v13"
 
 var (
 	errUpgradeBackup = errors.New("catalogue upgrade backup unavailable or unverified")
@@ -126,6 +127,8 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 		name = catalogueUpgradeBackupV11
 	} else if c.version == 11 {
 		name = catalogueUpgradeBackupV12
+	} else if c.version == 12 {
+		name = catalogueUpgradeBackupV13
 	}
 	d, e := upgradeBackupDir(backups, name)
 	if e != nil {
@@ -196,6 +199,8 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 			migration = catalogueMigrationV11
 		} else if from == 11 {
 			migration = catalogueMigrationV12
+		} else if from == 12 {
+			migration = catalogueMigrationV13
 		}
 		if e := upgradeCatalogueStep(ctx, r, migration); e != nil {
 			return e
@@ -520,9 +525,9 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 	if e := check(); e != nil {
 		return e
 	}
-	// v10 rebuilds companion tables; reserve the additional database growth
+	// v10 and v13 rebuild companion tables; reserve the additional database growth
 	// separately from the normal transaction rollback-journal reservation.
-	if from == 9 {
+	if from == 9 || from == 12 {
 		st, e := r.catalogue.file.Stat()
 		if e != nil || st.Size() < 0 || st.Size() > 1<<40 {
 			return errUpgradeBackup

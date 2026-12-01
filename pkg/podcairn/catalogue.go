@@ -57,7 +57,10 @@ var catalogueMigrationV11 string
 //go:embed catalogue_v12.sql
 var catalogueMigrationV12 string
 
-const catalogueVersion = 12
+//go:embed catalogue_v13.sql
+var catalogueMigrationV13 string
+
+const catalogueVersion = 13
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
@@ -275,6 +278,9 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 		}
 		if err == nil && version >= 12 {
 			_, err = tx.ExecContext(ctx, catalogueMigrationV12)
+		}
+		if err == nil && version >= 13 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV13)
 		}
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
@@ -651,6 +657,11 @@ func buildExpectedSchemaDigest(ctx context.Context, version int) (string, error)
 			return "", errCatalogue
 		}
 	}
+	if version >= 13 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV13); err != nil {
+			return "", errCatalogue
+		}
+	}
 	return schemaDigest(ctx, db)
 }
 
@@ -693,6 +704,22 @@ func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID 
 	}
 	if err := checkCatalogueInvariants(ctx, conn); err != nil {
 		return err
+	}
+	if version >= 13 {
+		rows, e := conn.QueryContext(ctx, `SELECT mime FROM companion_representation_mimes UNION SELECT mime FROM companion_intent_mimes`)
+		if e != nil {
+			return errCatalogue
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var typ string
+			if e = rows.Scan(&typ); e != nil || !validTranscriptRepresentation(typ) {
+				return errCatalogue
+			}
+		}
+		if rows.Err() != nil || rows.Close() != nil {
+			return errCatalogue
+		}
 	}
 	if full && version >= 4 {
 		query := `SELECT body,sha256 FROM companion_assets WHERE state='retained'`

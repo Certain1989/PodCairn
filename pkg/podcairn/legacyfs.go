@@ -446,13 +446,11 @@ func (s *legacyStage) occupiedContext(ctx context.Context, name string) bool {
 		return true
 	}
 	defer dup.Close()
-	scanned := 0
 	for {
-		if ctx.Err() != nil || scanned >= maxDirectoryEntries {
+		if ctx.Err() != nil {
 			return true
 		}
-		es, e := dup.ReadDir(min(256, maxDirectoryEntries-scanned))
-		scanned += len(es)
+		es, e := dup.ReadDir(256)
 		for _, entry := range es {
 			if foldName(entry.Name()) == foldName(name) || (filepath.Ext(name) == ".mp3" && foldName(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))) == foldName(strings.TrimSuffix(name, filepath.Ext(name)))) {
 				return true
