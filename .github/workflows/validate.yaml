@@ -50,6 +50,7 @@ jobs:
       - name: Required independent media decoder checks
         env:
           PODCAIRN_REQUIRE_MEDIA_TOOLS: '1'
+          PODCAIRN_REQUIRE_HEAAC_ENCODER: '1'
         run: |
           set -euo pipefail
           # Test-only tools from the runner's signed Ubuntu package sources.
@@ -59,12 +60,14 @@ jobs:
           test -n "$candidate" && test "$candidate" != '(none)'
           flac_candidate=$(apt-cache policy flac | awk '/Candidate:/ {print $2; exit}')
           test -n "$flac_candidate" && test "$flac_candidate" != '(none)'
-          sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate" "flac=$flac_candidate"
-          dpkg-query -W ffmpeg flac
+          fdk_candidate=$(apt-cache policy fdkaac | awk '/Candidate:/ {print $2; exit}')
+          test -n "$fdk_candidate" && test "$fdk_candidate" != '(none)'
+          sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate" "flac=$flac_candidate" "fdkaac=$fdk_candidate"
+          dpkg-query -W ffmpeg flac fdkaac libfdk-aac2
           ffmpeg -version
           ffprobe -version
-          sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)" "$(command -v metaflac)"
-          GOPROXY=off go test -count=1 -v -timeout=600s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles|TestPublisherMetadataNative|TestRSSLongGenericProofProgress|TestOriginalPublicationAndProtectedRetention|TestOrdinaryEmbeddedArtworkNative|TestOriginalPublicationVariants|TestProtectedOriginalAndCompanionBackupDeletion|TestCompanionAssetsNative|TestNativeFLACCueSheet|TestUniqueAudioAlternateEnclosure|TestLegacyNormalizedRepairOriginalReplacement|TestProtectedPromotionRecovery|TestProtectedPromotionPausedCollisionAndRestrictedContext|TestAlternateAudioFallbackNative|TestRSSOriginalProofContextChanges|TestLargePublisherNotesAcceptedSnapshot)$' ./pkg/podcairn
+          sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)" "$(command -v metaflac)" "$(command -v fdkaac)"
+          GOPROXY=off go test -count=1 -v -timeout=600s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles|TestPublisherMetadataNative|TestRSSLongGenericProofProgress|TestOriginalPublicationAndProtectedRetention|TestOrdinaryEmbeddedArtworkNative|TestOriginalPublicationVariants|TestProtectedOriginalAndCompanionBackupDeletion|TestCompanionAssetsNative|TestNativeFLACCueSheet|TestUniqueAudioAlternateEnclosure|TestLegacyNormalizedRepairOriginalReplacement|TestProtectedPromotionRecovery|TestProtectedPromotionPausedCollisionAndRestrictedContext|TestAlternateAudioFallbackNative|TestRSSOriginalProofContextChanges|TestLargePublisherNotesAcceptedSnapshot|TestNativeHEAACPublication)$' ./pkg/podcairn
       - name: Real browser management forms
         run: |
           set -euo pipefail
