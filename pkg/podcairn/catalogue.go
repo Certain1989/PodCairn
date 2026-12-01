@@ -561,7 +561,28 @@ func schemaDigest(ctx context.Context, q catalogueQuery) (string, error) {
 // Compare the actual schema with the executable migration, not a hash stored
 // in the potentially corrupt DB. This also detects missing triggers/indexes.
 func supportedCatalogueVersion(version int) bool { return version >= 2 && version <= catalogueVersion }
+
+// Only the expected schema, built from embedded executable migrations, is
+// immutable. Cache successful results per version for the process lifetime;
+// every actual catalogue still gets a fresh schema and integrity check.
+var expectedSchemaDigests sync.Map
+
 func expectedSchemaDigest(ctx context.Context, version int) (string, error) {
+	if ctx.Err() != nil || !supportedCatalogueVersion(version) {
+		return "", errCatalogue
+	}
+	if cached, ok := expectedSchemaDigests.Load(version); ok {
+		return cached.(string), nil
+	}
+	digest, err := buildExpectedSchemaDigest(ctx, version)
+	if err != nil || ctx.Err() != nil {
+		return "", errCatalogue
+	}
+	expectedSchemaDigests.Store(version, digest)
+	return digest, nil
+}
+
+func buildExpectedSchemaDigest(ctx context.Context, version int) (string, error) {
 	if !supportedCatalogueVersion(version) {
 		return "", errCatalogue
 	}

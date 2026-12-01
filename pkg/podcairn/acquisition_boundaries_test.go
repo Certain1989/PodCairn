@@ -76,89 +76,93 @@ func TestPrepublicationKillHelper(t *testing.T) {
 	})
 	t.Fatalf("kill point was not reached: %v", e)
 }
-func TestAcquisitionPrepublicationFaultAndKill(t *testing.T) {
+func TestAcquisitionPrepublicationFault(t *testing.T) {
+	testAcquisitionPrepublicationBoundary(t, false)
+}
+func TestAcquisitionPrepublicationKill(t *testing.T) { testAcquisitionPrepublicationBoundary(t, true) }
+
+func testAcquisitionPrepublicationBoundary(t *testing.T, kill bool) {
+	t.Helper()
 	for _, step := range prepublicationBoundaries {
-		for _, kill := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/kill=%t", step, kill), func(t *testing.T) {
-				ctx := context.Background()
-				r, config, media := syntheticArchive(t)
-				raw := nativeIngestFixture(t, r, media, 1)
-				old := filepath.Join(media, "Example", "retained.mp3")
-				before, e := os.Stat(old)
+		t.Run(fmt.Sprintf("%s/kill=%t", step, kill), func(t *testing.T) {
+			ctx := context.Background()
+			r, config, media := syntheticArchive(t)
+			raw := nativeIngestFixture(t, r, media, 1)
+			old := filepath.Join(media, "Example", "retained.mp3")
+			before, e := os.Stat(old)
+			catMust(t, e)
+			if kill {
+				catMust(t, r.Close())
+				cmd := exec.Command(os.Args[0], "-test.run=^TestPrepublicationKillHelper$")
+				cmd.Env = append(os.Environ(), "PODCAIRN_TEST_PREPUBLICATION=1", "PODCAIRN_TEST_CONFIG="+config, "PODCAIRN_TEST_MEDIA="+media, "PODCAIRN_TEST_STEP="+step)
+				output, e := cmd.CombinedOutput()
+				var exit *exec.ExitError
+				if !errors.As(e, &exit) || !exit.Sys().(syscall.WaitStatus).Signaled() || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+					t.Fatalf("child not killed: %v %s", e, output)
+				}
+			} else {
+				hit := false
+				e = runIngestBoundary(ctx, r, raw, func(s string) error {
+					if s == step {
+						hit = true
+						return errors.New("synthetic boundary stop")
+					}
+					return nil
+				})
+				if !hit || e == nil {
+					t.Fatal("boundary not interrupted", e)
+				}
+				catMust(t, r.Close())
+			}
+			for range 2 {
+				rest, e := acquireArchiveRoots(ctx, config, media, false)
 				catMust(t, e)
-				if kill {
-					catMust(t, r.Close())
-					cmd := exec.Command(os.Args[0], "-test.run=^TestPrepublicationKillHelper$")
-					cmd.Env = append(os.Environ(), "PODCAIRN_TEST_PREPUBLICATION=1", "PODCAIRN_TEST_CONFIG="+config, "PODCAIRN_TEST_MEDIA="+media, "PODCAIRN_TEST_STEP="+step)
-					output, e := cmd.CombinedOutput()
-					var exit *exec.ExitError
-					if !errors.As(e, &exit) || !exit.Sys().(syscall.WaitStatus).Signaled() || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-						t.Fatalf("child not killed: %v %s", e, output)
+				catMust(t, recoverAcquisitions(ctx, rest))
+				var phase, hash, name string
+				catMust(t, rest.catalogue.read(ctx, func(c *sql.Conn) error {
+					return c.QueryRowContext(ctx, `SELECT e.phase,coalesce(e.final_sha256,''),coalesce(pc.exact_name,'') FROM episodes e LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id`).Scan(&phase, &hash, &name)
+				}))
+				want := "pending"
+				switch step {
+				case "after-raw-create", "before-raw-record-commit", "after-stage-create", "before-stage-record-commit":
+					want = "held"
+				case "after-prepared-commit":
+					want = "archived"
+				}
+				if phase != want {
+					t.Fatalf("phase %q want %q", phase, want)
+				}
+				entries, e := os.ReadDir(filepath.Join(media, "Example"))
+				catMust(t, e)
+				if want == "archived" {
+					if len(entries) != 2 || name == "" {
+						t.Fatal("missing single publication")
 					}
+					data, e := os.ReadFile(filepath.Join(media, "Example", name))
+					catMust(t, e)
+					if hash != catalogueDigest(data) || !bytes.Equal(data, raw) {
+						t.Fatal("invalid final digest")
+					}
+				} else if len(entries) != 1 || hash != "" {
+					t.Fatal("unprepared publication")
+				}
+				if want == "held" {
+					catalogueCount(t, rest.catalogue, "intents", 1)
+					catalogueCount(t, rest.catalogue, "staging_holds", 1)
 				} else {
-					hit := false
-					e = runIngestBoundary(ctx, r, raw, func(s string) error {
-						if s == step {
-							hit = true
-							return errors.New("synthetic boundary stop")
-						}
-						return nil
-					})
-					if !hit || e == nil {
-						t.Fatal("boundary not interrupted", e)
-					}
-					catMust(t, r.Close())
+					catalogueCount(t, rest.catalogue, "intents", 0)
+					catalogueCount(t, rest.catalogue, "staging_holds", 0)
 				}
-				for range 2 {
-					rest, e := acquireArchiveRoots(ctx, config, media, false)
-					catMust(t, e)
-					catMust(t, recoverAcquisitions(ctx, rest))
-					var phase, hash, name string
-					catMust(t, rest.catalogue.read(ctx, func(c *sql.Conn) error {
-						return c.QueryRowContext(ctx, `SELECT e.phase,coalesce(e.final_sha256,''),coalesce(pc.exact_name,'') FROM episodes e LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id`).Scan(&phase, &hash, &name)
-					}))
-					want := "pending"
-					switch step {
-					case "after-raw-create", "before-raw-record-commit", "after-stage-create", "before-stage-record-commit":
-						want = "held"
-					case "after-prepared-commit":
-						want = "archived"
-					}
-					if phase != want {
-						t.Fatalf("phase %q want %q", phase, want)
-					}
-					entries, e := os.ReadDir(filepath.Join(media, "Example"))
-					catMust(t, e)
-					if want == "archived" {
-						if len(entries) != 2 || name == "" {
-							t.Fatal("missing single publication")
-						}
-						data, e := os.ReadFile(filepath.Join(media, "Example", name))
-						catMust(t, e)
-						if hash != catalogueDigest(data) || !bytes.Equal(data, raw) {
-							t.Fatal("invalid final digest")
-						}
-					} else if len(entries) != 1 || hash != "" {
-						t.Fatal("unprepared publication")
-					}
-					if want == "held" {
-						catalogueCount(t, rest.catalogue, "intents", 1)
-						catalogueCount(t, rest.catalogue, "staging_holds", 1)
-					} else {
-						catalogueCount(t, rest.catalogue, "intents", 0)
-						catalogueCount(t, rest.catalogue, "staging_holds", 0)
-					}
-					actual, e := os.ReadFile(old)
-					catMust(t, e)
-					after, e := os.Stat(old)
-					catMust(t, e)
-					if string(actual) != "retained bytes" || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
-						t.Fatal("older media changed")
-					}
-					catMust(t, rest.Close())
+				actual, e := os.ReadFile(old)
+				catMust(t, e)
+				after, e := os.Stat(old)
+				catMust(t, e)
+				if string(actual) != "retained bytes" || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+					t.Fatal("older media changed")
 				}
-			})
-		}
+				catMust(t, rest.Close())
+			}
+		})
 	}
 }
 func TestAcquisitionLinkCollisionAtSyscall(t *testing.T) {
