@@ -350,11 +350,25 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 		return errAcquisitionHeld
 	}
 	defer st2.close()
+	size := st2.size
+	var envelope string
+	var before, after unix.Stat_t
+	if r.catalogue.version >= 10 && q.format == "wv" {
+		if unix.Fstat(int(st2.file.Fd()), &before) != nil {
+			return errAcquisitionHeld
+		}
+		envelope, e = wavPackEnvelope(ctx, st2.file, size, false)
+		if e != nil {
+			return e
+		}
+	}
 	hash, e := digestIntentFile(ctx, st2)
 	if e != nil {
 		return e
 	}
-	size := st2.size
+	if r.catalogue.version >= 10 && q.format == "wv" && (unix.Fstat(int(st2.file.Fd()), &after) != nil || !statStable(before, after)) {
+		return errAcquisitionHeld
+	}
 	if q.tagStatus == "passthrough" && hash != raw {
 		return errMediaHeld
 	}
@@ -387,6 +401,11 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 				return errAcquisitionHeld
 			}
 			if e := exactlyOne(tx.ExecContext(ctx, `INSERT INTO archived_alternate_sources SELECT episode_id,locator,source_generation FROM audio_alternates WHERE episode_id=? AND source_generation=? AND generation=? AND locator=?`, v.episode, v.source, v.generation, q.selectedAlternate)); e != nil {
+				return e
+			}
+		}
+		if r.catalogue.version >= 10 && envelope != "" {
+			if e := recordWavPackBaseProof(ctx, tx, v, q, hash, envelope); e != nil {
 				return e
 			}
 		}
@@ -430,6 +449,11 @@ func abandonAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent) 
 		}
 		if c.version >= 4 {
 			if _, e := tx.ExecContext(ctx, `DELETE FROM archived_alternate_sources WHERE episode_id=?`, v.episode); e != nil {
+				return e
+			}
+		}
+		if c.version >= 10 {
+			if _, e := tx.ExecContext(ctx, `DELETE FROM wavpack_base_proofs WHERE episode_id=?`, v.episode); e != nil {
 				return e
 			}
 		}

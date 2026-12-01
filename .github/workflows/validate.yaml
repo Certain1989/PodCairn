@@ -60,8 +60,10 @@ jobs:
           test -n "$candidate" && test "$candidate" != '(none)'
           flac_candidate=$(apt-cache policy flac | awk '/Candidate:/ {print $2; exit}')
           test -n "$flac_candidate" && test "$flac_candidate" != '(none)'
-          sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate" "flac=$flac_candidate"
-          dpkg-query -W ffmpeg flac
+          wavpack_candidate=$(apt-cache policy libwavpack1 | awk '/Candidate:/ {print $2; exit}')
+          test -n "$wavpack_candidate" && test "$wavpack_candidate" != '(none)'
+          sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate" "flac=$flac_candidate" "libwavpack1=$wavpack_candidate"
+          dpkg-query -W ffmpeg flac libwavpack1
           # Build only the pinned Apache-licensed libxaac test encoder. The
           # Ubuntu fdkaac package lacks SBR/PS encoding support. No runtime
           # linkage, redistribution, registry access or workflow credentials.
@@ -80,7 +82,7 @@ jobs:
           ffmpeg -version
           ffprobe -version
           sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)" "$(command -v metaflac)" "$(command -v xaacenc)" "$(command -v iconv)"
-          GOPROXY=off go test -count=1 -v -timeout=600s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles|TestPublisherMetadataNative|TestRSSLongGenericProofProgress|TestOriginalPublicationAndProtectedRetention|TestOrdinaryEmbeddedArtworkNative|TestOriginalPublicationVariants|TestProtectedOriginalAndCompanionBackupDeletion|TestCompanionAssetsNative|TestNativeFLACCueSheet|TestUniqueAudioAlternateEnclosure|TestLegacyNormalizedRepairOriginalReplacement|TestProtectedPromotionRecovery|TestProtectedPromotionPausedCollisionAndRestrictedContext|TestAlternateAudioFallbackNative|TestRSSOriginalProofContextChanges|TestLargePublisherNotesAcceptedSnapshot|TestNativeHEAACPublication|TestExtendedMediaRejectsMalformedOriginals|TestExtendedMediaMetadataProtection|TestMatroskaLacingNative|TestMatroskaLacingInvalid|TestHybridWavPackNative|TestOpaquePublisherMetadataNative|TestLargeCompanionBackupRestore|TestEncodedCompanionTranscriptsNative|TestLargeEncodedCompanionTranscript|TestEncodedTranscriptRejectsMalformed|TestLargeWebPCompanionNative|TestCompanionRetentionBeyondRSSWorkingSet|TestSimpleChaptersNative|TestAMRNative|TestAMR3GPNative|TestExternalChapterRetentionWithoutTimeline|TestChapterLocalArtworkNative|Test3GPVideoRejected|TestRSSCompletedEvidenceWorkingSets)$' ./pkg/podcairn
+          GOPROXY=off go test -count=1 -v -timeout=600s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles|TestPublisherMetadataNative|TestRSSLongGenericProofProgress|TestOriginalPublicationAndProtectedRetention|TestOrdinaryEmbeddedArtworkNative|TestOriginalPublicationVariants|TestProtectedOriginalAndCompanionBackupDeletion|TestCompanionAssetsNative|TestNativeFLACCueSheet|TestUniqueAudioAlternateEnclosure|TestLegacyNormalizedRepairOriginalReplacement|TestProtectedPromotionRecovery|TestProtectedPromotionPausedCollisionAndRestrictedContext|TestAlternateAudioFallbackNative|TestRSSOriginalProofContextChanges|TestLargePublisherNotesAcceptedSnapshot|TestNativeHEAACPublication|TestExtendedMediaRejectsMalformedOriginals|TestExtendedMediaMetadataProtection|TestMatroskaLacingNative|TestMatroskaLacingInvalid|TestHybridWavPackNative|TestWavPackCorrectionNative|TestLargeWavPackCorrectionNative|TestWavPackCorrectionNegative|TestWavPackCorrectionSchemaUpgrade|TestOpaquePublisherMetadataNative|TestLargeCompanionBackupRestore|TestEncodedCompanionTranscriptsNative|TestLargeEncodedCompanionTranscript|TestLargeEncodedPresentationWindows|TestLargeJSONTranscriptNative|TestLargeStructuredProjectionRejectsIncomplete|TestEncodedTranscriptRejectsMalformed|TestLargeWebPCompanionNative|TestCompanionRetentionBeyondRSSWorkingSet|TestSimpleChaptersNative|TestAMRNative|TestAMR3GPNative|TestExternalChapterRetentionWithoutTimeline|TestChapterLocalArtworkNative|Test3GPVideoRejected|TestRSSCompletedEvidenceWorkingSets)$' ./pkg/podcairn
       - name: Real browser management forms
         run: |
           set -euo pipefail

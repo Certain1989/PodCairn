@@ -38,6 +38,9 @@ func catalogueLogicalTables(version int) []string {
 	if version >= 9 {
 		tables = append(tables, "companion_blob_repair_previews", "companion_blob_repair_history", "companion_file_repairs", "companion_file_repair_history")
 	}
+	if version >= 10 {
+		tables = append(tables, "wavpack_correction_bindings", "wavpack_base_proofs", "wavpack_correction_proofs")
+	}
 	return tables
 }
 

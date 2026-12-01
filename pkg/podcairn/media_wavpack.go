@@ -38,7 +38,10 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
+	"io"
 	"os"
 	"strings"
 )
@@ -47,6 +50,39 @@ import (
 // word-aligned metadata records. Check every block and the complete sample
 // group envelope. The compressed sample payload is not decoded here.
 func inspectWavPack(ctx context.Context, f *os.File, size int64, m *PodcastMeta) error {
+	return inspectWavPackStream(ctx, f, size, m, false, nil)
+}
+
+// A structural envelope pairs the declared hybrid base and correction block
+// sequences without pretending to decode or verify their joint PCM payload.
+// The two streams have different lengths and decoded-block CRCs; all the
+// remaining header fields must match, in order, for every block.
+func wavPackEnvelope(ctx context.Context, f io.ReaderAt, size int64, correction bool) (string, error) {
+	var h [32]byte
+	if size < 32 {
+		return "", errMediaHeld
+	}
+	if _, e := f.ReadAt(h[:], 0); e != nil {
+		return "", errBodyRead
+	}
+	if string(h[:4]) != "wvpk" {
+		return "", errMediaHeld
+	}
+	if binary.LittleEndian.Uint32(h[24:])&8 == 0 {
+		if correction {
+			return "", errMediaHeld
+		}
+		return "", nil // independently qualified ordinary lossless base
+	}
+	digest := sha256.New()
+	meta := PodcastMeta{retentionOnly: true}
+	if e := inspectWavPackStream(ctx, f, size, &meta, correction, digest); e != nil {
+		return "", e
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func inspectWavPackStream(ctx context.Context, f io.ReaderAt, size int64, m *PodcastMeta, correction bool, envelope io.Writer) error {
 	if size < 32 || size > maxEpisodeBytes {
 		return errMediaHeld
 	}
@@ -82,7 +118,7 @@ func inspectWavPack(ctx context.Context, f *os.File, size int64, m *PodcastMeta)
 			return errMediaHeld
 		}
 		count, index, samples, flags := uint64(u(12)), uint64(u(16)), uint64(u(20)), u(24)
-		if samples == 0 || samples > 1<<20 || flags&0x80000000 != 0 {
+		if samples == 0 || samples > 1<<20 || flags&0x80000000 != 0 || correction && flags&8 == 0 {
 			return errMediaHeld
 		}
 		initial, final := flags&0x800 != 0, flags&0x1000 != 0
@@ -102,6 +138,11 @@ func inspectWavPack(ctx context.Context, f *os.File, size int64, m *PodcastMeta)
 			groupSamples = samples
 		} else if samples != groupSamples {
 			return errMediaHeld
+		}
+		if envelope != nil {
+			if _, e := envelope.Write(h[8:28]); e != nil {
+				return e
+			}
 		}
 		var stream, profile, checksum bool
 		for at := pos + 32; at < pos+n; {
@@ -140,7 +181,7 @@ func inspectWavPack(ctx context.Context, f *os.File, size int64, m *PodcastMeta)
 			kind := typ & 63
 			switch kind {
 			case 0x0a:
-				if stream || length == 0 {
+				if correction || stream || length == 0 {
 					return errMediaHeld
 				}
 				stream = true
@@ -153,12 +194,24 @@ func inspectWavPack(ctx context.Context, f *os.File, size int64, m *PodcastMeta)
 				if flags&0x200 != 0 {
 					minimum += 2 * channels
 				}
-				if !hybrid || profile || length != minimum && length != minimum+2*channels {
+				if correction || !hybrid || profile || length != minimum && length != minimum+2*channels {
 					return errMediaCodec
 				}
 				profile = true
 			case 0x0b: // correction stream is not the self-contained audio enclosure
-				return errMediaCodec
+				if !correction || stream || length == 0 {
+					return errMediaCodec
+				}
+				stream = true
+			case 0x07: // hybrid shaping parameters are private on the correction path
+				if !correction || length == 0 || length > 1024 {
+					if !m.retentionOnly || length > maxTagBytes {
+						return errMediaHeld
+					}
+					if e := p.budget(int(length)); e != nil {
+						return e
+					}
+				}
 			case 0x25: // numeric encoder configuration
 				if length < 3 || length > 5 {
 					return errMediaCodec
@@ -229,7 +282,7 @@ func inspectWavPack(ctx context.Context, f *os.File, size int64, m *PodcastMeta)
 			}
 			at += width
 		}
-		if !stream || profile != hybrid || (flags&0x10000000 != 0 && !checksum) {
+		if !stream || !correction && profile != hybrid || (flags&0x10000000 != 0 && !checksum) {
 			return errMediaHeld
 		}
 		if final {
@@ -395,7 +448,7 @@ func wavPackRIFFHeader(b []byte) bool {
 // WavPack's optional encoded-block checksum folds little-endian 16-bit words
 // modulo 2^32, with a folded 16-bit representation for short checksums.
 // This validates encoded bytes, not a decoded PCM checksum.
-func verifyWavPackChecksum(ctx context.Context, f *os.File, start, end, at, length int64) error {
+func verifyWavPackChecksum(ctx context.Context, f io.ReaderAt, start, end, at, length int64) error {
 	if end < start || (end-start)&1 != 0 {
 		return errMediaHeld
 	}

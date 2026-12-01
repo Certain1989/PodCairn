@@ -45,6 +45,9 @@ func loadCompanionFileIntent(ctx context.Context, c *catalogue, podcast string) 
 // images and chapter JSON, not arbitrary opaque payloads.
 func qualifyLargeCompanion(ctx context.Context, f *intentFile, kind, mime string) error {
 	switch kind {
+	case wavPackCorrectionKind:
+		_, e := wavPackEnvelope(ctx, f.file, f.size, true)
+		return e
 	case "transcript":
 		return validateLargeTranscript(ctx, f, mime)
 	case "chapters":
@@ -111,7 +114,7 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 // Caller holds the podcast lock. Reserve an intent before creating scratch;
 // an uncertain commit or a crash cannot authorize adopting unknown bytes.
 func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, closeBody func() error, validators FeedValidators, fault acquisitionFault) error {
-	if a.kind != "transcript" && a.kind != "artwork" && a.kind != "chapter-art" && a.kind != "chapters" {
+	if a.kind != "transcript" && a.kind != "artwork" && a.kind != "chapter-art" && a.kind != "chapters" && a.kind != wavPackCorrectionKind {
 		return errMediaHeld
 	}
 	target, e := protectedDirectory(ctx, r, a.podcast, true)
@@ -373,6 +376,13 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 			return errAcquisitionHeld
 		}
 	}
+	var correctionEnvelope string
+	if kind == wavPackCorrectionKind {
+		correctionEnvelope, e = wavPackEnvelope(ctx, published.file, published.size, true)
+		if e != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
+			return errAcquisitionHeld
+		}
+	}
 	if e = target.Sync(); e != nil {
 		return e
 	}
@@ -393,6 +403,11 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO companion_versions VALUES(?,?,?,?,?,?) ON CONFLICT(declaration_id,asset_id,source_generation,effective) DO UPDATE SET last_generation=max(last_generation,excluded.last_generation)`, v.declaration, v.asset, v.source, v.effective, v.generation, v.generation); e != nil {
 			return e
+		}
+		if kind == wavPackCorrectionKind {
+			if e = recordWavPackCorrectionProof(ctx, tx, v.asset, correctionEnvelope); e != nil {
+				return e
+			}
 		}
 		// An accepted original survives a later source edit; only the still-current
 		// declaration may be advanced. Do not revive stale validators or authority.

@@ -21,6 +21,7 @@ const catalogueUpgradeBackupV6 = "catalogue-v5-to-v6"
 const catalogueUpgradeBackupV7 = "catalogue-v6-to-v7"
 const catalogueUpgradeBackupV8 = "catalogue-v7-to-v8"
 const catalogueUpgradeBackupV9 = "catalogue-v8-to-v9"
+const catalogueUpgradeBackupV10 = "catalogue-v9-to-v10"
 
 var (
 	errUpgradeBackup = errors.New("catalogue upgrade backup unavailable or unverified")
@@ -117,6 +118,8 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 		name = catalogueUpgradeBackupV8
 	} else if c.version == 8 {
 		name = catalogueUpgradeBackupV9
+	} else if c.version == 9 {
+		name = catalogueUpgradeBackupV10
 	}
 	d, e := upgradeBackupDir(backups, name)
 	if e != nil {
@@ -181,6 +184,8 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 			migration = catalogueMigrationV8
 		} else if from == 8 {
 			migration = catalogueMigrationV9
+		} else if from == 9 {
+			migration = catalogueMigrationV10
 		}
 		if e := upgradeCatalogueStep(ctx, r, migration); e != nil {
 			return e
@@ -504,6 +509,19 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 	}
 	if e := check(); e != nil {
 		return e
+	}
+	// v10 rebuilds companion tables; reserve the additional database growth
+	// separately from the normal transaction rollback-journal reservation.
+	if from == 9 {
+		st, e := r.catalogue.file.Stat()
+		if e != nil || st.Size() < 0 || st.Size() > 1<<40 {
+			return errUpgradeBackup
+		}
+		release, e := reserveSharedDisk(r.config, 2*st.Size()+(64<<20))
+		if e != nil {
+			return e
+		}
+		defer release()
 	}
 	e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		before := sha256.New()

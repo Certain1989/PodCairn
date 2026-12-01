@@ -13,7 +13,7 @@ const verificationFreshness = 7 * 24 * time.Hour
 type archiveStatus struct {
 	Total, Owned, Eligible, SelectionSkipped, Verified, Unchecked, Stale, Pending, Missing, Damaged, Unreadable, Ambiguous, Held, Skipped int
 	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths, Protected, CompanionRetained, CompanionIncomplete        int
-	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged, CompanionFiles                                               int
+	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged, CompanionFiles, CompanionUnpaired                            int
 	Bytes                                                                                                                                 int64
 	LastVerification                                                                                                                      time.Time
 	Health                                                                                                                                string
@@ -126,6 +126,14 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 				return a, e
 			}
 			a.CompanionIncomplete += omitted
+		}
+		if version >= 10 {
+			unmatched, e := unmatchedWavPackCorrections(ctx, conn, id)
+			if e != nil {
+				return a, e
+			}
+			a.CompanionUnpaired = unmatched
+			a.CompanionIncomplete += unmatched
 		}
 		if version >= 8 {
 			var pending int

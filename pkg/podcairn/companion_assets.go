@@ -243,6 +243,9 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 			return e
 		}
 	}
+	if e := recordWavPackCorrections(ctx, tx, batch, podcast, episode, source, generation, base, item); e != nil {
+		return e
+	}
 	return recordPublisherNotes(ctx, tx, batch, podcast, episode, source, generation, base, item.Description, item.ITunesSummary, item.ContentEncoded)
 }
 func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast string, source, generation int64, base string, ch RSSChannel) error {
@@ -608,6 +611,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		return fail(errBodyRead)
 	}
 	var chapterRefs []chapterReferences
+	var correctionEnvelope string
 	switch a.kind {
 	case "artwork", "chapter-art":
 		if e = qualifyCoverOriginal(b, maxCompanionBytes); e != nil {
@@ -620,6 +624,11 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		}
 	case "transcript":
 		if _, e = smallTranscript(ctx, b, a.mime, false); e != nil {
+			return fail(e)
+		}
+	case wavPackCorrectionKind:
+		correctionEnvelope, e = wavPackEnvelope(ctx, bytes.NewReader(b), int64(len(b)), true)
+		if e != nil {
 			return fail(e)
 		}
 	default:
@@ -642,6 +651,11 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			parent, e = retainCompanionVersion(ctx, tx, a, b, effective, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)})
 			if e != nil {
 				return e
+			}
+			if a.kind == wavPackCorrectionKind {
+				if e = recordWavPackCorrectionProof(ctx, tx, parent, correctionEnvelope); e != nil {
+					return e
+				}
 			}
 			batch.hint = catalogueDigest(b)
 		}

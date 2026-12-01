@@ -48,7 +48,10 @@ var catalogueMigrationV8 string
 //go:embed catalogue_v9.sql
 var catalogueMigrationV9 string
 
-const catalogueVersion = 9
+//go:embed catalogue_v10.sql
+var catalogueMigrationV10 string
+
+const catalogueVersion = 10
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
@@ -257,6 +260,9 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 		}
 		if err == nil && version >= 9 {
 			_, err = tx.ExecContext(ctx, catalogueMigrationV9)
+		}
+		if err == nil && version >= 10 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV10)
 		}
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
@@ -507,6 +513,12 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_file_repairs v JOIN companion_assets a ON a.asset_id=v.asset_id JOIN companion_files f ON f.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR f.size!=v.size OR (v.phase!='receiving' AND julianday(v.expires_at) IS NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=v.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id JOIN companion_files f ON f.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR f.size!=h.size OR julianday(h.repaired_at) IS NULL)`)
 
 	}
+	if version >= 10 {
+		checks = append(checks,
+			`SELECT EXISTS(SELECT 1 FROM wavpack_correction_bindings b JOIN companion_declarations d ON d.declaration_id=b.declaration_id WHERE d.kind!='wavpack-correction' OR d.episode_id IS NULL OR b.source_generation>d.source_generation OR b.base_locator=d.locator)`,
+			`SELECT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.kind='wavpack-correction' AND (d.episode_id IS NULL OR d.mime!='audio/x-wavpack-correction' OR NOT EXISTS(SELECT 1 FROM wavpack_correction_bindings b WHERE b.declaration_id=d.declaration_id AND b.source_generation=d.source_generation)))`,
+			`SELECT EXISTS(SELECT 1 FROM wavpack_correction_proofs w JOIN companion_assets a ON a.asset_id=w.asset_id WHERE a.kind!='wavpack-correction' OR a.state!='retained') OR EXISTS(SELECT 1 FROM companion_assets a WHERE a.kind='wavpack-correction' AND a.state='retained' AND NOT EXISTS(SELECT 1 FROM wavpack_correction_proofs w WHERE w.asset_id=a.asset_id))`)
+	}
 	for _, query := range checks {
 		var bad bool
 		if err := q.QueryRowContext(ctx, query).Scan(&bad); err != nil || bad {
@@ -585,6 +597,11 @@ func expectedSchemaDigest(ctx context.Context, version int) (string, error) {
 	}
 	if version >= 9 {
 		if _, err = db.ExecContext(ctx, catalogueMigrationV9); err != nil {
+			return "", errCatalogue
+		}
+	}
+	if version >= 10 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV10); err != nil {
 			return "", errCatalogue
 		}
 	}

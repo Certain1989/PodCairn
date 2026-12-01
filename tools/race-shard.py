@@ -109,6 +109,9 @@ COST = {
     "TestCompanionFileIntentRecovery": 35,
     "TestCompanionFileNoClobber": 15,
     "TestLargeCompanionArtworkAndChapters": 20,
+    "TestLargeWavPackCorrectionNative": 65,
+    "TestWavPackCorrectionNative": 15,
+    "TestWavPackCorrectionSchemaUpgrade": 25,
 }
 
 

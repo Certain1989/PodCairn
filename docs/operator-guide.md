@@ -249,7 +249,7 @@ of an older normalized baseline, not ordinary acquisition.
 | AU | Fixed-width PCM, float and G.711 |
 | TTA | Unencrypted TTA1, seek-table and frame CRCs |
 | Audio-only ASF / WMA | Single-stream WMA1/WMA2, fixed-size packets, bounded ordinary metadata, complete media-object extents; no encrypted streams, video or unqualified ASF extensions |
-| WavPack | Self-contained lossless and playable hybrid block streams, encoded-block checksums where present, bounded APEv2 tags; no guessed correction-file fetch |
+| WavPack | Self-contained lossless and playable hybrid block streams, encoded-block checksums where present, bounded APEv2 tags; explicit correction companions retained privately, never guessed |
 | Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags |
 
 Ordinary inspected embedded JPEG/PNG artwork and publisher notes remain in
@@ -276,6 +276,22 @@ malformed or unsupported structures still share the general qualification hold;
 none of those diagnostics include source metadata values. Structural inspection is not full codec decoding. Video,
 encryption, external media references and malformed or truncated audio remain
 outside this path. FFmpeg and FFprobe are test tools, not runtime dependencies.
+
+Publisher-declared WavPack correction material (`audio/x-wavpack-correction`)
+is a private companion, not playable alternate audio. An explicit supporting
+source must identify a unique typed WavPack base in the same item. Ambiguous
+associations remain incomplete; no guessed `.wvc` URL is requested. Qualified
+correction originals are retained independently, before the base arrives if
+necessary. A matching ordered block envelope is tied to the exact acquired
+base digest and source locator. This establishes structural association, not
+runtime proof of lossless decoding; the synthetic tests independently decode
+hybrid pairs using Python and libwavpack. Previously archived bases lacking
+this acquisition evidence remain unconfirmed rather than being guessed paired.
+Corrections use the same immutable version, integrity, exact backup repair,
+restore and confirmed deletion lifecycle as other companions, including
+file-backed retention above 10 MiB. They are never exposed as RSS audio or
+consumer asset URLs. Recover original pairs through authorized private
+backup/restore, not from consumer projections.
 
 Publisher-declared artwork, chapter JSON, inline Podlove Simple Chapters, chapter images, transcripts and notes
 are retained with immutable digest evidence. Small originals and inline material
@@ -762,13 +778,13 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue version 9. Normal startup automatically upgrades
-an existing, valid version 2 through 8 catalogue in sequential steps under both exclusive archive locks,
+Fresh archives use catalogue version 10. Normal startup automatically upgrades
+an existing, valid version 2 through 9 catalogue in sequential steps under both exclusive archive locks,
 before scheduling or opening the management listener. A consistent, byte-for-byte
 verified version 2 database backup is retained in the private config directory
 at `backups/catalogue-v2-to-v3/podcairn.sqlite` and a verified version 3
 copy at `backups/catalogue-v3-to-v4/podcairn.sqlite`, plus a verified version 4 copy at `backups/catalogue-v4-to-v5/podcairn.sqlite` and verified copies for every subsequent step (for example `backups/catalogue-v7-to-v8/podcairn.sqlite`; 0600; directories 0700).
-The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged. Version 6 separates external declarations from immutable retained versions, preserving all old asset IDs and bytes. Version 7 adds scoped companion-overflow evidence; older unscoped evidence is retained. Version 8 adds file-backed originals, their journal and independent file observations without rewriting existing BLOBs or their hashes.
+The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged. Version 6 separates external declarations from immutable retained versions, preserving all old asset IDs and bytes. Version 7 adds scoped companion-overflow evidence; older unscoped evidence is retained. Version 8 adds file-backed originals, their journal and independent file observations without rewriting existing BLOBs or their hashes. Version 9 adds companion exact repair evidence and journals. Version 10 adds explicit WavPack correction associations and structural evidence; the verified migration rebuilds companion tables without changing old rows, identities, or files.
 Each schema change runs in a transaction; all preexisting rows are compared
 by canonical row-stream digest before adding any necessary reconciliation
 holds, and the resulting catalogue is validated before service startup. No

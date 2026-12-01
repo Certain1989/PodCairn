@@ -25,7 +25,7 @@ func uniqueAudioAlternate(item RSSItem, base string) (string, int64, error) {
 	var size int64
 	for _, v := range variants {
 		typ, _, e := mime.ParseMediaType(v.Type)
-		if e != nil || !strings.HasPrefix(typ, "audio/") {
+		if e != nil || !strings.HasPrefix(typ, "audio/") || isWavPackCorrection(typ) {
 			continue
 		}
 		candidate := companionURL(base, v.URL)

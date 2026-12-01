@@ -400,7 +400,7 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				ambiguous := false
 				for _, v := range alternates {
 					typ, _, e := mime.ParseMediaType(v.Type)
-					if e != nil || !strings.HasPrefix(typ, "audio/") || v.URL == "" {
+					if e != nil || !strings.HasPrefix(typ, "audio/") || isWavPackCorrection(typ) || v.URL == "" {
 						continue
 					}
 					if candidate.URL != "" && candidate != v {
