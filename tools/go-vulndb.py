@@ -4,6 +4,7 @@ Each isolated scanner job obtains its own snapshot. The database's modified
 field describes advisory content, not the freshness of this retrieval.
 See https://go.dev/doc/security/vuln/database#api.
 """
+from collections import Counter
 import datetime as dt
 import hashlib
 import json
@@ -89,12 +90,12 @@ def unpack(archive, target, retrieved):
                         "invalid Go vulnerability report")
                 modified = timestamp(value["modified"])
                 require(modified <= retrieved, "future-dated vulnerability report")
-                modules = set()
+                modules = Counter()
                 for affected in value["affected"]:
                     package = affected["package"]
                     require(package["ecosystem"] == "Go" and isinstance(package["name"], str)
                             and package["name"], "invalid affected Go module")
-                    modules.add(package["name"])
+                    modules[package["name"]] += 1
                 reports[ident] = (modified, modules)
             else:
                 indexes[name] = value
@@ -119,7 +120,7 @@ def unpack(archive, target, retrieved):
     modules = indexes["index/modules.json"]
     require(isinstance(modules, list) and modules, "empty Go module index")
     paths = set()
-    pairs = set()
+    pairs = Counter()
     for module in modules:
         path = module["path"]
         require(isinstance(path, str) and path and path not in paths and
@@ -127,12 +128,16 @@ def unpack(archive, target, retrieved):
         paths.add(path)
         for item in module["vulns"]:
             ident = item["id"]
-            require(ident in reports and path in reports[ident][1] and
-                    (path, ident) not in pairs and timestamp(item["modified"]) == reports[ident][0],
-                    "Go module index/report mismatch")
-            pairs.add((path, ident))
-    require(pairs == {(path, ident) for ident, (_, paths) in reports.items() for path in paths},
-            "Go module index does not cover reports")
+            require(ident in reports, "Go module index references missing advisory")
+            require(path in reports[ident][1], "Go module index references wrong module")
+            require(timestamp(item["modified"]) == reports[ident][0], "Go module index modification mismatch")
+            # The authoritative generator emits one index record per affected
+            # entry, including multiple affected entries for the same module.
+            # Check multiplicity rather than rejecting legitimate repetitions.
+            pairs[(path, ident)] += 1
+    expected = Counter({(path, ident): count for ident, (_, paths) in reports.items()
+                        for path, count in paths.items()})
+    require(pairs == expected, "Go module index affected-entry multiplicity mismatch")
     return indexes["index/db.json"]["modified"], entries
 
 

@@ -53,6 +53,28 @@ class GoDatabase(unittest.TestCase):
             for path, digest in entries.items():
                 self.assertEqual(db.digest(target / path), digest)
 
+    def test_multiple_affected_entries_per_module(self):
+        for scenario in ("matching", "missing-index-entry", "surplus-index-entry"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                archive, target = root / "archive.zip", root / "db"
+                target.mkdir()
+                values = contents()
+                affected = values[f"ID/{ID}.json"]["affected"]
+                affected.append({"package": {"ecosystem": "Go", "name": MODULE},
+                                 "ranges": [{"type": "SEMVER", "events": [{"introduced": "1.0.0"}, {"fixed": "1.2.0"}]}]})
+                refs = values["index/modules.json"][0]["vulns"]
+                if scenario != "missing-index-entry":
+                    refs.append({"id": ID, "modified": OLD, "fixed": "1.2.0"})
+                if scenario == "surplus-index-entry":
+                    refs.append({"id": ID, "modified": OLD, "fixed": "1.3.0"})
+                make_zip(archive, values)
+                if scenario == "matching":
+                    db.unpack(archive, target, db.utc_now())
+                else:
+                    with self.assertRaisesRegex(ValueError, "multiplicity mismatch"):
+                        db.unpack(archive, target, db.utc_now())
+
     def test_invalid_snapshots(self):
         for scenario in ("missing", "empty", "wrong-id", "wrong-module", "unindexed", "traversal", "future"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
