@@ -621,6 +621,40 @@ on a separate clone; do not remove held files or edit catalogue rows to force
 retries. A plan or preview is not a repair,
 and a failed job or command does not imply that publication never started.
 
+Retained companions have an additional stopped-writer headless exact repair
+path. Use `companion-list` with the archive ID and optional `after` cursor to
+find opaque companion IDs, storage kind, verification status and unresolved
+repair transactions. Use `companion-repair-plan`, then
+`companion-repair-preview` with `companion` set to the selected ID and the
+configured private `REPAIR_BACKUP_DIR`. Select `repair_mode: "damaged-exact"`
+for a damaged catalogue BLOB or file, or `"missing-exact"` for a missing
+file-backed original in its existing owned directory. Neither replacement
+with different bytes nor arbitrary paths/URLs are permitted.
+
+For catalogue BLOBs the backup database must match its unique manifest entry,
+archive binding and retained original digest. The candidate size comes from
+the verified backup because legacy BLOB claims have no separate original
+length column. Preview bytes are private and bounded by the BLOB limit;
+restoration, verification, repair history and token consumption commit in one
+SQLite transaction. Copied restores invalidate pending BLOB approval tokens.
+For file-backed originals the manifest entry must match both recorded digest
+and length. The existing private staging directory holds the verified preview;
+missing originals use no-replace rename, and damaged originals use qualified
+atomic ext4/XFS exchange. The old inode is retained until exact publication,
+directory sync and immutable history commit have been proved. A copied file
+repair journal remains held, not automatically authorized on a new mount.
+
+`companion-repair-confirm` requires the same archive, companion, mode,
+transaction, confirmation token and `confirm: true` before expiry;
+`companion-repair-cancel` discards an unapproved preview using its transaction.
+The local UID, prior observed bytes, source and catalogue generations,
+original digest and candidate are rechecked. File repairs additionally bind
+both directory and file identities. Both paths share the two repair reservation
+slots with episode repairs. Unidentified scratch remains held; approved work
+reconciles at restart, and unresolved file repair journals block destructive
+archive removal. Confirmed history survives backup and restore. No browser
+companion-repair operation or automatic repair is currently provided.
+
 ### Operational recovery and retry limits
 
 Ordinary refresh, verification and startup recheck previously held folder and
@@ -729,8 +763,8 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue version 8. Normal startup automatically upgrades
-an existing, valid version 2 through 7 catalogue in sequential steps under both exclusive archive locks,
+Fresh archives use catalogue version 9. Normal startup automatically upgrades
+an existing, valid version 2 through 8 catalogue in sequential steps under both exclusive archive locks,
 before scheduling or opening the management listener. A consistent, byte-for-byte
 verified version 2 database backup is retained in the private config directory
 at `backups/catalogue-v2-to-v3/podcairn.sqlite` and a verified version 3

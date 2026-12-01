@@ -390,7 +390,13 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		var count int
 		var total int64
-		if e := tx.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE held_reason IS NULL),coalesce(sum(reserved_bytes) FILTER(WHERE held_reason IS NULL),0) FROM intents WHERE kind='repair'`).Scan(&count, &total); e != nil {
+		var e error
+		if r.catalogue.version >= 9 {
+			count, total, e = companionRepairReservations(ctx, tx)
+		} else {
+			e = tx.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE held_reason IS NULL),coalesce(sum(reserved_bytes) FILTER(WHERE held_reason IS NULL),0) FROM intents WHERE kind='repair'`).Scan(&count, &total)
+		}
+		if e != nil {
 			return e
 		}
 		if count >= 2 || total > maxPassBytes-reserved {
@@ -923,6 +929,9 @@ func recoverRepairWithQualification(ctx context.Context, r *archiveRoots, id str
 // publication is scheduled. Approval expiry is checked independently of this
 // cleanup; a busy writer can defer the private cleanup to another poll.
 func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) error {
+	if e := expireCompanionBlobPreviews(ctx, r.catalogue, now); e != nil {
+		return e
+	}
 	type entry struct{ id, podcast string }
 	var rowsToExpire []entry
 	e := r.catalogue.read(ctx, func(conn *sql.Conn) error {

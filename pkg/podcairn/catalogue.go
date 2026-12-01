@@ -45,7 +45,10 @@ var catalogueMigrationV7 string
 //go:embed catalogue_v8.sql
 var catalogueMigrationV8 string
 
-const catalogueVersion = 8
+//go:embed catalogue_v9.sql
+var catalogueMigrationV9 string
+
+const catalogueVersion = 9
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
@@ -251,6 +254,9 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 		}
 		if err == nil && version >= 8 {
 			_, err = tx.ExecContext(ctx, catalogueMigrationV8)
+		}
+		if err == nil && version >= 9 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV9)
 		}
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
@@ -496,6 +502,11 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 	if version >= 8 {
 		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN deletion_intents d ON d.podcast_id=a.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files df WHERE df.podcast_id=d.podcast_id AND df.exact_name='companion-'||a.asset_id||'.asset') OR NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.state!='retained' OR length(a.body)!=0 OR EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=f.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE a.state='retained' AND length(a.body)=0 AND a.sha256!='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.podcast_id!=i.podcast_id OR EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=i.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_observations v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE julianday(v.checked_at) IS NULL OR (v.status='verified' AND v.observed_sha256 IS NOT a.sha256))`)
 	}
+	if version >= 9 {
+		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_blob_repair_previews v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR julianday(v.expires_at) IS NULL OR EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_blob_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR a.state!='retained' OR julianday(h.repaired_at) IS NULL)`)
+		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_file_repairs v JOIN companion_assets a ON a.asset_id=v.asset_id JOIN companion_files f ON f.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR f.size!=v.size OR (v.phase!='receiving' AND julianday(v.expires_at) IS NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=v.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id JOIN companion_files f ON f.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR f.size!=h.size OR julianday(h.repaired_at) IS NULL)`)
+
+	}
 	for _, query := range checks {
 		var bad bool
 		if err := q.QueryRowContext(ctx, query).Scan(&bad); err != nil || bad {
@@ -572,6 +583,11 @@ func expectedSchemaDigest(ctx context.Context, version int) (string, error) {
 			return "", errCatalogue
 		}
 	}
+	if version >= 9 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV9); err != nil {
+			return "", errCatalogue
+		}
+	}
 	return schemaDigest(ctx, db)
 }
 
@@ -620,19 +636,27 @@ func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID 
 		if version >= 8 {
 			query += ` AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=companion_assets.asset_id)`
 		}
-		rows, e := conn.QueryContext(ctx, query)
-		if e != nil {
+		checkBodies := func(query string) error {
+			rows, e := conn.QueryContext(ctx, query)
+			if e != nil {
+				return e
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var b []byte
+				var h string
+				if e = rows.Scan(&b, &h); e != nil || catalogueDigest(b) != h {
+					return errCatalogue
+				}
+			}
+			return rows.Err()
+		}
+		if e := checkBodies(query); e != nil {
 			return e
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var b []byte
-			var h string
-			if e = rows.Scan(&b, &h); e != nil || catalogueDigest(b) != h {
-				return errCatalogue
-			}
+		if version >= 9 {
+			return checkBodies(`SELECT candidate,expected_sha256 FROM companion_blob_repair_previews`)
 		}
-		return rows.Err()
 	}
 	return nil
 }

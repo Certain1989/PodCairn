@@ -715,6 +715,10 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		if e == nil && r.catalogue.version >= 8 {
 			_, e = tx.ExecContext(ctx, `UPDATE companion_file_intents SET restored=1`)
 		}
+		if e == nil && r.catalogue.version >= 9 {
+			// A copied archive never inherits a pending approval token.
+			_, e = tx.ExecContext(ctx, `DELETE FROM companion_blob_repair_previews; UPDATE companion_file_repairs SET restored=1`)
+		}
 		return e
 	}); e != nil {
 		return e

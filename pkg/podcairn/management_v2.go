@@ -316,6 +316,19 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 			return e
 		}
 		return encode(map[string]string{"status": "pending"})
+	case "companion-list":
+		report, e := listRepairCompanions(ctx, r.catalogue, id, req.After)
+		if e != nil {
+			return e
+		}
+		return encode(report)
+	case "companion-repair-plan", "companion-repair-preview", "companion-repair-confirm", "companion-repair-cancel":
+		report, e := runLocalCompanionRepair(ctx, r, id, req)
+		if e != nil {
+			_ = encode(report)
+			return e
+		}
+		return encode(report)
 	case "repair-plan", "repair-preview", "repair-confirm", "repair-cancel":
 		report, e := runLocalRepair(ctx, r, client, id, req)
 		if e != nil {
@@ -426,6 +439,16 @@ func deletionEligibility(ctx context.Context, q catalogueQuery, version int, id 
 			return "An artwork or protected publication transaction remains unresolved; reconcile it before deleting.", nil
 		}
 	}
+	if version >= 9 {
+		var pending bool
+		if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_file_repairs WHERE podcast_id=?)`, id).Scan(&pending); e != nil {
+			return "", e
+		}
+		if pending {
+			return "A companion repair transaction remains unresolved; complete or reconcile it first.", nil
+		}
+	}
+
 	switch {
 	case folder:
 		return "Folder ownership is not established; reconcile the archive first.", nil

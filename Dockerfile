@@ -12,7 +12,7 @@ ENV GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly GOPROXY=https://proxy.gol
 RUN test "$(go env GOVERSION)" = go1.27.4 && go mod download && go mod verify
 COPY main.go ./
 COPY pkg/podcairn/*.go pkg/podcairn/VERSION ./pkg/podcairn/
-COPY pkg/podcairn/catalogue_v2.sql pkg/podcairn/catalogue_v3.sql pkg/podcairn/catalogue_v4.sql pkg/podcairn/catalogue_v5.sql pkg/podcairn/catalogue_v6.sql pkg/podcairn/catalogue_v7.sql pkg/podcairn/catalogue_v8.sql ./pkg/podcairn/
+COPY pkg/podcairn/catalogue_v2.sql pkg/podcairn/catalogue_v3.sql pkg/podcairn/catalogue_v4.sql pkg/podcairn/catalogue_v5.sql pkg/podcairn/catalogue_v6.sql pkg/podcairn/catalogue_v7.sql pkg/podcairn/catalogue_v8.sql pkg/podcairn/catalogue_v9.sql ./pkg/podcairn/
 COPY pkg/podcairn/static/ ./pkg/podcairn/static/
 COPY pkg/podcairn/templates/ ./pkg/podcairn/templates/
 RUN --network=none CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOPROXY=off go build -trimpath -buildvcs=false -o /podcairn .

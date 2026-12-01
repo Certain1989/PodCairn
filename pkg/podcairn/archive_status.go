@@ -135,6 +135,14 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 			a.CompanionIncomplete += pending
 			a.IntentHeld += pending
 		}
+		if version >= 9 {
+			var pending int
+			if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM companion_file_repairs WHERE podcast_id=?`, id).Scan(&pending); e != nil {
+				return a, e
+			}
+			a.CompanionIncomplete += pending
+			a.IntentHeld += pending
+		}
 		if version >= 5 {
 			if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(v.status!='verified'),0),coalesce(sum(v.asset_id IS NULL),0),coalesce(sum(v.status='verified' AND (julianday(v.checked_at)<julianday(?) OR julianday(v.checked_at)>julianday(?))),0),coalesce(sum(v.status='verified' AND julianday(v.checked_at)>=julianday(?) AND julianday(v.checked_at)<=julianday(?)),0) FROM companion_assets a LEFT JOIN `+companionVerificationSource(version)+` v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained'`, cutoff, until, cutoff, until, id).Scan(&a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified); e != nil {
 				return a, e

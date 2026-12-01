@@ -29,6 +29,9 @@ func companionIntegritySQL(version int, alias string) string {
 	if version >= 8 {
 		base += " AND NOT EXISTS(SELECT 1 FROM companion_file_observations cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status!='verified')"
 	}
+	if version >= 9 {
+		base += " AND NOT EXISTS(SELECT 1 FROM companion_file_repairs cr WHERE cr.asset_id=" + alias + ".asset_id AND cr.phase IN ('approved','cleanup'))"
+	}
 	return base
 }
 

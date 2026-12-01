@@ -77,6 +77,7 @@ type legacyScheduler struct {
 	journalRecoveryCursor   string
 	artworkRecoveryCursor   string
 	companionRecoveryCursor string
+	companionRepairCursor   string
 	promotionCursor         string
 	mediaDue                bool
 	// Management readers see only fixed diagnostic categories.
