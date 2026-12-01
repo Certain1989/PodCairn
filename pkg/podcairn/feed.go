@@ -111,6 +111,26 @@ type RSSChannel struct {
 	Items          []RSSItem `xml:"-"`
 }
 
+// RSS publishers normally escape HTML or put it in CDATA, but some supply
+// actual child markup. Decoding the latter into a string silently drops
+// all nested text and attributes. Preserve that mixed content privately;
+// plain/CDATA fields keep their existing decoded-text semantics.
+func decodePublisherNote(d *xml.Decoder, start *xml.StartElement, dst *string) error {
+	var note struct {
+		Text     string     `xml:",chardata"`
+		Inner    string     `xml:",innerxml"`
+		Children []struct{} `xml:",any"`
+	}
+	if e := d.DecodeElement(&note, start); e != nil {
+		return e
+	}
+	*dst = note.Text
+	if len(note.Children) != 0 {
+		*dst = note.Inner
+	}
+	return nil
+}
+
 // UnmarshalXML handles the itunes:image vs image namespace conflict.
 func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	for {
@@ -155,15 +175,15 @@ func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 					return err
 				}
 			case t.Name.Space == contentNS && t.Name.Local == "encoded":
-				if err := d.DecodeElement(&ch.ContentEncoded, &t); err != nil {
+				if err := decodePublisherNote(d, &t, &ch.ContentEncoded); err != nil {
 					return err
 				}
 			case t.Name.Space == itunesNS && t.Name.Local == "summary":
-				if err := d.DecodeElement(&ch.ITunesSummary, &t); err != nil {
+				if err := decodePublisherNote(d, &t, &ch.ITunesSummary); err != nil {
 					return err
 				}
 			case t.Name.Local == "description":
-				if err := d.DecodeElement(&ch.Description, &t); err != nil {
+				if err := decodePublisherNote(d, &t, &ch.Description); err != nil {
 					return err
 				}
 			case t.Name.Local == "language":
@@ -313,11 +333,20 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 			case t.Name.Local == "title":
 				dst = &item.Title
 			case t.Name.Space == contentNS && t.Name.Local == "encoded":
-				dst = &item.ContentEncoded
+				if e := decodePublisherNote(d, &t, &item.ContentEncoded); e != nil {
+					return e
+				}
+				continue
 			case t.Name.Space == itunesNS && t.Name.Local == "summary":
-				dst = &item.ITunesSummary
+				if e := decodePublisherNote(d, &t, &item.ITunesSummary); e != nil {
+					return e
+				}
+				continue
 			case t.Name.Local == "description":
-				dst = &item.Description
+				if e := decodePublisherNote(d, &t, &item.Description); e != nil {
+					return e
+				}
+				continue
 			case t.Name.Local == "guid":
 				dst = &item.GUID
 			case t.Name.Local == "pubDate":

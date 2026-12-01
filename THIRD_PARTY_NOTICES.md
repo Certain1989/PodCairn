@@ -2541,6 +2541,12 @@ additional linked or vendored application components:
   fixtures. The fixtures are encoded synthetic signals, not upstream
   executable or library code.
 
+- Mutagen 1.47.0 (GPL-2.0-or-later) and Pillow 12.3.0 (MIT-CMU) were used
+  externally to generate and read back synthetic ID3 chapter-picture
+  fixtures. Only the resulting synthetic media is included, not either
+  tool or its source. https://github.com/quodlibet/mutagen and
+  https://github.com/python-pillow/Pillow.
+
 These external test tools are not shipped in the PodCairn runtime image.
 The application remains MIT-licensed, with the applicable third-party notices
 retained.

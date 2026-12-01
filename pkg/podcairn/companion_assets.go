@@ -246,14 +246,71 @@ type podcastChapters struct {
 	Chapters []podcastChapter `json:"chapters"`
 }
 
-func parsePodcastChapters(body []byte) (podcastChapters, error) {
-	var doc podcastChapters
+// Keep original chapter documents and their explicitly declared companion
+// references independently of whether a consumer can use the timeline. A
+// bounded JSON chapter object is evidence of the original declaration, not
+// permission to expose it as qualified chapters.
+type chapterDocumentSource struct {
+	Version  json.RawMessage   `json:"version"`
+	Chapters []json.RawMessage `json:"chapters"`
+}
+
+func readChapterDocument(body []byte) (chapterDocumentSource, error) {
+	var doc chapterDocumentSource
 	if int64(len(body)) > maxCompanionBytes || !utf8.Valid(body) || json.Unmarshal(body, &doc) != nil || len(doc.Chapters) == 0 || len(doc.Chapters) > 10000 {
 		return doc, errMediaHeld
 	}
+	for _, raw := range doc.Chapters {
+		if len(raw) == 0 || raw[0] != '{' {
+			return doc, errMediaHeld
+		}
+	}
+	return doc, nil
+}
+
+type chapterReferences struct{ URL, Image string }
+
+func declaredChapterReferences(body []byte) ([]chapterReferences, error) {
+	doc, e := readChapterDocument(body)
+	if e != nil {
+		return nil, e
+	}
+	refs := make([]chapterReferences, 0, len(doc.Chapters))
+	for _, raw := range doc.Chapters {
+		var entry struct {
+			URL   json.RawMessage `json:"url"`
+			Image json.RawMessage `json:"img"`
+		}
+		if e = json.Unmarshal(raw, &entry); e != nil {
+			return nil, errMediaHeld
+		}
+		var ref chapterReferences
+		// An invalid field is kept in the original document, but only
+		// explicit string references are authority to classify or fetch.
+		_ = json.Unmarshal(entry.URL, &ref.URL)
+		_ = json.Unmarshal(entry.Image, &ref.Image)
+		refs = append(refs, ref)
+	}
+	return refs, nil
+}
+
+func parsePodcastChapters(body []byte) (podcastChapters, error) {
+	var doc podcastChapters
+	source, e := readChapterDocument(body)
+	if e != nil {
+		return doc, e
+	}
+	if json.Unmarshal(body, &doc) != nil || len(doc.Chapters) != len(source.Chapters) {
+		return doc, errMediaHeld
+	}
 	last := -1.0
-	for _, ch := range doc.Chapters {
-		if math.IsNaN(ch.Start) || math.IsInf(ch.Start, 0) || ch.Start < 0 || ch.Start <= last || ch.End != nil && (*ch.End < ch.Start || math.IsNaN(*ch.End) || math.IsInf(*ch.End, 0)) || len(ch.Image) > maxLocatorBytes || len(ch.URL) > maxLocatorBytes || len(ch.Title) > maxMediaNoteBytes || len(ch.Notes) > maxMediaNoteBytes || len(ch.Description) > maxMediaNoteBytes {
+	for i, ch := range doc.Chapters {
+		// The zero value is a valid timestamp, so absence/null must be
+		// distinguished from an explicitly declared start of zero.
+		var timeField struct {
+			Start *float64 `json:"startTime"`
+		}
+		if json.Unmarshal(source.Chapters[i], &timeField) != nil || timeField.Start == nil || math.IsNaN(ch.Start) || math.IsInf(ch.Start, 0) || ch.Start < 0 || ch.Start <= last || ch.End != nil && (*ch.End < ch.Start || math.IsNaN(*ch.End) || math.IsInf(*ch.End, 0)) || len(ch.Image) > maxLocatorBytes || len(ch.URL) > maxLocatorBytes || len(ch.Title) > maxMediaNoteBytes || len(ch.Notes) > maxMediaNoteBytes || len(ch.Description) > maxMediaNoteBytes {
 			return doc, errMediaHeld
 		}
 		last = ch.Start
@@ -341,7 +398,10 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	}
 	b, e := readBounded(resp.Body, maxCompanionBytes)
 	ce := resp.Body.Close()
-	if e != nil || ce != nil || len(b) == 0 || resp.ContentLength >= 0 && int64(len(b)) != resp.ContentLength {
+	if e != nil {
+		return fail(e)
+	}
+	if ce != nil || len(b) == 0 || resp.ContentLength >= 0 && int64(len(b)) != resp.ContentLength {
 		return fail(errBodyRead)
 	}
 	effective := a.locator
@@ -351,14 +411,14 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	if !validNewLocator(effective) {
 		return fail(errOutboundPolicy)
 	}
-	var chapters podcastChapters
+	var chapterRefs []chapterReferences
 	switch a.kind {
 	case "artwork", "chapter-art":
 		if _, e = safeCoverBounded(b, maxCompanionBytes); e != nil {
 			return fail(e)
 		}
 	case "chapters":
-		chapters, e = parsePodcastChapters(b)
+		chapterRefs, e = declaredChapterReferences(b)
 		if e != nil {
 			return fail(e)
 		}
@@ -381,7 +441,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			return e
 		}
 		batch := newCompanionBatch()
-		for _, ch := range chapters.Chapters {
+		for _, ch := range chapterRefs {
 			if e := rememberChapterLink(ctx, tx, batch, podcast, effective, ch.URL); e != nil {
 				return e
 			}

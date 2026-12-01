@@ -24,7 +24,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
-	xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Example</title><description>Ordinary show description</description><item><title>Episode</title><guid>episode-one</guid><description>Ordinary notes with https://example.org/article</description><itunes:summary>Alternate ordinary summary</itunes:summary><content:encoded><![CDATA[<p>Ordinary notes with <b>rich text</b>.</p><script>hidden script</script>]]></content:encoded><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:chapters url="chapters.json" type="application/json+chapters"/><podcast:transcript url="https://assets.invalid/transcript.txt" type="application/json" language="en"/><podcast:transcript url="https://assets.invalid/transcript.html" type="text/html" language="en"/><itunes:image href="https://assets.invalid/episode.gif"/></item></channel></rss>`
+	xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Example</title><description>Ordinary show description</description><item><title>Episode</title><guid>episode-one</guid><description>Ordinary notes with https://example.org/article</description><itunes:summary>Alternate ordinary summary</itunes:summary><content:encoded><p>Ordinary notes with <b>rich text</b>.</p><script>hidden script</script></content:encoded><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:chapters url="chapters.json" type="application/json+chapters"/><podcast:transcript url="https://assets.invalid/transcript.txt" type="application/json" language="en"/><podcast:transcript url="https://assets.invalid/transcript.html" type="text/html" language="en"/><itunes:image href="https://assets.invalid/episode.gif"/></item></channel></rss>`
 	feed, e := ParseFeed([]byte(xml))
 	catMust(t, e)
 	scope := testCatalogueFeedScope(0)
@@ -85,6 +85,13 @@ func TestCompanionAssetsNative(t *testing.T) {
 		if e != nil && !fail {
 			t.Fatal(e)
 		}
+	}
+	var originalMarkup []byte
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT body FROM companion_assets WHERE kind='notes' AND mime='text/html'`).Scan(&originalMarkup)
+	}))
+	if string(originalMarkup) != `<p>Ordinary notes with <b>rich text</b>.</p><script>hidden script</script>` {
+		t.Fatal("mixed XML note not retained")
 	}
 	var pending int
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -380,4 +387,100 @@ func TestLargePublisherNotesAcceptedSnapshot(t *testing.T) {
 	}))
 	_, _, e = loadUpstreamRepairJob(ctx, r.catalogue, testPodcastID, j.id)
 	catMust(t, e)
+}
+
+// A publisher can supply a recognizable chapter document whose timeline or
+// extension fields are unusable. Retain the original and its explicitly
+// declared artwork, but never advertise an invented timeline.
+func TestExternalChapterRetentionWithoutTimeline(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+	xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Example</title><item><title>Episode</title><guid>chapters</guid><description>Notes contain SyntheticChapterSecret</description><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:chapters url="https://assets.invalid/chapters.json" type="application/json+chapters"/></item></channel></rss>`
+	feed, e := ParseFeed([]byte(xml))
+	catMust(t, e)
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feed))
+	audio, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	chapters := []byte(`{"version":"1.2.0","chapters":[{"startTime":"invalid","title":{"extension":"private"},"img":"chapter.png","url":"https://example.org/article?token=SyntheticChapterSecret"},{"title":"Missing start","img":"other.png"}]}`)
+	var imageBytes bytes.Buffer
+	catMust(t, png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 8, 8))))
+	seen := map[string]int{}
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Authorization") != "" {
+			t.Fatal("credential forwarded")
+		}
+		seen[req.URL.String()]++
+		switch req.URL.Path {
+		case "/audio.mp3":
+			return syntheticResponse(req, audio, "audio/mpeg"), nil
+		case "/chapters.json":
+			return syntheticResponse(req, chapters, "application/json+chapters"), nil
+		case "/chapter.png", "/other.png":
+			return syntheticResponse(req, imageBytes.Bytes(), "image/png"), nil
+		default:
+			t.Fatal("unexpected fetch")
+			return nil, nil
+		}
+	})
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+	for i := 0; i < 4; i++ {
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		catMust(t, e)
+		if done {
+			break
+		}
+	}
+	var id string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var body []byte
+		var hash string
+		if e := q.QueryRowContext(ctx, `SELECT asset_id,body,sha256 FROM companion_assets WHERE kind='chapters' AND state='retained'`).Scan(&id, &body, &hash); e != nil {
+			return e
+		}
+		if !bytes.Equal(body, chapters) || hash != catalogueDigest(chapters) {
+			t.Fatal("chapter original lost")
+		}
+		var n int
+		if e := q.QueryRowContext(ctx, `SELECT count(*) FROM companion_assets WHERE parent_id=? AND kind='chapter-art' AND state='retained' AND sha256=?`, id, catalogueDigest(imageBytes.Bytes())).Scan(&n); e != nil {
+			return e
+		}
+		if n != 2 {
+			t.Fatal("explicit artwork missing", n)
+		}
+		return nil
+	}))
+	if seen["https://assets.invalid/chapter.png"] != 1 || seen["https://assets.invalid/other.png"] != 1 || len(seen) != 4 {
+		t.Fatal("wrong companion fetch set")
+	}
+	g := newRSSNativeTLS(t, r)
+	g.action(t, "/distribution", "enable", "", 303)
+	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, path, "enable", "", 303)
+	cred := g.action(t, path, "create", "", 200)
+	code, _, b := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+	if code != 200 || bytes.Contains(b, []byte("/asset/"+id)) || bytes.Contains(b, []byte("SyntheticChapterSecret")) {
+		t.Fatal("invalid timeline or private text disclosed", code)
+	}
+	code, _, _ = g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+id, cred, nil, nil)
+	if code != 404 {
+		t.Fatal("unqualified chapter served", code)
+	}
+	for _, invalid := range []string{`{"chapters":[{"title":"Missing"}]}`, `{"chapters":[{"startTime":null}]}`, `{"chapters":[{"startTime":0},{"startTime":0}]}`} {
+		if _, e := parsePodcastChapters([]byte(invalid)); e == nil {
+			t.Fatal("invalid chapter timestamps accepted")
+		}
+	}
+	if _, e := parsePodcastChapters([]byte(`{"chapters":[{"startTime":0}]}`)); e != nil {
+		t.Fatal("explicit zero timestamp rejected")
+	}
+	for _, invalid := range []string{`{"error":"not a chapter document"}`, `{"chapters":[null]}`, `{"chapters":[`} {
+		if _, e := declaredChapterReferences([]byte(invalid)); e == nil {
+			t.Fatal("non-chapter document accepted")
+		}
+	}
 }

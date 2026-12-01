@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -211,5 +212,63 @@ func TestProtectedOriginalAndCompanionBackupDeletion(t *testing.T) {
 			}
 			catalogueCount(t, rest.catalogue, "companion_assets", 0)
 		}()
+	}
+}
+
+// Independently encoded synthetic audio, with ID3v2.3/v2.4 chapter-local
+// pictures written and read back by Mutagen 1.47.0. Pillow 12.3.0 created the
+// two 32x32 images (PNG text and JPEG EXIF); each CHAP also has a title and
+// comment, and a CTOC references the two chapters. No upstream code or
+// non-synthetic media is embedded in the fixture. The exact-byte check
+// proves preservation even for nested metadata a given FFmpeg build omits.
+func TestChapterLocalArtworkNative(t *testing.T) {
+	for _, name := range []string{"chapter-pictures-v3.mp3", "chapter-pictures-v4.mp3"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			encoded, e := os.ReadFile("testdata/media/" + name + ".b64")
+			catMust(t, e)
+			raw, e := base64.StdEncoding.DecodeString(string(encoded))
+			catMust(t, e)
+			input := filepath.Join(t.TempDir(), name)
+			catMust(t, os.WriteFile(input, raw, 0600))
+			pcm := decodedPCM(t, input)
+			before := mediaTool(t, "ffprobe", "-v", "error", "-show_chapters", "-of", "json", input)
+			r, _, media := syntheticArchive(t)
+			seedCatalogue(t, r.catalogue)
+			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+			item := sampleItem("chapter-pictures", "Episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/"+name)
+			item.Enclosure.Type = "audio/mpeg"
+			catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(item)))
+			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			client := nativeFixtureClient(raw)
+			catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+			v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
+			catMust(t, e)
+			if v.protected {
+				t.Fatal("ordinary chapter artwork unnecessarily protected")
+			}
+			out := filepath.Join(media, v.folder, v.name)
+			repairBytes(t, out, raw)
+			if !bytes.Equal(pcm, decodedPCM(t, out)) || !bytes.Equal(before, mediaTool(t, "ffprobe", "-v", "error", "-show_chapters", "-of", "json", out)) {
+				t.Fatal("audio or chapter metadata changed")
+			}
+			g := newRSSNativeTLS(t, r)
+			g.action(t, "/distribution", "enable", "", 303)
+			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+			g.action(t, path, "enable", "", 303)
+			cred := g.action(t, path, "create", "", 200)
+			g.feed(t, testPodcastID, cred, 1)
+			code, _, body := g.exchange(t, "GET", "/archive/"+testPodcastID+"/media/"+j.id, cred, nil, nil)
+			if code != 200 || !bytes.Equal(body, raw) {
+				t.Fatal("original not delivered", code)
+			}
+			catMust(t, os.Remove(out))
+			preview, e := previewRepair(ctx, r, testPodcastID, j.id, "", "missing-exact", "upstream", localRepairAuthority(), client, qualifiedRepairExchange, nil)
+			catMust(t, e)
+			catMust(t, confirmExactRepair(ctx, r, testPodcastID, j.id, preview.Transaction, preview.Token, preview.Mode, qualifiedRepairExchange, nil))
+			repairBytes(t, out, raw)
+		})
 	}
 }

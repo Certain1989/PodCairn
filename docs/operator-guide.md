@@ -238,7 +238,7 @@ of an older normalized baseline, not ordinary acquisition.
 | Format | Inspected variants |
 | --- | --- |
 | MPEG audio | MPEG Layer I/II/III with bounded ID3v2.2/2.3/2.4, chapters and TOCs |
-| Audio-only MP4 | AAC/ALAC, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata; 3GP/3G2 AAC and single-channel nonfragmented AMR/AMR-WB samples |
+| Audio-only MP4 | AAC/ALAC, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata; 3GP/3G2 AAC and single-channel AMR/AMR-WB samples in ordinary and self-contained fragmented files |
 | FLAC | Native FLAC, Vorbis comments, pictures and bounded CUESHEET |
 | Ogg | Vorbis/Opus/FLAC, Speex narrowband/wideband/ultrawideband and mono/stereo framing, supported multichannel mappings and sequential same-codec chains |
 | WAV | RIFF PCM, IEEE float, G.711 and IMA/MS ADPCM |
@@ -251,7 +251,8 @@ of an older normalized baseline, not ordinary acquisition.
 | Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags |
 
 Ordinary inspected embedded JPEG/PNG artwork and publisher notes remain in
-original media. Bounded opaque metadata, including other picture representations
+original media, including independently tested ID3v2.3/v2.4 chapter-local
+pictures and comments. Bounded opaque metadata, including other picture representations
 and long notes, can be retained without being qualified for delivery. Where audio
 structure is qualified but metadata cannot be safely exposed, the original is retained once under `.podcairn-private/owned-<id>`;
 its catalogue identity, digest, verification, exact repair and approved deletion
@@ -285,6 +286,9 @@ companion work retries separately
 from audio, with backoff; previous declarations remain eligible after withdrawal
 within the same accepted source generation. Incomplete material is visible in
 integrity status.
+Recognizable external chapter JSON is retained with explicitly declared chapter
+images even if its timeline cannot be qualified for delivery. Mixed XML markup
+in publisher notes is retained rather than dropping nested text.
 The original remains private; eligible RSS grants receive qualified local asset
 links, safe plain-text notes (including bounded HTML-to-text presentation),
 qualified JSON transcripts, bounded HTML-to-text transcripts, and bounded JPEG derivatives of JPEG, PNG or GIF

@@ -102,3 +102,19 @@ func inspectAMRSample(b []byte, wide bool, frames int, modeSet uint16) bool {
 	}
 	return len(b) == 0
 }
+
+// Both ordinary and fragmented ISO-BMFF sample maps use the same bounded
+// AMR frame validation. The caller also proves the sample is within an mdat.
+func (t mp4Track) inspectAMRAt(f *os.File, offset int64, size uint32) error {
+	var sample [50 * 61]byte // max frames per sample times max octet-aligned frame size
+	if size == 0 || size > uint32(len(sample)) || size > t.frameBytes {
+		return errMediaCodec
+	}
+	if _, e := f.ReadAt(sample[:size], offset); e != nil {
+		return errBodyRead
+	}
+	if !inspectAMRSample(sample[:size], t.codec == "amr-wb", t.amrFrames, t.amrModes) {
+		return errMediaCodec
+	}
+	return nil
+}

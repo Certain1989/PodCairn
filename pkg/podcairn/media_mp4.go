@@ -192,7 +192,7 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					return "", e
 				}
 			case "moof":
-				if e := p.fragment(data, pos); e != nil {
+				if e := p.fragment(f, data, pos); e != nil {
 					return "", e
 				}
 			case "mfra":
@@ -1233,9 +1233,8 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 					return errMediaHeld
 				}
 				if t.amrFrames > 0 {
-					sample := make([]byte, size)
-					if _, e := f.ReadAt(sample, int64(end)); e != nil || !inspectAMRSample(sample, t.codec == "amr-wb", t.amrFrames, t.amrModes) {
-						return errMediaCodec
+					if e := t.inspectAMRAt(f, int64(end), size); e != nil {
+						return e
 					}
 				}
 				if t.kind == "text" {

@@ -92,10 +92,11 @@ func TestAMRNative(t *testing.T) {
 
 func TestAMR3GPNative(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		wide bool
-	}{{"speech.amr", false}, {"speech.awb", true}} {
-		t.Run(tc.name, func(t *testing.T) {
+		name     string
+		wide     bool
+		fragment string
+	}{{"speech.amr", false, ""}, {"speech.awb", true, ""}, {"speech.amr", false, "+empty_moov+default_base_moof+frag_keyframe"}, {"speech.awb", true, "+empty_moov+default_base_moof+frag_keyframe"}, {"speech.amr", false, "+empty_moov+frag_keyframe"}, {"speech.awb", true, "+empty_moov+frag_keyframe"}} {
+		t.Run(tc.name+tc.fragment, func(t *testing.T) {
 			ctx := context.Background()
 			dir := t.TempDir()
 			encoded, e := os.ReadFile("testdata/media/" + tc.name + ".b64")
@@ -105,7 +106,11 @@ func TestAMR3GPNative(t *testing.T) {
 			input := filepath.Join(dir, tc.name)
 			catMust(t, os.WriteFile(input, original, 0600))
 			muxed := filepath.Join(dir, "speech.3gp")
-			mediaTool(t, "ffmpeg", "-v", "error", "-i", input, "-c", "copy", "-f", "3gp", muxed)
+			args := []string{"-v", "error", "-i", input, "-c", "copy"}
+			if tc.fragment != "" {
+				args = append(args, "-movflags", tc.fragment, "-frag_duration", "400000")
+			}
+			mediaTool(t, "ffmpeg", append(args, "-f", "3gp", muxed)...)
 			raw, e := os.ReadFile(muxed)
 			catMust(t, e)
 			pcm := decodedPCM(t, input)
