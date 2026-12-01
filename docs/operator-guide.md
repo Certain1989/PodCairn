@@ -240,9 +240,10 @@ of an older normalized baseline, not ordinary acquisition.
 | MPEG audio | MPEG Layer I/II/III with bounded ID3v2.2/2.3/2.4, chapters and TOCs |
 | Audio-only MP4 | AAC/ALAC, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata |
 | FLAC | Native FLAC, Vorbis comments, pictures and bounded CUESHEET |
-| Ogg | Vorbis/Opus/FLAC, supported multichannel mappings and sequential same-codec chains |
+| Ogg | Vorbis/Opus/FLAC, Speex narrowband/wideband/ultrawideband and mono/stereo framing, supported multichannel mappings and sequential same-codec chains |
 | WAV | RIFF PCM, IEEE float, G.711 and IMA/MS ADPCM |
 | Raw AAC | ADTS frames |
+| Raw AMR / AMR-WB | Single-channel file storage frames, including ordinary speech modes |
 | AIFF / AIFC | Bounded PCM, float and companded audio representations |
 | CAF | Bounded constant-packet PCM, float and companded audio representations |
 | AU | Fixed-width PCM, float and G.711 |
@@ -273,7 +274,7 @@ none of those diagnostics include source metadata values. Structural inspection 
 encryption, external media references and malformed or truncated audio remain
 outside this path. FFmpeg and FFprobe are test tools, not runtime dependencies.
 
-Publisher-declared artwork, chapter JSON, chapter images, transcripts and notes
+Publisher-declared artwork, chapter JSON, inline Podlove Simple Chapters, chapter images, transcripts and notes
 are retained with hashes in the private SQLite catalogue (up to 10 MiB per asset,
 256 explicit chapter/transcript declarations per episode, 10,000 chapter entries
 per document). These per-input limits do not impose a lifetime companion identity
@@ -286,7 +287,7 @@ within the same accepted source generation. Incomplete material is visible in
 integrity status.
 The original remains private; eligible RSS grants receive qualified local asset
 links, safe plain-text notes (including bounded HTML-to-text presentation),
-qualified JSON transcripts, and bounded JPEG derivatives of JPEG, PNG or GIF
+qualified JSON transcripts, bounded HTML-to-text transcripts, and bounded JPEG derivatives of JPEG, PNG or GIF
 artwork (first image for GIF; original retained). Long feed previews
 link to the complete qualified local note. Unqualified markup
 and unsafe chapter metadata remain private rather than being emitted as active
@@ -787,8 +788,11 @@ prepared, aliased, mismatched or unverified entries are omitted. Both feed
 and media admission check the owned file's size, inode, permissions and digest.
 An uncertain operational error opening or inspecting a file or cover fails
 the feed with 503 rather than silently omitting history.
-A bounded in-memory cache keys digest evidence to the exact file identity and
-stat metadata; it avoids rehashing unchanged files on refresh and range requests.
+Bounded in-memory least-recently-used caches retain completed digest and
+metadata qualification evidence for four maximum-sized feed working sets.
+Evidence is keyed to the exact file identity, stat metadata and, for metadata
+qualification, the current disclosure context. This avoids rehashing or
+reinspecting unchanged files on refresh and range requests.
 A cold feed that cannot verify its complete history within eight seconds returns
 503 rather than a partial feed. Successfully verified entries and up to 16
 incomplete hash prefixes remain in memory for subsequent requests, so even
@@ -796,7 +800,9 @@ a single slow file can make progress across deadlines while its identity and
 stat metadata remain unchanged. Concurrent requests for the same incomplete
 file may receive 503; cache eviction or a restart requires fresh verification.
 Interleaved cold feeds share these bounded caches and may delay progress;
-client retry behavior is not guaranteed.
+client retry behavior is not guaranteed. Admission limits return HTTP 429
+with `Retry-After: 1`; callers should respect the hint rather than retry in a
+tight loop.
 External archive writers are
 unsupported. Read-only streaming supports GET, HEAD and one byte range,
 with two concurrent stream slots, 10-second write-idle and 15-minute total

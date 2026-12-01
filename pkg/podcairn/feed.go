@@ -266,6 +266,21 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 					alternates = append(alternates, RSSEnclosure{URL: src.URI, Type: v.Type, Length: v.Length})
 				}
 				continue
+			case t.Name.Space == simpleChaptersNamespace && t.Name.Local == "chapters":
+				var v simpleChapterSource
+				if err := d.DecodeElement(&v, &t); err != nil {
+					return err
+				}
+				b, err := json.Marshal(v)
+				if err != nil {
+					return err
+				}
+				if len(companions) >= maxEpisodeCompanionDeclarations || len(v.Chapters) > 10000 || len(b) > maxAcceptedItemV4/4 {
+					item.CompanionOverflow = true
+				} else {
+					companions = append(companions, companionDeclaration{Kind: "chapters", MIME: simpleChaptersMIME, Inline: string(b)})
+				}
+				continue
 			case t.Name.Space == podcastNamespace && (t.Name.Local == "chapters" || t.Name.Local == "transcript"):
 				var v companionDeclaration
 				v.Kind = t.Name.Local

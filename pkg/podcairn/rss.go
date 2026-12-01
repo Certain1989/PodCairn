@@ -31,10 +31,10 @@ const rssArchiveScopeSQL = `p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM d
 const rssScopeSQL = rssGrantScopeSQL + ` AND NOT ` + mediaProtectionIncompleteSQL
 const rssEpisodeSQL = `NOT EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=e.episode_id) AND e.phase='archived' AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.verification_status='verified' AND e.final_sha256 IS NOT NULL AND e.final_size>0 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))`
 
-// One complete feed fits in the bounded cache, even when it takes several
-// bounded requests to establish every digest after restart. Different files
-// with identical content must have independent identity evidence.
-const rssFileLimit = maxFeedItems + 128
+// Four full feed working sets fit, matching the request concurrency limit.
+// Different files with identical bytes still require independent identity
+// evidence. Completed digest and disclosure evidence have separate LRUs.
+const rssFileLimit = 4 * (maxFeedItems + 128)
 
 var errRSSDigestMismatch = errors.New("archive digest mismatch")
 var errRSSVerificationIncomplete = errors.New("archive digest verification incomplete")
@@ -65,16 +65,16 @@ type rssDelivery struct {
 	streams         chan struct{}
 	limiter         authGate
 	mu              sync.Mutex
-	verified        map[rssDigestKey]unix.Stat_t
+	verified        rssEvidenceCache[rssDigestKey, unix.Stat_t]
 	partial         map[rssDigestKey]*rssDigestProgress
-	proofs          map[rssProofKey]rssProofEvidence
+	proofs          rssEvidenceCache[rssProofKey, rssProofEvidence]
 	proofBusy       map[rssProofKey]bool
 	proofWorkers    int
 	companionProofs companionProofCache
 }
 
 func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rssDelivery {
-	return &rssDelivery{ctx: ctx, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, verified: make(map[rssDigestKey]unix.Stat_t), partial: make(map[rssDigestKey]*rssDigestProgress), proofs: make(map[rssProofKey]rssProofEvidence), proofBusy: make(map[rssProofKey]bool)}
+	return &rssDelivery{ctx: ctx, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool)}
 }
 func rssVerifier(salt, secret string) string {
 	return catalogueDigest([]byte("podcairn/archive-read/v1\x00" + salt + "\x00" + secret))
@@ -134,6 +134,10 @@ func rssDenied(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Basic realm="PodCairn archive", charset="UTF-8"`)
 	http.Error(w, "Unauthorized", 401)
 }
+func rssBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	http.Error(w, "busy", http.StatusTooManyRequests)
+}
 func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Addr) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
@@ -141,11 +145,11 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	case d.requests <- struct{}{}:
 		defer func() { <-d.requests }()
 	default:
-		http.Error(w, "busy", 429)
+		rssBusy(w)
 		return
 	}
 	if !d.limiter.admit(ip, false) {
-		http.Error(w, "busy", 429)
+		rssBusy(w)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -196,7 +200,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	case d.streams <- struct{}{}:
 		defer func() { <-d.streams }()
 	default:
-		http.Error(w, "busy", 429)
+		rssBusy(w)
 		return
 	}
 	if ranges := r.Header.Values("Range"); len(ranges) > 1 || len(ranges) == 1 && (len(ranges[0]) > 128 || strings.Contains(ranges[0], ",")) {
@@ -337,10 +341,16 @@ func rssMIME(format string) string {
 		return "audio/wav"
 	case "aac":
 		return "audio/aac"
+	case "amr":
+		return "audio/amr"
+	case "awb":
+		return "audio/amr-wb"
 	case "aiff":
 		return "audio/aiff"
 	case "caf":
 		return "audio/x-caf"
+	case "spx":
+		return "audio/speex"
 	case "ogg", "opus", "oga":
 		return "audio/ogg"
 	}
@@ -436,12 +446,12 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 	}
 	key := rssDigestKey{f.id, expected}
 	d.mu.Lock()
-	if old, ok := d.verified[key]; ok {
+	if old, ok := d.verified.get(key); ok {
 		if statStable(old, before) {
 			d.mu.Unlock()
 			return nil
 		}
-		delete(d.verified, key)
+		d.verified.remove(key)
 	}
 	p := d.partial[key]
 	if p != nil && p.busy {
@@ -517,13 +527,7 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 		return errRSSDigestMismatch
 	}
 	d.mu.Lock()
-	if _, exists := d.verified[key]; !exists && len(d.verified) >= rssFileLimit {
-		for k := range d.verified {
-			delete(d.verified, k)
-			break
-		}
-	}
-	d.verified[key] = after
+	d.verified.put(key, after)
 	d.mu.Unlock()
 	return ctx.Err()
 }

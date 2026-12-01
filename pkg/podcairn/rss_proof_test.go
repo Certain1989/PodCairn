@@ -14,13 +14,27 @@ import (
 )
 
 func TestRSSLongGenericProofProgress(t *testing.T) {
+	runRSSLongProof(t, 120, 2, 25*time.Second)
+}
+
+// Opt-in stress qualification reproduces the original long aggregate rather
+// than imposing multiple gigabytes of disk/CPU work on every race shard.
+func TestRSSLargeAggregateProofProgress(t *testing.T) {
+	if os.Getenv("PODCAIRN_RSS_LARGE_STRESS") != "1" {
+		t.Skip("opt-in 24 long episode stress")
+	}
+	runRSSLongProof(t, 1200, 24, 5*time.Minute)
+}
+
+func runRSSLongProof(t *testing.T, duration, count int, wait time.Duration) {
+	t.Helper()
 	ctx := context.Background()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
 	path := filepath.Join(t.TempDir(), "long.flac")
-	mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=sample_rate=48000:duration=120:seed=17", "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "0", path)
+	mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", fmt.Sprintf("anoisesrc=sample_rate=48000:duration=%d:seed=17", duration), "-c:a", "flac", "-sample_fmt", "s16", "-compression_level", "0", path)
 	raw, e := os.ReadFile(path)
 	catMust(t, e)
 	// Strip encoder metadata for the context-independent control, leaving the
@@ -48,8 +62,9 @@ func TestRSSLongGenericProofProgress(t *testing.T) {
 	if len(raw) <= rssInlineProofBytes {
 		t.Fatal("fixture too small", len(raw))
 	}
+	t.Logf("long proof workload: %d episodes, %d bytes each, %d total bytes", count, len(raw), int64(count)*int64(len(raw)))
 	var items []RSSItem
-	for i := range 2 {
+	for i := range count {
 		item := sampleItem(fmt.Sprintf("long-%d", i), fmt.Sprintf("Long synthetic episode %d", i), "Mon, 05 Jan 2026 00:00:00 GMT", fmt.Sprintf("https://example.invalid/audio/%d.flac", i))
 		item.Enclosure.Type = "audio/flac"
 		item.Enclosure.Length = fmt.Sprint(len(raw))
@@ -70,13 +85,13 @@ func TestRSSLongGenericProofProgress(t *testing.T) {
 	cred := g.action(t, management, "create", "", 200)
 	// Both normal and restricted original-file proofs may complete through
 	// bounded workers. The initial normal feed must converge in full too.
-	waitRSSComplete(t, g, testPodcastID, cred, len(items))
+	waitRSSComplete(t, g, testPodcastID, cred, len(items), wait)
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { return restrictMediaContext(ctx, tx, testPodcastID, "interrupted-context") }))
 	feedPath := "/archive/" + testPodcastID + "/feed.xml"
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(wait)
 	incomplete := 0
 	for {
-		code, _, body := g.exchange(t, "GET", feedPath, cred, nil, nil)
+		code, _, body := rssProofExchange(t, g, "GET", feedPath, cred, nil)
 		if code == 200 {
 			var doc rssDocument
 			catMust(t, xml.Unmarshal(body, &doc))
@@ -96,11 +111,11 @@ func TestRSSLongGenericProofProgress(t *testing.T) {
 	}
 	for _, id := range ids {
 		mediaPath := "/archive/" + testPodcastID + "/media/" + id
-		code, _, _ := g.exchange(t, "HEAD", mediaPath, cred, nil, nil)
+		code, _, _ := rssProofExchange(t, g, "HEAD", mediaPath, cred, nil)
 		if code != 200 {
 			t.Fatal("HEAD", code)
 		}
-		code, _, body := g.exchange(t, "GET", mediaPath, cred, http.Header{"Range": {"bytes=0-63"}}, nil)
+		code, _, body := rssProofExchange(t, g, "GET", mediaPath, cred, http.Header{"Range": {"bytes=0-63"}})
 		if code != 206 || !bytes.Equal(body, raw[:64]) {
 			t.Fatal("range", code)
 		}
@@ -113,18 +128,40 @@ func TestRSSLongGenericProofProgress(t *testing.T) {
 	damaged := bytes.Clone(raw)
 	damaged[len(damaged)-1] ^= 1
 	catMust(t, os.WriteFile(filepath.Join(media, "Example", name), damaged, 0640))
-	code, _, _ := g.exchange(t, "HEAD", "/archive/"+testPodcastID+"/media/"+ids[0], cred, nil, nil)
+	code, _, _ := rssProofExchange(t, g, "HEAD", "/archive/"+testPodcastID+"/media/"+ids[0], cred, nil)
 	if code == 200 {
 		t.Fatal("changed file reused proof")
 	}
-	g.feed(t, testPodcastID, cred, 1)
+	waitRSSComplete(t, g, testPodcastID, cred, count-1, wait)
 }
 
-func waitRSSComplete(t *testing.T, g *rssTestGateway, podcast string, cred rssTestCredential, count int) {
+// Respect the service's existing admission limit rather than bypassing it
+// for a large qualification workload. No other error is retried here.
+func rssProofExchange(t *testing.T, g *rssTestGateway, method, path string, cred rssTestCredential, headers http.Header) (int, http.Header, []byte) {
 	t.Helper()
-	deadline := time.Now().Add(25 * time.Second)
+	for attempt := 0; attempt < 5; attempt++ {
+		code, response, body := g.exchange(t, method, path, cred, headers, nil)
+		if code != 429 {
+			return code, response, body
+		}
+		if response.Get("Retry-After") != "1" {
+			t.Fatal("missing admission retry hint")
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatal("admission did not recover")
+	return 0, nil, nil
+}
+
+func waitRSSComplete(t *testing.T, g *rssTestGateway, podcast string, cred rssTestCredential, count int, waits ...time.Duration) {
+	t.Helper()
+	wait := 25 * time.Second
+	if len(waits) > 0 {
+		wait = waits[0]
+	}
+	deadline := time.Now().Add(wait)
 	for {
-		code, _, body := g.exchange(t, "GET", "/archive/"+podcast+"/feed.xml", cred, nil, nil)
+		code, _, body := rssProofExchange(t, g, "GET", "/archive/"+podcast+"/feed.xml", cred, nil)
 		if code == 200 {
 			var doc rssDocument
 			catMust(t, xml.Unmarshal(body, &doc))

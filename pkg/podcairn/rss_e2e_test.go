@@ -497,8 +497,8 @@ func TestRSSConcurrentDeletionAdmission(t *testing.T) {
 			t.Fatal("stream did not start")
 		}
 	}
-	if w := request(h, get(path)); w.Code != 429 {
-		t.Fatal("third stream", w.Code)
+	if w := request(h, get(path)); w.Code != 429 || w.Header().Get("Retry-After") != "1" {
+		t.Fatal("third stream", w.Code, w.Header().Get("Retry-After"))
 	}
 	if w := request(h, protectedRequest("GET", "/", nil)); w.Code != 200 {
 		t.Fatal("management starved", w.Code)

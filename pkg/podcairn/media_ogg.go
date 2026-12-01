@@ -186,6 +186,8 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	var preskip uint16
 	var vorbis *vorbisSetup
 	var flac *oggFLACStream
+	var speex *speexStream
+	var speexSamples uint64
 	var channels uint32
 	var sampleRate uint64
 	var small, large uint64
@@ -219,6 +221,8 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			preskip = 0
 			vorbis = nil
 			flac = nil
+			speex = nil
+			speexSamples = 0
 			channels = 0
 			sampleRate = 0
 			small = 0
@@ -312,6 +316,14 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					}
 					family = mediaOggFLAC
 					sampleRate = uint64(flac.stream.rate)
+				case bytes.HasPrefix(packet, []byte("Speex   ")):
+					var e error
+					speex, e = parseSpeexHead(&p, packet)
+					if e != nil {
+						return mediaGeneric, e
+					}
+					family = mediaSpeex
+					sampleRate = uint64(speex.rate)
 				case bytes.HasPrefix(packet, []byte("OpusHead")):
 					if len(packet) < 19 || packet[8] != 1 || packet[9] == 0 {
 						return mediaGeneric, errMediaHeld
@@ -365,6 +377,11 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					if e = flac.metadata(&p, packet, packets); e != nil {
 						return mediaGeneric, e
 					}
+				} else if family == mediaSpeex {
+					rest, e = p.comments(packet)
+					if e != nil || len(rest) != 0 {
+						return mediaGeneric, errMediaHeld
+					}
 				} else if family == mediaOpus {
 					if !bytes.HasPrefix(packet, []byte("OpusTags")) {
 						return mediaGeneric, errMediaHeld
@@ -394,6 +411,19 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 							return mediaGeneric, e
 						}
 						pageSamples += n
+						audioPackets++
+					}
+				} else if family == mediaSpeex && speex != nil {
+					if packets < 2+speex.extra {
+						if e := p.budget(len(packet)); e != nil {
+							return mediaGeneric, e
+						}
+					} else {
+						samples, e := speex.packet(&p, packet)
+						if e != nil {
+							return mediaGeneric, e
+						}
+						pageSamples += samples
 						audioPackets++
 					}
 				} else if family == mediaVorbis && packets == 2 {
@@ -455,6 +485,15 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			}
 			if family == mediaOggFLAC && granule-lastGranule != pageSamples {
 				return mediaGeneric, errMediaHeld
+			}
+			if family == mediaSpeex && audioPackets > before {
+				speexSamples += pageSamples
+				// Encoder lookahead can be recovered in the final granule.
+				// Bound it against the total actual frame count instead of
+				// requiring a final-page delta equal to its own frame count.
+				if granule > speexSamples || (flags&4 == 0 && before != 0 && granule-lastGranule != pageSamples) {
+					return mediaGeneric, errMediaHeld
+				}
 			}
 			if family == mediaVorbis && audioPackets > before {
 				if granule-lastGranule > pageSamples || before != 0 && flags&4 == 0 && granule-lastGranule != pageSamples {

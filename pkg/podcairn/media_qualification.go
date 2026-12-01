@@ -44,8 +44,11 @@ const (
 	mediaOggFLAC  mediaFamily = "ogg-flac"
 	mediaOpus     mediaFamily = "opus"
 	mediaVorbis   mediaFamily = "vorbis"
+	mediaSpeex    mediaFamily = "speex"
 	mediaWAV      mediaFamily = "wav"
 	mediaAAC      mediaFamily = "aac"
+	mediaAMR      mediaFamily = "amr"
+	mediaAMRWB    mediaFamily = "amr-wb"
 	mediaAIFF     mediaFamily = "aiff"
 	mediaCAF      mediaFamily = "caf"
 )
@@ -102,12 +105,18 @@ func declaredMediaType(h http.Header) (mediaFamily, error) {
 		return mediaOgg, nil
 	case "audio/opus":
 		return mediaOpus, nil
+	case "audio/speex", "audio/x-speex":
+		return mediaSpeex, nil
 	case "audio/vorbis":
 		return mediaVorbis, nil
 	case "audio/wav", "audio/wave", "audio/x-wav", "audio/vnd.wave":
 		return mediaWAV, nil
 	case "audio/aac", "audio/aacp", "audio/x-aac":
 		return mediaAAC, nil
+	case "audio/amr", "audio/x-amr":
+		return mediaAMR, nil
+	case "audio/amr-wb", "audio/x-amr-wb":
+		return mediaAMRWB, nil
 	case "audio/aiff", "audio/x-aiff", "audio/aifc", "audio/x-aifc":
 		return mediaAIFF, nil
 	case "audio/caf", "audio/x-caf":
@@ -160,12 +169,18 @@ func mediaForFormat(format string) qualifiedMedia {
 		return qualifiedMedia{family: mediaOggFLAC, extension: ".oga", format: format, tagStatus: "passthrough"}
 	case "ogg":
 		return qualifiedMedia{family: mediaVorbis, extension: ".ogg", format: "ogg", tagStatus: "passthrough"}
+	case "spx":
+		return qualifiedMedia{family: mediaSpeex, extension: ".spx", format: "spx", tagStatus: "passthrough"}
 	case "opus":
 		return qualifiedMedia{family: mediaOpus, extension: ".opus", format: "opus", tagStatus: "passthrough"}
 	case "wav":
 		return qualifiedMedia{family: mediaWAV, extension: ".wav", format: "wav", tagStatus: "passthrough"}
 	case "aac":
 		return qualifiedMedia{family: mediaAAC, extension: ".aac", format: "aac", tagStatus: "passthrough"}
+	case "amr":
+		return qualifiedMedia{family: mediaAMR, extension: ".amr", format: format, tagStatus: "passthrough"}
+	case "awb":
+		return qualifiedMedia{family: mediaAMRWB, extension: ".awb", format: format, tagStatus: "passthrough"}
 	case "aiff":
 		return qualifiedMedia{family: mediaAIFF, extension: ".aiff", format: format, tagStatus: "passthrough"}
 	case "caf":
@@ -179,7 +194,7 @@ func validQualifiedMedia(format, tag, name string) bool {
 	return q.format != "" && (q.tagStatus == tag || format == "mp3" && tag == "verified") && filepath.Ext(name) == q.extension
 }
 func compatibleDeclaration(declared, actual mediaFamily) bool {
-	return declared == mediaGeneric || declared == actual || declared == mediaMPEG && (actual == mediaMP1 || actual == mediaMP2 || actual == mediaMP3) || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus || actual == mediaOggFLAC)
+	return declared == mediaGeneric || declared == actual || declared == mediaMPEG && (actual == mediaMP1 || actual == mediaMP2 || actual == mediaMP3) || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus || actual == mediaOggFLAC || actual == mediaSpeex)
 }
 func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declared mediaFamily, j catalogueJob) (qualifiedMedia, error) {
 	var h [12]byte
@@ -209,6 +224,19 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			return q, e
 		}
 		q = mediaForFormat("wv")
+	case n >= 6 && string(h[:6]) == "#!AMR\n" || n >= 9 && string(h[:9]) == "#!AMR-WB\n":
+		wide := n >= 9 && string(h[:9]) == "#!AMR-WB\n"
+		format := "amr"
+		if wide {
+			format = "awb"
+		}
+		q = mediaForFormat(format)
+		if !compatibleDeclaration(declared, q.family) {
+			return qualifiedMedia{}, errMediaType
+		}
+		if e := inspectAMR(ctx, src, size, wide); e != nil {
+			return qualifiedMedia{}, e
+		}
 	case n >= 4 && string(h[:4]) == ".snd":
 		if !compatibleDeclaration(declared, mediaAU) {
 			return q, errMediaType
@@ -226,7 +254,7 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 		}
 		q = mediaForFormat("flac")
 	case n >= 4 && string(h[:4]) == "OggS":
-		if declared != mediaGeneric && declared != mediaOgg && declared != mediaOpus && declared != mediaVorbis {
+		if declared != mediaGeneric && declared != mediaOgg && declared != mediaOpus && declared != mediaVorbis && declared != mediaSpeex {
 			return q, errMediaType
 		}
 		kind, e := inspectOgg(ctx, src, size, &j.meta)
@@ -238,6 +266,8 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 		}
 		if kind == mediaOpus {
 			q = mediaForFormat("opus")
+		} else if kind == mediaSpeex {
+			q = mediaForFormat("spx")
 		} else if kind == mediaOggFLAC {
 			q = mediaForFormat("oga")
 		} else {

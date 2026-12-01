@@ -21,48 +21,15 @@ func genericArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool
 	}
 	var allowed bool
 	var e error
-	switch item.mime {
-	case "audio/mpeg":
-		if item.tag == "passthrough" {
-			var layer int
-			layer, e = originalMPEGLayer(f.file, f.size)
-			if e == nil {
-				e = inspectOriginalMPEG(ctx, f.file, f.size, &PodcastMeta{}, layer)
-			}
-			allowed = e == nil
-		} else {
-			allowed, e = genericMP3Proof(ctx, f, item)
-		}
-	case "audio/webm", "audio/x-matroska":
-		_, e = inspectMatroska(ctx, f.file, f.size, &PodcastMeta{})
-		allowed = e == nil
-	case "audio/x-wavpack":
-		e = inspectWavPack(ctx, f.file, f.size, &PodcastMeta{})
-		allowed = e == nil
-	case "audio/basic":
-		e = inspectAU(ctx, f.file, f.size, &PodcastMeta{})
-		allowed = e == nil
-	case "audio/wav":
-		e = inspectWAV(ctx, f.file, f.size, &PodcastMeta{})
-		allowed = e == nil
-	case "audio/aiff":
-		e = inspectAIFF(ctx, f.file, f.size, &PodcastMeta{})
-		allowed = e == nil
-	case "audio/x-caf":
-		e = inspectCAF(ctx, f.file, f.size, &PodcastMeta{})
-		allowed = e == nil
-	case "audio/aac":
-		e = inspectADTS(ctx, f.file, f.size)
-		allowed = e == nil
-	case "audio/flac":
-		e = inspectFLAC(ctx, f.file, f.size, &PodcastMeta{})
-		allowed = e == nil
-	case "audio/mp4":
-		_, e = inspectMP4(ctx, f.file, f.size, &PodcastMeta{})
-		allowed = e == nil
-	case "audio/ogg":
-		_, e = inspectOgg(ctx, f.file, f.size, &PodcastMeta{})
-		allowed = e == nil
+	if item.tag == "passthrough" {
+		// All original formats share the acquisition inspector. An empty
+		// disclosure context proves only context-independent metadata.
+		q, err := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, catalogueJob{reserved: item.name})
+		e = err
+		allowed = e == nil && rssMIME(q.format) == item.mime
+	} else if item.mime == "audio/mpeg" && item.tag == "verified" {
+		// Only historical normalized MP3 needs the legacy proof.
+		allowed, e = genericMP3Proof(ctx, f, item)
 	}
 	if ctx.Err() != nil {
 		return false, ctx.Err()

@@ -197,6 +197,11 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 				marked = !assigned && credentialKey(segment)
 			}
 		}
+		// A stored credential-bearing chapter reference can also carry a
+		// private fragment. Do not copy it into other descriptive fields.
+		if u.Fragment != "" && !add(u.Fragment) {
+			return false
+		}
 		query, err := url.ParseQuery(u.RawQuery)
 		if err != nil {
 			return false

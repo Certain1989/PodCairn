@@ -32,7 +32,7 @@ func TestRSSDigestResumesAndInvalidates(t *testing.T) {
 		if e := step(65536); !errors.Is(e, errRSSVerificationIncomplete) {
 			t.Fatalf("step %d: %v", i, e)
 		}
-		if len(d.verified) != 0 || len(d.partial) != 1 {
+		if len(d.verified.entries) != 0 || len(d.partial) != 1 {
 			t.Fatal("prefix treated as verified or lost")
 		}
 		for _, p := range d.partial {
@@ -42,7 +42,7 @@ func TestRSSDigestResumesAndInvalidates(t *testing.T) {
 		}
 	}
 	catMust(t, step(65536))
-	if len(d.partial) != 0 || len(d.verified) != 1 {
+	if len(d.partial) != 0 || len(d.verified.entries) != 1 {
 		t.Fatal("complete digest was not cached")
 	}
 	catMust(t, step(1)) // Complete evidence may be reused.
@@ -54,7 +54,7 @@ func TestRSSDigestResumesAndInvalidates(t *testing.T) {
 	if e := step(65536); !errors.Is(e, errRSSVerificationIncomplete) {
 		t.Fatalf("changed file: %v", e)
 	}
-	if len(d.verified) != 0 {
+	if len(d.verified.entries) != 0 {
 		t.Fatal("stale complete evidence")
 	}
 	modified[1] ^= 1
@@ -70,7 +70,7 @@ func TestRSSDigestResumesAndInvalidates(t *testing.T) {
 	if e := step(int64(len(data))); !errors.Is(e, errRSSDigestMismatch) {
 		t.Fatalf("corruption: %v", e)
 	}
-	if len(d.partial) != 0 || len(d.verified) != 0 {
+	if len(d.partial) != 0 || len(d.verified.entries) != 0 {
 		t.Fatal("failed evidence retained")
 	}
 }
@@ -93,7 +93,7 @@ func TestRSSPartialDigestCacheBound(t *testing.T) {
 		if !errors.Is(e, errRSSVerificationIncomplete) {
 			t.Fatal(e)
 		}
-		if len(d.partial) > rssPartialLimit || len(d.verified) != 0 {
+		if len(d.partial) > rssPartialLimit || len(d.verified.entries) != 0 {
 			t.Fatal("unbounded or falsely verified cache")
 		}
 	}
@@ -143,7 +143,7 @@ func TestRSSInterleavedDigestProgress(t *testing.T) {
 				t.Fatal("interleaving discarded complete feed evidence")
 			}
 			finished[feed] = complete
-			if len(d.partial) > 2 || len(d.verified) > 2*filesPerFeed {
+			if len(d.partial) > 2 || len(d.verified.entries) > 2*filesPerFeed {
 				t.Fatal("unexpected cache growth")
 			}
 		}
@@ -151,7 +151,7 @@ func TestRSSInterleavedDigestProgress(t *testing.T) {
 			break
 		}
 	}
-	if !finished[0] || !finished[1] || len(d.verified) != 2*filesPerFeed || len(d.partial) != 0 {
+	if !finished[0] || !finished[1] || len(d.verified.entries) != 2*filesPerFeed || len(d.partial) != 0 {
 		t.Fatal("bounded interleaved feeds did not converge")
 	}
 }

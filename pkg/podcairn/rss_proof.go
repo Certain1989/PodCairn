@@ -16,7 +16,7 @@ import (
 // Proofs are bound to the exact disclosure context and verified file identity.
 // A positive result is never evidence for a new file, digest, or ordinal/date
 // expectation. The cache is in memory, so a policy change or restart starts
-// from no evidence. Keep one full feed's evidence, independent of hash progress.
+// from no evidence. Keep four full feeds' evidence, independent of hash progress.
 type rssProofKey struct {
 	digest                           rssDigestKey
 	mime, published, tag, contextKey string
@@ -26,7 +26,6 @@ type rssProofKey struct {
 type rssProofEvidence struct {
 	stat    unix.Stat_t
 	allowed bool
-	used    time.Time
 	checked time.Time
 }
 
@@ -48,19 +47,17 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		return false, errInspectionUncertain
 	}
 	d.mu.Lock()
-	verified, ok := d.verified[key.digest]
+	verified, ok := d.verified.get(key.digest)
 	if !ok || !statStable(verified, before) {
 		d.mu.Unlock()
 		return false, errRSSVerificationIncomplete
 	}
-	if proof, ok := d.proofs[key]; ok {
+	if proof, ok := d.proofs.get(key); ok {
 		if statStable(proof.stat, before) && (proof.allowed || time.Since(proof.checked) < time.Minute) {
-			proof.used = time.Now()
-			d.proofs[key] = proof
 			d.mu.Unlock()
 			return proof.allowed, nil
 		}
-		delete(d.proofs, key)
+		d.proofs.remove(key)
 	}
 	if d.proofBusy[key] {
 		d.mu.Unlock()
@@ -80,17 +77,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		if e != nil {
 			return false, e
 		}
-		if _, ok := d.proofs[key]; !ok && len(d.proofs) >= rssFileLimit {
-			var oldest rssProofKey
-			var stamp time.Time
-			for k, v := range d.proofs {
-				if stamp.IsZero() || v.used.Before(stamp) {
-					oldest, stamp = k, v.used
-				}
-			}
-			delete(d.proofs, oldest)
-		}
-		d.proofs[key] = rssProofEvidence{after, allowed, time.Now(), time.Now()}
+		d.proofs.put(key, rssProofEvidence{after, allowed, time.Now()})
 		return allowed, nil
 	}
 

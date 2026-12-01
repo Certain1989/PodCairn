@@ -14,7 +14,11 @@ import (
 // This deliberately supports only well-bounded HTML-like fragments; anything
 // not safely reducible to text remains privately owned rather than rendered.
 func publisherNoteText(ctx context.Context, b []byte) (string, error) {
-	if len(b) > maxMediaNoteBytes || !utf8.Valid(b) {
+	return publisherPlainText(ctx, b, maxMediaNoteBytes, 65536)
+}
+
+func publisherPlainText(ctx context.Context, b []byte, limit, tokenLimit int) (string, error) {
+	if len(b) > limit || !utf8.Valid(b) {
 		return "", errMediaHeld
 	}
 	text := string(b)
@@ -46,7 +50,7 @@ func publisherNoteText(ctx context.Context, b []byte) (string, error) {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		if count > 65536 {
+		if count > tokenLimit {
 			return "", errMediaHeld
 		}
 		tok, e := d.Token()
@@ -83,10 +87,15 @@ func publisherNoteText(ctx context.Context, b []byte) (string, error) {
 			if hidden == 0 {
 				out.Write(t)
 			}
-		case xml.Directive, xml.ProcInst:
+		case xml.Directive:
+			// A plain HTML doctype declares no entity or external resource.
+			if !strings.EqualFold(strings.TrimSpace(string(t)), "doctype html") {
+				return "", errMediaHeld
+			}
+		case xml.ProcInst:
 			return "", errMediaHeld
 		}
-		if out.Len() > maxMediaNoteBytes {
+		if out.Len() > limit {
 			return "", errMediaHeld
 		}
 	}

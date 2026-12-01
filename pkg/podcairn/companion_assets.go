@@ -22,7 +22,10 @@ const podcastNamespace = "https://podcastindex.org/namespace/1.0"
 const maxCompanionBytes int64 = 10 << 20
 const maxEpisodeCompanionDeclarations = 256
 
-type companionDeclaration struct{ Kind, URL, MIME, Language string }
+type companionDeclaration struct {
+	Kind, URL, MIME, Language string
+	Inline                    string `json:",omitempty"`
+}
 type companionAsset struct {
 	id, podcast, episode, kind, locator, mime, language, parent, hash, effective string
 	source, generation                                                           int64
@@ -47,6 +50,49 @@ func companionURL(base, raw string) string {
 	}
 	return v.String()
 }
+
+// Chapter hyperlinks are not transport authority. Resolve only web links for
+// the consumer view, and retain known sensitive URL components privately.
+func chapterLink(base, raw string) *url.URL {
+	if raw == "" {
+		return nil
+	}
+	u, e := url.Parse(raw)
+	if e != nil {
+		return nil
+	}
+	b, e := url.Parse(base)
+	if e != nil {
+		return nil
+	}
+	u = b.ResolveReference(u)
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Opaque != "" {
+		return nil
+	}
+	return u
+}
+
+func rememberChapterLink(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, base, raw string) error {
+	u := chapterLink(base, raw)
+	if u == nil {
+		return nil
+	}
+	sensitive := u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != ""
+	for _, form := range decodedForms(u.EscapedPath()) {
+		for _, seg := range strings.Split(form, "/") {
+			key, _, _ := strings.Cut(seg, "=")
+			sensitive = sensitive || credentialKey(key) || opaquePathComponent(seg)
+		}
+	}
+	if sensitive {
+		if len(u.String()) > maxLocatorBytes {
+			return restrictMediaContext(ctx, tx, podcast, "locator-capacity")
+		}
+		batch.locators[u.String()] = true
+	}
+	return nil
+}
+
 func companionID(podcast, episode, kind, locator, mime, language, parent string) string {
 	return catalogueDigest([]byte(strings.Join([]string{podcast, episode, kind, locator, mime, language, parent}, "\x00")))
 }
@@ -73,7 +119,8 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 	state := "pending"
 	var body any
 	var digest any
-	if d.Kind == "notes" {
+	var effective string
+	if d.Kind == "notes" || d.Kind == "chapters" && d.MIME == simpleChaptersMIME && len(inline) > 0 {
 		if len(inline) == 0 {
 			return nil
 		}
@@ -81,6 +128,10 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 		body = inline
 		digest = catalogueDigest(inline)
 		locator = "inline:" + digest.(string)
+		if d.Kind == "chapters" {
+			locator = inlineChapterLocator(base, inline)
+			effective = base
+		}
 	} else if locator == "" {
 		state = "unavailable"
 		locator = d.URL
@@ -88,7 +139,7 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 	id := companionID(podcast, episode, d.Kind, locator, d.MIME, d.Language, parent)
 	// Bound each accepted feed/document, not the lifetime of the archive.
 	// Historical identities remain owned even when the RSS working set is full.
-	if _, e := tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(asset_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation`, id, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent), source, generation, state, body, digest); e != nil {
+	if _, e := tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(asset_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation`, id, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent), source, generation, state, body, digest, dbText(effective)); e != nil {
 		return e
 	}
 	if d.Kind == "chapters" {
@@ -96,7 +147,7 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 			return e
 		}
 	}
-	if d.Kind != "notes" && locator != "" {
+	if d.Kind != "notes" && effective == "" && locator != "" {
 		batch.locators[locator] = true
 	}
 	return nil
@@ -123,8 +174,39 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 		if d.Kind != "chapters" && d.Kind != "transcript" && d.Kind != "artwork" {
 			return errXMLBounds
 		}
-		if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, d, "", nil); e != nil {
-			return e
+		if d.Kind == "chapters" && d.MIME == simpleChaptersMIME && d.Inline != "" {
+			body := []byte(d.Inline)
+			if len(body) == 0 || d.URL != "" || int64(len(body)) > maxCompanionBytes {
+				return errXMLBounds
+			}
+			if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, d, "", body); e != nil {
+				return e
+			}
+			// Retain declared images and classify hyperlinks independently of
+			// whether the publisher supplied a usable chapter timeline.
+			// A malformed timestamp must not suppress a credential locator.
+			var doc simpleChapterSource
+			if e := json.Unmarshal(body, &doc); e != nil || len(doc.Chapters) > 10000 {
+				return errXMLBounds
+			}
+			parent := companionID(podcast, episode, d.Kind, inlineChapterLocator(base, body), d.MIME, d.Language, "")
+			for _, ch := range doc.Chapters {
+				if e := rememberChapterLink(ctx, tx, batch, podcast, base, ch.Href); e != nil {
+					return e
+				}
+				if ch.Image != "" {
+					if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, companionDeclaration{Kind: "chapter-art", URL: ch.Image}, parent, nil); e != nil {
+						return e
+					}
+				}
+			}
+		} else {
+			if d.Inline != "" {
+				return errXMLBounds
+			}
+			if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, d, "", nil); e != nil {
+				return e
+			}
 		}
 	}
 	return recordPublisherNotes(ctx, tx, batch, podcast, episode, source, generation, base, item.Description, item.ITunesSummary, item.ContentEncoded)
@@ -300,6 +382,9 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		}
 		batch := newCompanionBatch()
 		for _, ch := range chapters.Chapters {
+			if e := rememberChapterLink(ctx, tx, batch, podcast, effective, ch.URL); e != nil {
+				return e
+			}
 			if ch.Image != "" {
 				if e = recordCompanion(ctx, tx, batch, podcast, a.episode, a.source, a.generation, effective, companionDeclaration{Kind: "chapter-art", URL: ch.Image}, a.id, nil); e != nil {
 					return e
@@ -330,7 +415,7 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 				return e
 			}
 		}
-		return q.QueryRowContext(ctx, `SELECT a.kind,a.body,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),a.mime FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime)
+		return q.QueryRowContext(ctx, `SELECT a.kind,a.body,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),a.mime,a.locator FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime, &a.locator)
 	})
 	if e != nil {
 		return nil, "", e
@@ -360,6 +445,13 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 			}
 			return a.body, typ, nil
 		}
+		if typ == "text/html" || typ == "application/xhtml+xml" {
+			text, e := publisherPlainText(ctx, a.body, int(maxCompanionBytes), 262144)
+			if e != nil || !p.notesBounded(text, int(maxCompanionBytes)) {
+				return nil, "", errMediaHeld
+			}
+			return []byte(text), "text/plain; charset=utf-8", nil
+		}
 		if typ == "application/json" || typ == "application/json+transcript" {
 			return qualifyJSONTranscript(&p, a.body)
 		}
@@ -374,7 +466,12 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 		}
 		return []byte(text), "text/plain; charset=utf-8", nil
 	case "chapters":
-		doc, e := parsePodcastChapters(a.body)
+		var doc podcastChapters
+		if a.mime == simpleChaptersMIME && strings.HasPrefix(a.locator, "inline:") {
+			doc, e = parseSimpleChapterSource(a.body)
+		} else {
+			doc, e = parsePodcastChapters(a.body)
+		}
 		if e != nil {
 			return nil, "", e
 		}
@@ -383,8 +480,14 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 			if !p.notes(ch.Title) || !p.notes(ch.Notes) || !p.notes(ch.Description) {
 				return nil, "", errMediaHeld
 			}
-			if ch.URL != "" && !p.notes(ch.URL) {
+			if ch.URL != "" {
+				// A chapter link is for presentation, never a fetch target.
+				// Resolve relative links under the original source base.
+				u := chapterLink(a.effective, ch.URL)
 				ch.URL = ""
+				if u != nil && p.notes(u.String()) {
+					ch.URL = u.String()
+				}
 			}
 			if ch.Image != "" {
 				loc := companionURL(a.effective, ch.Image)
