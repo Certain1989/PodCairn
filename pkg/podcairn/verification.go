@@ -293,14 +293,19 @@ func verificationRows(ctx context.Context, c *catalogue, podcast, cursor string)
 }
 
 type verificationReport struct {
-	Observed int    `json:"observed"`
-	Bytes    int64  `json:"bytes_read_budget"`
-	Status   string `json:"status"`
+	Observed           int    `json:"observed"`
+	CompanionsObserved int    `json:"companions_observed,omitempty"`
+	CompanionsDamaged  int    `json:"companions_damaged,omitempty"`
+	Bytes              int64  `json:"bytes_read_budget"`
+	Status             string `json:"status"`
 }
 
 func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string) (verificationReport, error) {
 	ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
 	defer cancel()
+	if r.catalogue.version >= 5 {
+		return verifyArchiveMaterial(ctx, r, podcast, episode)
+	}
 	report := verificationReport{Status: "complete"}
 	if episode != "" {
 		if !validRootBinding(episode) {
@@ -384,19 +389,46 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 			return e
 		}
 	}
-	if len(rows) == 0 {
+	companions, e := companionVerificationRows(ctx, r.catalogue, "", "", now.Add(-interval))
+	if e != nil {
+		return e
+	}
+	if len(rows) == 0 && len(companions) == 0 {
 		return nil
+	}
+	companionFirst := len(rows) == 0
+	if len(rows) > 0 && len(companions) > 0 && r.catalogue.version >= 5 {
+		if e = r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT coalesce((SELECT companion_first FROM companion_verification_schedule WHERE singleton=1),0)`).Scan(&companionFirst)
+		}); e != nil {
+			return e
+		}
 	}
 	// Compare the previously read state to guard against accidental concurrent
 	// admission even though there is one scheduler under the root writer lock.
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_started=? WHERE singleton=1 AND verification_started IS ? AND verification_cursor=?`, now.Unix(), started, cursor))
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_started=? WHERE singleton=1 AND verification_started IS ? AND verification_cursor=?`, now.Unix(), started, cursor)); e != nil {
+			return e
+		}
+		if r.catalogue.version >= 5 && len(rows) > 0 && len(companions) > 0 {
+			return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verification_schedule VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET companion_first=excluded.companion_first`, !companionFirst))
+		}
+		return nil
 	})
 	if e != nil {
 		return e
 	}
 	remaining := capBytes
-	for _, row := range rows[:min(len(rows), maxVerificationRows)] {
+	rowBudget := maxVerificationRows
+	if companionFirst && len(companions) > 0 {
+		observed, _, n, _, e := verifyCompanionPass(ctx, r, companions, remaining, yield)
+		if e != nil {
+			return e
+		}
+		remaining -= n
+		rowBudget -= observed
+	}
+	for _, row := range rows[:min(len(rows), rowBudget)] {
 		if yield() {
 			return nil
 		}
@@ -421,9 +453,14 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 		if e != nil {
 			return e
 		}
+		rowBudget--
 		if remaining == 0 {
 			return nil
 		}
+	}
+	if !companionFirst && len(companions) > 0 && rowBudget > 0 && remaining > 0 {
+		_, _, _, _, e := verifyCompanionPass(ctx, r, companions[:min(len(companions), rowBudget)], remaining, yield)
+		return e
 	}
 	return nil
 }

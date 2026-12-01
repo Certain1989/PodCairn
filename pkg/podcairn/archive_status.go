@@ -13,6 +13,7 @@ const verificationFreshness = 7 * 24 * time.Hour
 type archiveStatus struct {
 	Total, Owned, Eligible, SelectionSkipped, Verified, Unchecked, Stale, Pending, Missing, Damaged, Unreadable, Ambiguous, Held, Skipped int
 	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths, Protected, CompanionRetained, CompanionIncomplete        int
+	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged                                                               int
 	Bytes                                                                                                                                 int64
 	LastVerification                                                                                                                      time.Time
 	Health                                                                                                                                string
@@ -112,6 +113,15 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(state='retained'),0),coalesce(sum(state!='retained'),0)+(SELECT count(*) FROM companion_limits WHERE podcast_id=?) FROM companion_assets WHERE podcast_id=?`, id, id).Scan(&a.CompanionRetained, &a.CompanionIncomplete); e != nil {
 			return a, e
 		}
+		if version >= 5 {
+			if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(v.status='mismatch'),0),coalesce(sum(v.asset_id IS NULL),0),coalesce(sum(v.status='verified' AND (julianday(v.checked_at)<julianday(?) OR julianday(v.checked_at)>julianday(?))),0),coalesce(sum(v.status='verified' AND julianday(v.checked_at)>=julianday(?) AND julianday(v.checked_at)<=julianday(?)),0) FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained'`, cutoff, until, cutoff, until, id).Scan(&a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified); e != nil {
+				return a, e
+			}
+			a.CompanionIncomplete += a.CompanionDamaged
+		} else {
+			a.CompanionUnchecked = a.CompanionRetained
+		}
+
 		if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=? AND e.phase='archived'`, id).Scan(&a.Protected); e != nil {
 			return a, e
 		}
@@ -129,9 +139,9 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	a.Health = "Unchecked"
 	if privacyHeld || a.Held+a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.Conflicts+a.UnknownPaths+a.IntentHeld+a.RepairPending+a.CleanupPending+a.CompanionIncomplete > 0 {
 		a.Health = "Degraded"
-	} else if a.Owned > 0 && a.Verified == a.Owned && a.Pending == 0 && a.Preview == 0 {
+	} else if a.Owned > 0 && a.Verified == a.Owned && a.Pending == 0 && a.Preview == 0 && a.CompanionUnchecked == 0 && a.CompanionStale == 0 {
 		a.Health = "Healthy"
-	} else if a.Stale > 0 {
+	} else if a.Stale+a.CompanionStale > 0 {
 		a.Health = "Stale"
 	}
 	return a, nil

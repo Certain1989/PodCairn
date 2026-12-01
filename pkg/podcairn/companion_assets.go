@@ -529,7 +529,7 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 				return e
 			}
 		}
-		return q.QueryRowContext(ctx, `SELECT a.kind,a.body,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),a.mime,a.locator FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime, &a.locator)
+		return q.QueryRowContext(ctx, `SELECT a.kind,a.body,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),a.mime,a.locator FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+companionIntegritySQL(r.catalogue.version, "a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime, &a.locator)
 	})
 	if e != nil {
 		return nil, "", e
@@ -611,7 +611,7 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 					var original []byte
 					var hash string
 					e = r.catalogue.read(ctx, func(q *sql.Conn) error {
-						return q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=? AND parent_id=? AND state='retained'`, asset, id).Scan(&original, &hash)
+						return q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets a WHERE asset_id=? AND parent_id=? AND state='retained' AND `+companionIntegritySQL(r.catalogue.version, "a"), asset, id).Scan(&original, &hash)
 					})
 					if e != nil && !errors.Is(e, sql.ErrNoRows) {
 						return nil, "", e

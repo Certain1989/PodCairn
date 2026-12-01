@@ -16,6 +16,7 @@ import (
 
 const catalogueUpgradeBackup = "catalogue-v2-to-v3"
 const catalogueUpgradeBackupV4 = "catalogue-v3-to-v4"
+const catalogueUpgradeBackupV5 = "catalogue-v4-to-v5"
 
 var (
 	errUpgradeBackup = errors.New("catalogue upgrade backup unavailable or unverified")
@@ -102,6 +103,8 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 	name := catalogueUpgradeBackup
 	if c.version == 3 {
 		name = catalogueUpgradeBackupV4
+	} else if c.version == 4 {
+		name = catalogueUpgradeBackupV5
 	}
 	d, e := upgradeBackupDir(backups, name)
 	if e != nil {
@@ -156,6 +159,8 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 		migration := catalogueMigrationV3
 		if from == 3 {
 			migration = catalogueMigrationV4
+		} else if from == 4 {
+			migration = catalogueMigrationV5
 		}
 		if e := upgradeCatalogueStep(ctx, r, migration); e != nil {
 			return e
@@ -448,7 +453,7 @@ func proveUpgradeRepair(ctx context.Context, r *archiveRoots, id string) bool {
 // only production caller uses the embedded, exact v2-to-v3 migration.
 func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string) error {
 	from := r.catalogue.version
-	if (from != 2 && from != 3) || r.catalogue.readOnly {
+	if from < 2 || from >= catalogueVersion || r.catalogue.readOnly {
 		return errCatalogue
 	}
 	// Preserve every journal row through the verified backup and schema
@@ -457,6 +462,11 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 	var restricted upgradeJournalRestrictions
 	check := func() error {
 		restricted = upgradeJournalRestrictions{}
+		// v5 adds only observations; existing v4 journals retain their exact
+		// authority and topology for ordinary recovery after migration.
+		if from >= 4 {
+			return nil
+		}
 		allowed, e := upgradeJournalAllowance(ctx, r, &restricted)
 		if e != nil {
 			return errUpgradeSchema

@@ -532,6 +532,8 @@ The catalogue schema is checked against the exact embedded schema at open and
 restore. Provision only a fresh archive for this schema; earlier incompatible
 provisional schemas are refused rather than automatically converted.
 
+Manual and scheduled verification also check retained companion originals, including those belonging to episodes whose audio has not been acquired. They share the existing byte and observation budgets. A mismatch degrades completeness status and excludes the asset from private RSS, without replacing its recorded digest. Exact restoration followed by successful verification clears the mismatch. Oldest-first manual verification and alternating scheduled priority prevent either kind of material from permanently monopolizing a pass.
+
 ### Controlled repair
 
 Repair is never scheduled. The authenticated management UI offers per-episode
@@ -708,13 +710,13 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue version 4. Normal startup automatically upgrades
-an existing, valid version 2 or 3 catalogue in sequential steps under both exclusive archive locks,
+Fresh archives use catalogue version 5. Normal startup automatically upgrades
+an existing, valid version 2, 3 or 4 catalogue in sequential steps under both exclusive archive locks,
 before scheduling or opening the management listener. A consistent, byte-for-byte
 verified version 2 database backup is retained in the private config directory
 at `backups/catalogue-v2-to-v3/podcairn.sqlite` and a verified version 3
-copy at `backups/catalogue-v3-to-v4/podcairn.sqlite` (0600; directories 0700).
-The copy is independently checked for schema, archive binding and integrity.
+copy at `backups/catalogue-v3-to-v4/podcairn.sqlite`, plus a verified version 4 copy at `backups/catalogue-v4-to-v5/podcairn.sqlite` (0600; directories 0700).
+The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged.
 Each schema change runs in a transaction; all preexisting rows are compared
 by canonical row-stream digest before adding any necessary reconciliation
 holds, and the resulting catalogue is validated before service startup. No

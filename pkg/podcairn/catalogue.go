@@ -32,7 +32,10 @@ const catalogueName = "podcairn.sqlite"
 //go:embed catalogue_v4.sql
 var catalogueMigrationV4 string
 
-const catalogueVersion = 4
+//go:embed catalogue_v5.sql
+var catalogueMigrationV5 string
+
+const catalogueVersion = 5
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
@@ -226,6 +229,9 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 		}
 		if err == nil && version >= 4 {
 			_, err = tx.ExecContext(ctx, catalogueMigrationV4)
+		}
+		if err == nil && version >= 5 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV5)
 		}
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
@@ -456,6 +462,9 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 			`SELECT EXISTS(SELECT 1 FROM capacity_revalidations GROUP BY podcast_id HAVING count(*)>10000)`,
 		)
 	}
+	if version >= 5 {
+		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_verifications v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.state!='retained' OR a.sha256 IS NOT v.baseline_sha256 OR julianday(v.checked_at) IS NULL)`)
+	}
 	for _, query := range checks {
 		var bad bool
 		if err := q.QueryRowContext(ctx, query).Scan(&bad); err != nil || bad {
@@ -509,6 +518,11 @@ func expectedSchemaDigest(ctx context.Context, version int) (string, error) {
 	}
 	if version >= 4 {
 		if _, err = db.ExecContext(ctx, catalogueMigrationV4); err != nil {
+			return "", errCatalogue
+		}
+	}
+	if version >= 5 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV5); err != nil {
 			return "", errCatalogue
 		}
 	}

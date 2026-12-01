@@ -19,11 +19,31 @@ type companionRSSRef struct {
 // Bound a single consumer working set, independently of durable retention.
 const maxRSSCompanionRefs = 50000
 
+func companionIntegritySQL(version int, alias string) string {
+	if version < 5 {
+		return "1"
+	}
+	return "NOT EXISTS(SELECT 1 FROM companion_verifications cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status='mismatch')"
+}
+
 // One bounded catalogue pass, not one query per episode of an entire history.
 func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (map[string][]companionRSSRef, error) {
 	refs := map[string][]companionRSSRef{}
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `WITH eligible AS (SELECT coalesce(a.episode_id,'') AS episode,a.asset_id,a.kind,a.language,a.sha256,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority FROM companion_assets a WHERE a.podcast_id=? AND a.state='retained' AND a.kind!='chapter-art' AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))), ranked AS (SELECT *,row_number() OVER (PARTITION BY episode,kind ORDER BY generation DESC,priority,asset_id) AS rank FROM eligible) SELECT episode,asset_id,kind,language,sha256,generation,priority FROM ranked WHERE kind='transcript' OR rank=1 ORDER BY episode,generation DESC,priority,asset_id LIMIT ?`, podcast, maxRSSCompanionRefs+1)
+		// Resolve eligibility once per episode. Seek the first single-valued
+		// asset in publication order instead of ranking all historical bodies.
+		rows, e := q.QueryContext(ctx, `WITH eligible(episode) AS MATERIALIZED (
+ SELECT e.episode_id FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned'
+ WHERE e.podcast_id=?1 AND `+rssEpisodeSQL+`
+ UNION ALL SELECT NULL
+), kinds(kind) AS (VALUES ('notes'),('chapters'),('artwork')), singles AS (
+ SELECT (SELECT a.asset_id FROM companion_assets a WHERE a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind=k.kind AND a.state='retained' AND `+companionIntegritySQL(c.version, "a")+`
+ ORDER BY a.generation DESC,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END,a.asset_id LIMIT 1) AS id
+ FROM eligible e CROSS JOIN kinds k
+), selected AS (
+ SELECT a.episode_id,a.asset_id,a.kind,a.language,a.sha256,a.generation,a.mime FROM singles s JOIN companion_assets a ON a.asset_id=s.id
+ UNION ALL SELECT a.episode_id,a.asset_id,a.kind,a.language,a.sha256,a.generation,a.mime FROM eligible e JOIN companion_assets a ON a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind='transcript' AND a.state='retained' AND `+companionIntegritySQL(c.version, "a")+`
+) SELECT coalesce(episode_id,'') AS episode,asset_id,kind,language,sha256,generation,CASE WHEN mime='text/html' THEN 0 ELSE 1 END AS priority FROM selected ORDER BY episode,generation DESC,priority,asset_id LIMIT ?2`, podcast, maxRSSCompanionRefs+1)
 		if e != nil {
 			return e
 		}
@@ -52,7 +72,7 @@ func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (ma
 func nextCompanionRSSRef(ctx context.Context, c *catalogue, podcast, episode string, prev companionRSSRef) (companionRSSRef, error) {
 	var v companionRSSRef
 	e := c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT asset_id,kind,language,sha256,generation,CASE WHEN mime='text/html' THEN 0 ELSE 1 END AS priority FROM companion_assets WHERE podcast_id=? AND episode_id IS ? AND kind=? AND state='retained' AND (generation<? OR (generation=? AND (CASE WHEN mime='text/html' THEN 0 ELSE 1 END>? OR (CASE WHEN mime='text/html' THEN 0 ELSE 1 END=? AND asset_id>?)))) ORDER BY generation DESC,priority,asset_id LIMIT 1`, podcast, dbText(episode), prev.kind, prev.generation, prev.generation, prev.priority, prev.priority, prev.id).Scan(&v.id, &v.kind, &v.language, &v.hash, &v.generation, &v.priority)
+		return q.QueryRowContext(ctx, `SELECT asset_id,kind,language,sha256,generation,CASE WHEN mime='text/html' THEN 0 ELSE 1 END AS priority FROM companion_assets a WHERE podcast_id=? AND episode_id IS ? AND kind=? AND state='retained' AND `+companionIntegritySQL(c.version, "a")+` AND (generation<? OR (generation=? AND (CASE WHEN mime='text/html' THEN 0 ELSE 1 END>? OR (CASE WHEN mime='text/html' THEN 0 ELSE 1 END=? AND asset_id>?)))) ORDER BY generation DESC,priority,asset_id LIMIT 1`, podcast, dbText(episode), prev.kind, prev.generation, prev.generation, prev.priority, prev.priority, prev.id).Scan(&v.id, &v.kind, &v.language, &v.hash, &v.generation, &v.priority)
 	})
 	return v, e
 }

@@ -303,7 +303,7 @@ func TestCatalogueV4RollbackAndRetry(t *testing.T) {
 	catMust(t, r.Close())
 	r, _, e = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, e)
-	if r.catalogue.version != 4 || r.id != id {
+	if r.catalogue.version != catalogueVersion || r.id != id {
 		t.Fatal("v4 retry failed")
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))

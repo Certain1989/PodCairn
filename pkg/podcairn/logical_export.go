@@ -23,6 +23,9 @@ func catalogueLogicalTables(version int) []string {
 	if version >= 4 {
 		tables = append(tables, "artwork_intents", "protected_originals", "protected_promotions", "protected_deletion_dirs", "companion_assets", "companion_limits", "companion_scans", "audio_alternates", "archived_alternate_sources", "repair_alternate_sources", "rss_global", "rss_podcasts", "rss_grants", "media_context_restrictions", "requalification_retry", "upstream_retry", "identity_overflow", "locator_revalidations", "feed_capacity_limits", "capacity_revalidations")
 	}
+	if version >= 5 {
+		tables = append(tables, "companion_verifications", "companion_verification_schedule")
+	}
 	return tables
 }
 

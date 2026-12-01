@@ -128,7 +128,7 @@ func TestUpgradeResolvedEmptyAcquisition(t *testing.T) {
 	r, _, e = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, e)
 	defer r.Close()
-	if r.catalogue.version != 4 {
+	if r.catalogue.version != catalogueVersion {
 		t.Fatal("wrong version")
 	}
 	assertUpgradeBytes(t, filepath.Join(cfg.ConfigDir, "backups", catalogueUpgradeBackupV4, catalogueName), before)
