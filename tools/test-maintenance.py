@@ -52,10 +52,10 @@ class Maintenance(unittest.TestCase):
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
             return buf.getvalue()
-        pins = {"libcrypto3": "3.5.9-r1", "libssl3": "3.5.9-r1", "zlib": "1.4-r0",
+        pins = {"libcrypto3": "3.5.9-r2", "libssl3": "3.5.9-r2", "zlib": "1.4-r0",
                 "ca-certificates": "20261020-r0", "ca-certificates-bundle": "20261020-r0"}
         dockerfile = "FROM golang:1.27.4-alpine@sha256:" + "a"*64
-        overlay = "ca_version=20261020-r0\nfor package in libcrypto3-3.5.9-r1 libssl3-3.5.9-r1 zlib-1.4-r0; do\nhttps://example.invalid/alpine/v3.24/main/"
+        overlay = "ca_version=20261020-r0\nfor package in libcrypto3-3.5.9-r2 libssl3-3.5.9-r2 zlib-1.4-r0; do\nhttps://example.invalid/alpine/v3.24/main/"
         with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"a"*64), patch.object(report, "fetch_bytes", return_value=archive(pins)):
             self.assertEqual(report.builder_drift(dockerfile, overlay), [])
         with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"b"*64), patch.object(report, "fetch_bytes", return_value=archive(dict(pins, zlib="1.4-r1"))):
