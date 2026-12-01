@@ -77,7 +77,7 @@ elif tool == "git":
         raise AssertionError(args)
 elif tool == "skopeo":
     if args == ["--version"]:
-        print("skopeo version 1.13.4" if scenario == "transport" else "skopeo version 1.13.3")
+        print("skopeo version 1.12.0" if scenario == "transport" else "skopeo version 1.18.0")
     elif args[0] == "inspect":
         target = args[-1]
         if target.startswith("docker://"):
@@ -195,7 +195,7 @@ class Publisher(unittest.TestCase):
                            "go_scan_completed": stamp, "scan_completed": stamp,
                            "trivy": {"updated": stamp, "downloaded": stamp, "next_update": (dt.datetime.fromisoformat(stamp)+dt.timedelta(days=1)).isoformat().replace("+00:00", "Z"),
                                      "source": "mirror.gcr.io/aquasec/trivy-db:2", **{key: "a" * 64 for key in ("sha256", "metadata_sha256", "runtime_report_sha256", "builder_report_sha256")}},
-                           "go_scanner": "v1.10.0", "image_scanner": "v0.76.2"}
+                           "go_scanner": "v1.10.0", "image_scanner": "v0.76.2", "candidate_builder": "b"*64, "native_builder": "b"*64, "builder_config": "sha256:"+"c"*64}
                 if arch == "arm64" and scenario == "receipt":
                     receipt["binary_sha256"] = "4" * 64
                 if arch == "arm64" and scenario == "mixed":
@@ -206,23 +206,30 @@ class Publisher(unittest.TestCase):
                        MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, PODCAIRN_RELEASE_AUTHFILE=str(auth),
                        PODCAIRN_RELEASE_RUN_ID="123", PODCAIRN_RELEASE_RUN_ATTEMPT="1",
                        MOCK_CHECKER=str(SCRIPT.with_name("release-scan-evidence.py")))
-            cmd = ["bash", str(SCRIPT), "publish", str(archive),
+            cmd = ["bash", str(SCRIPT), "verify-published" if scenario == "read-only" else "publish", str(archive),
                    hashlib.sha256(archive.read_bytes()).hexdigest(), INDEX, REV, "v1.0.0"]
             answer = "cancel" if scenario == "cancel" else "publish v1.0.0 " + INDEX
+            if scenario == "read-only":
+                (root / "published").write_text("previous synthetic publication")
             result = run_pty(cmd, checkout, env, answer)
             self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
             self.assertEqual((root / "published").exists(), success or scenario == "private")
             self.assertEqual((root / "roundtrip").exists(), success)
             if not success:
-                reason = {"refs": "main changed", "existing": "version tag already exists",
-                          "ambiguous": "cannot establish tag absence", "auth": "auth file must be outside checkout",
+                reason = {"refs": "main changed", "existing": "Version tag exists",
+                          "ambiguous": "Cannot establish tag absence", "auth": "auth file must be outside checkout",
                           "cancel": "publication not confirmed", "stale": "stale or future-dated release scan evidence",
                           "receipt": "scan evidence does not identify exact candidate bytes",
                           "mixed": "scan receipts are from different runs or attempts",
-                          "version": "version tag does not match application version", "transport": "unqualified registry transport version", "private": "anonymous registry inspection failed", "preflight": "unqualified validation run", "wrong-archive": "local archive differs from approved canonical artifact"}[scenario]
+                          "version": "version tag does not match application version", "transport": "Skopeo below qualified feature floor", "private": "Anonymous registry inspection failed", "preflight": "unqualified validation run", "wrong-archive": "local archive differs from approved canonical artifact"}[scenario]
                 self.assertIn(reason, result.stdout + result.stderr)
+            if scenario == "read-only":
+                self.assertEqual((root / "published").read_text(), "previous synthetic publication")
             if scenario == "replace":
                 self.assertEqual(archive.read_bytes(), b"replaced")
+
+    def test_read_only_recovery(self):
+        self.run_case("read-only", True)
 
     def test_replaced_original_not_reopened(self):
         self.run_case("replace", True)

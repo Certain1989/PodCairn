@@ -8,9 +8,16 @@ import sys
 
 REPO = "Certain1989/PodCairn"
 REPO_ID = 1476064868
-WORKFLOWS = {"validation": "validate.yaml", "inventory": "maintenance.yaml"}
+WORKFLOWS = {"validation": "validate.yaml", "validation-security": "validate.yaml",
+             "inventory": "maintenance.yaml", "inventory-advisory": "maintenance.yaml"}
 KEYS = {"validation": "Scheduled validation requires attention",
-        "inventory": "Dependency inventory requires attention"}
+        "validation-security": "Scheduled security qualification requires attention",
+        "inventory": "Dependency inventory requires attention",
+        "inventory-advisory": "Embedded dependency advisories require review"}
+REASONS = {"validation": "Full functional/deep qualification failed; inspect the failed jobs.",
+           "validation-security": "Weekly security qualification failed; distinguish scan findings, unavailable evidence and runtime qualification failures in the job results.",
+           "inventory": "Dependency monitoring evidence is incomplete or unavailable; inspect the availability job.",
+           "inventory-advisory": "An embedded dependency advisory matched; review applicability. This is not a reachability conclusion."}
 
 
 def plan(issues, key, status):
@@ -36,12 +43,12 @@ def eligible(run, key):
             and run.get("repository", {}).get("id") == REPO_ID
             and run.get("head_repository", {}).get("id") == REPO_ID
             and (run.get("event") == "schedule" or
-                 (key == "inventory" and run.get("event") == "workflow_dispatch"
+                 (key.startswith("inventory") and run.get("event") == "workflow_dispatch"
                   and run.get("actor", {}).get("login") == "Certain1989"
                   and run.get("triggering_actor", {}).get("login") == "Certain1989")))
 
 
-def current_evidence(current, completed, key, run, attempt):
+def current_evidence(current, completed, key, run, attempt, relevant=lambda other, key: True):
     if not (eligible(current, key) and current.get("id") == int(run)
             and current.get("run_attempt") == int(attempt)
             and type(current.get("run_number")) is int):
@@ -51,13 +58,45 @@ def current_evidence(current, completed, key, run, attempt):
     for other in completed["workflow_runs"]:
         if (eligible(other, key) and other.get("status") == "completed"
                 and other.get("conclusion") in ("success", "failure")
-                and other["run_number"] > current["run_number"]):
+                and other["run_number"] > current["run_number"] and relevant(other, key)):
             return False
     return True
 
 
 def api(path):
     return json.loads(subprocess.check_output(["gh", "api", path], timeout=30))
+
+
+def job_evidence(payload, run, key):
+    jobs = payload["jobs"]
+    if payload["total_count"] != len(jobs) or len({j["id"] for j in jobs}) != len(jobs):
+        raise ValueError("incomplete maintenance job inventory")
+    if any(j.get("run_id") != run["id"] or j.get("run_attempt") != run["run_attempt"]
+           or j.get("head_sha") != run["head_sha"] for j in jobs):
+        raise ValueError("maintenance job origin mismatch")
+    def outcome(name):
+        matches = [j for j in jobs if j["name"] == name]
+        if len(matches) != 1:
+            return None
+        j = matches[0]
+        return j["conclusion"] if j["status"] == "completed" else None
+    if key.startswith("validation"):
+        full = outcome("race-compile")
+        # Weekly runs have a deliberately skipped compiler. Full failures
+        # before a compiler result are not evidence of weekly qualification.
+        if key == "validation-security" and full != "skipped":
+            return None
+        if key == "validation" and full == "skipped":
+            return None
+        status = outcome("check")
+    else:
+        status = outcome("advisory" if key == "inventory-advisory" else "availability")
+    return {"success": "pass", "failure": "fail"}.get(status)
+
+
+def relevant_run(run, key):
+    payload = api(f"repos/{REPO}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    return job_evidence(payload, run, key) is not None
 
 
 def main(key, status, run, attempt):
@@ -69,22 +108,22 @@ def main(key, status, run, attempt):
         raise ValueError("invalid maintenance run timestamp")
     query = urllib.parse.urlencode({"branch": "main", "status": "completed", "created": ">=" + created, "per_page": 100})
     completed = api(f"repos/{REPO}/actions/workflows/{WORKFLOWS[key]}/runs?{query}")
-    if not current_evidence(current, completed, key, run, attempt):
+    if not current_evidence(current, completed, key, run, attempt, relevant_run):
         print("Maintenance incident: newer completed qualification supersedes this run")
         return
     pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp",
-                                              f"repos/{REPO}/issues?state=open&per_page=100"]))
+                                              f"repos/{REPO}/issues?state=open&per_page=100"], timeout=30))
     action, number = plan([x for page in pages for x in page], key, status)
     link = f"https://github.com/{REPO}/actions/runs/{run}/attempts/{attempt}"
     if action in ("create", "update"):
-        body = f"<!-- podcairn-maintenance:{key} -->\n\nA scheduled maintenance check requires review. See [the workflow run]({link}). No vulnerability reachability conclusion is implied."
+        body = f"<!-- podcairn-maintenance:{key} -->\n\n{REASONS[key]} See [the workflow run]({link})."
         if action == "create":
-            subprocess.run(["gh", "issue", "create", "--repo", REPO, "--title", KEYS[key], "--body", body], check=True)
+            subprocess.run(["gh", "issue", "create", "--repo", REPO, "--title", KEYS[key], "--body", body], check=True, timeout=30)
         else:
-            subprocess.run(["gh", "issue", "edit", str(number), "--repo", REPO, "--body", body], check=True)
+            subprocess.run(["gh", "issue", "edit", str(number), "--repo", REPO, "--body", body], check=True, timeout=30)
     elif action == "close":
         subprocess.run(["gh", "issue", "close", str(number), "--repo", REPO,
-                        "--comment", f"The scheduled check recovered: {link}"], check=True)
+                        "--comment", f"The scheduled check recovered: {link}"], check=True, timeout=30)
     print("Maintenance incident:", action)
 
 

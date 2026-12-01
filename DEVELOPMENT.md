@@ -124,8 +124,8 @@ results and outstanding findings, then separately authorizes the version
 and exact integrated commit. Rebuild/revalidate if the archive expired or
 the accepted source changed; a new digest needs new acceptance.
 
-On a clean checkout of that exact revision, use qualified Skopeo 1.13.3 from
-a trusted distribution and run the nonpublishing full-layout copy check:
+On a clean checkout of that exact revision, use stable Skopeo 1.13.3 or later from
+a trusted distribution (every executable must pass the full digest-preserving transfer) and run the nonpublishing full-layout copy check:
 
 ```sh
 bash tools/publish-oci.sh verify /path/to/podcairn.oci.tar ARCHIVE_SHA256 INDEX_DIGEST REVISION
@@ -182,3 +182,14 @@ acquisition/installation before module acquisition or application build.
 The scratch runtime does not contain these libraries.
 
 For the owner-dispatched publication workflow and required repository settings, see [Maintenance](docs/maintenance.md).
+
+For read-only recovery of an interrupted publication, use the previously approved
+archive, index, checksum and revision with the existing version tag:
+
+```sh
+bash tools/publish-oci.sh verify-published /path/to/podcairn.oci.tar ARCHIVE_SHA256 INDEX_DIGEST REVISION vX.Y.Z
+```
+
+This performs an anonymous, full-blob roundtrip and does not create, replace or
+delete a registry tag or release. Inspect any existing draft separately. A
+matching remote image is recovery evidence, not fresh publication authorization.

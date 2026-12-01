@@ -1,6 +1,7 @@
 """Offline tests of release admission and the no-write/partial-write boundaries."""
 import hashlib
 import importlib.util
+import json
 import os
 import re
 from pathlib import Path
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -97,11 +99,12 @@ class Admission(unittest.TestCase):
 
     def test_race_inventory_and_release_gate(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
-        matrix = re.search(r"^\s*shard: \[([0-9, ]+)\]$", workflow, re.M)
-        self.assertIsNotNone(matrix)
-        indices = [int(i) for i in matrix.group(1).split(",")]
-        self.assertEqual(indices, list(range(len(indices))))
-        self.assertIn(f'tools/race-shard.py "$SHARD" {len(indices)}', workflow)
+        indices = list(range(race.SHARD_COUNT))
+        self.assertIn("shard: ${{ fromJSON(needs.race-compile.outputs.matrix) }}", workflow)
+        self.assertIn('tools/race-shard.py --build-bundle', workflow)
+        self.assertIn('tools/race-shard.py "$SHARD" --bundle', workflow)
+        self.assertIn("race-compile", p.JOBS)
+        self.assertIn("needs: [source-check, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]", workflow)
         self.assertEqual(p.RACE_JOBS, {f"race ({i})" for i in indices})
         tests = sorted([("synthetic/package", name) for name in race.COST] +
                        [("synthetic/package", f"TestNew{i}") for i in range(100)])
@@ -113,7 +116,7 @@ class Admission(unittest.TestCase):
         self.assertEqual(len({i for i, shard in enumerate(shards)
                               for t in heavy if t in shard}), len(heavy))
         jobs = jobs_fixture()
-        for name in p.RACE_JOBS | {"filesystem (ext4)", "filesystem (xfs)"}:
+        for name in p.RACE_JOBS | {"race-compile", "deep", "filesystem (ext4)", "filesystem (xfs)"}:
             entries = [job for job in jobs if job["name"] != name]
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
@@ -129,7 +132,7 @@ class Admission(unittest.TestCase):
                     *([dict(base, Action="output", Output=reason)] if reason else []),
                     dict(base, Action=end)]
         race.check_events(events("TestNew"), ["TestNew"])
-        race.check_events(events("TestCompanionActualFilesystemRepair", "skip"))
+        race.check_events(events("TestCompanionActualFilesystemRepair", "skip", "requires an isolated ext4 or XFS test mount\n"))
         race.check_events(events("TestMedia", "skip", "independent ffmpeg not installed\n"), allow_optional_media=True)
         for es in (events("TestNew")[:-1], events("TestNew", "fail"),
                    events("TestNew", "skip", "unrelated failure"),
@@ -141,6 +144,15 @@ class Admission(unittest.TestCase):
         with self.assertRaises(ValueError):
             race.check_events(events("TestMedia", "skip", "independent ffmpeg not installed\n"))
         race.check_events([e for name in race.DEEP for e in events(name)], deep=True)
+
+    def test_paginated_inventory(self):
+        pages = [{"total_count": 2, "artifacts": [{"id": 1}]}, {"total_count": 2, "artifacts": [{"id": 2}]}]
+        with patch.object(p.subprocess, "check_output", return_value=json.dumps(pages)):
+            self.assertEqual(p.paginated("synthetic?per_page=1", "artifacts"),
+                             {"total_count": 2, "artifacts": [{"id": 1}, {"id": 2}]})
+        for bad in (pages[:1], [pages[0], dict(pages[1], total_count=3)], []):
+            with patch.object(p.subprocess, "check_output", return_value=json.dumps(bad)), self.assertRaises(p.PreflightError):
+                p.paginated("synthetic?per_page=1", "artifacts")
 
     def test_artifacts(self):
         names = [f"candidate-oci-{REV}-1", *(f"{kind}-evidence-{arch}-{REV}-1" for kind in ("scan", "sbom") for arch in ("amd64", "arm64"))]
@@ -202,7 +214,7 @@ if tool == 'python3':
 elif tool == 'git': print(root/'checkout')
 elif tool == 'skopeo':
     if args == ['--version']:
-        print('skopeo version 1.13.4' if scenario == 'transport' else 'skopeo version 1.13.3')
+        print('skopeo version 1.12.0' if scenario == 'transport' else 'skopeo version 1.18.0')
     elif args[0] == 'login':
         assert sys.stdin.read() == 'synthetic-token'
         Path(args[args.index('--authfile')+1]).write_text('{}')

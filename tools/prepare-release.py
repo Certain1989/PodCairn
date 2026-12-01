@@ -12,12 +12,14 @@ import re
 import subprocess
 import sys
 import zipfile
+import runpy
 
 REPO = "Certain1989/PodCairn"
 REPO_ID = 1476064868
 WORKFLOW = ".github/workflows/validate.yaml"
-RACE_JOBS = {f"race ({i})" for i in range(24)}
-JOBS = {"source-check", "check", "candidate", "deep", *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
+SHARD_COUNT = runpy.run_path(str(Path(__file__).with_name("race-shard.py")))["SHARD_COUNT"]
+RACE_JOBS = {f"race ({i})" for i in range(SHARD_COUNT)}
+JOBS = {"source-check", "check", "candidate", "deep", "race-compile", *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
         *(f"{kind} ({runner}, {arch})" for kind in ("qualification", "image-smoke")
           for runner, arch in (("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")))}
 LIMIT = 64 * 1024 * 1024
@@ -64,6 +66,19 @@ def api(path):
     return json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/{path}"], timeout=30))
 
 
+def paginated(path, field):
+    # The API's total_count describes the full collection, not the current page.
+    pages = json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", "--paginate", "--slurp",
+                                                f"repos/{REPO}/{path}"], timeout=60))
+    require(isinstance(pages, list) and pages, "missing paginated API response")
+    total = pages[0]["total_count"]
+    require(type(total) is int and 0 <= total <= 1000 and all(p["total_count"] == total for p in pages),
+            "inconsistent or excessive API inventory")
+    records = [record for page in pages for record in page[field]]
+    require(len(records) == total, "incomplete paginated API inventory")
+    return {"total_count": total, field: records}
+
+
 def refs(tag, revision, get=api):
     main = get("git/ref/heads/main")["object"]
     require(main["type"] == "commit" and main["sha"] == revision, "main changed")
@@ -80,6 +95,9 @@ def validate_run(r, revision, run, attempt):
             and r["path"] == WORKFLOW and r["event"] in ("push", "schedule", "workflow_dispatch")
             and r["head_branch"] == "main" and r["head_sha"] == revision
             and r["status"] == "completed" and r["conclusion"] == "success", "unqualified validation run")
+    if r["event"] == "workflow_dispatch":
+        require(r.get("actor", {}).get("login") == "Certain1989" and r.get("triggering_actor", {}).get("login") == "Certain1989",
+                "canonical dispatch requires owner identity")
 
 
 def validate_jobs(payload, revision, run, attempt):
@@ -90,7 +108,7 @@ def validate_jobs(payload, revision, run, attempt):
                 and j["id"] > 0 for j in jobs), "job origin does not match approved run attempt")
     require(len({j["id"] for j in jobs}) == len(jobs), "duplicate job identity")
     names = [j["name"] for j in jobs]
-    require(len(names) == len(set(names)) and JOBS <= set(names), "missing or duplicate qualification job; use a fresh complete Validate dispatch")
+    require(len(names) == len(set(names)) and JOBS <= set(names) <= JOBS | {"maintenance-incident"}, "missing or duplicate qualification job; use a fresh complete Validate dispatch")
     require({name for name in names if name.startswith("race (")} == RACE_JOBS,
             "race qualification inventory changed")
     require(all(j["status"] == "completed" and j["conclusion"] == "success"
@@ -99,7 +117,7 @@ def validate_jobs(payload, revision, run, attempt):
 
 def select_artifacts(payload, revision, run, attempt):
     records = payload["artifacts"]
-    require(payload["total_count"] == len(records) and len(records) <= 100, "incomplete artifact inventory")
+    require(payload["total_count"] == len(records) and len(records) <= 1000, "incomplete artifact inventory")
     require(all(type(a.get("id")) is int and a["id"] > 0 for a in records)
             and len({a["id"] for a in records}) == len(records), "invalid or duplicate artifact identity")
     names = {f"candidate-oci-{revision}-{attempt}": ("podcairn.oci.tar", LIMIT),
@@ -151,7 +169,7 @@ def main(args):
     release_version(tag)
     refs(tag, revision)
     validate_run(api(f"actions/runs/{run}"), revision, run, attempt)
-    validate_jobs(api(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"), revision, run, attempt)
+    validate_jobs(paginated(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100", "jobs"), revision, run, attempt)
     if mode.endswith("recheck"):
         return
     require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == revision,
@@ -164,7 +182,7 @@ def main(args):
     work.mkdir(mode=0o700)
     scans = work / "scans"
     scans.mkdir(mode=0o700)
-    for a, member, cap in select_artifacts(api(f"actions/runs/{run}/artifacts?per_page=100"), revision, run, attempt):
+    for a, member, cap in select_artifacts(paginated(f"actions/runs/{run}/artifacts?per_page=100", "artifacts"), revision, run, attempt):
         zpath = work / (member + ".zip")
         with zpath.open("xb") as f:
             subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/actions/artifacts/{a['id']}/zip"], stdout=f, check=True, timeout=180)

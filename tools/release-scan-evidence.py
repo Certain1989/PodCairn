@@ -17,7 +17,7 @@ ARCHES = ("amd64", "arm64")
 FIELDS = {"revision", "index", "archive_sha256", "architecture", "binary_sha256",
           "run_id", "run_attempt", "go_db_modified", "go_db_retrieved", "go_db_source",
           "go_db_sha256", "go_scan_completed", "scan_completed", "trivy",
-          "go_scanner", "image_scanner"}
+          "go_scanner", "image_scanner", "candidate_builder", "native_builder", "builder_config"}
 
 
 def require(ok, message):
@@ -70,6 +70,11 @@ def validate(item, arch, revision, index, archive, binary):
             "inconsistent Go database and scan timestamps")
     require(go_completed - retrieved <= dt.timedelta(hours=6), "Go scan used an old retrieval")
     trivy_evidence.validate(item["trivy"], completed, dt.datetime.now(dt.timezone.utc))
+    require(all(re.fullmatch(r"[a-f0-9]{64}", item[key]) for key in ("candidate_builder", "native_builder"))
+            and re.fullmatch(r"sha256:[a-f0-9]{64}", item["builder_config"]), "invalid builder provenance")
+    if arch == "amd64":
+        require(item["native_builder"] == item["candidate_builder"], "scanned builder differs from build inputs")
+
 
 
 def binaries(inspection):
@@ -85,7 +90,7 @@ def binaries(inspection):
 
 
 def record(args):
-    arch, revision, index, archive, binary, go_db, trivy_db, output = args
+    arch, revision, index, archive, binary, go_db, trivy_db, candidate_builder, native_builder, builder_config, output = args
     go = load(Path(go_db))
     item = {
         "architecture": arch, "revision": revision, "index": index, "archive_sha256": archive,
@@ -96,6 +101,7 @@ def record(args):
         "go_scan_completed": go["completed"],
         "scan_completed": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
         "trivy": load(Path(trivy_db)),
+        "candidate_builder": candidate_builder, "native_builder": native_builder, "builder_config": builder_config,
         "go_scanner": go["scanner"], "image_scanner": "v0.76.2",
     }
     require(go["binary_sha256"] == item["binary_sha256"], "Go scan did not cover exact candidate binary")
@@ -114,6 +120,7 @@ def check(args):
         validate(item, arch, revision, index, archive, hashes[arch])
     require(all(items[0][key] == items[1][key] for key in ("run_id", "run_attempt")),
             "scan receipts are from different runs or attempts")
+    require(items[0]["candidate_builder"] == items[1]["candidate_builder"], "scan receipts refer to different candidate builders")
     print("Exact binary scan receipts current; run", items[0]["run_id"], "attempt", items[0]["run_attempt"])
 
 

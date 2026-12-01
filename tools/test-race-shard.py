@@ -1,0 +1,88 @@
+"""Synthetic race transport and execution-accounting regressions."""
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("race", Path(__file__).with_name("race-shard.py"))
+race = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(race)
+
+
+class Bundle(unittest.TestCase):
+    def test_artifact_origin_and_contents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            root.mkdir()
+            (root / "pkg").mkdir()
+            bundle = Path(tmp) / "bundle"
+            bundle.mkdir()
+            binary = bundle / "package-0.test"
+            binary.write_bytes(b"synthetic executable")
+            identity = {"revision": "1" * 40, "tree": "2" * 40, "go": {"GOVERSION": "go1.27.4"}, "run": "1", "attempt": "1"}
+            value = {"identity": identity, "packages": [{"package": "example.invalid/pkg", "directory": "pkg", "file": binary.name,
+                        "sha256": race.sha(binary), "names": ["TestExample", "FuzzSeed"]}]}
+            manifest = bundle / "manifest.json"
+            with patch.object(race, "source_identity", return_value=(root, identity)), \
+                    patch.object(race, "verify_build"), patch.object(race, "listed_tests", return_value=["TestExample", "FuzzSeed"]):
+                manifest.write_text(json.dumps(value))
+                expected = race.sha(manifest)
+                self.assertEqual(list(race.read_bundle(bundle, expected)), ["example.invalid/pkg"])
+                self.assertEqual(binary.stat().st_mode & 0o777, 0o700)
+                with patch.object(race, "source_identity", return_value=(root, dict(identity, attempt="2"))):
+                    self.assertEqual(list(race.read_bundle(bundle, expected, "1")), ["example.invalid/pkg"])
+                    with self.assertRaises(ValueError):
+                        race.read_bundle(bundle, expected, "3")
+                    with self.assertRaises(ValueError):
+                        race.read_bundle(bundle, expected)
+
+                with self.assertRaisesRegex(ValueError, "manifest checksum"):
+                    race.read_bundle(bundle, "0" * 64)
+                for key in ("revision", "tree", "run", "attempt", "go"):
+                    manifest.write_text(json.dumps(dict(value, identity=dict(identity, **{key: "wrong"}))))
+                    with self.assertRaisesRegex(ValueError, "another revision"):
+                        race.read_bundle(bundle, race.sha(manifest))
+                for field, val in (("directory", ".."), ("file", "../package-0.test"), ("names", ["TestMissing"]), ("sha256", "0" * 64)):
+                    manifest.write_text(json.dumps(dict(value, packages=[dict(value["packages"][0], **{field: val})])))
+                    with self.assertRaises(ValueError):
+                        race.read_bundle(bundle, race.sha(manifest))
+                manifest.write_text(json.dumps(value))
+                (bundle / "extra").touch()
+                with self.assertRaisesRegex(ValueError, "bundle file"):
+                    race.read_bundle(bundle, expected)
+                (bundle / "extra").unlink()
+                binary.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "binary checksum"):
+                    race.read_bundle(bundle, expected)
+
+    def test_build_metadata(self):
+        go = {"GOVERSION": "go1.27.4", "GOOS": "linux", "GOARCH": "amd64"}
+        good = "file: go1.27.4\n\tpath\texample.invalid/pkg.test\n\tbuild\t-race=true\n\tbuild\tCGO_ENABLED=1\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64"
+        with patch.object(race, "command", return_value=good):
+            race.verify_build(Path("file"), "example.invalid/pkg", go)
+        for old, new in (("-race=true", "-race=false"), ("amd64", "arm64"), ("go1.27.4", "go1.27.3"), ("pkg.test", "other.test")):
+            with patch.object(race, "command", return_value=good.replace(old, new)), self.assertRaises(ValueError):
+                race.verify_build(Path("file"), "example.invalid/pkg", go)
+
+    def test_required_stress_and_skip_reason(self):
+        def events(name, status="pass", message=""):
+            return [dict(Package="synthetic", Test=name, Action=a, Output=message) for a in ("run", "output", status)]
+        for mode, names in (("deep", race.DEEP), ("filesystem", race.FILESYSTEM)):
+            complete = [e for name in names for e in events(name)]
+            race.check_events(complete, **{mode: True})
+            with self.assertRaises(ValueError):
+                race.check_events(complete[:-3], **{mode: True})
+            with self.assertRaises(ValueError):
+                race.check_events(complete[:-1] + [dict(complete[-1], Action="skip")], **{mode: True})
+        for name, reason in race.SEPARATE.items():
+            race.check_events(events(name, "skip", reason + "\n"))
+            with self.assertRaises(ValueError):
+                race.check_events(events(name, "skip", "unexpected reason"))
+        self.assertIn("TestArchiveInventoryBeyondHistoricalLimits", race.DEEP & race.FILESYSTEM)
+        self.assertNotIn("TestArchiveInventoryBeyondHistoricalLimits", race.SEPARATE)
+
+
+if __name__ == "__main__":
+    unittest.main()

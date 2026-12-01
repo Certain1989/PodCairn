@@ -2,12 +2,18 @@
 """Run a deterministic, exhaustive shard of the default Go race suite."""
 
 import argparse
+import hashlib
+import os
+import stat
+import time
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
 from collections import defaultdict
+
+SHARD_COUNT = 24
 
 
 TEST_NAME = re.compile(r"(?:Test|Example|Fuzz)\w*\Z")
@@ -138,34 +144,141 @@ def cost(test):
     return COST.get(test[1], 2)
 
 
-def discover():
-    # Use the race-instrumented test binaries themselves, so Go's build tags,
-    # package discovery, examples and fuzz seed tests determine the inventory.
-    result = subprocess.run(
-        ["go", "test", "-race", "-json", "-list", ".", "./..."],
-        check=True, text=True, stdout=subprocess.PIPE,
-    )
-    tests = set()
-    for line in result.stdout.splitlines():
-        event = json.loads(line)
-        if event.get("Action") != "output":
-            continue
-        name = event["Output"].rstrip("\n")
+def command(*args, cwd=None):
+    return subprocess.check_output(args, cwd=cwd, text=True).strip()
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def sha(path):
+    require(stat.S_ISREG(path.lstat().st_mode) and path.stat().st_size > 0,
+            "missing or non-regular race bundle member")
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def source_identity():
+    root = Path(command("git", "rev-parse", "--show-toplevel"))
+    require(Path.cwd() == root, "run from source root")
+    require(not command("git", "status", "--porcelain", "--untracked-files=all", "--ignored"),
+            "race source checkout is not clean")
+    revision = command("git", "rev-parse", "HEAD")
+    require(revision == os.environ.get("PODCAIRN_REVISION", revision), "race checkout revision mismatch")
+    go = json.loads(command("go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED"))
+    require(go["GOOS"] == "linux" and go["GOARCH"] == "amd64" and go["CGO_ENABLED"] == "1",
+            "race qualification requires native linux/amd64 with cgo")
+    return root, dict(revision=revision, tree=command("git", "rev-parse", "HEAD^{tree}"), go=go,
+                      run=os.environ.get("GITHUB_RUN_ID", "local"),
+                      attempt=os.environ.get("GITHUB_RUN_ATTEMPT", "0"))
+
+
+def json_stream(data):
+    decoder = json.JSONDecoder()
+    while data.strip():
+        item, end = decoder.raw_decode(data.lstrip())
+        yield item
+        data = data.lstrip()[end:]
+
+
+def list_packages(root):
+    result = []
+    for package in json_stream(command("go", "list", "-race", "-json", "./...")):
+        if package.get("TestGoFiles") or package.get("XTestGoFiles"):
+            directory = Path(package["Dir"]).relative_to(root).as_posix()
+            result.append((package["ImportPath"], directory))
+    require(bool(result) and len({p for p, _ in result}) == len(result), "invalid test package inventory")
+    return sorted(result)
+
+
+def listed_tests(binary, directory):
+    names = []
+    for name in command(str(binary), "-test.list=.", cwd=directory).splitlines():
         if TEST_NAME.fullmatch(name):
-            item = (event["Package"], name)
-            if item in tests:
-                raise ValueError(f"duplicate test inventory entry: {item}")
-            tests.add(item)
-        elif BENCH_NAME.fullmatch(name):
-            # A normal go test invocation does not execute benchmarks.
-            continue
-        elif name.startswith(("ok \t", "ok  \t", "?", "PASS")) or not name:
+            names.append(name)
+        elif BENCH_NAME.fullmatch(name) or name == "PASS" or not name:
             continue
         else:
-            raise ValueError(f"unexpected go test inventory output: {name!r}")
-    if not tests:
-        raise ValueError("empty race test inventory")
-    return sorted(tests)
+            raise ValueError("unexpected test inventory output")
+    require(names and len(names) == len(set(names)), "empty or duplicate test inventory")
+    return sorted(names)
+
+
+def verify_build(binary, package, go):
+    # The binary carries its Go build settings; do not infer race mode from its filename.
+    info = command("go", "version", "-m", str(binary)).splitlines()
+    require(info[0].endswith(": " + go["GOVERSION"]), "race executable toolchain mismatch")
+    settings = dict(line.strip()[6:].split("=", 1) for line in info[1:]
+                    if line.strip().startswith("build\t") and "=" in line)
+    require(all(settings.get(k) == v for k, v in (("-race", "true"), ("GOOS", go["GOOS"]),
+                                                 ("GOARCH", go["GOARCH"]), ("CGO_ENABLED", "1"))),
+            "race executable build settings mismatch")
+    require(any(line.strip() == "path\t" + package + ".test" for line in info[1:]),
+            "race executable package mismatch")
+
+
+def build_bundle(directory):
+    root, identity = source_identity()
+    directory = directory.resolve()
+    require(not directory.is_relative_to(root), "race bundle must be outside source checkout")
+    directory.mkdir(mode=0o700)
+    started = time.monotonic()
+    packages = []
+    for i, (package, relative) in enumerate(list_packages(root)):
+        binary = directory / f"package-{i}.test"
+        subprocess.run(["go", "test", "-race", "-c", "-o", str(binary), package], check=True)
+        verify_build(binary, package, identity["go"])
+        packages.append(dict(package=package, directory=relative, file=binary.name,
+                             sha256=sha(binary), names=listed_tests(binary, root / relative)))
+    require(source_identity()[1] == identity, "race source changed during compilation")
+    inventory = [(p["package"], name) for p in packages for name in p["names"]]
+    partition(inventory, SHARD_COUNT)
+    manifest = directory / "manifest.json"
+    manifest.write_text(json.dumps(dict(identity=identity, packages=packages), sort_keys=True) + "\n")
+    digest = sha(manifest)
+    print(f"Compiled {len(packages)} race packages, {len(inventory)} tests in {time.monotonic()-started:.1f}s; manifest {digest}", flush=True)
+    if "GITHUB_OUTPUT" in os.environ:
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"manifest={digest}\nproducer-attempt={identity['attempt']}\nmatrix={json.dumps(list(range(SHARD_COUNT)), separators=(',', ':'))}\n")
+    return digest
+
+
+def read_bundle(directory, expected, producer_attempt=None):
+    root, identity = source_identity()
+    if producer_attempt is not None:
+        require(re.fullmatch(r"[1-9][0-9]*", producer_attempt) and identity["attempt"].isdecimal()
+                and int(producer_attempt) <= int(identity["attempt"]), "invalid race producer attempt")
+        # A failed-job retry may reuse this same run's verified successful
+        # compiler output. Canonical release admission still requires a
+        # coherent complete attempt, not a mixture of job attempts.
+        identity = dict(identity, attempt=producer_attempt)
+    directory = directory.resolve()
+    manifest = directory / "manifest.json"
+    require(re.fullmatch(r"[a-f0-9]{64}", expected) and sha(manifest) == expected, "race manifest checksum mismatch")
+    value = json.loads(manifest.read_text())
+    require(set(value) == {"identity", "packages"} and value["identity"] == identity,
+            "race manifest belongs to another revision, attempt or platform")
+    packages = value["packages"]
+    require(type(packages) is list and packages, "missing race packages")
+    require({p["file"] for p in packages} | {"manifest.json"} == {p.name for p in directory.iterdir()},
+            "unexpected or missing race bundle file")
+    result = {}
+    for i, p in enumerate(packages):
+        require(set(p) == {"package", "directory", "file", "sha256", "names"}
+                and p["file"] == f"package-{i}.test" and p["package"] not in result,
+                "invalid race package entry")
+        relative = Path(p["directory"])
+        cwd = (root / relative).resolve()
+        require(not relative.is_absolute() and cwd.is_relative_to(root) and cwd.is_dir(), "invalid race package directory")
+        binary = directory / p["file"]
+        require(sha(binary) == p["sha256"], "race binary checksum mismatch")
+        verify_build(binary, p["package"], identity["go"])
+        binary.chmod(0o700)  # artifact transport does not retain Unix mode
+        require(listed_tests(binary, cwd) == p["names"], "race binary inventory mismatch")
+        result[p["package"]] = (binary, cwd, p["names"])
+    return result
 
 
 def partition(tests, count):
@@ -188,13 +301,22 @@ def partition(tests, count):
 DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
         "TestCollisionScansBeyondHistoricalDirectoryLimit", "TestRSSCurrentCompanionPages",
         "TestArchiveInventoryBeyondHistoricalLimits"}
-SEPARATE = {"TestCompanionActualFilesystemRepair"} | (DEEP - {"TestRSSCurrentCompanionPages", "TestArchiveInventoryBeyondHistoricalLimits"})
+SEPARATE = {
+    "TestCompanionActualFilesystemRepair": "requires an isolated ext4 or XFS test mount",
+    "TestRSSLargeAggregateProofProgress": "opt-in 24 long episode stress",
+    "TestRSSLargeEpisodeHistory": "enable large physical-file history stress explicitly",
+    "TestCollisionScansBeyondHistoricalDirectoryLimit": "opt-in large physical directory stress",
+}
+FILESYSTEM = {"TestWriterLockAndRoot", "TestAcquisitionProcessKill", "TestAcquisitionLinkCollisionAtSyscall",
+              "TestCompanionFileNoClobber", "TestCompanionFileIntentRecovery", "TestCompanionActualFilesystemRepair",
+              "TestCompanionMissingRepairCloneReconciliation", "TestArchiveInventoryBeyondHistoricalLimits",
+              "TestLargeCompanionBackupRestore", "TestDeletionInterruptionRecovery"}
 # External decoder coverage is mandatory in source-check; a race worker
 # may lack a test-only tool, but no other unexpected skip is accepted.
 OPTIONAL_MEDIA = re.compile(r"(?:independent (?:ffmpeg|ffprobe|metaflac|iconv|HE-AAC encoder) not installed|optional independent libwavpack decoder not installed)\s*$")
 
 
-def check_events(events, expected=None, deep=False, allow_optional_media=False):
+def check_events(events, expected=None, deep=False, filesystem=False, allow_optional_media=False):
     started, terminal, skips = set(), {}, []
     output = defaultdict(list)
     for event in events:
@@ -222,70 +344,80 @@ def check_events(events, expected=None, deep=False, allow_optional_media=False):
         raise ValueError(f"execution differs from inventory: missing={sorted(set(expected)-top)}, unexpected={sorted(top-set(expected))}")
     if deep and top != DEEP:
         raise ValueError("incomplete deep stress inventory")
+    if filesystem and top != FILESYSTEM:
+        raise ValueError("incomplete filesystem qualification inventory")
     for package, name in skips:
         print(f"Skipped {package} {name}")
-        if not deep and name in SEPARATE:
+        if not (deep or filesystem) and name in SEPARATE and any(
+                line.rstrip().endswith(SEPARATE[name]) for line in output[(package, name)]):
             continue
-        if not deep and allow_optional_media and any(OPTIONAL_MEDIA.search(line) for line in output[(package, name)]):
+        if not (deep or filesystem) and allow_optional_media and any(OPTIONAL_MEDIA.search(line) for line in output[(package, name)]):
             print("  External decoder evidence required in source-check")
             continue
         raise ValueError(f"unexpected test skip: {package} {name}")
     print(f"Test results: {len(started)} started; {len(skips)} skipped")
 
 
-def run_package(package, names, timeout):
-    # Anchor the top-level selector; Go runs all subtests and fuzz seeds of
-    # the selected tests. Check actual run events rather than accepting a
-    # successful invocation that selected no tests.
+def run_package(package, binary, cwd, names, timeout):
+    # Go normally executes from the package directory. Preserve that and its
+    # JSON protocol, test flags, self-spawned helpers and fuzz seed execution.
     pattern = "^(" + "|".join(re.escape(name) for name in names) + ")$"
-    cmd = ["go", "test", "-race", "-count=1", f"-timeout={timeout}",
-           "-json", "-run", pattern, package]
+    cmd = ["go", "tool", "test2json", "-t", "-p", package, str(binary),
+           "-test.v=test2json", "-test.paniconexit0", "-test.count=1", f"-test.timeout={timeout}", "-test.run=" + pattern]
     events = []
-    seen = set()
-    with subprocess.Popen(cmd, text=True, stdout=subprocess.PIPE) as process:
+    with subprocess.Popen(cmd, cwd=cwd, text=True, stdout=subprocess.PIPE) as process:
         for line in process.stdout:
             event = json.loads(line)
             events.append(event)
-            name = event.get("Test", "")
-            if event.get("Action") == "run" and name and "/" not in name:
-                seen.add(name)
             if event.get("Action") == "output":
                 print(event["Output"], end="", flush=True)
         if process.wait():
             raise subprocess.CalledProcessError(process.returncode, cmd)
+    require(all(e.get("Package") == package for e in events), "unexpected package in race output")
+    require([e["Action"] for e in events if not e.get("Test") and e["Action"] in ("pass", "fail", "skip")] == ["pass"],
+            "missing successful package result")
     check_events(events, names, allow_optional_media=True)
-    if seen != set(names):
-        raise ValueError(f"race execution differs from inventory in {package}: "
-                         f"missing={sorted(set(names) - seen)}, "
-                         f"unexpected={sorted(seen - set(names))}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shard", type=int, nargs="?", help="zero-based shard index")
-    parser.add_argument("count", type=int, nargs="?", help="total number of shards")
+    parser.add_argument("count", type=int, nargs="?", default=SHARD_COUNT, help="total number of shards")
     parser.add_argument("--timeout", default="8m", help="per-package Go test timeout")
     parser.add_argument("--plan", action="store_true", help="print selection only")
+    parser.add_argument("--build-bundle", type=Path)
+    parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--manifest-sha256")
+    parser.add_argument("--producer-attempt")
     parser.add_argument("--check-events", type=Path)
     parser.add_argument("--deep", action="store_true")
+    parser.add_argument("--filesystem", action="store_true")
+    parser.add_argument("--selector", choices=("deep", "filesystem"))
     args = parser.parse_args()
-    if args.check_events:
-        check_events((json.loads(line) for line in args.check_events.read_text().splitlines()), deep=args.deep)
+    if args.selector:
+        print("^(" + "|".join(sorted(DEEP if args.selector == "deep" else FILESYSTEM)) + ")$")
         return
-    if args.shard is None or args.count is None or not 0 <= args.shard < args.count:
-        parser.error("shard index is outside the partition")
-    inventory = discover()
-    shards = partition(inventory, args.count)
-    selected = shards[args.shard]
+    if args.check_events:
+        check_events((json.loads(line) for line in args.check_events.read_text().splitlines()), deep=args.deep, filesystem=args.filesystem)
+        return
+    if args.build_bundle:
+        build_bundle(args.build_bundle)
+        return
+    if args.shard is None or args.count != SHARD_COUNT or not 0 <= args.shard < args.count or not args.bundle or not args.manifest_sha256:
+        parser.error("a verified bundle and valid shard are required")
+    packages = read_bundle(args.bundle, args.manifest_sha256, args.producer_attempt)
+    inventory = [(p, name) for p, (_, _, names) in packages.items() for name in names]
+    selected = partition(inventory, args.count)[args.shard]
     print(f"Race inventory: {len(inventory)} tests; shard {args.shard + 1}/{args.count}: "
           f"{len(selected)} tests; estimated cost {sum(map(cost, selected))}s", flush=True)
-    packages = defaultdict(list)
+    chosen = defaultdict(list)
     for package, name in selected:
         print(f"{package} {name}", flush=True)
-        packages[package].append(name)
+        chosen[package].append(name)
     if not args.plan:
-        for package, names in packages.items():
-            run_package(package, names, args.timeout)
+        for package, names in chosen.items():
+            binary, cwd, _ = packages[package]
+            run_package(package, binary, cwd, names, args.timeout)
 
 
 if __name__ == "__main__":

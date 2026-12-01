@@ -18,8 +18,11 @@ maintenance inventory distinguishes newer packages from unavailable or changed
 locked APKs. Check upstream Podstash
 for independently applicable fixes without importing incompatible code or
 changing archive scope. Review these items monthly and address urgent reachable
-vulnerabilities promptly. Weekly Validate runs already check Go advisories,
-native builds, race tests, runtime/builder images and exact binary scans; the
+vulnerabilities promptly. Weekly scheduled Validate runs check Go advisories, native probes, runtime/builder
+images and exact binary scans. Full functional, decoder, browser, race, filesystem
+and archive-scale validation runs monthly and on exact source changes (deep only
+on main or full canonical dispatch). Weekly security-only runs cannot authorize
+a release. The
 immutable multiarch candidate proves the actual distributed static builds, rather
 than separately compiled host binaries. Do not
 replace a failed scan with an advisory-only report. Go scanner jobs retrieve
@@ -44,9 +47,10 @@ incomplete query fails the monitor; a CPE match is a triage signal, not proof
 of reachable impact, and no matches are not proof of safety. The maintainer
 reviews upstream Podstash changes monthly using the reported head, and checks
 actual builder SBOM and CA digest whenever the base is updated. The inventory
-does not automatically modify dependency pins. Scheduled failures
-and recovery update one bot-owned incident per check, without copying logs into
-issues. Dependabot proposal volume is capped per ecosystem.
+does not automatically modify dependency pins. Scheduled failures and recovery update distinct bot-owned incidents for full
+qualification, weekly security qualification, advisory triage and incomplete
+monitoring. Unknown advisory results never close a prior finding; newer completed
+evidence must concern the same check. No logs are copied into issues. Dependabot proposal volume is capped per ecosystem.
 
 A dependency update is not accepted until the complete candidate passes its
 required checks. Do not automatically merge or float dependency versions.
@@ -81,14 +85,17 @@ and recorded digest. No mutable `latest` alias is assumed.
 
 The existing interactive `tools/publish-oci.sh` remains available for explicit
 owner-controlled recovery and manual release, as described in Development.
-Use qualified Skopeo 1.13.3 for the current candidate; a version change requires
-requalification. Manual publication requires the authenticated owner and exact successful canonical
+Use a stable distribution Skopeo package at least 1.13.3. CI verifies the installed runner distribution package or resolves and installs
+the exact signed Ubuntu package candidate if absent, recording its version and
+executable hash. Each invocation must pass full local digest-preserving transfer, regardless
+of version. Manual publication requires the authenticated owner and exact successful canonical
 main run/attempt, retrieves the approved archive and receipts/SBOM bundles through
 the same preflight as Actions, and independently verifies anonymous registry
 access and every OCI blob. Do not run a manual publisher concurrently with an
 automated release.
 If a transfer partially succeeds or a tag is occupied, stop and verify the
-remote index and blobs; do not delete, overwrite or blindly retry the tag.
+remote index and blobs with the read-only `verify-published` mode described in
+Development; do not delete, overwrite or blindly retry the tag.
 
 ### Automated publication
 
@@ -105,5 +112,9 @@ local transfer, refuses existing tags, publishes with the ephemeral token and
 checks the remote image anonymously before creating a draft GitHub release.
 The draft retains both platform runtime and builder SBOMs, their exact binding
 records, and scan receipts; builder SBOMs describe separately scanned builders.
-The release is not automatically made public. If any step after upload fails,
+The AMD64 builder fingerprint from the actual candidate solve is compared against
+the separately scanned native AMD64 toolchain/OS inputs (installed package
+inventory, executable and library bytes, compiler tree, symlinks, CA and account
+files). ARM64 independently qualifies the alternate native build environment,
+not the actual AMD64 cross-build. The release is not automatically made public. If any step after upload fails,
 inspect the existing tag and recover manually; do not rerun the dispatch blindly.

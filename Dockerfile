@@ -1,8 +1,9 @@
 # Compile on the build platform, targeting the requested runtime platform.
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder-base
-COPY tools/patch-builder.sh tools/builder-apks.lock /tmp/
+COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/
 RUN sh /tmp/patch-builder.sh fetch
 RUN --network=none sh /tmp/patch-builder.sh install && rm /tmp/patch-builder.sh /tmp/builder-apks.lock
+RUN --network=none sh /tmp/builder-fingerprint.sh
 
 FROM builder-base AS builder
 ARG TARGETOS TARGETARCH

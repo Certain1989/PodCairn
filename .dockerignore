@@ -21,3 +21,4 @@ pkg/podcairn/*_test.go
 tools/**
 !tools/patch-builder.sh
 !tools/builder-apks.lock
+!tools/builder-fingerprint.sh

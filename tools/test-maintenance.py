@@ -108,12 +108,49 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(report.collect("independent success", lambda: ["value"], unavailable), ["value"])
         self.assertEqual(report.inventory_status([], [], unavailable), 1)
 
+    def test_classification_independence(self):
+        self.assertEqual(report.classifications([], [], [], ["synthetic update"]),
+                         {"advisory": "pass", "availability": "pass", "drift": "review"})
+        self.assertEqual(report.classifications(None, [], ["unavailable"], []),
+                         {"advisory": "unknown", "availability": "fail", "drift": "none"})
+        self.assertEqual(report.classifications(["CVE-2099-1234"], None, ["unavailable"], []),
+                         {"advisory": "fail", "availability": "fail", "drift": "none"})
+
+    def test_nvd_pagination(self):
+        def page(start, ident, total=2):
+            return {"totalResults": total, "startIndex": start, "vulnerabilities": [{"cve": {"id": ident}}]}
+        one, two = page(0, "CVE-2099-1234"), page(1, "CVE-2099-1235")
+        with patch.object(report, "fetch", side_effect=[one, two]):
+            self.assertEqual(report.nvd_matches("synthetic"), ["CVE-2099-1234", "CVE-2099-1235"])
+        for bad in (dict(two, startIndex=0), dict(two, totalResults=3), page(1, "CVE-2099-1234")):
+            with patch.object(report, "fetch", side_effect=[one, bad]), self.assertRaises(ValueError):
+                report.nvd_matches("synthetic")
+
+    def test_incident_categories(self):
+        run = {"id": 1, "run_attempt": 2, "head_sha": "1"*40}
+        def evidence(**results):
+            jobs = [{"name": name, "id": i, "run_id": 1, "run_attempt": 2, "head_sha": run["head_sha"],
+                     "status": "completed", "conclusion": result} for i, (name, result) in enumerate(results.items(), 1)]
+            return {"jobs": jobs, "total_count": len(jobs)}
+        weekly = evidence(**{"race-compile": "skipped", "check": "success"})
+        full = evidence(**{"race-compile": "success", "check": "failure"})
+        self.assertIsNone(incident.job_evidence(weekly, run, "validation"))
+        self.assertEqual(incident.job_evidence(weekly, run, "validation-security"), "pass")
+        self.assertEqual(incident.job_evidence(full, run, "validation"), "fail")
+        self.assertIsNone(incident.job_evidence(full, run, "validation-security"))
+        inventory = evidence(advisory="skipped", availability="failure")
+        self.assertIsNone(incident.job_evidence(inventory, run, "inventory-advisory"))
+        self.assertEqual(incident.job_evidence(inventory, run, "inventory"), "fail")
+        with self.assertRaises(ValueError):
+            incident.job_evidence(weekly, dict(run, run_attempt=3), "validation")
+
     def test_incident_order(self):
         run = {"id": 123, "run_attempt": 2, "run_number": 4, "event": "schedule", "head_branch": "main",
                "path": ".github/workflows/validate.yaml", "repository": {"id": incident.REPO_ID},
                "head_repository": {"id": incident.REPO_ID}}
         newer = dict(run, id=124, run_number=5, status="completed", conclusion="success")
         self.assertFalse(incident.current_evidence(run, {"total_count": 1, "workflow_runs": [newer]}, "validation", "123", "2"))
+        self.assertTrue(incident.current_evidence(run, {"total_count": 1, "workflow_runs": [newer]}, "validation", "123", "2", lambda other, key: False))
         for other in (dict(newer, conclusion="cancelled"), dict(newer, status="in_progress"),
                       dict(newer, run_number=3), dict(newer, event="pull_request")):
             self.assertTrue(incident.current_evidence(run, {"total_count": 1, "workflow_runs": [other]}, "validation", "123", "2"))

@@ -238,28 +238,65 @@ def inventory_status(ids, official, unavailable):
     return 1 if ids or official or unavailable else 0
 
 
-def main(probe):
-    sqlite = sqlite_version(Path(probe).read_text())
-    print(f"# Dependency maintenance inventory\n\nEmbedded SQLite: `{sqlite}` (native probe).")
+def classifications(ids, official, unavailable, changes):
+    advisory = "fail" if ids or official else "unknown" if ids is None or official is None else "pass"
+    return {"advisory": advisory, "availability": "fail" if unavailable else "pass",
+            "drift": "review" if changes else "none"}
+
+
+def nvd_matches(cpe):
+    # The version-specific query is usually small. Follow every advertised
+    # page, but fail closed on inconsistent or excessively large responses.
+    start, total, found, seen = 0, None, set(), set()
+    while True:
+        query = urllib.parse.urlencode({"cpeName": cpe, "resultsPerPage": 2000, "startIndex": start})
+        page = fetch("https://services.nvd.nist.gov/rest/json/cves/2.0?" + query + "&isVulnerable")
+        entries = page["vulnerabilities"]
+        require(type(page["totalResults"]) is int and 0 <= page["totalResults"] <= 20000
+                and page["startIndex"] == start and type(entries) is list, "invalid NVD page")
+        if total is None:
+            total = page["totalResults"]
+        require(page["totalResults"] == total and start + len(entries) <= total, "NVD inventory changed during retrieval")
+        for entry in entries:
+            ident = entry["cve"]["id"]
+            require(re.fullmatch(r"CVE-\d{4}-\d{4,}", ident) and ident not in seen, "duplicate or invalid NVD entry")
+            seen.add(ident)
+            if entry["cve"].get("vulnStatus") != "Rejected":
+                found.add(ident)
+        start += len(entries)
+        if start == total:
+            return sorted(found)
+        require(entries, "incomplete NVD page")
+
+
+def main(probe, output=None):
+    unavailable, changes = [], []
+    print("# Dependency maintenance inventory")
+    sqlite = collect("Native SQLite probe", lambda: sqlite_version(Path(probe).read_text()), unavailable)
+    if sqlite is not None:
+        print(f"\nEmbedded SQLite: `{sqlite}` (native probe).")
     for name in ("modernc.org/sqlite", "modernc.org/libc"):
-        actual = module(".", name)
-        print(f"- `{name}`: `{actual}` (shared application and probe module graph)")
-    cpe = f"cpe:2.3:a:sqlite:sqlite:{sqlite}:*:*:*:*:*:*:*"
-    query = urllib.parse.urlencode({"cpeName": cpe, "resultsPerPage": 2000})
-    unavailable = []
-    ids = collect("NVD SQLite query", lambda: cve_ids(fetch("https://services.nvd.nist.gov/rest/json/cves/2.0?" + query + "&isVulnerable")), unavailable)
-    official = collect("SQLite upstream advisories", lambda: upstream_cves(fetch_bytes("https://www.sqlite.org/cves.html"), sqlite), unavailable)
+        actual = collect(name + " locked version", lambda name=name: module(".", name), unavailable)
+        if actual is not None:
+            print(f"- `{name}`: `{actual}` (shared application and probe module graph)")
+    ids = official = None
+    if sqlite is not None:
+        cpe = f"cpe:2.3:a:sqlite:sqlite:{sqlite}:*:*:*:*:*:*:*"
+        ids = collect("NVD SQLite query", lambda: nvd_matches(cpe), unavailable)
+        official = collect("SQLite upstream advisories", lambda: upstream_cves(fetch_bytes("https://www.sqlite.org/cves.html"), sqlite), unavailable)
     for label, matches in (("NVD CPE matches", ids), ("SQLite upstream entries", official)):
         print(label + " requiring applicability review:", "unavailable" if matches is None else ", ".join(matches) or "none returned")
-    changes = []
     dockerfile = Path("Dockerfile").read_text()
     overlay = Path("tools/patch-builder.sh").read_text()
     validate = Path(".github/workflows/validate.yaml").read_text()
-    pinned_go = pinned(r"golang:(\d+\.\d+\.\d+)-alpine@", dockerfile)
-    require(pinned(r"go-version: '(\d+\.\d+\.\d+)'", validate) == pinned_go
-            and pinned(r"go-version: '(\d+\.\d+\.\d+)'", Path(".github/workflows/maintenance.yaml").read_text()) == pinned_go
-            and subprocess.check_output(["go", "env", "GOVERSION"], text=True, timeout=30).strip() == "go"+pinned_go,
-            "Go toolchain pins diverge")
+    def go_pin():
+        pin = pinned(r"golang:(\d+\.\d+\.\d+)-alpine@", dockerfile)
+        require(pinned(r"go-version: '(\d+\.\d+\.\d+)'", validate) == pin
+                and pinned(r"go-version: '(\d+\.\d+\.\d+)'", Path(".github/workflows/maintenance.yaml").read_text()) == pin
+                and subprocess.check_output(["go", "env", "GOVERSION"], text=True, timeout=30).strip() == "go"+pin,
+                "Go toolchain pins diverge")
+        return pin
+    pinned_go = collect("Go toolchain pin agreement", go_pin, unavailable)
     def supported_go():
         supported = [version(x["version"], r"go\d+\.\d+\.\d+")[2:] for x in fetch("https://go.dev/dl/?mode=json") if x["stable"] is True]
         require(supported, "no supported Go patch versions returned")
@@ -267,22 +304,31 @@ def main(probe):
     supported = collect("Go supported releases", supported_go, unavailable)
     if supported is not None:
         print("\n- Supported Go releases:", ", ".join(supported))
-        same_family = [v for v in supported if numeric(v)[:2] == numeric(pinned_go)[:2]]
-        if not same_family or numeric(max(same_family, key=numeric)) > numeric(pinned_go):
-            changes.append("Go supported patch/family drift; synchronize toolchain pins")
+        if pinned_go is not None:
+            same_family = [v for v in supported if numeric(v)[:2] == numeric(pinned_go)[:2]]
+            if not same_family or numeric(max(same_family, key=numeric)) > numeric(pinned_go):
+                changes.append("Go supported patch/family drift; synchronize toolchain pins")
+    def transport():
+        floor = pinned(r"^MIN_SKOPEO_VERSION=(\d+\.\d+\.\d+)$", Path("tools/oci-transport.sh").read_text())
+        actual = pinned(r"^skopeo version (\d+\.\d+\.\d+)$", subprocess.check_output(["skopeo", "--version"], text=True, timeout=30))
+        require(numeric(actual) >= numeric(floor), "runner transport below feature floor")
+        return actual
     comparisons = [
-        ("Oat", pinned(r"MIT, v(\d+\.\d+\.\d+)", Path("THIRD_PARTY_NOTICES.md").read_text()), lambda: version(fetch("https://registry.npmjs.org/@knadh%2foat/latest")["version"])),
-        ("BuildKit", pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", validate), lambda: release("moby/buildkit")),
-        ("Trivy", pinned(r"trivy/releases/download/(v\d+\.\d+\.\d+)/", validate), lambda: release("aquasecurity/trivy")),
-        ("govulncheck", pinned(r"govulncheck@(v\d+\.\d+\.\d+)", validate), lambda: version(fetch("https://proxy.golang.org/golang.org/x/vuln/@latest")["Version"])),
-        ("Skopeo", pinned(r"skopeo version (\d+\.\d+\.\d+)", validate), lambda: release("containers/skopeo"))]
-    for label, old, operation in comparisons:
-        new = collect(label, operation, unavailable)
-        if new is not None:
-            print(f"- {label}: pinned {old}, upstream {new}")
+        ("Oat", lambda: pinned(r"MIT, v(\d+\.\d+\.\d+)", Path("THIRD_PARTY_NOTICES.md").read_text()), lambda: version(fetch("https://registry.npmjs.org/@knadh%2foat/latest")["version"])),
+        ("BuildKit", lambda: pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", validate), lambda: release("moby/buildkit")),
+        ("Trivy", lambda: pinned(r"trivy/releases/download/(v\d+\.\d+\.\d+)/", validate), lambda: release("aquasecurity/trivy")),
+        ("govulncheck", lambda: pinned(r"govulncheck@(v\d+\.\d+\.\d+)", validate), lambda: version(fetch("https://proxy.golang.org/golang.org/x/vuln/@latest")["Version"])),
+        ("Skopeo", transport, lambda: release("containers/skopeo"))]
+    for label, current, operation in comparisons:
+        old = collect(label + " local version", current, unavailable)
+        new = collect(label + " upstream version", operation, unavailable)
+        if old is not None and new is not None:
+            print(f"- {label}: current {old}, upstream {new}")
             if numeric(new) > numeric(old):
                 changes.append(f"{label} update available: {old} -> {new}")
-    changes.extend(builder_drift(dockerfile, overlay, Path("tools/builder-apks.lock").read_text(), unavailable))
+    drift = collect("Builder pin configuration", lambda: builder_drift(dockerfile, overlay, Path("tools/builder-apks.lock").read_text(), unavailable), unavailable)
+    if drift is not None:
+        changes.extend(drift)
     def upstream_head():
         branch = gh("repos/lucasroesler/podstash")["default_branch"]
         require(re.fullmatch(r"[A-Za-z0-9_.-]+", branch), "unexpected upstream branch")
@@ -294,14 +340,20 @@ def main(probe):
         print(f"- Podstash upstream head: `{sha}` (monthly maintainer review of applicable changes)")
     for change in changes:
         print("- Review:", change)
+    state = classifications(ids, official, unavailable, changes)
     print("\nNo pins are modified automatically; matches and drift require maintainer triage, not a reachability conclusion.")
-    print("\nInventory classification:", "incomplete" if unavailable else "advisory review" if ids or official else "routine drift" if changes else "no alerts")
+    print("Inventory classification:", ", ".join(f"{key}={value}" for key, value in state.items()))
+    if output is not None:
+        with Path(output).open("a") as f:
+            for key, value in state.items():
+                f.write(f"{key}={value}\n")
+        return 0  # separate qualification jobs enforce the two actionable states
     return inventory_status(ids, official, unavailable)
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main(sys.argv[1]))
+        sys.exit(main(*sys.argv[1:]))
     except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, subprocess.SubprocessError) as e:
         print(f"Maintenance inventory incomplete ({type(e).__name__}); inspect public source availability.", file=sys.stderr)
         sys.exit(1)

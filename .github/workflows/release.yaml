@@ -46,7 +46,7 @@ env:
 
 jobs:
   verify:
-    if: github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == 1
+    if: github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -54,12 +54,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Install registry transport
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends skopeo
-          test "$(skopeo --version)" = "skopeo version 1.13.3"
+      - name: Install verified distribution registry transport
+        run: bash tools/install-skopeo.sh
       - name: Verify exact approved artifact and local transfer
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,7 +63,7 @@ jobs:
 
   publish:
     needs: verify
-    if: github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.run_attempt == 1
+    if: github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release
@@ -80,12 +76,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Install registry transport
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends skopeo
-          test "$(skopeo --version)" = "skopeo version 1.13.3"
+      - name: Install verified distribution registry transport
+        run: bash tools/install-skopeo.sh
       - name: Reverify and publish approved bytes, then create draft release
         env:
           GH_TOKEN: ${{ github.token }}
