@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"image"
+	"image/color"
+	"image/gif"
 	"image/png"
 	"net/http"
 	"net/url"
@@ -22,7 +24,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
-	xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Example</title><description>Ordinary show description</description><item><title>Episode</title><guid>episode-one</guid><description>Ordinary notes with https://example.org/article</description><itunes:summary>Alternate ordinary summary</itunes:summary><content:encoded><![CDATA[<p>Ordinary notes with <b>rich text</b>.</p><script>hidden script</script>]]></content:encoded><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:chapters url="chapters.json" type="application/json+chapters"/><podcast:transcript url="https://assets.invalid/transcript.txt" type="application/json" language="en"/><itunes:image href="https://assets.invalid/episode.png"/></item></channel></rss>`
+	xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Example</title><description>Ordinary show description</description><item><title>Episode</title><guid>episode-one</guid><description>Ordinary notes with https://example.org/article</description><itunes:summary>Alternate ordinary summary</itunes:summary><content:encoded><![CDATA[<p>Ordinary notes with <b>rich text</b>.</p><script>hidden script</script>]]></content:encoded><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:chapters url="chapters.json" type="application/json+chapters"/><podcast:transcript url="https://assets.invalid/transcript.txt" type="application/json" language="en"/><itunes:image href="https://assets.invalid/episode.gif"/></item></channel></rss>`
 	feed, e := ParseFeed([]byte(xml))
 	catMust(t, e)
 	scope := testCatalogueFeedScope(0)
@@ -31,6 +33,8 @@ func TestCompanionAssetsNative(t *testing.T) {
 	catMust(t, e)
 	var im bytes.Buffer
 	catMust(t, png.Encode(&im, image.NewRGBA(image.Rect(0, 0, 8, 8))))
+	var gifImage bytes.Buffer
+	catMust(t, gif.Encode(&gifImage, image.NewPaletted(image.Rect(0, 0, 8, 8), color.Palette{color.Black, color.White}), nil))
 	chapters := []byte(`{"version":"1.2.0","chapters":[{"startTime":0,"title":"Introduction","notes":"Opening notes","description":"Opening description","img":"https://assets.invalid/chapter.png"},{"startTime":1,"title":"Conclusion"}]}`)
 	transcript := []byte(`{"version":"1.0.0","segments":[{"startTime":0,"endTime":1,"body":"Ordinary synthetic transcript","speaker":"Narrator"}],"opaque":"private unused field"}`)
 	fail := true
@@ -45,7 +49,9 @@ func TestCompanionAssetsNative(t *testing.T) {
 			return syntheticResponse(req, raw, "audio/mpeg"), nil
 		case "chapters.json":
 			return syntheticResponse(req, chapters, "application/json+chapters"), nil
-		case "episode.png", "chapter.png":
+		case "episode.gif":
+			return syntheticResponse(req, gifImage.Bytes(), "image/gif"), nil
+		case "chapter.png":
 			return syntheticResponse(req, im.Bytes(), "image/png"), nil
 		case "transcript.txt":
 			if fail {

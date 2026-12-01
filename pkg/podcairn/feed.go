@@ -282,7 +282,7 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 						v.Language = a.Value
 					}
 				}
-				if len(companions) >= 256 || len(v.URL) > maxLocatorBytes || len(v.MIME) > 128 || len(v.Language) > 64 {
+				if len(companions) >= maxEpisodeCompanionDeclarations || len(v.URL) > maxLocatorBytes || len(v.MIME) > 128 || len(v.Language) > 64 {
 					item.CompanionOverflow = true
 				} else {
 					companions = append(companions, v)

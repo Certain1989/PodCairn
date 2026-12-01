@@ -58,6 +58,7 @@ type qualifiedMedia struct {
 	format            string
 	tagStatus         string
 	protected         bool
+	protectedReason   string
 	selectedAlternate string
 }
 
@@ -329,10 +330,12 @@ func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, d
 	}
 	q, e := inspectCatalogueMedia(ctx, src, size, declared, j)
 	if errors.Is(e, errMediaHeld) && j.allowProtected && ctx.Err() == nil {
+		reason := failureReason(e)
 		j.meta.retentionOnly = true
 		q, e = inspectCatalogueMedia(ctx, src, size, declared, j)
 		if e == nil {
 			q.protected = true
+			q.protectedReason = reason
 		}
 	}
 	if e != nil {

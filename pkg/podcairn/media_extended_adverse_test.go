@@ -21,6 +21,8 @@ func TestExtendedMediaRejectsMalformedOriginals(t *testing.T) {
 		{"truncated.wv", []string{"-c:a", "wavpack"}, func(b []byte) []byte { return b[:len(b)-1] }},
 		{"truncated.webm", []string{"-c:a", "libopus"}, func(b []byte) []byte { return b[:len(b)-1] }},
 		{"corrupt.mka", []string{"-c:a", "libopus"}, func(b []byte) []byte { b[len(b)-1] ^= 1; return b }},
+		{"corrupt-flac.mka", []string{"-c:a", "flac"}, func(b []byte) []byte { b[len(b)-1] ^= 1; return b }},
+		{"truncated-pcm.mka", []string{"-c:a", "pcm_s16le"}, func(b []byte) []byte { return b[:len(b)-1] }},
 		{"corrupt.wav", []string{"-c:a", "adpcm_ima_wav"}, func(b []byte) []byte {
 			at := bytes.Index(b, []byte("data"))
 			if at < 0 || at+12 > len(b) {

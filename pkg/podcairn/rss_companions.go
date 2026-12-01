@@ -12,11 +12,14 @@ import (
 
 type companionRSSRef struct{ id, kind, language, hash string }
 
+// Bound a single consumer working set, independently of durable retention.
+const maxRSSCompanionRefs = 50000
+
 // One bounded catalogue pass, not one query per episode of an entire history.
 func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (map[string][]companionRSSRef, error) {
 	refs := map[string][]companionRSSRef{}
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT coalesce(episode_id,''),asset_id,kind,language,sha256 FROM companion_assets WHERE podcast_id=? AND state='retained' AND kind!='chapter-art' ORDER BY episode_id,generation DESC,CASE WHEN mime='text/html' THEN 0 ELSE 1 END,asset_id LIMIT ?`, podcast, maxCompanionsPerPodcast+1)
+		rows, e := q.QueryContext(ctx, `SELECT coalesce(a.episode_id,''),a.asset_id,a.kind,a.language,a.sha256 FROM companion_assets a WHERE a.podcast_id=? AND a.state='retained' AND a.kind!='chapter-art' AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`)) ORDER BY a.episode_id,a.generation DESC,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END,a.asset_id LIMIT ?`, podcast, maxRSSCompanionRefs+1)
 		if e != nil {
 			return e
 		}
@@ -29,7 +32,7 @@ func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (ma
 				return e
 			}
 			n++
-			if n > maxCompanionsPerPodcast {
+			if n > maxRSSCompanionRefs {
 				return errBudget
 			}
 			refs[episode] = append(refs[episode], v)
@@ -57,7 +60,7 @@ const rssNotePreviewBytes = 512
 
 // Bound memory independently of companion body sizes. Two complete podcasts'
 // maximum asset counts fit; LRU avoids linear eviction scans on interleaving.
-const rssCompanionProofLimit = 2 * maxCompanionsPerPodcast
+const rssCompanionProofLimit = 2 * maxRSSCompanionRefs
 
 func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, a companionRSSRef, meta *PodcastMeta, contextKey string) (companionProof, error) {
 	key := companionProofKey{a.id, a.hash, contextKey}

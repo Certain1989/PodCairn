@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"image"
+	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
 	"io"
@@ -17,15 +18,19 @@ var errCover = errors.New("cover image invalid or exceeds limits")
 var coverDecode sync.Mutex
 
 func safeCover(data []byte) ([]byte, error) {
+	return safeCoverBounded(data, maxCoverBytes)
+}
+
+func safeCoverBounded(data []byte, inputLimit int64) ([]byte, error) {
 	if !coverDecode.TryLock() {
 		return nil, errBudget
 	}
 	defer coverDecode.Unlock()
-	if int64(len(data)) > maxCoverBytes {
+	if int64(len(data)) > inputLimit {
 		return nil, errCover
 	}
 	cfg, kind, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || (kind != "jpeg" && kind != "png") || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 || int64(cfg.Width)*int64(cfg.Height) > 16_000_000 {
+	if err != nil || (kind != "jpeg" && kind != "png" && kind != "gif") || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 || int64(cfg.Width)*int64(cfg.Height) > 16_000_000 {
 		return nil, errCover
 	}
 	im, actual, err := image.Decode(bytes.NewReader(data))

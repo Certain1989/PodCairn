@@ -437,10 +437,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		lastDate, _ := time.Parse(time.RFC3339Nano, latest)
 		var companions *companionBatch
 		if c.version >= 4 {
-			companions, e = newCompanionBatch(ctx, tx, podcast)
-			if e != nil {
-				return e
-			}
+			companions = newCompanionBatch()
 		}
 		var newItems []catalogueObservation
 		budget := &observationBudget{}

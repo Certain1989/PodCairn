@@ -93,7 +93,7 @@ func (p *passthroughMetadata) comments(data []byte) ([]byte, error) {
 		return v, true
 	}
 	vendor, ok := read()
-	if !ok || !p.text(string(vendor)) || len(data) < 4 {
+	if !ok || (!p.meta.retentionOnly && !p.text(string(vendor))) || len(data) < 4 {
 		return nil, errMediaMetadata
 	}
 	count := binary.LittleEndian.Uint32(data)
@@ -109,6 +109,12 @@ func (p *passthroughMetadata) comments(data []byte) ([]byte, error) {
 		k, v, ok := strings.Cut(string(raw), "=")
 		if !ok {
 			return nil, errMediaMetadata
+		}
+		// A complete, bounded comment record is enough for private retention;
+		// public disclosure still requires checking every semantic field.
+		// Chapter fields keep their timing/graph checks in both modes.
+		if p.meta.retentionOnly && !strings.HasPrefix(strings.ToUpper(k), "CHAPTER") {
+			continue
 		}
 		if e := p.comment(k, v); e != nil {
 			return nil, e
@@ -146,7 +152,7 @@ func (p *passthroughMetadata) flacPicture(data []byte) error {
 		return errMediaPicture
 	}
 	desc, ok := read()
-	if !ok || !p.text(string(desc)) {
+	if !ok || (!p.meta.retentionOnly && !p.text(string(desc))) {
 		return errMediaPicture
 	}
 	w, ok := read32()
@@ -175,13 +181,22 @@ func (p *passthroughMetadata) picture(mime string, data []byte, w, h int) error 
 	if len(data) == 0 || int64(len(data)) > maxCoverBytes || p.pictures >= maxID3Pictures {
 		return errMediaPicture
 	}
+	if p.meta.retentionOnly {
+		// Bound the original bytes, not the decoded pixels of an image we will
+		// never decode or expose. A linked picture is not embedded artwork.
+		if mime == "-->" {
+			return errMediaPicture
+		}
+		p.pictures++
+		return p.ctx.Err()
+	}
 	switch mime {
 	case "image/png":
-		if !p.meta.retentionOnly && !p.metadataFreePNG(data) {
+		if !p.metadataFreePNG(data) {
 			return errMediaPrivacy
 		}
 	case "image/jpeg":
-		if !p.meta.retentionOnly && !p.metadataFreeJPEG(data) {
+		if !p.metadataFreeJPEG(data) {
 			return errMediaPrivacy
 		}
 	default:

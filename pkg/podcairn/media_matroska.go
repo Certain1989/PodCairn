@@ -25,11 +25,14 @@ type ebmlInspector struct {
 	track, uid uint64
 	streams    int
 	vorbis     *vorbisSetup
+	flac       *oggFLACStream // shared FLAC packet sequence verifier
+	pcmAlign   int
 	codec      string
 	scale      uint64
 	frames     uint64
 	lastTime   int64
 	webm       bool
+	lacing     bool
 }
 
 func ebmlVint(b []byte, identifier bool) (uint64, int, bool) {
@@ -294,10 +297,12 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 		return errMediaHeld
 	}
 	var ch uint64 = 1
+	var depth uint64
 	var rate float64 = 8000
 	var kind uint64
 	var config []byte
 	var codec string
+	p.lacing = true // Matroska FlagLacing defaults to one.
 	er := p.children(e, 16, func(t ebmlElement) error {
 		if t.id != 0xae || p.track != 0 {
 			return errMediaHeld
@@ -359,6 +364,7 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 						if er != nil || n == 0 || n > 64 {
 							return errMediaHeld
 						}
+						depth = n
 					default:
 						return p.opaque(a)
 					}
@@ -372,7 +378,13 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 				if er != nil || n != 0 {
 					return errMediaHeld
 				}
-			case 0x88, 0x9c, 0xb9, 0x55aa, 0x56aa, 0x56bb, 0x23e383:
+			case 0x9c:
+				n, er := p.uint(c)
+				if er != nil || n > 1 {
+					return errMediaHeld
+				}
+				p.lacing = n == 1
+			case 0x88, 0xb9, 0x55aa, 0x56aa, 0x56bb, 0x23e383:
 				_, er := p.uint(c)
 				return er
 			default:
@@ -454,14 +466,118 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 		if !ok {
 			return errMediaHeld
 		}
+	case "A_AAC":
+		cfg, ok := parseAACConfiguration(config)
+		if p.webm || !ok || rate != float64(uint32(rate)) || !cfg.validClock(uint32(rate)) || uint64(cfg.channels) != ch {
+			return errMediaCodec
+		}
+	case "A_FLAC":
+		if p.webm {
+			return errMediaCodec
+		}
+		stream, e := p.matroskaFLACConfiguration(config)
+		if e != nil {
+			return e
+		}
+		if float64(stream.stream.rate) != rate || uint64(stream.stream.channels) != ch || depth != 0 && uint64(stream.stream.bits) != depth {
+			return errMediaCodec
+		}
+		p.flac = stream
+	case "A_PCM/INT/LIT", "A_PCM/INT/BIG", "A_PCM/FLOAT/IEEE":
+		if p.webm || len(config) != 0 || rate != float64(uint32(rate)) || depth != 8 && depth != 16 && depth != 24 && depth != 32 && depth != 64 || codec == "A_PCM/FLOAT/IEEE" && depth != 32 && depth != 64 || codec != "A_PCM/FLOAT/IEEE" && depth == 64 {
+			return errMediaCodec
+		}
+		p.pcmAlign = int(ch * depth / 8)
 	default:
-		return errMediaHeld
+		return errMediaCodec
 	}
 	p.codec = codec
 	return nil
 }
+
+// A block may contain up to 256 consecutive frames. Lacing describes only
+// packet boundaries; every packet still goes through its codec inspector.
+// Signed EBML size deltas use a biased integer, not a two's-complement value.
+func ebmlLacedPackets(b []byte, mode byte) ([][]byte, bool) {
+	if len(b) == 0 {
+		return nil, false
+	}
+	if mode == 0 {
+		return [][]byte{b}, true
+	}
+	count := int(b[0]) + 1
+	b = b[1:]
+	if count < 2 {
+		return nil, false
+	}
+	var sizes [256]int64
+	switch mode {
+	case 2: // Xiph
+		for i := 0; i < count-1; i++ {
+			for {
+				if len(b) == 0 {
+					return nil, false
+				}
+				v := b[0]
+				b = b[1:]
+				sizes[i] += int64(v)
+				if sizes[i] > 1<<20 {
+					return nil, false
+				}
+				if v < 255 {
+					break
+				}
+			}
+		}
+	case 4: // fixed size
+		if len(b)%count != 0 {
+			return nil, false
+		}
+		for i := 0; i < count-1; i++ {
+			sizes[i] = int64(len(b) / count)
+		}
+	case 6: // EBML
+		for i := 0; i < count-1; i++ {
+			v, n, ok := ebmlVint(b, false)
+			if !ok {
+				return nil, false
+			}
+			b = b[n:]
+			if i == 0 {
+				sizes[i] = int64(v)
+			} else {
+				bias := (int64(1) << uint(7*n-1)) - 1
+				sizes[i] = sizes[i-1] + int64(v) - bias
+			}
+			if sizes[i] <= 0 || sizes[i] > 1<<20 {
+				return nil, false
+			}
+		}
+	default:
+		return nil, false
+	}
+	var total int64
+	for i := 0; i < count-1; i++ {
+		if sizes[i] <= 0 || sizes[i] > int64(len(b))-total {
+			return nil, false
+		}
+		total += sizes[i]
+	}
+	sizes[count-1] = int64(len(b)) - total
+	if sizes[count-1] <= 0 {
+		return nil, false
+	}
+	packets := make([][]byte, 0, count)
+	for i := 0; i < count; i++ {
+		n := int(sizes[i])
+		packets = append(packets, b[:n])
+		b = b[n:]
+	}
+	return packets, true
+}
+
 func (p *ebmlInspector) block(e ebmlElement, clock uint64) error {
-	if (p.codec != "A_OPUS" && p.codec != "A_VORBIS") || clock > math.MaxInt64 {
+	if p.codec == "" || clock > math.MaxInt64 {
 		return errMediaHeld
 	}
 	b, er := p.data(e, 1<<20)
@@ -481,22 +597,41 @@ func (p *ebmlInspector) block(e ebmlElement, clock uint64) error {
 		return errMediaHeld
 	}
 	p.lastTime = at
-	// Ordinary publisher files use one Opus packet per block. Laced blocks
-	// require independent size and timing validation and are not assumed safe.
 	flags := b[n+2]
-	if flags&0x76 != 0 {
+	if flags&0x70 != 0 || flags&6 != 0 && !p.lacing {
 		return errMediaHeld
 	}
-	if p.codec == "A_OPUS" {
-		if _, ok := opusMultiSamples(b[n+3:], p.streams); !ok {
-			return errMediaHeld
-		}
-	} else {
-		if _, ok := p.vorbis.packetSamples(b[n+3:]); !ok {
-			return errMediaHeld
+	packets, ok := ebmlLacedPackets(b[n+3:], flags&6)
+	if !ok || p.frames+uint64(len(packets)) > 16_000_000 {
+		return errMediaHeld
+	}
+	for _, packet := range packets {
+		switch p.codec {
+		case "A_OPUS":
+			if _, ok := opusMultiSamples(packet, p.streams); !ok {
+				return errMediaHeld
+			}
+		case "A_VORBIS":
+			if _, ok := p.vorbis.packetSamples(packet); !ok {
+				return errMediaHeld
+			}
+		case "A_FLAC":
+			if _, e := p.flac.frame(&p.p, packet); e != nil {
+				return e
+			}
+		case "A_AAC":
+			// As in MP4, a qualified ASC and bounded, nonempty framed
+			// samples are structural evidence, not full AAC decoding.
+			if len(packet) == 0 {
+				return errMediaCodec
+			}
+		default:
+			if p.pcmAlign <= 0 || len(packet)%p.pcmAlign != 0 {
+				return errMediaCodec
+			}
 		}
 	}
-	p.frames++
+	p.frames += uint64(len(packets))
 	return nil
 }
 func (p *ebmlInspector) cluster(e ebmlElement) error {
@@ -653,11 +788,87 @@ func inspectMatroska(ctx context.Context, f *os.File, size int64, m *PodcastMeta
 	if er != nil {
 		return "", er
 	}
-	if !info || p.frames == 0 || p.track == 0 || !strings.HasPrefix(p.codec, "A_") {
+	if !info || p.frames == 0 || p.track == 0 || !strings.HasPrefix(p.codec, "A_") || p.flac != nil && !p.flac.complete(p.flac.total) {
 		return "", errMediaHeld
 	}
 	if p.webm {
 		return "webm", nil
 	}
 	return "mka", nil
+}
+
+// Matroska FLAC CodecPrivate is the native FLAC metadata header. Verify
+// STREAMINFO and the same bounded metadata forms as other FLAC containers;
+// actual frames use the shared CRC and sample-sequence verifier.
+func (p *ebmlInspector) matroskaFLACConfiguration(b []byte) (*oggFLACStream, error) {
+	if len(b) < 42 || !bytes.HasPrefix(b, []byte("fLaC")) {
+		return nil, errMediaCodec
+	}
+	b = b[4:]
+	f := &oggFLACStream{}
+	var last bool
+	for i := 0; len(b) > 0; i++ {
+		if last || i >= maxID3Frames || len(b) < 4 {
+			return nil, errMediaCodec
+		}
+		kind := b[0] & 127
+		last = b[0]&128 != 0
+		n := int(b[1])<<16 | int(b[2])<<8 | int(b[3])
+		b = b[4:]
+		if n > len(b) || (kind == 0) != (i == 0) || f.seen[kind] && kind != 1 && kind != 6 {
+			return nil, errMediaCodec
+		}
+		d := b[:n]
+		b = b[n:]
+		f.seen[kind] = true
+		switch kind {
+		case 0:
+			var e error
+			f.stream, e = parseFLACStreamInfo(d)
+			if e != nil {
+				return nil, e
+			}
+		case 1:
+			if !mp4Zero(d) {
+				return nil, errMediaMetadata
+			}
+		case 4:
+			rest, e := p.p.comments(d)
+			if e != nil {
+				return nil, e
+			}
+			if len(rest) != 0 {
+				return nil, errMediaMetadata
+			}
+		case 5:
+			if e := p.p.budget(n); e != nil {
+				return nil, e
+			}
+			v, e := p.p.flacCueSheet(d, f.stream.total)
+			if e != nil {
+				return nil, e
+			}
+			f.cueEnd = v
+		case 6:
+			if e := p.p.budget(n); e != nil {
+				return nil, e
+			}
+			if e := p.p.flacPicture(d); e != nil {
+				return nil, e
+			}
+		case 2, 3:
+			if !p.p.meta.retentionOnly || kind == 2 && n < 4 || kind == 3 && n%18 != 0 {
+				return nil, errMediaMetadata
+			}
+			if e := p.p.budget(n); e != nil {
+				return nil, e
+			}
+		default:
+			return nil, errMediaCodec
+		}
+	}
+	if !last {
+		return nil, errMediaCodec
+	}
+	return f, nil
 }

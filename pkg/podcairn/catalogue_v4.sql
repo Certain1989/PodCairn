@@ -355,7 +355,8 @@ CREATE TABLE artwork_intents (
 -- Owned originals retained outside consumer-visible folders. The public claim
 -- remains reserved for eventual qualified publication without a rename.
 CREATE TABLE protected_originals (
- episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE
+ episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE,
+ reason TEXT NOT NULL CHECK(reason IN ('unqualified-media','unqualified-media-metadata','unqualified-embedded-artwork','unqualified-media-codec','unqualified-media-disclosure','media-inspection-limit'))
 ) STRICT;
 
 CREATE TABLE protected_deletion_dirs (
@@ -375,7 +376,7 @@ CREATE TABLE companion_assets (
  retry_at INTEGER NOT NULL DEFAULT 0,
  state TEXT NOT NULL CHECK(state IN ('pending','retained','unavailable')),
  body BLOB, sha256 TEXT, effective TEXT,
- CHECK((state='retained' AND body IS NOT NULL AND length(body)<=5242880 AND length(sha256)=64) OR (state!='retained' AND body IS NULL AND sha256 IS NULL))
+ CHECK((state='retained' AND body IS NOT NULL AND length(body)<=10485760 AND length(sha256)=64) OR (state!='retained' AND body IS NULL AND sha256 IS NULL))
 ) STRICT;
 CREATE INDEX companion_ready ON companion_assets(podcast_id,state,retry_at,generation,asset_id);
 

@@ -59,7 +59,11 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		if e != nil {
 			return e
 		}
-		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + integrityBucket(c.version) + integrityFrom
+		protectedReason := "''"
+		if c.version >= 4 {
+			protectedReason = `coalesce((SELECT reason FROM protected_originals pr WHERE pr.episode_id=e.episode_id),'')`
+		}
+		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket(c.version) + integrityFrom
 		args := []any{now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id}
 		s.first = 1
 		if after != "" {
@@ -99,9 +103,9 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 				s.next = last
 				break
 			}
-			var episode, title, date, phase, checked, intent, hold, code, bucket string
+			var episode, title, date, phase, checked, intent, hold, code, protection, bucket string
 			var size int64
-			if e = rows.Scan(&episode, &title, &date, &phase, &size, &checked, &intent, &hold, &code, &bucket); e != nil {
+			if e = rows.Scan(&episode, &title, &date, &phase, &size, &checked, &intent, &hold, &code, &protection, &bucket); e != nil {
 				return e
 			}
 			last = episode
@@ -114,6 +118,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 			}
 			if phase == "archived" {
 				v.ID = episode
+				v.ProtectedReason = protection
 			}
 			switch intent {
 			case "repair_preview":

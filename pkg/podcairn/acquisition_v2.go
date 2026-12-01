@@ -391,7 +391,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 			}
 		}
 		if q.protected {
-			if _, e := tx.ExecContext(ctx, `INSERT INTO protected_originals(episode_id) VALUES(?)`, v.episode); e != nil {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO protected_originals(episode_id,reason) VALUES(?,?)`, v.episode, q.protectedReason); e != nil {
 				return e
 			}
 		}

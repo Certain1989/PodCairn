@@ -16,8 +16,11 @@ import (
 )
 
 const podcastNamespace = "https://podcastindex.org/namespace/1.0"
-const maxCompanionBytes int64 = 5 << 20
-const maxCompanionsPerPodcast = 50000
+
+// Leave headroom for base64 expansion and row metadata in a 16 MiB logical
+// backup record. The cover derivative has its own smaller output bound.
+const maxCompanionBytes int64 = 10 << 20
+const maxEpisodeCompanionDeclarations = 256
 
 type companionDeclaration struct{ Kind, URL, MIME, Language string }
 type companionAsset struct {
@@ -49,14 +52,11 @@ func companionID(podcast, episode, kind, locator, mime, language, parent string)
 }
 
 type companionBatch struct {
-	count    int
 	locators map[string]bool
 }
 
-func newCompanionBatch(ctx context.Context, tx *sql.Tx, podcast string) (*companionBatch, error) {
-	b := &companionBatch{locators: map[string]bool{}}
-	e := tx.QueryRowContext(ctx, `SELECT count(*) FROM companion_assets WHERE podcast_id=?`, podcast).Scan(&b.count)
-	return b, e
+func newCompanionBatch() *companionBatch {
+	return &companionBatch{locators: map[string]bool{}}
 }
 func markCompanionLimit(ctx context.Context, tx *sql.Tx, podcast string) error {
 	_, e := tx.ExecContext(ctx, `INSERT INTO companion_limits VALUES(?) ON CONFLICT DO NOTHING`, podcast)
@@ -86,20 +86,8 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 		locator = d.URL
 	}
 	id := companionID(podcast, episode, d.Kind, locator, d.MIME, d.Language, parent)
-	var exists bool
-	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets WHERE asset_id=?)`, id).Scan(&exists); e != nil {
-		return e
-	}
-	if !exists && batch.count >= maxCompanionsPerPodcast {
-		// Retain disclosure context even when no further asset claim fits.
-		if d.Kind != "notes" && locator != "" {
-			batch.locators[locator] = true
-		}
-		return markCompanionLimit(ctx, tx, podcast)
-	}
-	if !exists {
-		batch.count++
-	}
+	// Bound each accepted feed/document, not the lifetime of the archive.
+	// Historical identities remain owned even when the RSS working set is full.
 	if _, e := tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(asset_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation`, id, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent), source, generation, state, body, digest); e != nil {
 		return e
 	}
@@ -124,7 +112,7 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 		}
 	}
 	if item.CompanionJSON != "" {
-		if e := json.Unmarshal([]byte(item.CompanionJSON), &ds); e != nil || len(ds) > maxCompanionsPerPodcast {
+		if e := json.Unmarshal([]byte(item.CompanionJSON), &ds); e != nil || len(ds) > maxEpisodeCompanionDeclarations {
 			return errXMLBounds
 		}
 	}
@@ -284,7 +272,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	var chapters podcastChapters
 	switch a.kind {
 	case "artwork", "chapter-art":
-		if _, e = safeCover(b); e != nil {
+		if _, e = safeCoverBounded(b, maxCompanionBytes); e != nil {
 			return fail(e)
 		}
 	case "chapters":
@@ -310,10 +298,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		if e = retainPrivateLocators(ctx, tx, podcast, map[string]bool{effective: true}); e != nil {
 			return e
 		}
-		batch, e := newCompanionBatch(ctx, tx, podcast)
-		if e != nil {
-			return e
-		}
+		batch := newCompanionBatch()
 		for _, ch := range chapters.Chapters {
 			if ch.Image != "" {
 				if e = recordCompanion(ctx, tx, batch, podcast, a.episode, a.source, a.generation, effective, companionDeclaration{Kind: "chapter-art", URL: ch.Image}, a.id, nil); e != nil {
@@ -356,7 +341,7 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 	p := passthroughMetadata{ctx: ctx, meta: &meta}
 	switch a.kind {
 	case "artwork", "chapter-art":
-		b, e := safeCover(a.body)
+		b, e := safeCoverBounded(a.body, maxCompanionBytes)
 		return b, "image/jpeg", e
 	case "transcript":
 		// Timing arrows in plain subtitle formats are syntax, not markup.

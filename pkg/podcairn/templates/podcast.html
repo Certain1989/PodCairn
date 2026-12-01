@@ -145,7 +145,7 @@
         <td>{{.Title}}</td>
         <td>{{formatDate .PubDate}}</td>
         <td>
-          {{.State}}{{if .RepairState}} · {{.RepairState}}{{end}}{{if .HoldReason}} · {{.HoldReason}}{{end}}{{if and .RequalifyID (not $.Meta.Deleting)}}<p><a href="/podcasts/{{$.Meta.Slug}}/requalify/{{.RequalifyID}}">Recheck…</a></p>{{end}}
+          {{.State}}{{if .ProtectedReason}} · Protected original (not distributed; initial qualification: {{.ProtectedReason}}){{end}}{{if .RepairState}} · {{.RepairState}}{{end}}{{if .HoldReason}} · {{.HoldReason}}{{end}}{{if and .RequalifyID (not $.Meta.Deleting)}}<p><a href="/podcasts/{{$.Meta.Slug}}/requalify/{{.RequalifyID}}">Recheck…</a></p>{{end}}
           {{if and .ID (not $.Meta.Deleting)}}<p><small>Last verification: {{formatTime .CheckedAt}}</small></p>
           <div class="archive-actions"><form data-inline method="POST" action="/podcasts/{{$.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="episode" value="{{.ID}}"><button type="submit" data-variant="secondary" aria-label="Verify episode {{.Title}}">Verify</button></form><a class="action-link" href="/podcasts/{{$.Meta.Slug}}/repair/{{.ID}}">Repair</a></div>{{end}}
         </td>

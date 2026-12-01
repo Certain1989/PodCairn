@@ -42,14 +42,15 @@ type PodcastView struct {
 	Acquisition                       string
 }
 type EpisodeView struct {
-	Title, State string
-	PubDate      time.Time
-	FileSize     int64
-	ID           string `json:",omitempty"`
-	CheckedAt    time.Time
-	RequalifyID  string `json:",omitempty"`
-	HoldReason   string `json:",omitempty"`
-	RepairState  string `json:",omitempty"`
+	Title, State    string
+	PubDate         time.Time
+	FileSize        int64
+	ID              string `json:",omitempty"`
+	CheckedAt       time.Time
+	RequalifyID     string `json:",omitempty"`
+	ProtectedReason string `json:",omitempty"`
+	HoldReason      string `json:",omitempty"`
+	RepairState     string `json:",omitempty"`
 }
 type PodcastDetailView struct {
 	CSRF                                               string

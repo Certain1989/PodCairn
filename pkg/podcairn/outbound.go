@@ -182,7 +182,7 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 	if total == 2*time.Minute {
 		wireMax = maxFeedSize + 1 + (64 << 10)
 	} else if total == time.Minute {
-		wireMax = maxCoverBytes + 1
+		wireMax = maxCompanionBytes + 1 // ancillary wire bound; cover reads retain their smaller cap
 	}
 	var release func(int64)
 	if c.budget != nil {

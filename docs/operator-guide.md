@@ -246,14 +246,16 @@ of an older normalized baseline, not ordinary acquisition.
 | AIFF / AIFC | Bounded PCM, float and companded audio representations |
 | CAF | Bounded constant-packet PCM, float and companded audio representations |
 | AU | Fixed-width PCM, float and G.711 |
-| WavPack | Self-contained lossless block streams and bounded APEv2 tags |
-| Audio-only Matroska / WebM | Single-track Opus or Vorbis, complete unlaced blocks and inspected text tags |
+| WavPack | Self-contained lossless and playable hybrid block streams, encoded-block checksums where present, bounded APEv2 tags; no guessed correction-file fetch |
+| Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags |
 
 Ordinary inspected embedded JPEG/PNG artwork and publisher notes remain in
-original media. Where structure is qualified but metadata cannot be safely
-exposed, the original is retained once under `.podcairn-private/owned-<id>`;
+original media. Bounded opaque metadata, including other picture representations
+and long notes, can be retained without being qualified for delivery. Where audio
+structure is qualified but metadata cannot be safely exposed, the original is retained once under `.podcairn-private/owned-<id>`;
 its catalogue identity, digest, verification, exact repair and approved deletion
-remain available. Protected files are not advertised by private RSS and must
+remain available. Management displays the initial qualification reason, without
+source values. Protected files are not advertised by private RSS and must
 not be visible to read-only media consumers. Local reconciliation requalifies
 protected originals against the current metadata context, including paused and
 retired subscriptions without network requests. Eligible originals are published
@@ -272,14 +274,20 @@ encryption, external media references and malformed or truncated audio remain
 outside this path. FFmpeg and FFprobe are test tools, not runtime dependencies.
 
 Publisher-declared artwork, chapter JSON, chapter images, transcripts and notes
-are retained with hashes in the private SQLite catalogue (up to 5 MiB per asset,
-50,000 asset identities per podcast). Pending companion work retries separately
+are retained with hashes in the private SQLite catalogue (up to 10 MiB per asset,
+256 explicit chapter/transcript declarations per episode, 10,000 chapter entries
+per document). These per-input limits do not impose a lifetime companion identity
+quota. A single RSS response has a 50,000 eligible asset reference working-set
+limit; ineligible historical rows do not consume it. If that delivery limit is
+exceeded, RSS reports incomplete qualification, not a truncated feed. Pending
+companion work retries separately
 from audio, with backoff; previous declarations remain eligible after withdrawal
 within the same accepted source generation. Incomplete material is visible in
 integrity status.
 The original remains private; eligible RSS grants receive qualified local asset
 links, safe plain-text notes (including bounded HTML-to-text presentation),
-qualified JSON transcripts, and bounded image derivatives. Long feed previews
+qualified JSON transcripts, and bounded JPEG derivatives of JPEG, PNG or GIF
+artwork (first image for GIF; original retained). Long feed previews
 link to the complete qualified local note. Unqualified markup
 and unsafe chapter metadata remain private rather than being emitted as active
 content. Description links are not crawled. A unique audio alternate enclosure can

@@ -750,7 +750,16 @@ func mp4AAC(b []byte) (aacConfiguration, bool) {
 		return config, false
 	}
 	asc, tail, ok := mp4Descriptor(dec[13:], 5)
-	if !ok || len(tail) != 0 || len(asc) < 2 || len(asc) > 16 {
+	if !ok || len(tail) != 0 {
+		return config, false
+	}
+	return parseAACConfiguration(asc)
+}
+
+// AudioSpecificConfig is shared by ISO BMFF and Matroska AAC tracks.
+func parseAACConfiguration(asc []byte) (aacConfiguration, bool) {
+	var config aacConfiguration
+	if len(asc) < 2 || len(asc) > 16 {
 		return config, false
 	}
 	r := aacBits{b: asc}
@@ -838,11 +847,18 @@ func (p *mp4Inspector) userData(b []byte) error {
 				return e
 			}
 		case "free", "skip":
-			if !mp4Zero(a.data) {
+			if !mp4Zero(a.data) && !p.meta.meta.retentionOnly {
 				return errMediaHeld
 			}
 		default:
-			return errMediaHeld
+			// Unknown, bounded user data is not a codec failure. Never
+			// use it to qualify public disclosure.
+			if !p.meta.meta.retentionOnly {
+				return errMediaMetadata
+			}
+			if e := p.meta.budget(len(a.data)); e != nil {
+				return e
+			}
 		}
 	}
 	return nil
@@ -854,6 +870,11 @@ func (p *mp4Inspector) metadata(b []byte) error {
 	boxes, e := p.boxes(b[4:])
 	if e != nil {
 		return e
+	}
+	if p.meta.meta.retentionOnly {
+		// The complete outer meta/child-box envelope is bounded and not
+		// used to establish the audio track or sample-table integrity.
+		return p.meta.budget(len(b))
 	}
 	seen := map[string]bool{}
 	var handler string
