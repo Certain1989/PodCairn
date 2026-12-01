@@ -132,7 +132,7 @@ func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast
 	}
 	mt, _, e := mime.ParseMediaType(typ)
 	v.typ = mt
-	if kind != "artwork" && kind != "chapter-art" && kind != "chapters" && (e != nil || kind != "transcript" || (mt != "text/plain" && mt != "application/json" && mt != "application/json+transcript")) {
+	if kind != "artwork" && kind != "chapter-art" && kind != "chapters" && (e != nil || kind != "transcript" || (mt != "text/plain" && mt != "application/json" && mt != "application/json+transcript" && !subtitleMIME(mt) && !htmlTranscriptMIME(mt))) {
 		return v, errMediaHeld
 	}
 	d, e := protectedDirectory(ctx, r, podcast, false)
@@ -151,7 +151,7 @@ func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast
 	}
 	if kind == "transcript" {
 		v.encoding, v.skip, e = largeTranscriptEncoding(f, typ)
-		if e != nil || size <= int64(v.skip) || (mt != "text/plain" && v.encoding != "utf-8") {
+		if e != nil || size <= int64(v.skip) {
 			f.close()
 			return v, errMediaHeld
 		}
@@ -184,6 +184,14 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 			mime = "application/json"
 		}
 		e = d.projectLargeJSON(ctx, v, dst)
+	} else if subtitleMIME(v.typ) {
+		mime = "application/x-subrip"
+		if v.typ == "text/vtt" {
+			mime = "text/vtt"
+		}
+		e = projectLargeSubtitle(ctx, v, dst)
+	} else if htmlTranscriptMIME(v.typ) {
+		e = projectLargeHTML(ctx, v, dst)
 	} else if v.transformed() {
 		e = qualifyLargeEncodedPlainText(ctx, v, dst)
 	} else {
@@ -227,7 +235,7 @@ func (d *rssDelivery) projectLargeJSON(ctx context.Context, v companionFilePrese
 	enc := json.NewEncoder(out)
 	version, seenVersion := "", false
 	previous, count := -1.0, 0
-	e := walkLargeCompanionJSON(ctx, v.f, int64(v.skip), array, capEntries, func(raw json.RawMessage) error {
+	record := func(raw json.RawMessage) error {
 		if count > 0 {
 			if _, e := io.WriteString(out, ","); e != nil {
 				return e
@@ -251,7 +259,8 @@ func (d *rssDelivery) projectLargeJSON(ctx context.Context, v companionFilePrese
 		}
 		previous = *seg.Start
 		return enc.Encode(seg)
-	}, func(name string, raw json.RawMessage) error {
+	}
+	member := func(name string, raw json.RawMessage) error {
 		if !strings.EqualFold(name, "version") {
 			return nil
 		}
@@ -260,7 +269,15 @@ func (d *rssDelivery) projectLargeJSON(ctx context.Context, v companionFilePrese
 		}
 		seenVersion = true
 		return nil
-	})
+	}
+	var e error
+	if v.encoding != "" && v.encoding != "utf-8" {
+		e = withDecodedTranscript(ctx, v, func(input io.Reader) error {
+			return walkLargeCompanionJSONReader(ctx, input, array, capEntries, record, member)
+		})
+	} else {
+		e = walkLargeCompanionJSON(ctx, v.f, int64(v.skip), array, capEntries, record, member)
+	}
 	if e != nil {
 		if errors.Is(e, errBodyLimit) {
 			return errMediaHeld

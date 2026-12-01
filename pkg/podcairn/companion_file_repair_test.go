@@ -151,7 +151,11 @@ func TestCompanionFileRepairKillHelper(t *testing.T) {
 	defer r.Close()
 	var req localRequest
 	catMust(t, json.Unmarshal([]byte(os.Getenv("PODCAIRN_TEST_REPAIR_REQUEST")), &req))
-	_, e = runLocalCompanionFileRepair(ctx, r, testPodcastID, req, syntheticCompanionExchange, func(step string) error {
+	qualify := syntheticCompanionExchange
+	if os.Getenv("PODCAIRN_REQUIRE_FILESYSTEM") != "" {
+		qualify = qualifiedRepairExchange
+	}
+	_, e = runLocalCompanionFileRepair(ctx, r, testPodcastID, req, qualify, func(step string) error {
 		if step == os.Getenv("PODCAIRN_TEST_STEP") {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		}

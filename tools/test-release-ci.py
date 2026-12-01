@@ -99,7 +99,7 @@ class Admission(unittest.TestCase):
                               for t in heavy if t in shard}), len(heavy))
         jobs = [{"name": name, "status": "completed", "conclusion": "success"}
                 for name in sorted(p.JOBS)]
-        for name in p.RACE_JOBS:
+        for name in p.RACE_JOBS | {"filesystem (ext4)", "filesystem (xfs)"}:
             entries = [job for job in jobs if job["name"] != name]
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)})

@@ -82,7 +82,7 @@ jobs:
           ffmpeg -version
           ffprobe -version
           sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)" "$(command -v metaflac)" "$(command -v xaacenc)" "$(command -v iconv)"
-          GOPROXY=off go test -count=1 -v -timeout=600s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles|TestPublisherMetadataNative|TestRSSLongGenericProofProgress|TestOriginalPublicationAndProtectedRetention|TestOrdinaryEmbeddedArtworkNative|TestOriginalPublicationVariants|TestProtectedOriginalAndCompanionBackupDeletion|TestCompanionAssetsNative|TestNativeFLACCueSheet|TestUniqueAudioAlternateEnclosure|TestLegacyNormalizedRepairOriginalReplacement|TestProtectedPromotionRecovery|TestProtectedPromotionPausedCollisionAndRestrictedContext|TestAlternateAudioFallbackNative|TestRSSOriginalProofContextChanges|TestLargePublisherNotesAcceptedSnapshot|TestNativeHEAACPublication|TestExtendedMediaRejectsMalformedOriginals|TestExtendedMediaMetadataProtection|TestMatroskaLacingNative|TestMatroskaLacingInvalid|TestHybridWavPackNative|TestWavPackCorrectionNative|TestLargeWavPackCorrectionNative|TestWavPackCorrectionNegative|TestWavPackCorrectionSchemaUpgrade|TestOpaquePublisherMetadataNative|TestLargeCompanionBackupRestore|TestEncodedCompanionTranscriptsNative|TestLargeEncodedCompanionTranscript|TestLargeEncodedPresentationWindows|TestLargeJSONTranscriptNative|TestLargeStructuredProjectionRejectsIncomplete|TestEncodedTranscriptRejectsMalformed|TestLargeWebPCompanionNative|TestCompanionRetentionBeyondRSSWorkingSet|TestSimpleChaptersNative|TestAMRNative|TestAMR3GPNative|TestExternalChapterRetentionWithoutTimeline|TestChapterLocalArtworkNative|Test3GPVideoRejected|TestRSSCompletedEvidenceWorkingSets)$' ./pkg/podcairn
+          GOPROXY=off go test -count=1 -v -timeout=600s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles|TestPublisherMetadataNative|TestRSSLongGenericProofProgress|TestOriginalPublicationAndProtectedRetention|TestOrdinaryEmbeddedArtworkNative|TestOriginalPublicationVariants|TestProtectedOriginalAndCompanionBackupDeletion|TestCompanionAssetsNative|TestNativeFLACCueSheet|TestUniqueAudioAlternateEnclosure|TestLegacyNormalizedRepairOriginalReplacement|TestProtectedPromotionRecovery|TestProtectedPromotionPausedCollisionAndRestrictedContext|TestAlternateAudioFallbackNative|TestRSSOriginalProofContextChanges|TestLargePublisherNotesAcceptedSnapshot|TestNativeHEAACPublication|TestExtendedMediaRejectsMalformedOriginals|TestExtendedMediaMetadataProtection|TestMatroskaLacingNative|TestMatroskaLacingInvalid|TestHybridWavPackNative|TestWavPackCorrectionNative|TestLargeWavPackCorrectionNative|TestWavPackCorrectionNegative|TestWavPackCorrectionSchemaUpgrade|TestOpaquePublisherMetadataNative|TestLargeCompanionBackupRestore|TestEncodedCompanionTranscriptsNative|TestLargeEncodedCompanionTranscript|TestLargeEncodedPresentationWindows|TestLargeJSONTranscriptNative|TestHTTPOnlyCompanionEncoding|TestLargeSubtitleTranscriptsNative|TestLargeHTMLTranscriptNative|TestLargeEncodedJSONTranscriptNative|TestLargeNonJSONProjectionAdverse|TestLargeStructuredProjectionRejectsIncomplete|TestEncodedTranscriptRejectsMalformed|TestLargeWebPCompanionNative|TestCompanionRetentionBeyondRSSWorkingSet|TestSimpleChaptersNative|TestAMRNative|TestAMR3GPNative|TestExternalChapterRetentionWithoutTimeline|TestChapterLocalArtworkNative|Test3GPVideoRejected|TestRSSCompletedEvidenceWorkingSets)$' ./pkg/podcairn
       - name: Real browser management forms
         run: |
           set -euo pipefail
@@ -144,20 +144,81 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: GOPROXY=off python3 -B tools/race-shard.py "$SHARD" 24
 
+  filesystem:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        fs: [ext4, xfs]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Test real disposable Linux filesystem
+        env:
+          PODCAIRN_REQUIRE_FILESYSTEM: ${{ matrix.fs }}
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          test "$(go env GOVERSION)" = go1.27.4
+          go mod download
+          go mod verify
+          sudo apt-get update -qq
+          for package in e2fsprogs xfsprogs; do
+            candidate=$(apt-cache policy "$package" | awk '/Candidate:/ {print $2; exit}')
+            test -n "$candidate" && test "$candidate" != '(none)'
+            sudo apt-get install -y --no-install-recommends "$package=$candidate"
+          done
+          dpkg-query -W e2fsprogs xfsprogs
+          # Disposable regular file, never a pre-existing block device or archive.
+          scratch=$(mktemp -d "$RUNNER_TEMP/podcairn-fs.XXXXXXXX")
+          image="$scratch/image"
+          mountpoint="$scratch/mount"
+          mkdir "$mountpoint" "$scratch/go"
+          cleanup() {
+            if mountpoint -q "$mountpoint"; then
+              sudo umount "$mountpoint" || return 1
+            fi
+            rm -rf -- "$scratch"
+          }
+          trap cleanup EXIT
+          truncate -s 2G "$image"
+          test -f "$image" && test ! -L "$image"
+          case "$PODCAIRN_REQUIRE_FILESYSTEM" in
+            ext4) mkfs.ext4 -F "$image" ;;
+            xfs) mkfs.xfs -f "$image" ;;
+            *) exit 1 ;;
+          esac
+          sudo mount -t "$PODCAIRN_REQUIRE_FILESYSTEM" -o loop,nodev,nosuid,noexec "$image" "$mountpoint"
+          sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" "$mountpoint/tests"
+          export TMPDIR="$mountpoint/tests" GOTMPDIR="$scratch/go"
+          test "$(findmnt -n -o FSTYPE -T "$TMPDIR")" = "$PODCAIRN_REQUIRE_FILESYSTEM"
+          findmnt -o SOURCE,FSTYPE,OPTIONS,TARGET -T "$TMPDIR"
+          GOPROXY=off go test -count=1 -v -timeout=8m -run '^(TestWriterLockAndRoot|TestAcquisitionProcessKill|TestAcquisitionLinkCollisionAtSyscall|TestCompanionFileNoClobber|TestCompanionFileIntentRecovery|TestCompanionActualFilesystemRepair|TestCompanionMissingRepairCloneReconciliation)$' ./pkg/podcairn
+          sync -f "$mountpoint"
+
   # Keep the existing source qualification gate name; no shard is optional.
   check:
-    needs: [source-check, race]
+    needs: [source-check, race, filesystem]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require source checks and all race shards
+      - name: Require source checks, all race shards and filesystem qualification
         env:
           SOURCE_RESULT: ${{ needs.source-check.result }}
           RACE_RESULT: ${{ needs.race.result }}
+          FILESYSTEM_RESULT: ${{ needs.filesystem.result }}
         run: |
           test "$SOURCE_RESULT" = success
           test "$RACE_RESULT" = success
+          test "$FILESYSTEM_RESULT" = success
 
   candidate:
     runs-on: ubuntu-24.04

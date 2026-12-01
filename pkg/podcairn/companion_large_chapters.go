@@ -94,7 +94,16 @@ func walkLargeCompanionJSON(ctx context.Context, f *intentFile, offset int64, ar
 	if e := scanCompanionReader(ctx, io.NewSectionReader(f.file, offset, f.size-offset), 0, func(b []byte) bool { return bytes.IndexByte(b, 0) < 0 }, nil); e != nil {
 		return e
 	}
-	input := &io.LimitedReader{R: backupContextReader{ctx, io.NewSectionReader(f.file, offset, f.size-offset)}, N: maxCompanionBytes + 1}
+	return walkLargeCompanionJSONReader(ctx, io.NewSectionReader(f.file, offset, f.size-offset), array, maxEntries, record, member)
+}
+
+func walkLargeCompanionJSONReader(ctx context.Context, src io.Reader, array string, maxEntries int, record func(json.RawMessage) error, member func(string, json.RawMessage) error) (err error) {
+	defer func() {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+	}()
+	input := &io.LimitedReader{R: backupContextReader{ctx, src}, N: maxCompanionBytes + 1}
 	dec := json.NewDecoder(input)
 	dec.UseNumber()
 	token := func() (json.Token, error) { input.N = maxCompanionBytes + 1; return dec.Token() }

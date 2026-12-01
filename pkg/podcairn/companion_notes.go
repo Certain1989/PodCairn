@@ -32,20 +32,6 @@ func publisherPlainText(ctx context.Context, b []byte, limit, tokenLimit int) (s
 	var out strings.Builder
 	depth, hidden := 0, 0
 	// Never use attributes, links or hidden/script/style content as text.
-	excluded := func(s string) bool {
-		switch s {
-		case "script", "style", "iframe", "object", "embed", "template", "noscript", "head", "svg", "math", "audio", "video":
-			return true
-		}
-		return false
-	}
-	block := func(s string) bool {
-		switch s {
-		case "p", "div", "br", "li", "ul", "ol", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "article":
-			return true
-		}
-		return false
-	}
 	for count := 0; ; count++ {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -67,16 +53,16 @@ func publisherPlainText(ctx context.Context, b []byte, limit, tokenLimit int) (s
 				return "", errMediaHeld
 			}
 			tag := strings.ToLower(t.Name.Local)
-			if hidden == 0 && excluded(tag) {
+			if hidden == 0 && publisherExcludedElement(tag) {
 				hidden = depth
 			}
-			if hidden == 0 && block(tag) {
+			if hidden == 0 && publisherBlockElement(tag) {
 				out.WriteByte('\n')
 			}
 		case xml.EndElement:
 			if depth == hidden {
 				hidden = 0
-			} else if hidden == 0 && block(strings.ToLower(t.Name.Local)) {
+			} else if hidden == 0 && publisherBlockElement(strings.ToLower(t.Name.Local)) {
 				out.WriteByte('\n')
 			}
 			depth--
@@ -103,6 +89,21 @@ func publisherPlainText(ctx context.Context, b []byte, limit, tokenLimit int) (s
 		return "", errMediaHeld
 	}
 	return strings.TrimSpace(out.String()), nil
+}
+
+func publisherExcludedElement(s string) bool {
+	switch s {
+	case "script", "style", "iframe", "object", "embed", "template", "noscript", "head", "svg", "math", "audio", "video":
+		return true
+	}
+	return false
+}
+func publisherBlockElement(s string) bool {
+	switch s {
+	case "p", "div", "br", "li", "ul", "ol", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "article":
+		return true
+	}
+	return false
 }
 
 type transcriptSegment struct {

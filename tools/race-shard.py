@@ -16,6 +16,13 @@ BENCH_NAME = re.compile(r"Benchmark\w*\Z")
 # new names) is required, with no change to the package timeout. Keep the
 # slow process-interruption and capacity tests on different workers.
 COST = {
+    "TestCompanionAcquisitionCloneReconciliation": 110,
+    "TestCompanionRepairCloneReconciliation": 105,
+    "TestCompanionMissingRepairCloneReconciliation": 30,
+    "TestLargeSubtitleTranscriptsNative": 100,
+    "TestLargeHTMLTranscriptNative": 55,
+    "TestLargeEncodedJSONTranscriptNative": 40,
+    "TestHTTPOnlyCompanionFileJournalRecovery": 25,
     "TestArtworkIntentRecovery": 300,
     "TestAcquisitionPrepublicationKill": 280,
     "TestPassthroughReplacementRecovery": 275,
