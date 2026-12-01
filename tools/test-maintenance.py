@@ -25,14 +25,14 @@ class Maintenance(unittest.TestCase):
         now = datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.timezone.utc)
         for age in (datetime.timedelta(0), datetime.timedelta(days=7)):
             updated = now - age
-            self.assertEqual(db_age.require_recent({"modified": updated.isoformat()}, "modified", now), updated)
+            self.assertEqual(db_age.require_recent({"UpdatedAt": updated.isoformat()}, "UpdatedAt", now), updated)
         for age, message in ((datetime.timedelta(seconds=-1), "future-dated"),
                              (datetime.timedelta(days=7, seconds=1), "older than seven days")):
             with self.assertRaisesRegex(ValueError, message):
-                db_age.require_recent({"modified": (now-age).isoformat()}, "modified", now)
-        for data in ({}, {"modified": None}, {"modified": "not a date"}, {"modified": "2026-12-01T12:00:00"}):
+                db_age.require_recent({"UpdatedAt": (now-age).isoformat()}, "UpdatedAt", now)
+        for data in ({}, {"UpdatedAt": None}, {"UpdatedAt": "not a date"}, {"UpdatedAt": "2026-12-01T12:00:00"}):
             with self.assertRaisesRegex(ValueError, "missing or malformed"):
-                db_age.require_recent(data, "modified", now)
+                db_age.require_recent(data, "UpdatedAt", now)
 
     def test_probe(self):
         self.assertEqual(report.sqlite_version("probe: SQLite version=3.54.1 source=synthetic"), "3.54.1")
@@ -80,13 +80,37 @@ class Maintenance(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.apk_versions(archive({"zlib": "1.4-r0"}), pins)
 
+    def test_inventory_classification(self):
+        unavailable = []
+        self.assertEqual(report.collect("synthetic success", lambda: [], unavailable), [])
+        self.assertEqual(report.inventory_status([], [], unavailable), 0)
+        self.assertEqual(report.inventory_status(["CVE-2099-1234"], [], []), 1)
+        self.assertEqual(report.collect("synthetic failure", lambda: (_ for _ in ()).throw(OSError()), unavailable), None)
+        self.assertEqual(report.collect("independent success", lambda: ["value"], unavailable), ["value"])
+        self.assertEqual(report.inventory_status([], [], unavailable), 1)
+
+    def test_incident_order(self):
+        run = {"id": 123, "run_attempt": 2, "run_number": 4, "event": "schedule", "head_branch": "main",
+               "path": ".github/workflows/validate.yaml", "repository": {"id": incident.REPO_ID},
+               "head_repository": {"id": incident.REPO_ID}}
+        newer = dict(run, id=124, run_number=5, status="completed", conclusion="success")
+        self.assertFalse(incident.current_evidence(run, {"total_count": 1, "workflow_runs": [newer]}, "validation", "123", "2"))
+        for other in (dict(newer, conclusion="cancelled"), dict(newer, status="in_progress"),
+                      dict(newer, run_number=3), dict(newer, event="pull_request")):
+            self.assertTrue(incident.current_evidence(run, {"total_count": 1, "workflow_runs": [other]}, "validation", "123", "2"))
+        for current, payload, attempt in ((dict(run, head_branch="other"), {"total_count": 0, "workflow_runs": []}, "2"),
+                                           (run, {"total_count": 1, "workflow_runs": []}, "2"),
+                                           (run, {"total_count": 0, "workflow_runs": []}, "1")):
+            with self.assertRaises(ValueError):
+                incident.current_evidence(current, payload, "validation", "123", attempt)
+
     def test_incident(self):
         key = "validation"
         issue = {"number": 17, "title": incident.KEYS[key], "body": f"<!-- podcairn-maintenance:{key} -->\n\nSynthetic",
                  "user": {"login": "github-actions[bot]"}}
         self.assertEqual(incident.plan([], key, "fail"), ("create", None))
         self.assertEqual(incident.plan([], key, "pass"), ("none", None))
-        self.assertEqual(incident.plan([issue], key, "fail"), ("keep", 17))
+        self.assertEqual(incident.plan([issue], key, "fail"), ("update", 17))
         self.assertEqual(incident.plan([issue], key, "pass"), ("close", 17))
         self.assertEqual(incident.plan([dict(issue, user={"login": "someone"})], key, "pass"), ("none", None))
         with self.assertRaises(ValueError):

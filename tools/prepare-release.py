@@ -17,7 +17,7 @@ REPO = "Certain1989/PodCairn"
 REPO_ID = 1476064868
 WORKFLOW = ".github/workflows/validate.yaml"
 RACE_JOBS = {f"race ({i})" for i in range(24)}
-JOBS = {"source-check", "check", "candidate", *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
+JOBS = {"source-check", "check", "candidate", "deep", *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
         *(f"{kind} ({runner}, {arch})" for kind in ("qualification", "image-smoke")
           for runner, arch in (("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")))}
 LIMIT = 64 * 1024 * 1024
@@ -72,7 +72,7 @@ def refs(tag, revision, get=api):
 def validate_run(r, revision, run, attempt):
     require(r["id"] == int(run) and r["run_attempt"] == int(attempt)
             and r["repository"]["id"] == REPO_ID and r["head_repository"]["id"] == REPO_ID
-            and r["path"] == WORKFLOW and r["event"] in ("push", "schedule")
+            and r["path"] == WORKFLOW and r["event"] in ("push", "schedule", "workflow_dispatch")
             and r["head_branch"] == "main" and r["head_sha"] == revision
             and r["status"] == "completed" and r["conclusion"] == "success", "unqualified validation run")
 
@@ -81,7 +81,7 @@ def validate_jobs(payload):
     jobs = payload["jobs"]
     require(payload["total_count"] == len(jobs) and len(jobs) <= 100, "incomplete job inventory")
     names = [j["name"] for j in jobs]
-    require(len(names) == len(set(names)) and JOBS <= set(names), "missing or duplicate qualification job")
+    require(len(names) == len(set(names)) and JOBS <= set(names), "missing or duplicate qualification job; use a fresh complete Validate dispatch")
     require({name for name in names if name.startswith("race (")} == RACE_JOBS,
             "race qualification inventory changed")
     require(all(j["status"] == "completed" and j["conclusion"] == "success"
@@ -91,7 +91,7 @@ def validate_jobs(payload):
 def select_artifacts(payload, revision, attempt):
     records = payload["artifacts"]
     require(payload["total_count"] == len(records) and len(records) <= 100, "incomplete artifact inventory")
-    names = {f"candidate-oci-{revision}": ("podcairn.oci.tar", LIMIT),
+    names = {f"candidate-oci-{revision}-{attempt}": ("podcairn.oci.tar", LIMIT),
              **{f"scan-evidence-{arch}-{revision}-{attempt}": (f"{arch}.json", 16384)
                 for arch in ("amd64", "arm64")},
              **{f"sbom-evidence-{arch}-{revision}-{attempt}": (f"{arch}-sboms.json", 12 * 1024 * 1024)

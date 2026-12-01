@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 
@@ -25,10 +26,16 @@ def require(ok, reason):
 
 
 def fetch_bytes(url):
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "PodCairn-maintenance"}), timeout=30) as response:
-        data = response.read(LIMIT + 1)
-    require(len(data) <= LIMIT, "upstream response too large")
-    return data
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "PodCairn-maintenance"}), timeout=15) as response:
+                data = response.read(LIMIT + 1)
+            require(len(data) <= LIMIT, "upstream response too large")
+            return data
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
 
 
 def fetch(url):
@@ -196,19 +203,34 @@ def builder_drift(dockerfile, overlay):
     return changes
 
 
+def collect(label, operation, unavailable):
+    """One unavailable upstream does not suppress independent checks."""
+    try:
+        return operation()
+    except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, subprocess.SubprocessError) as error:
+        unavailable.append(label)
+        print(f"- Unavailable: {label} ({type(error).__name__})")
+        return None
+
+
+def inventory_status(ids, official, unavailable):
+    # Routine version drift is actionable maintenance, not a failed scan.
+    return 1 if ids or official or unavailable else 0
+
+
 def main(probe):
     sqlite = sqlite_version(Path(probe).read_text())
     print(f"# Dependency maintenance inventory\n\nEmbedded SQLite: `{sqlite}` (native probe).")
     for name in ("modernc.org/sqlite", "modernc.org/libc"):
         actual = module(".", name)
-        require(actual == module("tools/dependency-probe", name), "application/probe module versions diverge")
-        print(f"- `{name}`: `{actual}` (application and probe)")
+        print(f"- `{name}`: `{actual}` (shared application and probe module graph)")
     cpe = f"cpe:2.3:a:sqlite:sqlite:{sqlite}:*:*:*:*:*:*:*"
     query = urllib.parse.urlencode({"cpeName": cpe, "resultsPerPage": 2000})
-    ids = cve_ids(fetch("https://services.nvd.nist.gov/rest/json/cves/2.0?" + query + "&isVulnerable"))
-    official = upstream_cves(fetch_bytes("https://www.sqlite.org/cves.html"), sqlite)
-    print("\nNVD CPE matches requiring applicability review:", ", ".join(ids) or "none returned")
-    print("SQLite upstream entries requiring applicability review:", ", ".join(official) or "none returned")
+    unavailable = []
+    ids = collect("NVD SQLite query", lambda: cve_ids(fetch("https://services.nvd.nist.gov/rest/json/cves/2.0?" + query + "&isVulnerable")), unavailable)
+    official = collect("SQLite upstream advisories", lambda: upstream_cves(fetch_bytes("https://www.sqlite.org/cves.html"), sqlite), unavailable)
+    for label, matches in (("NVD CPE matches", ids), ("SQLite upstream entries", official)):
+        print(label + " requiring applicability review:", "unavailable" if matches is None else ", ".join(matches) or "none returned")
     changes = []
     dockerfile = Path("Dockerfile").read_text()
     overlay = Path("tools/patch-builder.sh").read_text()
@@ -218,33 +240,44 @@ def main(probe):
             and pinned(r"go-version: '(\d+\.\d+\.\d+)'", Path(".github/workflows/maintenance.yaml").read_text()) == pinned_go
             and subprocess.check_output(["go", "env", "GOVERSION"], text=True, timeout=30).strip() == "go"+pinned_go,
             "Go toolchain pins diverge")
-    go = fetch("https://go.dev/dl/?mode=json")
-    supported = [version(x["version"], r"go\d+\.\d+\.\d+")[2:] for x in go if x["stable"] is True]
-    require(supported, "no supported Go patch versions returned")
-    print("\n- Supported Go releases:", ", ".join(supported))
-    same_family = [v for v in supported if numeric(v)[:2] == numeric(pinned_go)[:2]]
-    if not same_family or numeric(max(same_family, key=numeric)) > numeric(pinned_go):
-        changes.append("Go supported patch/family drift; synchronize toolchain pins")
+    def supported_go():
+        supported = [version(x["version"], r"go\d+\.\d+\.\d+")[2:] for x in fetch("https://go.dev/dl/?mode=json") if x["stable"] is True]
+        require(supported, "no supported Go patch versions returned")
+        return supported
+    supported = collect("Go supported releases", supported_go, unavailable)
+    if supported is not None:
+        print("\n- Supported Go releases:", ", ".join(supported))
+        same_family = [v for v in supported if numeric(v)[:2] == numeric(pinned_go)[:2]]
+        if not same_family or numeric(max(same_family, key=numeric)) > numeric(pinned_go):
+            changes.append("Go supported patch/family drift; synchronize toolchain pins")
     comparisons = [
-        ("Oat", pinned(r"MIT, v(\d+\.\d+\.\d+)", Path("THIRD_PARTY_NOTICES.md").read_text()), version(fetch("https://registry.npmjs.org/@knadh%2foat/latest")["version"])),
-        ("BuildKit", pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", validate), release("moby/buildkit")),
-        ("Trivy", pinned(r"trivy/releases/download/(v\d+\.\d+\.\d+)/", validate), release("aquasecurity/trivy")),
-        ("govulncheck", pinned(r"govulncheck@(v\d+\.\d+\.\d+)", validate), version(fetch("https://proxy.golang.org/golang.org/x/vuln/@latest")["Version"]))]
-    for label, old, new in comparisons:
-        print(f"- {label}: pinned {old}, upstream {new}")
-        if numeric(new) > numeric(old):
-            changes.append(f"{label} update available: {old} -> {new}")
-    changes.extend(builder_drift(dockerfile, overlay))
-    upstream = gh("repos/lucasroesler/podstash")
-    branch = upstream["default_branch"]
-    require(re.fullmatch(r"[A-Za-z0-9_.-]+", branch), "unexpected upstream branch")
-    sha = gh(f"repos/lucasroesler/podstash/commits/{branch}")["sha"]
-    require(re.fullmatch(r"[a-f0-9]{40}", sha), "invalid upstream head")
-    print(f"- Podstash upstream head: `{sha}` (monthly maintainer review of applicable changes)")
+        ("Oat", pinned(r"MIT, v(\d+\.\d+\.\d+)", Path("THIRD_PARTY_NOTICES.md").read_text()), lambda: version(fetch("https://registry.npmjs.org/@knadh%2foat/latest")["version"])),
+        ("BuildKit", pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", validate), lambda: release("moby/buildkit")),
+        ("Trivy", pinned(r"trivy/releases/download/(v\d+\.\d+\.\d+)/", validate), lambda: release("aquasecurity/trivy")),
+        ("govulncheck", pinned(r"govulncheck@(v\d+\.\d+\.\d+)", validate), lambda: version(fetch("https://proxy.golang.org/golang.org/x/vuln/@latest")["Version"]))]
+    for label, old, operation in comparisons:
+        new = collect(label, operation, unavailable)
+        if new is not None:
+            print(f"- {label}: pinned {old}, upstream {new}")
+            if numeric(new) > numeric(old):
+                changes.append(f"{label} update available: {old} -> {new}")
+    drift = collect("Go builder and Alpine pins", lambda: builder_drift(dockerfile, overlay), unavailable)
+    if drift is not None:
+        changes.extend(drift)
+    def upstream_head():
+        branch = gh("repos/lucasroesler/podstash")["default_branch"]
+        require(re.fullmatch(r"[A-Za-z0-9_.-]+", branch), "unexpected upstream branch")
+        sha = gh(f"repos/lucasroesler/podstash/commits/{branch}")["sha"]
+        require(re.fullmatch(r"[a-f0-9]{40}", sha), "invalid upstream head")
+        return sha
+    sha = collect("Podstash upstream head", upstream_head, unavailable)
+    if sha is not None:
+        print(f"- Podstash upstream head: `{sha}` (monthly maintainer review of applicable changes)")
     for change in changes:
         print("- Review:", change)
     print("\nNo pins are modified automatically; matches and drift require maintainer triage, not a reachability conclusion.")
-    return 1 if ids or official or changes else 0
+    print("\nInventory classification:", "incomplete" if unavailable else "advisory review" if ids or official else "routine drift" if changes else "no alerts")
+    return inventory_status(ids, official, unavailable)
 
 
 if __name__ == "__main__":

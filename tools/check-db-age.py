@@ -1,4 +1,4 @@
-"""Fail closed when a vulnerability database has no recent update."""
+"""Check Trivy database update age; not applicable to Go advisory modification."""
 import datetime
 import json
 import sys
@@ -23,7 +23,7 @@ if __name__ == "__main__":
     try:
         with open(sys.argv[1], encoding="utf-8") as f:
             data = json.load(f)
-        updated = require_recent(data, sys.argv[2] if len(sys.argv) > 2 else "modified",
+        updated = require_recent(data, "UpdatedAt",
                                  datetime.datetime.now(datetime.timezone.utc))
     except (OSError, ValueError) as e:
         if isinstance(e, ValueError) and str(e).startswith("vulnerability database "):

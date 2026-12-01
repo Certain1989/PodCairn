@@ -177,7 +177,9 @@ class Publisher(unittest.TestCase):
                 receipt = {"architecture": arch, "revision": REV, "index": INDEX,
                            "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
                            "binary_sha256": "3" * 64, "run_id": "123", "run_attempt": "1",
-                           "go_db_modified": stamp, "trivy_db_updated": stamp,
+                           "go_db_modified": "2020-01-01T00:00:00Z", "go_db_retrieved": stamp,
+                           "go_db_source": "https://vuln.go.dev/vulndb.zip", "go_db_sha256": "a" * 64,
+                           "go_scan_completed": stamp, "scan_completed": stamp, "trivy_db_updated": stamp,
                            "go_scanner": "v1.10.0", "image_scanner": "v0.76.2"}
                 if arch == "arm64" and scenario == "receipt":
                     receipt["binary_sha256"] = "4" * 64

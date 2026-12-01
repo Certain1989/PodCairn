@@ -13,7 +13,8 @@ from pathlib import Path
 
 ARCHES = ("amd64", "arm64")
 FIELDS = {"revision", "index", "archive_sha256", "architecture", "binary_sha256",
-          "run_id", "run_attempt", "go_db_modified", "trivy_db_updated",
+          "run_id", "run_attempt", "go_db_modified", "go_db_retrieved", "go_db_source",
+          "go_db_sha256", "go_scan_completed", "scan_completed", "trivy_db_updated",
           "go_scanner", "image_scanner"}
 
 
@@ -33,13 +34,18 @@ def load(path):
     return json.loads(path.read_text(), object_pairs_hook=unique)
 
 
-def recent(stamp):
+def timestamp(stamp):
     require(isinstance(stamp, str) and re.fullmatch(
         r"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z", stamp),
         "invalid database timestamp")
-    then = dt.datetime.fromisoformat(stamp)
+    return dt.datetime.fromisoformat(stamp)
+
+
+def recent(stamp):
+    then = timestamp(stamp)
     require(dt.timedelta(0) <= dt.datetime.now(dt.timezone.utc) - then <= dt.timedelta(days=7),
             "stale or future-dated release scan evidence")
+    return then
 
 
 def validate(item, arch, revision, index, archive, binary):
@@ -52,8 +58,16 @@ def validate(item, arch, revision, index, archive, binary):
     for key in ("run_id", "run_attempt"):
         require(isinstance(item[key], str) and re.fullmatch(r"[1-9][0-9]{0,19}", item[key]),
                 "invalid scan run identifier")
-    recent(item["go_db_modified"])
-    recent(item["trivy_db_updated"])
+    require(item["go_db_source"] == "https://vuln.go.dev/vulndb.zip" and
+            isinstance(item["go_db_sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", item["go_db_sha256"]),
+            "invalid Go database provenance")
+    retrieved = recent(item["go_db_retrieved"])
+    go_completed = recent(item["go_scan_completed"])
+    completed = recent(item["scan_completed"])
+    require(timestamp(item["go_db_modified"]) <= retrieved <= go_completed <= completed,
+            "inconsistent Go database and scan timestamps")
+    require(go_completed - retrieved <= dt.timedelta(hours=6), "Go scan used an old retrieval")
+    require(recent(item["trivy_db_updated"]) <= completed, "inconsistent Trivy scan timestamp")
 
 
 def binaries(inspection):
@@ -70,14 +84,19 @@ def binaries(inspection):
 
 def record(args):
     arch, revision, index, archive, binary, go_db, trivy_db, output = args
+    go = load(Path(go_db))
     item = {
         "architecture": arch, "revision": revision, "index": index, "archive_sha256": archive,
         "binary_sha256": hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
         "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-        "go_db_modified": load(Path(go_db))["modified"],
+        "go_db_modified": go["modified"], "go_db_retrieved": go["retrieved"],
+        "go_db_source": go["source"], "go_db_sha256": go["sha256"],
+        "go_scan_completed": go["completed"],
+        "scan_completed": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
         "trivy_db_updated": load(Path(trivy_db))["UpdatedAt"],
-        "go_scanner": "v1.10.0", "image_scanner": "v0.76.2",
+        "go_scanner": go["scanner"], "image_scanner": "v0.76.2",
     }
+    require(go["binary_sha256"] == item["binary_sha256"], "Go scan did not cover exact candidate binary")
     require(arch in ARCHES and re.fullmatch(r"[0-9a-f]{40}", revision)
             and re.fullmatch(r"sha256:[0-9a-f]{64}", index)
             and re.fullmatch(r"[0-9a-f]{64}", archive), "invalid scan identity")

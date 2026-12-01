@@ -5,6 +5,8 @@ import argparse
 import json
 import re
 import subprocess
+import sys
+from pathlib import Path
 from collections import defaultdict
 
 
@@ -22,7 +24,6 @@ COST = {
     "TestLargeSubtitleTranscriptsNative": 100,
     "TestLargeHTMLTranscriptNative": 55,
     "TestLargeEncodedJSONTranscriptNative": 40,
-    "TestHTTPOnlyCompanionFileJournalRecovery": 25,
     "TestArtworkIntentRecovery": 300,
     "TestAcquisitionPrepublicationKill": 280,
     "TestPassthroughReplacementRecovery": 275,
@@ -183,6 +184,54 @@ def partition(tests, count):
     return shards
 
 
+# These tests are deliberately exercised in separate actual qualification modes.
+DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
+        "TestCollisionScansBeyondHistoricalDirectoryLimit", "TestRSSCurrentCompanionPages"}
+SEPARATE = {"TestCompanionActualFilesystemRepair"} | (DEEP - {"TestRSSCurrentCompanionPages"})
+# External decoder coverage is mandatory in source-check; a race worker
+# may lack a test-only tool, but no other unexpected skip is accepted.
+OPTIONAL_MEDIA = re.compile(r"(?:independent (?:ffmpeg|ffprobe|metaflac|iconv|HE-AAC encoder) not installed|optional independent libwavpack decoder not installed)\s*$")
+
+
+def check_events(events, expected=None, deep=False, allow_optional_media=False):
+    started, terminal, skips = set(), {}, []
+    output = defaultdict(list)
+    for event in events:
+        name = event.get("Test", "")
+        if not name:
+            continue
+        key = (event["Package"], name)
+        action = event.get("Action")
+        if action == "output":
+            output[key].append(event.get("Output", ""))
+        elif action == "run":
+            if key in started:
+                raise ValueError(f"duplicate test start: {key}")
+            started.add(key)
+        elif action in ("pass", "fail", "skip"):
+            if key in terminal:
+                raise ValueError(f"duplicate test terminal result: {key}")
+            terminal[key] = action
+            if action == "skip":
+                skips.append(key)
+    if not started or started != set(terminal) or "fail" in terminal.values():
+        raise ValueError("incomplete or unsuccessful test execution")
+    top = {name for _, name in started if "/" not in name}
+    if expected is not None and top != set(expected):
+        raise ValueError(f"execution differs from inventory: missing={sorted(set(expected)-top)}, unexpected={sorted(top-set(expected))}")
+    if deep and top != DEEP:
+        raise ValueError("incomplete deep stress inventory")
+    for package, name in skips:
+        print(f"Skipped {package} {name}")
+        if not deep and name in SEPARATE:
+            continue
+        if not deep and allow_optional_media and any(OPTIONAL_MEDIA.search(line) for line in output[(package, name)]):
+            print("  External decoder evidence required in source-check")
+            continue
+        raise ValueError(f"unexpected test skip: {package} {name}")
+    print(f"Test results: {len(started)} started; {len(skips)} skipped")
+
+
 def run_package(package, names, timeout):
     # Anchor the top-level selector; Go runs all subtests and fuzz seeds of
     # the selected tests. Check actual run events rather than accepting a
@@ -190,10 +239,12 @@ def run_package(package, names, timeout):
     pattern = "^(" + "|".join(re.escape(name) for name in names) + ")$"
     cmd = ["go", "test", "-race", "-count=1", f"-timeout={timeout}",
            "-json", "-run", pattern, package]
+    events = []
     seen = set()
     with subprocess.Popen(cmd, text=True, stdout=subprocess.PIPE) as process:
         for line in process.stdout:
             event = json.loads(line)
+            events.append(event)
             name = event.get("Test", "")
             if event.get("Action") == "run" and name and "/" not in name:
                 seen.add(name)
@@ -201,6 +252,7 @@ def run_package(package, names, timeout):
                 print(event["Output"], end="", flush=True)
         if process.wait():
             raise subprocess.CalledProcessError(process.returncode, cmd)
+    check_events(events, names, allow_optional_media=True)
     if seen != set(names):
         raise ValueError(f"race execution differs from inventory in {package}: "
                          f"missing={sorted(set(names) - seen)}, "
@@ -209,12 +261,17 @@ def run_package(package, names, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("shard", type=int, help="zero-based shard index")
-    parser.add_argument("count", type=int, help="total number of shards")
+    parser.add_argument("shard", type=int, nargs="?", help="zero-based shard index")
+    parser.add_argument("count", type=int, nargs="?", help="total number of shards")
     parser.add_argument("--timeout", default="8m", help="per-package Go test timeout")
     parser.add_argument("--plan", action="store_true", help="print selection only")
+    parser.add_argument("--check-events", type=Path)
+    parser.add_argument("--deep", action="store_true")
     args = parser.parse_args()
-    if not 0 <= args.shard < args.count:
+    if args.check_events:
+        check_events((json.loads(line) for line in args.check_events.read_text().splitlines()), deep=args.deep)
+        return
+    if args.shard is None or args.count is None or not 0 <= args.shard < args.count:
         parser.error("shard index is outside the partition")
     inventory = discover()
     shards = partition(inventory, args.count)

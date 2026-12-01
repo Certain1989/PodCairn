@@ -108,8 +108,28 @@ class Admission(unittest.TestCase):
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)})
 
+    def test_test_execution_accounting(self):
+        def events(name, end="pass", reason=None):
+            base = {"Package": "example.invalid/synthetic", "Test": name}
+            return [dict(base, Action="run"),
+                    *([dict(base, Action="output", Output=reason)] if reason else []),
+                    dict(base, Action=end)]
+        race.check_events(events("TestNew"), ["TestNew"])
+        race.check_events(events("TestCompanionActualFilesystemRepair", "skip"))
+        race.check_events(events("TestMedia", "skip", "independent ffmpeg not installed\n"), allow_optional_media=True)
+        for es in (events("TestNew")[:-1], events("TestNew", "fail"),
+                   events("TestNew", "skip", "unrelated failure"),
+                   events("TestNew") + events("TestNew")):
+            with self.assertRaises(ValueError):
+                race.check_events(es, allow_optional_media=True)
+        with self.assertRaises(ValueError):
+            race.check_events(events("TestNew"), ["TestOther"])
+        with self.assertRaises(ValueError):
+            race.check_events(events("TestMedia", "skip", "independent ffmpeg not installed\n"))
+        race.check_events([e for name in race.DEEP for e in events(name)], deep=True)
+
     def test_artifacts(self):
-        names = [f"candidate-oci-{REV}", *(f"{kind}-evidence-{arch}-{REV}-1" for kind in ("scan", "sbom") for arch in ("amd64", "arm64"))]
+        names = [f"candidate-oci-{REV}-1", *(f"{kind}-evidence-{arch}-{REV}-1" for kind in ("scan", "sbom") for arch in ("amd64", "arm64"))]
         artifacts = [{"name": name, "id": i + 1, "size_in_bytes": 100,
                       "expired": False, "digest": "sha256:" + "a" * 64} for i, name in enumerate(names)]
         p.select_artifacts({"artifacts": artifacts, "total_count": 5}, REV, "1")

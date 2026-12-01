@@ -2,24 +2,30 @@
 
 ## Routine maintenance
 
-Dependabot proposes Go application/probe module, Docker and GitHub Actions
-updates. Review dependency graphs and both module locks together when changing
-SQLite or its generated libc. Keep Go's exact patch synchronized across the
+Dependabot proposes Go application module, Docker and GitHub Actions updates.
+The isolated native probes use the application module lock, not a second graph.
+Review the graph when changing SQLite or its generated libc. Keep Go's exact patch synchronized across the
 builder, validation and development tools; review Alpine builder package pins,
 CA bundle, BuildKit, scanners and vendored UI assets. Check upstream Podstash
 for independently applicable fixes without importing incompatible code or
 changing archive scope. Review these items monthly and address urgent reachable
 vulnerabilities promptly. Weekly Validate runs already check Go advisories,
 native builds, race tests, runtime/builder images and exact binary scans; do not
-replace a failed scan with an advisory-only report.
+replace a failed scan with an advisory-only report. Go scanner jobs retrieve
+and validate the authoritative bulk vulnerability database independently, use
+an immutable local snapshot for their scans, and record its SHA-256, retrieval
+and scan completion times, and advisory modification timestamp. An unchanged
+Go advisory modification timestamp is not stale evidence. Missing, invalid or
+unsuccessful scans fail qualification; release evidence expires seven days after
+retrieval or scanning. Trivy database refresh is checked separately.
 
 The weekly **Dependency maintenance inventory** workflow measures the embedded
-SQLite version using the native probe, compares application/probe module pins,
+SQLite version using the native probe, reports the shared application/probe module pins,
 queries NVD for that exact version and compares fixes in SQLite's own advisory
 table. It compares supported Go patches, Oat, BuildKit, Trivy and govulncheck
 against tracked pins, the current Go builder tag against its pinned multiarch
 digest, and both Alpine architectures' overlay and CA package versions against
-the official repository indexes. A possible SQLite CVE, dependency drift or
+the official repository indexes. Routine version drift is reported for review; a possible SQLite CVE or
 incomplete query fails the monitor; a CPE match is a triage signal, not proof
 of reachable impact, and no matches are not proof of safety. The maintainer
 reviews upstream Podstash changes monthly using the reported head, and checks
@@ -46,7 +52,11 @@ schema version is independent.
 Integrate it only after successful validation. Create the explicit version tag
 at the approved integrated revision, not at an unrelated or dirty checkout.
 The OCI index, archive checksum, successful Validate run and attempt must identify
-the same candidate. A successful main push does not itself authorize publication.
+the same candidate. A release requires a coherent completed attempt, including
+archive-scale stress. A partial retry can diagnose or repair a failed job but
+is not release evidence if jobs or artifacts come from different attempts.
+Dispatch Validate on exact main for a new nonpublishing qualification instead
+of making a dummy source commit; the dispatch requires the exact current revision. A successful main push does not itself authorize publication.
 
 Use immutable version tags and digest-pinned deployments. Never republish or
 replace an existing release tag. Keep the validated original OCI archive and

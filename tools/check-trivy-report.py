@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Require positive inventory evidence before accepting a clean Trivy image scan."""
+import json
+from pathlib import Path
+import re
+import sys
+
+LIMIT = 64 * 1024 * 1024
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def unique(items):
+    result = {}
+    for key, value in items:
+        require(key not in result, "duplicate Trivy report key")
+        result[key] = value
+    return result
+
+
+def validate(report, target, image_id, kind):
+    require(kind in ("runtime", "builder") and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id),
+            "invalid scan identity")
+    require(report.get("SchemaVersion") == 2 and report.get("ArtifactType") == "container_image"
+            and report.get("ArtifactName") == target
+            and report.get("Metadata", {}).get("ImageID") == image_id,
+            "Trivy report does not identify expected image")
+    results = report.get("Results")
+    require(type(results) is list and results, "missing Trivy results")
+    expected = ({"modernc.org/sqlite", "golang.org/x/crypto"} if kind == "runtime" else
+                {"libcrypto3", "libssl3", "zlib", "ca-certificates-bundle"})
+    found = False
+    for result in results:
+        name, cls, typ = (result.get(key) for key in ("Target", "Class", "Type"))
+        require(all(isinstance(value, str) and value for value in (name, cls, typ)), "invalid Trivy scan target")
+        packages = result.get("Packages")
+        require(type(packages) is list and packages, "missing Trivy package inventory")
+        require(all(isinstance(p.get("Name"), str) and p["Name"] and
+                    isinstance(p.get("Version"), str) and p["Version"] for p in packages),
+                "invalid Trivy package inventory")
+        # Trivy omits the vulnerabilities field for an empty list. Accept that
+        # only with positive inventory evidence; explicit null is not a list.
+        vulnerabilities = result.get("Vulnerabilities", [])
+        require(type(vulnerabilities) is list, "invalid Trivy vulnerability results")
+        require(not vulnerabilities, "Trivy vulnerability findings require review")
+        if ((kind == "runtime" and cls == "lang-pkgs" and typ == "gobinary" and name.lstrip("/") == "podcairn")
+                or (kind == "builder" and cls == "os-pkgs" and typ == "alpine")):
+            if expected <= {p["Name"] for p in packages}:
+                found = True
+    require(found, "Trivy did not detect the expected runtime or builder components")
+    print("Trivy exact image and expected component inventory verified; no reported vulnerabilities")
+
+
+def main(path, target, image_id, kind):
+    path = Path(path)
+    require(0 < path.stat().st_size <= LIMIT, "Trivy report size invalid")
+    validate(json.loads(path.read_bytes(), object_pairs_hook=unique), target, image_id, kind)
+
+
+if __name__ == "__main__":
+    try:
+        main(*sys.argv[1:])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise SystemExit(f"Trivy report qualification failed: {e}") from None

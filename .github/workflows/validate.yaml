@@ -7,6 +7,16 @@ on:
     branches: [main]
   schedule:
     - cron: '17 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: 'Exact current main commit to qualify (no publication)'
+        required: true
+        type: string
+
+concurrency:
+  group: validate-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -30,8 +40,17 @@ jobs:
           go-version: '1.27.4'
           cache: false
       - name: Verify source and toolchain
+        env:
+          DISPATCH_REVISION: ${{ inputs.revision }}
         run: |
           git rev-parse HEAD
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$GITHUB_REPOSITORY" = Certain1989/PodCairn
+            test "$GITHUB_REF" = refs/heads/main
+            test "$GITHUB_ACTOR" = Certain1989
+            test "$GITHUB_TRIGGERING_ACTOR" = Certain1989
+            test "$DISPATCH_REVISION" = "$(git rev-parse HEAD)"
+          fi
           go version
           test "$(go env GOVERSION)" = go1.27.4
           go mod download
@@ -43,14 +62,7 @@ jobs:
         run: |
           test -z "$(gofmt -l .)"
           GOPROXY=off go vet ./...
-      - name: Test and coverage
-        run: |
-          GOPROXY=off go test -count=1 -timeout=600s -coverprofile="$RUNNER_TEMP/coverage.out" ./...
-          go tool cover -func="$RUNNER_TEMP/coverage.out"
-      - name: Required independent media decoder checks
-        env:
-          PODCAIRN_REQUIRE_MEDIA_TOOLS: '1'
-          PODCAIRN_REQUIRE_HEAAC_ENCODER: '1'
+      - name: Install required independent media tools
         run: |
           set -euo pipefail
           # Test-only tools from the runner's signed Ubuntu package sources.
@@ -82,7 +94,16 @@ jobs:
           ffmpeg -version
           ffprobe -version
           sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)" "$(command -v metaflac)" "$(command -v xaacenc)" "$(command -v iconv)"
-          GOPROXY=off go test -count=1 -v -timeout=600s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles|TestPublisherMetadataNative|TestRSSLongGenericProofProgress|TestOriginalPublicationAndProtectedRetention|TestOrdinaryEmbeddedArtworkNative|TestOriginalPublicationVariants|TestProtectedOriginalAndCompanionBackupDeletion|TestCompanionAssetsNative|TestNativeFLACCueSheet|TestUniqueAudioAlternateEnclosure|TestLegacyNormalizedRepairOriginalReplacement|TestProtectedPromotionRecovery|TestProtectedPromotionPausedCollisionAndRestrictedContext|TestAlternateAudioFallbackNative|TestRSSOriginalProofContextChanges|TestLargePublisherNotesAcceptedSnapshot|TestNativeHEAACPublication|TestExtendedMediaRejectsMalformedOriginals|TestExtendedMediaMetadataProtection|TestMatroskaLacingNative|TestMatroskaLacingInvalid|TestHybridWavPackNative|TestWavPackCorrectionNative|TestLargeWavPackCorrectionNative|TestWavPackCorrectionNegative|TestWavPackCorrectionSchemaUpgrade|TestOpaquePublisherMetadataNative|TestLargeCompanionBackupRestore|TestEncodedCompanionTranscriptsNative|TestLargeEncodedCompanionTranscript|TestLargeEncodedPresentationWindows|TestLargeJSONTranscriptNative|TestHTTPOnlyCompanionEncoding|TestLargeSubtitleTranscriptsNative|TestLargeHTMLTranscriptNative|TestLargeEncodedJSONTranscriptNative|TestLargeNonJSONProjectionAdverse|TestLargeStructuredProjectionRejectsIncomplete|TestEncodedTranscriptRejectsMalformed|TestLargeWebPCompanionNative|TestCompanionRetentionBeyondRSSWorkingSet|TestSimpleChaptersNative|TestAMRNative|TestAMR3GPNative|TestExternalChapterRetentionWithoutTimeline|TestChapterLocalArtworkNative|Test3GPVideoRejected|TestRSSCompletedEvidenceWorkingSets)$' ./pkg/podcairn
+          printf '%s\n' "$xaac_build" >> "$GITHUB_PATH"
+      - name: Test and coverage with required independent media tools
+        env:
+          PODCAIRN_REQUIRE_MEDIA_TOOLS: '1'
+          PODCAIRN_REQUIRE_HEAAC_ENCODER: '1'
+        run: |
+          set -euo pipefail
+          GOPROXY=off go test -count=1 -timeout=600s -json -coverprofile="$RUNNER_TEMP/coverage.out" ./... | tee "$RUNNER_TEMP/source-tests.jsonl"
+          python3 -B tools/race-shard.py --check-events "$RUNNER_TEMP/source-tests.jsonl"
+          go tool cover -func="$RUNNER_TEMP/coverage.out"
       - name: Real browser management forms
         run: |
           set -euo pipefail
@@ -99,23 +120,17 @@ jobs:
             sha256sum "$RUNNER_TEMP/podcairn-$arch"
           done
           git diff --exit-code
-      - name: Scan source and binaries with pinned Go scanner
+      - name: Scan production source on both target architectures with pinned Go scanner
         run: |
           export GOBIN="$RUNNER_TEMP/scanner"
           GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           scanner="$GOBIN/govulncheck"
           go version -m "$scanner"
-          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-before.json"
-          python3 -B "$GITHUB_WORKSPACE/tools/check-db-age.py" "$RUNNER_TEMP/vulndb-before.json"
-          cat "$RUNNER_TEMP/vulndb-before.json"
-          rc=0
-          GOPROXY=off "$scanner" ./... || rc=1
+          python3 -B tools/go-vulndb.py fetch "$RUNNER_TEMP/go-db"
           for arch in amd64 arm64; do
-            "$scanner" -mode=binary "$RUNNER_TEMP/podcairn-$arch" || rc=1
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOPROXY=off python3 -B tools/go-vulndb.py scan "$RUNNER_TEMP/go-db" "$scanner" ./...
           done
-          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-after.json"
-          cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
-          exit "$rc"
+          # Exact distributed binaries are scanned in the native image jobs.
 
   race:
     runs-on: ubuntu-24.04
@@ -209,22 +224,63 @@ jobs:
           (cd pkg/podcairn; GOTMPDIR="$TMPDIR" "$scratch/podcairn.test" -test.count=1 -test.v -test.timeout=8m -test.run '^(TestWriterLockAndRoot|TestAcquisitionProcessKill|TestAcquisitionLinkCollisionAtSyscall|TestCompanionFileNoClobber|TestCompanionFileIntentRecovery|TestCompanionActualFilesystemRepair|TestCompanionMissingRepairCloneReconciliation)$')
           sync -f "$mountpoint"
 
-  # Keep the existing source qualification gate name; no shard is optional.
+  # Stable admission name; every required family must succeed.
   check:
-    needs: [source-check, race, filesystem]
+    needs: [source-check, race, filesystem, candidate, image-smoke, qualification, deep]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require source checks, all race shards and filesystem qualification
+      - name: Require every qualification family
         env:
           SOURCE_RESULT: ${{ needs.source-check.result }}
           RACE_RESULT: ${{ needs.race.result }}
           FILESYSTEM_RESULT: ${{ needs.filesystem.result }}
+          CANDIDATE_RESULT: ${{ needs.candidate.result }}
+          SMOKE_RESULT: ${{ needs.image-smoke.result }}
+          NATIVE_RESULT: ${{ needs.qualification.result }}
+          DEEP_RESULT: ${{ needs.deep.result }}
         run: |
-          test "$SOURCE_RESULT" = success
-          test "$RACE_RESULT" = success
-          test "$FILESYSTEM_RESULT" = success
+          test "$SOURCE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$NATIVE_RESULT" = success/success/success/success/success/success
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$DEEP_RESULT" = skipped
+          else
+            test "$DEEP_RESULT" = success
+          fi
+
+  deep:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PODCAIRN_RSS_LARGE_STRESS: '1'
+      PODCAIRN_RSS_COMPANION_STRESS: '2'
+      PODCAIRN_RSS_EPISODE_STRESS: '1'
+      PODCAIRN_DIRECTORY_STRESS: '1'
+      PODCAIRN_REQUIRE_MEDIA_TOOLS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run archive-scale stress with exact locked dependencies
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = go1.27.4
+          go mod download
+          go mod verify
+          sudo apt-get update -qq
+          candidate=$(apt-cache policy ffmpeg | awk '/Candidate:/ {print $2; exit}')
+          test -n "$candidate" && test "$candidate" != '(none)'
+          sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate"
+          ffmpeg -version
+          sha256sum "$(command -v ffmpeg)"
+          GOPROXY=off go test -count=1 -timeout=15m -json -run '^(TestRSSLargeAggregateProofProgress|TestRSSCurrentCompanionPages|TestRSSLargeEpisodeHistory|TestCollisionScansBeyondHistoricalDirectoryLimit)$' ./pkg/podcairn | tee "$RUNNER_TEMP/deep-tests.jsonl"
+          python3 -B tools/race-shard.py --check-events "$RUNNER_TEMP/deep-tests.jsonl" --deep
 
   candidate:
     runs-on: ubuntu-24.04
@@ -246,12 +302,13 @@ jobs:
           revision=$(git rev-parse HEAD)
           version=$(cat pkg/podcairn/VERSION)
           [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          test -s "docs/releases/v$version.md"
           test -z "$(git status --porcelain)"
           python3 -B tools/test-inspect-oci.py
           python3 -B tools/test-publish-oci.py
           python3 -B tools/test-release-ci.py
           python3 -B tools/test-maintenance.py
+          python3 -B tools/test-go-vulndb.py
+          python3 -B tools/test-trivy-report.py
           python3 -B tools/test-release-sbom.py
           test "$(skopeo --version)" = "skopeo version 1.13.3"
           # A clean context must include the embedded version, not ignored local files.
@@ -276,7 +333,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
-          name: candidate-oci-${{ steps.build.outputs.revision }}
+          name: candidate-oci-${{ steps.build.outputs.revision }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate/podcairn.oci.tar
           if-no-files-found: error
           retention-days: 7
@@ -559,11 +616,8 @@ jobs:
           sha256sum "$RUNNER_TEMP/distributed"
           export GOBIN="$RUNNER_TEMP/scanner"
           GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
-          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-before.json"
-          python3 -B tools/check-db-age.py "$RUNNER_TEMP/vulndb-before.json"
-          "$GOBIN/govulncheck" -mode=binary "$RUNNER_TEMP/distributed"
-          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-after.json"
-          cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
+          python3 -B tools/go-vulndb.py fetch "$RUNNER_TEMP/go-db"
+          python3 -B tools/go-vulndb.py scan "$RUNNER_TEMP/go-db" "$GOBIN/govulncheck" -mode=binary "$RUNNER_TEMP/distributed"
 
       - name: Scan local candidate and builder; record SBOM and CA provenance
         env:
@@ -585,9 +639,10 @@ jobs:
           docker buildx build --builder patched-builder --platform "linux/$ARCH" --target builder-base --provenance=false --load --tag "$builder" .
           docker image inspect --format '{{.Id}} {{.Architecture}}' "$builder"
           docker run --rm --network none "$builder" sh -ec 'apk list --installed; sha256sum /etc/ssl/certs/ca-certificates.crt; ldd /usr/local/go/bin/go || true; ldd /bin/sh'
+          export TRIVY_CACHE_DIR="$RUNNER_TEMP/trivy-cache"
           "$trivy" image --download-db-only
           "$trivy" --version
-          python3 -B tools/check-db-age.py "$HOME/.cache/trivy/db/metadata.json" UpdatedAt
+          python3 -B tools/check-db-age.py "$RUNNER_TEMP/trivy-cache/db/metadata.json"
           mkdir "$RUNNER_TEMP/scan-evidence"
           docker image inspect --format '{{.Id}}' "$builder" > "$RUNNER_TEMP/builder-id.txt"
           runtime_id=$(awk -v arch="$ARCH" '$1==arch && $2=="manifest" {print $5}' "$RUNNER_TEMP/inspection.txt")
@@ -596,9 +651,9 @@ jobs:
             kind=runtime
             if [ "$target" = "$builder" ]; then kind=builder; fi
             sbom="$RUNNER_TEMP/scan-evidence/$ARCH-$kind.cdx.json"
-            "$trivy" image --image-src docker --skip-db-update --scanners vuln --format json --output "$RUNNER_TEMP/vulns.json" "$target"
+            "$trivy" image --image-src docker --skip-db-update --scanners vuln --list-all-pkgs --format json --output "$RUNNER_TEMP/vulns.json" "$target"
             jq '[.Results[]? | {Target, Type, Vulnerabilities: [(.Vulnerabilities // [])[] | {VulnerabilityID,PkgName,InstalledVersion,FixedVersion,Severity}]}]' "$RUNNER_TEMP/vulns.json"
-            jq -e '[.Results[]?.Vulnerabilities[]?] | length == 0' "$RUNNER_TEMP/vulns.json"
+            python3 -B tools/check-trivy-report.py "$RUNNER_TEMP/vulns.json" "$target" "$(docker image inspect --format '{{.Id}}' "$target")" "$kind"
             "$trivy" image --image-src docker --skip-db-update --format cyclonedx --output "$sbom" "$target"
             sha256sum "$sbom"
             jq '[.components[]? | {name,version,purl}]' "$sbom"
@@ -616,7 +671,7 @@ jobs:
           INDEX: ${{ needs.candidate.outputs.index }}
           ARCHIVE_SHA: ${{ needs.candidate.outputs.archive-sha256 }}
         run: |
-          python3 -B tools/release-scan-evidence.py record "$ARCH" "$REVISION" "$INDEX" "$ARCHIVE_SHA" "$RUNNER_TEMP/distributed" "$RUNNER_TEMP/vulndb-before.json" "$HOME/.cache/trivy/db/metadata.json" "$RUNNER_TEMP/scan-evidence/$ARCH.json"
+          python3 -B tools/release-scan-evidence.py record "$ARCH" "$REVISION" "$INDEX" "$ARCHIVE_SHA" "$RUNNER_TEMP/distributed" "$RUNNER_TEMP/go-db/scan.json" "$RUNNER_TEMP/trivy-cache/db/metadata.json" "$RUNNER_TEMP/scan-evidence/$ARCH.json"
           python3 -B tools/release-sbom.py record "$RUNNER_TEMP/scan-evidence" "$RUNNER_TEMP/inspection.txt" "$ARCH" "$(cat "$RUNNER_TEMP/builder-id.txt")"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -651,7 +706,7 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Verify pinned isolated synthetic probe dependencies
+      - name: Verify exact application module graph for isolated native probes
         env:
           GOPROXY: https://proxy.golang.org
           GOSUMDB: sum.golang.org
@@ -659,8 +714,6 @@ jobs:
           GOPRIVATE: ''
         run: |
           git rev-parse HEAD
-          cp -r tools/dependency-probe "$RUNNER_TEMP/qualification"
-          cd "$RUNNER_TEMP/qualification"
           go mod download
           go mod verify
           cp go.mod go.sum "$RUNNER_TEMP/"
@@ -686,10 +739,9 @@ jobs:
           GOPROXY: 'off'
           CGO_ENABLED: '0'
         run: |
-          cd "$RUNNER_TEMP/qualification"
           test -z "$(gofmt -l .)"
-          go vet ./...
-          go test -c -trimpath -o "$RUNNER_TEMP/probe.test" .
+          go vet ./tools/dependency-probe
+          go test -c -trimpath -o "$RUNNER_TEMP/probe.test" ./tools/dependency-probe
           go version -m "$RUNNER_TEMP/probe.test"
           file "$RUNNER_TEMP/probe.test"
           stat --format='probe binary bytes=%s' "$RUNNER_TEMP/probe.test"
@@ -710,16 +762,9 @@ jobs:
           GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           scanner="$GOBIN/govulncheck"
           go version -m "$scanner"
-          cd "$RUNNER_TEMP/qualification"
-          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-before.json"
-          python3 -B "$GITHUB_WORKSPACE/tools/check-db-age.py" "$RUNNER_TEMP/vulndb-before.json"
-          cat "$RUNNER_TEMP/vulndb-before.json"
-          rc=0
-          GOPROXY=off "$scanner" -test ./... || rc=1
-          "$scanner" -mode=binary "$RUNNER_TEMP/probe.test" || rc=1
-          curl -fsSL --retry 3 https://vuln.go.dev/index/db.json -o "$RUNNER_TEMP/vulndb-after.json"
-          cmp "$RUNNER_TEMP/vulndb-before.json" "$RUNNER_TEMP/vulndb-after.json"
-          exit "$rc"
+          python3 -B "$GITHUB_WORKSPACE/tools/go-vulndb.py" fetch "$RUNNER_TEMP/go-db"
+          GOPROXY=off python3 -B "$GITHUB_WORKSPACE/tools/go-vulndb.py" scan "$RUNNER_TEMP/go-db" "$scanner" -test ./tools/dependency-probe
+          python3 -B "$GITHUB_WORKSPACE/tools/go-vulndb.py" scan "$RUNNER_TEMP/go-db" "$scanner" -mode=binary "$RUNNER_TEMP/probe.test"
 
 
   maintenance-incident:
@@ -727,7 +772,7 @@ jobs:
       group: podcairn-scheduled-validation-incident
       cancel-in-progress: false
     needs: [source-check, race, check, candidate, image-smoke, qualification]
-    if: always() && github.event_name == 'schedule' && github.run_attempt == 1 && github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main'
+    if: always() && github.event_name == 'schedule' && github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
@@ -748,9 +793,9 @@ jobs:
           SMOKE: ${{ needs.image-smoke.result }}
           NATIVE: ${{ needs.qualification.result }}
         run: |
-          latest=$(gh api 'repos/Certain1989/PodCairn/actions/workflows/validate.yaml/runs?event=schedule&branch=main&per_page=1' --jq '.workflow_runs[0].id')
-          [[ "$latest" =~ ^[0-9]+$ ]] || exit 1
-          if [[ "$latest" != "$GITHUB_RUN_ID" ]]; then exit 0; fi
-          status=fail
-          if [[ "$SOURCE/$RACE/$CHECK/$CANDIDATE/$SMOKE/$NATIVE" == success/success/success/success/success/success ]]; then status=pass; fi
-          python3 -B tools/maintenance-incident.py validation "$status" "$GITHUB_RUN_ID"
+          case "$CHECK" in
+            success) status=pass ;;
+            failure) status=fail ;;
+            *) exit 0 ;;
+          esac
+          python3 -B tools/maintenance-incident.py validation "$status" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
