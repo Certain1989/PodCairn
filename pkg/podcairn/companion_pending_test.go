@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -175,4 +176,43 @@ func TestCompanionSharedRetry(t *testing.T) {
 	if !errors.Is(e, errUpstreamDeferred) || seen != 1 {
 		t.Fatal("companion bypassed shared retry", e, seen)
 	}
+}
+
+func TestDistinctCompanionOverflowRecovery(t *testing.T) {
+	ctx := context.Background()
+	var declarations strings.Builder
+	for i := 0; i < maxEpisodeCompanionDeclarations; i++ {
+		fmt.Fprintf(&declarations, `<podcast:transcript url="https://example.invalid/transcript-%d.txt" type="text/plain"/>`, i)
+	}
+	a := `<podcast:transcript url="omitted-a.txt" type="text/plain"/>`
+	b := `<podcast:transcript url="https://example.invalid/omitted-b.txt" type="text/plain"/>`
+	r, _ := companionPendingFixture(t, declarations.String()+a+b+b)
+	catalogueCount(t, r.catalogue, "companion_overflow", 2)
+	catalogueCount(t, r.catalogue, "companion_limits", 0)
+	catalogueCount(t, r.catalogue, "companion_declarations", maxEpisodeCompanionDeclarations)
+	refresh := func(decl string, other string) {
+		t.Helper()
+		m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+		catMust(t, e)
+		f, e := ParseFeed([]byte(`<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Example</title><item><title>Episode</title><guid>synthetic-episode</guid><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/>` + decl + `</item>` + other + `</channel></rss>`))
+		catMust(t, e)
+		catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(int64(m.Generation)), f))
+	}
+	refresh("", `<item><title>Another episode</title><guid>different-episode</guid><enclosure url="https://example.invalid/other.mp3" type="audio/mpeg"/>`+a+b+`</item>`)
+	catalogueCount(t, r.catalogue, "companion_overflow", 2)
+	refresh(a, "")
+	catalogueCount(t, r.catalogue, "companion_overflow", 1)
+	refresh(b, "")
+	catalogueCount(t, r.catalogue, "companion_overflow", 0)
+	catalogueCount(t, r.catalogue, "companion_declarations", maxEpisodeCompanionDeclarations+4)
+	// The private context was incomplete when overflow occurred. Recovering
+	// acquisition evidence never loosens the unrelated disclosure boundary.
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		v, e := contextRestricted(ctx, q, testPodcastID)
+		if e == nil && !v {
+			t.Fatal("privacy history cleared")
+		}
+		return e
+	}))
+	catMust(t, r.catalogue.fullIntegrity(ctx))
 }

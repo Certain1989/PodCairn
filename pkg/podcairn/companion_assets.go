@@ -100,9 +100,10 @@ func companionID(podcast, episode, kind, locator, mime, language, parent string)
 }
 
 type companionBatch struct {
-	locators map[string]bool
-	version  int
-	hint     string
+	locators     map[string]bool
+	version      int
+	hint         string
+	corroborated bool
 }
 
 func newCompanionBatch(version ...int) *companionBatch {
@@ -177,8 +178,10 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 		if e := restrictMediaContext(ctx, tx, podcast, "locator-capacity"); e != nil {
 			return e
 		}
-		if e := markCompanionLimit(ctx, tx, podcast); e != nil {
-			return e
+		if batch.version < 7 || item.CompanionOverflowUnknown || len(item.CompanionOmitted) == 0 {
+			if e := markCompanionLimit(ctx, tx, podcast); e != nil {
+				return e
+			}
 		}
 	}
 	if item.CompanionJSON != "" {
@@ -226,6 +229,15 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 			if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, d, "", nil); e != nil {
 				return e
 			}
+		}
+	}
+	if batch.version >= 7 {
+		var omitted []string
+		if item.CompanionOmitted != "" && json.Unmarshal([]byte(item.CompanionOmitted), &omitted) != nil {
+			return errXMLBounds
+		}
+		if e := reconcileCompanionOverflow(ctx, tx, podcast, episode, source, base, ds, omitted, batch.corroborated); e != nil {
+			return e
 		}
 	}
 	return recordPublisherNotes(ctx, tx, batch, podcast, episode, source, generation, base, item.Description, item.ITunesSummary, item.ContentEncoded)

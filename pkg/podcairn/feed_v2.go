@@ -172,6 +172,7 @@ func insertFeedObservationBounded(ctx context.Context, tx *sql.Tx, podcast, epis
 			v.ITunesSummary = ""
 			v.ITunesImage.Href = ""
 			v.CompanionJSON = ""
+			v.CompanionOmitted = ""
 			item = v
 		}
 	}
@@ -476,6 +477,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 					if e = recordAudioAlternate(ctx, tx, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
 						return e
 					}
+					companions.corroborated = independentlyCorroborated(m, ep, p.source)
 					if e = recordEpisodeCompanions(ctx, tx, companions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
 						return e
 					}
@@ -653,6 +655,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				if e = recordAudioAlternate(ctx, tx, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 					return e
 				}
+				companions.corroborated = true
 				if e = recordEpisodeCompanions(ctx, tx, companions, podcast, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 					return e
 				}

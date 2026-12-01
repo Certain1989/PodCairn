@@ -38,7 +38,10 @@ var catalogueMigrationV5 string
 //go:embed catalogue_v6.sql
 var catalogueMigrationV6 string
 
-const catalogueVersion = 6
+//go:embed catalogue_v7.sql
+var catalogueMigrationV7 string
+
+const catalogueVersion = 7
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
@@ -238,6 +241,9 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 		}
 		if err == nil && version >= 6 {
 			_, err = tx.ExecContext(ctx, catalogueMigrationV6)
+		}
+		if err == nil && version >= 7 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV7)
 		}
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
@@ -477,6 +483,9 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 			`SELECT EXISTS(SELECT 1 FROM companion_versions v JOIN companion_declarations d ON d.declaration_id=v.declaration_id JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.state!='retained' OR a.podcast_id!=d.podcast_id OR a.episode_id IS NOT d.episode_id OR a.kind!=d.kind OR a.mime!=d.mime OR a.language!=d.language OR a.parent_id IS NOT d.parent_id)`,
 		)
 	}
+	if version >= 7 {
+		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_overflow o JOIN episodes e ON e.episode_id=o.episode_id JOIN podcasts p ON p.podcast_id=o.podcast_id WHERE e.podcast_id!=o.podcast_id OR o.source_generation>p.source_generation)`)
+	}
 	for _, query := range checks {
 		var bad bool
 		if err := q.QueryRowContext(ctx, query).Scan(&bad); err != nil || bad {
@@ -540,6 +549,11 @@ func expectedSchemaDigest(ctx context.Context, version int) (string, error) {
 	}
 	if version >= 6 {
 		if _, err = db.ExecContext(ctx, catalogueMigrationV6); err != nil {
+			return "", errCatalogue
+		}
+	}
+	if version >= 7 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV7); err != nil {
 			return "", errCatalogue
 		}
 	}

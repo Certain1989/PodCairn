@@ -214,19 +214,21 @@ type RSSITunesImage struct {
 }
 
 type RSSItem struct {
-	AlternateJSON     string         `xml:"-" json:",omitempty"`
-	AlternateOverflow bool           `xml:"-" json:",omitempty"`
-	CompanionOverflow bool           `xml:"-" json:",omitempty"`
-	CompanionJSON     string         `xml:"-" json:",omitempty"`
-	Title             string         `xml:"title"`
-	Description       string         `xml:"description"`
-	ContentEncoded    string         `xml:"-" json:",omitempty"`
-	ITunesSummary     string         `xml:"-" json:",omitempty"`
-	Enclosure         RSSEnclosure   `xml:"enclosure"`
-	GUID              string         `xml:"guid"`
-	PubDate           string         `xml:"pubDate"`
-	ITunesDuration    string         `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd duration"`
-	ITunesImage       RSSITunesImage `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd image"`
+	AlternateJSON            string         `xml:"-" json:",omitempty"`
+	AlternateOverflow        bool           `xml:"-" json:",omitempty"`
+	CompanionOverflow        bool           `xml:"-" json:",omitempty"`
+	CompanionOverflowUnknown bool           `xml:"-" json:",omitempty"`
+	CompanionOmitted         string         `xml:"-" json:",omitempty"`
+	CompanionJSON            string         `xml:"-" json:",omitempty"`
+	Title                    string         `xml:"title"`
+	Description              string         `xml:"description"`
+	ContentEncoded           string         `xml:"-" json:",omitempty"`
+	ITunesSummary            string         `xml:"-" json:",omitempty"`
+	Enclosure                RSSEnclosure   `xml:"enclosure"`
+	GUID                     string         `xml:"guid"`
+	PubDate                  string         `xml:"pubDate"`
+	ITunesDuration           string         `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd duration"`
+	ITunesImage              RSSITunesImage `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd image"`
 }
 
 type RSSEnclosure struct {
@@ -244,12 +246,23 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 	var seen bool
 	var companions []companionDeclaration
 	companionSeen := make(map[companionDeclaration]struct{})
+	omitted := make(map[string]bool)
+	var omittedList []string
 	addCompanion := func(v companionDeclaration) {
 		if _, exists := companionSeen[v]; exists {
 			return
 		}
 		if len(companions) >= maxEpisodeCompanionDeclarations {
 			item.CompanionOverflow = true
+			fingerprint := companionFingerprint(v)
+			if !omitted[fingerprint] {
+				if len(omitted) < maxCompanionOverflowEvidence {
+					omitted[fingerprint] = true
+					omittedList = append(omittedList, fingerprint)
+				} else {
+					item.CompanionOverflowUnknown = true
+				}
+			}
 			return
 		}
 		companionSeen[v] = struct{}{}
@@ -309,6 +322,7 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				}
 				if len(v.Chapters) > 10000 || len(b) > maxAcceptedItemV4/4 {
 					item.CompanionOverflow = true
+					item.CompanionOverflowUnknown = true
 				} else {
 					addCompanion(companionDeclaration{Kind: "chapters", MIME: simpleChaptersMIME, Inline: string(b)})
 				}
@@ -331,6 +345,7 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				}
 				if len(v.URL) > maxLocatorBytes || len(v.MIME) > 128 || len(v.Language) > 64 {
 					item.CompanionOverflow = true
+					item.CompanionOverflowUnknown = true
 				} else {
 					addCompanion(v)
 				}
@@ -397,6 +412,13 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				if !ambiguous {
 					item.Enclosure = candidate
 				}
+			}
+			if len(omittedList) > 0 {
+				b, e := json.Marshal(omittedList)
+				if e != nil {
+					return e
+				}
+				item.CompanionOmitted = string(b)
 			}
 			if len(companions) > 0 {
 				b, e := json.Marshal(companions)
