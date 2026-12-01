@@ -16,6 +16,49 @@ func TestExtendedMediaRejectsMalformedOriginals(t *testing.T) {
 		args   []string
 		mutate func([]byte) []byte
 	}{
+		{"truncated.wma", []string{"-c:a", "wmav2"}, func(b []byte) []byte { return b[:len(b)-1] }},
+		{"wrong-stream.wma", []string{"-c:a", "wmav2"}, func(b []byte) []byte {
+			i := bytes.Index(b, []byte(asfStream))
+			if i < 0 {
+				return nil
+			}
+			b[i+24] ^= 1
+			return b
+		}},
+		{"encrypted-stream.wma", []string{"-c:a", "wmav2"}, func(b []byte) []byte {
+			i := bytes.Index(b, []byte(asfStream))
+			if i < 0 {
+				return nil
+			}
+			b[i+24+49] |= 0x80
+			return b
+		}},
+		{"wrong-packet-count.wma", []string{"-c:a", "wmav2"}, func(b []byte) []byte {
+			i := bytes.Index(b, []byte(asfData))
+			if i < 0 {
+				return nil
+			}
+			b[i+40] ^= 1
+			return b
+		}},
+		{"wrong-payload-stream.wma", []string{"-c:a", "wmav2"}, func(b []byte) []byte {
+			i := bytes.Index(b, []byte(asfData))
+			if i < 0 {
+				return nil
+			}
+			i += 50
+			if b[i] != 0x82 || b[i+4] != 0x5d || b[i+3] != 9 && b[i+3] != 17 {
+				return nil
+			}
+			// Independently identify the first payload of the ordinary fixture.
+			// The muxer chooses either a one- or two-byte padding length.
+			at := i + 13
+			if b[i+3] == 17 {
+				at++
+			}
+			b[at] = 0x82
+			return b
+		}},
 		{"truncated-rf64.wav", []string{"-c:a", "pcm_s16le", "-rf64", "always"}, func(b []byte) []byte { return b[:len(b)-1] }},
 		{"truncated.w64", []string{"-c:a", "pcm_s16le", "-f", "w64"}, func(b []byte) []byte { return b[:len(b)-1] }},
 		{"oversized-chunk.w64", []string{"-c:a", "pcm_s16le", "-f", "w64"}, func(b []byte) []byte { binary.LittleEndian.PutUint64(b[56:64], ^uint64(0)); return b }},
@@ -74,6 +117,7 @@ func TestExtendedMediaMetadataProtection(t *testing.T) {
 	}{
 		{"indexed.m4a", []string{"-c:a", "aac", "-movflags", "use_metadata_tags"}},
 		{"tagged.wv", []string{"-c:a", "wavpack"}},
+		{"tagged.wma", []string{"-c:a", "wmav2"}},
 		{"tagged.webm", []string{"-c:a", "libopus"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,6 +154,24 @@ func TestMediaQualificationDiagnostics(t *testing.T) {
 	} {
 		if !errors.Is(tc.err, errMediaHeld) || failureReason(tc.err) != tc.code || !requalifiable(tc.code) {
 			t.Fatalf("diagnostic cannot be safely requalified: %s", tc.code)
+		}
+	}
+}
+
+// Independently encoded ASF with both audio and a real video stream must not
+// become eligible merely because the response is labelled as audio.
+func TestASFVideoNotAudio(t *testing.T) {
+	input := filepath.Join(t.TempDir(), "video.asf")
+	mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=1", "-f", "lavfi", "-i", "color=c=black:s=32x32:d=1", "-c:a", "wmav2", "-c:v", "wmv2", "-shortest", input)
+	f, e := os.Open(input)
+	catMust(t, e)
+	defer f.Close()
+	st, e := f.Stat()
+	catMust(t, e)
+	for _, retention := range []bool{false, true} {
+		m := PodcastMeta{metadataClassified: true, descriptiveMetadata: true, retentionOnly: retention}
+		if _, e = inspectCatalogueMedia(context.Background(), f, st.Size(), mediaASF, catalogueJob{meta: m}); e == nil {
+			t.Fatal("ASF video accepted as audio")
 		}
 	}
 }

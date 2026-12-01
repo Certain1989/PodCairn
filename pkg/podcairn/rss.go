@@ -372,6 +372,10 @@ func rssMIME(format string) string {
 		return "audio/amr-wb"
 	case "aiff":
 		return "audio/aiff"
+	case "wma":
+		return "audio/x-ms-wma"
+	case "asf":
+		return "application/vnd.ms-asf"
 	case "tta":
 		return "audio/x-tta"
 	case "caf":

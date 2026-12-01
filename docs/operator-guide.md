@@ -248,6 +248,7 @@ of an older normalized baseline, not ordinary acquisition.
 | CAF | Bounded constant-packet PCM, float and companded audio representations |
 | AU | Fixed-width PCM, float and G.711 |
 | TTA | Unencrypted TTA1, seek-table and frame CRCs |
+| Audio-only ASF / WMA | Single-stream WMA1/WMA2, fixed-size packets, bounded ordinary metadata, complete media-object extents; no encrypted streams, video or unqualified ASF extensions |
 | WavPack | Self-contained lossless and playable hybrid block streams, encoded-block checksums where present, bounded APEv2 tags; no guessed correction-file fetch |
 | Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags |
 

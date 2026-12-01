@@ -21,6 +21,7 @@ func TestOpaquePublisherMetadataNative(t *testing.T) {
 		{"long.flac", "audio/flac", "unqualified-media-metadata"},
 		{"picture.flac", "audio/flac", "unqualified-embedded-artwork"},
 		{"long.m4a", "audio/mp4", "unqualified-media-metadata"},
+		{"opaque.wma", "audio/x-ms-wma", "unqualified-media-metadata"},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			ctx := context.Background()
@@ -35,6 +36,8 @@ func TestOpaquePublisherMetadataNative(t *testing.T) {
 				catMust(t, gif.Encode(f, image.NewPaletted(image.Rect(0, 0, 8, 8), color.Palette{color.Black, color.White}), nil))
 				catMust(t, f.Close())
 				mediaTool(t, "metaflac", "--import-picture-from="+art, input)
+			} else if tc.file == "opaque.wma" {
+				mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2", "-c:a", "wmav2", "-metadata", "synthetic-opaque=Ordinary publisher value", input)
 			} else if tc.file == "long.flac" {
 				mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2", "-c:a", "flac", "-metadata", "description="+notes, input)
 			} else {

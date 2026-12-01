@@ -52,6 +52,7 @@ const (
 	mediaAIFF     mediaFamily = "aiff"
 	mediaCAF      mediaFamily = "caf"
 	mediaTTA      mediaFamily = "tta"
+	mediaASF      mediaFamily = "asf"
 )
 
 // Qualified media is returned only after the final bytes have been inspected
@@ -120,6 +121,8 @@ func declaredMediaType(h http.Header) (mediaFamily, error) {
 		return mediaAMRWB, nil
 	case "audio/aiff", "audio/x-aiff", "audio/aifc", "audio/x-aifc":
 		return mediaAIFF, nil
+	case "audio/x-ms-wma", "audio/wma", "audio/asf", "audio/x-ms-asf", "application/vnd.ms-asf", "video/x-ms-asf":
+		return mediaASF, nil
 	case "audio/tta", "audio/x-tta":
 		return mediaTTA, nil
 	case "audio/caf", "audio/x-caf":
@@ -186,6 +189,8 @@ func mediaForFormat(format string) qualifiedMedia {
 		return qualifiedMedia{family: mediaAMRWB, extension: ".awb", format: format, tagStatus: "passthrough"}
 	case "aiff":
 		return qualifiedMedia{family: mediaAIFF, extension: ".aiff", format: format, tagStatus: "passthrough"}
+	case "wma", "asf":
+		return qualifiedMedia{family: mediaASF, extension: "." + format, format: format, tagStatus: "passthrough"}
 	case "tta":
 		return qualifiedMedia{family: mediaTTA, extension: ".tta", format: format, tagStatus: "passthrough"}
 	case "caf":
@@ -212,6 +217,22 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 	}
 	var q qualifiedMedia
 	switch {
+	case n >= 12 && string(h[:12]) == asfHeader[:12]:
+		if !compatibleDeclaration(declared, mediaASF) {
+			return q, errMediaType
+		}
+		if e := inspectASF(ctx, src, size, &j.meta); e != nil {
+			return q, e
+		}
+		format := "wma"
+		if filepath.Ext(j.reserved) == ".asf" {
+			format = "asf"
+		} else if j.reserved == "" {
+			if u, e := url.Parse(j.ep.EnclosureURL); e == nil && strings.EqualFold(path.Ext(u.Path), ".asf") {
+				format = "asf"
+			}
+		}
+		q = mediaForFormat(format)
 	case n >= 4 && bytes.Equal(h[:4], []byte{0x1a, 0x45, 0xdf, 0xa3}):
 		if !compatibleDeclaration(declared, mediaMatroska) {
 			return q, errMediaType

@@ -36,7 +36,12 @@ func TestOriginalPublicationVariants(t *testing.T) {
 		{"ogg-flac.oga", "audio/ogg", []string{"-c:a", "flac", "-f", "ogg"}, false},
 		{"mpeg-layer2.mp2", "audio/mpeg", []string{"-c:a", "mp2"}, false},
 		{"companded.au", "audio/basic", []string{"-c:a", "pcm_mulaw", "-ar", "8000"}, false},
+		{"ordinary-wma1.wma", "audio/x-ms-wma", []string{"-c:a", "wmav1", "-metadata", "title=Synthetic publication"}, false},
+		{"ordinary-wma2.wma", "audio/x-ms-wma", []string{"-c:a", "wmav2", "-metadata", "album=Synthetic archive"}, false},
+		{"ordinary-asf.asf", "application/vnd.ms-asf", []string{"-c:a", "wmav2"}, false},
+		{"stereo-wma2.wma", "audio/x-ms-wma", []string{"-c:a", "wmav2", "-ac", "2", "-b:a", "320k"}, false},
 		{"rf64.wav", "audio/wav", []string{"-c:a", "pcm_s16le", "-rf64", "always"}, false},
+		{"bw64.wav", "audio/wav", []string{"-c:a", "pcm_s16le", "-rf64", "always"}, false},
 		{"pcm.w64", "audio/x-w64", []string{"-c:a", "pcm_s16le", "-f", "w64"}, false},
 		{"float.w64", "audio/x-w64", []string{"-c:a", "pcm_f32le", "-f", "w64"}, false},
 		{"pcm24.w64", "audio/x-w64", []string{"-c:a", "pcm_s24le", "-f", "w64"}, false},
@@ -67,6 +72,15 @@ func TestOriginalPublicationVariants(t *testing.T) {
 			mediaTool(t, "ffmpeg", append(args, input)...)
 			raw, e := os.ReadFile(input)
 			catMust(t, e)
+			// FFmpeg creates the matching RF64 structure. BW64 differs in its
+			// container identifier; independently decode the resulting original.
+			if tc.name == "bw64.wav" {
+				if !bytes.HasPrefix(raw, []byte("RF64")) {
+					t.Fatal("not an RF64 fixture")
+				}
+				copy(raw[:4], "BW64")
+				catMust(t, os.WriteFile(input, raw, 0600))
+			}
 			if tc.chain {
 				second := filepath.Join(dir, "second-"+tc.name)
 				mediaTool(t, "ffmpeg", append(args, second)...)
