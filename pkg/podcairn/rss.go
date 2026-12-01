@@ -333,6 +333,10 @@ func rssMIME(format string) string {
 		return "audio/x-wavpack"
 	case "au":
 		return "audio/basic"
+	case "3gp":
+		return "audio/3gpp"
+	case "3g2":
+		return "audio/3gpp2"
 	case "m4a", "m4b", "mp4":
 		return "audio/mp4"
 	case "flac":

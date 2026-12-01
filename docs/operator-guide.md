@@ -238,7 +238,7 @@ of an older normalized baseline, not ordinary acquisition.
 | Format | Inspected variants |
 | --- | --- |
 | MPEG audio | MPEG Layer I/II/III with bounded ID3v2.2/2.3/2.4, chapters and TOCs |
-| Audio-only MP4 | AAC/ALAC, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata |
+| Audio-only MP4 | AAC/ALAC, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata; 3GP/3G2 AAC and single-channel nonfragmented AMR/AMR-WB samples |
 | FLAC | Native FLAC, Vorbis comments, pictures and bounded CUESHEET |
 | Ogg | Vorbis/Opus/FLAC, Speex narrowband/wideband/ultrawideband and mono/stereo framing, supported multichannel mappings and sequential same-codec chains |
 | WAV | RIFF PCM, IEEE float, G.711 and IMA/MS ADPCM |

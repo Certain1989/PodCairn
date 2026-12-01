@@ -9,7 +9,7 @@
 - Retain companion documents up to 10 MiB with no lifetime identity quota; support sanitized GIF artwork derivatives and separate RSS working-set limits.
 - Continue same-source companion retries after episode withdrawal; support qualified JSON transcripts, HTML-to-text notes and unique alternate-enclosure fallback before publication.
 - Preserve inline Podlove Simple Chapters and their explicit artwork, and present bounded HTML transcripts as qualified plain text.
-- Add single-channel AMR/AMR-WB and Ogg Speex framing support, verified with independent speech encoders.
+- Add single-channel AMR/AMR-WB and Ogg Speex framing support, verified with independent speech encoders; preserve audio-only 3GP/3G2 AAC and nonfragmented AMR samples, including unfamiliar bounded compatibility brand codes when the audio structure is qualified.
 - Recover interrupted artwork publication, reconcile inactive archive namespaces, reuse bounded RSS verification evidence with deterministic working-set eviction, and return retry hints when RSS admission is busy.
 
 This draft is not release acceptance. Unrecognized or structurally unqualified variants remain held; protected originals remain private unless current qualification establishes safe exposure. Actual client interoperability and deployment filesystem qualification remain separate checks.

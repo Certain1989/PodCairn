@@ -232,6 +232,9 @@ func (p *mp4Inspector) fragmentIndex(b []byte, boxSize int64) error {
 	return nil
 }
 func (p *mp4Inspector) validateFragments(f *os.File, mdats []mp4Span) error {
+	if len(p.tracks) == 1 && p.tracks[0].amrFrames > 0 {
+		return errMediaCodec
+	} // fragmented AMR needs per-sample qualification
 	if len(p.fragments) == 0 || p.fragmentSamples == 0 || len(p.tracks) != 1 || p.tracks[0].count != 0 || p.tracks[0].duration != 0 || p.duration != 0 || p.chpl || len(p.tracks[0].edits) != 0 || p.tracks[0].ref != 0 {
 		return errMediaHeld
 	}

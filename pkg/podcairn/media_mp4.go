@@ -54,6 +54,8 @@ type mp4Track struct {
 	roll             bool
 	groupCount       uint64
 	codec            string
+	amrFrames        int
+	amrModes         uint16
 }
 type mp4Map struct{ first, count uint32 }
 type mp4Time struct{ count, delta uint32 }
@@ -164,9 +166,21 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 						continue
 					}
 					switch string(data[i : i+4]) {
-					case "M4A ", "M4B ", "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "mp41", "mp42", "qt  ":
+					case "M4A ", "M4B ", "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "mp41", "mp42", "qt  ", "3gp4", "3gp5", "3gp6", "3gp7", "3gp8", "3gp9", "3g2a", "3g2b", "3g2c":
 					default:
-						return "", errMediaHeld
+						// The brand is a compatibility declaration, not proof
+						// of audio. A well-formed unfamiliar code need not
+						// prevent original retention; the complete audio track
+						// and sample map are independently checked below.
+						code := data[i : i+4]
+						for _, v := range code {
+							if v < 0x20 || v > 0x7e {
+								return "", errMediaHeld
+							}
+						}
+						if !p.meta.text(string(code)) {
+							return "", errMediaMetadata
+						}
 					}
 				}
 			case "moov":
@@ -207,6 +221,12 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	}
 	if e := validate(f, mdats); e != nil {
 		return "", e
+	}
+	if brand[:3] == "3gp" {
+		return ".3gp", nil
+	}
+	if brand[:3] == "3g2" {
+		return ".3g2", nil
 	}
 	if brand == "M4B " {
 		return ".m4b", nil
@@ -626,7 +646,7 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 		t.codec = "text"
 		return nil
 	}
-	if a.kind != "mp4a" && a.kind != "alac" || len(d) < 28 || !mp4Zero(d[8:16]) || binary.BigEndian.Uint16(d[16:]) == 0 || binary.BigEndian.Uint16(d[16:]) > 8 || !mp4Zero(d[20:24]) || mp4U32(d[24:]) == 0 {
+	if a.kind != "mp4a" && a.kind != "alac" && a.kind != "samr" && a.kind != "sawb" || len(d) < 28 || !mp4Zero(d[8:16]) || binary.BigEndian.Uint16(d[16:]) == 0 || binary.BigEndian.Uint16(d[16:]) > 8 || !mp4Zero(d[20:24]) || mp4U32(d[24:]) == 0 {
 		return errMediaHeld
 	}
 	entryChannels := uint32(binary.BigEndian.Uint16(d[16:]))
@@ -638,6 +658,35 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 	children, e := p.boxes(d[28:])
 	if e != nil {
 		return e
+	}
+	if a.kind == "samr" || a.kind == "sawb" {
+		rate := uint32(8000)
+		t.codec = "amr"
+		if a.kind == "sawb" {
+			rate = 16000
+			t.codec = "amr-wb"
+		}
+		if entryChannels != 1 || entryDepth != 16 || entryRate>>16 != rate || t.scale != rate || len(children) > 1 {
+			return errMediaCodec
+		}
+		t.amrFrames, t.amrModes = 1, 0xffff
+		if len(children) == 1 {
+			c := children[0]
+			if c.kind != "damr" || len(c.data) != 9 || c.data[4] != 0 || c.data[8] == 0 || c.data[8] > 50 {
+				return errMediaCodec
+			}
+			if !p.meta.meta.retentionOnly && !p.meta.text(string(c.data[:4])) {
+				return errMediaMetadata
+			}
+			t.amrFrames = int(c.data[8])
+			t.amrModes = binary.BigEndian.Uint16(c.data[5:7])
+			if t.amrModes == 0 {
+				return errMediaCodec
+			}
+		}
+		t.frameLimit = uint32(t.amrFrames) * rate / 50
+		t.frameBytes = uint32(t.amrFrames) * 61
+		return nil
 	}
 	seen := map[string]bool{}
 	for _, c := range children {
@@ -1146,7 +1195,7 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 	for _, t := range p.tracks {
 		var count, duration uint64
 		for _, v := range t.timings {
-			if t.frameLimit != 0 && v.delta > t.frameLimit {
+			if t.frameLimit != 0 && v.delta > t.frameLimit || t.amrFrames > 0 && v.delta != t.frameLimit {
 				return errMediaHeld
 			}
 			count += uint64(v.count)
@@ -1182,6 +1231,12 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 				}
 				if size == 0 || t.frameBytes != 0 && size > t.frameBytes || uint64(size) > uint64(maxEpisodeBytes)-end {
 					return errMediaHeld
+				}
+				if t.amrFrames > 0 {
+					sample := make([]byte, size)
+					if _, e := f.ReadAt(sample, int64(end)); e != nil || !inspectAMRSample(sample, t.codec == "amr-wb", t.amrFrames, t.amrModes) {
+						return errMediaCodec
+					}
 				}
 				if t.kind == "text" {
 					if size > 2048 {

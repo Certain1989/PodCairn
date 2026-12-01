@@ -23,14 +23,6 @@ func inspectAMR(ctx context.Context, f *os.File, size int64, wide bool) error {
 	if _, e := io.ReadFull(r, header[:len(magic)]); e != nil || string(header[:len(magic)]) != magic {
 		return errMediaHeld
 	}
-	// Speech and codec-native SID frame sizes, in bits. Reserved modes cannot
-	// be inferred from payload length. WB also defines speech-lost (14).
-	narrow := [16]int{95, 103, 118, 134, 148, 159, 204, 244, 39, -1, -1, -1, -1, -1, -1, 0}
-	broad := [16]int{132, 177, 253, 285, 317, 365, 397, 461, 477, 40, -1, -1, -1, -1, 0, 0}
-	table := narrow
-	if wide {
-		table = broad
-	}
 	var payload [60]byte
 	speech := false
 	for left := size - int64(len(magic)); left > 0; {
@@ -38,11 +30,11 @@ func inspectAMR(ctx context.Context, f *os.File, size int64, wide bool) error {
 			return e
 		}
 		h, e := r.ReadByte()
-		if e != nil || h&0x83 != 0 {
+		if e != nil {
 			return errMediaHeld
 		}
-		bits := table[(h>>3)&15]
-		if bits < 0 {
+		bits, ok := amrFrameBits(h, wide)
+		if !ok {
 			return errMediaCodec
 		}
 		n := (bits + 7) / 8
@@ -64,4 +56,49 @@ func inspectAMR(ctx context.Context, f *os.File, size int64, wide bool) error {
 		return errMediaHeld
 	}
 	return nil
+}
+
+// Return the payload bit extent of one octet-aligned frame, shared by raw
+// storage and ISO-BMFF AMR samples.
+func amrFrameBits(h byte, wide bool) (int, bool) {
+	if h&0x83 != 0 {
+		return 0, false
+	}
+	// Speech and codec-native SID frame sizes, in bits. Reserved modes cannot
+	// be inferred from payload length. WB also defines speech-lost (14).
+	narrow := [16]int{95, 103, 118, 134, 148, 159, 204, 244, 39, -1, -1, -1, -1, -1, -1, 0}
+	broad := [16]int{132, 177, 253, 285, 317, 365, 397, 461, 477, 40, -1, -1, -1, -1, 0, 0}
+	table := narrow
+	if wide {
+		table = broad
+	}
+
+	bits := table[(h>>3)&15]
+	return bits, bits >= 0
+}
+
+func inspectAMRSample(b []byte, wide bool, frames int, modeSet uint16) bool {
+	for range frames {
+		if len(b) == 0 {
+			return false
+		}
+		h := b[0]
+		bits, ok := amrFrameBits(h, wide)
+		if !ok {
+			return false
+		}
+		mode := (h >> 3) & 15
+		if (wide && mode < 9 || !wide && mode < 8) && modeSet&(1<<mode) == 0 {
+			return false
+		}
+		n := (bits + 7) / 8
+		if len(b) < 1+n {
+			return false
+		}
+		if pad := n*8 - bits; pad > 0 && b[n]&byte((1<<pad)-1) != 0 {
+			return false
+		}
+		b = b[1+n:]
+	}
+	return len(b) == 0
 }
