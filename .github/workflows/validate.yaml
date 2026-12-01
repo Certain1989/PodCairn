@@ -200,7 +200,11 @@ jobs:
           export TMPDIR="$mountpoint/tests" GOTMPDIR="$scratch/go"
           test "$(findmnt -n -o FSTYPE -T "$TMPDIR")" = "$PODCAIRN_REQUIRE_FILESYSTEM"
           findmnt -o SOURCE,FSTYPE,OPTIONS,TARGET -T "$TMPDIR"
-          GOPROXY=off go test -count=1 -v -timeout=8m -run '^(TestWriterLockAndRoot|TestAcquisitionProcessKill|TestAcquisitionLinkCollisionAtSyscall|TestCompanionFileNoClobber|TestCompanionFileIntentRecovery|TestCompanionActualFilesystemRepair|TestCompanionMissingRepairCloneReconciliation)$' ./pkg/podcairn
+          # Go 1.27 testing.T.TempDir uses GOTMPDIR, not only TMPDIR.
+          # Keep the executable outside the noexec mount, then place all
+          # test-created data on the verified filesystem during execution.
+          GOPROXY=off go test -c -o "$scratch/podcairn.test" ./pkg/podcairn
+          (cd pkg/podcairn; GOTMPDIR="$TMPDIR" "$scratch/podcairn.test" -test.count=1 -test.v -test.timeout=8m -test.run '^(TestWriterLockAndRoot|TestAcquisitionProcessKill|TestAcquisitionLinkCollisionAtSyscall|TestCompanionFileNoClobber|TestCompanionFileIntentRecovery|TestCompanionActualFilesystemRepair|TestCompanionMissingRepairCloneReconciliation)$')
           sync -f "$mountpoint"
 
   # Keep the existing source qualification gate name; no shard is optional.

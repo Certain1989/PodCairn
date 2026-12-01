@@ -30,10 +30,12 @@ func TestCompanionActualFilesystemRepair(t *testing.T) {
 		t.Fatal("unexpected filesystem qualification request")
 	}
 	var st unix.Statfs_t
-	catMust(t, unix.Statfs(t.TempDir(), &st))
+	tmp := t.TempDir()
+	catMust(t, unix.Statfs(tmp, &st))
 	if int64(st.Type) != magic {
 		t.Fatalf("requested %s, got filesystem magic %#x", fs, st.Type)
 	}
+	t.Logf("verified test data filesystem %s (magic %#x)", fs, st.Type)
 	ctx := context.Background()
 	cfg, backup, asset, original := companionRepairFixture(t)
 	t.Setenv("REPAIR_BACKUP_DIR", backup)
