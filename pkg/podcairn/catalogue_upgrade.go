@@ -73,7 +73,7 @@ func upgradeBackupDir(parent *os.File, name string) (*os.File, error) {
 func upgradeDBDigest(ctx context.Context, f *os.File, size int64) ([32]byte, error) {
 	var digest [32]byte
 	st, e := f.Stat()
-	if e != nil || !privateRegular(f) || st.Size() != size || size <= 0 || size > maxInventoryBytes {
+	if e != nil || !privateRegular(f) || st.Size() != size || size <= 0 {
 		return digest, errUpgradeBackup
 	}
 	h := sha256.New()
@@ -95,7 +95,7 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 		return errUpgradeBackup
 	}
 	st, e := c.file.Stat()
-	if e != nil || st.Size() <= 0 || st.Size() > maxInventoryBytes {
+	if e != nil || st.Size() <= 0 {
 		return errUpgradeBackup
 	}
 	size := st.Size()
@@ -136,7 +136,11 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 	}
 	defer d.Close()
 	if !pathExistsAt(d, catalogueName) {
-		release, e := reserveSharedDisk(d, size+(64<<20))
+		need, e := checkedArchiveBytes(size, 64<<20)
+		if e != nil {
+			return errUpgradeBackup
+		}
+		release, e := reserveSharedDisk(d, need)
 		if e != nil {
 			return errUpgradeBackup
 		}
@@ -529,10 +533,14 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 	// separately from the normal transaction rollback-journal reservation.
 	if from == 9 || from == 12 {
 		st, e := r.catalogue.file.Stat()
-		if e != nil || st.Size() < 0 || st.Size() > 1<<40 {
+		if e != nil || st.Size() < 0 {
 			return errUpgradeBackup
 		}
-		release, e := reserveSharedDisk(r.config, 2*st.Size()+(64<<20))
+		need, e := checkedArchiveBytes(st.Size(), st.Size(), 64<<20)
+		if e != nil {
+			return errUpgradeBackup
+		}
+		release, e := reserveSharedDisk(r.config, need)
 		if e != nil {
 			return e
 		}

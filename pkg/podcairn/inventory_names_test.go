@@ -203,9 +203,19 @@ func TestForeignDirectoryInventoryBudgetScope(t *testing.T) {
 				catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
 				m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
 				catMust(t, e)
-				if !m.Invalid {
-					t.Fatal("unproved root alias absence authorized")
+				if m.Invalid {
+					t.Fatal("complete exact folder scan held by unrelated inventory limit")
 				}
+				// The complete paged scan must still reject an actual alias.
+				alias := filepath.Join(media, "EXAMPLE")
+				catMust(t, os.Mkdir(alias, 0750))
+				catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
+				m, e = loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+				catMust(t, e)
+				if !m.Invalid {
+					t.Fatal("actual root alias authorized")
+				}
+				catMust(t, os.Remove(alias))
 			case "podcast":
 				catMust(t, inventoryPodcastClaims(ctx, r, testIntentID))
 				m, e := loadCatalogueMeta(ctx, r.catalogue, testIntentID)

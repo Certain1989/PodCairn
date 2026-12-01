@@ -18,7 +18,7 @@ import (
 
 func TestRSSCachedNoteBodyIntegrity(t *testing.T) {
 	ctx := context.Background()
-	original := "Original publisher notes for an ordinary episode."
+	original := strings.Repeat("Original publisher notes for an ordinary episode. ", 800) + "End of the original note."
 	r, _ := companionPendingFixture(t, "<description>"+original+"</description>")
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)

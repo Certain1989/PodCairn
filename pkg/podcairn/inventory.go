@@ -20,7 +20,6 @@ import (
 // truncation rules. Oversized/unstable archives remain untouched and held.
 const maxInventoryEntries = 100000
 const maxInventoryManifest = 64 << 20
-const maxInventoryBytes int64 = 1 << 40
 const maxInventoryDepth = 32
 
 type inventoryEntry struct {
@@ -67,7 +66,7 @@ func openInventoryRegular(d *os.File, name string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), name), nil
 }
 func hashInventoryFile(ctx context.Context, d *os.File, name string, before unix.Stat_t, w io.Writer) (string, error) {
-	if before.Size < 0 || before.Size > maxInventoryBytes {
+	if before.Size < 0 {
 		return "", errBudget
 	}
 	f, e := openInventoryRegular(d, name)
@@ -187,10 +186,10 @@ func inventoryTree(ctx context.Context, root *os.File) (treeInventory, error) {
 					return errAcquisitionHeld
 				}
 			case unix.S_IFREG:
-				if s.Size < 0 || s.Size > maxInventoryBytes-total {
-					return errBudget
+				total, e = checkedArchiveBytes(total, s.Size)
+				if e != nil {
+					return e
 				}
-				total += s.Size
 				v := inventoryStat(p, "file", s)
 				v.SHA256, e = hashInventoryFile(ctx, fresh, name, s, nil)
 				if e != nil {

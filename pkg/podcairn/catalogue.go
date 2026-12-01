@@ -419,10 +419,14 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 	// A DELETE journal may contain the pre-transaction database pages.
 	// Reserve conservatively for the existing database and bounded growth.
 	st, err := c.file.Stat()
-	if err != nil || st.Size() < 0 || st.Size() > 1<<40 {
+	if err != nil || st.Size() < 0 {
 		return errBudget
 	}
-	release, err := reserveSharedDisk(c.dir, st.Size()+(64<<20))
+	need, err := checkedArchiveBytes(st.Size(), 64<<20)
+	if err != nil {
+		return err
+	}
+	release, err := reserveSharedDisk(c.dir, need)
 	if err != nil {
 		return err
 	}

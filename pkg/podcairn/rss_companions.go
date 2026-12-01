@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 type companionRSSRef struct {
@@ -204,13 +203,16 @@ type companionProof struct {
 	checked       time.Time
 }
 type companionProofCache struct {
-	entries map[companionProofKey]*list.Element
-	order   list.List
-	busy    map[companionProofKey]bool
-	workers int
+	entries   map[companionProofKey]*list.Element
+	order     list.List
+	busy      map[companionProofKey]bool
+	workers   int
+	noteBytes int
 }
 
-const rssNotePreviewBytes = 512
+// Complete qualified notes may be large. Bound the total cached note bytes
+// independently of the count of proofs; never truncate a delivered note.
+const rssNoteCacheBytes = 16 << 20
 
 // Bound evidence memory independently of companion body sizes. Eviction
 // changes only proof work, not the catalogue selection or response size.
@@ -274,6 +276,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			return p, nil
 		}
 		delete(c.entries, key)
+		c.noteBytes -= len(p.excerpt)
 		c.order.Remove(entry)
 	}
 	if c.busy[key] {
@@ -325,14 +328,6 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		p.mime = m
 		if a.kind == "notes" {
 			p.excerpt = string(b)
-			if len(p.excerpt) > rssNotePreviewBytes {
-				n := rssNotePreviewBytes
-				for n > 0 && !utf8.RuneStart(p.excerpt[n]) {
-					n--
-				}
-				p.excerpt = strings.TrimSpace(p.excerpt[:n]) + "…"
-				p.excerpt += "\nFull notes: " + base + "/asset/" + a.id
-			}
 		}
 		return p, nil
 	}
@@ -344,12 +339,15 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			return zero, e
 		}
 		p.checked = time.Now()
-		for len(c.entries) >= rssCompanionProofLimit {
+		for len(c.entries) >= rssCompanionProofLimit || c.noteBytes+len(p.excerpt) > rssNoteCacheBytes {
 			last := c.order.Back()
-			delete(c.entries, last.Value.(companionProof).key)
+			old := last.Value.(companionProof)
+			delete(c.entries, old.key)
+			c.noteBytes -= len(old.excerpt)
 			c.order.Remove(last)
 		}
 		c.entries[key] = c.order.PushFront(p)
+		c.noteBytes += len(p.excerpt)
 		return p, nil
 	}
 	p, e := qualify(ctx)

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"golang.org/x/sys/unix"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -164,10 +165,11 @@ func readBackup(ctx context.Context, d *os.File) (backupManifest, error) {
 func inventoryReservation(inv treeInventory) (int64, error) {
 	var total int64 = 64 << 20
 	for _, v := range inv.Entries {
-		if v.Size < 0 || v.Size > maxInventoryBytes || total > maxInventoryBytes-v.Size-8192 {
-			return 0, errBudget
+		var e error
+		total, e = checkedArchiveBytes(total, v.Size, 8192)
+		if e != nil {
+			return 0, e
 		}
-		total += v.Size + 8192
 	}
 	return total, nil
 }
@@ -203,12 +205,13 @@ func verifyLogicalEvidence(ctx context.Context, d *os.File, expected string) (in
 		return 0, errUnsafePath
 	}
 	st, e := f.Stat()
-	if e != nil || st.Size() <= 0 || st.Size() > maxInventoryBytes {
+	if e != nil || st.Size() <= 0 {
 		return 0, errBudget
 	}
 	h := sha256.New()
-	n, e := io.Copy(h, io.LimitReader(backupContextReader{ctx, f}, maxInventoryBytes+1))
-	if e != nil || ctx.Err() != nil || n != st.Size() || fmt.Sprintf("%x", h.Sum(nil)) != expected {
+	n, e := io.Copy(h, backupContextReader{ctx, io.NewSectionReader(f, 0, st.Size())})
+	after, statErr := f.Stat()
+	if e != nil || statErr != nil || after.Size() != st.Size() || after.ModTime() != st.ModTime() || ctx.Err() != nil || n != st.Size() || fmt.Sprintf("%x", h.Sum(nil)) != expected {
 		return 0, errCatalogue
 	}
 	return n, nil
@@ -411,7 +414,7 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	}
 	// Measure exact export length before opening any destination file. Locks
 	// prevent a writer from changing the catalogue or either inventory.
-	count := &boundedCounter{limit: maxInventoryBytes}
+	count := &boundedCounter{limit: math.MaxInt64}
 	h := sha256.New()
 	if e = exportLogical(ctx, r.catalogue, io.MultiWriter(count, h)); e != nil {
 		return e
@@ -439,7 +442,11 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	if e != nil || len(manifestBytes)+1 > 2*maxInventoryManifest {
 		return errBudget
 	}
-	release, e := reserveSharedDisk(d, a+b+count.n+int64(len(manifestBytes))+8192)
+	need, e := checkedArchiveBytes(a, b, count.n, int64(len(manifestBytes)), 8192)
+	if e != nil {
+		return e
+	}
+	release, e := reserveSharedDisk(d, need)
 	if e != nil {
 		return e
 	}
@@ -495,7 +502,7 @@ func restoreSpaceBudget(m backupManifest, logicalBytes int64, logical bool) (con
 			dbSize = entry.Size
 		}
 	}
-	if dbSize <= 0 || dbSize > maxInventoryBytes || logicalBytes <= 0 || logicalBytes > maxInventoryBytes {
+	if dbSize <= 0 || logicalBytes <= 0 {
 		return 0, 0, 0, errBudget
 	}
 	if logical {
@@ -510,15 +517,15 @@ func restoreSpaceBudget(m backupManifest, logicalBytes int64, logical bool) (con
 		return
 	}
 	if logical {
-		rebuildLimit = 4*logicalBytes + (64 << 20)
-		if rebuildLimit > maxInventoryBytes {
-			return 0, 0, 0, errBudget
+		rebuildLimit, err = checkedArchiveBytes(logicalBytes, logicalBytes, logicalBytes, logicalBytes, 64<<20)
+		if err != nil {
+			return 0, 0, 0, err
 		}
 		// At peak a rebuilt DB and its full DELETE journal coexist. The
 		// catalogue writer reserves the journal separately after copy release.
-		config += 2*rebuildLimit + (64 << 20)
+		config, err = checkedArchiveBytes(config, rebuildLimit, rebuildLimit, 64<<20)
 	} else {
-		config += dbSize + (64 << 20)
+		config, err = checkedArchiveBytes(config, dbSize, 64<<20)
 	}
 	return
 }
@@ -685,16 +692,11 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	if e = exportLogical(ctx, r.catalogue, h); e != nil || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
 		return errCatalogue
 	}
-	f, e := openRegularAt(d, logicalExportName, unix.O_RDONLY, 0)
-	if e != nil {
-		return e
-	}
-	h.Reset()
-	_, e = io.Copy(h, io.LimitReader(backupContextReader{ctx, f}, maxInventoryBytes+1))
-	ce := f.Close()
-	if e != nil || ce != nil || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
+	verifiedSize, e := verifyLogicalEvidence(ctx, d, m.LogicalSHA256)
+	if e != nil || verifiedSize != logicalBytes {
 		return errCatalogue
 	}
+
 	// Physical identities cannot survive a copied restore. Keep all original
 	// intents and claims, but require explicit reconciliation before mutation.
 	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
