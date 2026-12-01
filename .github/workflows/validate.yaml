@@ -702,6 +702,28 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Inspect signed BusyBox security update inputs
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          # Inspect exact candidate package bytes without changing the builder
+          # or admitting an unpinned dependency to the production build.
+          docker run --rm golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf sh -ec '
+            arch=$(apk --print-arch)
+            test "$(cut -d. -f1,2 /etc/alpine-release)" = 3.24
+            cd "$(mktemp -d)"
+            for package in busybox busybox-binsh ssl_client; do
+              filename="$package-1.37.0-r32.apk"
+              wget -T 30 -O "$filename" "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/$arch/$filename"
+            done
+            apk verify ./*.apk
+            echo "Verified Alpine package SHA256 for $arch"
+            sha256sum ./*.apk
+            apk --no-network --repositories-file /dev/null --no-cache add --upgrade ./*.apk
+            for package in busybox busybox-binsh ssl_client; do
+              apk list --installed "$package" | grep -F "$package-1.37.0-r32 "
+            done
+          '
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.4'
