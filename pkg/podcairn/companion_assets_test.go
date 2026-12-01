@@ -446,11 +446,17 @@ func TestExternalChapterRetentionWithoutTimeline(t *testing.T) {
 			t.Fatal("chapter original lost")
 		}
 		var n int
-		if e := q.QueryRowContext(ctx, `SELECT count(*) FROM companion_assets WHERE parent_id=? AND kind='chapter-art' AND state='retained' AND sha256=?`, id, catalogueDigest(imageBytes.Bytes())).Scan(&n); e != nil {
+		if e := q.QueryRowContext(ctx, `SELECT count(*) FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.parent_id=? AND d.kind='chapter-art' AND a.state='retained' AND a.sha256=?`, id, catalogueDigest(imageBytes.Bytes())).Scan(&n); e != nil {
 			return e
 		}
 		if n != 2 {
-			t.Fatal("explicit artwork missing", n)
+			t.Fatal("explicit artwork association missing", n)
+		}
+		if e := q.QueryRowContext(ctx, `SELECT count(*) FROM companion_assets WHERE parent_id=? AND kind='chapter-art' AND state='retained'`, id).Scan(&n); e != nil {
+			return e
+		}
+		if n != 1 {
+			t.Fatal("identical artwork stored twice", n)
 		}
 		return nil
 	}))

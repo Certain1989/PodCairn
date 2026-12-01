@@ -30,6 +30,8 @@ type companionAsset struct {
 	id, podcast, episode, kind, locator, mime, language, parent, hash, effective string
 	source, generation                                                           int64
 	body                                                                         []byte
+	current                                                                      string
+	validators                                                                   FeedValidators
 }
 
 func companionURL(base, raw string) string {
@@ -99,10 +101,16 @@ func companionID(podcast, episode, kind, locator, mime, language, parent string)
 
 type companionBatch struct {
 	locators map[string]bool
+	version  int
+	hint     string
 }
 
-func newCompanionBatch() *companionBatch {
-	return &companionBatch{locators: map[string]bool{}}
+func newCompanionBatch(version ...int) *companionBatch {
+	b := &companionBatch{locators: map[string]bool{}}
+	if len(version) == 1 {
+		b.version = version[0]
+	}
+	return b
 }
 func markCompanionLimit(ctx context.Context, tx *sql.Tx, podcast string) error {
 	_, e := tx.ExecContext(ctx, `INSERT INTO companion_limits VALUES(?) ON CONFLICT DO NOTHING`, podcast)
@@ -137,6 +145,10 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 		locator = d.URL
 	}
 	id := companionID(podcast, episode, d.Kind, locator, d.MIME, d.Language, parent)
+	if batch.version >= 6 && state == "pending" {
+		batch.locators[locator] = true
+		return recordExternalDeclaration(ctx, tx, companionAsset{id: id, podcast: podcast, episode: episode, kind: d.Kind, locator: locator, mime: d.MIME, language: d.Language, parent: parent, source: source, generation: generation}, batch.hint)
+	}
 	// Bound each accepted feed/document, not the lifetime of the archive.
 	// Historical identities remain owned even when the RSS working set is full.
 	if _, e := tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(asset_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation`, id, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent), source, generation, state, body, digest, dbText(effective)); e != nil {
@@ -153,6 +165,13 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 	return nil
 }
 func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base string, item RSSItem) error {
+	if batch.version >= 6 {
+		raw, e := json.Marshal(item)
+		if e != nil {
+			return e
+		}
+		batch.hint = catalogueDigest(raw)
+	}
 	var ds []companionDeclaration
 	if item.CompanionOverflow {
 		if e := restrictMediaContext(ctx, tx, podcast, "locator-capacity"); e != nil {
@@ -212,6 +231,14 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 	return recordPublisherNotes(ctx, tx, batch, podcast, episode, source, generation, base, item.Description, item.ITunesSummary, item.ContentEncoded)
 }
 func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast string, source, generation int64, base string, ch RSSChannel) error {
+	if batch.version >= 6 {
+		ch.Items = nil
+		raw, e := json.Marshal(ch)
+		if e != nil {
+			return e
+		}
+		batch.hint = catalogueDigest(raw)
+	}
 	for _, u := range []string{ch.Image.URL, ch.ITunesImage} {
 		if u != "" {
 			if e := recordCompanion(ctx, tx, batch, podcast, "", source, generation, base, companionDeclaration{Kind: "artwork", URL: u}, "", nil); e != nil {
@@ -373,14 +400,18 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		if e != nil {
 			return e
 		}
-		rows, e := q.QueryContext(ctx, `SELECT a.asset_id,coalesce(a.episode_id,''),a.kind,a.locator,a.mime,a.language,coalesce(a.parent_id,''),a.source_generation,a.generation,coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,'') FROM companion_assets a JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id=? AND a.state='pending' AND a.retry_at<=? AND a.source_generation=? AND a.generation<=? AND `+companionEpisodeEligibilitySQL()+` ORDER BY a.retry_at,a.asset_id`, podcast, time.Now().Unix(), p.source, p.generation)
+		query := `SELECT a.asset_id,coalesce(a.episode_id,''),a.kind,a.locator,a.mime,a.language,coalesce(a.parent_id,''),a.source_generation,a.generation,coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,''),'','','' FROM companion_assets a JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id=?2 AND a.state='pending' AND a.retry_at<=?1 AND a.source_generation=?3 AND a.generation<=?4 AND ` + companionEpisodeEligibilitySQL() + ` ORDER BY a.retry_at,a.asset_id`
+		if r.catalogue.version >= 6 {
+			query = `SELECT a.declaration_id,coalesce(a.episode_id,''),a.kind,a.locator,a.mime,a.language,coalesce(a.parent_id,''),a.source_generation,a.generation,coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,''),coalesce(a.current_id,''),a.etag,a.last_modified FROM ` + companionJobSource(6) + ` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id=?2 AND ` + companionDueSQL(6) + ` AND a.source_generation=?3 AND a.generation<=?4 AND ` + companionEpisodeEligibilitySQL() + ` ORDER BY CASE WHEN a.current_id IS NULL THEN pending.retry_at ELSE max(a.next_at,a.retry_at) END,a.declaration_id`
+		}
+		rows, e := q.QueryContext(ctx, query, time.Now().Unix(), podcast, p.source, p.generation)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var title, description, published string
-			if e = rows.Scan(&a.id, &a.episode, &a.kind, &a.locator, &a.mime, &a.language, &a.parent, &a.source, &a.generation, &title, &description, &published); e != nil {
+			if e = rows.Scan(&a.id, &a.episode, &a.kind, &a.locator, &a.mime, &a.language, &a.parent, &a.source, &a.generation, &title, &description, &published, &a.current, &a.validators.ETag, &a.validators.LastModified); e != nil {
 				return e
 			}
 			if a.episode == "" || companionSelected(filters, title, description, published) {
@@ -415,7 +446,11 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			retry = hf.retryAt
 		}
 		e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET retry_at=? WHERE asset_id=? AND state='pending' AND generation=?`, retry.Unix(), a.id, a.generation)); e != nil {
+			query := `UPDATE companion_assets SET retry_at=? WHERE asset_id=? AND state='pending' AND generation=?`
+			if a.current != "" {
+				query = `UPDATE companion_declarations SET retry_at=? WHERE declaration_id=? AND generation=? AND current_id IS NOT NULL`
+			}
+			if e := exactlyOne(tx.ExecContext(ctx, query, retry.Unix(), a.id, a.generation)); e != nil {
 				return e
 			}
 			if hf != nil && (hf.status == http.StatusTooManyRequests || hf.status == http.StatusServiceUnavailable) {
@@ -439,11 +474,17 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	if !validNewLocator(a.locator) {
 		return fail(errOutboundPolicy)
 	}
-	resp, e := fetchAncillary(ctx, r.catalogue, client, podcast, a.locator, time.Minute)
+	resp, e := fetchAncillaryScoped(ctx, r.catalogue, client, podcast, a.locator, time.Minute, a.validators)
 	if e != nil {
 		return fail(safeFetchFailure(e))
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && r.catalogue.version >= 6 {
+		if e = acceptCompanionNotModified(ctx, r.catalogue, a, p, resp); e != nil {
+			return fail(e)
+		}
+		return false, nil
+	}
 	if resp.StatusCode != 200 {
 		return fail(upstreamHTTPFailure(resp))
 	}
@@ -494,13 +535,21 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		if e = retainPrivateLocators(ctx, tx, podcast, map[string]bool{effective: true}); e != nil {
 			return e
 		}
-		batch := newCompanionBatch()
+		batch := newCompanionBatch(r.catalogue.version)
+		parent := a.id
+		if r.catalogue.version >= 6 {
+			parent, e = retainCompanionVersion(ctx, tx, a, b, effective, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)})
+			if e != nil {
+				return e
+			}
+			batch.hint = catalogueDigest(b)
+		}
 		for _, ch := range chapterRefs {
 			if e := rememberChapterLink(ctx, tx, batch, podcast, effective, ch.URL); e != nil {
 				return e
 			}
 			if ch.Image != "" {
-				if e = recordCompanion(ctx, tx, batch, podcast, a.episode, a.source, a.generation, effective, companionDeclaration{Kind: "chapter-art", URL: ch.Image}, a.id, nil); e != nil {
+				if e = recordCompanion(ctx, tx, batch, podcast, a.episode, a.source, a.generation, effective, companionDeclaration{Kind: "chapter-art", URL: ch.Image}, parent, nil); e != nil {
 					return e
 				}
 			}
@@ -508,8 +557,14 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		if e = retainPrivateLocators(ctx, tx, podcast, batch.locators); e != nil {
 			return e
 		}
+		if r.catalogue.version >= 6 {
+			return nil
+		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET body=?,sha256=?,effective=?,state='retained',retry_at=0 WHERE asset_id=? AND state='pending' AND generation=?`, b, catalogueDigest(b), effective, a.id, a.generation))
 	})
+	if errors.Is(e, errMediaHeld) {
+		return fail(e)
+	}
 	return false, e
 }
 
@@ -608,21 +663,11 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 				asset := companionID(podcast, a.episode, "chapter-art", loc, "", "", id)
 				ch.Image = ""
 				if loc != "" {
-					var original []byte
-					var hash string
-					e = r.catalogue.read(ctx, func(q *sql.Conn) error {
-						return q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets a WHERE asset_id=? AND parent_id=? AND state='retained' AND `+companionIntegritySQL(r.catalogue.version, "a"), asset, id).Scan(&original, &hash)
-					})
-					if e != nil && !errors.Is(e, sql.ErrNoRows) {
+					asset, e = qualifiedChapterArtwork(ctx, r, podcast, id, asset)
+					if e != nil && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errCover) && !errors.Is(e, errMediaHeld) {
 						return nil, "", e
 					}
-					if e == nil && catalogueDigest(original) == hash {
-						_, e = safeCoverBounded(original, maxCompanionBytes)
-						if e != nil && !errors.Is(e, errCover) {
-							return nil, "", e
-						}
-					}
-					if e == nil && original != nil && catalogueDigest(original) == hash {
+					if e == nil {
 						ch.Image = base + "/asset/" + asset
 					}
 				}
@@ -672,7 +717,11 @@ func dueCompanionPodcasts(ctx context.Context, c *catalogue, now time.Time) ([]s
 	}
 	var ids []string
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id,coalesce(a.episode_id,''),p.filters,coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,'') FROM companion_assets a JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.state='pending' AND a.retry_at<=? AND p.paused=0 AND p.held_reason IS NULL AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND a.generation<=p.generation AND a.source_generation=p.source_generation AND NOT EXISTS(SELECT 1 FROM upstream_retry u WHERE u.podcast_id=p.podcast_id AND u.operation='server' AND u.retry_at>?) AND `+companionEpisodeEligibilitySQL()+` ORDER BY a.podcast_id`, now.Unix(), now.Unix())
+		due := `a.state='pending' AND a.retry_at<=?1`
+		if c.version >= 6 {
+			due = companionDueSQL(6)
+		}
+		rows, e := q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id,coalesce(a.episode_id,''),p.filters,coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,'') FROM `+companionJobSource(c.version)+` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE `+due+` AND p.paused=0 AND p.held_reason IS NULL AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND a.generation<=p.generation AND a.source_generation=p.source_generation AND NOT EXISTS(SELECT 1 FROM upstream_retry u WHERE u.podcast_id=p.podcast_id AND u.operation='server' AND u.retry_at>?1) AND `+companionEpisodeEligibilitySQL()+` ORDER BY a.podcast_id`, now.Unix())
 		if e != nil {
 			return e
 		}

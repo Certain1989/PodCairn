@@ -26,6 +26,9 @@ func catalogueLogicalTables(version int) []string {
 	if version >= 5 {
 		tables = append(tables, "companion_verifications", "companion_verification_schedule")
 	}
+	if version >= 6 {
+		tables = append(tables, "companion_declarations", "companion_versions")
+	}
 	return tables
 }
 

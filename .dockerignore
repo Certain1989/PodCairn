@@ -14,6 +14,7 @@
 !pkg/podcairn/catalogue_v3.sql
 !pkg/podcairn/catalogue_v4.sql
 !pkg/podcairn/catalogue_v5.sql
+!pkg/podcairn/catalogue_v6.sql
 pkg/podcairn/*_test.go
 !pkg/podcairn/static/
 !pkg/podcairn/static/**

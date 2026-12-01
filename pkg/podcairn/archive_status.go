@@ -113,6 +113,13 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(state='retained'),0),coalesce(sum(state!='retained'),0)+(SELECT count(*) FROM companion_limits WHERE podcast_id=?) FROM companion_assets WHERE podcast_id=?`, id, id).Scan(&a.CompanionRetained, &a.CompanionIncomplete); e != nil {
 			return a, e
 		}
+		if version >= 6 {
+			var failed int
+			if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM companion_declarations d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE d.podcast_id=? AND d.current_id IS NOT NULL AND d.retry_at>0 AND d.source_generation=p.source_generation AND d.generation=p.generation`, id).Scan(&failed); e != nil {
+				return a, e
+			}
+			a.CompanionIncomplete += failed
+		}
 		if version >= 5 {
 			if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(v.status='mismatch'),0),coalesce(sum(v.asset_id IS NULL),0),coalesce(sum(v.status='verified' AND (julianday(v.checked_at)<julianday(?) OR julianday(v.checked_at)>julianday(?))),0),coalesce(sum(v.status='verified' AND julianday(v.checked_at)>=julianday(?) AND julianday(v.checked_at)<=julianday(?)),0) FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained'`, cutoff, until, cutoff, until, id).Scan(&a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified); e != nil {
 				return a, e

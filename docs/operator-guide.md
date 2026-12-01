@@ -285,7 +285,7 @@ limit; ineligible rows and older single-valued notes, chapters and artwork do no
 exceeded, RSS reports incomplete qualification, not a truncated feed. Pending
 companion work retries separately
 from audio, including selected episodes not yet published, with backoff and shared upstream throttling; previous declarations remain eligible after withdrawal
-within the same accepted source generation. Retained companion originals also prevent empty-only subscription removal. Incomplete material is visible in
+within the same accepted source generation. Retained external declarations are rechecked at most daily while still declared, or earlier on a changed publisher observation, with conditional validators scoped to the unchanged source and direct locator. Corrected content is retained as a new immutable version; exact duplicate bytes within the same episode and representation share storage. Failed refreshes preserve the last original, and private RSS selects the current qualified version with historical fallback. Withdrawn originals are not periodically re-fetched. Retained companion originals also prevent empty-only subscription removal. Incomplete material is visible in
 integrity status.
 Recognizable external chapter JSON is retained with explicitly declared chapter
 images even if its timeline cannot be qualified for delivery. Mixed XML markup
@@ -710,13 +710,13 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue version 5. Normal startup automatically upgrades
-an existing, valid version 2, 3 or 4 catalogue in sequential steps under both exclusive archive locks,
+Fresh archives use catalogue version 6. Normal startup automatically upgrades
+an existing, valid version 2, 3, 4 or 5 catalogue in sequential steps under both exclusive archive locks,
 before scheduling or opening the management listener. A consistent, byte-for-byte
 verified version 2 database backup is retained in the private config directory
 at `backups/catalogue-v2-to-v3/podcairn.sqlite` and a verified version 3
-copy at `backups/catalogue-v3-to-v4/podcairn.sqlite`, plus a verified version 4 copy at `backups/catalogue-v4-to-v5/podcairn.sqlite` (0600; directories 0700).
-The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged.
+copy at `backups/catalogue-v3-to-v4/podcairn.sqlite`, plus a verified version 4 copy at `backups/catalogue-v4-to-v5/podcairn.sqlite` and a verified version 5 copy at `backups/catalogue-v5-to-v6/podcairn.sqlite` (0600; directories 0700).
+The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged. Version 6 separates external declarations from immutable retained versions, preserving all old asset IDs and bytes.
 Each schema change runs in a transaction; all preexisting rows are compared
 by canonical row-stream digest before adding any necessary reconciliation
 holds, and the resulting catalogue is validated before service startup. No

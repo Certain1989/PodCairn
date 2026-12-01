@@ -11,6 +11,9 @@ import (
 // barrier as audio. No body is published while observed destinations have
 // uncertain retention, and a crash cannot silently restore metadata trust.
 func fetchAncillary(ctx context.Context, c *catalogue, client HTTPClient, podcast, locator string, timeout time.Duration) (*http.Response, error) {
+	return fetchAncillaryScoped(ctx, c, client, podcast, locator, timeout, FeedValidators{})
+}
+func fetchAncillaryScoped(ctx context.Context, c *catalogue, client HTTPClient, podcast, locator string, timeout time.Duration, validators FeedValidators) (*http.Response, error) {
 	if c.version < 4 {
 		return fetchURL(client, locator, timeout)
 	}
@@ -20,7 +23,23 @@ func fetchAncillary(ctx context.Context, c *catalogue, client HTTPClient, podcas
 		return nil, e
 	}
 	incomplete := false
-	resp, fetchErr := fetchURL(mediaProtectionClient(ctx, c, podcast, client, nil, &incomplete), locator, timeout)
+	protected := mediaProtectionClient(ctx, c, podcast, client, nil, &incomplete)
+	var resp *http.Response
+	var fetchErr error
+	if validators == (FeedValidators{}) {
+		resp, fetchErr = fetchURL(protected, locator, timeout)
+	} else {
+		req, e := http.NewRequest(http.MethodGet, locator, nil)
+		if e != nil {
+			fetchErr = errOutboundPolicy
+		} else if checked, ok := protected.(*checkedClient); ok {
+			resp, fetchErr = checked.doScoped(req, timeout, validators)
+		} else {
+			req.Header.Set("If-None-Match", validators.ETag)
+			req.Header.Set("If-Modified-Since", validators.LastModified)
+			resp, fetchErr = protected.Do(req)
+		}
+	}
 	fail := func() (*http.Response, error) {
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
