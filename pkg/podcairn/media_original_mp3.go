@@ -12,6 +12,10 @@ import (
 // frame payloads are not suitable for public delivery merely because an ID3
 // reader can skip them. A protected retention pass can keep the intact tag.
 func inspectOriginalMP3(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) error {
+	return inspectOriginalMPEG(ctx, f, size, meta, 3)
+}
+
+func inspectOriginalMPEG(ctx context.Context, f *os.File, size int64, meta *PodcastMeta, layer int) error {
 	start, end, frames, err := inspectMP3Tag(f, size)
 	if err != nil {
 		return err
@@ -90,7 +94,7 @@ func inspectOriginalMP3(ctx context.Context, f *os.File, size int64, meta *Podca
 		}
 		chapters = append(chapters, c)
 	}
-	duration, e := scanChapterAudio(ctx, f, start, end, offsets)
+	duration, e := scanMPEGAudio(ctx, f, start, end, offsets, layer)
 	if e != nil {
 		return e
 	}

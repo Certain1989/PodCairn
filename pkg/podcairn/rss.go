@@ -319,8 +319,16 @@ type rssFile struct {
 
 func rssMIME(format string) string {
 	switch format {
-	case "mp3":
+	case "mp1", "mp2", "mp3":
 		return "audio/mpeg"
+	case "webm":
+		return "audio/webm"
+	case "mka":
+		return "audio/x-matroska"
+	case "wv":
+		return "audio/x-wavpack"
+	case "au":
+		return "audio/basic"
 	case "m4a", "m4b", "mp4":
 		return "audio/mp4"
 	case "flac":
@@ -333,7 +341,7 @@ func rssMIME(format string) string {
 		return "audio/aiff"
 	case "caf":
 		return "audio/x-caf"
-	case "ogg", "opus":
+	case "ogg", "opus", "oga":
 		return "audio/ogg"
 	}
 	return ""

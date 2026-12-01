@@ -416,6 +416,10 @@ func validateChapterGraph(chapters []id3Chapter, ids map[string]int, duration ui
 }
 
 func scanChapterAudio(ctx context.Context, src *os.File, start, end int64, offsets map[uint32]bool) (uint64, error) {
+	return scanMPEGAudio(ctx, src, start, end, offsets, 3)
+}
+
+func scanMPEGAudio(ctx context.Context, src *os.File, start, end int64, offsets map[uint32]bool, layer int) (uint64, error) {
 	r := bufio.NewReaderSize(io.NewSectionReader(src, start, end-start), 64<<10)
 	var h [4]byte
 	var samples uint64
@@ -434,7 +438,7 @@ func scanChapterAudio(ctx context.Context, src *os.File, start, end int64, offse
 		if _, e := io.ReadFull(r, h[:]); e != nil {
 			return 0, errMediaHeld
 		}
-		n := mp3FrameLength(h[:])
+		n := mpegFrameLength(h[:], layer)
 		if n < 4 || int64(n) > end-pos {
 			return 0, errMediaHeld
 		}
@@ -442,11 +446,16 @@ func scanChapterAudio(ctx context.Context, src *os.File, start, end int64, offse
 		sampleRate := [3]int{44100, 48000, 32000}[(h[2]>>2)&3]
 		num := uint64(1152)
 		if v != 3 {
-			num = 576
+			if layer == 3 {
+				num = 576
+			}
 			sampleRate /= 2
 			if v == 0 {
 				sampleRate /= 2
 			}
+		}
+		if layer == 1 {
+			num = 384
 		}
 		if rate != 0 && (rate != sampleRate || v != version) {
 			return 0, errMediaHeld

@@ -237,14 +237,17 @@ of an older normalized baseline, not ordinary acquisition.
 
 | Format | Inspected variants |
 | --- | --- |
-| MPEG audio | MP3 with bounded ID3v2.2/2.3/2.4, chapters and TOCs |
+| MPEG audio | MPEG Layer I/II/III with bounded ID3v2.2/2.3/2.4, chapters and TOCs |
 | Audio-only MP4 | AAC/ALAC, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata |
 | FLAC | Native FLAC, Vorbis comments, pictures and bounded CUESHEET |
-| Ogg | Vorbis/Opus, supported multichannel mappings and sequential same-codec chains |
+| Ogg | Vorbis/Opus/FLAC, supported multichannel mappings and sequential same-codec chains |
 | WAV | RIFF PCM, IEEE float, G.711 and IMA/MS ADPCM |
 | Raw AAC | ADTS frames |
 | AIFF / AIFC | Bounded PCM, float and companded audio representations |
 | CAF | Bounded constant-packet PCM, float and companded audio representations |
+| AU | Fixed-width PCM, float and G.711 |
+| WavPack | Self-contained lossless block streams and bounded APEv2 tags |
+| Audio-only Matroska / WebM | Single-track Opus or Vorbis, complete unlaced blocks and inspected text tags |
 
 Ordinary inspected embedded JPEG/PNG artwork and publisher notes remain in
 original media. Where structure is qualified but metadata cannot be safely
@@ -260,7 +263,11 @@ identity remain held. Copied in-flight promotion journals require reconciliation
 copying files does not establish physical identity. No automatic rewrite of
 originals is performed. Metadata or container variants not yet structurally understood
 can still be held; an unrecognized representation is reported separately from
-failed structural qualification, not diagnosed as corruption. Structural inspection is not full codec decoding. Video,
+failed structural qualification, not diagnosed as corruption. Diagnostics distinguish unrecognized representations, unqualified structure,
+codec configuration, publisher metadata, embedded artwork, disclosure, and
+inspection limits where the failure is established at that boundary. Some
+malformed or unsupported structures still share the general qualification hold;
+none of those diagnostics include source metadata values. Structural inspection is not full codec decoding. Video,
 encryption, external media references and malformed or truncated audio remain
 outside this path. FFmpeg and FFprobe are test tools, not runtime dependencies.
 

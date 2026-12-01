@@ -24,11 +24,24 @@ func genericArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool
 	switch item.mime {
 	case "audio/mpeg":
 		if item.tag == "passthrough" {
-			e = inspectOriginalMP3(ctx, f.file, f.size, &PodcastMeta{})
+			var layer int
+			layer, e = originalMPEGLayer(f.file, f.size)
+			if e == nil {
+				e = inspectOriginalMPEG(ctx, f.file, f.size, &PodcastMeta{}, layer)
+			}
 			allowed = e == nil
 		} else {
 			allowed, e = genericMP3Proof(ctx, f, item)
 		}
+	case "audio/webm", "audio/x-matroska":
+		_, e = inspectMatroska(ctx, f.file, f.size, &PodcastMeta{})
+		allowed = e == nil
+	case "audio/x-wavpack":
+		e = inspectWavPack(ctx, f.file, f.size, &PodcastMeta{})
+		allowed = e == nil
+	case "audio/basic":
+		e = inspectAU(ctx, f.file, f.size, &PodcastMeta{})
+		allowed = e == nil
 	case "audio/wav":
 		e = inspectWAV(ctx, f.file, f.size, &PodcastMeta{})
 		allowed = e == nil

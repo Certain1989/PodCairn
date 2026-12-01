@@ -21,18 +21,33 @@ type mediaFamily string
 
 var errMediaUnrecognized = fmt.Errorf("unrecognized audio representation: %w", errMediaHeld)
 
+var (
+	errMediaMetadata        = fmt.Errorf("metadata field not qualified: %w", errMediaHeld)
+	errMediaPicture         = fmt.Errorf("embedded artwork not qualified: %w", errMediaHeld)
+	errMediaCodec           = fmt.Errorf("codec configuration not qualified: %w", errMediaHeld)
+	errMediaPrivacy         = fmt.Errorf("metadata disclosure not qualified: %w", errMediaHeld)
+	errMediaInspectionLimit = fmt.Errorf("media inspection limit exceeded: %w", errMediaHeld)
+)
+
 const (
-	mediaGeneric mediaFamily = ""
-	mediaMP3     mediaFamily = "mp3"
-	mediaMP4     mediaFamily = "mp4"
-	mediaFLAC    mediaFamily = "flac"
-	mediaOgg     mediaFamily = "ogg"
-	mediaOpus    mediaFamily = "opus"
-	mediaVorbis  mediaFamily = "vorbis"
-	mediaWAV     mediaFamily = "wav"
-	mediaAAC     mediaFamily = "aac"
-	mediaAIFF    mediaFamily = "aiff"
-	mediaCAF     mediaFamily = "caf"
+	mediaGeneric  mediaFamily = ""
+	mediaMP3      mediaFamily = "mp3"
+	mediaMPEG     mediaFamily = "mpeg"
+	mediaMP1      mediaFamily = "mp1"
+	mediaMP2      mediaFamily = "mp2"
+	mediaAU       mediaFamily = "au"
+	mediaWV       mediaFamily = "wv"
+	mediaMatroska mediaFamily = "matroska"
+	mediaMP4      mediaFamily = "mp4"
+	mediaFLAC     mediaFamily = "flac"
+	mediaOgg      mediaFamily = "ogg"
+	mediaOggFLAC  mediaFamily = "ogg-flac"
+	mediaOpus     mediaFamily = "opus"
+	mediaVorbis   mediaFamily = "vorbis"
+	mediaWAV      mediaFamily = "wav"
+	mediaAAC      mediaFamily = "aac"
+	mediaAIFF     mediaFamily = "aiff"
+	mediaCAF      mediaFamily = "caf"
 )
 
 // Qualified media is returned only after the final bytes have been inspected
@@ -64,7 +79,19 @@ func declaredMediaType(h http.Header) (mediaFamily, error) {
 	switch typ {
 	case "application/octet-stream", "binary/octet-stream":
 		return mediaGeneric, nil
-	case "audio/mpeg", "audio/mp3", "audio/x-mp3", "audio/mpeg3", "audio/x-mpeg-3", "audio/x-mpeg":
+	case "audio/mpeg", "audio/x-mpeg":
+		return mediaMPEG, nil
+	case "audio/mp1":
+		return mediaMP1, nil
+	case "audio/mp2", "audio/mpeg2":
+		return mediaMP2, nil
+	case "audio/webm", "audio/x-matroska", "application/x-matroska", "video/webm", "video/x-matroska":
+		return mediaMatroska, nil
+	case "audio/wavpack", "audio/x-wavpack":
+		return mediaWV, nil
+	case "audio/basic", "audio/au", "audio/x-au":
+		return mediaAU, nil
+	case "audio/mp3", "audio/x-mp3", "audio/mpeg3", "audio/x-mpeg-3":
 		return mediaMP3, nil
 	case "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/m4b", "audio/x-m4b", "application/mp4", "video/mp4":
 		return mediaMP4, nil
@@ -112,12 +139,24 @@ func mediaResponseDeclaration(resp *http.Response) (mediaFamily, error) {
 
 func mediaForFormat(format string) qualifiedMedia {
 	switch format {
+	case "webm", "mka":
+		return qualifiedMedia{family: mediaMatroska, extension: "." + format, format: format, tagStatus: "passthrough"}
+	case "wv":
+		return qualifiedMedia{family: mediaWV, extension: ".wv", format: format, tagStatus: "passthrough"}
+	case "au":
+		return qualifiedMedia{family: mediaAU, extension: ".au", format: format, tagStatus: "passthrough"}
+	case "mp1":
+		return qualifiedMedia{family: mediaMP1, extension: ".mp1", format: format, tagStatus: "passthrough"}
+	case "mp2":
+		return qualifiedMedia{family: mediaMP2, extension: ".mp2", format: format, tagStatus: "passthrough"}
 	case "mp3":
 		return qualifiedMedia{family: mediaMP3, extension: ".mp3", format: "mp3", tagStatus: "passthrough"}
 	case "m4a", "m4b", "mp4":
 		return qualifiedMedia{family: mediaMP4, extension: "." + format, format: format, tagStatus: "passthrough"}
 	case "flac":
 		return qualifiedMedia{family: mediaFLAC, extension: ".flac", format: "flac", tagStatus: "passthrough"}
+	case "oga":
+		return qualifiedMedia{family: mediaOggFLAC, extension: ".oga", format: format, tagStatus: "passthrough"}
 	case "ogg":
 		return qualifiedMedia{family: mediaVorbis, extension: ".ogg", format: "ogg", tagStatus: "passthrough"}
 	case "opus":
@@ -139,7 +178,7 @@ func validQualifiedMedia(format, tag, name string) bool {
 	return q.format != "" && (q.tagStatus == tag || format == "mp3" && tag == "verified") && filepath.Ext(name) == q.extension
 }
 func compatibleDeclaration(declared, actual mediaFamily) bool {
-	return declared == mediaGeneric || declared == actual || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus)
+	return declared == mediaGeneric || declared == actual || declared == mediaMPEG && (actual == mediaMP1 || actual == mediaMP2 || actual == mediaMP3) || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus || actual == mediaOggFLAC)
 }
 func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declared mediaFamily, j catalogueJob) (qualifiedMedia, error) {
 	var h [12]byte
@@ -152,6 +191,31 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 	}
 	var q qualifiedMedia
 	switch {
+	case n >= 4 && bytes.Equal(h[:4], []byte{0x1a, 0x45, 0xdf, 0xa3}):
+		if !compatibleDeclaration(declared, mediaMatroska) {
+			return q, errMediaType
+		}
+		format, e := inspectMatroska(ctx, src, size, &j.meta)
+		if e != nil {
+			return q, e
+		}
+		q = mediaForFormat(format)
+	case n >= 4 && string(h[:4]) == "wvpk":
+		if !compatibleDeclaration(declared, mediaWV) {
+			return q, errMediaType
+		}
+		if e := inspectWavPack(ctx, src, size, &j.meta); e != nil {
+			return q, e
+		}
+		q = mediaForFormat("wv")
+	case n >= 4 && string(h[:4]) == ".snd":
+		if !compatibleDeclaration(declared, mediaAU) {
+			return q, errMediaType
+		}
+		if e := inspectAU(ctx, src, size, &j.meta); e != nil {
+			return q, e
+		}
+		q = mediaForFormat("au")
 	case n >= 4 && string(h[:4]) == "fLaC":
 		if !compatibleDeclaration(declared, mediaFLAC) {
 			return q, errMediaType
@@ -173,6 +237,8 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 		}
 		if kind == mediaOpus {
 			q = mediaForFormat("opus")
+		} else if kind == mediaOggFLAC {
+			q = mediaForFormat("oga")
 		} else {
 			q = mediaForFormat("ogg")
 		}
@@ -232,13 +298,17 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 		if declared == mediaGeneric && string(h[:3]) != "ID3" && !(h[0] == 0xff && h[1]&0xe0 == 0xe0) {
 			return q, errMediaUnrecognized
 		}
-		if !compatibleDeclaration(declared, mediaMP3) {
-			return q, errMediaType
-		}
-		if e := inspectOriginalMP3(ctx, src, size, &j.meta); e != nil {
+		layer, e := originalMPEGLayer(src, size)
+		if e != nil {
 			return q, e
 		}
-		q = mediaForFormat("mp3")
+		q = mediaForFormat([4]string{"", "mp1", "mp2", "mp3"}[layer])
+		if !compatibleDeclaration(declared, q.family) {
+			return qualifiedMedia{}, errMediaType
+		}
+		if e = inspectOriginalMPEG(ctx, src, size, &j.meta, layer); e != nil {
+			return qualifiedMedia{}, e
+		}
 	}
 	if j.reserved != "" && !validQualifiedMedia(q.format, q.tagStatus, j.reserved) {
 		return qualifiedMedia{}, errMediaHeld
@@ -249,7 +319,7 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, declared mediaFamily, j catalogueJob, fault acquisitionFault) (qualifiedMedia, error) {
 	// The historical writer is available only for legacy schemas or reconstruction
 	// of the exact digest of an already-normalized archive.
-	if j.legacyMP3 && (declared == mediaGeneric || declared == mediaMP3) {
+	if j.legacyMP3 && (declared == mediaGeneric || declared == mediaMP3 || declared == mediaMPEG) {
 		if e := writeQualifiedMP3WithFault(ctx, dst, src, size, &j.meta, &j.ep, j.ordinal, j.publisher, fault); e != nil {
 			return qualifiedMedia{}, e
 		}

@@ -17,6 +17,13 @@ func TestOriginalPublicationVariants(t *testing.T) {
 		args       []string
 		chain      bool
 	}{
+		{"vorbis.webm", "audio/webm", []string{"-c:a", "libvorbis"}, false},
+		{"opus.webm", "audio/webm", []string{"-c:a", "libopus"}, false},
+		{"opus.mka", "audio/x-matroska", []string{"-c:a", "libopus"}, false},
+		{"lossless.wv", "audio/x-wavpack", []string{"-c:a", "wavpack"}, false},
+		{"ogg-flac.oga", "audio/ogg", []string{"-c:a", "flac", "-f", "ogg"}, false},
+		{"mpeg-layer2.mp2", "audio/mpeg", []string{"-c:a", "mp2"}, false},
+		{"companded.au", "audio/basic", []string{"-c:a", "pcm_mulaw", "-ar", "8000"}, false},
 		{"g711-mulaw.wav", "audio/wav", []string{"-c:a", "pcm_mulaw", "-ar", "8000"}, false},
 		{"g711-alaw.wav", "audio/wav", []string{"-c:a", "pcm_alaw", "-ar", "8000"}, false},
 		{"ima-adpcm.wav", "audio/wav", []string{"-c:a", "adpcm_ima_wav"}, false},

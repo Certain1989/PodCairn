@@ -618,6 +618,16 @@ func (s *legacyScheduler) mediaStatus(id string) string {
 		return "Destination rejected by outbound policy"
 	case "unrecognized-audio-format":
 		return "Audio representation not recognized; validity not established; held"
+	case "unqualified-media-metadata":
+		return "Publisher metadata field not qualified; held"
+	case "unqualified-embedded-artwork":
+		return "Embedded artwork not qualified; held"
+	case "unqualified-media-codec":
+		return "Codec configuration not qualified; held"
+	case "unqualified-media-disclosure":
+		return "Metadata disclosure not qualified; held"
+	case "media-inspection-limit":
+		return "Media inspection limit exceeded; held"
 	case "unqualified-media":
 		return "Media structure or metadata not qualified; held"
 	case "unsupported-content-type":

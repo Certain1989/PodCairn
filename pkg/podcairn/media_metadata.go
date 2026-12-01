@@ -24,7 +24,7 @@ type passthroughMetadata struct {
 
 func (p *passthroughMetadata) budget(n int) error {
 	if n < 0 || int64(n) > maxTagBytes-p.bytes {
-		return errMediaHeld
+		return errMediaInspectionLimit
 	}
 	p.bytes += int64(n)
 	return p.ctx.Err()
@@ -40,7 +40,7 @@ func (p *passthroughMetadata) text(s string) bool {
 }
 func (p *passthroughMetadata) comment(key, value string) error {
 	if len(key) > 64 || !p.text(key) {
-		return errMediaHeld
+		return errMediaMetadata
 	}
 	upper := strings.ToUpper(key)
 	if strings.HasPrefix(upper, "CHAPTER") {
@@ -49,26 +49,26 @@ func (p *passthroughMetadata) comment(key, value string) error {
 	switch upper {
 	case "METADATA_BLOCK_PICTURE":
 		if len(value) > base64.StdEncoding.EncodedLen(maxTagBytes) {
-			return errMediaHeld
+			return errMediaMetadata
 		}
 		raw, e := base64.StdEncoding.Strict().DecodeString(value)
 		if e != nil {
-			return errMediaHeld
+			return errMediaMetadata
 		}
 		return p.flacPicture(raw)
 	case "DESCRIPTION", "COMMENT":
 		if !p.notes(value) {
-			return errMediaHeld
+			return errMediaMetadata
 		}
 		return nil
 	case "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "DATE", "TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "DISCNUMBER", "DISCTOTAL", "TOTALDISCS", "GENRE", "COMPOSER", "PERFORMER", "COPYRIGHT", "LICENSE", "ENCODER", "ENCODED-BY", "PUBLISHER", "ORGANIZATION", "LANGUAGE", "REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK":
 	default:
 		if !p.meta.retentionOnly {
-			return errMediaHeld
+			return errMediaMetadata
 		}
 	}
 	if !p.text(value) {
-		return errMediaHeld
+		return errMediaMetadata
 	}
 	return nil
 }
@@ -94,21 +94,21 @@ func (p *passthroughMetadata) comments(data []byte) ([]byte, error) {
 	}
 	vendor, ok := read()
 	if !ok || !p.text(string(vendor)) || len(data) < 4 {
-		return nil, errMediaHeld
+		return nil, errMediaMetadata
 	}
 	count := binary.LittleEndian.Uint32(data)
 	data = data[4:]
 	if count > maxID3Frames {
-		return nil, errMediaHeld
+		return nil, errMediaMetadata
 	}
 	for range count {
 		raw, ok := read()
 		if !ok {
-			return nil, errMediaHeld
+			return nil, errMediaMetadata
 		}
 		k, v, ok := strings.Cut(string(raw), "=")
 		if !ok {
-			return nil, errMediaHeld
+			return nil, errMediaMetadata
 		}
 		if e := p.comment(k, v); e != nil {
 			return nil, e
@@ -118,7 +118,7 @@ func (p *passthroughMetadata) comments(data []byte) ([]byte, error) {
 }
 func (p *passthroughMetadata) flacPicture(data []byte) error {
 	if len(data) < 32 || len(data) > maxTagBytes {
-		return errMediaHeld
+		return errMediaPicture
 	}
 	read32 := func() (uint32, bool) {
 		if len(data) < 4 {
@@ -139,53 +139,53 @@ func (p *passthroughMetadata) flacPicture(data []byte) error {
 	}
 	kind, ok := read32()
 	if !ok || kind > 20 {
-		return errMediaHeld
+		return errMediaPicture
 	}
 	mime, ok := read()
 	if !ok {
-		return errMediaHeld
+		return errMediaPicture
 	}
 	desc, ok := read()
 	if !ok || !p.text(string(desc)) {
-		return errMediaHeld
+		return errMediaPicture
 	}
 	w, ok := read32()
 	if !ok {
-		return errMediaHeld
+		return errMediaPicture
 	}
 	h, ok := read32()
 	if !ok {
-		return errMediaHeld
+		return errMediaPicture
 	}
 	depth, ok := read32()
 	if !ok || depth == 0 || depth > 64 {
-		return errMediaHeld
+		return errMediaPicture
 	}
 	colors, ok := read32()
 	if !ok || colors > 256 {
-		return errMediaHeld
+		return errMediaPicture
 	}
 	img, ok := read()
 	if !ok || len(data) != 0 {
-		return errMediaHeld
+		return errMediaPicture
 	}
 	return p.picture(string(mime), img, int(w), int(h))
 }
 func (p *passthroughMetadata) picture(mime string, data []byte, w, h int) error {
 	if len(data) == 0 || int64(len(data)) > maxCoverBytes || p.pictures >= maxID3Pictures {
-		return errMediaHeld
+		return errMediaPicture
 	}
 	switch mime {
 	case "image/png":
 		if !p.meta.retentionOnly && !p.metadataFreePNG(data) {
-			return errMediaHeld
+			return errMediaPrivacy
 		}
 	case "image/jpeg":
 		if !p.meta.retentionOnly && !p.metadataFreeJPEG(data) {
-			return errMediaHeld
+			return errMediaPrivacy
 		}
 	default:
-		return errMediaHeld
+		return errMediaPicture
 	}
 	if !coverDecode.TryLock() {
 		return errBudget
@@ -193,17 +193,17 @@ func (p *passthroughMetadata) picture(mime string, data []byte, w, h int) error 
 	defer coverDecode.Unlock()
 	cfg, kind, e := image.DecodeConfig(bytes.NewReader(data))
 	if e != nil || mime != "image/"+kind || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 || w != 0 && cfg.Width != w || h != 0 && cfg.Height != h {
-		return errMediaHeld
+		return errMediaPicture
 	}
 	pixels := int64(cfg.Width) * int64(cfg.Height)
 	if pixels > 16_000_000-p.pixels {
-		return errMediaHeld
+		return errMediaInspectionLimit
 	}
 	p.pixels += pixels
 	p.pictures++
 	im, actual, e := image.Decode(bytes.NewReader(data))
 	if e != nil || actual != kind || im.Bounds().Dx() != cfg.Width || im.Bounds().Dy() != cfg.Height {
-		return errMediaHeld
+		return errMediaPicture
 	}
 	return p.ctx.Err()
 }

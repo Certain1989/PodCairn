@@ -20,67 +20,67 @@ type wavFormat struct {
 func parseWAVFormat(d []byte) (wavFormat, error) {
 	var w wavFormat
 	if len(d) < 16 || len(d) > 1024 {
-		return w, errMediaHeld
+		return w, errMediaCodec
 	}
 	u16 := func(i int) uint64 { return uint64(binary.LittleEndian.Uint16(d[i:])) }
 	w.kind, w.channels, w.block = u16(0), u16(2), u16(12)
 	rate, byteRate, bits := uint64(binary.LittleEndian.Uint32(d[4:])), uint64(binary.LittleEndian.Uint32(d[8:])), u16(14)
 	if w.channels == 0 || w.channels > 64 || rate == 0 || rate > 768000 || w.block == 0 || byteRate == 0 || bits == 0 || bits > 64 {
-		return w, errMediaHeld
+		return w, errMediaCodec
 	}
 	if len(d) != 16 && (len(d) < 18 || u16(16) != uint64(len(d)-18)) {
-		return w, errMediaHeld
+		return w, errMediaCodec
 	}
 	if w.kind == 0xfffe {
 		if len(d) != 40 || !bytes.Equal(d[26:], []byte{0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71}) || u16(18) == 0 || u16(18) > bits {
-			return w, errMediaHeld
+			return w, errMediaCodec
 		}
 		w.kind = u16(24)
 		// Extensible PCM/float has valid-bits and channel-mask fields, not
 		// the codec-specific compressed extensions parsed below.
 		if w.kind != 1 && w.kind != 3 {
-			return w, errMediaHeld
+			return w, errMediaCodec
 		}
 	} else if w.kind == 1 || w.kind == 3 || w.kind == 6 || w.kind == 7 {
 		if len(d) != 16 && len(d) != 18 {
-			return w, errMediaHeld
+			return w, errMediaCodec
 		}
 	}
 	switch w.kind {
 	case 1, 3:
 		if bits%8 != 0 || w.block != w.channels*(bits/8) || byteRate != rate*w.block || w.kind == 3 && bits != 32 && bits != 64 {
-			return w, errMediaHeld
+			return w, errMediaCodec
 		}
 		w.samples = 1
 	case 6, 7: // G.711 A-law and mu-law
 		if bits != 8 || w.block != w.channels || byteRate != rate*w.block {
-			return w, errMediaHeld
+			return w, errMediaCodec
 		}
 		w.samples = 1
 	case 0x11: // Microsoft IMA ADPCM (four bits per sample)
 		if bits != 4 || len(d) != 20 || w.channels > 8 || w.block <= 4*w.channels || (w.block-4*w.channels)%(4*w.channels) != 0 {
-			return w, errMediaHeld
+			return w, errMediaCodec
 		}
 		w.samples = 1 + 2*(w.block-4*w.channels)/w.channels
 		if u16(18) != w.samples {
-			return w, errMediaHeld
+			return w, errMediaCodec
 		}
 	case 2: // Microsoft ADPCM, with a bounded coefficient table
 		if bits != 4 || len(d) < 26 || w.channels > 2 || w.block <= 7*w.channels || 2*(w.block-7*w.channels)%w.channels != 0 {
-			return w, errMediaHeld
+			return w, errMediaCodec
 		}
 		coeff := u16(20)
 		if coeff == 0 || coeff > 256 || uint64(len(d)) != 22+4*coeff {
-			return w, errMediaHeld
+			return w, errMediaCodec
 		}
 		// Predictor is a byte: permit all 256 possible coefficient indices.
 		w.coefficients = byte(coeff - 1)
 		w.samples = 2 + 2*(w.block-7*w.channels)/w.channels
 		if u16(18) != w.samples {
-			return w, errMediaHeld
+			return w, errMediaCodec
 		}
 	default:
-		return w, errMediaHeld
+		return w, errMediaCodec
 	}
 	return w, nil
 }
@@ -274,11 +274,11 @@ func inspectADTS(ctx context.Context, f *os.File, size int64) error {
 		}
 		channels := (h[2]&1)<<2 | h[3]>>6
 		if channels == 0 || channels > 7 {
-			return errMediaHeld
+			return errMediaCodec
 		}
 		current := [3]byte{h[1] & 8, h[2] & 0xfd, h[3] & 0xc0}
 		if frames != 0 && config != current {
-			return errMediaHeld
+			return errMediaCodec
 		}
 		config = current
 		n := int64(h[3]&3)<<11 | int64(h[4])<<3 | int64(h[5]>>5)

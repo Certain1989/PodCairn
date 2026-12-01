@@ -101,6 +101,16 @@ func failureReason(err error) string {
 		return "unsupported-content-type"
 	case errors.Is(err, errMediaUnrecognized):
 		return "unrecognized-audio-format"
+	case errors.Is(err, errMediaMetadata):
+		return "unqualified-media-metadata"
+	case errors.Is(err, errMediaPicture):
+		return "unqualified-embedded-artwork"
+	case errors.Is(err, errMediaCodec):
+		return "unqualified-media-codec"
+	case errors.Is(err, errMediaPrivacy):
+		return "unqualified-media-disclosure"
+	case errors.Is(err, errMediaInspectionLimit):
+		return "media-inspection-limit"
 	case errors.Is(err, errMediaHeld):
 		return "unqualified-media"
 	case errors.Is(err, errCover):

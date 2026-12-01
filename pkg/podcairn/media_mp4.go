@@ -651,7 +651,7 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 			// ISO sample entries may use the conventional two-channel
 			// placeholder for AAC; the ASC defines the actual channels.
 			if a.kind != "mp4a" || !ok || !config.validClock(t.scale) || !config.validClock(entryRate>>16) || entryChannels != config.channels && entryChannels != 2 || entryDepth != 16 {
-				return errMediaHeld
+				return errMediaCodec
 			}
 			// An implicitly signalled SBR stream can carry only the AAC-LC
 			// core ASC (e.g. after ADTS remux), with the track clock at the
@@ -903,40 +903,40 @@ func (p *mp4Inspector) items(b []byte) error {
 	for _, a := range items {
 		entries, e := p.boxes(a.data)
 		if e != nil || len(entries) == 0 {
-			return errMediaHeld
+			return errMediaMetadata
 		}
 		if a.kind == "----" {
 			if len(entries) != 3 || entries[0].kind != "mean" || entries[1].kind != "name" || entries[2].kind != "data" || !mp4Full(entries[0].data, 0) || !mp4Full(entries[1].data, 0) || string(entries[0].data[4:]) != "com.apple.iTunes" {
-				return errMediaHeld
+				return errMediaMetadata
 			}
 			name := string(entries[1].data[4:])
 			d := entries[2].data
 			if len(d) < 8 || mp4U32(d) != 1 || !mp4Zero(d[4:8]) || !p.meta.text(name) || !p.meta.text(string(d[8:])) {
-				return errMediaHeld
+				return errMediaMetadata
 			}
 			switch name {
 			case "iTunSMPB", "iTunNORM", "replaygain_track_gain", "replaygain_track_peak", "replaygain_album_gain", "replaygain_album_peak":
 			default:
 				if !p.meta.meta.retentionOnly {
-					return errMediaHeld
+					return errMediaMetadata
 				}
 			}
 			continue
 		}
 		for _, v := range entries {
 			if v.kind != "data" || len(v.data) < 8 || !mp4Zero(v.data[4:8]) {
-				return errMediaHeld
+				return errMediaMetadata
 			}
 			typ := mp4U32(v.data)
 			d := v.data[8:]
 			switch a.kind {
 			case "\xa9nam", "\xa9ART", "aART", "\xa9alb", "\xa9day", "\xa9gen", "\xa9too", "\xa9wrt", "cprt", "\xa9grp", "\xa9pub", "\xa9cpy", "catg", "keyw", "tvsh", "tven", "tvnn":
 				if typ != 1 || !p.meta.text(string(d)) {
-					return errMediaHeld
+					return errMediaMetadata
 				}
 			case "\xa9cmt", "desc", "ldes", "\xa9lyr":
 				if typ != 1 || !p.meta.notes(string(d)) {
-					return errMediaHeld
+					return errMediaMetadata
 				}
 			case "covr":
 				mime := ""
@@ -950,15 +950,15 @@ func (p *mp4Inspector) items(b []byte) error {
 				}
 			case "trkn", "disk":
 				if typ != 0 || len(d) != 6 && len(d) != 8 || !mp4Zero(d[:2]) || len(d) == 8 && !mp4Zero(d[6:]) {
-					return errMediaHeld
+					return errMediaMetadata
 				}
 			case "cpil", "pgap", "pcst", "stik", "rtng", "tmpo":
 				if typ != 21 || len(d) != 1 && len(d) != 2 {
-					return errMediaHeld
+					return errMediaMetadata
 				}
 			default:
 				if !p.meta.meta.retentionOnly || len(d) > maxTagBytes {
-					return errMediaHeld
+					return errMediaMetadata
 				}
 			}
 		}

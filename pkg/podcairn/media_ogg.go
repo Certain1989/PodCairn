@@ -185,6 +185,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	var lastGranule uint64
 	var preskip uint16
 	var vorbis *vorbisSetup
+	var flac *oggFLACStream
 	var channels uint32
 	var sampleRate uint64
 	var small, large uint64
@@ -217,6 +218,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			lastGranule = 0
 			preskip = 0
 			vorbis = nil
+			flac = nil
 			channels = 0
 			sampleRate = 0
 			small = 0
@@ -282,7 +284,11 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 		for _, l := range lace {
 			length := int(l)
 			limit := maxTagBytes
-			if packets >= 3 || family == mediaOpus && packets >= 2 {
+			if family == mediaOggFLAC && flac != nil {
+				if uint64(packets) > flac.headers {
+					limit = 1 << 24
+				}
+			} else if packets >= 3 || family == mediaOpus && packets >= 2 {
 				limit = 1 << 20
 			}
 			if length > limit-len(packet) {
@@ -298,6 +304,14 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			switch packets {
 			case 0:
 				switch {
+				case bytes.HasPrefix(packet, []byte("\x7fFLAC")):
+					var e error
+					flac, e = parseOggFLACHead(packet)
+					if e != nil {
+						return mediaGeneric, e
+					}
+					family = mediaOggFLAC
+					sampleRate = uint64(flac.stream.rate)
 				case bytes.HasPrefix(packet, []byte("OpusHead")):
 					if len(packet) < 19 || packet[8] != 1 || packet[9] == 0 {
 						return mediaGeneric, errMediaHeld
@@ -347,7 +361,11 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 				}
 				var rest []byte
 				var e error
-				if family == mediaOpus {
+				if family == mediaOggFLAC && flac != nil {
+					if e = flac.metadata(&p, packet, packets); e != nil {
+						return mediaGeneric, e
+					}
+				} else if family == mediaOpus {
 					if !bytes.HasPrefix(packet, []byte("OpusTags")) {
 						return mediaGeneric, errMediaHeld
 					}
@@ -365,7 +383,20 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					}
 				}
 			default:
-				if family == mediaVorbis && packets == 2 {
+				if family == mediaOggFLAC && flac != nil {
+					if uint64(packets) <= flac.headers {
+						if e := flac.metadata(&p, packet, packets); e != nil {
+							return mediaGeneric, e
+						}
+					} else {
+						n, e := flac.frame(&p, packet)
+						if e != nil {
+							return mediaGeneric, e
+						}
+						pageSamples += n
+						audioPackets++
+					}
+				} else if family == mediaVorbis && packets == 2 {
 					if len(packet) < 8 || !bytes.HasPrefix(packet, []byte("\x05vorbis")) {
 						return mediaGeneric, errMediaHeld
 					}
@@ -422,6 +453,9 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					return mediaGeneric, errMediaHeld
 				}
 			}
+			if family == mediaOggFLAC && granule-lastGranule != pageSamples {
+				return mediaGeneric, errMediaHeld
+			}
 			if family == mediaVorbis && audioPackets > before {
 				if granule-lastGranule > pageSamples || before != 0 && flags&4 == 0 && granule-lastGranule != pageSamples {
 					return mediaGeneric, errMediaHeld
@@ -431,6 +465,9 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 		}
 		if flags&4 != 0 {
 			if continued || completed == 0 || audioPackets == 0 || lastGranule == 0 || family == mediaOpus && lastGranule <= uint64(preskip) {
+				return mediaGeneric, errMediaHeld
+			}
+			if family == mediaOggFLAC && !flac.complete(lastGranule) {
 				return mediaGeneric, errMediaHeld
 			}
 			eos = true

@@ -21,6 +21,26 @@ type flacSeek struct {
 	block          uint16
 }
 
+func parseFLACStreamInfo(data []byte) (flacStreamInfo, error) {
+	var stream flacStreamInfo
+	if len(data) != 34 {
+		return stream, errMediaHeld
+	}
+	stream.minBlock = int(binary.BigEndian.Uint16(data))
+	stream.maxBlock = int(binary.BigEndian.Uint16(data[2:]))
+	stream.minFrame = int(data[4])<<16 | int(data[5])<<8 | int(data[6])
+	stream.maxFrame = int(data[7])<<16 | int(data[8])<<8 | int(data[9])
+	v := binary.BigEndian.Uint64(data[10:18])
+	stream.rate = int(v >> 44)
+	stream.channels = int(v>>41&7) + 1
+	stream.bits = int(v>>36&31) + 1
+	stream.total = v & 0xfffffffff
+	if stream.minBlock < 16 || stream.maxBlock < stream.minBlock || stream.minFrame != 0 && stream.maxFrame != 0 && stream.maxFrame < stream.minFrame || stream.rate < 1 || stream.rate > 655350 || stream.bits < 4 || stream.bits > 32 {
+		return stream, errMediaHeld
+	}
+	return stream, nil
+}
+
 func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) error {
 	if size < 42 || size > maxEpisodeBytes {
 		return errMediaHeld
@@ -64,20 +84,10 @@ func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta)
 		seen[kind] = true
 		switch kind {
 		case 0:
-			if n != 34 {
-				return errMediaHeld
-			}
-			stream.minBlock = int(binary.BigEndian.Uint16(data))
-			stream.maxBlock = int(binary.BigEndian.Uint16(data[2:]))
-			stream.minFrame = int(data[4])<<16 | int(data[5])<<8 | int(data[6])
-			stream.maxFrame = int(data[7])<<16 | int(data[8])<<8 | int(data[9])
-			v := binary.BigEndian.Uint64(data[10:18])
-			stream.rate = int(v >> 44)
-			stream.channels = int(v>>41&7) + 1
-			stream.bits = int(v>>36&31) + 1
-			stream.total = v & 0xfffffffff
-			if stream.minBlock < 16 || stream.maxBlock < stream.minBlock || stream.minFrame != 0 && stream.maxFrame != 0 && stream.maxFrame < stream.minFrame || stream.rate < 1 || stream.rate > 655350 || stream.bits < 4 || stream.bits > 32 {
-				return errMediaHeld
+			var e error
+			stream, e = parseFLACStreamInfo(data)
+			if e != nil {
+				return e
 			}
 		case 1:
 			if len(bytes.Trim(data, "\x00")) != 0 {
@@ -191,26 +201,8 @@ func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta)
 				seekIndex++
 			}
 		}
-		for channel := 0; channel < stream.channels; channel++ {
-			bits := stream.bits
-			if h.assignment == 8 && channel == 1 || h.assignment == 9 && channel == 0 || h.assignment == 10 && channel == 1 {
-				bits++
-			}
-			if e = q.subframe(h.block, bits); e != nil {
-				return e
-			}
-		}
-		if q.nbits != 0 {
-			v, e := q.read(int(q.nbits))
-			if e != nil || v != 0 {
-				return errMediaHeld
-			}
-		}
-		if _, e = q.read(16); e != nil || q.crc16 != 0 {
-			return errMediaHeld
-		}
-		if stream.minFrame > 0 && q.frameBytes < stream.minFrame || stream.maxFrame > 0 && q.frameBytes > stream.maxFrame {
-			return errMediaHeld
+		if e = q.frameBody(stream, h); e != nil {
+			return e
 		}
 		total += uint64(h.block)
 		if stream.total != 0 && total > stream.total {
@@ -222,6 +214,32 @@ func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta)
 		return errMediaHeld
 	}
 	return p.validateChapters(total, uint64(stream.rate))
+}
+
+// Shared by the native and Ogg FLAC frame envelope inspectors.
+func (q *flacBits) frameBody(stream flacStreamInfo, h flacFrameHeader) error {
+	for channel := 0; channel < stream.channels; channel++ {
+		bits := stream.bits
+		if h.assignment == 8 && channel == 1 || h.assignment == 9 && channel == 0 || h.assignment == 10 && channel == 1 {
+			bits++
+		}
+		if e := q.subframe(h.block, bits); e != nil {
+			return e
+		}
+	}
+	if q.nbits != 0 {
+		v, e := q.read(int(q.nbits))
+		if e != nil || v != 0 {
+			return errMediaHeld
+		}
+	}
+	if _, e := q.read(16); e != nil || q.crc16 != 0 {
+		return errMediaHeld
+	}
+	if stream.minFrame > 0 && q.frameBytes < stream.minFrame || stream.maxFrame > 0 && q.frameBytes > stream.maxFrame {
+		return errMediaHeld
+	}
+	return nil
 }
 
 var flacCRC8Table = func() [256]byte {
