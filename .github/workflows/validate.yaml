@@ -29,6 +29,26 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
+      - name: Obtain verified Alpine OpenSSL security update hashes
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          # Public package evidence only; no checkout, credentials or host mounts
+          # inside the pinned verification container. Do not install the update
+          # before its independently acquired package hashes are pinned.
+          docker run --rm --entrypoint sh golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf -ec '
+            test "$(cut -d. -f1,2 /etc/alpine-release)" = 3.24
+            for arch in x86_64 aarch64; do
+              mkdir "/tmp/$arch"
+              cd "/tmp/$arch"
+              for package in libcrypto3-3.5.9-r2 libssl3-3.5.9-r2; do
+                wget -q -O "$package.apk" "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/$arch/$package.apk"
+              done
+              apk verify ./*.apk
+              printf "%s\n" "$arch"
+              sha256sum ./*.apk
+            done
+          '
       - name: Verify source and toolchain
         run: |
           git rev-parse HEAD
