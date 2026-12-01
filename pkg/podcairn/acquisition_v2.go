@@ -667,6 +667,9 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 		if e := recoverArtworkIntents(ctx, r); e != nil {
 			return e
 		}
+		if e := recoverCompanionFiles(ctx, r); e != nil {
+			return e
+		}
 		if e := recoverStagingInventory(ctx, r); e != nil {
 			return e
 		}
@@ -912,6 +915,32 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) (result error) 
 					return e
 				}
 				known[name] = id
+			}
+			if e = rows.Err(); e != nil {
+				rows.Close()
+				return e
+			}
+			if e = rows.Close(); e != nil {
+				return e
+			}
+		}
+		if r.catalogue.version >= 8 {
+			rows, e = conn.QueryContext(ctx, `SELECT stage,stage_mount,stage_device,stage_inode FROM companion_file_intents WHERE stage_inode IS NOT NULL LIMIT ?`, maxDirectoryEntries+1)
+			if e != nil {
+				return e
+			}
+			for rows.Next() {
+				var name string
+				var id intentIdentity
+				if e = rows.Scan(&name, &id.mount, &id.device, &id.inode); e != nil {
+					rows.Close()
+					return e
+				}
+				known[name] = id
+				if len(known) > maxDirectoryEntries {
+					rows.Close()
+					return errBudget
+				}
 			}
 			if e = rows.Err(); e != nil {
 				rows.Close()

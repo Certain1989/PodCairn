@@ -93,17 +93,19 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		return finish(f, false, context.Canceled)
 	}
 	d.mu.Lock()
-	if d.proofWorkers >= 2 {
+	if d.stopping || d.proofWorkers >= 2 {
 		delete(d.proofBusy, key)
 		d.mu.Unlock()
 		return false, errRSSProofIncomplete
 	}
 	d.proofWorkers++
+	d.proofDone.Add(1)
 	d.mu.Unlock()
 	releaseWorker := func() {
 		d.mu.Lock()
 		d.proofWorkers--
 		d.mu.Unlock()
+		d.proofDone.Done()
 	}
 	fd, e := unix.FcntlInt(f.file.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	if e != nil {

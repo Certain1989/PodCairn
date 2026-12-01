@@ -18,6 +18,7 @@ type legacyJob struct {
 	id, kind, slug, locator, episode string
 	generation, sourceGeneration     uint64
 	deleteOwned                      int
+	deleteCompanionFiles             int
 	deleteRetire                     bool
 	strictMetadata                   bool
 	verifyCtx                        context.Context
@@ -35,7 +36,7 @@ func (j legacyJob) key() string {
 		return "verify:" + j.slug + ":" + j.episode
 	}
 	if j.kind == "delete" {
-		return fmt.Sprintf("delete:%s:%d:%d:%t", j.slug, j.generation, j.deleteOwned, j.deleteRetire)
+		return fmt.Sprintf("delete:%s:%d:%d:%d:%t", j.slug, j.generation, j.deleteOwned, j.deleteCompanionFiles, j.deleteRetire)
 	}
 	if j.kind == "add" {
 		return fmt.Sprintf("add:%t:%s", j.strictMetadata, j.locator)
@@ -68,15 +69,16 @@ type legacyScheduler struct {
 	serverRetries                      map[string]retryState
 	nativeRetriesLoaded                bool
 	// Owned exclusively by the scheduler goroutine; bounded by subscriptions.
-	mediaReady             map[string]bool
-	mediaAfter             map[string]uint32
-	coverRetries           map[string]retryState
-	mediaRound             int
-	deletionRecoveryCursor string
-	journalRecoveryCursor  string
-	artworkRecoveryCursor  string
-	promotionCursor        string
-	mediaDue               bool
+	mediaReady              map[string]bool
+	mediaAfter              map[string]uint32
+	coverRetries            map[string]retryState
+	mediaRound              int
+	deletionRecoveryCursor  string
+	journalRecoveryCursor   string
+	artworkRecoveryCursor   string
+	companionRecoveryCursor string
+	promotionCursor         string
+	mediaDue                bool
 	// Management readers see only fixed diagnostic categories.
 	mediaState map[string]string
 }
@@ -356,7 +358,7 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
 		defer cancel()
-		if e := beginConfirmedDeletion(ctx, s.app.Roots, job.slug, job.generation, job.deleteOwned, job.deleteRetire); e != nil {
+		if e := beginConfirmedDeletion(ctx, s.app.Roots, job.slug, job.generation, job.deleteOwned, job.deleteRetire, job.deleteCompanionFiles); e != nil {
 			slog.Warn("deletion refused", "reason", failureReason(e), "podcast", publicID(job.slug))
 			s.finish(job, deletionRefusal(e))
 			return

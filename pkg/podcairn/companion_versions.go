@@ -109,9 +109,34 @@ func retainCompanionVersion(ctx context.Context, tx *sql.Tx, a companionAsset, b
 	return id, e
 }
 
-func acceptCompanionNotModified(ctx context.Context, c *catalogue, a companionAsset, p feedControl, resp *http.Response) error {
+func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, resp *http.Response) error {
 	if a.current == "" || a.validators == (FeedValidators{}) || resp.Request == nil || resp.Request.URL == nil || resp.Request.URL.String() != a.locator || resp.Request.Header.Get("If-None-Match") != a.validators.ETag || resp.Request.Header.Get("If-Modified-Since") != a.validators.LastModified || resp.Body.Close() != nil {
 		return errOutboundFetch
+	}
+	c := r.catalogue
+	fileBacked := false
+	var baseline companionFileClaim
+	if c.version >= 8 {
+		v, e := companionClaim(ctx, c, a.podcast, a.current)
+		if e == nil {
+			fileBacked = true
+			baseline = v
+			d, e := protectedDirectory(ctx, r, a.podcast, false)
+			if e != nil {
+				return errAcquisitionHeld
+			}
+			defer d.Close()
+			f, e := inspectIntentFile(d, companionFilename(v.id))
+			if e != nil {
+				return e
+			}
+			defer f.close()
+			if !exactCompanionFile(ctx, f, v.size, v.hash) {
+				return errAcquisitionHeld
+			}
+		} else if !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
 	}
 	return c.write(ctx, func(tx *sql.Tx) error {
 		now, e := loadFeedControl(ctx, tx, a.podcast)
@@ -127,7 +152,7 @@ func acceptCompanionNotModified(ctx context.Context, c *catalogue, a companionAs
 		if e = tx.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=? AND state='retained'`, a.current).Scan(&body, &hash); e != nil {
 			return e
 		}
-		if catalogueDigest(body) != hash {
+		if fileBacked && (hash != baseline.hash || len(body) != 0) || !fileBacked && catalogueDigest(body) != hash {
 			return errAcquisitionHeld
 		}
 		if _, e = tx.ExecContext(ctx, `UPDATE companion_assets SET generation=? WHERE asset_id=? AND generation<?`, a.generation, a.current, a.generation); e != nil {
@@ -172,6 +197,30 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 		})
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return "", e
+		}
+		if e == nil && r.catalogue.version >= 8 && len(body) == 0 {
+			v, ce := companionClaim(ctx, r.catalogue, podcast, id)
+			if ce == nil {
+				d, ce := protectedDirectory(ctx, r, podcast, false)
+				if ce == nil {
+					f, ce := inspectIntentFile(d, companionFilename(id))
+					d.Close()
+					if ce == nil && v.hash == hash && exactCompanionFile(ctx, f, v.size, v.hash) {
+						_, ce = largeArtwork(ctx, f, true)
+						f.close()
+						if ce == nil {
+							return id, nil
+						}
+						if !errors.Is(ce, errCover) {
+							return "", ce
+						}
+					} else {
+						f.close()
+					}
+				}
+			} else if !errors.Is(ce, sql.ErrNoRows) {
+				return "", ce
+			}
 		}
 		if e == nil && catalogueDigest(body) == hash {
 			if _, e = safeCoverBounded(body, maxCompanionBytes); e == nil {

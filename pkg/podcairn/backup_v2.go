@@ -424,6 +424,9 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 		}
 		m.Trees[name] = inv
 	}
+	if e = verifyCompanionInventory(ctx, r.catalogue, m.Trees["media"]); e != nil {
+		return e
+	}
 	a, e := inventoryReservation(m.Trees["config"])
 	if e != nil {
 		return e
@@ -675,6 +678,9 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	if e = r.catalogue.fullIntegrity(ctx); e != nil {
 		return e
 	}
+	if e = verifyCompanionInventory(ctx, r.catalogue, m.Trees["media"]); e != nil {
+		return e
+	}
 	h := sha256.New()
 	if e = exportLogical(ctx, r.catalogue, h); e != nil || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
 		return errCatalogue
@@ -705,6 +711,9 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		}
 		if e == nil && r.catalogue.version >= 4 {
 			_, e = tx.ExecContext(ctx, `UPDATE artwork_intents SET restored=1;UPDATE protected_promotions SET restored=1;DELETE FROM rss_grants;DELETE FROM rss_podcasts;DELETE FROM rss_global`)
+		}
+		if e == nil && r.catalogue.version >= 8 {
+			_, e = tx.ExecContext(ctx, `UPDATE companion_file_intents SET restored=1`)
 		}
 		return e
 	}); e != nil {

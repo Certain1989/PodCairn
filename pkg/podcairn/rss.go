@@ -59,6 +59,9 @@ type rssDigestKey struct {
 
 type rssDelivery struct {
 	ctx             context.Context
+	cancel          context.CancelFunc
+	stopping        bool
+	proofDone       sync.WaitGroup
 	roots           *archiveRoots
 	origin          string
 	requests        chan struct{}
@@ -74,7 +77,18 @@ type rssDelivery struct {
 }
 
 func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rssDelivery {
-	return &rssDelivery{ctx: ctx, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool)}
+	work, cancel := context.WithCancel(ctx)
+	return &rssDelivery{ctx: work, cancel: cancel, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool)}
+}
+
+// Join bounded proof workers before closing archive descriptors. Admission and
+// WaitGroup.Add share the mutex so shutdown cannot race a late worker start.
+func (d *rssDelivery) stopAndWait() {
+	d.mu.Lock()
+	d.stopping = true
+	d.cancel()
+	d.mu.Unlock()
+	d.proofDone.Wait()
 }
 func rssVerifier(salt, secret string) string {
 	return catalogueDigest([]byte("podcairn/archive-read/v1\x00" + salt + "\x00" + secret))

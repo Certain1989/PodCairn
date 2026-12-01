@@ -183,6 +183,8 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 		wireMax = maxFeedSize + 1 + (64 << 10)
 	} else if total == time.Minute {
 		wireMax = maxCompanionBytes + 1 // ancillary wire bound; cover reads retain their smaller cap
+	} else if total == largeCompanionTimeout {
+		wireMax = maxLargeCompanionBytes + 1
 	}
 	var release func(int64)
 	if c.budget != nil {
@@ -197,12 +199,12 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 	req.Host = ""
 	// Construct requests from the URL and purpose, not caller-controlled headers.
 	req.Header = make(http.Header)
-	if total == 60*time.Minute {
+	if total == 60*time.Minute || total == largeCompanionTimeout {
 		req.Header.Set("Accept-Encoding", "identity")
 	}
 	// Only the catalogue caller can supply previously committed direct-scope
 	// validators. checkedRedirect strips them on every redirect.
-	if total == 2*time.Minute || total == time.Minute {
+	if total == 2*time.Minute || total == time.Minute || total == largeCompanionTimeout {
 		if v := boundedValidator(validators.ETag); v != "" {
 			req.Header.Set("If-None-Match", v)
 		}

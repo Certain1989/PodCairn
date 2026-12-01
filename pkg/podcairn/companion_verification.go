@@ -17,6 +17,15 @@ func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string
 		return "", 0, errWriterBusy
 	}
 	defer unlock()
+	if r.catalogue.version >= 8 {
+		v, e := companionClaim(ctx, r.catalogue, podcast, asset)
+		if e == nil {
+			return verifyCompanionFile(ctx, r, v, remaining)
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return "", 0, e
+		}
+	}
 	var body []byte
 	var hash string
 	var size int64
@@ -56,7 +65,7 @@ func companionVerificationRows(ctx context.Context, c *catalogue, podcast, episo
 	}
 	var rows []companionVerificationRow
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rs, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id WHERE a.state='retained' AND (?='' OR a.podcast_id=?) AND (?='' OR a.episode_id=?) AND (?='' OR v.checked_at IS NULL OR julianday(v.checked_at)<julianday(?)) ORDER BY v.checked_at IS NOT NULL,v.checked_at,a.asset_id LIMIT ?`, podcast, podcast, episode, episode, verificationCutoff(olderThan), verificationCutoff(olderThan), maxCompanionVerificationRows+1)
+		rs, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id FROM companion_assets a LEFT JOIN `+companionVerificationSource(c.version)+` v ON v.asset_id=a.asset_id WHERE a.state='retained' AND (?='' OR a.podcast_id=?) AND (?='' OR a.episode_id=?) AND (?='' OR v.checked_at IS NULL OR julianday(v.checked_at)<julianday(?)) ORDER BY v.checked_at IS NOT NULL,v.checked_at,a.asset_id LIMIT ?`, podcast, podcast, episode, episode, verificationCutoff(olderThan), verificationCutoff(olderThan), maxCompanionVerificationRows+1)
 		if e != nil {
 			return e
 		}
@@ -96,7 +105,7 @@ func verifyCompanionPass(ctx context.Context, r *archiveRoots, rows []companionV
 			return observed, damaged, consumed, true, e
 		}
 		observed++
-		if status == "mismatch" {
+		if status != "verified" {
 			damaged++
 		}
 	}
@@ -114,7 +123,7 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 	type work struct{ kind, id string }
 	var rows []work
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=? AND phase='archived' AND (?='' OR episode_id=?) UNION ALL SELECT 'companion',a.asset_id,v.checked_at FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained' AND (?='' OR a.episode_id=?)) ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?`, podcast, episode, episode, podcast, episode, episode, maxVerificationRows+1)
+		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=? AND phase='archived' AND (?='' OR episode_id=?) UNION ALL SELECT 'companion',a.asset_id,v.checked_at FROM companion_assets a LEFT JOIN `+companionVerificationSource(r.catalogue.version)+` v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained' AND (?='' OR a.episode_id=?)) ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?`, podcast, episode, episode, podcast, episode, episode, maxVerificationRows+1)
 		if e != nil {
 			return e
 		}
@@ -156,7 +165,7 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 			status, n, e = verifyCompanion(ctx, r, podcast, v.id, remaining)
 			if e == nil {
 				report.CompanionsObserved++
-				if status == "mismatch" {
+				if status != "verified" {
 					report.CompanionsDamaged++
 				}
 			}
@@ -183,4 +192,11 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 		}
 	}
 	return report, nil
+}
+
+func companionVerificationSource(version int) string {
+	if version >= 8 {
+		return "companion_all_verifications"
+	}
+	return "companion_verifications"
 }

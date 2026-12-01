@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"mime"
 	"net/http"
@@ -373,7 +374,7 @@ func companionSelected(f catalogueFilters, title, description, published string)
 	return !MatchesSkipPattern(CompileSkipPatterns(f.SkipPatterns), title, description) && (f.DownloadAfter == nil || date.IsZero() || !date.Before(*f.DownloadAfter))
 }
 
-// SQLite is the durable private owner of these bounded ancillary originals.
+// The private catalogue owns inline and file-backed ancillary originals.
 // A failed fetch never changes an audio episode's phase or deletes a prior asset.
 func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, podcast string, budget *passBudget) (bool, error) {
 	if r.catalogue.version < 4 {
@@ -384,11 +385,23 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		return false, e
 	}
 	defer release()
+	if r.catalogue.version >= 8 {
+		releaseMedia, err := reserveSharedDisk(r.media, maxLargeCompanionBytes+64<<20)
+		if err != nil {
+			return false, err
+		}
+		defer releaseMedia()
+	}
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
 		return false, errWriterBusy
 	}
 	defer unlock()
+	if r.catalogue.version >= 8 {
+		if e = finishCompanionFile(ctx, r, podcast, nil); e != nil {
+			return false, e
+		}
+	}
 	var a companionAsset
 	var p feedControl
 	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -486,13 +499,17 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	if !validNewLocator(a.locator) {
 		return fail(errOutboundPolicy)
 	}
-	resp, e := fetchAncillaryScoped(ctx, r.catalogue, client, podcast, a.locator, time.Minute, a.validators)
+	timeout, limit := time.Minute, maxCompanionBytes
+	if r.catalogue.version >= 8 {
+		timeout, limit = largeCompanionTimeout, maxLargeCompanionBytes
+	}
+	resp, e := fetchAncillaryScoped(ctx, r.catalogue, client, podcast, a.locator, timeout, a.validators)
 	if e != nil {
 		return fail(safeFetchFailure(e))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotModified && r.catalogue.version >= 6 {
-		if e = acceptCompanionNotModified(ctx, r.catalogue, a, p, resp); e != nil {
+		if e = acceptCompanionNotModified(ctx, r, a, p, resp); e != nil {
 			return fail(e)
 		}
 		return false, nil
@@ -500,16 +517,8 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	if resp.StatusCode != 200 {
 		return fail(upstreamHTTPFailure(resp))
 	}
-	if resp.ContentLength > maxCompanionBytes || resp.Uncompressed || resp.Header.Get("Content-Range") != "" || resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity" {
+	if resp.ContentLength > limit || resp.Uncompressed || resp.Header.Get("Content-Range") != "" || resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity" {
 		return fail(errBodyLimit)
-	}
-	b, e := readBounded(resp.Body, maxCompanionBytes)
-	ce := resp.Body.Close()
-	if e != nil {
-		return fail(e)
-	}
-	if ce != nil || len(b) == 0 || resp.ContentLength >= 0 && int64(len(b)) != resp.ContentLength {
-		return fail(errBodyRead)
 	}
 	effective := a.locator
 	if resp.Request != nil && resp.Request.URL != nil {
@@ -517,6 +526,51 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	}
 	if !validNewLocator(effective) {
 		return fail(errOutboundPolicy)
+	}
+	// Known large responses stream immediately. Unknown lengths use a bounded
+	// prefix to choose the storage class, never an unbounded allocation.
+	var b []byte
+	var large io.Reader
+	if r.catalogue.version >= 8 && resp.ContentLength > maxCompanionBytes {
+		large = resp.Body
+	} else {
+		b, e = io.ReadAll(io.LimitReader(resp.Body, maxCompanionBytes+1))
+		if e != nil {
+			return fail(errBodyRead)
+		}
+		if int64(len(b)) > maxCompanionBytes {
+			if r.catalogue.version < 8 {
+				return fail(errBodyLimit)
+			}
+			large = io.MultiReader(bytes.NewReader(b), resp.Body)
+		}
+	}
+	if large != nil {
+		e = retainLargeCompanion(ctx, r, a, p, effective, large, resp.ContentLength, resp.Body.Close, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil)
+		if e != nil {
+			// Never reinterpret a prepared or uncertain publication as a
+			// failed HTTP refresh. Reconciliation owns that outcome.
+			if ctx.Err() != nil || r.catalogue.recoveryRequired() {
+				return false, e
+			}
+			intent, ie := loadCompanionFileIntent(ctx, r.catalogue, podcast)
+			if ie == nil {
+				if intent.phase != "receiving" {
+					return false, e
+				}
+				if re := finishCompanionFile(ctx, r, podcast, nil); re != nil {
+					return false, errors.Join(e, re)
+				}
+			} else if !errors.Is(ie, sql.ErrNoRows) {
+				return false, errors.Join(e, ie)
+			}
+			return fail(e)
+		}
+		return false, nil
+	}
+	ce := resp.Body.Close()
+	if ce != nil || len(b) == 0 || resp.ContentLength >= 0 && int64(len(b)) != resp.ContentLength {
+		return fail(errBodyRead)
 	}
 	var chapterRefs []chapterReferences
 	switch a.kind {
@@ -691,6 +745,51 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 	return nil, "", errMediaHeld
 }
 func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, r *http.Request, podcast, id string, unlock func()) {
+	if d.roots.catalogue.version >= 8 {
+		_, e := companionClaim(ctx, d.roots.catalogue, podcast, id)
+		if e == nil {
+			v, e := openCompanionFilePresentation(ctx, d.roots, podcast, id, nil)
+			unlock()
+			if e != nil {
+				http.NotFound(w, r)
+				return
+			}
+			defer v.f.close()
+			proofCtx, stop := context.WithTimeout(ctx, 25*time.Second)
+			data, typ, e := d.qualifyCompanionFile(proofCtx, v)
+			stop()
+			if e != nil {
+				if errors.Is(e, errMediaHeld) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, errCover) {
+					http.NotFound(w, r)
+				} else {
+					http.Error(w, "archive unavailable", 503)
+				}
+				return
+			}
+			w.Header().Set("Content-Type", typ)
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			tag := v.hash
+			if data != nil {
+				tag = catalogueDigest(data)
+			}
+			w.Header().Set("ETag", `"`+tag+`"`)
+			sw := &rssStreamWriter{ResponseWriter: w, controller: http.NewResponseController(w), ctx: ctx}
+			if sw.deadline() != nil {
+				return
+			}
+			if data != nil {
+				http.ServeContent(sw, r, "asset", time.Time{}, bytes.NewReader(data))
+			} else {
+				http.ServeContent(sw, r, "asset", time.Time{}, v.f.file)
+			}
+			return
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			unlock()
+			http.NotFound(w, r)
+			return
+		}
+	}
 	b, m, e := companionContent(ctx, d.roots, podcast, id, d.origin+"/archive/"+podcast)
 	unlock()
 	if e != nil {

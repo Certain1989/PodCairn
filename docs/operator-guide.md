@@ -277,10 +277,17 @@ encryption, external media references and malformed or truncated audio remain
 outside this path. FFmpeg and FFprobe are test tools, not runtime dependencies.
 
 Publisher-declared artwork, chapter JSON, inline Podlove Simple Chapters, chapter images, transcripts and notes
-are retained with hashes in the private SQLite catalogue (up to 10 MiB per asset,
-256 explicit chapter/transcript declarations per episode, 10,000 chapter entries
-per document). These per-input limits do not impose a lifetime companion identity
-quota. Duplicate chapter/transcript declarations are counted once. A single RSS response has a 50,000 eligible asset reference working-set
+are retained with immutable digest evidence. Small originals and inline material
+(up to 10 MiB per asset) use the private SQLite catalogue. Larger UTF-8
+transcripts, chapter JSON and bounded JPEG/PNG originals use ordinary files in
+`.podcairn-private/owned-<podcast>/`, with identity, size and digest claims in
+SQLite. Acquisition is streamed with a 256 MiB transfer bound and a ten-minute
+request deadline; chapter JSON is parsed one bounded member at a time (10 MiB
+per member, 10,000 entries). The raster dimension/pixel and JPEG derivative
+limits are unchanged. Other large formats remain unqualified rather than
+silently dropping content. There are at most 256 explicit chapter/transcript
+declarations per episode. These per-input limits do not impose a lifetime
+companion identity quota. Duplicate chapter/transcript declarations are counted once. A single RSS response has a 50,000 eligible asset reference working-set
 limit; ineligible rows and older single-valued notes, chapters and artwork do not consume it. Older candidates remain available as fallback. If that delivery limit is
 exceeded, RSS reports incomplete qualification, not a truncated feed. Pending
 companion work retries separately
@@ -302,8 +309,20 @@ or structurally unqualified before publication. Authentication failures,
 throttling and explicit retry deadlines do not trigger fallback. Ambiguous
 alternatives remain unresolved rather than selecting a different edition
 arbitrarily; successful alternatives have private repair provenance.
-Both archive mounts are required for
-complete backup and restore, including these companion originals.
+Large plain-text transcripts can be streamed through qualified authenticated
+asset links, including byte ranges, after a bounded content and digest check.
+Large JPEG/PNG artwork can receive a bounded metadata-free JPEG derivative.
+Large structured transcripts and chapter JSON remain private when consumer
+transformation cannot be qualified; their original bytes and explicitly declared
+chapter-image associations remain owned. No raw image or unsafe text is served.
+File-backed acquisition journals record scratch identity before receiving bytes,
+prepare the exact digest before no-replace publication, and reconcile only
+provably owned files on restart. Unknown occupants remain untouched. Both
+archive mounts are required for complete backup and restore; backup and restore
+check file-backed claims against the media manifest. Copied in-flight companion
+journals remain held. Whole-archive deletion explicitly confirms the number of
+file-backed companions as well as episodes, with the original identity/digest
+checks. Empty-only removal never discards protected material.
 
 An HTTP declaration or filename alone never qualifies media. Complete identity-encoded
 responses with recognized aliases or generic MIME are inspected; contradictory
@@ -532,7 +551,7 @@ The catalogue schema is checked against the exact embedded schema at open and
 restore. Provision only a fresh archive for this schema; earlier incompatible
 provisional schemas are refused rather than automatically converted.
 
-Manual and scheduled verification also check retained companion originals, including those belonging to episodes whose audio has not been acquired. They share the existing byte and observation budgets. A mismatch degrades completeness status and excludes the asset from private RSS, without replacing its recorded digest. Exact restoration followed by successful verification clears the mismatch. Oldest-first manual verification and alternating scheduled priority prevent either kind of material from permanently monopolizing a pass.
+Manual and scheduled verification also check retained companion originals, including those belonging to episodes whose audio has not been acquired. They share the existing byte and observation budgets. Missing, unreadable or mismatched file-backed material and BLOB mismatches degrade completeness status and exclude the asset from private RSS, without replacing its recorded digest. Exact restoration followed by successful verification clears the mismatch. Oldest-first manual verification and alternating scheduled priority prevent either kind of material from permanently monopolizing a pass.
 
 ### Controlled repair
 
@@ -710,13 +729,13 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue version 6. Normal startup automatically upgrades
-an existing, valid version 2, 3, 4 or 5 catalogue in sequential steps under both exclusive archive locks,
+Fresh archives use catalogue version 8. Normal startup automatically upgrades
+an existing, valid version 2 through 7 catalogue in sequential steps under both exclusive archive locks,
 before scheduling or opening the management listener. A consistent, byte-for-byte
 verified version 2 database backup is retained in the private config directory
 at `backups/catalogue-v2-to-v3/podcairn.sqlite` and a verified version 3
-copy at `backups/catalogue-v3-to-v4/podcairn.sqlite`, plus a verified version 4 copy at `backups/catalogue-v4-to-v5/podcairn.sqlite` and a verified version 5 copy at `backups/catalogue-v5-to-v6/podcairn.sqlite` (0600; directories 0700).
-The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged. Version 6 separates external declarations from immutable retained versions, preserving all old asset IDs and bytes. Version 7 adds scoped companion-overflow evidence; older unscoped evidence is retained.
+copy at `backups/catalogue-v3-to-v4/podcairn.sqlite`, plus a verified version 4 copy at `backups/catalogue-v4-to-v5/podcairn.sqlite` and verified copies for every subsequent step (for example `backups/catalogue-v7-to-v8/podcairn.sqlite`; 0600; directories 0700).
+The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged. Version 6 separates external declarations from immutable retained versions, preserving all old asset IDs and bytes. Version 7 adds scoped companion-overflow evidence; older unscoped evidence is retained. Version 8 adds file-backed originals, their journal and independent file observations without rewriting existing BLOBs or their hashes.
 Each schema change runs in a transaction; all preexisting rows are compared
 by canonical row-stream digest before adding any necessary reconciliation
 holds, and the resulting catalogue is validated before service startup. No

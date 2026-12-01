@@ -466,6 +466,9 @@ func (s *legacyScheduler) startPollV2() *nativePollPass {
 	s.retryArtworkIntent(ctx)
 	cancel()
 	ctx, cancel = context.WithTimeout(s.ctx, verificationTimeout)
+	s.retryCompanionFileIntent(ctx)
+	cancel()
+	ctx, cancel = context.WithTimeout(s.ctx, verificationTimeout)
 	s.retryProtectedPromotion(ctx)
 	cancel()
 	if e := recoverStagingInventory(s.ctx, r); e != nil {

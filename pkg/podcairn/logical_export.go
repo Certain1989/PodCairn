@@ -32,6 +32,9 @@ func catalogueLogicalTables(version int) []string {
 	if version >= 7 {
 		tables = append(tables, "companion_overflow")
 	}
+	if version >= 8 {
+		tables = append(tables, "companion_files", "companion_file_intents", "companion_file_observations")
+	}
 	return tables
 }
 

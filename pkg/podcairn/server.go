@@ -168,6 +168,7 @@ func run(cfg Config, initIfEmpty bool) error {
 	var listener net.Listener
 	if gate != nil {
 		app.rss = newRSSDelivery(ctx, root, cfg.PublicOrigin)
+		defer app.rss.stopAndWait()
 		gate.rss = app.rss
 		listener, err = net.Listen("tcp", cfg.ListenAddr)
 		if err != nil {

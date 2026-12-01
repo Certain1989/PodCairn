@@ -1,7 +1,7 @@
 {{define "integrity"}}
 <div class="archive-integrity">
-  <p><strong>{{.Health}}</strong> · {{.Owned}} owned{{if .Protected}} ({{.Protected}} protected; not distributed){{end}} / {{.Eligible}} eligible of {{.Total}} catalogue episodes{{if eq .Eligible 0}} (no eligible episodes){{end}}{{if ne .SelectionSkipped .Skipped}} · {{.SelectionSkipped}} excluded by selection{{end}}{{if or .CompanionRetained .CompanionIncomplete}} · {{.CompanionRetained}} companion materials retained, {{.CompanionIncomplete}} incomplete{{end}}</p>
-  {{if .CompanionRetained}}<p>Companion integrity: Verified {{.CompanionVerified}} · Unchecked {{.CompanionUnchecked}} · Stale {{.CompanionStale}} · Damaged {{.CompanionDamaged}}</p>{{end}}
+  <p><strong>{{.Health}}</strong> · {{.Owned}} owned{{if .Protected}} ({{.Protected}} protected; not distributed){{end}} / {{.Eligible}} eligible of {{.Total}} catalogue episodes{{if eq .Eligible 0}} (no eligible episodes){{end}}{{if ne .SelectionSkipped .Skipped}} · {{.SelectionSkipped}} excluded by selection{{end}}{{if or .CompanionRetained .CompanionIncomplete}} · {{.CompanionRetained}} companion materials retained{{if .CompanionFiles}} ({{.CompanionFiles}} file-backed){{end}}, {{.CompanionIncomplete}} incomplete{{end}}</p>
+  {{if .CompanionRetained}}<p>Companion integrity: Verified {{.CompanionVerified}} · Unchecked {{.CompanionUnchecked}} · Stale {{.CompanionStale}} · Damaged, missing or unreadable {{.CompanionDamaged}}</p>{{end}}
   <div class="archive-counts">
     <span>Verified <strong>{{.Verified}}</strong></span><span>Pending <strong>{{.Pending}}</strong></span>
     <span>Missing <strong>{{.Missing}}</strong></span><span>Damaged <strong>{{.Damaged}}</strong></span>

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,7 +42,10 @@ var catalogueMigrationV6 string
 //go:embed catalogue_v7.sql
 var catalogueMigrationV7 string
 
-const catalogueVersion = 7
+//go:embed catalogue_v8.sql
+var catalogueMigrationV8 string
+
+const catalogueVersion = 8
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
@@ -244,6 +248,9 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 		}
 		if err == nil && version >= 7 {
 			_, err = tx.ExecContext(ctx, catalogueMigrationV7)
+		}
+		if err == nil && version >= 8 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV8)
 		}
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
@@ -454,7 +461,7 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 			`SELECT EXISTS(SELECT 1 FROM artwork_evidence a JOIN path_claims p ON p.podcast_id=a.podcast_id AND p.claim_key=a.claim_key WHERE p.reason!='sidecar' OR p.exact_name!='cover.jpg')`,
 			`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE p.held_reason='deletion-in-progress' AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id))`,
 			`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE p.generation!=d.generation OR p.paused!=1 OR coalesce(json_extract(p.filters,'$.retired'),0)!=1 OR p.held_reason IS NOT 'deletion-in-progress' OR EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id))`,
-			`SELECT EXISTS(SELECT 1 FROM deletion_files f LEFT JOIN path_claims p ON p.podcast_id=f.podcast_id AND p.claim_key=f.claim_key LEFT JOIN episodes e ON e.episode_id=f.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=f.podcast_id AND a.claim_key=f.claim_key WHERE p.claim_key IS NULL OR p.exact_name!=f.exact_name OR p.episode_id IS NOT f.episode_id OR (f.episode_id IS NOT NULL AND (p.reason!='owned' OR e.phase!='archived' OR e.final_sha256 IS NOT f.sha256 OR e.final_size IS NOT f.size)) OR (f.episode_id IS NULL AND (p.reason!='sidecar' OR a.sha256 IS NOT f.sha256 OR a.size IS NOT f.size)))`,
+			deletionClaimInvariant(version),
 			`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN path_claims p ON p.podcast_id=d.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.claim_key=p.claim_key))`,
 			`SELECT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.phase='catalogue' AND EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.phase!='removed'))`,
 		)
@@ -485,6 +492,9 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 	}
 	if version >= 7 {
 		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_overflow o JOIN episodes e ON e.episode_id=o.episode_id JOIN podcasts p ON p.podcast_id=o.podcast_id WHERE e.podcast_id!=o.podcast_id OR o.source_generation>p.source_generation)`)
+	}
+	if version >= 8 {
+		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN deletion_intents d ON d.podcast_id=a.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files df WHERE df.podcast_id=d.podcast_id AND df.exact_name='companion-'||a.asset_id||'.asset') OR NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.state!='retained' OR length(a.body)!=0 OR EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=f.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE a.state='retained' AND length(a.body)=0 AND a.sha256!='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.podcast_id!=i.podcast_id OR EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=i.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_observations v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE julianday(v.checked_at) IS NULL OR (v.status='verified' AND v.observed_sha256 IS NOT a.sha256))`)
 	}
 	for _, query := range checks {
 		var bad bool
@@ -557,6 +567,11 @@ func expectedSchemaDigest(ctx context.Context, version int) (string, error) {
 			return "", errCatalogue
 		}
 	}
+	if version >= 8 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV8); err != nil {
+			return "", errCatalogue
+		}
+	}
 	return schemaDigest(ctx, db)
 }
 
@@ -601,7 +616,11 @@ func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID 
 		return err
 	}
 	if full && version >= 4 {
-		rows, e := conn.QueryContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE state='retained'`)
+		query := `SELECT body,sha256 FROM companion_assets WHERE state='retained'`
+		if version >= 8 {
+			query += ` AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=companion_assets.asset_id)`
+		}
+		rows, e := conn.QueryContext(ctx, query)
 		if e != nil {
 			return e
 		}
@@ -639,4 +658,13 @@ func catalogueDigest(b []byte) string { h := sha256.Sum256(b); return fmt.Sprint
 // Full offline recovery integrity check, including indexes and constraints.
 func (c *catalogue) fullIntegrity(ctx context.Context) error {
 	return c.read(ctx, func(conn *sql.Conn) error { return validateCatalogueQuery(ctx, conn, c.archiveID, false, true) })
+}
+
+func deletionClaimInvariant(version int) string {
+	query := `SELECT EXISTS(SELECT 1 FROM deletion_files f LEFT JOIN path_claims p ON p.podcast_id=f.podcast_id AND p.claim_key=f.claim_key LEFT JOIN episodes e ON e.episode_id=f.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=f.podcast_id AND a.claim_key=f.claim_key WHERE p.claim_key IS NULL OR p.exact_name!=f.exact_name OR p.episode_id IS NOT f.episode_id OR (f.episode_id IS NOT NULL AND (p.reason!='owned' OR e.phase!='archived' OR e.final_sha256 IS NOT f.sha256 OR e.final_size IS NOT f.size)) OR (f.episode_id IS NULL AND (p.reason!='sidecar' OR a.sha256 IS NOT f.sha256 OR a.size IS NOT f.size)))`
+	if version < 8 {
+		return query
+	}
+	query = strings.Replace(query, " WHERE p.claim_key IS NULL OR", " WHERE NOT EXISTS(SELECT 1 FROM companion_files cf JOIN companion_assets ca ON ca.asset_id=cf.asset_id WHERE ca.podcast_id=f.podcast_id AND f.exact_name='companion-'||ca.asset_id||'.asset' AND f.claim_key=f.exact_name AND f.episode_id IS NULL AND f.sha256=ca.sha256 AND f.size=cf.size) AND (p.claim_key IS NULL OR", 1)
+	return query + ")"
 }

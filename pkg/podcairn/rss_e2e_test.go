@@ -27,9 +27,10 @@ import (
 type rssTestCredential struct{ user, secret string }
 
 type rssTestGateway struct {
-	server *httptest.Server
-	cookie *http.Cookie
-	csrf   string
+	server   *httptest.Server
+	cookie   *http.Cookie
+	csrf     string
+	delivery *rssDelivery
 }
 
 // Real TLS, not an asserted X-Forwarded-Proto header. The fixture trusts
@@ -54,10 +55,10 @@ func newRSSNativeTLSConfigured(t *testing.T, r *archiveRoots, configure func(*ht
 		configure(s, app)
 	}
 	s.StartTLS()
-	t.Cleanup(s.Close)
+	t.Cleanup(func() { s.Close(); app.rss.stopAndWait() })
 	cookie, token, e := g.newSession(netip.MustParseAddr("127.0.0.1"), time.Now())
 	catMust(t, e)
-	return &rssTestGateway{s, cookie, token}
+	return &rssTestGateway{s, cookie, token, app.rss}
 }
 
 func (g *rssTestGateway) exchange(t *testing.T, method, path string, cred rssTestCredential, headers http.Header, form url.Values) (int, http.Header, []byte) {

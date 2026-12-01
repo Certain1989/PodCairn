@@ -13,7 +13,7 @@ const verificationFreshness = 7 * 24 * time.Hour
 type archiveStatus struct {
 	Total, Owned, Eligible, SelectionSkipped, Verified, Unchecked, Stale, Pending, Missing, Damaged, Unreadable, Ambiguous, Held, Skipped int
 	Preview, RepairPending, CleanupPending, IntentHeld, Conflicts, UnknownPaths, Protected, CompanionRetained, CompanionIncomplete        int
-	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged                                                               int
+	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged, CompanionFiles                                               int
 	Bytes                                                                                                                                 int64
 	LastVerification                                                                                                                      time.Time
 	Health                                                                                                                                string
@@ -127,8 +127,16 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 			}
 			a.CompanionIncomplete += omitted
 		}
+		if version >= 8 {
+			var pending int
+			if e = conn.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=?1),(SELECT count(*) FROM companion_file_intents WHERE podcast_id=?1)`, id).Scan(&a.CompanionFiles, &pending); e != nil {
+				return a, e
+			}
+			a.CompanionIncomplete += pending
+			a.IntentHeld += pending
+		}
 		if version >= 5 {
-			if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(v.status='mismatch'),0),coalesce(sum(v.asset_id IS NULL),0),coalesce(sum(v.status='verified' AND (julianday(v.checked_at)<julianday(?) OR julianday(v.checked_at)>julianday(?))),0),coalesce(sum(v.status='verified' AND julianday(v.checked_at)>=julianday(?) AND julianday(v.checked_at)<=julianday(?)),0) FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained'`, cutoff, until, cutoff, until, id).Scan(&a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified); e != nil {
+			if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(v.status!='verified'),0),coalesce(sum(v.asset_id IS NULL),0),coalesce(sum(v.status='verified' AND (julianday(v.checked_at)<julianday(?) OR julianday(v.checked_at)>julianday(?))),0),coalesce(sum(v.status='verified' AND julianday(v.checked_at)>=julianday(?) AND julianday(v.checked_at)<=julianday(?)),0) FROM companion_assets a LEFT JOIN `+companionVerificationSource(version)+` v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained'`, cutoff, until, cutoff, until, id).Scan(&a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified); e != nil {
 				return a, e
 			}
 			a.CompanionIncomplete += a.CompanionDamaged

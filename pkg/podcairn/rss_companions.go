@@ -14,7 +14,7 @@ type companionRSSRef struct {
 	id, kind, language, hash string
 	generation               int64
 	priority                 int
-	preferred, damaged       bool
+	preferred, damaged, file bool
 	transcriptRoot           string
 }
 
@@ -25,7 +25,11 @@ func companionIntegritySQL(version int, alias string) string {
 	if version < 5 {
 		return "1"
 	}
-	return "NOT EXISTS(SELECT 1 FROM companion_verifications cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status='mismatch')"
+	base := "NOT EXISTS(SELECT 1 FROM companion_verifications cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status!='verified')"
+	if version >= 8 {
+		base += " AND NOT EXISTS(SELECT 1 FROM companion_file_observations cv WHERE cv.asset_id=" + alias + ".asset_id AND cv.status!='verified')"
+	}
+	return base
 }
 
 // One bounded catalogue pass, not one query per episode of an entire history.
@@ -63,7 +67,7 @@ func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (ma
 ), selected AS (
  SELECT a.episode_id,a.asset_id,a.kind,a.language,a.sha256,a.generation,a.mime FROM singles s JOIN companion_assets a ON a.asset_id=s.id
  UNION ALL SELECT a.episode_id,a.asset_id,a.kind,a.language,a.sha256,a.generation,a.mime FROM eligible e JOIN companion_assets a ON a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind='transcript' AND a.state='retained' AND `+transcripts+`
-) SELECT coalesce(a.episode_id,'') AS episode,a.asset_id,a.kind,a.language,a.sha256,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,`+preferredCompanionSQL(c.version, "a")+`,NOT (`+companionIntegritySQL(c.version, "a")+`) FROM selected a ORDER BY episode,generation DESC,priority,asset_id LIMIT ?2`, podcast, maxRSSCompanionRefs+1)
+) SELECT coalesce(a.episode_id,'') AS episode,a.asset_id,a.kind,a.language,a.sha256,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,`+preferredCompanionSQL(c.version, "a")+`,NOT (`+companionIntegritySQL(c.version, "a")+`),`+companionFileFlag(c.version, "a")+` FROM selected a ORDER BY episode,generation DESC,priority,asset_id LIMIT ?2`, podcast, maxRSSCompanionRefs+1)
 		if e != nil {
 			return e
 		}
@@ -72,7 +76,7 @@ func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (ma
 		for rows.Next() {
 			var episode string
 			var v companionRSSRef
-			if e = rows.Scan(&episode, &v.id, &v.kind, &v.language, &v.hash, &v.generation, &v.priority, &v.preferred, &v.damaged); e != nil {
+			if e = rows.Scan(&episode, &v.id, &v.kind, &v.language, &v.hash, &v.generation, &v.priority, &v.preferred, &v.damaged, &v.file); e != nil {
 				return e
 			}
 			n++
@@ -95,12 +99,12 @@ func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (ma
 func nextCompanionRSSRef(ctx context.Context, c *catalogue, podcast, episode string, prev companionRSSRef) (companionRSSRef, error) {
 	var v companionRSSRef
 	e := c.read(ctx, func(q *sql.Conn) error {
-		base := `SELECT a.asset_id,a.kind,a.language,a.sha256,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL(c.version, "a") + ` FROM companion_assets a WHERE a.podcast_id=?1 AND a.episode_id IS ?2 AND a.kind=?3 AND a.state='retained' AND ` + companionIntegritySQL(c.version, "a")
+		base := `SELECT a.asset_id,a.kind,a.language,a.sha256,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL(c.version, "a") + `,` + companionFileFlag(c.version, "a") + ` FROM companion_assets a WHERE a.podcast_id=?1 AND a.episode_id IS ?2 AND a.kind=?3 AND a.state='retained' AND ` + companionIntegritySQL(c.version, "a")
 		keyset := ` AND (a.generation<?4 OR (a.generation=?4 AND (CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END>?5 OR (CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END=?5 AND a.asset_id>?6))))`
 		order := ` ORDER BY a.generation DESC,priority,a.asset_id LIMIT 1`
 		args := []any{podcast, dbText(episode), prev.kind, prev.generation, prev.priority, prev.id}
 		seek := func(query string, params ...any) error {
-			return q.QueryRowContext(ctx, query+order, params...).Scan(&v.id, &v.kind, &v.language, &v.hash, &v.generation, &v.priority, &v.preferred)
+			return q.QueryRowContext(ctx, query+order, params...).Scan(&v.id, &v.kind, &v.language, &v.hash, &v.generation, &v.priority, &v.preferred, &v.file)
 		}
 		if c.version < 6 || prev.kind == "notes" {
 			return seek(base+keyset, args...)
@@ -150,7 +154,19 @@ const rssNotePreviewBytes = 512
 const rssCompanionProofLimit = 2 * maxRSSCompanionRefs
 
 func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, a companionRSSRef, meta *PodcastMeta, contextKey string) (companionProof, error) {
-	key := companionProofKey{a.id, a.hash, contextKey}
+	physicalKey := ""
+	if a.file {
+		v, e := openCompanionFilePresentation(ctx, d.roots, podcast, a.id, meta)
+		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) {
+			return companionProof{}, nil
+		}
+		if e != nil {
+			return companionProof{}, e
+		}
+		physicalKey = v.key
+		v.f.close()
+	}
+	key := companionProofKey{a.id, a.hash, contextKey + "\x00" + physicalKey}
 	zero := companionProof{key: key}
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
@@ -179,6 +195,24 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	d.mu.Unlock()
 	qualify := func(work context.Context) (companionProof, error) {
 		p := zero
+		if a.file {
+			v, e := openCompanionFilePresentation(work, d.roots, podcast, a.id, meta)
+			if e == nil {
+				defer v.f.close()
+				if v.key != physicalKey {
+					return p, errRSSProofIncomplete
+				}
+				_, p.mime, e = d.qualifyCompanionFile(work, v)
+			}
+			if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) {
+				return p, nil
+			}
+			if e != nil {
+				return p, e
+			}
+			p.allowed = true
+			return p, nil
+		}
 		b, m, e := companionContent(work, d.roots, podcast, a.id, base, meta)
 		if work.Err() != nil {
 			return p, work.Err()
@@ -229,14 +263,16 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		return finish(zero, d.ctx.Err())
 	}
 	d.mu.Lock()
-	if c.workers >= 2 {
+	if d.stopping || c.workers >= 2 {
 		delete(c.busy, key)
 		d.mu.Unlock()
 		return zero, errRSSProofIncomplete
 	}
 	c.workers++
+	d.proofDone.Add(1)
 	d.mu.Unlock()
 	go func() {
+		defer d.proofDone.Done()
 		defer func() { d.mu.Lock(); c.workers--; d.mu.Unlock() }()
 		work, cancel := context.WithTimeout(d.ctx, 2*time.Minute)
 		defer cancel()
