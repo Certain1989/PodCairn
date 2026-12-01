@@ -99,6 +99,29 @@ def manifest_shape(manifest, attestation=False):
             "unexpected manifest")
 
 
+def provenance_difference(actual, expected, path="statement"):
+    """Report only expected field paths, never untrusted metadata values or keys."""
+    if type(actual) is not type(expected):
+        return path + " (type)"
+    if isinstance(expected, dict):
+        if actual.keys() != expected.keys():
+            return path + " (object shape)"
+        for key in expected:
+            difference = provenance_difference(actual[key], expected[key], path + "." + key)
+            if difference:
+                return difference
+    elif isinstance(expected, list):
+        if len(actual) != len(expected):
+            return path + " (list length)"
+        for i, (a, e) in enumerate(zip(actual, expected, strict=True)):
+            difference = provenance_difference(a, e, path + f"[{i}]")
+            if difference:
+                return difference
+    elif actual != expected:
+        return path + " (value)"
+    return None
+
+
 def provenance(stmt, subject, arch, revision, origin):
     # Exact schema of the pinned BuildKit minimal provenance, not a denylist.
     meta = stmt["predicate"]["runDetails"]["metadata"]
@@ -144,8 +167,9 @@ def provenance(stmt, subject, arch, revision, origin):
         },
     }
     # Canonical JSON equality distinguishes bools from integers.
-    require(json.dumps(stmt, sort_keys=True) == json.dumps(expected, sort_keys=True),
-            "unexpected provenance metadata")
+    if json.dumps(stmt, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise ValueError("unexpected provenance metadata: " +
+                         (provenance_difference(stmt, expected) or "canonical encoding"))
 
 
 def runtime_config(config, arch, revision, version):

@@ -297,6 +297,7 @@ jobs:
           version=$(cat pkg/podcairn/VERSION)
           [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           test -z "$(git status --porcelain --untracked-files=all --ignored)"
+          export PYTHONDONTWRITEBYTECODE=1
           python3 -B tools/test-inspect-oci.py
           python3 -B tools/test-build-context.py
           python3 -B tools/test-publish-oci.py
@@ -306,6 +307,7 @@ jobs:
           python3 -B tools/test-trivy-report.py
           python3 -B tools/test-trivy-evidence.py
           python3 -B tools/test-release-sbom.py
+          test -z "$(git status --porcelain --untracked-files=all --ignored)"
           test "$(skopeo --version)" = "skopeo version 1.13.3"
           # A clean context must include the embedded version, not ignored local files.
           grep -Fx "!pkg/podcairn/VERSION" .dockerignore

@@ -52,7 +52,7 @@ if tool == "python3":
             raise AssertionError(args)
     elif args[0:2] == ["-B", "tools/release-scan-evidence.py"]:
         import subprocess
-        sys.exit(subprocess.run([sys.executable, os.environ["MOCK_CHECKER"], *args[2:]]).returncode)
+        sys.exit(subprocess.run([sys.executable, "-B", os.environ["MOCK_CHECKER"], *args[2:]]).returncode)
     elif args[0:2] in (["-B", "tools/compare-layout.py"], ["-B", "tools/release-sbom.py"]):
         pass
     else:
