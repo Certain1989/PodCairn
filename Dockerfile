@@ -1,5 +1,7 @@
 # Compile on the build platform, targeting the requested runtime platform.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder-base
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS runtime-identity
+
+FROM runtime-identity AS builder-base
 COPY tools/patch-builder.sh tools/builder-apks.lock /tmp/
 RUN sh /tmp/patch-builder.sh fetch
 RUN --network=none sh /tmp/patch-builder.sh install && rm /tmp/patch-builder.sh /tmp/builder-apks.lock
@@ -19,7 +21,7 @@ RUN --network=none CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOPROXY=o
 
 FROM scratch
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-COPY --from=builder /etc/passwd /etc/passwd
+COPY --from=runtime-identity /etc/passwd /etc/passwd
 COPY --from=builder /podcairn /podcairn
 COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/
 USER nobody

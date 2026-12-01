@@ -153,11 +153,12 @@ class GoDatabase(unittest.TestCase):
                 "archive_sha256": archive, "binary_sha256": binary, "run_id": "123", "run_attempt": "1",
                 "go_db_modified": OLD, "go_db_retrieved": current, "go_db_source": db.SOURCE,
                 "go_db_sha256": "e" * 64, "go_scan_completed": current, "scan_completed": current,
-                "trivy_db_updated": current, "go_scanner": db.SCANNER, "image_scanner": "v0.76.2"}
+                "trivy": {"updated": current, "downloaded": current, "next_update": db.stamp(now + dt.timedelta(days=1)),
+                          "source": evidence.trivy_evidence.SOURCE, **{key: "a" * 64 for key in ("sha256", "metadata_sha256", *evidence.trivy_evidence.REPORT_KEYS)}}, "go_scanner": db.SCANNER, "image_scanner": "v0.76.2"}
         evidence.validate(item, "amd64", revision, index, archive, binary)
         for field, value in (("go_db_retrieved", stale), ("go_scan_completed", future),
                              ("go_db_modified", future), ("go_db_sha256", "wrong"),
-                             ("go_db_source", "https://example.invalid"), ("trivy_db_updated", stale),
+                             ("go_db_source", "https://example.invalid"), ("trivy", dict(item["trivy"], updated=stale)),
                              ("scan_completed", stale), ("binary_sha256", "0" * 64)):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 evidence.validate(dict(item, **{field: value}), "amd64", revision, index, archive, binary)

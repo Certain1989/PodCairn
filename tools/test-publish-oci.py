@@ -179,7 +179,9 @@ class Publisher(unittest.TestCase):
                            "binary_sha256": "3" * 64, "run_id": "123", "run_attempt": "1",
                            "go_db_modified": "2020-01-01T00:00:00Z", "go_db_retrieved": stamp,
                            "go_db_source": "https://vuln.go.dev/vulndb.zip", "go_db_sha256": "a" * 64,
-                           "go_scan_completed": stamp, "scan_completed": stamp, "trivy_db_updated": stamp,
+                           "go_scan_completed": stamp, "scan_completed": stamp,
+                           "trivy": {"updated": stamp, "downloaded": stamp, "next_update": (dt.datetime.fromisoformat(stamp)+dt.timedelta(days=1)).isoformat().replace("+00:00", "Z"),
+                                     "source": "mirror.gcr.io/aquasec/trivy-db:2", **{key: "a" * 64 for key in ("sha256", "metadata_sha256", "runtime_report_sha256", "builder_report_sha256")}},
                            "go_scanner": "v1.10.0", "image_scanner": "v0.76.2"}
                 if arch == "arm64" and scenario == "receipt":
                     receipt["binary_sha256"] = "4" * 64

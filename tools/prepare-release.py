@@ -77,9 +77,13 @@ def validate_run(r, revision, run, attempt):
             and r["status"] == "completed" and r["conclusion"] == "success", "unqualified validation run")
 
 
-def validate_jobs(payload):
+def validate_jobs(payload, revision, run, attempt):
     jobs = payload["jobs"]
     require(payload["total_count"] == len(jobs) and len(jobs) <= 100, "incomplete job inventory")
+    require(all(j.get("run_id") == int(run) and j.get("run_attempt") == int(attempt)
+                and j.get("head_sha") == revision and type(j.get("id")) is int
+                and j["id"] > 0 for j in jobs), "job origin does not match approved run attempt")
+    require(len({j["id"] for j in jobs}) == len(jobs), "duplicate job identity")
     names = [j["name"] for j in jobs]
     require(len(names) == len(set(names)) and JOBS <= set(names), "missing or duplicate qualification job; use a fresh complete Validate dispatch")
     require({name for name in names if name.startswith("race (")} == RACE_JOBS,
@@ -88,9 +92,11 @@ def validate_jobs(payload):
                 for j in jobs if j["name"] in JOBS), "required qualification job not successful")
 
 
-def select_artifacts(payload, revision, attempt):
+def select_artifacts(payload, revision, run, attempt):
     records = payload["artifacts"]
     require(payload["total_count"] == len(records) and len(records) <= 100, "incomplete artifact inventory")
+    require(all(type(a.get("id")) is int and a["id"] > 0 for a in records)
+            and len({a["id"] for a in records}) == len(records), "invalid or duplicate artifact identity")
     names = {f"candidate-oci-{revision}-{attempt}": ("podcairn.oci.tar", LIMIT),
              **{f"scan-evidence-{arch}-{revision}-{attempt}": (f"{arch}.json", 16384)
                 for arch in ("amd64", "arm64")},
@@ -101,6 +107,11 @@ def select_artifacts(payload, revision, attempt):
         matches = [a for a in records if a["name"] == name]
         require(len(matches) == 1, "missing or ambiguous release artifact")
         a = matches[0]
+        origin = a.get("workflow_run")
+        require(type(origin) is dict and origin.get("id") == int(run)
+                and origin.get("repository_id") == REPO_ID and origin.get("head_repository_id") == REPO_ID
+                and origin.get("head_branch") == "main" and origin.get("head_sha") == revision,
+                "artifact origin does not match approved validation run")
         require(type(a["id"]) is int and a["id"] > 0 and not a["expired"]
                 and type(a["size_in_bytes"]) is int and 0 < a["size_in_bytes"] <= cap + 65536
                 and re.fullmatch(r"sha256:[a-f0-9]{64}", a.get("digest", "")), "invalid artifact metadata")
@@ -129,7 +140,7 @@ def main(args):
     release_version(tag)
     refs(tag, revision)
     validate_run(api(f"actions/runs/{run}"), revision, run, attempt)
-    validate_jobs(api(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"))
+    validate_jobs(api(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"), revision, run, attempt)
     if mode == "recheck":
         return
     require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == revision,
@@ -142,7 +153,7 @@ def main(args):
     work.mkdir(mode=0o700)
     scans = work / "scans"
     scans.mkdir(mode=0o700)
-    for a, member, cap in select_artifacts(api(f"actions/runs/{run}/artifacts?per_page=100"), revision, attempt):
+    for a, member, cap in select_artifacts(api(f"actions/runs/{run}/artifacts?per_page=100"), revision, run, attempt):
         zpath = work / (member + ".zip")
         with zpath.open("xb") as f:
             subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/actions/artifacts/{a['id']}/zip"], stdout=f, check=True, timeout=180)

@@ -11,10 +11,12 @@ import re
 import sys
 from pathlib import Path
 
+import trivy_evidence
+
 ARCHES = ("amd64", "arm64")
 FIELDS = {"revision", "index", "archive_sha256", "architecture", "binary_sha256",
           "run_id", "run_attempt", "go_db_modified", "go_db_retrieved", "go_db_source",
-          "go_db_sha256", "go_scan_completed", "scan_completed", "trivy_db_updated",
+          "go_db_sha256", "go_scan_completed", "scan_completed", "trivy",
           "go_scanner", "image_scanner"}
 
 
@@ -67,7 +69,7 @@ def validate(item, arch, revision, index, archive, binary):
     require(timestamp(item["go_db_modified"]) <= retrieved <= go_completed <= completed,
             "inconsistent Go database and scan timestamps")
     require(go_completed - retrieved <= dt.timedelta(hours=6), "Go scan used an old retrieval")
-    require(recent(item["trivy_db_updated"]) <= completed, "inconsistent Trivy scan timestamp")
+    trivy_evidence.validate(item["trivy"], completed, dt.datetime.now(dt.timezone.utc))
 
 
 def binaries(inspection):
@@ -93,7 +95,7 @@ def record(args):
         "go_db_source": go["source"], "go_db_sha256": go["sha256"],
         "go_scan_completed": go["completed"],
         "scan_completed": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
-        "trivy_db_updated": load(Path(trivy_db))["UpdatedAt"],
+        "trivy": load(Path(trivy_db)),
         "go_scanner": go["scanner"], "image_scanner": "v0.76.2",
     }
     require(go["binary_sha256"] == item["binary_sha256"], "Go scan did not cover exact candidate binary")

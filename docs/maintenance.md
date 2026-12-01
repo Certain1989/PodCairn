@@ -9,7 +9,10 @@ builder, validation and development tools; review Alpine builder package pins,
 CA bundle, BuildKit, Skopeo, scanners and vendored UI assets. The tracked
 `tools/builder-apks.lock` contains the exact signed Alpine overlay package versions
 and architecture-specific SHA-256 digests. The build downloads and verifies only
-those files, installs them offline and refuses any other package changes. Review
+those files, installs them offline and refuses any other package changes. BusyBox
+can update its builder account database; the runtime copies the original pinned
+base account file, and OCI inspection continues to check the exact passwd and
+CA bundle hashes. Review
 new versions and signatures before updating both architecture records. The
 maintenance inventory distinguishes newer packages from unavailable or changed
 locked APKs. Check upstream Podstash
@@ -25,7 +28,10 @@ an immutable local snapshot for their scans, and record its SHA-256, retrieval
 and scan completion times, and advisory modification timestamp. An unchanged
 Go advisory modification timestamp is not stale evidence. Missing, invalid or
 unsuccessful scans fail qualification; release evidence expires seven days after
-retrieval or scanning. Trivy database refresh is checked separately.
+retrieval or scanning. Trivy uses a freshly retrieved schema-2 database from
+its documented mirror. The receipt binds the database and metadata hashes before
+and after scanning, refresh and download timestamps, and both report hashes;
+its seven-day content age policy remains in effect.
 
 The weekly **Dependency maintenance inventory** workflow measures the embedded
 SQLite version using the native probe, reports the shared application/probe module pins,

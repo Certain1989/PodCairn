@@ -76,7 +76,9 @@ case "${1:-}" in
         prepare_lock
         check_packages
         inventory > before.txt
-        sha256sum /etc/passwd /etc/ssl/certs/ca-certificates.crt > runtime-files.sha256
+        # BusyBox may update the builder account database; the runtime
+        # copies /etc/passwd from the original immutable base stage instead.
+        sha256sum /etc/ssl/certs/ca-certificates.crt > runtime-files.sha256
         set --
         while read -r hash filename; do set -- "$@" "./$filename"; done < SHA256SUMS
         apk --no-network --repositories-file /dev/null --no-cache add --upgrade "$@"

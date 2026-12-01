@@ -31,6 +31,11 @@ RUN = {"id": 123, "run_attempt": 1, "repository": {"id": p.REPO_ID},
        "head_branch": "main", "head_sha": REV, "status": "completed", "conclusion": "success"}
 
 
+def jobs_fixture():
+    return [{"name": name, "id": i + 1, "run_id": 123, "run_attempt": 1, "head_sha": REV,
+             "status": "completed", "conclusion": "success"} for i, name in enumerate(sorted(p.JOBS))]
+
+
 class Admission(unittest.TestCase):
     def test_inputs(self):
         p.inputs(*ARGS)
@@ -74,11 +79,14 @@ class Admission(unittest.TestCase):
                            ("head_repository", {"id": 1})):
             with self.subTest(key=key), self.assertRaises(p.PreflightError):
                 p.validate_run(dict(RUN, **{key: value}), REV, "123", "1")
-        jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in sorted(p.JOBS)]
-        p.validate_jobs({"jobs": jobs, "total_count": len(jobs)})
-        for entries in (jobs[:-1], jobs + jobs[:1], [dict(jobs[0], conclusion="skipped")] + jobs[1:]):
+        jobs = jobs_fixture()
+        p.validate_jobs({"jobs": jobs, "total_count": len(jobs)}, REV, "123", "1")
+        for entries in (jobs[:-1], jobs + jobs[:1], [dict(jobs[0], conclusion="skipped")] + jobs[1:],
+                        [dict(jobs[0], head_sha="0" * 40)] + jobs[1:],
+                        [dict(jobs[0], run_attempt=2)] + jobs[1:],
+                        [dict(jobs[0], id=jobs[1]["id"])] + jobs[1:]):
             with self.assertRaises(p.PreflightError):
-                p.validate_jobs({"jobs": entries, "total_count": len(entries)})
+                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
 
     def test_race_inventory_and_release_gate(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
@@ -97,16 +105,15 @@ class Admission(unittest.TestCase):
         heavy = sorted(tests, key=lambda t: -race.cost(t))[:3]
         self.assertEqual(len({i for i, shard in enumerate(shards)
                               for t in heavy if t in shard}), len(heavy))
-        jobs = [{"name": name, "status": "completed", "conclusion": "success"}
-                for name in sorted(p.JOBS)]
+        jobs = jobs_fixture()
         for name in p.RACE_JOBS | {"filesystem (ext4)", "filesystem (xfs)"}:
             entries = [job for job in jobs if job["name"] != name]
             with self.assertRaises(p.PreflightError):
-                p.validate_jobs({"jobs": entries, "total_count": len(entries)})
+                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
             entries = [dict(job, conclusion="failure") if job["name"] == name else job
                        for job in jobs]
             with self.assertRaises(p.PreflightError):
-                p.validate_jobs({"jobs": entries, "total_count": len(entries)})
+                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
 
     def test_test_execution_accounting(self):
         def events(name, end="pass", reason=None):
@@ -131,13 +138,17 @@ class Admission(unittest.TestCase):
     def test_artifacts(self):
         names = [f"candidate-oci-{REV}-1", *(f"{kind}-evidence-{arch}-{REV}-1" for kind in ("scan", "sbom") for arch in ("amd64", "arm64"))]
         artifacts = [{"name": name, "id": i + 1, "size_in_bytes": 100,
-                      "expired": False, "digest": "sha256:" + "a" * 64} for i, name in enumerate(names)]
-        p.select_artifacts({"artifacts": artifacts, "total_count": 5}, REV, "1")
+                      "expired": False, "digest": "sha256:" + "a" * 64,
+                      "workflow_run": {"id": 123, "repository_id": p.REPO_ID, "head_repository_id": p.REPO_ID,
+                                       "head_branch": "main", "head_sha": REV}} for i, name in enumerate(names)]
+        p.select_artifacts({"artifacts": artifacts, "total_count": 5}, REV, "123", "1")
         for entries in (artifacts[:-1], artifacts + artifacts[:1],
                         [dict(artifacts[0], expired=True)] + artifacts[1:],
-                        [dict(artifacts[0], digest=None)] + artifacts[1:]):
+                        [dict(artifacts[0], digest=None)] + artifacts[1:],
+                        [dict(artifacts[0], workflow_run=dict(artifacts[0]["workflow_run"], id=124))] + artifacts[1:],
+                        [dict(artifacts[0], id=artifacts[1]["id"])] + artifacts[1:]):
             with self.assertRaises((p.PreflightError, TypeError)):
-                p.select_artifacts({"artifacts": entries, "total_count": len(entries)}, REV, "1")
+                p.select_artifacts({"artifacts": entries, "total_count": len(entries)}, REV, "123", "1")
 
     def test_zip_extraction(self):
         with tempfile.TemporaryDirectory() as tmp:

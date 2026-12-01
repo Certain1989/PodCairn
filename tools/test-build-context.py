@@ -48,7 +48,11 @@ class Context(unittest.TestCase):
         rules = [line.strip() for line in (ROOT / ".dockerignore").read_text().splitlines()
                  if line.strip() and not line.startswith("#")]
         self.assertEqual(rules, RULES)
-        copies = [line for line in (ROOT / "Dockerfile").read_text().splitlines() if line.startswith("COPY ") and not line.startswith("COPY --from=")]
+        dockerfile = (ROOT / "Dockerfile").read_text()
+        self.assertIn("FROM runtime-identity AS builder-base\n", dockerfile)
+        self.assertIn("COPY --from=runtime-identity /etc/passwd /etc/passwd\n", dockerfile)
+        self.assertNotIn("COPY --from=builder /etc/passwd", dockerfile)
+        copies = [line for line in dockerfile.splitlines() if line.startswith("COPY ") and not line.startswith("COPY --from=")]
         self.assertEqual(copies, ["COPY tools/patch-builder.sh tools/builder-apks.lock /tmp/", "COPY go.mod go.sum ./",
                                  "COPY main.go ./", "COPY pkg/podcairn/*.go pkg/podcairn/VERSION ./pkg/podcairn/",
                                  "COPY pkg/podcairn/catalogue_v*.sql ./pkg/podcairn/",
