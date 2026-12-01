@@ -15,6 +15,12 @@ func TestExtendedMediaRejectsMalformedOriginals(t *testing.T) {
 		args   []string
 		mutate func([]byte) []byte
 	}{
+		{"truncated-rf64.wav", []string{"-c:a", "pcm_s16le", "-rf64", "always"}, func(b []byte) []byte { return b[:len(b)-1] }},
+		{"corrupt.tta", []string{"-c:a", "tta"}, func(b []byte) []byte {
+			// Damage encoded frame bytes, not just an optional metadata tag.
+			b[100] ^= 1
+			return b
+		}},
 		{"truncated.mp2", []string{"-c:a", "mp2"}, func(b []byte) []byte { return b[:len(b)-1] }},
 		{"truncated.au", []string{"-c:a", "pcm_mulaw"}, func(b []byte) []byte { return b[:len(b)-1] }},
 		{"corrupt.oga", []string{"-c:a", "flac", "-f", "ogg"}, func(b []byte) []byte { b[len(b)-1] ^= 1; return b }},

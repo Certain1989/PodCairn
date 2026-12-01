@@ -241,12 +241,13 @@ of an older normalized baseline, not ordinary acquisition.
 | Audio-only MP4 | AAC/ALAC, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata; 3GP/3G2 AAC and single-channel AMR/AMR-WB samples in ordinary and self-contained fragmented files |
 | FLAC | Native FLAC, Vorbis comments, pictures and bounded CUESHEET |
 | Ogg | Vorbis/Opus/FLAC, Speex narrowband/wideband/ultrawideband and mono/stereo framing, supported multichannel mappings and sequential same-codec chains |
-| WAV | RIFF PCM, IEEE float, G.711 and IMA/MS ADPCM |
+| WAV | RIFF, RF64/BW64 PCM, IEEE float, G.711 and IMA/MS ADPCM |
 | Raw AAC | ADTS frames |
 | Raw AMR / AMR-WB | Single-channel file storage frames, including ordinary speech modes |
 | AIFF / AIFC | Bounded PCM, float and companded audio representations |
 | CAF | Bounded constant-packet PCM, float and companded audio representations |
 | AU | Fixed-width PCM, float and G.711 |
+| TTA | Unencrypted TTA1, seek-table and frame CRCs |
 | WavPack | Self-contained lossless and playable hybrid block streams, encoded-block checksums where present, bounded APEv2 tags; no guessed correction-file fetch |
 | Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags |
 
@@ -279,12 +280,12 @@ Publisher-declared artwork, chapter JSON, inline Podlove Simple Chapters, chapte
 are retained with hashes in the private SQLite catalogue (up to 10 MiB per asset,
 256 explicit chapter/transcript declarations per episode, 10,000 chapter entries
 per document). These per-input limits do not impose a lifetime companion identity
-quota. A single RSS response has a 50,000 eligible asset reference working-set
-limit; ineligible historical rows do not consume it. If that delivery limit is
+quota. Duplicate chapter/transcript declarations are counted once. A single RSS response has a 50,000 eligible asset reference working-set
+limit; ineligible rows and older single-valued notes, chapters and artwork do not consume it. Older candidates remain available as fallback. If that delivery limit is
 exceeded, RSS reports incomplete qualification, not a truncated feed. Pending
 companion work retries separately
-from audio, with backoff; previous declarations remain eligible after withdrawal
-within the same accepted source generation. Incomplete material is visible in
+from audio, including selected episodes not yet published, with backoff and shared upstream throttling; previous declarations remain eligible after withdrawal
+within the same accepted source generation. Retained companion originals also prevent empty-only subscription removal. Incomplete material is visible in
 integrity status.
 Recognizable external chapter JSON is retained with explicitly declared chapter
 images even if its timeline cannot be qualified for delivery. Mixed XML markup
@@ -292,7 +293,7 @@ in publisher notes is retained rather than dropping nested text.
 The original remains private; eligible RSS grants receive qualified local asset
 links, safe plain-text notes (including bounded HTML-to-text presentation),
 qualified JSON transcripts, bounded HTML-to-text transcripts, and bounded JPEG derivatives of JPEG, PNG or GIF
-artwork (first image for GIF; original retained). Long feed previews
+artwork (first image for GIF; original retained). Structurally inspected still WebP originals are retained privately; no WebP derivative or raw serving is provided. Long feed previews
 link to the complete qualified local note. Unqualified markup
 and unsafe chapter metadata remain private rather than being emitted as active
 content. Description links are not crawled. A unique audio alternate enclosure can

@@ -51,6 +51,7 @@ const (
 	mediaAMRWB    mediaFamily = "amr-wb"
 	mediaAIFF     mediaFamily = "aiff"
 	mediaCAF      mediaFamily = "caf"
+	mediaTTA      mediaFamily = "tta"
 )
 
 // Qualified media is returned only after the final bytes have been inspected
@@ -119,6 +120,8 @@ func declaredMediaType(h http.Header) (mediaFamily, error) {
 		return mediaAMRWB, nil
 	case "audio/aiff", "audio/x-aiff", "audio/aifc", "audio/x-aifc":
 		return mediaAIFF, nil
+	case "audio/tta", "audio/x-tta":
+		return mediaTTA, nil
 	case "audio/caf", "audio/x-caf":
 		return mediaCAF, nil
 	default:
@@ -183,6 +186,8 @@ func mediaForFormat(format string) qualifiedMedia {
 		return qualifiedMedia{family: mediaAMRWB, extension: ".awb", format: format, tagStatus: "passthrough"}
 	case "aiff":
 		return qualifiedMedia{family: mediaAIFF, extension: ".aiff", format: format, tagStatus: "passthrough"}
+	case "tta":
+		return qualifiedMedia{family: mediaTTA, extension: ".tta", format: format, tagStatus: "passthrough"}
 	case "caf":
 		return qualifiedMedia{family: mediaCAF, extension: ".caf", format: format, tagStatus: "passthrough"}
 	default:
@@ -293,7 +298,7 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			ext = hint
 		}
 		q = mediaForFormat(strings.TrimPrefix(ext, "."))
-	case n >= 12 && string(h[:4]) == "RIFF" && string(h[8:12]) == "WAVE":
+	case n >= 12 && (string(h[:4]) == "RIFF" || string(h[:4]) == "RF64" || string(h[:4]) == "BW64") && string(h[8:12]) == "WAVE":
 		if !compatibleDeclaration(declared, mediaWAV) {
 			return q, errMediaType
 		}
@@ -317,6 +322,14 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			return q, e
 		}
 		q = mediaForFormat("aiff")
+	case n >= 4 && string(h[:4]) == "TTA1" || n >= 10 && string(h[:3]) == "ID3" && hasTTAHeader(src, size):
+		if !compatibleDeclaration(declared, mediaTTA) {
+			return q, errMediaType
+		}
+		if e := inspectTTA(ctx, src, size, &j.meta); e != nil {
+			return q, e
+		}
+		q = mediaForFormat("tta")
 	case n >= 8 && string(h[:4]) == "caff":
 		if !compatibleDeclaration(declared, mediaCAF) {
 			return q, errMediaType

@@ -243,6 +243,18 @@ var errAmbiguousEnclosure = errors.New("conflicting RSS enclosures")
 func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	var seen bool
 	var companions []companionDeclaration
+	companionSeen := make(map[companionDeclaration]struct{})
+	addCompanion := func(v companionDeclaration) {
+		if _, exists := companionSeen[v]; exists {
+			return
+		}
+		if len(companions) >= maxEpisodeCompanionDeclarations {
+			item.CompanionOverflow = true
+			return
+		}
+		companionSeen[v] = struct{}{}
+		companions = append(companions, v)
+	}
 	var alternates []RSSEnclosure
 	for {
 		tok, err := d.Token()
@@ -295,10 +307,10 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				if err != nil {
 					return err
 				}
-				if len(companions) >= maxEpisodeCompanionDeclarations || len(v.Chapters) > 10000 || len(b) > maxAcceptedItemV4/4 {
+				if len(v.Chapters) > 10000 || len(b) > maxAcceptedItemV4/4 {
 					item.CompanionOverflow = true
 				} else {
-					companions = append(companions, companionDeclaration{Kind: "chapters", MIME: simpleChaptersMIME, Inline: string(b)})
+					addCompanion(companionDeclaration{Kind: "chapters", MIME: simpleChaptersMIME, Inline: string(b)})
 				}
 				continue
 			case t.Name.Space == podcastNamespace && (t.Name.Local == "chapters" || t.Name.Local == "transcript"):
@@ -317,10 +329,10 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 						v.Language = a.Value
 					}
 				}
-				if len(companions) >= maxEpisodeCompanionDeclarations || len(v.URL) > maxLocatorBytes || len(v.MIME) > 128 || len(v.Language) > 64 {
+				if len(v.URL) > maxLocatorBytes || len(v.MIME) > 128 || len(v.Language) > 64 {
 					item.CompanionOverflow = true
 				} else {
-					companions = append(companions, v)
+					addCompanion(v)
 				}
 				if err := d.Skip(); err != nil {
 					return err

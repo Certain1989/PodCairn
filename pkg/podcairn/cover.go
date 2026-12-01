@@ -26,6 +26,36 @@ func safeCoverBounded(data []byte, inputLimit int64) ([]byte, error) {
 		return nil, errBudget
 	}
 	defer coverDecode.Unlock()
+	im, err := decodeCover(data, inputLimit)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	w := &limitWriter{w: &buf, remaining: maxCoverBytes}
+	if jpeg.Encode(w, im, &jpeg.Options{Quality: 85}) != nil {
+		return nil, errCover
+	}
+	return buf.Bytes(), nil
+}
+
+// Retention of a qualified original does not require the derivative encoder
+// to fit its output budget. Unrenderable originals remain private.
+func qualifyCoverOriginal(data []byte, inputLimit int64) error {
+	if !coverDecode.TryLock() {
+		return errBudget
+	}
+	defer coverDecode.Unlock()
+	if int64(len(data)) > inputLimit {
+		return errCover
+	}
+	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		return inspectWebPStill(data)
+	}
+	_, err := decodeCover(data, inputLimit)
+	return err
+}
+
+func decodeCover(data []byte, inputLimit int64) (image.Image, error) {
 	if int64(len(data)) > inputLimit {
 		return nil, errCover
 	}
@@ -37,12 +67,7 @@ func safeCoverBounded(data []byte, inputLimit int64) ([]byte, error) {
 	if err != nil || actual != kind || im.Bounds().Dx() != cfg.Width || im.Bounds().Dy() != cfg.Height {
 		return nil, errCover
 	}
-	var buf bytes.Buffer
-	w := &limitWriter{w: &buf, remaining: maxCoverBytes}
-	if jpeg.Encode(w, im, &jpeg.Options{Quality: 85}) != nil {
-		return nil, errCover
-	}
-	return buf.Bytes(), nil
+	return im, nil
 }
 
 type limitWriter struct {

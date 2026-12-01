@@ -131,14 +131,53 @@ func inspectWAV(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 	if _, e := f.ReadAt(head[:], 0); e != nil {
 		return errBodyRead
 	}
-	if string(head[:4]) != "RIFF" || string(head[8:]) != "WAVE" || int64(binary.LittleEndian.Uint32(head[4:]))+8 != size {
+	extended := string(head[:4]) == "RF64" || string(head[:4]) == "BW64"
+	if string(head[8:]) != "WAVE" || (!extended && (string(head[:4]) != "RIFF" || int64(binary.LittleEndian.Uint32(head[4:]))+8 != size)) {
 		return errMediaHeld
+	}
+	pos := int64(12)
+	var dataSize, sampleCount uint64
+	var extendedSizes map[string][]uint64
+	if extended {
+		// RF64/BW64's mandatory ds64 describes the exact 64-bit extents.
+		// EBU Tech 3306; no inference from a truncated 32-bit size.
+		if binary.LittleEndian.Uint32(head[4:]) != 0xffffffff || size-pos < 36 {
+			return errMediaHeld
+		}
+		var ds [36]byte
+		if _, e := f.ReadAt(ds[:], pos); e != nil {
+			return errBodyRead
+		}
+		n := int64(binary.LittleEndian.Uint32(ds[4:]))
+		count := int64(binary.LittleEndian.Uint32(ds[32:]))
+		if string(ds[:4]) != "ds64" || count > maxID3Frames || n != 28+12*count || n > size-pos-8 || binary.LittleEndian.Uint64(ds[8:]) != uint64(size-8) {
+			return errMediaHeld
+		}
+		dataSize = binary.LittleEndian.Uint64(ds[16:])
+		sampleCount = binary.LittleEndian.Uint64(ds[24:])
+		if dataSize == 0 || dataSize > uint64(size) {
+			return errMediaHeld
+		}
+		extendedSizes = map[string][]uint64{}
+		for at := pos + 36; at < pos+8+n; at += 12 {
+			var item [12]byte
+			if _, e := f.ReadAt(item[:], at); e != nil {
+				return errBodyRead
+			}
+			k := string(item[:4])
+			v := binary.LittleEndian.Uint64(item[4:])
+			if k == "data" || k == "ds64" || v > uint64(size) {
+				return errMediaHeld
+			}
+			extendedSizes[k] = append(extendedSizes[k], v)
+		}
+		pos += 8 + n
 	}
 	var w wavFormat
 	var gotData, gotFact bool
 	var fact, capacity uint64
 	p := passthroughMetadata{ctx: ctx, meta: m}
-	for pos, count := int64(12), 0; pos < size; count++ {
+	for count := 0; pos < size; count++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -151,6 +190,25 @@ func inspectWAV(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 		}
 		pos += 8
 		n := int64(binary.LittleEndian.Uint32(h[4:]))
+		if extended {
+			k := string(h[:4])
+			if k == "ds64" {
+				return errMediaHeld
+			}
+			if k == "data" {
+				if n != 0xffffffff && uint64(n) != dataSize {
+					return errMediaHeld
+				}
+				n = int64(dataSize)
+			} else if n == 0xffffffff {
+				values := extendedSizes[k]
+				if len(values) == 0 {
+					return errMediaHeld
+				}
+				n = int64(values[0])
+				extendedSizes[k] = values[1:]
+			}
+		}
 		if n > size-pos || n+n%2 > size-pos {
 			return errMediaHeld
 		}
@@ -216,6 +274,17 @@ func inspectWAV(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 	}
 	// fact can trim the final compressed block; it must not claim samples
 	// outside the available complete block envelope.
+	for _, values := range extendedSizes {
+		if len(values) != 0 {
+			return errMediaHeld
+		}
+	}
+	if extended && sampleCount != 0 && (sampleCount > capacity || capacity-sampleCount >= w.samples || gotFact && fact != sampleCount && fact != 0xffffffff) {
+		return errMediaHeld
+	}
+	if extended && gotFact && fact == 0xffffffff && sampleCount != 0 {
+		fact = sampleCount
+	}
 	if !gotData || gotFact && (fact == 0 || fact > capacity || capacity-fact >= w.samples) {
 		return errMediaHeld
 	}

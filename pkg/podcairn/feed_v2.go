@@ -500,6 +500,11 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 					}
 				}
 				if m.phase == "archived" || m.phase == "held" || m.errorCode != "" {
+					if c.version >= 4 && m.phase == "held" {
+						if _, e = tx.ExecContext(ctx, `UPDATE episodes SET title=?,description=?,published=? WHERE episode_id=? AND final_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id)`, ep.Title, ep.Description, dbTime(ep.PubDate), m.id); e != nil {
+							return e
+						}
+					}
 					if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='present' WHERE episode_id=?`, m.id); e != nil {
 						return e
 					}

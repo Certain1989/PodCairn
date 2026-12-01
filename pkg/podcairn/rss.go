@@ -351,6 +351,8 @@ func rssMIME(format string) string {
 		return "audio/amr-wb"
 	case "aiff":
 		return "audio/aiff"
+	case "tta":
+		return "audio/x-tta"
 	case "caf":
 		return "audio/x-caf"
 	case "spx":
@@ -695,7 +697,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 	}
 	companionContext := archiveProofContext(&meta)
 	var show rssItem
-	if e = d.addCompanionRSS(ctx, podcast, base, refs[""], &show, &meta, companionContext); e != nil {
+	if e = d.addCompanionRSS(ctx, podcast, base, "", refs[""], &show, &meta, companionContext); e != nil {
 		http.Error(w, "archive companion qualification incomplete", 503)
 		return
 	}
@@ -749,7 +751,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			date = t.UTC().Format(time.RFC1123Z)
 		}
 		entry := rssItem{Title: item.title, GUID: rssGUID{Value: "urn:podcairn:" + item.id}, Date: date, Enclosure: rssEnclosure{base + "/media/" + item.id, item.size, item.mime}}
-		if e = d.addCompanionRSS(ctx, podcast, base, refs[item.id], &entry, &meta, companionContext); e != nil {
+		if e = d.addCompanionRSS(ctx, podcast, base, item.id, refs[item.id], &entry, &meta, companionContext); e != nil {
 			http.Error(w, "archive companion qualification incomplete", 503)
 			return
 		}

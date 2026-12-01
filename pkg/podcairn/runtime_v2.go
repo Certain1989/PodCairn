@@ -728,7 +728,8 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 			}
 		}
 		if s.retryBlocked(id, "media", s.retryNow()) {
-			p.blocked[id] = true
+			// Media-specific retry does not stop successful companion work.
+			p.blocked[id] = p.companionDone[id]
 			return false
 		}
 		// Avoid reserving worst-case disk space when there is no eligible episode.
@@ -754,7 +755,7 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 			s.setMediaState(id, failureReason(e))
 			logAcquisitionFailure(id, "", e)
 			s.recordRetry(id, "media", e)
-			p.blocked[id] = true
+			p.blocked[id] = p.companionDone[id]
 			return false
 		}
 		unlock, ok := tryLockPodcast(id)
@@ -785,8 +786,8 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 		if errors.Is(e, sql.ErrNoRows) {
 			s.clearRetry(id, "media")
 			delete(s.mediaAfter, id)
-			p.blocked[id] = true
-			if p.coverDone[id] {
+			p.blocked[id] = p.companionDone[id]
+			if p.coverDone[id] && p.companionDone[id] {
 				delete(s.mediaReady, id)
 			}
 			return false
@@ -812,7 +813,7 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 			return false
 		}
 		s.recordRetry(id, "media", e)
-		p.blocked[id] = true
+		p.blocked[id] = p.companionDone[id]
 		return false
 	}
 }

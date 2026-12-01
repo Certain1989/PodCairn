@@ -36,6 +36,8 @@ func TestOriginalPublicationVariants(t *testing.T) {
 		{"ogg-flac.oga", "audio/ogg", []string{"-c:a", "flac", "-f", "ogg"}, false},
 		{"mpeg-layer2.mp2", "audio/mpeg", []string{"-c:a", "mp2"}, false},
 		{"companded.au", "audio/basic", []string{"-c:a", "pcm_mulaw", "-ar", "8000"}, false},
+		{"rf64.wav", "audio/wav", []string{"-c:a", "pcm_s16le", "-rf64", "always"}, false},
+		{"lossless.tta", "audio/x-tta", []string{"-c:a", "tta"}, false},
 		{"g711-mulaw.wav", "audio/wav", []string{"-c:a", "pcm_mulaw", "-ar", "8000"}, false},
 		{"g711-alaw.wav", "audio/wav", []string{"-c:a", "pcm_alaw", "-ar", "8000"}, false},
 		{"ima-adpcm.wav", "audio/wav", []string{"-c:a", "adpcm_ima_wav"}, false},

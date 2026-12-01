@@ -10,7 +10,11 @@ import (
 	"unicode/utf8"
 )
 
-type companionRSSRef struct{ id, kind, language, hash string }
+type companionRSSRef struct {
+	id, kind, language, hash string
+	generation               int64
+	priority                 int
+}
 
 // Bound a single consumer working set, independently of durable retention.
 const maxRSSCompanionRefs = 50000
@@ -19,7 +23,7 @@ const maxRSSCompanionRefs = 50000
 func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (map[string][]companionRSSRef, error) {
 	refs := map[string][]companionRSSRef{}
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT coalesce(a.episode_id,''),a.asset_id,a.kind,a.language,a.sha256 FROM companion_assets a WHERE a.podcast_id=? AND a.state='retained' AND a.kind!='chapter-art' AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`)) ORDER BY a.episode_id,a.generation DESC,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END,a.asset_id LIMIT ?`, podcast, maxRSSCompanionRefs+1)
+		rows, e := q.QueryContext(ctx, `WITH eligible AS (SELECT coalesce(a.episode_id,'') AS episode,a.asset_id,a.kind,a.language,a.sha256,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority FROM companion_assets a WHERE a.podcast_id=? AND a.state='retained' AND a.kind!='chapter-art' AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))), ranked AS (SELECT *,row_number() OVER (PARTITION BY episode,kind ORDER BY generation DESC,priority,asset_id) AS rank FROM eligible) SELECT episode,asset_id,kind,language,sha256,generation,priority FROM ranked WHERE kind='transcript' OR rank=1 ORDER BY episode,generation DESC,priority,asset_id LIMIT ?`, podcast, maxRSSCompanionRefs+1)
 		if e != nil {
 			return e
 		}
@@ -28,7 +32,7 @@ func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (ma
 		for rows.Next() {
 			var episode string
 			var v companionRSSRef
-			if e = rows.Scan(&episode, &v.id, &v.kind, &v.language, &v.hash); e != nil {
+			if e = rows.Scan(&episode, &v.id, &v.kind, &v.language, &v.hash, &v.generation, &v.priority); e != nil {
 				return e
 			}
 			n++
@@ -40,6 +44,17 @@ func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (ma
 		return rows.Err()
 	})
 	return refs, e
+}
+
+// A single-valued RSS field uses only one qualified version. Find older
+// candidates on demand rather than loading every historic version into the
+// response working set. The previous ordering is preserved exactly.
+func nextCompanionRSSRef(ctx context.Context, c *catalogue, podcast, episode string, prev companionRSSRef) (companionRSSRef, error) {
+	var v companionRSSRef
+	e := c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT asset_id,kind,language,sha256,generation,CASE WHEN mime='text/html' THEN 0 ELSE 1 END AS priority FROM companion_assets WHERE podcast_id=? AND episode_id IS ? AND kind=? AND state='retained' AND (generation<? OR (generation=? AND (CASE WHEN mime='text/html' THEN 0 ELSE 1 END>? OR (CASE WHEN mime='text/html' THEN 0 ELSE 1 END=? AND asset_id>?)))) ORDER BY generation DESC,priority,asset_id LIMIT 1`, podcast, dbText(episode), prev.kind, prev.generation, prev.generation, prev.priority, prev.priority, prev.id).Scan(&v.id, &v.kind, &v.language, &v.hash, &v.generation, &v.priority)
+	})
+	return v, e
 }
 
 type companionProofKey struct{ id, hash, context string }
@@ -161,7 +176,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 
 // Preserve all originals privately. RSS shows a qualified bounded preview of
 // long notes with an explicit authenticated link to the complete safe text.
-func (d *rssDelivery) addCompanionRSS(ctx context.Context, podcast, base string, refs []companionRSSRef, item *rssItem, meta *PodcastMeta, contextKey string) error {
+func (d *rssDelivery) addCompanionRSS(ctx context.Context, podcast, base, episode string, refs []companionRSSRef, item *rssItem, meta *PodcastMeta, contextKey string) error {
 	for _, a := range refs {
 		if a.kind == "notes" && item.Description != "" || a.kind == "chapters" && item.Chapters != nil || a.kind == "artwork" && item.Artwork != nil {
 			continue
@@ -169,6 +184,19 @@ func (d *rssDelivery) addCompanionRSS(ctx context.Context, podcast, base string,
 		p, e := d.companionProof(ctx, podcast, base, a, meta, contextKey)
 		if e != nil {
 			return e
+		}
+		for !p.allowed && a.kind != "transcript" {
+			a, e = nextCompanionRSSRef(ctx, d.roots.catalogue, podcast, episode, a)
+			if errors.Is(e, sql.ErrNoRows) {
+				break
+			}
+			if e != nil {
+				return e
+			}
+			p, e = d.companionProof(ctx, podcast, base, a, meta, contextKey)
+			if e != nil {
+				return e
+			}
 		}
 		if !p.allowed {
 			continue

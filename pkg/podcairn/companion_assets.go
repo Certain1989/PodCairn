@@ -318,6 +318,22 @@ func parsePodcastChapters(body []byte) (podcastChapters, error) {
 	return doc, nil
 }
 
+// A declaration is independent of audio publication. Its accepted source and
+// episode association must still be valid, and unresolved identity conflicts
+// never authorize fetching the companion. Historical same-source declarations
+// remain useful when an episode disappears from the current snapshot.
+func companionEpisodeEligibilitySQL() string {
+	return `(a.episode_id IS NULL OR (e.ordinal IS NOT NULL AND e.phase IN ('pending','held','archived') AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND (e.phase='archived' OR (e.locator_source_generation=p.source_generation AND ` + locatorEligibilitySQL(4, "e", "p") + `))))`
+}
+
+// A held episode can still be selected, but a user filter must not become
+// ineffective merely because audio could not be acquired. Apply it to the
+// last accepted descriptive fields (also retained across withdrawal).
+func companionSelected(f catalogueFilters, title, description, published string) bool {
+	date, _ := time.Parse(time.RFC3339Nano, published)
+	return !MatchesSkipPattern(CompileSkipPatterns(f.SkipPatterns), title, description) && (f.DownloadAfter == nil || date.IsZero() || !date.Before(*f.DownloadAfter))
+}
+
 // SQLite is the durable private owner of these bounded ancillary originals.
 // A failed fetch never changes an audio episode's phase or deletes a prior asset.
 func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, podcast string, budget *passBudget) (bool, error) {
@@ -353,7 +369,28 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		if limited {
 			return sql.ErrNoRows
 		}
-		return q.QueryRowContext(ctx, `SELECT asset_id,coalesce(episode_id,''),kind,locator,mime,language,coalesce(parent_id,''),source_generation,generation FROM companion_assets WHERE podcast_id=? AND state='pending' AND retry_at<=? AND source_generation=? AND generation<=? AND (episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=companion_assets.episode_id AND e.phase='archived')) ORDER BY retry_at,asset_id LIMIT 1`, podcast, time.Now().Unix(), p.source, p.generation).Scan(&a.id, &a.episode, &a.kind, &a.locator, &a.mime, &a.language, &a.parent, &a.source, &a.generation)
+		filters, e := decodeCatalogueFilters(p.filters)
+		if e != nil {
+			return e
+		}
+		rows, e := q.QueryContext(ctx, `SELECT a.asset_id,coalesce(a.episode_id,''),a.kind,a.locator,a.mime,a.language,coalesce(a.parent_id,''),a.source_generation,a.generation,coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,'') FROM companion_assets a JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id=? AND a.state='pending' AND a.retry_at<=? AND a.source_generation=? AND a.generation<=? AND `+companionEpisodeEligibilitySQL()+` ORDER BY a.retry_at,a.asset_id`, podcast, time.Now().Unix(), p.source, p.generation)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var title, description, published string
+			if e = rows.Scan(&a.id, &a.episode, &a.kind, &a.locator, &a.mime, &a.language, &a.parent, &a.source, &a.generation, &title, &description, &published); e != nil {
+				return e
+			}
+			if a.episode == "" || companionSelected(filters, title, description, published) {
+				return nil
+			}
+		}
+		if e = rows.Err(); e != nil {
+			return e
+		}
+		return sql.ErrNoRows
 	})
 	if errors.Is(e, sql.ErrNoRows) {
 		return true, nil
@@ -362,6 +399,9 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		return false, e
 	}
 	a.podcast = podcast
+	if e = nativeRetryGate(ctx, r.catalogue, podcast, "server", time.Now()); e != nil {
+		return false, e
+	}
 	if !budget.attempt() {
 		return false, errBudget
 	}
@@ -375,7 +415,21 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			retry = hf.retryAt
 		}
 		e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET retry_at=? WHERE asset_id=? AND state='pending' AND generation=?`, retry.Unix(), a.id, a.generation))
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET retry_at=? WHERE asset_id=? AND state='pending' AND generation=?`, retry.Unix(), a.id, a.generation)); e != nil {
+				return e
+			}
+			if hf != nil && (hf.status == http.StatusTooManyRequests || hf.status == http.StatusServiceUnavailable) {
+				_, shared, e := readNativeRetryPair(ctx, tx, podcast, "server")
+				if e != nil {
+					return e
+				}
+				next := advanceRetryAt(shared, err, time.Now())
+				if shared.next.After(next.next) {
+					next.next = shared.next
+				}
+				return writeRetry(ctx, tx, podcast, "server", next)
+			}
+			return nil
 		})
 		if e != nil {
 			return false, e
@@ -414,7 +468,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	var chapterRefs []chapterReferences
 	switch a.kind {
 	case "artwork", "chapter-art":
-		if _, e = safeCoverBounded(b, maxCompanionBytes); e != nil {
+		if e = qualifyCoverOriginal(b, maxCompanionBytes); e != nil {
 			return fail(e)
 		}
 	case "chapters":
@@ -554,14 +608,21 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 				asset := companionID(podcast, a.episode, "chapter-art", loc, "", "", id)
 				ch.Image = ""
 				if loc != "" {
-					var ready bool
+					var original []byte
+					var hash string
 					e = r.catalogue.read(ctx, func(q *sql.Conn) error {
-						return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets WHERE asset_id=? AND parent_id=? AND state='retained')`, asset, id).Scan(&ready)
+						return q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=? AND parent_id=? AND state='retained'`, asset, id).Scan(&original, &hash)
 					})
-					if e != nil {
+					if e != nil && !errors.Is(e, sql.ErrNoRows) {
 						return nil, "", e
 					}
-					if ready {
+					if e == nil && catalogueDigest(original) == hash {
+						_, e = safeCoverBounded(original, maxCompanionBytes)
+						if e != nil && !errors.Is(e, errCover) {
+							return nil, "", e
+						}
+					}
+					if e == nil && original != nil && catalogueDigest(original) == hash {
 						ch.Image = base + "/asset/" + asset
 					}
 				}
@@ -611,17 +672,26 @@ func dueCompanionPodcasts(ctx context.Context, c *catalogue, now time.Time) ([]s
 	}
 	var ids []string
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id FROM companion_assets a JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE a.state='pending' AND a.retry_at<=? AND p.paused=0 AND p.held_reason IS NULL AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND a.generation<=p.generation AND a.source_generation=p.source_generation AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=a.episode_id AND e.phase='archived'))`, now.Unix())
+		rows, e := q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id,coalesce(a.episode_id,''),p.filters,coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,'') FROM companion_assets a JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.state='pending' AND a.retry_at<=? AND p.paused=0 AND p.held_reason IS NULL AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND a.generation<=p.generation AND a.source_generation=p.source_generation AND NOT EXISTS(SELECT 1 FROM upstream_retry u WHERE u.podcast_id=p.podcast_id AND u.operation='server' AND u.retry_at>?) AND `+companionEpisodeEligibilitySQL()+` ORDER BY a.podcast_id`, now.Unix(), now.Unix())
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id string
-			if e = rows.Scan(&id); e != nil {
+			var id, episode, rawFilters, title, description, published string
+			if e = rows.Scan(&id, &episode, &rawFilters, &title, &description, &published); e != nil {
 				return e
 			}
-			ids = append(ids, id)
+			if len(ids) > 0 && ids[len(ids)-1] == id {
+				continue
+			}
+			f, e := decodeCatalogueFilters(rawFilters)
+			if e != nil {
+				return e
+			}
+			if episode == "" || companionSelected(f, title, description, published) {
+				ids = append(ids, id)
+			}
 		}
 		return rows.Err()
 	})

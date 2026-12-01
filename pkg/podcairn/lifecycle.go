@@ -84,6 +84,15 @@ func removeEmptySubscription(ctx context.Context, r *archiveRoots, id string, ge
 		if !eligible {
 			return errAcquisitionHeld
 		}
+		if r.catalogue.version >= 4 {
+			var retained bool
+			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets WHERE podcast_id=? AND state='retained')`, id).Scan(&retained); e != nil {
+				return e
+			}
+			if retained {
+				return errAcquisitionHeld
+			}
+		}
 		for _, q := range []string{`DELETE FROM accepted_items WHERE podcast_id=?`, `DELETE FROM observations WHERE podcast_id=?`, `DELETE FROM private_locators WHERE podcast_id=?`, `DELETE FROM episodes WHERE podcast_id=?`} {
 			if _, e = tx.ExecContext(ctx, q, id); e != nil {
 				return e

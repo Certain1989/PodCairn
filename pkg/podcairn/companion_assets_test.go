@@ -59,7 +59,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 		case "transcript.txt":
 			if fail {
 				res := syntheticResponse(req, []byte("Unavailable"), "text/plain")
-				res.StatusCode = 503
+				res.StatusCode = 404
 				return res, nil
 			}
 			return syntheticResponse(req, transcript, "application/json"), nil
