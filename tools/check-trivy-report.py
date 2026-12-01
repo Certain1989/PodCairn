@@ -6,6 +6,7 @@ import re
 import sys
 
 LIMIT = 64 * 1024 * 1024
+MAIN_MODULE = "github.com/Certain1989/PodCairn"
 
 
 def require(ok, reason):
@@ -38,9 +39,17 @@ def validate(report, target, image_id, kind):
         require(all(isinstance(value, str) and value for value in (name, cls, typ)), "invalid Trivy scan target")
         packages = result.get("Packages")
         require(type(packages) is list and packages, "missing Trivy package inventory")
-        require(all(isinstance(p.get("Name"), str) and p["Name"] and
-                    isinstance(p.get("Version"), str) and p["Version"] for p in packages),
-                "invalid Trivy package inventory")
+        # A local go build embeds (devel) for its own main module. Trivy
+        # 0.76.2 normalizes that version to empty; the exact candidate image
+        # ID already binds our own code. Never allow versionless dependencies.
+        for package in packages:
+            package_name = package.get("Name")
+            version = package.get("Version", "")
+            require(isinstance(package_name, str) and package_name and isinstance(version, str),
+                    "invalid Trivy package inventory")
+            require(bool(version) or (kind == "runtime" and cls == "lang-pkgs"
+                    and typ == "gobinary" and package_name == MAIN_MODULE),
+                    "invalid Trivy package inventory")
         # Trivy omits the vulnerabilities field for an empty list. Accept that
         # only with positive inventory evidence; explicit null is not a list.
         vulnerabilities = result.get("Vulnerabilities", [])

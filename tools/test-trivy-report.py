@@ -28,6 +28,17 @@ class Trivy(unittest.TestCase):
             value["Results"][0]["Vulnerabilities"] = []
             check.validate(value, "synthetic:image", IMAGE, kind)
 
+    def test_local_main_module_unversioned(self):
+        for main in ({"Name": check.MAIN_MODULE, "Version": ""}, {"Name": check.MAIN_MODULE}):
+            value = report("runtime")
+            value["Results"][0]["Packages"].append(main)
+            check.validate(value, "synthetic:image", IMAGE, "runtime")
+        for kind, name in (("runtime", "modernc.org/sqlite"), ("builder", check.MAIN_MODULE)):
+            value = report(kind)
+            value["Results"][0]["Packages"].append({"Name": name})
+            with self.assertRaises(ValueError):
+                check.validate(value, "synthetic:image", IMAGE, kind)
+
     def test_not_clean(self):
         base = report("runtime")
         values = [dict(base, Results=None), dict(base, Results=[]), dict(base, SchemaVersion=1),
