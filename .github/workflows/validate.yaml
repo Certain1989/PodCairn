@@ -60,13 +60,26 @@ jobs:
           test -n "$candidate" && test "$candidate" != '(none)'
           flac_candidate=$(apt-cache policy flac | awk '/Candidate:/ {print $2; exit}')
           test -n "$flac_candidate" && test "$flac_candidate" != '(none)'
-          fdk_candidate=$(apt-cache policy fdkaac | awk '/Candidate:/ {print $2; exit}')
-          test -n "$fdk_candidate" && test "$fdk_candidate" != '(none)'
-          sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate" "flac=$flac_candidate" "fdkaac=$fdk_candidate"
-          dpkg-query -W ffmpeg flac fdkaac libfdk-aac2
+          sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate" "flac=$flac_candidate"
+          dpkg-query -W ffmpeg flac
+          # Build only the pinned Apache-licensed libxaac test encoder. The
+          # Ubuntu fdkaac package lacks SBR/PS encoding support. No runtime
+          # linkage, redistribution, registry access or workflow credentials.
+          xaac_commit=2fbadd57bca46693b7a077bcf1513131106d960c
+          xaac_tree=731b98d7336d5863e27f784eba03af29fa8669e4
+          xaac_src="$RUNNER_TEMP/xaac-source"
+          xaac_build="$RUNNER_TEMP/xaac-build"
+          git init -q "$xaac_src"
+          git -C "$xaac_src" fetch --depth=1 https://github.com/ittiam-systems/libxaac.git "$xaac_commit"
+          git -C "$xaac_src" checkout --detach FETCH_HEAD
+          test "$(git -C "$xaac_src" rev-parse HEAD)" = "$xaac_commit"
+          test "$(git -C "$xaac_src" rev-parse HEAD^{tree})" = "$xaac_tree"
+          cmake -S "$xaac_src" -B "$xaac_build" -DCMAKE_BUILD_TYPE=Release -DBUILD64=ON
+          cmake --build "$xaac_build" --target xaacenc --parallel 2
+          export PATH="$xaac_build:$PATH"
           ffmpeg -version
           ffprobe -version
-          sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)" "$(command -v metaflac)" "$(command -v fdkaac)"
+          sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)" "$(command -v metaflac)" "$(command -v xaacenc)"
           GOPROXY=off go test -count=1 -v -timeout=600s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles|TestPublisherMetadataNative|TestRSSLongGenericProofProgress|TestOriginalPublicationAndProtectedRetention|TestOrdinaryEmbeddedArtworkNative|TestOriginalPublicationVariants|TestProtectedOriginalAndCompanionBackupDeletion|TestCompanionAssetsNative|TestNativeFLACCueSheet|TestUniqueAudioAlternateEnclosure|TestLegacyNormalizedRepairOriginalReplacement|TestProtectedPromotionRecovery|TestProtectedPromotionPausedCollisionAndRestrictedContext|TestAlternateAudioFallbackNative|TestRSSOriginalProofContextChanges|TestLargePublisherNotesAcceptedSnapshot|TestNativeHEAACPublication)$' ./pkg/podcairn
       - name: Real browser management forms
         run: |

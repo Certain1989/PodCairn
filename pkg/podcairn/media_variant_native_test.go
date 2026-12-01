@@ -107,7 +107,7 @@ func TestNativeFLACCueSheet(t *testing.T) {
 // Generate real SBR/PS packets with an independent test-only encoder. FFmpeg's
 // native AAC encoder does not produce independently decodable HE-AAC packets.
 func TestNativeHEAACPublication(t *testing.T) {
-	if _, e := exec.LookPath("fdkaac"); e != nil {
+	if _, e := exec.LookPath("xaacenc"); e != nil {
 		if os.Getenv("PODCAIRN_REQUIRE_HEAAC_ENCODER") == "1" {
 			t.Fatal("required independent HE-AAC encoder not installed")
 		}
@@ -117,10 +117,10 @@ func TestNativeHEAACPublication(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			wav := filepath.Join(dir, "synthetic.wav")
-			encoded := filepath.Join(dir, "encoded.m4a")
+			encoded := filepath.Join(dir, "encoded.aac")
 			input := filepath.Join(dir, "publication.m4a")
-			mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2", "-ac", "2", "-c:a", "pcm_s16le", wav)
-			mediaTool(t, "fdkaac", "-p", tc.profile, "-b", tc.bitrate, "-o", encoded, wav)
+			mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.1*sin(2*PI*440*t)|0.1*sin(2*PI*660*t):s=48000:d=2", "-ac", "2", "-c:a", "pcm_s16le", wav)
+			mediaTool(t, "xaacenc", "-ifile:"+wav, "-ofile:"+encoded, "-aot:"+tc.profile, "-br:"+tc.bitrate, "-adts:1", "-esbr:0", "-drc:0")
 			// Remux independently encoded AAC packets in the standard publisher
 			// container; no transcoding or modification by the archive itself.
 			mediaTool(t, "ffmpeg", "-v", "error", "-i", encoded, "-map", "0:a:0", "-map_metadata", "-1", "-c", "copy", input)
