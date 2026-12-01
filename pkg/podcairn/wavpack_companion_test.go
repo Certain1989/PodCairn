@@ -32,7 +32,9 @@ func readHybridPair(t *testing.T) ([]byte, []byte) {
 // Test-only libwavpack via its documented C API independently decodes the
 // complete pair; it must restore different PCM than the playable lossy base.
 const pairedWavPackProbe = `import ctypes as C, ctypes.util, hashlib, struct, sys
-lib=C.CDLL(ctypes.util.find_library('wavpack'))
+name=ctypes.util.find_library('wavpack')
+assert name, 'test decoder libwavpack is unavailable'
+lib=C.CDLL(name)
 lib.WavpackOpenFileInput.argtypes=[C.c_char_p,C.c_char_p,C.c_int,C.c_int]
 lib.WavpackOpenFileInput.restype=C.c_void_p
 lib.WavpackUnpackSamples.argtypes=[C.c_void_p,C.POINTER(C.c_int32),C.c_uint32]
@@ -56,16 +58,33 @@ for flags in (0,1):
  lib.WavpackCloseFile(ctx)
 `
 
+// Keep the native retention/repair regressions running on builders without
+// the optional decoder. The dedicated media qualification job installs it
+// and requires this independent check, including the complete PCM comparison.
+func verifyIndependentWavPackPair(t *testing.T, path, samples, expected string) {
+	t.Helper()
+	t.Run("independent-decode", func(t *testing.T) {
+		name := strings.TrimSpace(string(mediaTool(t, "python3", "-c", "import ctypes.util; print(ctypes.util.find_library('wavpack') or '')")))
+		if name == "" {
+			if os.Getenv("PODCAIRN_REQUIRE_MEDIA_TOOLS") == "1" {
+				t.Fatal("required independent libwavpack decoder not installed")
+			}
+			t.Skip("optional independent libwavpack decoder not installed")
+		}
+		decoded := string(mediaTool(t, "python3", "-c", pairedWavPackProbe, path, samples))
+		if decoded != expected {
+			t.Fatal("independent paired PCM changed", decoded)
+		}
+	})
+}
+
 func TestWavPackCorrectionNative(t *testing.T) {
 	ctx := context.Background()
 	base, correction := readHybridPair(t)
 	input := filepath.Join(t.TempDir(), "hybrid.wv")
 	catMust(t, os.WriteFile(input, base, 0600))
 	catMust(t, os.WriteFile(input+"c", correction, 0600))
-	decoded := string(mediaTool(t, "python3", "-c", pairedWavPackProbe, input, "24000"))
-	if decoded != "24000 02ff6d22a97d0e2653d4067e0e800acb6dec1d12c422b67cf23f1c596c8d9dd3\n24000 118eb4da90b0dd9493cba9dedc9441842fda306fbc42e3e4169602be7d7373b1\n" {
-		t.Fatal("independent paired PCM changed", decoded)
-	}
+	verifyIndependentWavPackPair(t, input, "24000", "24000 02ff6d22a97d0e2653d4067e0e800acb6dec1d12c422b67cf23f1c596c8d9dd3\n24000 118eb4da90b0dd9493cba9dedc9441842fda306fbc42e3e4169602be7d7373b1\n")
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -337,10 +356,7 @@ func TestLargeWavPackCorrectionNative(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "hybrid.wv")
 	catMust(t, os.WriteFile(name, base, 0600))
 	catMust(t, os.WriteFile(name+"c", correction, 0600))
-	decoded := string(mediaTool(t, "python3", "-c", pairedWavPackProbe, name, "19992000"))
-	if decoded != "19992000 01a9e166319f3158797f174819ba55eb50cae3cbb4df1c8e91c9cfc8abbacedb\n19992000 3f72b0e60a4e4309224b82a12f8a33fea058367eda2302f991315a532ea3f23b\n" {
-		t.Fatal("independent large paired decode", decoded)
-	}
+	verifyIndependentWavPackPair(t, name, "19992000", "19992000 01a9e166319f3158797f174819ba55eb50cae3cbb4df1c8e91c9cfc8abbacedb\n19992000 3f72b0e60a4e4309224b82a12f8a33fea058367eda2302f991315a532ea3f23b\n")
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
