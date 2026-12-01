@@ -27,7 +27,7 @@ CA = "sha256:5961c0a3c65459931c023e0075c09733f09aea4ca439cb85bc4a08bb4f3f568b"
 PASSWD = "sha256:31a94f06f17bc3b9085fccab1d0fa6ee9e79c4a1e4d91f617fa5de95863be015"
 HISTORY = [
     "COPY /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ # buildkit",
-    "COPY /etc/passwd /etc/passwd # buildkit",
+    "COPY /tmp/podcairn-runtime-passwd /etc/passwd # buildkit",
     "COPY /podcairn /podcairn # buildkit",
     "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/ # buildkit",
     "USER nobody",

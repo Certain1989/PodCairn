@@ -54,6 +54,11 @@ def context(env, revision):
             and env.get("GITHUB_RUN_ATTEMPT") == "1", "release requires an original owner dispatch on exact main")
 
 
+def manual_context(env, identity):
+    require(env.get("GITHUB_ACTIONS") != "true" and identity.get("id") == 142095853
+            and identity.get("login") == "Certain1989", "manual publication requires the authenticated owner")
+
+
 def api(path):
     # gh handles authenticated API redirects; no signed download URL is logged.
     return json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/{path}"], timeout=30))
@@ -134,14 +139,20 @@ def extract(zpath, metadata, member, cap, target):
 
 def main(args):
     mode, tag, revision, run, attempt, index, archive, work = args
-    require(mode in ("prepare", "recheck"), "invalid operation")
+    require(mode in ("prepare", "recheck", "manual-prepare", "manual-recheck"), "invalid operation")
     inputs(tag, revision, run, attempt, index, archive)
-    context(os.environ, revision)
+    if mode.startswith("manual-"):
+        identity = json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", "user"], timeout=30))
+        manual_context(os.environ, identity)
+        require(subprocess.check_output(["git", "remote", "get-url", "origin"], text=True).strip().removesuffix(".git")
+                == f"https://github.com/{REPO}", "manual publication requires canonical source origin")
+    else:
+        context(os.environ, revision)
     release_version(tag)
     refs(tag, revision)
     validate_run(api(f"actions/runs/{run}"), revision, run, attempt)
     validate_jobs(api(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"), revision, run, attempt)
-    if mode == "recheck":
+    if mode.endswith("recheck"):
         return
     require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == revision,
             "checkout mismatch")

@@ -37,31 +37,24 @@ if [[ $mode == verify ]]; then
 fi
 [[ $# == 6 && -t 0 && -t 1 ]] || fail "publication requires an interactive owner session and version tag"
 tag=$6
-scan_dir=${PODCAIRN_RELEASE_SCAN_DIR:?set directory containing owner-verified exact CI scan receipts}
-mkdir "$work/scans"
-for arch in amd64 arm64; do
-    cp -- "$scan_dir/$arch.json" "$work/scans/$arch.json"
-    cp -- "$scan_dir/$arch-sboms.json" "$work/scans/$arch-sboms.json"
-done
-check_scans() {
-    python3 -B tools/release-scan-evidence.py check "$work/scans" "$work/inspection.txt" "$revision" "$index" "$checksum"
-}
-check_scans
-python3 -B tools/release-sbom.py check "$work/scans" "$work/inspection.txt"
+[[ $origin == https://github.com/Certain1989/PodCairn ]] || fail "publication requires canonical source origin"
 [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "only an explicit stable version tag is allowed"
 version=${tag#v}
 [[ $(cat pkg/podcairn/VERSION) == "$version" ]] || fail "version tag does not match application version"
+run=${PODCAIRN_RELEASE_RUN_ID:?set the explicitly approved canonical Validate run ID}
+attempt=${PODCAIRN_RELEASE_RUN_ATTEMPT:?set the explicitly approved complete run attempt}
 check_refs() {
-[[ $(git rev-parse "refs/tags/$tag^{commit}") == "$revision" ]] || fail "local tag does not identify candidate"
-remote=$(GIT_TERMINAL_PROMPT=0 git ls-remote origin refs/heads/main "refs/tags/$tag" "refs/tags/$tag^{}")
-main=$(awk '$2=="refs/heads/main" {print $1}' <<< "$remote")
-tagsha=$(awk -v ref="refs/tags/$tag^{}" '$2==ref {print $1}' <<< "$remote")
-if [[ -z $tagsha ]]; then
-    tagsha=$(awk -v ref="refs/tags/$tag" '$2==ref {print $1}' <<< "$remote")
-fi
-[[ $main =~ ^[0-9a-f]{40}$ && $tagsha == "$revision" ]] || fail "live main/tag mismatch"
-git merge-base --is-ancestor "$revision" "$main" || fail "candidate is not integrated into live main (fetch first if needed)"
+    [[ $(git rev-parse "refs/tags/$tag^{commit}") == "$revision" ]] || fail "local tag does not identify candidate"
+    python3 -B tools/prepare-release.py manual-recheck "$tag" "$revision" "$run" "$attempt" "$index" "$checksum" "$work/approved"
 }
+check_scans() {
+    python3 -B tools/release-scan-evidence.py check "$work/approved/scans" "$work/inspection.txt" "$revision" "$index" "$checksum"
+}
+# Reuse the canonical release admission and authenticate the downloaded archive,
+# receipts and SBOMs. A caller-supplied receipt directory is not sufficient.
+python3 -B tools/prepare-release.py manual-prepare "$tag" "$revision" "$run" "$attempt" "$index" "$checksum" "$work/approved"
+cmp "$work/input.tar" "$work/approved/podcairn.oci.tar" || fail "local archive differs from approved canonical artifact"
+check_scans
 check_refs
 auth=${PODCAIRN_RELEASE_AUTHFILE:?set a restricted owner-provisioned registry auth file}
 [[ -f $auth && ! -L $auth && $(stat -c %u "$auth") == "$(id -u)" && $(stat -c %a "$auth") =~ ^(400|600)$ ]] || fail "auth file must be owner-only"

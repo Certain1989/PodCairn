@@ -10,7 +10,7 @@ CA bundle, BuildKit, Skopeo, scanners and vendored UI assets. The tracked
 `tools/builder-apks.lock` contains the exact signed Alpine overlay package versions
 and architecture-specific SHA-256 digests. The build downloads and verifies only
 those files, installs them offline and refuses any other package changes. BusyBox
-can update its builder account database; the runtime copies the original pinned
+can update its builder account database; the runtime copies a snapshot of the original pinned
 base account file, and OCI inspection continues to check the exact passwd and
 CA bundle hashes. Review
 new versions and signatures before updating both architecture records. The
@@ -82,8 +82,9 @@ and recorded digest. No mutable `latest` alias is assumed.
 The existing interactive `tools/publish-oci.sh` remains available for explicit
 owner-controlled recovery and manual release, as described in Development.
 Use qualified Skopeo 1.13.3 for the current candidate; a version change requires
-requalification. Manual publication requires both scan receipts and both SBOM
-bundles from the approved run and independently verifies anonymous registry
+requalification. Manual publication requires the authenticated owner and exact successful canonical
+main run/attempt, retrieves the approved archive and receipts/SBOM bundles through
+the same preflight as Actions, and independently verifies anonymous registry
 access and every OCI blob. Do not run a manual publisher concurrently with an
 automated release.
 If a transfer partially succeeds or a tag is occupied, stop and verify the

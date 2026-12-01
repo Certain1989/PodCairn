@@ -34,9 +34,22 @@ def counter(name):
 if tool == "python3":
     if args[0:2] == ["-B", "tools/inspect-oci.py"]:
         assert Path(args[2]).read_bytes() == b"synthetic archive"
-        assert args[-2:] == ["--origin", "https://github.com/example/PodCairn"]
+        assert args[-2:] == ["--origin", "https://github.com/Certain1989/PodCairn"]
         for arch in ("amd64", "arm64"):
             print(arch, "manifest", "sha256:" + "1" * 64, "config", "sha256:" + "2" * 64, "binary", "sha256:" + "3" * 64, "CA", "sha256:" + "4" * 64)
+    elif args[0:2] == ["-B", "tools/prepare-release.py"]:
+        assert args[3:7] == ["v1.0.0", rev, "123", "1"]
+        if args[2] == "manual-prepare":
+            if scenario == "preflight":
+                print("unqualified validation run", file=sys.stderr); sys.exit(1)
+            import shutil
+            d = Path(args[-1]); d.mkdir(); shutil.copytree(root / "scans", d / "scans")
+            (d / "podcairn.oci.tar").write_bytes(b"wrong archive" if scenario == "wrong-archive" else b"synthetic archive")
+        elif args[2] == "manual-recheck":
+            if scenario == "refs" and counter("refs") == 2:
+                print("main changed", file=sys.stderr); sys.exit(1)
+        else:
+            raise AssertionError(args)
     elif args[0:2] == ["-B", "tools/release-scan-evidence.py"]:
         import subprocess
         sys.exit(subprocess.run([sys.executable, os.environ["MOCK_CHECKER"], *args[2:]]).returncode)
@@ -55,7 +68,7 @@ elif tool == "git":
     elif args[0] == "status":
         pass
     elif args[0] == "remote":
-        print("https://github.com/example/PodCairn")
+        print("https://github.com/Certain1989/PodCairn")
     elif args[0] == "ls-remote":
         n = counter("refs")
         print(rev + "\trefs/heads/main")
@@ -68,7 +81,7 @@ elif tool == "skopeo":
     elif args[0] == "inspect":
         target = args[-1]
         if target.startswith("docker://"):
-            assert target == "docker://ghcr.io/example/podcairn:1.0.0"
+            assert target == "docker://ghcr.io/certain1989/podcairn:1.0.0"
             if (root / "published").exists():
                 assert "--no-creds" in args
                 if scenario == "private": sys.exit(1)
@@ -89,7 +102,7 @@ elif tool == "skopeo":
     elif args[0] == "copy":
         src, dst = args[-2:]
         if dst.startswith("docker://"):
-            assert dst == "docker://ghcr.io/example/podcairn:1.0.0"
+            assert dst == "docker://ghcr.io/certain1989/podcairn:1.0.0"
             assert src.startswith("oci:") and src.endswith("/layout:verified")
             assert Path(src.removeprefix("oci:").removesuffix(":verified")).is_dir()
             (root / "published").write_text(src)
@@ -191,7 +204,7 @@ class Publisher(unittest.TestCase):
                 (scans / (arch + "-sboms.json")).write_text("{}")
             env = dict(os.environ, PATH=str(bin_dir) + ":" + os.environ["PATH"],
                        MOCK_ROOT=tmp, MOCK_SCENARIO=scenario, PODCAIRN_RELEASE_AUTHFILE=str(auth),
-                       PODCAIRN_RELEASE_SCAN_DIR=str(scans),
+                       PODCAIRN_RELEASE_RUN_ID="123", PODCAIRN_RELEASE_RUN_ATTEMPT="1",
                        MOCK_CHECKER=str(SCRIPT.with_name("release-scan-evidence.py")))
             cmd = ["bash", str(SCRIPT), "publish", str(archive),
                    hashlib.sha256(archive.read_bytes()).hexdigest(), INDEX, REV, "v1.0.0"]
@@ -201,12 +214,12 @@ class Publisher(unittest.TestCase):
             self.assertEqual((root / "published").exists(), success or scenario == "private")
             self.assertEqual((root / "roundtrip").exists(), success)
             if not success:
-                reason = {"refs": "live main/tag mismatch", "existing": "version tag already exists",
+                reason = {"refs": "main changed", "existing": "version tag already exists",
                           "ambiguous": "cannot establish tag absence", "auth": "auth file must be outside checkout",
                           "cancel": "publication not confirmed", "stale": "stale or future-dated release scan evidence",
                           "receipt": "scan evidence does not identify exact candidate bytes",
                           "mixed": "scan receipts are from different runs or attempts",
-                          "version": "version tag does not match application version", "transport": "unqualified registry transport version", "private": "anonymous registry inspection failed"}[scenario]
+                          "version": "version tag does not match application version", "transport": "unqualified registry transport version", "private": "anonymous registry inspection failed", "preflight": "unqualified validation run", "wrong-archive": "local archive differs from approved canonical artifact"}[scenario]
                 self.assertIn(reason, result.stdout + result.stderr)
             if scenario == "replace":
                 self.assertEqual(archive.read_bytes(), b"replaced")
@@ -243,6 +256,12 @@ class Publisher(unittest.TestCase):
 
     def test_mixed_attempt_receipts(self):
         self.run_case("mixed", False)
+
+    def test_unqualified_canonical_run(self):
+        self.run_case("preflight", False)
+
+    def test_wrong_canonical_archive(self):
+        self.run_case("wrong-archive", False)
 
     def test_cancel(self):
         self.run_case("cancel", False)

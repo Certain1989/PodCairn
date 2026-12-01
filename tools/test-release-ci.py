@@ -60,6 +60,13 @@ class Admission(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(p.PreflightError):
                 p.context(dict(CTX, **{key: "wrong"}), REV)
 
+    def test_manual_context(self):
+        p.manual_context({}, {"login": "Certain1989", "id": 142095853})
+        for env, user in (({"GITHUB_ACTIONS": "true"}, {"login": "Certain1989", "id": 142095853}),
+                          ({}, {"login": "Certain1989", "id": 1}), ({}, {"login": "synthetic", "id": 142095853})):
+            with self.assertRaises(p.PreflightError):
+                p.manual_context(env, user)
+
     def test_refs(self):
         def obj(sha, typ="commit"):
             return {"object": {"sha": sha, "type": typ}}

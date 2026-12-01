@@ -76,9 +76,13 @@ case "${1:-}" in
         prepare_lock
         check_packages
         inventory > before.txt
-        # BusyBox may update the builder account database; the runtime
-        # copies /etc/passwd from the original immutable base stage instead.
-        sha256sum /etc/ssl/certs/ca-certificates.crt > runtime-files.sha256
+        # BusyBox may update the builder account database. Snapshot the original
+        # pinned runtime identity before that installation, without reverting
+        # the package-managed builder account database.
+        test ! -e /tmp/podcairn-runtime-passwd
+        cp /etc/passwd /tmp/podcairn-runtime-passwd
+        chmod 644 /tmp/podcairn-runtime-passwd
+        sha256sum /tmp/podcairn-runtime-passwd /etc/ssl/certs/ca-certificates.crt > runtime-files.sha256
         set --
         while read -r hash filename; do set -- "$@" "./$filename"; done < SHA256SUMS
         apk --no-network --repositories-file /dev/null --no-cache add --upgrade "$@"

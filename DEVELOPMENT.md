@@ -150,14 +150,13 @@ the public source URL and exact VCS revision in the provenance.
 The publisher stages a private snapshot before validation and transfers only
 the verified local OCI layout. It rechecks live refs and tag absence after
 confirmation and locks the local checkout; use one authorized publisher
-across hosts. For publication, download both exact-run scan-evidence and both sbom-evidence artifacts, verify
-their origin and ZIP hashes against the approved successful CI run, and place
-`amd64.json`, `arm64.json`, `amd64-sboms.json` and `arm64-sboms.json` in a
-directory outside the checkout. Set
-`PODCAIRN_RELEASE_SCAN_DIR` to that directory. The publisher stages the receipts and SBOM bundles, validates both platform
-SBOM bindings and checks both binary hashes, archive/index/revision, common run/attempt,
-and database age before and after confirmation. Receipts are not signatures
-or authorization; the owner must verify actual CI success and review the
+across hosts. For publication, authenticate `gh` as the repository owner and set
+`PODCAIRN_RELEASE_RUN_ID` and `PODCAIRN_RELEASE_RUN_ATTEMPT` to the explicitly
+approved successful canonical main qualification. The publisher uses the same
+release preflight as Actions: it authenticates the run and job origins, downloads
+and verifies exact archive and receipt/SBOM artifact ZIPs, requires byte-identical
+local and canonical OCI archives, and rechecks the approved run and exact main/tag
+before transfer. It does not trust a manually copied receipt directory. Review
 source, builder and runtime reports. If evidence is stale, rerun qualification
 and obtain explicit approval for the resulting digest. The inspector accepts the exact pinned minimal provenance,
 descriptor/config/history and rootfs metadata shape; changes to the pinned
@@ -166,11 +165,12 @@ builder or CA bundle require reviewing those expectations as well.
 ### Builder security updates
 
 The official Go 1.27.4 Alpine image remains pinned by its multiarchitecture
-digest. The builder-base stage installs only the three explicit Alpine 3.24
-security updates in `tools/patch-builder.sh`. Each native architecture has
+digest. The builder-base stage installs only the explicit Alpine 3.24
+security updates in `tools/builder-apks.lock`. Each native architecture has
 separately pinned APK SHA-256s; Alpine signatures are checked before offline
 installation. The script checks the pinned CA package versions and fails if other package
-versions, the CA bundle, or passwd change. Both CI smoke runners build and scan the patched builder
+versions or the CA bundle change. The runtime account file comes from a snapshot of the original
+pinned base, unaffected by package-managed builder account changes. Both CI smoke runners build and scan the patched builder
 stage on their native platform and fail on reported vulnerabilities. Do not
 float apk upgrades or suppress findings. Remove the overlay when a reviewed
 official pinned digest includes the fixes, requalifying both architectures.
