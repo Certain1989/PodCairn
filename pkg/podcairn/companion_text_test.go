@@ -126,7 +126,7 @@ func TestLargeEncodedCompanionTranscript(t *testing.T) {
 	ctx := context.Background()
 	const line = "Ordinary synthetic transcript, Grüße, 世界, 😀.\n"
 	unit := encodedTranscriptFixture(t, line, "UTF-16LE")
-	original := append([]byte{0xff, 0xfe}, bytes.Repeat(unit, int(maxCompanionBytes)/len(unit)+2)...)
+	original := bytes.Repeat(unit, int(maxCompanionBytes)/len(unit)+2)
 	if int64(len(original)) <= maxCompanionBytes {
 		t.Fatal("bad large fixture")
 	}
@@ -142,6 +142,8 @@ func TestLargeEncodedCompanionTranscript(t *testing.T) {
 	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
 	catalogueCount(t, r.catalogue, "companion_files", 1)
+	catalogueCount(t, r.catalogue, "companion_representation_mimes", 1)
+	catalogueCount(t, r.catalogue, "companion_intent_mimes", 0)
 	var id, hash string
 	var size int64
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -152,7 +154,7 @@ func TestLargeEncodedCompanionTranscript(t *testing.T) {
 	if hash != catalogueDigest(original) || size != int64(len(original)) {
 		t.Fatal("wrong digest or size")
 	}
-	decoded := mediaTool(t, "iconv", "-f", "UTF-16", "-t", "UTF-8", name)
+	decoded := mediaTool(t, "iconv", "-f", "UTF-16LE", "-t", "UTF-8", name)
 	if !bytes.Equal(decoded, bytes.Repeat([]byte(line), int(maxCompanionBytes)/len(unit)+2)) {
 		t.Fatal("independent decoder disagrees")
 	}
@@ -407,6 +409,240 @@ func TestLargeStructuredProjectionRejectsIncomplete(t *testing.T) {
 			d := &rssDelivery{}
 			if e = d.projectLargeJSON(context.Background(), v, io.Discard); !errors.Is(e, errMediaHeld) {
 				t.Fatal("incomplete document qualified", e)
+			}
+		})
+	}
+}
+
+// A server can be the sole publisher of encoding information. Retain the
+// exact original and its interpretation separately from the feed declaration.
+func TestHTTPOnlyCompanionEncoding(t *testing.T) {
+	ctx := context.Background()
+	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	config, e := os.Readlink(anchorDir(r.config))
+	catMust(t, e)
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	catMust(t, writeArchiveConfig(r, cfg, true))
+	text := "Synthetic transcript. Grüße, déjà vu.\n"
+	original := encodedTranscriptFixture(t, text, "ISO-8859-1")
+	contentType := "text/plain; charset=ISO-8859-1; synthetic=ignored"
+	etag := `"first"`
+	status := http.StatusOK
+	audio, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/audio.mp3" {
+			return syntheticResponse(req, audio, "audio/mpeg"), nil
+		}
+		resp := syntheticResponse(req, original, contentType)
+		resp.StatusCode = status
+		resp.Header.Set("ETag", etag)
+		if status == 304 {
+			resp = syntheticResponse(req, nil, contentType)
+			resp.StatusCode = status
+			resp.Header.Set("ETag", etag)
+		}
+		return resp, nil
+	})
+	acquire := func() {
+		t.Helper()
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		catMust(t, e)
+		if done {
+			t.Fatal("no work")
+		}
+	}
+	due := func() {
+		t.Helper()
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.Exec(`UPDATE companion_declarations SET next_at=0,retry_at=0`)
+			return e
+		}))
+	}
+	check := func(c *catalogue, encoding string) string {
+		t.Helper()
+		var id, declared, assetMIME, interpreted, hash string
+		var b []byte
+		catMust(t, c.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT a.asset_id,d.mime,a.mime,m.mime,a.sha256,a.body FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id JOIN companion_representation_mimes m ON m.asset_id=a.asset_id`).Scan(&id, &declared, &assetMIME, &interpreted, &hash, &b)
+		}))
+		if declared != "text/plain" || assetMIME != declared || interpreted != "text/plain; charset="+encoding || hash != catalogueDigest(original) || !bytes.Equal(b, original) {
+			t.Fatal("encoding evidence or original changed", declared, assetMIME, interpreted)
+		}
+		return id
+	}
+	acquire()
+	first := check(r.catalogue, "iso-8859-1")
+	due()
+	status = 304
+	contentType = ""
+	acquire()
+	if check(r.catalogue, "iso-8859-1") != first {
+		t.Fatal("304 changed evidence")
+	}
+	due()
+	contentType = "text/plain; charset=windows-1252"
+	if _, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media)); !errors.Is(e, errOutboundFetch) {
+		t.Fatal("304 accepted changed interpretation", e)
+	}
+	if check(r.catalogue, "iso-8859-1") != first {
+		t.Fatal("304 rewrote original evidence")
+	}
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var etag string
+		if e := q.QueryRowContext(ctx, `SELECT etag FROM companion_declarations`).Scan(&etag); e != nil {
+			return e
+		}
+		if etag != "" {
+			t.Fatal("ambiguous validator retained")
+		}
+		return nil
+	}))
+	// Different explicit interpretation of identical original bytes is an immutable
+	// new version, not a rewrite or silent reuse of the old encoding evidence.
+	due()
+	status = 200
+	contentType = "text/plain; charset=windows-1252"
+	etag = `"second"`
+	acquire()
+	second := check(r.catalogue, "windows-1252")
+	if second == first {
+		t.Fatal("new interpretation lost")
+	}
+	due()
+	acquire()
+	if check(r.catalogue, "windows-1252") != second {
+		t.Fatal("duplicate original")
+	}
+	catalogueCount(t, r.catalogue, "companion_assets", 2)
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+	g := newRSSNativeTLS(t, r)
+	g.action(t, "/distribution", "enable", "", 303)
+	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, path, "enable", "", 303)
+	cred := g.action(t, path, "create", "", 200)
+	code, _, feed := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+	if code != 200 || !bytes.Contains(feed, []byte("/asset/"+second+`"`)) || bytes.Contains(feed, []byte("/asset/"+first+`"`)) {
+		t.Fatal("current representation not selected", code)
+	}
+	for _, id := range []string{first, second} {
+		code, hdr, got := g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+id, cred, nil, nil)
+		if code != 200 || hdr.Get("Content-Type") != "text/plain; charset=utf-8" || string(got) != text {
+			t.Fatal("bad interpretation", code, string(got))
+		}
+	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+	g.server.Close()
+	g.delivery.stopAndWait()
+	catMust(t, r.Close())
+	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	catMust(t, backupArchive(ctx, cfg, backup, false))
+	for _, logical := range []bool{false, true} {
+		target := emptyRestoreTargets(t, cfg)
+		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
+		rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+		catMust(t, e)
+		if check(rest.catalogue, "windows-1252") != second {
+			t.Fatal("restored wrong interpretation")
+		}
+		catalogueCount(t, rest.catalogue, "companion_representation_mimes", 2)
+		catMust(t, rest.catalogue.fullIntegrity(ctx))
+		catMust(t, rest.Close())
+	}
+}
+
+func TestHTTPOnlyCompanionEncodingConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		declared, response string
+		bad                bool
+		want               string
+	}{
+		{"text/plain", "text/plain; charset=windows-1252", false, "text/plain; charset=windows-1252"},
+		{"text/plain; charset=utf-16", "text/plain; charset=utf-16le", false, "text/plain; charset=utf-16le"},
+		{"text/plain; charset=utf-16be", "text/plain; charset=utf-16le", true, ""},
+		{"text/plain", "text/plain; charset=unknown", true, ""},
+		{"text/plain; charset=cp1252", "text/plain; charset=windows-1252", false, ""},
+		{"text/plain", "application/octet-stream; charset=windows-1252", false, ""},
+		{"text/plain", "text/plain; charset=windows-1252; arbitrary=ignored", false, "text/plain; charset=windows-1252"},
+	} {
+		got, e := transcriptResponseMIME(tc.declared, tc.response)
+		if (e != nil) != tc.bad || got != tc.want {
+			t.Fatal(tc, got, e)
+		}
+	}
+}
+
+func TestHTTPOnlyCompanionFileJournalRecovery(t *testing.T) {
+	ctx := context.Background()
+	for _, step := range []string{"companion-prepared", "companion-published"} {
+		t.Run(step, func(t *testing.T) {
+			r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+			config, e := os.Readlink(anchorDir(r.config))
+			catMust(t, e)
+			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+			catMust(t, writeArchiveConfig(r, cfg, true))
+			unit := encodedTranscriptFixture(t, "Synthetic transcript. Grüße, déjà vu.\n", "ISO-8859-1")
+			original := bytes.Repeat(unit, int(maxCompanionBytes)/len(unit)+1)
+			var a companionAsset
+			a.podcast = testPodcastID
+			var p feedControl
+			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+				var e error
+				p, e = loadFeedControl(ctx, q, a.podcast)
+				if e != nil {
+					return e
+				}
+				return q.QueryRowContext(ctx, `SELECT declaration_id,coalesce(episode_id,''),kind,locator,mime,language,coalesce(parent_id,''),source_generation,generation FROM companion_declarations`).Scan(&a.id, &a.episode, &a.kind, &a.locator, &a.mime, &a.language, &a.parent, &a.source, &a.generation)
+			}))
+			a.representation, e = transcriptResponseMIME(a.mime, "text/plain; charset=iso-8859-1")
+			catMust(t, e)
+			interrupted := errors.New("synthetic interruption")
+			e = retainLargeCompanion(ctx, r, a, p, a.locator, bytes.NewReader(original), int64(len(original)), nil, FeedValidators{}, func(s string) error {
+				if s == step {
+					return interrupted
+				}
+				return nil
+			})
+			if !errors.Is(e, interrupted) {
+				t.Fatal(e)
+			}
+			v, e := loadCompanionFileIntent(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			if v.representation != a.representation {
+				t.Fatal("journal lost interpretation")
+			}
+			catMust(t, r.Close())
+			for range 2 {
+				r, e = acquireArchiveRoots(ctx, config, media, false)
+				catMust(t, e)
+				catMust(t, recoverAcquisitions(ctx, r))
+				catalogueCount(t, r.catalogue, "companion_intent_mimes", 0)
+				catalogueCount(t, r.catalogue, "companion_representation_mimes", 1)
+				catMust(t, r.catalogue.fullIntegrity(ctx))
+				repairBytes(t, filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), companionFilename(v.asset)), original)
+				catMust(t, r.Close())
+			}
+			backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+			catMust(t, backupArchive(ctx, cfg, backup, false))
+			for _, logical := range []bool{false, true} {
+				target := emptyRestoreTargets(t, cfg)
+				catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
+				rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+				catMust(t, e)
+				catMust(t, rest.catalogue.read(ctx, func(q *sql.Conn) error {
+					var mime string
+					if e := q.QueryRowContext(ctx, `SELECT mime FROM companion_representation_mimes WHERE asset_id=?`, v.asset).Scan(&mime); e != nil {
+						return e
+					}
+					if mime != a.representation {
+						t.Fatal("restored wrong interpretation")
+					}
+					return nil
+				}))
+				repairBytes(t, filepath.Join(target.MediaDir, archivePrivate, protectedFolder(testPodcastID), companionFilename(v.asset)), original)
+				catMust(t, rest.Close())
 			}
 		})
 	}

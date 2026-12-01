@@ -33,7 +33,7 @@ type companionAsset struct {
 	id, podcast, episode, kind, locator, mime, language, parent, hash, effective string
 	source, generation                                                           int64
 	body                                                                         []byte
-	current                                                                      string
+	current, representation                                                      string
 	validators                                                                   FeedValidators
 }
 
@@ -565,6 +565,12 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	if !validNewLocator(effective) {
 		return fail(errOutboundPolicy)
 	}
+	if r.catalogue.version >= 11 && a.kind == "transcript" {
+		a.representation, e = transcriptResponseMIME(a.mime, resp.Header.Get("Content-Type"))
+		if e != nil {
+			return fail(e)
+		}
+	}
 	// Known large responses stream immediately. Unknown lengths use a bounded
 	// prefix to choose the storage class, never an unbounded allocation.
 	var b []byte
@@ -623,7 +629,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			return fail(e)
 		}
 	case "transcript":
-		if _, e = smallTranscript(ctx, b, a.mime, false); e != nil {
+		if _, e = smallTranscript(ctx, b, a.representationMIME(), false); e != nil {
 			return fail(e)
 		}
 	case wavPackCorrectionKind:
@@ -648,7 +654,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		batch := newCompanionBatch(r.catalogue.version)
 		parent := a.id
 		if r.catalogue.version >= 6 {
-			parent, e = retainCompanionVersion(ctx, tx, a, b, effective, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)})
+			parent, e = retainCompanionVersion(ctx, tx, r.catalogue.version, a, b, effective, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)})
 			if e != nil {
 				return e
 			}
@@ -699,7 +705,7 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 				return e
 			}
 		}
-		return q.QueryRowContext(ctx, `SELECT a.kind,a.body,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),a.mime,a.locator FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+companionIntegritySQL(r.catalogue.version, "a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime, &a.locator)
+		return q.QueryRowContext(ctx, `SELECT a.kind,a.body,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),`+companionRepresentationSQL(r.catalogue.version, "a")+`,a.locator FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+companionIntegritySQL(r.catalogue.version, "a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime, &a.locator)
 	})
 	if e != nil {
 		return nil, "", e

@@ -51,7 +51,10 @@ var catalogueMigrationV9 string
 //go:embed catalogue_v10.sql
 var catalogueMigrationV10 string
 
-const catalogueVersion = 10
+//go:embed catalogue_v11.sql
+var catalogueMigrationV11 string
+
+const catalogueVersion = 11
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
@@ -263,6 +266,9 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 		}
 		if err == nil && version >= 10 {
 			_, err = tx.ExecContext(ctx, catalogueMigrationV10)
+		}
+		if err == nil && version >= 11 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV11)
 		}
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
@@ -519,6 +525,9 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 			`SELECT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.kind='wavpack-correction' AND (d.episode_id IS NULL OR d.mime!='audio/x-wavpack-correction' OR NOT EXISTS(SELECT 1 FROM wavpack_correction_bindings b WHERE b.declaration_id=d.declaration_id AND b.source_generation=d.source_generation)))`,
 			`SELECT EXISTS(SELECT 1 FROM wavpack_correction_proofs w JOIN companion_assets a ON a.asset_id=w.asset_id WHERE a.kind!='wavpack-correction' OR a.state!='retained') OR EXISTS(SELECT 1 FROM companion_assets a WHERE a.kind='wavpack-correction' AND a.state='retained' AND NOT EXISTS(SELECT 1 FROM wavpack_correction_proofs w WHERE w.asset_id=a.asset_id))`)
 	}
+	if version >= 11 {
+		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_representation_mimes m JOIN companion_assets a ON a.asset_id=m.asset_id WHERE a.kind!='transcript' OR a.state!='retained')`, `SELECT EXISTS(SELECT 1 FROM companion_intent_mimes m JOIN companion_file_intents i ON i.podcast_id=m.podcast_id JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.kind!='transcript')`)
+	}
 	for _, query := range checks {
 		var bad bool
 		if err := q.QueryRowContext(ctx, query).Scan(&bad); err != nil || bad {
@@ -602,6 +611,11 @@ func expectedSchemaDigest(ctx context.Context, version int) (string, error) {
 	}
 	if version >= 10 {
 		if _, err = db.ExecContext(ctx, catalogueMigrationV10); err != nil {
+			return "", errCatalogue
+		}
+	}
+	if version >= 11 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV11); err != nil {
 			return "", errCatalogue
 		}
 	}

@@ -7,6 +7,7 @@
 - Automatically requalify and journal promotion of eligible protected originals, including local recovery while paused or retired; preserve unknown-history restrictions.
 - Acquire publisher-declared chapters, chapter artwork, episode/show artwork, transcripts and notes independently; expose qualified local asset references through authenticated RSS and report incomplete material.
 - Retain small companion originals in SQLite and qualified large originals as ordinary protected files, with streamed acquisition, exact repair, verification, backup/restore and confirmed deletion. Preserve immutable versions, scoped overflow evidence and bounded complete RSS assembly without a lifetime reference quota.
+- Preserve explicit compatible HTTP transcript charset evidence across immutable versions, interrupted publication and backup/restore.
 - Add bounded complete consumer projections for large encoded plain text, UTF-8 JSON transcripts and chapter documents; preserve original bytes separately.
 - Qualify RF64/BW64/Wave64, TTA, audio-only ASF/WMA1/WMA2, and explicitly declared WavPack correction companions with matching base-envelope evidence; keep corrections private and never guess their locators.
 - Continue same-source companion retries after episode withdrawal; support qualified JSON transcripts, HTML-to-text notes and unique alternate-enclosure fallback before publication.

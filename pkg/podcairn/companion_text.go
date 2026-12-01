@@ -18,17 +18,7 @@ import (
 // Never guess an unlabelled legacy encoding from arbitrary binary bytes.
 func transcriptEncoding(prefix []byte, typ string) (string, int, error) {
 	_, params, _ := mime.ParseMediaType(typ)
-	charset := strings.ToLower(params["charset"])
-	switch charset {
-	case "utf8":
-		charset = "utf-8"
-	case "ascii":
-		charset = "us-ascii"
-	case "latin1", "latin-1", "iso8859-1":
-		charset = "iso-8859-1"
-	case "cp1252":
-		charset = "windows-1252"
-	}
+	charset := canonicalTranscriptCharset(params["charset"])
 	bom, skip := "", 0
 	switch {
 	case bytes.HasPrefix(prefix, []byte{0xef, 0xbb, 0xbf}):
@@ -195,4 +185,80 @@ func validateLargeTranscript(ctx context.Context, f *intentFile, typ string) err
 		return validateCompanionUTF8(ctx, f)
 	}
 	return walkEncodedTranscript(ctx, io.NewSectionReader(f.file, int64(skip), f.size-int64(skip)), encoding, nil)
+}
+
+func canonicalTranscriptCharset(value string) string {
+	charset := strings.ToLower(value)
+	switch charset {
+	case "utf8":
+		charset = "utf-8"
+	case "ascii":
+		charset = "us-ascii"
+	case "latin1", "latin-1", "iso8859-1":
+		charset = "iso-8859-1"
+	case "cp1252":
+		charset = "windows-1252"
+	}
+	return charset
+}
+
+// Only explicit, supported encoding evidence may supplement a declaration.
+// Never retain or present arbitrary HTTP header parameters. Keep the feed
+// declaration unchanged; a normalized interpretation belongs to the original.
+func transcriptResponseMIME(declared, response string) (string, error) {
+	dt, dp, _ := mime.ParseMediaType(declared)
+	rt, rp, e := mime.ParseMediaType(response)
+	if e != nil || rp["charset"] == "" {
+		return "", nil
+	}
+	dc, rc := canonicalTranscriptCharset(dp["charset"]), canonicalTranscriptCharset(rp["charset"])
+	switch rt {
+	case "text/plain", "text/vtt", "text/srt", "application/x-subrip", "text/html", "application/xhtml+xml", "application/json", "application/json+transcript":
+	default:
+		return "", nil
+	}
+	if dt != "" && dt != "application/octet-stream" && dt != rt {
+		return "", nil
+	}
+	if dc != "" {
+		if dc == rc || rc == "utf-16" && (dc == "utf-16le" || dc == "utf-16be") {
+			return "", nil
+		}
+		if dc != "utf-16" || (rc != "utf-16le" && rc != "utf-16be") {
+			return "", errMediaHeld
+		}
+		// A more specific HTTP byte order must also agree with any BOM.
+	}
+	switch rc {
+	case "utf-8", "utf-16", "utf-16le", "utf-16be", "us-ascii", "iso-8859-1", "windows-1252":
+		return mime.FormatMediaType(rt, map[string]string{"charset": rc}), nil
+	default:
+		return "", errMediaHeld
+	}
+}
+
+func companionRepresentationSQL(version int, alias string) string {
+	if version < 11 {
+		return alias + ".mime"
+	}
+	return `coalesce((SELECT m.mime FROM companion_representation_mimes m WHERE m.asset_id=` + alias + `.asset_id),` + alias + `.mime)`
+}
+func companionRepresentationMatch(version int, alias string) string {
+	if version < 11 {
+		return ` AND ?=''`
+	}
+	return ` AND coalesce((SELECT m.mime FROM companion_representation_mimes m WHERE m.asset_id=` + alias + `.asset_id),'')=?`
+}
+func (a companionAsset) representationMIME() string {
+	if a.representation != "" {
+		return a.representation
+	}
+	return a.mime
+}
+func companionVersionID(a companionAsset, hash, effective string) string {
+	key := "companion-version\x00" + a.id + "\x00" + hash + "\x00" + effective
+	if a.representation != "" {
+		key += "\x00" + a.representation
+	}
+	return catalogueDigest([]byte(key))
 }

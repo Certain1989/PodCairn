@@ -26,6 +26,7 @@ func companionFilename(id string) string { return "companion-" + id + ".asset" }
 
 type companionFileIntent struct {
 	podcast, declaration, stage, phase, effective, asset, hash string
+	representation                                             string
 	stageID, dirID                                             intentIdentity
 	source, generation, size                                   int64
 	restored                                                   bool
@@ -35,6 +36,11 @@ type companionFileIntent struct {
 func loadCompanionFileIntent(ctx context.Context, c *catalogue, podcast string) (companionFileIntent, error) {
 	v := companionFileIntent{podcast: podcast}
 	e := c.read(ctx, func(q *sql.Conn) error {
+		if c.version >= 11 {
+			if e := q.QueryRowContext(ctx, `SELECT coalesce((SELECT mime FROM companion_intent_mimes WHERE podcast_id=?),'')`, podcast).Scan(&v.representation); e != nil {
+				return e
+			}
+		}
 		return q.QueryRowContext(ctx, `SELECT declaration_id,stage,coalesce(stage_mount,''),coalesce(stage_device,''),coalesce(stage_inode,''),dir_mount,dir_device,dir_inode,source_generation,generation,effective,coalesce(asset_id,''),coalesce(sha256,''),coalesce(size,0),phase,restored,etag,last_modified FROM companion_file_intents WHERE podcast_id=?`, podcast).Scan(&v.declaration, &v.stage, &v.stageID.mount, &v.stageID.device, &v.stageID.inode, &v.dirID.mount, &v.dirID.device, &v.dirID.inode, &v.source, &v.generation, &v.effective, &v.asset, &v.hash, &v.size, &v.phase, &v.restored, &v.validators.ETag, &v.validators.LastModified)
 	})
 	return v, e
@@ -139,6 +145,9 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 			return errAcquisitionHeld
 		}
 		_, e = tx.ExecContext(ctx, `INSERT INTO companion_file_intents(podcast_id,declaration_id,stage,dir_mount,dir_device,dir_inode,source_generation,generation,effective,phase) VALUES(?,?,?,?,?,?,?,?,?,'receiving')`, a.podcast, a.id, stageName, dirID.mount, dirID.device, dirID.inode, a.source, a.generation, effective)
+		if e == nil && a.representation != "" {
+			_, e = tx.ExecContext(ctx, `INSERT INTO companion_intent_mimes VALUES(?,?)`, a.podcast, a.representation)
+		}
 		return e
 	})
 	if e != nil {
@@ -196,7 +205,7 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 		return errAcquisitionHeld
 	}
 	defer f.close()
-	if e = qualifyLargeCompanion(ctx, f, a.kind, a.mime); e != nil {
+	if e = qualifyLargeCompanion(ctx, f, a.kind, a.representationMIME()); e != nil {
 		return e
 	}
 	if actual, e := digestIntentFileBounded(ctx, f, maxLargeCompanionBytes); e != nil || actual != hash {
@@ -205,12 +214,12 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 	if e = tripAcquisition(fault, "companion-staged"); e != nil {
 		return e
 	}
-	id := catalogueDigest([]byte("companion-version\x00" + a.id + "\x00" + hash + "\x00" + effective))
+	id := companionVersionID(a, hash, effective)
 	// Prefer an existing, owned exact representation. A damaged candidate is
 	// never replaced, and its original baseline stays immutable.
 	var existing string
 	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a JOIN companion_files f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.episode_id IS ? AND a.kind=? AND a.mime=? AND a.language=? AND a.parent_id IS ? AND a.sha256=? AND f.size=? AND (a.kind!='chapters' OR a.effective=?) ORDER BY a.asset_id LIMIT 1`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent), hash, n, effective).Scan(&existing)
+		return q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a JOIN companion_files f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.episode_id IS ? AND a.kind=? AND a.mime=? AND a.language=? AND a.parent_id IS ? AND a.sha256=? AND f.size=? AND (a.kind!='chapters' OR a.effective=?)`+companionRepresentationMatch(r.catalogue.version, "a")+` ORDER BY a.asset_id LIMIT 1`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent), hash, n, effective, a.representation).Scan(&existing)
 	})
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
@@ -323,7 +332,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	defer final.close()
 	var owned bool
 	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=? AND a.asset_id=? AND f.size=? AND a.sha256=?)`, podcast, v.asset, v.size, v.hash).Scan(&owned)
+		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=? AND a.asset_id=? AND f.size=? AND a.sha256=?`+companionRepresentationMatch(r.catalogue.version, "a")+`)`, podcast, v.asset, v.size, v.hash, v.representation).Scan(&owned)
 	})
 	if e != nil {
 		return e
@@ -399,6 +408,11 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 			}
 			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_files VALUES(?,?)`, v.asset, v.size); e != nil {
 				return e
+			}
+			if v.representation != "" {
+				if _, e := tx.ExecContext(ctx, `INSERT INTO companion_representation_mimes VALUES(?,?)`, v.asset, v.representation); e != nil {
+					return e
+				}
 			}
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO companion_versions VALUES(?,?,?,?,?,?) ON CONFLICT(declaration_id,asset_id,source_generation,effective) DO UPDATE SET last_generation=max(last_generation,excluded.last_generation)`, v.declaration, v.asset, v.source, v.effective, v.generation, v.generation); e != nil {

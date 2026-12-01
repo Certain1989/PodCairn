@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"mime"
 	"net/http"
 	"time"
 )
@@ -64,11 +65,11 @@ func companionDueSQL(version int) string {
 // episode/representation. A chapter document also binds its effective base;
 // identical JSON under different bases can declare different images/links.
 // This query never treats a digest alone as authority to replace bytes.
-func retainCompanionVersion(ctx context.Context, tx *sql.Tx, a companionAsset, body []byte, effective string, validators FeedValidators) (string, error) {
+func retainCompanionVersion(ctx context.Context, tx *sql.Tx, version int, a companionAsset, body []byte, effective string, validators FeedValidators) (string, error) {
 	hash := catalogueDigest(body)
 	var id string
 	var previous []byte
-	e := tx.QueryRowContext(ctx, `SELECT asset_id,body FROM companion_assets WHERE podcast_id=? AND episode_id IS ? AND kind=? AND mime=? AND language=? AND parent_id IS ? AND sha256=? AND state='retained' AND (kind!='chapters' OR effective=?) ORDER BY asset_id LIMIT 1`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent), hash, effective).Scan(&id, &previous)
+	e := tx.QueryRowContext(ctx, `SELECT asset_id,body FROM companion_assets a WHERE podcast_id=? AND episode_id IS ? AND kind=? AND mime=? AND language=? AND parent_id IS ? AND sha256=? AND state='retained' AND (kind!='chapters' OR effective=?)`+companionRepresentationMatch(version, "a")+` ORDER BY asset_id LIMIT 1`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent), hash, effective, a.representation).Scan(&id, &previous)
 	if e == nil && !bytes.Equal(body, previous) {
 		return "", errMediaHeld
 	}
@@ -82,8 +83,13 @@ func retainCompanionVersion(ctx context.Context, tx *sql.Tx, a companionAsset, b
 				return "", e
 			}
 		} else {
-			id = catalogueDigest([]byte("companion-version\x00" + a.id + "\x00" + hash + "\x00" + effective))
+			id = companionVersionID(a, hash, effective)
 			if _, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective) VALUES(?,?,?,?,?,?,?,?,?,?,'retained',?,?,?)`, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, body, hash, effective); e != nil {
+				return "", e
+			}
+		}
+		if a.representation != "" {
+			if _, e = tx.ExecContext(ctx, `INSERT INTO companion_representation_mimes VALUES(?,?)`, id, a.representation); e != nil {
 				return "", e
 			}
 		}
@@ -114,6 +120,30 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 		return errOutboundFetch
 	}
 	c := r.catalogue
+	// A changed encoding header on a 304 is not evidence that the old body
+	// has that interpretation. Preserve the old version and require a fresh
+	// complete response instead of perpetuating the now ambiguous validator.
+	if c.version >= 11 && a.kind == "transcript" {
+		header := resp.Header.Get("Content-Type")
+		_, params, _ := mime.ParseMediaType(header)
+		if params["charset"] != "" {
+			proposed, he := transcriptResponseMIME(a.mime, header)
+			var stored string
+			if e := c.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, `SELECT coalesce((SELECT mime FROM companion_representation_mimes WHERE asset_id=?),'')`, a.current).Scan(&stored)
+			}); e != nil {
+				return e
+			}
+			if he != nil || proposed != stored {
+				if e := c.write(ctx, func(tx *sql.Tx) error {
+					return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET etag='',last_modified='' WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, a.id, a.source, a.generation, a.current))
+				}); e != nil {
+					return e
+				}
+				return errOutboundFetch
+			}
+		}
+	}
 	fileBacked := false
 	var baseline companionFileClaim
 	if c.version >= 8 {
