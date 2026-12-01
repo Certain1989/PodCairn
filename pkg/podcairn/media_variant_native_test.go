@@ -11,6 +11,43 @@ import (
 	"testing"
 )
 
+// A reproducible synthetic MPEG-1 Layer I elementary stream authored from the
+// ISO/IEC 11172-3 Layer I frame syntax (header, 32 four-bit allocations, six-bit
+// scalefactors, 12 sample codes per allocated band). Not an encoder or imported
+// implementation: two nonzero quantized subbands exercise real synthesis in
+// FFmpeg's independent decoder. 125 mono frames x 384 samples = one second.
+func syntheticLayerOne() []byte {
+	out := make([]byte, 0, 125*128)
+	for i := 0; i < 125; i++ {
+		f := make([]byte, 128) // 128 kbit/s, 48 kHz, no padding, Layer I mono
+		copy(f, []byte{0xff, 0xff, 0x44, 0xc0})
+		at := 32
+		put := func(v, bits int) {
+			for b := bits - 1; b >= 0; b-- {
+				if v&(1<<b) != 0 {
+					f[at/8] |= 1 << uint(7-at%8)
+				}
+				at++
+			}
+		}
+		for band := 0; band < 32; band++ {
+			if band < 2 {
+				put(4, 4)
+			} else {
+				put(0, 4)
+			}
+		}
+		put(18, 6)
+		put(21, 6)
+		for s := 0; s < 12; s++ {
+			put((i*3+s*7)%29+1, 5)
+			put((i+s*3)%29+1, 5)
+		}
+		out = append(out, f...)
+	}
+	return out
+}
+
 func TestOriginalPublicationVariants(t *testing.T) {
 	for _, tc := range []struct {
 		name, mime string
@@ -34,6 +71,7 @@ func TestOriginalPublicationVariants(t *testing.T) {
 		{"ultrawide.spx", "audio/ogg", []string{"-ar", "32000", "-af", "apad=pad_dur=0.04", "-c:a", "libspeex", "-frames_per_packet", "3", "-f", "ogg"}, false},
 		{"stereo.spx", "audio/ogg", []string{"-ar", "16000", "-ac", "2", "-af", "apad=pad_dur=0.04", "-c:a", "libspeex", "-frames_per_packet", "3", "-f", "ogg"}, false},
 		{"ogg-flac.oga", "audio/ogg", []string{"-c:a", "flac", "-f", "ogg"}, false},
+		{"mpeg-layer1.mp1", "audio/mpeg", nil, false},
 		{"mpeg-layer2.mp2", "audio/mpeg", []string{"-c:a", "mp2"}, false},
 		{"companded.au", "audio/basic", []string{"-c:a", "pcm_mulaw", "-ar", "8000"}, false},
 		{"ordinary-wma1.wma", "audio/x-ms-wma", []string{"-c:a", "wmav1", "-metadata", "title=Synthetic publication"}, false},
@@ -69,7 +107,18 @@ func TestOriginalPublicationVariants(t *testing.T) {
 			dir := t.TempDir()
 			input := filepath.Join(dir, tc.name)
 			args := append([]string{"-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2"}, tc.args...)
-			mediaTool(t, "ffmpeg", append(args, input)...)
+			if tc.name == "mpeg-layer1.mp1" {
+				catMust(t, os.WriteFile(input, syntheticLayerOne(), 0600))
+				// Decode independently with FFmpeg (which has no Layer I encoder).
+				// Check the actual codec, complete non-silent PCM and sample count.
+				codec := mediaTool(t, "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", input)
+				pcm := decodedPCM(t, input)
+				if string(bytes.TrimSpace(codec)) != "mp1" || len(pcm) != 96000 || bytes.Equal(pcm, make([]byte, len(pcm))) {
+					t.Fatalf("invalid independently decoded Layer I: %s %d bytes", codec, len(pcm))
+				}
+			} else {
+				mediaTool(t, "ffmpeg", append(args, input)...)
+			}
 			raw, e := os.ReadFile(input)
 			catMust(t, e)
 			// FFmpeg creates the matching RF64 structure. BW64 differs in its

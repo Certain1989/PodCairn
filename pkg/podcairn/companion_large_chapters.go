@@ -42,7 +42,13 @@ func scanCompanionText(ctx context.Context, f *intentFile, overlap int, check fu
 				}
 			}
 		}
-		if !utf8.Valid(data[:end]) || !check(data[:end]) {
+		valid := utf8.Valid(data[:end]) && check(data[:end])
+		// A disclosure check may stop at its context deadline. Do not
+		// reinterpret an interrupted proof as a completed negative proof.
+		if interrupted := ctx.Err(); interrupted != nil {
+			return interrupted
+		}
+		if !valid {
 			return errMediaHeld
 		}
 		if e != nil {

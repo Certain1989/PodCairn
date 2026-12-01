@@ -279,13 +279,13 @@ outside this path. FFmpeg and FFprobe are test tools, not runtime dependencies.
 
 Publisher-declared artwork, chapter JSON, inline Podlove Simple Chapters, chapter images, transcripts and notes
 are retained with immutable digest evidence. Small originals and inline material
-(up to 10 MiB per asset) use the private SQLite catalogue. Larger UTF-8
-transcripts, chapter JSON and bounded JPEG/PNG originals use ordinary files in
+(up to 10 MiB per asset) use the private SQLite catalogue. Larger UTF-8, BOM-qualified or explicitly charset-declared UTF-16, ISO-8859-1 and Windows-1252
+transcripts, chapter JSON and bounded JPEG/PNG/still WebP originals use ordinary files in
 `.podcairn-private/owned-<podcast>/`, with identity, size and digest claims in
 SQLite. Acquisition is streamed with a 256 MiB transfer bound and a ten-minute
 request deadline; chapter JSON is parsed one bounded member at a time (10 MiB
 per member, 10,000 entries). The raster dimension/pixel and JPEG derivative
-limits are unchanged. Other large formats remain unqualified rather than
+limits are unchanged. The transcript encoding evidence is the publisher declaration or a Unicode BOM; other unlabelled legacy encodings are not guessed. Other large formats remain unqualified rather than
 silently dropping content. There are at most 256 explicit chapter/transcript
 declarations per episode. These per-input limits do not impose a lifetime
 companion identity quota. Duplicate chapter/transcript declarations are counted once. RSS selects current companion representations in bounded catalogue pages, not a fixed lifetime reference quota. Ineligible rows and obsolete single-valued notes, chapters and artwork do not inflate the selected presentation. Older qualified candidates remain available as fallback. Response assembly has its own time and storage budgets (see private RSS delivery below); exhaustion fails the whole feed rather than truncating it. Pending
@@ -298,8 +298,8 @@ images even if its timeline cannot be qualified for delivery. Mixed XML markup
 in publisher notes is retained rather than dropping nested text.
 The original remains private; eligible RSS grants receive qualified local asset
 links, safe plain-text notes (including bounded HTML-to-text presentation),
-qualified JSON transcripts, bounded HTML-to-text transcripts, and bounded JPEG derivatives of JPEG, PNG or GIF
-artwork (first image for GIF; original retained). Structurally inspected still WebP originals are retained privately; no WebP derivative or raw serving is provided. Long feed previews
+qualified JSON transcripts, bounded HTML-to-text transcripts, bounded UTF-8 derivatives of supported encoded transcripts and subtitles, and bounded JPEG derivatives of JPEG, PNG or GIF
+artwork (first image for GIF; original retained). Structurally inspected still WebP originals, including large file-backed images, are retained privately; no WebP derivative or raw serving is provided. Long feed previews
 link to the complete qualified local note. Unqualified markup
 and unsafe chapter metadata remain private rather than being emitted as active
 content. Description links are not crawled. A unique audio alternate enclosure can
@@ -311,7 +311,7 @@ arbitrarily; successful alternatives have private repair provenance.
 Large plain-text transcripts can be streamed through qualified authenticated
 asset links, including byte ranges, after a bounded content and digest check.
 Large JPEG/PNG artwork can receive a bounded metadata-free JPEG derivative.
-Large structured transcripts and chapter JSON remain private when consumer
+Large non-UTF-8 transcripts, structured transcripts and chapter JSON remain private when consumer
 transformation cannot be qualified; their original bytes and explicitly declared
 chapter-image associations remain owned. No raw image or unsafe text is served.
 File-backed acquisition journals record scratch identity before receiving bytes,

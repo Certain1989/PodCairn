@@ -1,4 +1,5 @@
 """Offline input and issue-state tests; no live network or issue writes."""
+import datetime
 import importlib.util
 import io
 import tarfile
@@ -16,9 +17,23 @@ def load(name):
 
 report = load("maintenance-report")
 incident = load("maintenance-incident")
+db_age = load("check-db-age")
 
 
 class Maintenance(unittest.TestCase):
+    def test_db_age(self):
+        now = datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.timezone.utc)
+        for age in (datetime.timedelta(0), datetime.timedelta(days=7)):
+            updated = now - age
+            self.assertEqual(db_age.require_recent({"modified": updated.isoformat()}, "modified", now), updated)
+        for age, message in ((datetime.timedelta(seconds=-1), "future-dated"),
+                             (datetime.timedelta(days=7, seconds=1), "older than seven days")):
+            with self.assertRaisesRegex(ValueError, message):
+                db_age.require_recent({"modified": (now-age).isoformat()}, "modified", now)
+        for data in ({}, {"modified": None}, {"modified": "not a date"}, {"modified": "2026-12-01T12:00:00"}):
+            with self.assertRaisesRegex(ValueError, "missing or malformed"):
+                db_age.require_recent(data, "modified", now)
+
     def test_probe(self):
         self.assertEqual(report.sqlite_version("probe: SQLite version=3.54.1 source=synthetic"), "3.54.1")
         for text in ("", "SQLite version=bad source=", "SQLite version=3.1.1 source=\nSQLite version=3.1.2 source="):

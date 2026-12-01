@@ -279,6 +279,9 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 				}
 				_, p.mime, e = d.qualifyCompanionFile(work, v)
 			}
+			if work.Err() != nil {
+				return p, work.Err()
+			}
 			if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errCover) {
 				return p, nil
 			}
@@ -289,7 +292,8 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			return p, nil
 		}
 		if len(a.inlineBody) != 0 && !a.file {
-			p.allowed = (&passthroughMetadata{ctx: work, meta: meta}).notesBounded(string(a.inlineBody), int(maxCompanionBytes))
+			body, e := smallTranscript(work, a.inlineBody, "text/plain", true)
+			p.allowed = e == nil && (&passthroughMetadata{ctx: work, meta: meta}).notesBounded(string(body), int(maxCompanionBytes))
 			p.mime = "text/plain; charset=utf-8"
 			return p, work.Err()
 		}

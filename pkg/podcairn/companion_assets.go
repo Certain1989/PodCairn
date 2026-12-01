@@ -584,8 +584,8 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			return fail(e)
 		}
 	case "transcript":
-		if !utf8.Valid(b) {
-			return fail(errMediaHeld)
+		if _, e = smallTranscript(ctx, b, a.mime, false); e != nil {
+			return fail(e)
 		}
 	default:
 		return fail(errMediaHeld)
@@ -667,7 +667,11 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 		// Timing arrows in plain subtitle formats are syntax, not markup.
 		// Any other markup or unsafe descriptive content remains private.
 		typ, _, _ := mime.ParseMediaType(a.mime)
-		text := string(a.body)
+		body, e := smallTranscript(ctx, a.body, a.mime, true)
+		if e != nil {
+			return nil, "", e
+		}
+		text := string(body)
 		if typ == "text/vtt" || typ == "application/x-subrip" || typ == "text/srt" {
 			if typ == "text/vtt" && !strings.HasPrefix(text, "WEBVTT") {
 				return nil, "", errMediaHeld
@@ -678,22 +682,22 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 			if typ != "text/vtt" {
 				typ = "application/x-subrip"
 			}
-			return a.body, typ, nil
+			return body, typ, nil
 		}
 		if typ == "text/html" || typ == "application/xhtml+xml" {
-			text, e := publisherPlainText(ctx, a.body, int(maxCompanionBytes), 262144)
+			text, e := publisherPlainText(ctx, body, int(maxCompanionBytes), 262144)
 			if e != nil || !p.notesBounded(text, int(maxCompanionBytes)) {
 				return nil, "", errMediaHeld
 			}
 			return []byte(text), "text/plain; charset=utf-8", nil
 		}
 		if typ == "application/json" || typ == "application/json+transcript" {
-			return qualifyJSONTranscript(&p, a.body)
+			return qualifyJSONTranscript(&p, body)
 		}
 		if !p.notesBounded(text, int(maxCompanionBytes)) {
 			return nil, "", errMediaHeld
 		}
-		return a.body, "text/plain; charset=utf-8", nil
+		return body, "text/plain; charset=utf-8", nil
 	case "notes":
 		text, e := publisherNoteText(ctx, a.body)
 		if e != nil || !p.notes(text) {

@@ -81,6 +81,15 @@ func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast
 		f.close()
 		return v, errInspectionUncertain
 	}
+	// Only exact unencoded UTF-8 bytes are eligible for direct range delivery.
+	// Other valid encodings remain retained, not relabelled as UTF-8.
+	if kind == "transcript" {
+		encoding, skip, e := largeTranscriptEncoding(f, typ)
+		if e != nil || encoding != "utf-8" || skip != 0 {
+			f.close()
+			return v, errMediaHeld
+		}
+	}
 	v.f = f
 	v.kind = kind
 	// Atime may change on a read, not identity or content. Bind cached

@@ -41,12 +41,12 @@ func loadCompanionFileIntent(ctx context.Context, c *catalogue, podcast string) 
 }
 
 // Qualification of an original is separate from consumer presentation. This
-// path accepts complete UTF-8 transcript material and bounded decoded raster
+// path accepts qualified encoded transcript material and bounded raster
 // images and chapter JSON, not arbitrary opaque payloads.
-func qualifyLargeCompanion(ctx context.Context, f *intentFile, kind string) error {
+func qualifyLargeCompanion(ctx context.Context, f *intentFile, kind, mime string) error {
 	switch kind {
 	case "transcript":
-		return validateCompanionUTF8(ctx, f)
+		return validateLargeTranscript(ctx, f, mime)
 	case "chapters":
 		_, _, e := largeChapterReferences(ctx, f)
 		return e
@@ -65,6 +65,18 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 		return nil, errBudget
 	}
 	defer coverDecode.Unlock()
+	var header [12]byte
+	if f.size >= int64(len(header)) {
+		if _, e := f.file.ReadAt(header[:], 0); e != nil {
+			return nil, e
+		}
+		if string(header[:4]) == "RIFF" && string(header[8:]) == "WEBP" {
+			if render {
+				return nil, errCover
+			}
+			return nil, inspectWebPStillReader(ctx, f.file, f.size)
+		}
+	}
 	reader := func() io.Reader { return backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)} }
 	cfg, kind, e := image.DecodeConfig(reader())
 	if e != nil || (kind != "jpeg" && kind != "png") || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 || int64(cfg.Width)*int64(cfg.Height) > 16_000_000 {
@@ -181,7 +193,7 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 		return errAcquisitionHeld
 	}
 	defer f.close()
-	if e = qualifyLargeCompanion(ctx, f, a.kind); e != nil {
+	if e = qualifyLargeCompanion(ctx, f, a.kind, a.mime); e != nil {
 		return e
 	}
 	if actual, e := digestIntentFileBounded(ctx, f, maxLargeCompanionBytes); e != nil || actual != hash {
