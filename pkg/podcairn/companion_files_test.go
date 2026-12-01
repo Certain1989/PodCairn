@@ -436,8 +436,8 @@ func TestLargeCompanionArtworkAndChapters(t *testing.T) {
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-	// The original chapter JSON is currently too large for the bounded safe
-	// consumer transformation; its independently qualified child can be served.
+	// The complete projected chapter timeline and its independently qualified
+	// child are delivered without exposing private publisher fields.
 	g := newRSSNativeTLS(t, r)
 	g.action(t, "/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
@@ -452,10 +452,47 @@ func TestLargeCompanionArtworkAndChapters(t *testing.T) {
 	if kind != "jpeg" {
 		t.Fatal("raw original served")
 	}
-	code, _, _ = g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+chaptersID, cred, nil, nil)
-	if code != 404 {
-		t.Fatal("unqualified chapter raw bytes exposed", code)
+	route := "/archive/" + testPodcastID + "/asset/" + chaptersID
+	deadline := time.Now().Add(time.Minute)
+	for {
+		code, _, body = rssProofExchange(t, g, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil)
+		if code == 200 {
+			if !bytes.Contains(body, []byte("/asset/"+chaptersID+`"`)) {
+				t.Fatal("qualified chapter reference omitted")
+			}
+			break
+		}
+		if code != 503 || time.Now().After(deadline) {
+			t.Fatal("chapter feed", code)
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
+	req, e := http.NewRequest("GET", g.server.URL+route, nil)
+	catMust(t, e)
+	req.SetBasicAuth(cred.user, cred.secret)
+	res, e := g.server.Client().Do(req)
+	catMust(t, e)
+	projected, e := io.ReadAll(io.LimitReader(res.Body, int64(chapter.Len())+1<<20))
+	catMust(t, e)
+	catMust(t, res.Body.Close())
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "application/json+chapters" || bytes.Contains(projected, []byte("synthetic-secret")) || res.Header.Get("ETag") != `"`+catalogueDigest(projected)+`"` {
+		t.Fatal("chapter projection", res.StatusCode)
+	}
+	var doc podcastChapters
+	catMust(t, json.Unmarshal(projected, &doc))
+	if doc.Version != "1.2.0" || len(doc.Chapters) != 2700 {
+		t.Fatal("timeline truncated")
+	}
+	for i, ch := range doc.Chapters {
+		if ch.Start != float64(i) || ch.Title != "Chapter" || ch.Description != note || ch.URL != "" {
+			t.Fatal("changed chapter", i)
+		}
+	}
+	if doc.Chapters[2699].Image != g.server.URL+"/archive/"+testPodcastID+"/asset/"+imageID {
+		t.Fatal("missing local chapter image")
+	}
+	repairBytes(t, filepath.Join(folder, companionFilename(chaptersID)), chapter.Bytes())
+	repairBytes(t, filepath.Join(folder, companionFilename(imageID)), pngData.Bytes())
 }
 
 func TestLargeCompanionPrivacyWindow(t *testing.T) {

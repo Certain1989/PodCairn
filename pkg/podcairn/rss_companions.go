@@ -277,7 +277,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 				if v.key != physicalKey {
 					return p, errRSSProofIncomplete
 				}
-				_, p.mime, e = d.qualifyCompanionFile(work, v)
+				_, p.mime, e = d.qualifyCompanionFile(work, v, nil)
 			}
 			if work.Err() != nil {
 				return p, work.Err()

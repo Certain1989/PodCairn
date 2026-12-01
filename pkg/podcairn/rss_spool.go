@@ -104,7 +104,7 @@ func (s *rssSpool) Write(p []byte) (int, error) {
 	return n, e
 }
 
-func (s *rssSpool) reader() (io.Reader, error) {
+func (s *rssSpool) reader() (io.ReadSeeker, error) {
 	if s.file == nil {
 		return bytes.NewReader(s.mem.Bytes()), nil
 	}

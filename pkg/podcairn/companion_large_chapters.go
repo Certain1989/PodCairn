@@ -20,10 +20,16 @@ func validateCompanionUTF8(ctx context.Context, f *intentFile) error {
 // Read at most one fixed chunk plus a bounded overlap. Only complete UTF-8
 // windows reach check, including the final window and its exact EOF boundary.
 func scanCompanionText(ctx context.Context, f *intentFile, overlap int, check func([]byte) bool) error {
+	return scanCompanionReader(ctx, io.NewSectionReader(f.file, 0, f.size), overlap, check, nil)
+}
+
+// A projection may emit validated bytes, but never repeats the overlapping
+// proof window or publishes a partial success. The caller stages the output.
+func scanCompanionReader(ctx context.Context, input io.Reader, overlap int, check func([]byte) bool, output io.Writer) error {
 	const chunk = 64 << 10
 	data := make([]byte, overlap+chunk+2*utf8.UTFMax)
-	used := 0
-	reader := backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)}
+	used, emitted := 0, 0
+	reader := backupContextReader{ctx, input}
 	for {
 		n, e := io.ReadFull(reader, data[used:used+chunk])
 		used += n
@@ -51,6 +57,15 @@ func scanCompanionText(ctx context.Context, f *intentFile, overlap int, check fu
 		if !valid {
 			return errMediaHeld
 		}
+		if output != nil && end > emitted {
+			n, writeErr := output.Write(data[emitted:end])
+			if writeErr != nil {
+				return writeErr
+			}
+			if n != end-emitted {
+				return io.ErrShortWrite
+			}
+		}
 		if e != nil {
 			return ctx.Err()
 		}
@@ -60,19 +75,26 @@ func scanCompanionText(ctx context.Context, f *intentFile, overlap int, check fu
 		}
 		copy(data, data[start:used])
 		used -= start
+		emitted = end - start
 	}
 }
 
-// Parse a large chapter object one bounded member or chapter at a time.
-// A single record gets at most the existing BLOB-sized parse allowance; the
-// total number of chapter entries is unchanged. No prefix is mistaken for a
-// complete document. Oversized reference strings remain in the original, but
-// are recorded as incomplete/restricted evidence rather than truncated URLs.
-func largeChapterReferences(ctx context.Context, f *intentFile) ([]chapterReferences, bool, error) {
-	if e := validateCompanionUTF8(ctx, f); e != nil {
-		return nil, false, e
+// Parse a large publisher JSON object one bounded member or array record at
+// a time. The same complete-document reader is used for retention and for
+// consumer projection; the latter can impose tighter per-record semantics.
+func walkLargeCompanionJSON(ctx context.Context, f *intentFile, offset int64, array string, maxEntries int, record func(json.RawMessage) error, member func(string, json.RawMessage) error) (err error) {
+	defer func() {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+	}()
+	if offset < 0 || offset >= f.size {
+		return errMediaHeld
 	}
-	input := &io.LimitedReader{R: backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)}, N: maxCompanionBytes + 1}
+	if e := scanCompanionReader(ctx, io.NewSectionReader(f.file, offset, f.size-offset), 0, func(b []byte) bool { return bytes.IndexByte(b, 0) < 0 }, nil); e != nil {
+		return e
+	}
+	input := &io.LimitedReader{R: backupContextReader{ctx, io.NewSectionReader(f.file, offset, f.size-offset)}, N: maxCompanionBytes + 1}
 	dec := json.NewDecoder(input)
 	dec.UseNumber()
 	token := func() (json.Token, error) { input.N = maxCompanionBytes + 1; return dec.Token() }
@@ -87,81 +109,103 @@ func largeChapterReferences(ctx context.Context, f *intentFile) ([]chapterRefere
 	}
 	start, e := token()
 	if e != nil || start != json.Delim('{') {
-		return nil, false, errMediaHeld
+		return errMediaHeld
 	}
-	var refs []chapterReferences
-	seen, oversize := false, false
+	seen, count := false, 0
 	for dec.More() {
 		k, e := token()
 		name, ok := k.(string)
 		if e != nil || !ok || len(name) > maxLocatorBytes {
-			return nil, false, errMediaHeld
+			return errMediaHeld
 		}
-		if !strings.EqualFold(name, "chapters") {
-			if _, e = raw(); e != nil {
-				return nil, false, e
+		if !strings.EqualFold(name, array) {
+			v, e := raw()
+			if e != nil {
+				return e
+			}
+			if member != nil {
+				if e = member(name, v); e != nil {
+					return e
+				}
 			}
 			continue
 		}
 		if seen {
-			return nil, false, errMediaHeld
+			return errMediaHeld
 		}
 		seen = true
 		t, e := token()
 		if e != nil || t != json.Delim('[') {
-			return nil, false, errMediaHeld
+			return errMediaHeld
 		}
 		for dec.More() {
-			if len(refs) >= 10000 {
-				return nil, false, errMediaHeld
+			if count >= maxEntries {
+				return errMediaHeld
 			}
 			v, e := raw()
 			if e != nil || len(v) == 0 || v[0] != '{' {
-				return nil, false, errMediaHeld
+				return errMediaHeld
 			}
-			var entry struct {
-				URL   json.RawMessage `json:"url"`
-				Image json.RawMessage `json:"img"`
+			if e = record(v); e != nil {
+				return e
 			}
-			if json.Unmarshal(v, &entry) != nil {
-				return nil, false, errMediaHeld
-			}
-			var ref chapterReferences
-			_ = json.Unmarshal(entry.URL, &ref.URL)
-			_ = json.Unmarshal(entry.Image, &ref.Image)
-			if len(ref.URL) > maxLocatorBytes {
-				oversize = true
-				ref.URL = ""
-			}
-			if len(ref.Image) > maxLocatorBytes {
-				oversize = true
-				ref.Image = ""
-			}
-			refs = append(refs, ref)
+			count++
 		}
 		t, e = token()
 		if e != nil || t != json.Delim(']') {
-			return nil, false, errMediaHeld
+			return errMediaHeld
 		}
 	}
 	end, e := token()
-	if e != nil || end != json.Delim('}') || len(refs) == 0 {
-		return nil, false, errMediaHeld
+	if e != nil || end != json.Delim('}') || count == 0 {
+		return errMediaHeld
 	}
 	// The final read must see the real EOF, not an exhausted member allowance.
-	// Drain whitespace without allocating another potentially huge token.
 	rest := io.MultiReader(dec.Buffered(), input.R)
 	b := bufio.NewReaderSize(rest, 64<<10)
 	for {
 		c, e := b.ReadByte()
 		if e == io.EOF {
-			return refs, oversize, ctx.Err()
+			return ctx.Err()
 		}
 		if e != nil {
-			return nil, false, e
+			return e
 		}
 		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
-			return nil, false, errMediaHeld
+			return errMediaHeld
 		}
 	}
+}
+
+// Oversized reference strings remain in the original, but are recorded as
+// incomplete/restricted evidence rather than truncated URLs.
+func largeChapterReferences(ctx context.Context, f *intentFile) ([]chapterReferences, bool, error) {
+	var refs []chapterReferences
+	oversize := false
+	e := walkLargeCompanionJSON(ctx, f, 0, "chapters", 10000, func(v json.RawMessage) error {
+		var entry struct {
+			URL   json.RawMessage `json:"url"`
+			Image json.RawMessage `json:"img"`
+		}
+		if json.Unmarshal(v, &entry) != nil {
+			return errMediaHeld
+		}
+		var ref chapterReferences
+		_ = json.Unmarshal(entry.URL, &ref.URL)
+		_ = json.Unmarshal(entry.Image, &ref.Image)
+		if len(ref.URL) > maxLocatorBytes {
+			oversize = true
+			ref.URL = ""
+		}
+		if len(ref.Image) > maxLocatorBytes {
+			oversize = true
+			ref.Image = ""
+		}
+		refs = append(refs, ref)
+		return nil
+	}, nil)
+	if e != nil {
+		return nil, false, e
+	}
+	return refs, oversize, nil
 }

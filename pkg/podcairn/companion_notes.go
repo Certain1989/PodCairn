@@ -126,7 +126,7 @@ func qualifyJSONTranscript(p *passthroughMetadata, raw []byte) ([]byte, string, 
 		if p.ctx.Err() != nil {
 			return nil, "", p.ctx.Err()
 		}
-		if s.Start == nil || s.End == nil || math.IsNaN(*s.Start) || math.IsInf(*s.Start, 0) || math.IsNaN(*s.End) || math.IsInf(*s.End, 0) || *s.Start < 0 || *s.Start < previous || *s.End < *s.Start || !p.notes(s.Body) || !p.notes(s.Speaker) {
+		if !validTranscriptSegment(p, s, previous) {
 			return nil, "", errMediaHeld
 		}
 		previous = *s.Start
@@ -136,4 +136,8 @@ func qualifyJSONTranscript(p *passthroughMetadata, raw []byte) ([]byte, string, 
 		return nil, "", errMediaHeld
 	}
 	return b, "application/json", nil
+}
+
+func validTranscriptSegment(p *passthroughMetadata, s transcriptSegment, previous float64) bool {
+	return s.Start != nil && s.End != nil && !math.IsNaN(*s.Start) && !math.IsInf(*s.Start, 0) && !math.IsNaN(*s.End) && !math.IsInf(*s.End, 0) && *s.Start >= 0 && *s.Start >= previous && *s.End >= *s.Start && p.notes(s.Body) && p.notes(s.Speaker)
 }

@@ -238,7 +238,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		return
 	}
 	if asset {
-		serveCompanion(ctx, d, w, r, p[2], p[4], unlock)
+		serveCompanion(ctx, d, w, r, p[2], p[4], unlock, func() bool { return d.authorize(w, ctx, p[2], user, secret) })
 		return
 	}
 	var item rssFile

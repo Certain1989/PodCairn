@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"mime"
 	"strings"
@@ -57,7 +58,7 @@ func transcriptEncoding(prefix []byte, typ string) (string, int, error) {
 // (including a high surrogate split across two windows followed by EOF), NUL,
 // and undefined Windows-1252 bytes. A nil output validates retention without
 // creating a second body. A consumer derivative has its own existing bound.
-func walkEncodedTranscript(ctx context.Context, input io.Reader, encoding string, output *bytes.Buffer) error {
+func walkEncodedTranscript(ctx context.Context, input io.Reader, encoding string, output io.Writer) error {
 	var order binary.ByteOrder
 	if encoding == "utf-16le" {
 		order = binary.LittleEndian
@@ -133,10 +134,13 @@ func walkEncodedTranscript(ctx context.Context, input io.Reader, encoding string
 			}
 		}
 		if output != nil {
-			if int64(output.Len()+len(encoded)) > maxCompanionBytes {
-				return errMediaHeld
+			n, e := output.Write(encoded)
+			if e != nil {
+				return e
 			}
-			output.Write(encoded)
+			if n != len(encoded) {
+				return io.ErrShortWrite
+			}
 		}
 		if e != nil {
 			if high != 0 || count == 0 {
@@ -160,11 +164,14 @@ func smallTranscript(ctx context.Context, raw []byte, typ string, render bool) (
 		return body, ctx.Err()
 	}
 	var out bytes.Buffer
-	var dst *bytes.Buffer
+	var dst io.Writer
 	if render {
-		dst = &out
+		dst = &limitWriter{w: &out, remaining: maxCompanionBytes}
 	}
 	if e = walkEncodedTranscript(ctx, bytes.NewReader(body), encoding, dst); e != nil {
+		if errors.Is(e, errBodyLimit) {
+			e = errMediaHeld
+		}
 		return nil, e
 	}
 	return out.Bytes(), nil

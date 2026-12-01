@@ -3,7 +3,9 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -345,17 +347,50 @@ func parsePodcastChapters(body []byte) (podcastChapters, error) {
 	}
 	last := -1.0
 	for i, ch := range doc.Chapters {
-		// The zero value is a valid timestamp, so absence/null must be
-		// distinguished from an explicitly declared start of zero.
-		var timeField struct {
-			Start *float64 `json:"startTime"`
-		}
-		if json.Unmarshal(source.Chapters[i], &timeField) != nil || timeField.Start == nil || math.IsNaN(ch.Start) || math.IsInf(ch.Start, 0) || ch.Start < 0 || ch.Start <= last || ch.End != nil && (*ch.End < ch.Start || math.IsNaN(*ch.End) || math.IsInf(*ch.End, 0)) || len(ch.Image) > maxLocatorBytes || len(ch.URL) > maxLocatorBytes || len(ch.Title) > maxMediaNoteBytes || len(ch.Notes) > maxMediaNoteBytes || len(ch.Description) > maxMediaNoteBytes {
+		if !validChapterRecord(source.Chapters[i], ch, last) {
 			return doc, errMediaHeld
 		}
 		last = ch.Start
 	}
 	return doc, nil
+}
+
+func validChapterRecord(raw json.RawMessage, ch podcastChapter, last float64) bool {
+	// A zero start is valid, but absent or null is not an explicit timestamp.
+	var timeField struct {
+		Start *float64 `json:"startTime"`
+	}
+	return json.Unmarshal(raw, &timeField) == nil && timeField.Start != nil && !math.IsNaN(ch.Start) && !math.IsInf(ch.Start, 0) && ch.Start >= 0 && ch.Start > last && (ch.End == nil || (*ch.End >= ch.Start && !math.IsNaN(*ch.End) && !math.IsInf(*ch.End, 0))) && len(ch.Image) <= maxLocatorBytes && len(ch.URL) <= maxLocatorBytes && len(ch.Title) <= maxMediaNoteBytes && len(ch.Notes) <= maxMediaNoteBytes && len(ch.Description) <= maxMediaNoteBytes
+}
+
+// Both small and streamed chapters use identical disclosure/child association
+// rules. Never expose the publisher's remote image URL.
+func projectChapter(ctx context.Context, r *archiveRoots, p *passthroughMetadata, podcast, episode, parent, effective, base string, ch *podcastChapter) error {
+	if !p.notes(ch.Title) || !p.notes(ch.Notes) || !p.notes(ch.Description) {
+		return errMediaHeld
+	}
+	if ch.URL != "" {
+		u := chapterLink(effective, ch.URL)
+		ch.URL = ""
+		if u != nil && p.notes(u.String()) {
+			ch.URL = u.String()
+		}
+	}
+	if ch.Image != "" {
+		loc := companionURL(effective, ch.Image)
+		ch.Image = ""
+		if loc != "" {
+			asset := companionID(podcast, episode, "chapter-art", loc, "", "", parent)
+			asset, e := qualifiedChapterArtwork(ctx, r, podcast, parent, asset)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errCover) && !errors.Is(e, errMediaHeld) {
+				return e
+			}
+			if e == nil {
+				ch.Image = base + "/asset/" + asset
+			}
+		}
+	}
+	return ctx.Err()
 }
 
 // A declaration is independent of audio publication. Its accepted source and
@@ -714,33 +749,12 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 		if e != nil {
 			return nil, "", e
 		}
+		if !p.notes(doc.Version) {
+			return nil, "", errMediaHeld
+		}
 		for i := range doc.Chapters {
-			ch := &doc.Chapters[i]
-			if !p.notes(ch.Title) || !p.notes(ch.Notes) || !p.notes(ch.Description) {
-				return nil, "", errMediaHeld
-			}
-			if ch.URL != "" {
-				// A chapter link is for presentation, never a fetch target.
-				// Resolve relative links under the original source base.
-				u := chapterLink(a.effective, ch.URL)
-				ch.URL = ""
-				if u != nil && p.notes(u.String()) {
-					ch.URL = u.String()
-				}
-			}
-			if ch.Image != "" {
-				loc := companionURL(a.effective, ch.Image)
-				asset := companionID(podcast, a.episode, "chapter-art", loc, "", "", id)
-				ch.Image = ""
-				if loc != "" {
-					asset, e = qualifiedChapterArtwork(ctx, r, podcast, id, asset)
-					if e != nil && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errCover) && !errors.Is(e, errMediaHeld) {
-						return nil, "", e
-					}
-					if e == nil {
-						ch.Image = base + "/asset/" + asset
-					}
-				}
+			if e = projectChapter(ctx, r, &p, podcast, a.episode, id, a.effective, base, &doc.Chapters[i]); e != nil {
+				return nil, "", e
 			}
 		}
 		b, e := json.Marshal(doc)
@@ -748,7 +762,7 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 	}
 	return nil, "", errMediaHeld
 }
-func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, r *http.Request, podcast, id string, unlock func()) {
+func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, r *http.Request, podcast, id string, unlock func(), authorized func() bool) {
 	if d.roots.catalogue.version >= 8 {
 		_, e := companionClaim(ctx, d.roots.catalogue, podcast, id)
 		if e == nil {
@@ -760,7 +774,15 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 			}
 			defer v.f.close()
 			proofCtx, stop := context.WithTimeout(ctx, 25*time.Second)
-			data, typ, e := d.qualifyCompanionFile(proofCtx, v)
+			var output io.Writer
+			var spool *rssSpool
+			hash := sha256.New()
+			if v.transformed() {
+				spool = &rssSpool{ctx: proofCtx, dir: d.roots.private}
+				defer spool.close()
+				output = io.MultiWriter(spool, hash)
+			}
+			data, typ, e := d.qualifyCompanionFile(proofCtx, v, output)
 			stop()
 			if e != nil {
 				if errors.Is(e, errMediaHeld) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, errCover) {
@@ -770,22 +792,30 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 				}
 				return
 			}
-			w.Header().Set("Content-Type", typ)
-			w.Header().Set("X-Content-Type-Options", "nosniff")
+			var reader io.ReadSeeker = v.f.file
 			tag := v.hash
-			if data != nil {
+			if spool != nil {
+				reader, e = spool.reader()
+				if e != nil {
+					http.Error(w, "archive unavailable", 503)
+					return
+				}
+				tag = hex.EncodeToString(hash.Sum(nil))
+			} else if data != nil {
+				reader = bytes.NewReader(data)
 				tag = catalogueDigest(data)
 			}
+			if !authorized() {
+				return
+			}
+			w.Header().Set("Content-Type", typ)
+			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("ETag", `"`+tag+`"`)
 			sw := &rssStreamWriter{ResponseWriter: w, controller: http.NewResponseController(w), ctx: ctx}
 			if sw.deadline() != nil {
 				return
 			}
-			if data != nil {
-				http.ServeContent(sw, r, "asset", time.Time{}, bytes.NewReader(data))
-			} else {
-				http.ServeContent(sw, r, "asset", time.Time{}, v.f.file)
-			}
+			http.ServeContent(sw, r, "asset", time.Time{}, reader)
 			return
 		}
 		if !errors.Is(e, sql.ErrNoRows) {
@@ -798,6 +828,9 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 	unlock()
 	if e != nil {
 		http.NotFound(w, r)
+		return
+	}
+	if !authorized() {
 		return
 	}
 	w.Header().Set("Content-Type", m)
