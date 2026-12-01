@@ -139,7 +139,7 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 			return e
 		}
 	}
-	return recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, companionDeclaration{Kind: "notes", MIME: "text/plain"}, "", []byte(item.Description))
+	return recordPublisherNotes(ctx, tx, batch, podcast, episode, source, generation, base, item.Description, item.ITunesSummary, item.ContentEncoded)
 }
 func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast string, source, generation int64, base string, ch RSSChannel) error {
 	for _, u := range []string{ch.Image.URL, ch.ITunesImage} {
@@ -149,15 +149,27 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 			}
 		}
 	}
-	return recordCompanion(ctx, tx, batch, podcast, "", source, generation, base, companionDeclaration{Kind: "notes", MIME: "text/plain"}, "", []byte(ch.Description))
+	return recordPublisherNotes(ctx, tx, batch, podcast, "", source, generation, base, ch.Description, ch.ITunesSummary, ch.ContentEncoded)
+}
+
+func recordPublisherNotes(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base, description, summary, encoded string) error {
+	for _, note := range []struct{ body, typ string }{{description, "text/plain"}, {summary, "text/plain"}, {encoded, "text/html"}} {
+		if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, companionDeclaration{Kind: "notes", MIME: note.typ}, "", []byte(note.body)); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
 type podcastChapter struct {
-	Start float64  `json:"startTime"`
-	End   *float64 `json:"endTime,omitempty"`
-	Title string   `json:"title,omitempty"`
-	Image string   `json:"img,omitempty"`
-	URL   string   `json:"url,omitempty"`
+	Start       float64  `json:"startTime"`
+	End         *float64 `json:"endTime,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	Image       string   `json:"img,omitempty"`
+	URL         string   `json:"url,omitempty"`
+	Notes       string   `json:"notes,omitempty"`
+	Description string   `json:"description,omitempty"`
+	TOC         *bool    `json:"toc,omitempty"`
 }
 type podcastChapters struct {
 	Version  string           `json:"version"`
@@ -171,7 +183,7 @@ func parsePodcastChapters(body []byte) (podcastChapters, error) {
 	}
 	last := -1.0
 	for _, ch := range doc.Chapters {
-		if math.IsNaN(ch.Start) || math.IsInf(ch.Start, 0) || ch.Start < 0 || ch.Start <= last || ch.End != nil && (*ch.End < ch.Start || math.IsNaN(*ch.End) || math.IsInf(*ch.End, 0)) || len(ch.Image) > maxLocatorBytes || len(ch.URL) > maxLocatorBytes || len(ch.Title) > maxMediaNoteBytes {
+		if math.IsNaN(ch.Start) || math.IsInf(ch.Start, 0) || ch.Start < 0 || ch.Start <= last || ch.End != nil && (*ch.End < ch.Start || math.IsNaN(*ch.End) || math.IsInf(*ch.End, 0)) || len(ch.Image) > maxLocatorBytes || len(ch.URL) > maxLocatorBytes || len(ch.Title) > maxMediaNoteBytes || len(ch.Notes) > maxMediaNoteBytes || len(ch.Description) > maxMediaNoteBytes {
 			return doc, errMediaHeld
 		}
 		last = ch.Start
@@ -185,6 +197,11 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	if r.catalogue.version < 4 {
 		return true, nil
 	}
+	release, e := reserveSharedDisk(r.config, 4*maxCompanionBytes+64<<20)
+	if e != nil {
+		return false, e
+	}
+	defer release()
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
 		return false, errWriterBusy
@@ -192,7 +209,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	defer unlock()
 	var a companionAsset
 	var p feedControl
-	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
 		var e error
 		p, e = loadFeedControl(ctx, q, podcast)
 		if e != nil {
@@ -209,7 +226,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		if limited {
 			return sql.ErrNoRows
 		}
-		return q.QueryRowContext(ctx, `SELECT asset_id,coalesce(episode_id,''),kind,locator,mime,language,coalesce(parent_id,''),source_generation,generation FROM companion_assets WHERE podcast_id=? AND state='pending' AND retry_at<=? AND source_generation=? AND generation=? AND (episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=companion_assets.episode_id AND e.phase='archived')) ORDER BY retry_at,asset_id LIMIT 1`, podcast, time.Now().Unix(), p.source, p.generation).Scan(&a.id, &a.episode, &a.kind, &a.locator, &a.mime, &a.language, &a.parent, &a.source, &a.generation)
+		return q.QueryRowContext(ctx, `SELECT asset_id,coalesce(episode_id,''),kind,locator,mime,language,coalesce(parent_id,''),source_generation,generation FROM companion_assets WHERE podcast_id=? AND state='pending' AND retry_at<=? AND source_generation=? AND generation<=? AND (episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=companion_assets.episode_id AND e.phase='archived')) ORDER BY retry_at,asset_id LIMIT 1`, podcast, time.Now().Unix(), p.source, p.generation).Scan(&a.id, &a.episode, &a.kind, &a.locator, &a.mime, &a.language, &a.parent, &a.source, &a.generation)
 	})
 	if errors.Is(e, sql.ErrNoRows) {
 		return true, nil
@@ -221,11 +238,6 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	if !budget.attempt() {
 		return false, errBudget
 	}
-	release, e := reserveSharedDisk(r.config, 4*maxCompanionBytes+64<<20)
-	if e != nil {
-		return false, e
-	}
-	defer release()
 	fail := func(err error) (bool, error) {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
@@ -335,7 +347,10 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 		}
 		return q.QueryRowContext(ctx, `SELECT a.kind,a.body,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),a.mime FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime)
 	})
-	if e != nil || int64(len(a.body)) > maxCompanionBytes || catalogueDigest(a.body) != a.hash {
+	if e != nil {
+		return nil, "", e
+	}
+	if int64(len(a.body)) > maxCompanionBytes || catalogueDigest(a.body) != a.hash {
 		return nil, "", errAcquisitionHeld
 	}
 	p := passthroughMetadata{ctx: ctx, meta: &meta}
@@ -352,7 +367,7 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 			if typ == "text/vtt" && !strings.HasPrefix(text, "WEBVTT") {
 				return nil, "", errMediaHeld
 			}
-			if !strings.Contains(text, " --> ") || !p.notes(strings.ReplaceAll(text, " --> ", " ")) {
+			if !strings.Contains(text, " --> ") || !p.notesBounded(strings.ReplaceAll(text, " --> ", " "), int(maxCompanionBytes)) {
 				return nil, "", errMediaHeld
 			}
 			if typ != "text/vtt" {
@@ -360,15 +375,19 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 			}
 			return a.body, typ, nil
 		}
-		if !p.notes(text) {
+		if typ == "application/json" || typ == "application/json+transcript" {
+			return qualifyJSONTranscript(&p, a.body)
+		}
+		if !p.notesBounded(text, int(maxCompanionBytes)) {
 			return nil, "", errMediaHeld
 		}
 		return a.body, "text/plain; charset=utf-8", nil
 	case "notes":
-		if !p.notes(string(a.body)) {
+		text, e := publisherNoteText(ctx, a.body)
+		if e != nil || !p.notes(text) {
 			return nil, "", errMediaHeld
 		}
-		return a.body, "text/plain; charset=utf-8", nil
+		return []byte(text), "text/plain; charset=utf-8", nil
 	case "chapters":
 		doc, e := parsePodcastChapters(a.body)
 		if e != nil {
@@ -376,7 +395,7 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 		}
 		for i := range doc.Chapters {
 			ch := &doc.Chapters[i]
-			if !p.notes(ch.Title) {
+			if !p.notes(ch.Title) || !p.notes(ch.Notes) || !p.notes(ch.Description) {
 				return nil, "", errMediaHeld
 			}
 			if ch.URL != "" && !p.notes(ch.URL) {
@@ -423,57 +442,6 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 
 // Limit the advertised set to qualified, retained assets. Original versions
 // remain owned in the catalogue even when they are not selected for RSS.
-func addCompanionRSS(ctx context.Context, r *archiveRoots, podcast, episode, base string, item *rssItem, meta *PodcastMeta) error {
-	type ref struct{ id, kind, language string }
-	var refs []ref
-	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT asset_id,kind,language FROM companion_assets WHERE podcast_id=? AND episode_id IS ? AND state='retained' AND kind!='chapter-art' ORDER BY generation DESC,asset_id`, podcast, dbText(episode))
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var v ref
-			if e = rows.Scan(&v.id, &v.kind, &v.language); e != nil {
-				return e
-			}
-			refs = append(refs, v)
-		}
-		return rows.Err()
-	})
-	if e != nil {
-		return e
-	}
-	for _, a := range refs {
-		if a.kind == "notes" && item.Description != "" || a.kind == "chapters" && item.Chapters != nil || a.kind == "artwork" && item.Artwork != nil {
-			continue
-		}
-		b, m, e := companionContent(ctx, r, podcast, a.id, base, meta)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if e != nil {
-			continue
-		}
-		link := base + "/asset/" + a.id
-		switch a.kind {
-		case "notes":
-			item.Description = string(b)
-		case "chapters":
-			item.Chapters = &rssAssetRef{URL: link, MIME: m}
-		case "artwork":
-			item.Artwork = &rssAssetImage{Href: link}
-		case "transcript":
-			lang := a.language
-			if !validCompanionLanguage(lang) || !(&passthroughMetadata{ctx: ctx, meta: meta}).text(lang) {
-				lang = ""
-			}
-			item.Transcripts = append(item.Transcripts, rssAssetRef{URL: link, MIME: m, Language: lang})
-		}
-	}
-	return nil
-}
-
 func validCompanionLanguage(s string) bool {
 	if len(s) > 35 {
 		return false
@@ -486,15 +454,16 @@ func validCompanionLanguage(s string) bool {
 	return true
 }
 
-// A retry is independent of the next upstream feed refresh. Only the exact
-// accepted source generation is eligible, and never a paused subscription.
+// A retry is independent of the next upstream feed refresh. A previously
+// accepted declaration remains authoritative within its source generation,
+// even after withdrawal from the feed. A source change or pause suspends it.
 func dueCompanionPodcasts(ctx context.Context, c *catalogue, now time.Time) ([]string, error) {
 	if c.version < 4 {
 		return nil, nil
 	}
 	var ids []string
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id FROM companion_assets a JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE a.state='pending' AND a.retry_at<=? AND p.paused=0 AND p.held_reason IS NULL AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND a.generation=p.generation AND a.source_generation=p.source_generation AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=a.episode_id AND e.phase='archived'))`, now.Unix())
+		rows, e := q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id FROM companion_assets a JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE a.state='pending' AND a.retry_at<=? AND p.paused=0 AND p.held_reason IS NULL AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND a.generation<=p.generation AND a.source_generation=p.source_generation AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=a.episode_id AND e.phase='archived'))`, now.Unix())
 		if e != nil {
 			return e
 		}

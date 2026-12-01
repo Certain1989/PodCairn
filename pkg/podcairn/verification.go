@@ -42,7 +42,10 @@ func loadVerificationTarget(ctx context.Context, c *catalogue, podcast, episode 
 			return e
 		}
 		if c.version >= 4 {
-			return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=?)`, v.episode).Scan(&v.protected)
+			var pending bool
+			e = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=?1), EXISTS(SELECT 1 FROM protected_promotions WHERE episode_id=?1)`, v.episode).Scan(&v.protected, &pending)
+			v.held = v.held || pending
+			return e
 		}
 		return nil
 	})

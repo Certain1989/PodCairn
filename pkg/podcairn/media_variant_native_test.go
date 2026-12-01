@@ -16,6 +16,9 @@ func TestOriginalPublicationVariants(t *testing.T) {
 		args       []string
 		chain      bool
 	}{
+		{"ordinary.aiff", "audio/aiff", []string{"-c:a", "pcm_s16be"}, false},
+		{"ordinary.caf", "audio/x-caf", []string{"-c:a", "pcm_s16le"}, false},
+		{"ordinary-float.caf", "audio/x-caf", []string{"-c:a", "pcm_f32le"}, false},
 		{"fragmented.m4a", "audio/mp4", []string{"-c:a", "aac", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-frag_duration", "500000"}, false},
 		{"fragmented-offset.m4a", "audio/mp4", []string{"-c:a", "aac", "-movflags", "frag_keyframe+empty_moov", "-frag_duration", "500000"}, false},
 		{"surround.opus", "audio/opus", []string{"-ac", "6", "-c:a", "libopus", "-mapping_family", "1"}, false},

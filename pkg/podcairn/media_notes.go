@@ -21,15 +21,16 @@ func noteURLKey(u *url.URL) string {
 // ordinary multiline prose and simple web references without authorizing raw
 // source URLs, credential-bearing URLs, active markup or outbound requests.
 // This is an intentionally bounded disclosure test, not a secret detector.
-func (p *passthroughMetadata) notes(s string) bool {
+func (p *passthroughMetadata) notes(s string) bool { return p.notesBounded(s, maxMediaNoteBytes) }
+func (p *passthroughMetadata) notesBounded(s string, limit int) bool {
 	m := p.meta
 	if m.retentionOnly {
-		return utf8.ValidString(s) && len(s) <= maxMediaNoteBytes
+		return utf8.ValidString(s) && len(s) <= limit
 	}
 	if s == "" {
 		return true
 	}
-	if !m.metadataClassified || !m.descriptiveMetadata || !utf8.ValidString(s) || len(s) > maxMediaNoteBytes {
+	if !m.metadataClassified || !m.descriptiveMetadata || !utf8.ValidString(s) || len(s) > limit {
 		return false
 	}
 	for _, form := range decodedForms(s) {

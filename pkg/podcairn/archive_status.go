@@ -115,6 +115,12 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 		if e = conn.QueryRowContext(ctx, `SELECT count(*) FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=? AND e.phase='archived'`, id).Scan(&a.Protected); e != nil {
 			return a, e
 		}
+		var pending, restored int
+		if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(pr.restored=0),0),coalesce(sum(pr.restored=1),0) FROM protected_promotions pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=?`, id).Scan(&pending, &restored); e != nil {
+			return a, e
+		}
+		a.CleanupPending += pending
+		a.IntentHeld += restored
 	}
 	e = conn.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM path_claims WHERE podcast_id=? AND reason IN ('unknown','ambiguous'))+(SELECT count(*) FROM path_aliases WHERE podcast_id=? AND reason='nonportable-name')`, id, id).Scan(&a.UnknownPaths)
 	if e != nil {

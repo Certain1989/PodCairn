@@ -28,16 +28,19 @@ const (
 	mediaVorbis  mediaFamily = "vorbis"
 	mediaWAV     mediaFamily = "wav"
 	mediaAAC     mediaFamily = "aac"
+	mediaAIFF    mediaFamily = "aiff"
+	mediaCAF     mediaFamily = "caf"
 )
 
 // Qualified media is returned only after the final bytes have been inspected
 // and written successfully. Keep this common to acquisition and repair.
 type qualifiedMedia struct {
-	family    mediaFamily
-	extension string
-	format    string
-	tagStatus string
-	protected bool
+	family            mediaFamily
+	extension         string
+	format            string
+	tagStatus         string
+	protected         bool
+	selectedAlternate string
 }
 
 func declaredMediaType(h http.Header) (mediaFamily, error) {
@@ -74,7 +77,16 @@ func declaredMediaType(h http.Header) (mediaFamily, error) {
 		return mediaWAV, nil
 	case "audio/aac", "audio/aacp", "audio/x-aac":
 		return mediaAAC, nil
+	case "audio/aiff", "audio/x-aiff", "audio/aifc", "audio/x-aifc":
+		return mediaAIFF, nil
+	case "audio/caf", "audio/x-caf":
+		return mediaCAF, nil
 	default:
+		// An unfamiliar audio MIME is not evidence that the file is invalid.
+		// Still require independent complete-container qualification.
+		if strings.HasPrefix(typ, "audio/") {
+			return mediaGeneric, nil
+		}
 		return mediaGeneric, errMediaType
 	}
 }
@@ -111,6 +123,10 @@ func mediaForFormat(format string) qualifiedMedia {
 		return qualifiedMedia{family: mediaWAV, extension: ".wav", format: "wav", tagStatus: "passthrough"}
 	case "aac":
 		return qualifiedMedia{family: mediaAAC, extension: ".aac", format: "aac", tagStatus: "passthrough"}
+	case "aiff":
+		return qualifiedMedia{family: mediaAIFF, extension: ".aiff", format: format, tagStatus: "passthrough"}
+	case "caf":
+		return qualifiedMedia{family: mediaCAF, extension: ".caf", format: format, tagStatus: "passthrough"}
 	default:
 		return qualifiedMedia{}
 	}
@@ -193,6 +209,22 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			return q, e
 		}
 		q = mediaForFormat("aac")
+	case n >= 12 && string(h[:4]) == "FORM" && (string(h[8:12]) == "AIFF" || string(h[8:12]) == "AIFC"):
+		if !compatibleDeclaration(declared, mediaAIFF) {
+			return q, errMediaType
+		}
+		if e := inspectAIFF(ctx, src, size, &j.meta); e != nil {
+			return q, e
+		}
+		q = mediaForFormat("aiff")
+	case n >= 8 && string(h[:4]) == "caff":
+		if !compatibleDeclaration(declared, mediaCAF) {
+			return q, errMediaType
+		}
+		if e := inspectCAF(ctx, src, size, &j.meta); e != nil {
+			return q, e
+		}
+		q = mediaForFormat("caf")
 	default:
 		if !compatibleDeclaration(declared, mediaMP3) {
 			return q, errMediaType

@@ -96,6 +96,23 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 				return errRepairHeld
 			}
 		}
+		if c.version >= 4 {
+			var retained string
+			e = conn.QueryRowContext(ctx, `SELECT locator FROM archived_alternate_sources WHERE episode_id=?`, episode).Scan(&retained)
+			if e != nil && e != sql.ErrNoRows {
+				return e
+			}
+			if e == nil {
+				loc, length, check := uniqueAudioAlternate(chosen, p.effective)
+				if check != nil {
+					return check
+				}
+				if loc == retained {
+					j.ep.EnclosureURL, j.ep.EnclosureLength = loc, length
+					j.selectedAlternate = loc
+				}
+			}
+		}
 		j.id, j.podcast, j.source, j.generation = episode, podcast, p.source, p.generation
 		j.meta = PodcastMeta{FeedURL: p.locator, Title: p.title, Author: p.author, ImageURL: p.image, SourceGeneration: uint64(p.source)}
 		if e = classifyCatalogue(ctx, conn, podcast, &j.meta); e != nil {
@@ -107,7 +124,8 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 		evidence, e := json.Marshal(struct {
 			Snapshot string
 			Item     RSSItem
-		}{p.hash, chosen})
+			Locator  string `json:",omitempty"`
+		}{p.hash, chosen, j.selectedAlternate})
 		if e != nil {
 			return e
 		}

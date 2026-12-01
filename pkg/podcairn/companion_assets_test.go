@@ -22,7 +22,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
-	xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Example</title><description>Ordinary show description</description><item><title>Episode</title><guid>episode-one</guid><description>Ordinary notes with https://example.org/article</description><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:chapters url="chapters.json" type="application/json+chapters"/><podcast:transcript url="https://assets.invalid/transcript.txt" type="text/plain" language="en"/><itunes:image href="https://assets.invalid/episode.png"/></item></channel></rss>`
+	xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Example</title><description>Ordinary show description</description><item><title>Episode</title><guid>episode-one</guid><description>Ordinary notes with https://example.org/article</description><itunes:summary>Alternate ordinary summary</itunes:summary><content:encoded><![CDATA[<p>Ordinary notes with <b>rich text</b>.</p><script>hidden script</script>]]></content:encoded><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:chapters url="chapters.json" type="application/json+chapters"/><podcast:transcript url="https://assets.invalid/transcript.txt" type="application/json" language="en"/><itunes:image href="https://assets.invalid/episode.png"/></item></channel></rss>`
 	feed, e := ParseFeed([]byte(xml))
 	catMust(t, e)
 	scope := testCatalogueFeedScope(0)
@@ -31,8 +31,8 @@ func TestCompanionAssetsNative(t *testing.T) {
 	catMust(t, e)
 	var im bytes.Buffer
 	catMust(t, png.Encode(&im, image.NewRGBA(image.Rect(0, 0, 8, 8))))
-	chapters := []byte(`{"version":"1.2.0","chapters":[{"startTime":0,"title":"Introduction","img":"https://assets.invalid/chapter.png"},{"startTime":1,"title":"Conclusion"}]}`)
-	transcript := []byte("Ordinary synthetic transcript\nSecond line.")
+	chapters := []byte(`{"version":"1.2.0","chapters":[{"startTime":0,"title":"Introduction","notes":"Opening notes","description":"Opening description","img":"https://assets.invalid/chapter.png"},{"startTime":1,"title":"Conclusion"}]}`)
+	transcript := []byte(`{"version":"1.0.0","segments":[{"startTime":0,"endTime":1,"body":"Ordinary synthetic transcript","speaker":"Narrator"}],"opaque":"private unused field"}`)
 	fail := true
 	seen := map[string]int{}
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -53,7 +53,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 				res.StatusCode = 503
 				return res, nil
 			}
-			return syntheticResponse(req, transcript, "text/plain"), nil
+			return syntheticResponse(req, transcript, "application/json"), nil
 		default:
 			t.Fatalf("unexpected fetch %s", req.URL.Path)
 			return nil, nil
@@ -89,6 +89,11 @@ func TestCompanionAssetsNative(t *testing.T) {
 	if len(ids) != 0 {
 		t.Fatal("backoff not honored")
 	}
+	// Withdrawal from the current snapshot must not erase authority to
+	// acquire a previously declared companion of an owned episode.
+	withdrawn, e := ParseFeed([]byte(`<rss><channel><title>Example</title><description>Ordinary show description</description></channel></rss>`))
+	catMust(t, e)
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), withdrawn))
 	fail = false
 	ids, e = dueCompanionPodcasts(ctx, r.catalogue, time.Now().Add(time.Hour))
 	catMust(t, e)
@@ -122,7 +127,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 			}
 			n++
 		}
-		if n != 6 {
+		if n != 8 {
 			t.Fatalf("retained=%d", n)
 		}
 		return rows.Err()
@@ -136,7 +141,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("feed %d %s", code, body)
 	}
-	if !bytes.Contains(body, []byte("Ordinary notes")) || bytes.Contains(body, []byte("assets.invalid")) || bytes.Contains(body, []byte("chapters.json")) {
+	if !bytes.Contains(body, []byte("Ordinary notes")) || !bytes.Contains(body, []byte("rich text")) || bytes.Contains(body, []byte("hidden script")) || bytes.Contains(body, []byte("assets.invalid")) || bytes.Contains(body, []byte("chapters.json")) {
 		t.Fatalf("bad feed %s", body)
 	}
 	// The XML uses namespaced elements. Fetch their local references rather than
@@ -165,7 +170,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 		case "application/json+chapters":
 			var doc podcastChapters
 			catMust(t, json.Unmarshal(b, &doc))
-			if len(doc.Chapters) != 2 || doc.Chapters[0].Image == "" {
+			if len(doc.Chapters) != 2 || doc.Chapters[0].Image == "" || doc.Chapters[0].Notes != "Opening notes" || doc.Chapters[0].Description != "Opening description" {
 				t.Fatal("chapter images absent")
 			}
 			u, e := url.Parse(doc.Chapters[0].Image)
@@ -174,8 +179,8 @@ func TestCompanionAssetsNative(t *testing.T) {
 			if code != 200 || h.Get("Content-Type") != "image/jpeg" {
 				t.Fatal("chapter image", code)
 			}
-		case "text/plain; charset=utf-8":
-			if !bytes.Equal(b, transcript) {
+		case "application/json":
+			if !bytes.Contains(b, []byte("Ordinary synthetic transcript")) || bytes.Contains(b, []byte("opaque")) {
 				t.Fatal("transcript changed")
 			}
 		case "image/jpeg":
@@ -231,5 +236,89 @@ func TestUniqueAudioAlternateEnclosure(t *testing.T) {
 		if f.Channel.Items[0].Enclosure.URL != tc.want {
 			t.Fatal("ambiguous or primary source selected incorrectly")
 		}
+	}
+}
+
+func TestAlternateAudioFallbackNative(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		retry     bool
+		malformed bool
+		want      bool
+		ambiguous bool
+	}{
+		{name: "not-found", status: 404, want: true}, {name: "broken-audio", status: 200, malformed: true, want: true}, {name: "auth", status: 401}, {name: "throttle", status: 429}, {name: "retry-after", status: 503, retry: true}, {name: "ambiguous", status: 404, ambiguous: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			r, _, media := syntheticArchive(t)
+			seedCatalogue(t, r.catalogue)
+			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+			raw, e := os.ReadFile("testdata/media/plain.mp3")
+			catMust(t, e)
+			xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Example</title><item><title>Episode</title><guid>episode-one</guid><enclosure url="https://example.invalid/primary.mp3" type="audio/mpeg"/><podcast:alternateEnclosure type="audio/mpeg"><podcast:source uri="alternate.mp3"/></podcast:alternateEnclosure>`
+			if tc.ambiguous {
+				xml += `<podcast:alternateEnclosure type="audio/mpeg"><podcast:source uri="other.mp3"/></podcast:alternateEnclosure>`
+			}
+			feed, e := ParseFeed([]byte(xml + `</item></channel></rss>`))
+			catMust(t, e)
+			scope := testCatalogueFeedScope(0)
+			catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, feed))
+			primary, alt := 0, 0
+			client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/primary.mp3":
+					primary++
+					res := syntheticResponse(req, []byte("not audio"), "audio/mpeg")
+					res.StatusCode = tc.status
+					if tc.retry {
+						res.Header.Set("Retry-After", "120")
+					}
+					return res, nil
+				case "/alternate.mp3":
+					alt++
+					return syntheticResponse(req, raw, "audio/mpeg"), nil
+				default:
+					t.Fatalf("unexpected fetch %s", req.URL.Path)
+					return nil, nil
+				}
+			})
+			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			e = ingestCatalogueEpisode(ctx, r, client, j)
+			if !tc.want {
+				if e == nil || alt != 0 || primary != 1 {
+					t.Fatalf("unexpected result %v, primary=%d alt=%d", e, primary, alt)
+				}
+				return
+			}
+			catMust(t, e)
+			if primary != 1 || alt != 1 {
+				t.Fatalf("wrong attempts %d %d", primary, alt)
+			}
+			v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
+			catMust(t, e)
+			repairBytes(t, filepath.Join(media, v.folder, v.name), raw)
+			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+				var loc, actual string
+				if e := q.QueryRowContext(ctx, `SELECT e.current_locator,a.locator FROM episodes e JOIN archived_alternate_sources a ON a.episode_id=e.episode_id WHERE e.episode_id=?`, j.id).Scan(&loc, &actual); e != nil {
+					return e
+				}
+				if loc != "https://example.invalid/primary.mp3" || actual != "https://example.invalid/alternate.mp3" {
+					t.Fatal("identity or provenance changed")
+				}
+				return nil
+			}))
+			catMust(t, os.Remove(filepath.Join(media, v.folder, v.name)))
+			preview, e := previewRepair(ctx, r, testPodcastID, j.id, "", "missing-exact", "upstream", localRepairAuthority(), client, qualifiedRepairExchange, nil)
+			catMust(t, e)
+			catMust(t, confirmExactRepair(ctx, r, testPodcastID, j.id, preview.Transaction, preview.Token, preview.Mode, qualifiedRepairExchange, nil))
+			repairBytes(t, filepath.Join(media, v.folder, v.name), raw)
+			if primary != 1 || alt != 2 {
+				t.Fatalf("repair fetched wrong source %d %d", primary, alt)
+			}
+		})
 	}
 }

@@ -382,3 +382,35 @@ CREATE INDEX companion_ready ON companion_assets(podcast_id,state,retry_at,gener
 CREATE INDEX companion_rss ON companion_assets(podcast_id,episode_id,state,generation,asset_id);
 CREATE TABLE companion_limits (podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE) STRICT;
 CREATE TABLE companion_scans (podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE) STRICT;
+
+-- A promotion changes only the location of an already owned original. Both
+-- names and their parents are bound before the no-replace rename. The private
+-- claim remains authoritative until the two parents have been synced.
+CREATE TABLE protected_promotions (
+ episode_id TEXT PRIMARY KEY REFERENCES protected_originals(episode_id),
+ private_mount TEXT NOT NULL, private_device TEXT NOT NULL, private_inode TEXT NOT NULL,
+ public_mount TEXT NOT NULL, public_device TEXT NOT NULL, public_inode TEXT NOT NULL,
+ file_mount TEXT NOT NULL, file_device TEXT NOT NULL, file_inode TEXT NOT NULL,
+ size INTEGER NOT NULL CHECK(size>0),
+ sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+ restored INTEGER NOT NULL DEFAULT 0 CHECK(restored IN (0,1))
+) STRICT;
+
+-- A unique publisher-declared audio alternative may be attempted before any
+-- original has been archived. Identity continues to be tied to the primary
+-- observation. Retain the successful alternate locator as private provenance.
+CREATE TABLE audio_alternates (
+ episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE,
+ source_generation INTEGER NOT NULL CHECK(source_generation>=0),
+ generation INTEGER NOT NULL CHECK(generation>=0),
+ locator TEXT NOT NULL, advisory_length INTEGER NOT NULL CHECK(advisory_length>=0)
+) STRICT;
+CREATE TABLE archived_alternate_sources (
+ episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE,
+ locator TEXT NOT NULL, source_generation INTEGER NOT NULL CHECK(source_generation>=0)
+) STRICT;
+
+CREATE TABLE repair_alternate_sources (
+ txn_id TEXT PRIMARY KEY REFERENCES intents(txn_id) ON DELETE CASCADE,
+ locator TEXT NOT NULL, source_generation INTEGER NOT NULL CHECK(source_generation>=0)
+) STRICT;

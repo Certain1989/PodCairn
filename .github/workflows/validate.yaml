@@ -45,7 +45,7 @@ jobs:
           GOPROXY=off go vet ./...
       - name: Test and coverage
         run: |
-          GOPROXY=off go test -count=1 -timeout=240s -coverprofile="$RUNNER_TEMP/coverage.out" ./...
+          GOPROXY=off go test -count=1 -timeout=600s -coverprofile="$RUNNER_TEMP/coverage.out" ./...
           go tool cover -func="$RUNNER_TEMP/coverage.out"
       - name: Required independent media decoder checks
         env:
@@ -64,7 +64,7 @@ jobs:
           ffmpeg -version
           ffprobe -version
           sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)" "$(command -v metaflac)"
-          GOPROXY=off go test -count=1 -v -timeout=240s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles|TestPublisherMetadataNative|TestRSSLongGenericProofProgress|TestOriginalPublicationAndProtectedRetention|TestOrdinaryEmbeddedArtworkNative|TestOriginalPublicationVariants|TestProtectedOriginalAndCompanionBackupDeletion|TestCompanionAssetsNative|TestNativeFLACCueSheet|TestUniqueAudioAlternateEnclosure|TestLegacyNormalizedRepairOriginalReplacement)$' ./pkg/podcairn
+          GOPROXY=off go test -count=1 -v -timeout=600s -run '^(TestPlayableMP3Native|TestInspectPlayablePassthrough|TestNativePassthrough|TestCorruptCodecConfigurationNative|TestMediaEncoderProfiles|TestPublisherMetadataNative|TestRSSLongGenericProofProgress|TestOriginalPublicationAndProtectedRetention|TestOrdinaryEmbeddedArtworkNative|TestOriginalPublicationVariants|TestProtectedOriginalAndCompanionBackupDeletion|TestCompanionAssetsNative|TestNativeFLACCueSheet|TestUniqueAudioAlternateEnclosure|TestLegacyNormalizedRepairOriginalReplacement|TestProtectedPromotionRecovery|TestProtectedPromotionPausedCollisionAndRestrictedContext|TestAlternateAudioFallbackNative|TestRSSOriginalProofContextChanges)$' ./pkg/podcairn
       - name: Real browser management forms
         run: |
           set -euo pipefail

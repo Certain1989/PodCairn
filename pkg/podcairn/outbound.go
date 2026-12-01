@@ -272,14 +272,15 @@ func scopedClient(ctx context.Context, client HTTPClient, budget *passBudget) HT
 	if c, ok := client.(*checkedClient); ok {
 		return &checkedClient{ctx: ctx, http: c.http, budget: budget}
 	}
-	return &testableContextClient{ctx: ctx, base: client}
+	return &testableContextClient{ctx: ctx, base: client, budget: budget}
 }
 
 // The interface allows deterministic loopback fixtures without weakening the
 // production destination policy.
 type testableContextClient struct {
-	ctx  context.Context
-	base HTTPClient
+	ctx    context.Context
+	base   HTTPClient
+	budget *passBudget
 }
 
 func (c *testableContextClient) Do(req *http.Request) (*http.Response, error) {

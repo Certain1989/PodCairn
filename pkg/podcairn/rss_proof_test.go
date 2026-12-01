@@ -68,7 +68,9 @@ func TestRSSLongGenericProofProgress(t *testing.T) {
 	management := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, management, "enable", "", 303)
 	cred := g.action(t, management, "create", "", 200)
-	g.feed(t, testPodcastID, cred, len(items))
+	// Both normal and restricted original-file proofs may complete through
+	// bounded workers. The initial normal feed must converge in full too.
+	waitRSSComplete(t, g, testPodcastID, cred, len(items))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { return restrictMediaContext(ctx, tx, testPodcastID, "interrupted-context") }))
 	feedPath := "/archive/" + testPodcastID + "/feed.xml"
 	deadline := time.Now().Add(20 * time.Second)
@@ -116,4 +118,65 @@ func TestRSSLongGenericProofProgress(t *testing.T) {
 		t.Fatal("changed file reused proof")
 	}
 	g.feed(t, testPodcastID, cred, 1)
+}
+
+func waitRSSComplete(t *testing.T, g *rssTestGateway, podcast string, cred rssTestCredential, count int) {
+	t.Helper()
+	deadline := time.Now().Add(25 * time.Second)
+	for {
+		code, _, body := g.exchange(t, "GET", "/archive/"+podcast+"/feed.xml", cred, nil, nil)
+		if code == 200 {
+			var doc rssDocument
+			catMust(t, xml.Unmarshal(body, &doc))
+			if len(doc.Channel.Items) != count {
+				t.Fatalf("feed count %d want %d", len(doc.Channel.Items), count)
+			}
+			return
+		}
+		if code != 503 || time.Now().After(deadline) {
+			t.Fatalf("feed did not converge %d", code)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+func TestRSSOriginalProofContextChanges(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+	name := filepath.Join(t.TempDir(), "note.mp3")
+	const secret = "SyntheticLaterLocatorSecret"
+	mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "libmp3lame", "-metadata", "title="+secret, name)
+	raw, e := os.ReadFile(name)
+	catMust(t, e)
+	item := sampleItem("original", "Episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/audio.mp3")
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(item)))
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
+	g := newRSSNativeTLS(t, r)
+	g.action(t, "/distribution", "enable", "", 303)
+	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, manage, "enable", "", 303)
+	cred := g.action(t, manage, "create", "", 200)
+	g.feed(t, testPodcastID, cred, 1)
+	p := "/archive/" + testPodcastID + "/media/" + j.id
+	code, _, body := g.exchange(t, "GET", p, cred, nil, nil)
+	if code != 200 || !bytes.Equal(body, raw) {
+		t.Fatal("initial original unavailable", code)
+	}
+	// A later accepted publisher locator adds a known private credential to the
+	// same context. Unchanged bytes and digest must not reuse an old proof.
+	next := sampleItem("second", "Second", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/another.mp3?token="+secret)
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), feedWith(item, next)))
+	g.feed(t, testPodcastID, cred, 0)
+	code, _, body = g.exchange(t, "GET", p, cred, nil, nil)
+	if code != 404 || bytes.Contains(body, []byte(secret)) {
+		t.Fatal("old proof reused", code)
+	}
+	v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
+	catMust(t, e)
+	repairBytes(t, filepath.Join(media, v.folder, v.name), raw)
 }

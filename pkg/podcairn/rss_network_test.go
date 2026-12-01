@@ -72,6 +72,8 @@ func TestRSSSlowTLSStreamDeadlineAndDisconnect(t *testing.T) {
 	g.action(t, "/distribution", "enable", "", 303)
 	g.action(t, manage, "enable", "", 303)
 	cred := g.action(t, manage, "create", "", 200)
+	// Establish proof before exercising only the actual slow stream.
+	waitRSSComplete(t, g, testPodcastID, cred, 1)
 	u, e := url.Parse(g.server.URL)
 	catMust(t, e)
 	connect := func() *tls.Conn {

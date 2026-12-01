@@ -1,9 +1,11 @@
 # Unreleased — original-first archiving
 
 - Preserve structurally qualified publisher audio and embedded metadata unchanged, including MP3. Keep historical normalization only for exact reconstruction of an older baseline.
-- Add PCM/float WAV, ADTS AAC, supported fragmented audio MP4 and chained/multichannel Ogg variants, ordinary picture metadata and chapter notes.
+- Add PCM/float WAV, AIFF/AIFC and CAF, ADTS AAC, supported fragmented audio MP4 and chained/multichannel Ogg variants, ordinary picture metadata and chapter notes.
 - Retain structurally qualified originals with unqualified metadata once in the masked private archive; retain ownership, hashes, verification, repair and deletion.
+- Automatically requalify and journal promotion of eligible protected originals, including local recovery while paused or retired; preserve unknown-history restrictions.
 - Acquire publisher-declared chapters, chapter artwork, episode/show artwork, transcripts and notes independently; expose qualified local asset references through authenticated RSS and report incomplete material.
+- Continue same-source companion retries after episode withdrawal; support qualified JSON transcripts, HTML-to-text notes and unique alternate-enclosure fallback before publication.
 - Recover interrupted artwork publication, reconcile inactive archive namespaces, and reuse bounded RSS verification evidence.
 
-This draft is not release acceptance. Unrecognized or structurally unqualified variants remain held; protected originals are not automatically promoted into consumer-visible storage. Actual client interoperability and deployment filesystem qualification remain separate checks.
+This draft is not release acceptance. Unrecognized or structurally unqualified variants remain held; protected originals remain private unless current qualification establishes safe exposure. Actual client interoperability and deployment filesystem qualification remain separate checks.

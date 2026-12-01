@@ -382,6 +382,14 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 				return e
 			}
 		}
+		if q.selectedAlternate != "" {
+			if r.catalogue.version < 4 {
+				return errAcquisitionHeld
+			}
+			if e := exactlyOne(tx.ExecContext(ctx, `INSERT INTO archived_alternate_sources SELECT episode_id,locator,source_generation FROM audio_alternates WHERE episode_id=? AND source_generation=? AND generation=? AND locator=?`, v.episode, v.source, v.generation, q.selectedAlternate)); e != nil {
+				return e
+			}
+		}
 		if q.protected {
 			if _, e := tx.ExecContext(ctx, `INSERT INTO protected_originals(episode_id) VALUES(?)`, v.episode); e != nil {
 				return e
@@ -419,6 +427,11 @@ func abandonAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent) 
 	return c.write(ctx, func(tx *sql.Tx) error {
 		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='acquire' AND phase=? AND held_reason IS NULL`, v.id, v.phase)); e != nil {
 			return e
+		}
+		if c.version >= 4 {
+			if _, e := tx.ExecContext(ctx, `DELETE FROM archived_alternate_sources WHERE episode_id=?`, v.episode); e != nil {
+				return e
+			}
 		}
 		if v.protected {
 			if _, e := tx.ExecContext(ctx, `DELETE FROM protected_originals WHERE episode_id=?`, v.episode); e != nil {
@@ -648,6 +661,9 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 		return e
 	}
 	if r.catalogue.version >= 4 {
+		if e := recoverProtectedPromotions(ctx, r); e != nil {
+			return e
+		}
 		if e := recoverArtworkIntents(ctx, r); e != nil {
 			return e
 		}

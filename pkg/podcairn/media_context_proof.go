@@ -32,6 +32,12 @@ func genericArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool
 	case "audio/wav":
 		e = inspectWAV(ctx, f.file, f.size, &PodcastMeta{})
 		allowed = e == nil
+	case "audio/aiff":
+		e = inspectAIFF(ctx, f.file, f.size, &PodcastMeta{})
+		allowed = e == nil
+	case "audio/x-caf":
+		e = inspectCAF(ctx, f.file, f.size, &PodcastMeta{})
+		allowed = e == nil
 	case "audio/aac":
 		e = inspectADTS(ctx, f.file, f.size)
 		allowed = e == nil

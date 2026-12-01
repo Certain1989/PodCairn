@@ -2,21 +2,25 @@ package podcairn
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"os"
+	"sort"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// This cache is only for the context-independent, generic disclosure policy.
+// Proofs are bound to the exact disclosure context and verified file identity.
 // A positive result is never evidence for a new file, digest, or ordinal/date
 // expectation. The cache is in memory, so a policy change or restart starts
 // from no evidence. Keep one full feed's evidence, independent of hash progress.
 type rssProofKey struct {
-	digest               rssDigestKey
-	mime, published, tag string
-	ordinal              uint32
+	digest                           rssDigestKey
+	mime, published, tag, contextKey string
+	ordinal                          uint32
 }
 
 type rssProofEvidence struct {
@@ -38,7 +42,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	if e := ctx.Err(); e != nil {
 		return false, e
 	}
-	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.mime, item.published, item.tag, item.ordinal}
+	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.mime, item.published, item.tag, item.proofContext, item.ordinal}
 	var before unix.Stat_t
 	if unix.Fstat(int(f.file.Fd()), &before) != nil {
 		return false, errInspectionUncertain
@@ -91,7 +95,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	}
 
 	if f.size <= rssInlineProofBytes {
-		allowed, e := genericArchiveProof(ctx, f, item)
+		allowed, e := currentArchiveProof(ctx, f, item)
 		if !errors.Is(e, context.DeadlineExceeded) {
 			return finish(f, allowed, e)
 		}
@@ -126,8 +130,70 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		defer releaseWorker()
 		work, cancel := context.WithTimeout(d.ctx, 15*time.Minute)
 		defer cancel()
-		allowed, err := genericArchiveProof(work, &copy, item)
+		allowed, err := currentArchiveProof(work, &copy, item)
 		_, _ = finish(&copy, allowed, err)
 	}()
 	return false, errRSSProofIncomplete
+}
+
+// Hash the bounded, immutable redaction context once per feed. Never persist or
+// display this key; separate contexts cannot reuse each other's proofs.
+func archiveProofContext(meta *PodcastMeta) string {
+	h := sha256.New()
+	add := func(v string) {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(v)))
+		h.Write(n[:])
+		h.Write([]byte(v))
+	}
+	flags := byte(0)
+	if meta.metadataClassified {
+		flags |= 1
+	}
+	if meta.descriptiveMetadata {
+		flags |= 2
+	}
+	if meta.MetadataContextRestricted {
+		flags |= 4
+	}
+	if meta.MetadataHistoryUnknown {
+		flags |= 8
+	}
+	h.Write([]byte{flags})
+	secrets := append([]string(nil), meta.privateMetadata...)
+	sort.Strings(secrets)
+	urls := make([]string, 0, len(meta.privateNoteURLs))
+	for k, v := range meta.privateNoteURLs {
+		if v {
+			urls = append(urls, k)
+		}
+	}
+	sort.Strings(urls)
+	add("secrets")
+	var count [8]byte
+	binary.BigEndian.PutUint64(count[:], uint64(len(secrets)))
+	h.Write(count[:])
+	for _, v := range secrets {
+		add(v)
+	}
+	add("urls")
+	binary.BigEndian.PutUint64(count[:], uint64(len(urls)))
+	h.Write(count[:])
+	for _, v := range urls {
+		add(v)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool, error) {
+	if item.tag != "passthrough" || item.proofMeta == nil || item.restricted {
+		return genericArchiveProof(ctx, f, item)
+	}
+	q, e := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, catalogueJob{reserved: item.name, meta: *item.proofMeta})
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if errors.Is(e, errMediaHeld) || errors.Is(e, errMediaType) {
+		return false, nil
+	}
+	return e == nil && rssMIME(q.format) == item.mime && !q.protected, e
 }

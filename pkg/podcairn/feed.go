@@ -93,18 +93,22 @@ type RSSFeed struct {
 	Channel RSSChannel `xml:"channel"`
 }
 
+const contentNS = "http://purl.org/rss/1.0/modules/content/"
+
 const itunesNS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 
 type RSSChannel struct {
-	Title         string    `xml:"title"`
-	Link          string    `xml:"link"`
-	Description   string    `xml:"description"`
-	Language      string    `xml:"language"`
-	LastBuildDate string    `xml:"lastBuildDate"`
-	Image         RSSImage  `xml:"-"`
-	ITunesAuthor  string    `xml:"-"`
-	ITunesImage   string    `xml:"-"`
-	Items         []RSSItem `xml:"-"`
+	Title          string    `xml:"title"`
+	Link           string    `xml:"link"`
+	Description    string    `xml:"description"`
+	ContentEncoded string    `xml:"-" json:",omitempty"`
+	ITunesSummary  string    `xml:"-" json:",omitempty"`
+	Language       string    `xml:"language"`
+	LastBuildDate  string    `xml:"lastBuildDate"`
+	Image          RSSImage  `xml:"-"`
+	ITunesAuthor   string    `xml:"-"`
+	ITunesImage    string    `xml:"-"`
+	Items          []RSSItem `xml:"-"`
 }
 
 // UnmarshalXML handles the itunes:image vs image namespace conflict.
@@ -150,6 +154,14 @@ func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 				if err := d.DecodeElement(&ch.Link, &t); err != nil {
 					return err
 				}
+			case t.Name.Space == contentNS && t.Name.Local == "encoded":
+				if err := d.DecodeElement(&ch.ContentEncoded, &t); err != nil {
+					return err
+				}
+			case t.Name.Space == itunesNS && t.Name.Local == "summary":
+				if err := d.DecodeElement(&ch.ITunesSummary, &t); err != nil {
+					return err
+				}
 			case t.Name.Local == "description":
 				if err := d.DecodeElement(&ch.Description, &t); err != nil {
 					return err
@@ -188,6 +200,8 @@ type RSSItem struct {
 	CompanionJSON     string         `xml:"-" json:",omitempty"`
 	Title             string         `xml:"title"`
 	Description       string         `xml:"description"`
+	ContentEncoded    string         `xml:"-" json:",omitempty"`
+	ITunesSummary     string         `xml:"-" json:",omitempty"`
 	Enclosure         RSSEnclosure   `xml:"enclosure"`
 	GUID              string         `xml:"guid"`
 	PubDate           string         `xml:"pubDate"`
@@ -283,6 +297,10 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				dst = &item.ITunesImage
 			case t.Name.Local == "title":
 				dst = &item.Title
+			case t.Name.Space == contentNS && t.Name.Local == "encoded":
+				dst = &item.ContentEncoded
+			case t.Name.Space == itunesNS && t.Name.Local == "summary":
+				dst = &item.ITunesSummary
 			case t.Name.Local == "description":
 				dst = &item.Description
 			case t.Name.Local == "guid":

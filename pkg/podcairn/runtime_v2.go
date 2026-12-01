@@ -465,6 +465,9 @@ func (s *legacyScheduler) startPollV2() *nativePollPass {
 	ctx, cancel = context.WithTimeout(s.ctx, verificationTimeout)
 	s.retryArtworkIntent(ctx)
 	cancel()
+	ctx, cancel = context.WithTimeout(s.ctx, verificationTimeout)
+	s.retryProtectedPromotion(ctx)
+	cancel()
 	if e := recoverStagingInventory(s.ctx, r); e != nil {
 		slog.Warn("staging inventory incomplete", "reason", failureReason(e))
 	} else {
@@ -1009,13 +1012,7 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
 			if e != nil {
 				return e
 			}
-			protected := false
-			if r.catalogue.version >= 4 && owner.Valid {
-				if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=?)`, owner.String).Scan(&protected); e != nil {
-					return e
-				}
-			}
-			if exact != name || protected {
+			if exact != name {
 				if _, e = tx.ExecContext(ctx, `INSERT INTO folder_aliases(claim_key,exact_name) VALUES(?,?) ON CONFLICT DO NOTHING`, key, name); e != nil {
 					return e
 				}
@@ -1183,7 +1180,13 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 			if e != nil {
 				return e
 			}
-			if exact != name {
+			protected := false
+			if r.catalogue.version >= 4 && owner.Valid {
+				if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=? AND NOT EXISTS(SELECT 1 FROM protected_promotions WHERE episode_id=?))`, owner.String, owner.String).Scan(&protected); e != nil {
+					return e
+				}
+			}
+			if exact != name || protected {
 				if _, e = tx.ExecContext(ctx, `INSERT INTO path_aliases VALUES(?,?,?,?,'portable-alias') ON CONFLICT DO NOTHING`, id, name, key, stem); e != nil {
 					return e
 				}

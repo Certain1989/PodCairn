@@ -58,18 +58,19 @@ type rssDigestKey struct {
 }
 
 type rssDelivery struct {
-	ctx          context.Context
-	roots        *archiveRoots
-	origin       string
-	requests     chan struct{}
-	streams      chan struct{}
-	limiter      authGate
-	mu           sync.Mutex
-	verified     map[rssDigestKey]unix.Stat_t
-	partial      map[rssDigestKey]*rssDigestProgress
-	proofs       map[rssProofKey]rssProofEvidence
-	proofBusy    map[rssProofKey]bool
-	proofWorkers int
+	ctx             context.Context
+	roots           *archiveRoots
+	origin          string
+	requests        chan struct{}
+	streams         chan struct{}
+	limiter         authGate
+	mu              sync.Mutex
+	verified        map[rssDigestKey]unix.Stat_t
+	partial         map[rssDigestKey]*rssDigestProgress
+	proofs          map[rssProofKey]rssProofEvidence
+	proofBusy       map[rssProofKey]bool
+	proofWorkers    int
+	companionProofs companionProofCache
 }
 
 func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rssDelivery {
@@ -252,7 +253,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
-	if item.restricted {
+	if item.restricted || item.tag == "passthrough" {
 		proofCtx, stop := context.WithTimeout(ctx, 25*time.Second)
 		allowed, proofErr := d.archiveProof(proofCtx, f, item)
 		stop()
@@ -311,6 +312,8 @@ type rssFile struct {
 	size                                           int64
 	ordinal                                        uint32
 	restricted                                     bool
+	proofMeta                                      *PodcastMeta
+	proofContext                                   string
 	tag                                            string
 }
 
@@ -326,6 +329,10 @@ func rssMIME(format string) string {
 		return "audio/wav"
 	case "aac":
 		return "audio/aac"
+	case "aiff":
+		return "audio/aiff"
+	case "caf":
+		return "audio/x-caf"
 	case "ogg", "opus":
 		return "audio/ogg"
 	}
@@ -343,6 +350,8 @@ func (d *rssDelivery) episode(ctx context.Context, podcast, id string) (rssFile,
 			return e
 		}
 		f.restricted = meta.MetadataContextRestricted
+		f.proofMeta = &meta
+		f.proofContext = archiveProofContext(&meta)
 		return c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.ordinal,coalesce(e.published,'') FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssEpisodeSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &tag, &f.ordinal, &f.published)
 	})
 	if e != nil {
@@ -586,6 +595,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 		if e = classifyCatalogue(ctx, c, podcast, &meta); e != nil {
 			return e
 		}
+		proofContext := archiveProofContext(&meta)
 		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.title,coalesce(e.published,''),e.ordinal FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, maxFeedItems+1)
 		if e != nil {
 			return e
@@ -596,6 +606,8 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			var format, tag string
 			f.folder = folder
 			f.restricted = meta.MetadataContextRestricted
+			f.proofMeta = &meta
+			f.proofContext = proofContext
 			if e = rows.Scan(&f.id, &f.name, &f.hash, &f.size, &format, &tag, &f.title, &f.published, &f.ordinal); e != nil {
 				return e
 			}
@@ -660,8 +672,14 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			}
 		}
 	}
+	refs, e := loadCompanionRSSRefs(ctx, d.roots.catalogue, podcast)
+	if e != nil {
+		http.Error(w, "archive companion qualification incomplete", 503)
+		return
+	}
+	companionContext := archiveProofContext(&meta)
 	var show rssItem
-	if e = addCompanionRSS(ctx, d.roots, podcast, "", base, &show, &meta); e != nil {
+	if e = d.addCompanionRSS(ctx, podcast, base, refs[""], &show, &meta, companionContext); e != nil {
 		http.Error(w, "archive companion qualification incomplete", 503)
 		return
 	}
@@ -688,7 +706,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			continue
 		}
 		e = d.verify(ctx, f, item.hash)
-		if e == nil && item.restricted {
+		if e == nil && (item.restricted || item.tag == "passthrough") {
 			allowed, proofErr := d.archiveProof(ctx, f, item)
 			if proofErr != nil {
 				f.close()
@@ -715,7 +733,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			date = t.UTC().Format(time.RFC1123Z)
 		}
 		entry := rssItem{Title: item.title, GUID: rssGUID{Value: "urn:podcairn:" + item.id}, Date: date, Enclosure: rssEnclosure{base + "/media/" + item.id, item.size, item.mime}}
-		if e = addCompanionRSS(ctx, d.roots, podcast, item.id, base, &entry, &meta); e != nil {
+		if e = d.addCompanionRSS(ctx, podcast, base, refs[item.id], &entry, &meta, companionContext); e != nil {
 			http.Error(w, "archive companion qualification incomplete", 503)
 			return
 		}
@@ -741,10 +759,13 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 	}
 }
 
+// Bound complete history output independently of publisher input size.
+const maxRSSOutputBytes = 64 << 20
+
 type rssBoundedBuffer struct{ *bytes.Buffer }
 
 func (b *rssBoundedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > maxFeedSize {
+	if b.Len()+len(p) > maxRSSOutputBytes {
 		return 0, errBudget
 	}
 	return b.Buffer.Write(p)

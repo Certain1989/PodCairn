@@ -20,6 +20,8 @@ type catalogueJob struct {
 	meta                                     PodcastMeta
 	ep                                       EpisodeEntry
 	legacyMP3, allowProtected                bool
+	alternate, selectedAlternate             string
+	alternateLength                          int64
 }
 
 // Build a bounded complete redaction context. Never expose a partial context
@@ -128,6 +130,11 @@ func nextCatalogueJobAfter(ctx context.Context, c *catalogue, podcast string, af
 		}
 		j.meta.SourceGeneration = uint64(j.source)
 		j.ep.PubDate, _ = time.Parse(time.RFC3339Nano, pub)
+		if c.version >= 4 {
+			if e := loadAudioAlternate(ctx, conn, &j); e != nil {
+				return e
+			}
+		}
 		return classifyCatalogue(ctx, conn, podcast, &j.meta)
 	})
 	return j, e
@@ -213,7 +220,31 @@ func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogu
 func ingestCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob) error {
 	return ingestCatalogueEpisodeWithFault(ctx, r, client, j, nil)
 }
-func ingestCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, fault acquisitionFault) (result error) {
+func ingestCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, fault acquisitionFault) error {
+	// Fault-boundary tests exercise a single transaction. Production fallback
+	// starts a second transaction only after the first was durably abandoned.
+	if fault != nil || r.catalogue.version < 4 || j.alternate == "" || j.alternate == j.ep.EnclosureURL || j.reserved != "" {
+		return ingestCatalogueEpisodeOnce(ctx, r, client, j, fault, true)
+	}
+	e := ingestCatalogueEpisodeOnce(ctx, r, client, j, nil, false)
+	if e == nil || ctx.Err() != nil || r.catalogue.recoveryRequired() || !alternateEligibleError(e) {
+		return e
+	}
+	var eligible bool
+	check := r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN audio_alternates a ON a.episode_id=e.episode_id WHERE e.episode_id=? AND e.phase='pending' AND e.error_code IS NULL AND e.current_locator=? AND p.source_generation=? AND p.generation=? AND p.accepted_source_generation=p.source_generation AND p.accepted_generation=p.generation AND a.source_generation=p.source_generation AND a.generation=p.generation AND a.locator=? AND a.advisory_length=? AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_claims n WHERE n.episode_id=e.episode_id))`, j.id, j.ep.EnclosureURL, j.source, j.generation, j.alternate, j.alternateLength).Scan(&eligible)
+	})
+	if check != nil {
+		return check
+	}
+	if !eligible || !additionalMediaAttempt(client) {
+		return e
+	}
+	j.ep.EnclosureURL, j.ep.EnclosureLength = j.alternate, j.alternateLength
+	j.selectedAlternate = j.alternate
+	return ingestCatalogueEpisodeOnce(ctx, r, client, j, nil, true)
+}
+func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, fault acquisitionFault, holdMediaFailure bool) (result error) {
 	id, e := beginAcquisition(ctx, r.catalogue, j.id, j.source, j.generation)
 	if e != nil {
 		return e
@@ -250,7 +281,7 @@ func ingestCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	if e = finishAcquisition(ctx, r, id, nil); e != nil {
 		return e
 	}
-	if errors.Is(err, errMediaHeld) || errors.Is(err, errOccupied) {
+	if holdMediaFailure && errors.Is(err, errMediaHeld) || errors.Is(err, errOccupied) {
 		if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='held',error_code=? WHERE episode_id=? AND phase='pending'`, failureReason(err), j.id))
 		}); e != nil {
@@ -307,6 +338,7 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	if e != nil {
 		return e
 	}
+	qualified.selectedAlternate = j.selectedAlternate
 	if e = prepareQualifiedAcquisition(ctx, r, id, name, rawHash, qualified, fault); e != nil {
 		return e
 	}

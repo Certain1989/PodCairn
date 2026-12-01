@@ -96,7 +96,8 @@ func validatedFeedObservations(feed *RSSFeed) (map[string][]catalogueObservation
 	snapshot := struct {
 		Title, Author, Description, Image, ITunesImage string
 		Items                                          []RSSItem
-	}{feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.Items}
+		ContentEncoded, ITunesSummary                  string `json:",omitempty"`
+	}{feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.Items, feed.Channel.ContentEncoded, feed.Channel.ITunesSummary}
 	raw, e := json.Marshal(snapshot)
 	if e != nil || len(raw) > 4*maxFeedSize {
 		return nil, nil, "", errXMLBounds
@@ -158,6 +159,8 @@ func insertFeedObservationBounded(ctx context.Context, tx *sql.Tx, podcast, epis
 			// observation. The accepted snapshot retains the exact current
 			// item; all locators are protected separately before commit.
 			v.Description = ""
+			v.ContentEncoded = ""
+			v.ITunesSummary = ""
 			v.ITunesImage.Href = ""
 			v.CompanionJSON = ""
 			item = v
@@ -464,6 +467,9 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 					continue
 				}
 				if c.version >= 4 {
+					if e = recordAudioAlternate(ctx, tx, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
+						return e
+					}
 					if e = recordEpisodeCompanions(ctx, tx, companions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
 						return e
 					}
@@ -633,6 +639,9 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				}
 			}
 			if c.version >= 4 {
+				if e = recordAudioAlternate(ctx, tx, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
+					return e
+				}
 				if e = recordEpisodeCompanions(ctx, tx, companions, podcast, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 					return e
 				}

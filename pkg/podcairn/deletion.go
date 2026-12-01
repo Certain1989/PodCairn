@@ -208,7 +208,7 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 		}
 		if r.catalogue.version >= 4 {
 			var pending bool
-			if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artwork_intents WHERE podcast_id=?)`, id).Scan(&pending); e != nil {
+			if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artwork_intents WHERE podcast_id=?1) OR EXISTS(SELECT 1 FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1)`, id).Scan(&pending); e != nil {
 				return e
 			}
 			eligible = eligible && !pending

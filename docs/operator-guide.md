@@ -243,14 +243,22 @@ of an older normalized baseline, not ordinary acquisition.
 | Ogg | Vorbis/Opus, supported multichannel mappings and sequential same-codec chains |
 | WAV | RIFF PCM and IEEE float |
 | Raw AAC | ADTS frames |
+| AIFF / AIFC | Bounded PCM, float and companded audio representations |
+| CAF | Bounded constant-packet PCM, float and companded audio representations |
 
 Ordinary inspected embedded JPEG/PNG artwork and publisher notes remain in
 original media. Where structure is qualified but metadata cannot be safely
 exposed, the original is retained once under `.podcairn-private/owned-<id>`;
 its catalogue identity, digest, verification, exact repair and approved deletion
 remain available. Protected files are not advertised by private RSS and must
-not be visible to read-only media consumers. No automatic rewrite of originals
-is performed. Metadata or container variants not yet structurally understood
+not be visible to read-only media consumers. Local reconciliation requalifies
+protected originals against the current metadata context, including paused and
+retired subscriptions without network requests. Eligible originals are published
+under the reserved name by a journaled no-replace rename, preserving bytes and
+digest. Unknown credential history, conflicting destinations and uncertain
+identity remain held. Copied in-flight promotion journals require reconciliation;
+copying files does not establish physical identity. No automatic rewrite of
+originals is performed. Metadata or container variants not yet structurally understood
 can still be held; structural inspection is not full codec decoding. Video,
 encryption, external media references and malformed or truncated audio remain
 outside this path. FFmpeg and FFprobe are test tools, not runtime dependencies.
@@ -258,13 +266,20 @@ outside this path. FFmpeg and FFprobe are test tools, not runtime dependencies.
 Publisher-declared artwork, chapter JSON, chapter images, transcripts and notes
 are retained with hashes in the private SQLite catalogue (up to 5 MiB per asset,
 50,000 asset identities per podcast). Pending companion work retries separately
-from audio, with backoff; incomplete material is visible in integrity status.
+from audio, with backoff; previous declarations remain eligible after withdrawal
+within the same accepted source generation. Incomplete material is visible in
+integrity status.
 The original remains private; eligible RSS grants receive qualified local asset
-links, safe plain-text notes, and bounded image derivatives. Unqualified markup
+links, safe plain-text notes (including bounded HTML-to-text presentation),
+qualified JSON transcripts, and bounded image derivatives. Long feed previews
+link to the complete qualified local note. Unqualified markup
 and unsafe chapter metadata remain private rather than being emitted as active
 content. Description links are not crawled. A unique audio alternate enclosure can
-be selected when no ordinary enclosure is declared; ambiguous alternatives
-remain unresolved rather than selecting a different edition arbitrarily.
+be selected when no ordinary enclosure is declared or when a primary is missing
+or structurally unqualified before publication. Authentication failures,
+throttling and explicit retry deadlines do not trigger fallback. Ambiguous
+alternatives remain unresolved rather than selecting a different edition
+arbitrarily; successful alternatives have private repair provenance.
 Both archive mounts are required for
 complete backup and restore, including these companion originals.
 

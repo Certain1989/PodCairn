@@ -1,0 +1,382 @@
+package podcairn
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"math"
+	"os"
+)
+
+var bigEndian = binary.BigEndian
+
+// AIFF uses an extended 80-bit floating-point sample frequency. Bound it to
+// the same practical audio range as WAVE; standard integer rates are exact.
+func aiffRate(b []byte) bool {
+	if len(b) != 10 {
+		return false
+	}
+	exponent := int(bigEndian.Uint16(b))
+	mantissa := bigEndian.Uint64(b[2:])
+	if exponent < 16383 || exponent > 16402 || mantissa>>63 != 1 {
+		return false
+	}
+	rate := math.Ldexp(float64(mantissa), exponent-16383-63)
+	return rate >= 1 && rate <= 768000
+}
+
+// Validate complete AIFF/AIFC PCM and companded audio by the declared sample
+// count and sound-data chunk. Bounded ancillary bytes never qualify merely
+// because an audio decoder ignores them.
+func inspectAIFF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) error {
+	var h [12]byte
+	if size < 54 || size > maxEpisodeBytes {
+		return errMediaHeld
+	}
+	if _, e := f.ReadAt(h[:], 0); e != nil {
+		return errBodyRead
+	}
+	typ := string(h[8:])
+	if string(h[:4]) != "FORM" || int64(bigEndian.Uint32(h[4:]))+8 != size || typ != "AIFF" && typ != "AIFC" {
+		return errMediaHeld
+	}
+	var frames uint64
+	var block uint64
+	var data, version bool
+	p := passthroughMetadata{ctx: ctx, meta: m}
+	for pos, count := int64(12), 0; pos < size; count++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if count >= maxID3Frames || size-pos < 8 {
+			return errMediaHeld
+		}
+		var head [8]byte
+		if _, e := f.ReadAt(head[:], pos); e != nil {
+			return errBodyRead
+		}
+		pos += 8
+		n := int64(bigEndian.Uint32(head[4:]))
+		if n+n%2 > size-pos {
+			return errMediaHeld
+		}
+		read := func() ([]byte, error) {
+			if n > maxTagBytes {
+				return nil, errMediaHeld
+			}
+			if e := p.budget(int(n)); e != nil {
+				return nil, e
+			}
+			b := make([]byte, n)
+			if _, e := f.ReadAt(b, pos); e != nil {
+				return nil, errBodyRead
+			}
+			return b, nil
+		}
+		switch string(head[:4]) {
+		case "COMM":
+			if block != 0 || data || n < 18 || n > 280 || typ == "AIFF" && n != 18 || typ == "AIFC" && n < 23 {
+				return errMediaHeld
+			}
+			b, e := read()
+			if e != nil {
+				return e
+			}
+			channels := uint64(bigEndian.Uint16(b))
+			frames = uint64(bigEndian.Uint32(b[2:]))
+			bits := uint64(bigEndian.Uint16(b[6:]))
+			if channels == 0 || channels > 64 || frames == 0 || bits == 0 || bits > 64 || !aiffRate(b[8:18]) {
+				return errMediaHeld
+			}
+			block = channels * ((bits + 7) / 8)
+			if typ == "AIFC" {
+				codec := string(b[18:22])
+				nameLen := int(b[22])
+				if 23+nameLen > len(b) || len(b)-(23+nameLen) > 1 || !p.notes(string(b[23:23+nameLen])) {
+					return errMediaHeld
+				}
+				if len(b) > 23+nameLen && b[len(b)-1] != 0 && !m.retentionOnly {
+					return errMediaHeld
+				}
+				switch codec {
+				case "NONE", "twos", "sowt", "in24", "in32":
+				case "fl32", "FL32":
+					if bits != 32 {
+						return errMediaHeld
+					}
+				case "fl64", "FL64":
+					if bits != 64 {
+						return errMediaHeld
+					}
+				case "ulaw", "ULAW", "alaw", "ALAW":
+					if bits != 8 && bits != 16 {
+						return errMediaHeld
+					}
+					block = channels
+				default:
+					return errMediaHeld
+				}
+			}
+		case "FVER":
+			if version || typ != "AIFC" || n != 4 {
+				return errMediaHeld
+			}
+			b, e := read()
+			if e != nil {
+				return e
+			}
+			if bigEndian.Uint32(b) != 0xa2805140 {
+				return errMediaHeld
+			}
+			version = true
+		case "SSND":
+			if block == 0 || data || n < 8 {
+				return errMediaHeld
+			}
+			var b [8]byte
+			if _, e := f.ReadAt(b[:], pos); e != nil {
+				return errBodyRead
+			}
+			offset := int64(bigEndian.Uint32(b[:]))
+			if offset > n-8 || offset > maxTagBytes || uint64(n-8-offset) != frames*block {
+				return errMediaHeld
+			}
+			if offset > 0 && !m.retentionOnly {
+				pad := make([]byte, offset)
+				if _, e := f.ReadAt(pad, pos+8); e != nil {
+					return errBodyRead
+				}
+				if !allZero(pad) {
+					return errMediaHeld
+				}
+			}
+			data = true
+		case "NAME", "AUTH", "(c) ", "ANNO":
+			b, e := read()
+			if e != nil {
+				return e
+			}
+			if !p.notes(string(bytes.TrimRight(b, "\x00"))) {
+				return errMediaHeld
+			}
+		case "MARK":
+			b, e := read()
+			if e != nil {
+				return e
+			}
+			if !aiffMarkers(&p, b, frames) {
+				return errMediaHeld
+			}
+		case "INST":
+			if n != 20 {
+				return errMediaHeld
+			}
+		default:
+			if !m.retentionOnly || n > maxTagBytes {
+				return errMediaHeld
+			}
+			if e := p.budget(int(n)); e != nil {
+				return e
+			}
+		}
+		if n%2 != 0 && !m.retentionOnly {
+			var pad [1]byte
+			if _, e := f.ReadAt(pad[:], pos+n); e != nil {
+				return errBodyRead
+			}
+			if pad[0] != 0 {
+				return errMediaHeld
+			}
+		}
+		pos += n + n%2
+	}
+	if !data || typ == "AIFC" && !version {
+		return errMediaHeld
+	}
+	return ctx.Err()
+}
+func allZero(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
+}
+func aiffMarkers(p *passthroughMetadata, b []byte, frames uint64) bool {
+	if len(b) < 2 {
+		return false
+	}
+	count := int(bigEndian.Uint16(b))
+	b = b[2:]
+	if count > maxID3Chapters {
+		return false
+	}
+	seen := map[uint16]bool{}
+	for range count {
+		if len(b) < 7 {
+			return false
+		}
+		id := bigEndian.Uint16(b)
+		pos := uint64(bigEndian.Uint32(b[2:]))
+		n := int(b[6])
+		end := 7 + n
+		pad := end % 2
+		if id == 0 || seen[id] || frames != 0 && pos > frames || end+pad > len(b) || !p.notes(string(b[7:end])) || pad != 0 && b[end] != 0 && !p.meta.retentionOnly {
+			return false
+		}
+		seen[id] = true
+		b = b[end+pad:]
+	}
+	return len(b) == 0
+}
+
+// CAF PCM/companded audio: validate complete chunk bounds and integral packet
+// counts. Unknown ancillary metadata is kept only in the protected original.
+func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) error {
+	var head [8]byte
+	if size < 64 || size > maxEpisodeBytes {
+		return errMediaHeld
+	}
+	if _, e := f.ReadAt(head[:], 0); e != nil {
+		return errBodyRead
+	}
+	if string(head[:4]) != "caff" || bigEndian.Uint16(head[4:]) != 1 || bigEndian.Uint16(head[6:]) != 0 {
+		return errMediaHeld
+	}
+	var packet uint64
+	var gotData bool
+	p := passthroughMetadata{ctx: ctx, meta: m}
+	for pos, count := int64(8), 0; pos < size; count++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if count >= maxID3Frames || size-pos < 12 {
+			return errMediaHeld
+		}
+		var h [12]byte
+		if _, e := f.ReadAt(h[:], pos); e != nil {
+			return errBodyRead
+		}
+		pos += 12
+		kind := string(h[:4])
+		n := int64(bigEndian.Uint64(h[4:]))
+		if n == -1 && kind == "data" {
+			n = size - pos
+		}
+		if n < 0 || n > size-pos {
+			return errMediaHeld
+		}
+		if count == 0 && kind != "desc" {
+			return errMediaHeld
+		}
+		read := func() ([]byte, error) {
+			if n > maxTagBytes {
+				return nil, errMediaHeld
+			}
+			if e := p.budget(int(n)); e != nil {
+				return nil, e
+			}
+			b := make([]byte, n)
+			if _, e := f.ReadAt(b, pos); e != nil {
+				return nil, errBodyRead
+			}
+			return b, nil
+		}
+		switch kind {
+		case "desc":
+			if packet != 0 || n != 32 {
+				return errMediaHeld
+			}
+			b, e := read()
+			if e != nil {
+				return e
+			}
+			rate := math.Float64frombits(bigEndian.Uint64(b))
+			codec := string(b[8:12])
+			flags := bigEndian.Uint32(b[12:])
+			packet = uint64(bigEndian.Uint32(b[16:]))
+			frames := uint64(bigEndian.Uint32(b[20:]))
+			channels := uint64(bigEndian.Uint32(b[24:]))
+			bits := uint64(bigEndian.Uint32(b[28:]))
+			if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 1 || rate > 768000 || packet == 0 || frames == 0 || channels == 0 || channels > 64 || bits == 0 || bits > 64 {
+				return errMediaHeld
+			}
+			switch codec {
+			case "lpcm":
+				if flags&^uint32(3) != 0 || flags&1 != 0 && bits != 32 && bits != 64 || packet != frames*channels*((bits+7)/8) {
+					return errMediaHeld
+				}
+			case "ulaw", "alaw":
+				if flags != 0 || packet != frames*channels || bits != 8 {
+					return errMediaHeld
+				}
+			default:
+				return errMediaHeld
+			}
+		case "data":
+			if packet == 0 || gotData || n <= 4 || uint64(n-4)%packet != 0 {
+				return errMediaHeld
+			}
+			var edit [4]byte
+			if _, e := f.ReadAt(edit[:], pos); e != nil {
+				return errBodyRead
+			}
+			if !m.retentionOnly && !allZero(edit[:]) {
+				return errMediaHeld
+			}
+			gotData = true
+		case "chan":
+			b, e := read()
+			if e != nil {
+				return e
+			}
+			if len(b) < 12 || uint64(len(b)) != 12+20*uint64(bigEndian.Uint32(b[8:])) || bigEndian.Uint32(b[8:]) > 64 {
+				return errMediaHeld
+			}
+		case "info":
+			b, e := read()
+			if e != nil {
+				return e
+			}
+			if len(b) < 4 {
+				return errMediaHeld
+			}
+			count := bigEndian.Uint32(b)
+			b = b[4:]
+			if count > maxID3Frames {
+				return errMediaHeld
+			}
+			for range count * 2 {
+				i := bytes.IndexByte(b, 0)
+				if i < 0 || !p.notes(string(b[:i])) {
+					return errMediaHeld
+				}
+				b = b[i+1:]
+			}
+			if len(b) != 0 {
+				return errMediaHeld
+			}
+		case "free":
+			b, e := read()
+			if e != nil {
+				return e
+			}
+			if !m.retentionOnly && !allZero(b) {
+				return errMediaHeld
+			}
+		default:
+			if !m.retentionOnly || n > maxTagBytes {
+				return errMediaHeld
+			}
+			if e := p.budget(int(n)); e != nil {
+				return e
+			}
+		}
+		pos += n
+	}
+	if !gotData {
+		return errMediaHeld
+	}
+	return ctx.Err()
+}
