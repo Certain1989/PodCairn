@@ -23,6 +23,7 @@ const catalogueUpgradeBackupV8 = "catalogue-v7-to-v8"
 const catalogueUpgradeBackupV9 = "catalogue-v8-to-v9"
 const catalogueUpgradeBackupV10 = "catalogue-v9-to-v10"
 const catalogueUpgradeBackupV11 = "catalogue-v10-to-v11"
+const catalogueUpgradeBackupV12 = "catalogue-v11-to-v12"
 
 var (
 	errUpgradeBackup = errors.New("catalogue upgrade backup unavailable or unverified")
@@ -123,6 +124,8 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 		name = catalogueUpgradeBackupV10
 	} else if c.version == 10 {
 		name = catalogueUpgradeBackupV11
+	} else if c.version == 11 {
+		name = catalogueUpgradeBackupV12
 	}
 	d, e := upgradeBackupDir(backups, name)
 	if e != nil {
@@ -191,6 +194,8 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 			migration = catalogueMigrationV10
 		} else if from == 10 {
 			migration = catalogueMigrationV11
+		} else if from == 11 {
+			migration = catalogueMigrationV12
 		}
 		if e := upgradeCatalogueStep(ctx, r, migration); e != nil {
 			return e

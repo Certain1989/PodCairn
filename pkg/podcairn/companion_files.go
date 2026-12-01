@@ -634,7 +634,12 @@ func verifyCompanionInventory(ctx context.Context, c *catalogue, inv treeInvento
 				continue
 			}
 			if !exists || entry.Kind != "file" || entry.Size != v.size || entry.SHA256 != v.hash || entry.Mode != 0640 || entry.Links != 1 {
-				return errCatalogue
+				// A verified in-flight exact repair may still have the original
+				// damaged inode (or an absent final name). Preserve this state
+				// losslessly in backup; never change the expected baseline.
+				if c.version < 9 || !verifyCompanionRepairBackup(ctx, q, inv, paths, v) {
+					return errCatalogue
+				}
 			}
 		}
 		return rows.Err()

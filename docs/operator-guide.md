@@ -659,6 +659,29 @@ atomic ext4/XFS exchange. The old inode is retained until exact publication,
 directory sync and immutable history commit have been proved. A copied file
 repair journal remains held, not automatically authorized on a new mount.
 
+To reconcile a copied companion acquisition or file-repair journal, stop the
+writer and supply the **original in-flight backup used for the restore**, not a
+new backup of the held clone, in the private `REPAIR_BACKUP_DIR`. First issue
+`companion-clone-plan` with `archive`, `repair_mode: "acquisition"` (one journal
+per podcast; `transaction` may be omitted for discovery) or `repair_mode:
+"repair"` with the original `companion` and `transaction` from `companion-list`.
+The plan verifies the complete backup inventory and its original catalogue,
+recorded inode ownership, exact affected bytes, absence and single-link
+names. It returns an opaque transaction identifier and a confirmation token.
+Use `companion-clone-confirm` with the same fields, the returned `subject` as
+`transaction`, `confirmation_token` and `confirm: true`. Recheck the plan if
+anything changes. The new ownership mapping and manifest evidence commit
+before the native recovery operation. An unpublished copied repair preview
+is cancelled, never reauthorized by its old token; already-approved exact
+repairs may finish under fresh confirmation, including qualified exchange.
+An original unidentified scratch file, changed backup/clone bytes, unexpected
+occupant or unproven topology stays held. A verified prepublication repair
+backup preserves its recorded damaged or missing target without changing the
+original baseline. Other damaged-file backups still fail qualification. The
+full backup verification uses the existing bounded offline command deadline;
+use a verified quiescent backup when reconciliation cannot establish proof.
+
+
 `companion-repair-confirm` requires the same archive, companion, mode,
 transaction, confirmation token and `confirm: true` before expiry;
 `companion-repair-cancel` discards an unapproved preview using its transaction.
@@ -778,13 +801,13 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue version 11. Normal startup automatically upgrades
-an existing, valid version 2 through 10 catalogue in sequential steps under both exclusive archive locks,
+Fresh archives use catalogue version 12. Normal startup automatically upgrades
+an existing, valid version 2 through 11 catalogue in sequential steps under both exclusive archive locks,
 before scheduling or opening the management listener. A consistent, byte-for-byte
 verified version 2 database backup is retained in the private config directory
 at `backups/catalogue-v2-to-v3/podcairn.sqlite` and a verified version 3
 copy at `backups/catalogue-v3-to-v4/podcairn.sqlite`, plus a verified version 4 copy at `backups/catalogue-v4-to-v5/podcairn.sqlite` and verified copies for every subsequent step (for example `backups/catalogue-v7-to-v8/podcairn.sqlite`; 0600; directories 0700).
-The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged. Version 6 separates external declarations from immutable retained versions, preserving all old asset IDs and bytes. Version 7 adds scoped companion-overflow evidence; older unscoped evidence is retained. Version 8 adds file-backed originals, their journal and independent file observations without rewriting existing BLOBs or their hashes. Version 9 adds companion exact repair evidence and journals. Version 10 adds explicit WavPack correction associations and structural evidence; the verified migration rebuilds companion tables without changing old rows, identities, or files. Version 11 adds normalized HTTP encoding evidence for immutable transcript originals and in-flight file journals.
+The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged. Version 6 separates external declarations from immutable retained versions, preserving all old asset IDs and bytes. Version 7 adds scoped companion-overflow evidence; older unscoped evidence is retained. Version 8 adds file-backed originals, their journal and independent file observations without rewriting existing BLOBs or their hashes. Version 9 adds companion exact repair evidence and journals. Version 10 adds explicit WavPack correction associations and structural evidence; the verified migration rebuilds companion tables without changing old rows, identities, or files. Version 11 adds normalized HTTP encoding evidence for immutable transcript originals and in-flight file journals. Version 12 records explicit companion clone reconciliation evidence.
 Each schema change runs in a transaction; all preexisting rows are compared
 by canonical row-stream digest before adding any necessary reconciliation
 holds, and the resulting catalogue is validated before service startup. No

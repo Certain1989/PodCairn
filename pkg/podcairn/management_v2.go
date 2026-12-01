@@ -322,6 +322,13 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 			return e
 		}
 		return encode(report)
+	case "companion-clone-plan", "companion-clone-confirm":
+		report, e := runCompanionClone(ctx, r, id, req, qualifiedRepairExchange, nil)
+		if e != nil {
+			_ = encode(report)
+			return e
+		}
+		return encode(report)
 	case "companion-repair-plan", "companion-repair-preview", "companion-repair-confirm", "companion-repair-cancel":
 		report, e := runLocalCompanionRepair(ctx, r, id, req)
 		if e != nil {

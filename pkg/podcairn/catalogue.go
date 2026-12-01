@@ -54,7 +54,10 @@ var catalogueMigrationV10 string
 //go:embed catalogue_v11.sql
 var catalogueMigrationV11 string
 
-const catalogueVersion = 11
+//go:embed catalogue_v12.sql
+var catalogueMigrationV12 string
+
+const catalogueVersion = 12
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
@@ -269,6 +272,9 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 		}
 		if err == nil && version >= 11 {
 			_, err = tx.ExecContext(ctx, catalogueMigrationV11)
+		}
+		if err == nil && version >= 12 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV12)
 		}
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
@@ -637,6 +643,11 @@ func buildExpectedSchemaDigest(ctx context.Context, version int) (string, error)
 	}
 	if version >= 11 {
 		if _, err = db.ExecContext(ctx, catalogueMigrationV11); err != nil {
+			return "", errCatalogue
+		}
+	}
+	if version >= 12 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV12); err != nil {
 			return "", errCatalogue
 		}
 	}
