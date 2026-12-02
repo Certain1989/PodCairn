@@ -1,0 +1,487 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const bulkTTL = 10 * time.Minute
+const bulkSessionLimit = 16
+const bulkTargetLimit = maxQueuedJobs
+
+type bulkTarget struct {
+	ID                 string
+	Generation, Source uint64
+}
+type bulkResult struct {
+	Target       bulkTarget
+	Outcome, Job string
+}
+type bulkState struct {
+	Revision, Action string
+	Targets          []bulkTarget
+	Results          []bulkResult
+	Preview, Running bool
+	Expires          time.Time
+}
+type bulkSessions struct {
+	mu     sync.Mutex
+	states map[string]bulkState
+}
+
+func (s *bulkSessions) expire() {
+	for k, v := range s.states {
+		if !v.Running && !time.Now().Before(v.Expires) {
+			delete(s.states, k)
+		}
+	}
+}
+func cloneBulk(v bulkState) bulkState {
+	v.Targets = slices.Clone(v.Targets)
+	v.Results = slices.Clone(v.Results)
+	return v
+}
+func (s *bulkSessions) read(session string) (bulkState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expire()
+	if session == "" {
+		return bulkState{}, errSettings
+	}
+	return cloneBulk(s.states[session]), nil
+}
+func (s *bulkSessions) replace(session, revision string, v bulkState) (bulkState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expire()
+	if len(v.Targets) > bulkTargetLimit || len(v.Results) > bulkTargetLimit {
+		return v, errSettings
+	}
+	if session == "" || s.states[session].Revision != revision {
+		return v, errManagementChanged
+	}
+	if _, ok := s.states[session]; !ok && len(s.states) >= bulkSessionLimit {
+		return v, errQueueBusy
+	}
+	if s.states == nil {
+		s.states = map[string]bulkState{}
+	}
+	id, e := randomName("")
+	if e != nil {
+		return v, e
+	}
+	v.Revision = id
+	v.Expires = time.Now().Add(bulkTTL)
+	s.states[session] = cloneBulk(v)
+	return v, nil
+}
+
+// The claim rotates the revision before actions start. Completing a claimed
+// batch needs no second entropy allocation and does not permit replay.
+func (s *bulkSessions) complete(session string, v bulkState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, ok := s.states[session]
+	if !ok || !old.Running || old.Revision != v.Revision || len(v.Results) > bulkTargetLimit {
+		return errManagementChanged
+	}
+	v.Running = false
+	v.Preview = false
+	v.Targets = nil
+	v.Expires = time.Now().Add(bulkTTL)
+	s.states[session] = cloneBulk(v)
+	return nil
+}
+func (t bulkTarget) encoded() string { return fmt.Sprintf("%s:%d:%d", t.ID, t.Generation, t.Source) }
+func parseBulkTarget(raw string) (bulkTarget, error) {
+	var t bulkTarget
+	p := strings.Split(raw, ":")
+	if len(p) != 3 || !validRootBinding(p[0]) {
+		return t, errSettings
+	}
+	g, e := strconv.ParseUint(p[1], 10, 63)
+	if e != nil {
+		return t, errSettings
+	}
+	sg, e := strconv.ParseUint(p[2], 10, 63)
+	if e != nil {
+		return t, errSettings
+	}
+	return bulkTarget{p[0], g, sg}, nil
+}
+func bulkEligible(m PodcastMeta, t bulkTarget, action string) string {
+	if m.Generation != t.Generation || m.SourceGeneration != t.Source {
+		return "Skipped: subscription settings changed; select again"
+	}
+	if m.Deleting {
+		return "Skipped: deletion in progress"
+	}
+	switch action {
+	case "verify":
+		return ""
+	case "refresh":
+		if m.Paused || m.Retired {
+			return "Skipped: paused or retired"
+		}
+	case "pause":
+		if m.Retired || m.Paused {
+			return "Skipped: already paused or retired"
+		}
+	case "resume":
+		if m.Retired || !m.Paused {
+			return "Skipped: already active or retired"
+		}
+	default:
+		return "Skipped: invalid action"
+	}
+	return ""
+}
+func bulkActionValid(a string) bool {
+	return a == "refresh" || a == "verify" || a == "pause" || a == "resume"
+}
+func bulkObservation(ctx context.Context, c *catalogue, t bulkTarget, action string) (PodcastMeta, string) {
+	m, e := loadCatalogueMeta(ctx, c, t.ID)
+	if e != nil {
+		if errors.Is(e, sql.ErrNoRows) {
+			return m, "Skipped: archive no longer exists"
+		}
+		return m, "Not admitted: catalogue busy or unavailable"
+	}
+	return m, bulkEligible(m, t, action)
+}
+func (app *App) applyBulk(ctx context.Context, state bulkState) []bulkResult {
+	out := make([]bulkResult, 0, len(state.Results))
+	for _, preview := range state.Results {
+		r := preview
+		t := r.Target
+		if r.Outcome != "Eligible" {
+			out = append(out, r)
+			continue
+		}
+		if ctx.Err() != nil {
+			r.Outcome = "Not admitted: request ended"
+			out = append(out, r)
+			continue
+		}
+		_, reason := bulkObservation(ctx, app.Roots.catalogue, t, state.Action)
+		if reason != "" {
+			r.Outcome = reason
+			out = append(out, r)
+			continue
+		}
+		switch state.Action {
+		case "refresh", "verify":
+			// Refresh rechecks both generations in the scheduler. Verification deliberately
+			// retains the existing identity-scoped, current-evidence semantics (including
+			// coalescing with single-target requests); generation is checked at admission.
+			ids, e := app.scheduler.enqueue([]legacyJob{{kind: state.Action, slug: t.ID, generation: t.Generation, sourceGeneration: t.Source}})
+			if e != nil {
+				r.Outcome = "Not admitted: scheduler capacity or service unavailable"
+			} else {
+				r.Job = ids[0]
+				r.Outcome = "Admitted (existing matching work may be reused)"
+			}
+		case "pause", "resume":
+			e := editCatalogueMeta(ctx, app.Roots, t.ID, func(m *PodcastMeta) bool {
+				if bulkEligible(*m, t, state.Action) != "" {
+					return false
+				}
+				m.Paused = state.Action == "pause"
+				return true
+			})
+			if e == nil {
+				app.scheduler.cancelSlug(t.ID)
+				if c, ok := app.Client.(*checkedClient); ok {
+					c.http.CloseIdleConnections()
+				}
+				app.Heartbeat.Forget(t.ID)
+				r.Outcome = "Settings saved"
+			} else {
+				if errors.Is(e, errMetadataUncertain) {
+					app.scheduler.cancelSlug(t.ID)
+					app.Heartbeat.Forget(t.ID)
+				}
+				r.Outcome = "Not confirmed: busy, changed or unavailable"
+			}
+		default:
+			r.Outcome = "Not admitted: invalid action"
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+type bulkRow struct {
+	ID, Title, State, Value, Outcome, Job string
+	Selected                              bool
+}
+type bulkView struct {
+	CSRF, Revision, Action, Label, After, Next, First string
+	Rows, Selected, Results                           []bulkRow
+	Labels                                            []labelOption
+	Preview, Running                                  bool
+	Count, Limit                                      int
+}
+
+func bulkURL(label, after string) string {
+	q := url.Values{}
+	if label != "" {
+		q.Set("label", label)
+	}
+	if after != "" {
+		q.Set("after", after)
+	}
+	if len(q) == 0 {
+		return "/bulk"
+	}
+	return "/bulk?" + q.Encode()
+}
+func bulkPageQuery(r *http.Request) (label, after string, e error) {
+	q, e := url.ParseQuery(r.URL.RawQuery)
+	if e != nil {
+		return "", "", errSettings
+	}
+	for k, v := range q {
+		if (k != "label" && k != "after") || len(v) != 1 {
+			return "", "", errSettings
+		}
+	}
+	label, after = q.Get("label"), q.Get("after")
+	if !validLabelFilter(label) || (after != "" && !validRootBinding(after)) {
+		return "", "", errSettings
+	}
+	return
+}
+func readBulkPage(ctx context.Context, c *catalogue, state bulkState, label, after string) (bulkView, error) {
+	v := bulkView{Revision: state.Revision, Action: state.Action, Label: label, After: after, First: bulkURL(label, ""), Preview: state.Preview, Running: state.Running, Count: len(state.Targets), Limit: bulkTargetLimit}
+	s := managementCapture{c: c}
+	var e error
+	v.Labels, e = labelOptions(ctx, &s, label)
+	if e != nil {
+		return v, e
+	}
+	chosen := map[string]bool{}
+	for _, t := range state.Targets {
+		chosen[t.ID] = true
+	}
+	cache := map[string]bulkRow{}
+	row := func(id string) (bulkRow, error) {
+		if r, ok := cache[id]; ok {
+			return r, nil
+		}
+		ctx, closeMetadata := withMetadataScope(ctx)
+		defer closeMetadata()
+		m, e := s.metadata(ctx, id)
+		if e != nil {
+			return bulkRow{}, e
+		}
+		r := bulkRow{ID: id, Title: publicMeta(m).Title, State: subscriptionState(m), Value: (bulkTarget{id, m.Generation, m.SourceGeneration}).encoded(), Selected: chosen[id]}
+		cache[id] = r
+		return r, nil
+	}
+	// Results and selected targets remain visible independently of the current filter.
+	for _, t := range state.Targets {
+		r, e := row(t.ID)
+		if errors.Is(e, sql.ErrNoRows) {
+			r = bulkRow{ID: t.ID, Title: "Unavailable archive"}
+		} else if e != nil {
+			return v, e
+		}
+		r.Value = t.encoded()
+		v.Selected = append(v.Selected, r)
+	}
+	for _, res := range state.Results {
+		r, e := row(res.Target.ID)
+		if errors.Is(e, sql.ErrNoRows) {
+			r = bulkRow{ID: res.Target.ID, Title: "Unavailable archive"}
+		} else if e != nil {
+			return v, e
+		}
+		r.Outcome = res.Outcome
+		r.Job = res.Job
+		v.Results = append(v.Results, r)
+	}
+	var ids []string
+	e = s.read(ctx, func(q *sql.Conn) error {
+		var e error
+		ids, e = labelIDPage(ctx, q, after, label, subscriptionPageSize+1)
+		return e
+	})
+	if e != nil {
+		return v, e
+	}
+	if len(ids) > subscriptionPageSize {
+		ids = ids[:subscriptionPageSize]
+		v.Next = bulkURL(label, ids[len(ids)-1])
+	}
+	for _, id := range ids {
+		r, e := row(id)
+		if e != nil {
+			return v, e
+		}
+		v.Rows = append(v.Rows, r)
+	}
+	return v, s.check(ctx)
+}
+func (app *App) handleBulk(w http.ResponseWriter, r *http.Request) {
+	if app.Roots == nil || app.scheduler == nil {
+		http.NotFound(w, r)
+		return
+	}
+	ctx, c := r.Context(), app.Roots.catalogue
+	session := csrfToken(r)
+	state, e := app.bulk.read(session)
+	if e != nil {
+		http.Error(w, "Management session unavailable", 403)
+		return
+	}
+	label, after, e := bulkPageQuery(r)
+	if e != nil {
+		http.Error(w, "Invalid bulk filter", 400)
+		return
+	}
+	if r.Method == http.MethodPost {
+		for k, v := range r.PostForm {
+			switch k {
+			case "csrf", "operation", "revision", "label", "after", "action":
+				if len(v) != 1 {
+					http.Error(w, "Invalid bulk form", 400)
+					return
+				}
+			case "target", "remove":
+			default:
+				http.Error(w, "Invalid bulk form", 400)
+				return
+			}
+		}
+		label, after = field(r, "label"), field(r, "after")
+		if !validLabelFilter(label) || (after != "" && !validRootBinding(after)) {
+			http.Error(w, "Invalid selection page", 400)
+			return
+		}
+		if state.Running || len(r.PostForm["revision"]) != 1 || field(r, "revision") != state.Revision {
+			http.Error(w, "Selection changed; reload bulk actions", 409)
+			return
+		}
+		operation := field(r, "operation")
+		switch operation {
+		case "add":
+			if len(r.PostForm["target"]) > subscriptionPageSize {
+				http.Error(w, "Too many selected targets", 400)
+				return
+			}
+			seen := map[string]bool{}
+			for _, t := range state.Targets {
+				seen[t.ID] = true
+			}
+			for _, raw := range r.PostForm["target"] {
+				t, e := parseBulkTarget(raw)
+				if e != nil {
+					http.Error(w, "Invalid target", 400)
+					return
+				}
+				if seen[t.ID] {
+					continue
+				}
+				seen[t.ID] = true
+				state.Targets = append(state.Targets, t)
+			}
+			if len(state.Targets) > bulkTargetLimit {
+				http.Error(w, "Selection exceeds 200 targets; no selection changes saved", 409)
+				return
+			}
+			state.Results = nil
+			state.Preview = false
+		case "remove":
+			if len(r.PostForm["remove"]) > bulkTargetLimit {
+				http.Error(w, "Invalid removal", 400)
+				return
+			}
+			remove := map[string]bool{}
+			for _, id := range r.PostForm["remove"] {
+				if !validRootBinding(id) {
+					http.Error(w, "Invalid removal", 400)
+					return
+				}
+				remove[id] = true
+			}
+			state.Targets = slices.DeleteFunc(state.Targets, func(t bulkTarget) bool { return remove[t.ID] })
+			state.Results = nil
+			state.Preview = false
+		case "clear":
+			state = bulkState{Revision: state.Revision}
+		case "preview":
+			action := field(r, "action")
+			if !bulkActionValid(action) || len(state.Targets) == 0 {
+				http.Error(w, "Select targets and a valid action", 400)
+				return
+			}
+			state.Action = action
+			state.Preview = true
+			state.Results = nil
+			for _, t := range state.Targets {
+				_, reason := bulkObservation(ctx, c, t, action)
+				if reason == "" {
+					reason = "Eligible"
+				}
+				state.Results = append(state.Results, bulkResult{Target: t, Outcome: reason})
+			}
+		case "apply":
+			if !state.Preview || !bulkActionValid(state.Action) || len(state.Results) != len(state.Targets) {
+				http.Error(w, "Preview the exact selection first", 409)
+				return
+			}
+			state.Preview = false
+			state.Running = true
+			state, e = app.bulk.replace(session, state.Revision, state)
+			if e != nil {
+				http.Error(w, "Selection changed; no actions submitted", 409)
+				return
+			}
+			state.Results = app.applyBulk(ctx, state)
+			e = app.bulk.complete(session, state)
+			if e != nil {
+				http.Error(w, "Actions may have been submitted; inspect activity", 409)
+				return
+			}
+			http.Redirect(w, r, bulkURL(label, after), 303)
+			return
+		default:
+			http.Error(w, "Invalid bulk operation", 400)
+			return
+		}
+		_, e = app.bulk.replace(session, state.Revision, state)
+		if e != nil {
+			http.Error(w, "Selection not saved; reload or retry", 409)
+			return
+		}
+		http.Redirect(w, r, bulkURL(label, after), 303)
+		return
+	}
+	v, e := readBulkPage(ctx, c, state, label, after)
+	if e != nil {
+		http.Error(w, "Bulk view unavailable; retry", 503)
+		return
+	}
+	v.CSRF = session
+	for i := range v.Results {
+		if id := v.Results[i].Job; id != "" {
+			status := app.scheduler.jobStatus(id)
+			if status == "" {
+				status = "Admitted; outcome no longer retained"
+				v.Results[i].Job = ""
+			}
+			v.Results[i].Outcome = status
+		}
+	}
+	app.render(w, r, "bulk.html", v)
+}

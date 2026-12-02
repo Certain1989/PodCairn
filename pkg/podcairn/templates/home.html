@@ -3,6 +3,7 @@
 {{define "content"}}
 <h1>Podcasts</h1>
 <section data-view-region="home">
+{{if .Labels}}<form method="GET" action="/"><label>Local label <select name="label">{{range .Labels}}<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label><button type="submit">Filter subscriptions</button> <a href="/labels">Manage labels</a> <a href="/bulk?label={{.Label}}">Select for bulk actions</a></form>{{end}}
 
 {{if .Podcasts}}
 <div class="archive-grid">
@@ -30,6 +31,7 @@
         </div>
       </div>
     </a>
+    {{if .Labels}}<p>{{range .Labels}}<span class="badge local-label">{{.Name}}</span> {{end}}</p>{{end}}<a href="/podcasts/{{.Meta.Slug}}/labels">Edit local labels</a>
     {{if .Integrity}}{{template "integrity" .Integrity}}
     {{if .Acquisition}}<p role="status">Last acquisition: {{.Acquisition}}</p>{{end}}
     <div class="archive-actions">
@@ -47,7 +49,7 @@
 {{else}}
 {{if or .Next .FirstPage}}<p>No active podcasts on this page.</p>{{else}}<p>No active podcasts. <a href="/add">Add one</a> or <a href="/add">import OPML</a>.</p>{{end}}
 {{end}}
-{{if .Retired}}<h2>Unsubscribed archives</h2><p>Acquisition stopped; media and catalogue retained.</p><div class="archive-grid">{{range .Retired}}<article class="card archive-card" data-podcast="{{.Meta.Slug}}"><h3><a href="/podcasts/{{.Meta.Slug}}">{{.Meta.Title}}</a></h3><span class="badge warning">Unsubscribed</span>{{if .Integrity}}{{template "integrity" .Integrity}}{{end}}{{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}<div class="archive-actions">{{if not .Meta.Deleting}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/resubscribe"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Resubscribe</button></form><a class="action-link" href="/podcasts/{{.Meta.Slug}}#delete-confirmation">Delete podcast…</a>{{end}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}#subscription">Manage archive</a></div></article>{{end}}</div>{{end}}
-{{if or .Next .FirstPage}}<nav aria-label="Subscription pages">{{if .FirstPage}}<a href="{{.FirstPage}}">First page</a>{{end}}{{if .Next}} <a href="/subscriptions/after/{{.Next}}">Next page</a>{{end}}</nav>{{end}}
+{{if .Retired}}<h2>Unsubscribed archives</h2><p>Acquisition stopped; media and catalogue retained.</p><div class="archive-grid">{{range .Retired}}<article class="card archive-card" data-podcast="{{.Meta.Slug}}"><h3><a href="/podcasts/{{.Meta.Slug}}">{{.Meta.Title}}</a></h3><span class="badge warning">Unsubscribed</span>{{if .Labels}}<p>{{range .Labels}}<span class="badge local-label">{{.Name}}</span> {{end}}</p>{{end}}<a href="/podcasts/{{.Meta.Slug}}/labels">Edit local labels</a>{{if .Integrity}}{{template "integrity" .Integrity}}{{end}}{{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}<div class="archive-actions">{{if not .Meta.Deleting}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/resubscribe"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Resubscribe</button></form><a class="action-link" href="/podcasts/{{.Meta.Slug}}#delete-confirmation">Delete podcast…</a>{{end}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}#subscription">Manage archive</a></div></article>{{end}}</div>{{end}}
+{{if or .Next .FirstPage}}<nav aria-label="Subscription pages">{{if .FirstPage}}<a href="{{.FirstPage}}">First page</a>{{end}}{{if .Next}} <a href="{{if .NextURL}}{{.NextURL}}{{else}}/subscriptions/after/{{.Next}}{{end}}">Next page</a>{{end}}</nav>{{end}}
 </section>
 {{end}}

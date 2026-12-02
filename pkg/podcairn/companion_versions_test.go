@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -133,6 +134,17 @@ func TestCompanionVersionRefresh(t *testing.T) {
 		}
 	}
 	assertRSS(second)
+	// Management identifies the current and historical immutable versions,
+	// independently of which version RSS exposes.
+	inspection, e := readEpisodeInspection(ctx, r.catalogue, testPodcastID, j.id, "")
+	catMust(t, e)
+	versions := map[string]string{}
+	for _, asset := range inspection.Materials {
+		versions[asset.ID] = asset.Version
+	}
+	if versions[first] != "Historical version" || versions[second] != "Current declaration or untracked retained asset" || !strings.Contains(inspection.RSSState, "eligible") {
+		t.Fatal("inspection lost version or eligibility evidence", versions, inspection.RSSState)
+	}
 	for _, v := range []struct {
 		id   string
 		body []byte

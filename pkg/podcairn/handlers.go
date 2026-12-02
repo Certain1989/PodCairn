@@ -32,6 +32,9 @@ type App struct {
 	scheduler       *legacyScheduler
 	coverSlots      chan struct{}
 	pageBusy        atomic.Bool
+	filterPreviews  filterPreviewStore
+	activity        acquisitionActivity
+	bulk            bulkSessions
 }
 type PodcastView struct {
 	Meta                              PodcastMeta
@@ -41,9 +44,11 @@ type PodcastView struct {
 	Integrity                         *archiveStatus
 	Deletion                          string
 	Acquisition                       string
+	Labels                            []adminLabel
 }
 type EpisodeView struct {
 	Title, State    string
+	InspectionID    string `json:",omitempty"`
 	PubDate         time.Time
 	FileSize        int64
 	ID              string `json:",omitempty"`
@@ -73,6 +78,9 @@ type HomeData struct {
 	Podcasts        []PodcastView
 	Retired         []PodcastView
 	Next, FirstPage string
+	NextURL         string
+	Labels          []labelOption
+	Label           string
 }
 type JobData struct {
 	CSRF, State, Back, ID, Kind string
@@ -235,6 +243,10 @@ func heldState(ep EpisodeEntry) string {
 func (app *App) handleHome(w http.ResponseWriter, r *http.Request) {
 	if app.Roots != nil {
 		app.catalogueHome(w, r)
+		return
+	}
+	if r.URL.RawQuery != "" {
+		http.Error(w, "unexpected query", 400)
 		return
 	}
 	list, err := ListPodcasts(app.DataDir)

@@ -927,7 +927,7 @@ func mergeLegacyFeed(meta *PodcastMeta, idx *EpisodeIndex, feed *RSSFeed) (int, 
 	}
 	filters := CompileSkipPatterns(meta.SkipPatterns)
 	skipped := func(e EpisodeEntry) bool {
-		return MatchesSkipPattern(filters, e.Title, e.Description) || (meta.DownloadAfter != nil && !e.PubDate.IsZero() && e.PubDate.Before(*meta.DownloadAfter))
+		return excludedByAcquisitionFilters(filters, meta.DownloadAfter, e.Title, e.Description, e.PubDate)
 	}
 	added := 0
 	hold := func(pos int, reason string) {

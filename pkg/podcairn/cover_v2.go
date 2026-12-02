@@ -42,7 +42,14 @@ func (s *legacyScheduler) acquireCoverV2(id string, budget *passBudget) (bool, e
 	defer unlock()
 	ctx, done := s.begin(id)
 	defer done()
-	return acquireCatalogueCover(ctx, r, scopedClient(ctx, s.app.Client, budget), id, budget)
+	ctx, activity := s.app.activity.begin(ctx, "Archive artwork", id, "")
+	complete, err := acquireCatalogueCover(ctx, r, scopedClient(ctx, s.app.Client, budget), id, budget)
+	state := "Artwork work advanced"
+	if complete {
+		state = "Artwork pass complete"
+	}
+	activity.finish(activityOutcome(err, state))
+	return complete, err
 }
 
 // The stored image URL alone is not authority to contact it: rotation and

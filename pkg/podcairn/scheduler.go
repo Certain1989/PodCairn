@@ -399,7 +399,9 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 				s.finish(job, "upstream retry deferred")
 				return
 			}
+			ctx, activity := s.app.activity.begin(ctx, "Episode requalification", job.slug, job.episode)
 			e := requalifyEpisode(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job)
+			activity.finish(activityOutcome(e, "Requalification complete"))
 			if errors.Is(e, errUpstreamDeferred) {
 				s.finish(job, "upstream retry deferred")
 				return
@@ -417,7 +419,12 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 	case "add":
 		var err error
 		if s.app.Roots != nil {
-			readyID, err = createCatalogueSubscriptionWithPrivacy(s.ctx, s.app.Roots, scopedClient(s.ctx, s.app.Client, budget), job.locator, job.strictMetadata)
+			ctx, activity := s.app.activity.begin(s.ctx, "Subscription feed", "", "")
+			readyID, err = createCatalogueSubscriptionWithPrivacy(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job.locator, job.strictMetadata)
+			if validRootBinding(readyID) {
+				activity.update(func(v *acquisitionObservation) { v.Archive = publicID(readyID) })
+			}
+			activity.finish(activityOutcome(err, "Subscription created (not media acquisition)"))
 		} else {
 			_, err = createSubscription(s.ctx, scopedClient(s.ctx, s.app.Client, budget), s.app.DataDir, job.locator)
 		}
@@ -629,6 +636,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 	}()
 	s.deletionPass()
 	pollTicker := time.NewTicker(interval)
+	s.app.activity.tick(time.Now().Add(interval))
 	defer pollTicker.Stop()
 	continuationTicker := time.NewTicker(continuationInterval)
 	defer continuationTicker.Stop()
@@ -673,7 +681,8 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 			servicedDeletion = true
 		}
 		select {
-		case <-pollTicker.C:
+		case tick := <-pollTicker.C:
+			s.app.activity.tick(tick.Add(interval))
 			pollDue = true
 		default:
 		}
@@ -693,6 +702,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 		}
 		if poll == nil && pollDue {
 			pollDue = false
+			s.app.activity.pass(true)
 			started := time.Now()
 			ctx, cancel := context.WithTimeout(s.ctx, min(max(interval, time.Second), verificationTimeout))
 			if e := expireRepairPreviews(ctx, s.app.Roots, started); e != nil {
@@ -705,6 +715,9 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 					poll.started = started
 				}
 			}
+			if poll == nil {
+				s.app.activity.pass(false)
+			}
 			worked = true
 		}
 		if poll != nil {
@@ -714,6 +727,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 				invalidateMedia(poll.last)
 			}
 			if done {
+				s.app.activity.pass(false)
 				pendingBudget = poll.budget
 				pendingVerification = poll.started
 				s.mediaDue = true
@@ -788,7 +802,8 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-pollTicker.C:
+		case tick := <-pollTicker.C:
+			s.app.activity.tick(tick.Add(interval))
 			pollDue = true
 		case <-continuationTicker.C:
 			continuationDue = true

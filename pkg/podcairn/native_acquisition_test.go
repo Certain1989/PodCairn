@@ -132,6 +132,11 @@ func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
 	wait(4)
 	cancel()
 	<-done
+	storage, e := readStorageOverview(context.Background(), r, "total", "", 0)
+	catMust(t, e)
+	if storage.Total.Artwork != int64(len(cover)) || storage.Total.Archived != 4 {
+		t.Fatalf("storage sidecar accounting: %+v", storage.Total)
+	}
 	catalogueCount(t, r.catalogue, "intents", 0)
 	catalogueCount(t, r.catalogue, "path_claims", 5)
 	if entries, e := os.ReadDir(filepath.Join(media, archivePrivate, archiveStaging)); e != nil || len(entries) != 0 {

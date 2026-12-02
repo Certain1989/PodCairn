@@ -7,6 +7,7 @@
 {{define "title"}}{{.Meta.Title}} — PodCairn{{end}}
 
 {{define "content"}}
+<a href="/podcasts/{{.Meta.Slug}}/labels">Edit local labels</a>
 <section data-view-region="overview">
 <div class="hstack gap-4 items-start mb-4 podcast-heading">
   <img src="/podcasts/{{.Meta.Slug}}/cover.jpg" alt="{{.Meta.Title}} cover" style="width:120px;height:120px;object-fit:cover;border-radius:6px;flex-shrink:0">
@@ -22,7 +23,7 @@
   </div>
 </div>
 
-{{if .Integrity}}{{template "integrity" .Integrity}}{{end}}
+{{if .Integrity}}{{template "integrity" .Integrity}}<p><a href="/explorer?archive={{.Meta.Slug}}">Search and filter this archive</a></p>{{end}}
 {{if .Acquisition}}<p role="status">Last acquisition: {{.Acquisition}}</p>{{end}}
 {{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}
 {{if not .Meta.Deleting}}
@@ -86,9 +87,10 @@
 {{if not .Meta.Deleting}}
 <details class="mb-4" id="filters">
   <summary>Filters</summary>
+  {{if .Integrity}}<p><a href="/podcasts/{{.Meta.Slug}}/filters">Preview proposed acquisition filters</a></p>{{end}}
 
   <h4>Download after</h4>
-  <p class="text-lighter">Only download episodes published after this date. Leave empty to download all.</p>
+  <p class="text-lighter">Exclude episodes with a known publication date before this date (inclusive cutoff). Undated episodes are not excluded by date alone.</p>
   <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/download-after"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <fieldset class="group">
       <input type="date" name="date" aria-label="Download episodes published after" value="{{formatDateValue .Meta.DownloadAfter}}">
@@ -142,7 +144,7 @@
     <tbody>
       {{range .Episodes}}
       <tr>
-        <td>{{.Title}}</td>
+        <td>{{if .InspectionID}}<a href="/podcasts/{{$.Meta.Slug}}/episode/{{.InspectionID}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}</td>
         <td>{{formatDate .PubDate}}</td>
         <td>
           {{.State}}{{if .ProtectedReason}} · Protected original (not distributed; initial qualification: {{.ProtectedReason}}){{end}}{{if .RepairState}} · {{.RepairState}}{{end}}{{if .HoldReason}} · {{.HoldReason}}{{end}}{{if and .RequalifyID (not $.Meta.Deleting)}}<p><a href="/podcasts/{{$.Meta.Slug}}/requalify/{{.RequalifyID}}">Recheck…</a></p>{{end}}

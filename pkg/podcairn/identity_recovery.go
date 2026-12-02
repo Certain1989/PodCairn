@@ -411,7 +411,7 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 			if !conflict && m.errorCode != "identity-conflict" && m.errorCode != "identity-uncertain" {
 				continue
 			}
-			skip := MatchesSkipPattern(filters, ep.Title, ep.Description) || (f.DownloadAfter != nil && !ep.PubDate.IsZero() && ep.PubDate.Before(*f.DownloadAfter))
+			skip := excludedByAcquisitionFilters(filters, f.DownloadAfter, ep.Title, ep.Description, ep.PubDate)
 			if e = clearMatchedObservation(ctx, tx, podcast, m, ep, p.source, skip); e != nil {
 				return e
 			}

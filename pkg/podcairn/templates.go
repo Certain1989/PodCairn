@@ -22,6 +22,12 @@ var templateFuncs = template.FuncMap{
 		}
 		return t.Format("2006-01-02 15:04")
 	},
+	"formatObservationTime": func(t time.Time) string {
+		if t.IsZero() {
+			return "not observed"
+		}
+		return t.UTC().Format("2006-01-02 15:04:05")
+	},
 	"formatDateValue": func(t *time.Time) string {
 		if t == nil {
 			return ""
@@ -64,7 +70,7 @@ func loadTemplates() map[string]*template.Template {
 		panic(err)
 	}
 	css := template.CSS(string(oat) + "\n" + string(style))
-	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html"}
+	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "episode.html", "explorer.html", "problems.html", "storage.html", "activity.html", "labels.html", "bulk.html"}
 	templates := make(map[string]*template.Template)
 
 	for _, page := range pages {

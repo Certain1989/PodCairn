@@ -134,3 +134,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .copy-field button[hidden] { display: none; }
 .copy-status { margin: .25rem 0 0; flex-basis: 100%; }
 @media (max-width: 480px) { .credential-row form { flex-basis: 100%; } .management-panel .archive-actions { gap: .5rem; } }
+
+/* Read-only catalogue inspection: preserve prose and wrap long identifiers. */
+.publisher-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.break-value { overflow-wrap: anywhere; }
+.explorer-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; align-items: end; }
+.explorer-filters label { min-width: 0; }
+
+/* Explicit archive identities wrap on narrow management documents. */
+.bulk-identity { overflow-wrap: anywhere; }
+.local-label, .management-panel fieldset label, .management-panel h2 { overflow-wrap: anywhere; min-width: 0; }
+.local-label { white-space: normal; max-width: 100%; }

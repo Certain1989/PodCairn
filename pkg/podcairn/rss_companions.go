@@ -312,6 +312,8 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		}
 		return companionProof{allowed: true, mime: m, excerpt: string(b)}, nil
 	}
+	// Cached/background proof work never receives a credential-bearing base.
+	base = d.origin + "/archive/" + podcast
 	physicalKey := ""
 	if a.file {
 		v, e := openCompanionFilePresentation(ctx, d.roots, podcast, a.id, meta)
@@ -366,7 +368,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 				if v.key != physicalKey {
 					return p, errRSSProofIncomplete
 				}
-				_, p.mime, e = d.qualifyCompanionFile(work, v, nil)
+				_, p.mime, e = d.qualifyCompanionFile(work, v, nil, base)
 			}
 			if work.Err() != nil {
 				return p, work.Err()

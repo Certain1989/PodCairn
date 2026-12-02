@@ -424,7 +424,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		}
 		filters := CompileSkipPatterns(f.SkipPatterns)
 		skipped := func(ep EpisodeEntry) bool {
-			return MatchesSkipPattern(filters, ep.Title, ep.Description) || (f.DownloadAfter != nil && !ep.PubDate.IsZero() && ep.PubDate.Before(*f.DownloadAfter))
+			return excludedByAcquisitionFilters(filters, f.DownloadAfter, ep.Title, ep.Description, ep.PubDate)
 		}
 		if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='absent' WHERE podcast_id=? AND availability='present'`, podcast); e != nil {
 			return e

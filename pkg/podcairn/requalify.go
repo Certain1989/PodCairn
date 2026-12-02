@@ -280,7 +280,7 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job legacyJo
 			return e
 		}
 		date, _ := time.Parse(time.RFC3339Nano, published)
-		if MatchesSkipPattern(CompileSkipPatterns(f.SkipPatterns), title, description) || f.DownloadAfter != nil && !date.IsZero() && date.Before(*f.DownloadAfter) {
+		if excludedByAcquisitionFilters(CompileSkipPatterns(f.SkipPatterns), f.DownloadAfter, title, description, date) {
 			return errAcquisitionHeld
 		}
 		meta := PodcastMeta{FeedURL: cur.locator, Title: cur.title, Author: cur.author, ImageURL: cur.image}
@@ -365,7 +365,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job legacyJob, scop
 			return errAcquisitionHeld
 		}
 		f, e := decodeCatalogueFilters(cur.filters)
-		if e != nil || f.Retired || MatchesSkipPattern(CompileSkipPatterns(f.SkipPatterns), ep.Title, ep.Description) || f.DownloadAfter != nil && !ep.PubDate.IsZero() && ep.PubDate.Before(*f.DownloadAfter) {
+		if e != nil || f.Retired || excludedByAcquisitionFilters(CompileSkipPatterns(f.SkipPatterns), f.DownloadAfter, ep.Title, ep.Description, ep.PubDate) {
 			return errAcquisitionHeld
 		}
 		meta := PodcastMeta{FeedURL: cur.locator, Title: cur.title, Author: cur.author, ImageURL: cur.image}

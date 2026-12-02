@@ -125,22 +125,28 @@ func rssPath(p string) bool { return p == "/archive" || strings.HasPrefix(p, "/a
 // while a media request has an incomplete protection context. Do not trigger
 // a client credential prompt for this ordinary busy interval. An invalid or
 // permanently disabled grant still gets the same authentication denial.
-func (d *rssDelivery) authorize(w http.ResponseWriter, ctx context.Context, podcast, user, secret string) bool {
-	if !rssID(user) || len(secret) != 43 {
-		rssDenied(w)
+func (d *rssDelivery) authorize(w http.ResponseWriter, ctx context.Context, podcast string, cred rssCredential) bool {
+	if !cred.valid() {
+		cred.deny(w)
 		return false
 	}
 	var salt, verifier string
 	var incomplete bool
 	e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
-		return c.QueryRowContext(ctx, `SELECT g.salt,g.verifier,`+mediaProtectionIncompleteSQL+` FROM rss_grants g JOIN podcasts p ON p.podcast_id=g.podcast_id WHERE g.grant_id=? AND p.podcast_id=? AND `+rssGrantScopeSQL, user, podcast).Scan(&salt, &verifier, &incomplete)
+		if d.roots.catalogue.version < 18 {
+			if cred.kind != rssBasic {
+				return sql.ErrNoRows
+			}
+			return c.QueryRowContext(ctx, `SELECT g.salt,g.verifier,`+mediaProtectionIncompleteSQL+` FROM rss_grants g JOIN podcasts p ON p.podcast_id=g.podcast_id WHERE g.grant_id=? AND p.podcast_id=? AND `+rssGrantScopeSQL, cred.id, podcast).Scan(&salt, &verifier, &incomplete)
+		}
+		return c.QueryRowContext(ctx, `SELECT g.salt,g.verifier,`+mediaProtectionIncompleteSQL+` FROM rss_grants g JOIN podcasts p ON p.podcast_id=g.podcast_id WHERE g.grant_id=? AND p.podcast_id=? AND g.credential_type=? AND g.restore_pending=0 AND `+rssGrantScopeSQL, cred.id, podcast, cred.kind).Scan(&salt, &verifier, &incomplete)
 	})
 	if ctx.Err() != nil || errors.Is(e, errWriterBusy) {
 		http.Error(w, "archive busy", 503)
 		return false
 	}
-	if e != nil || subtle.ConstantTimeCompare([]byte(verifier), []byte(rssVerifier(salt, secret))) != 1 {
-		rssDenied(w)
+	if e != nil || subtle.ConstantTimeCompare([]byte(verifier), []byte(cred.verifier(salt))) != 1 {
+		cred.deny(w)
 		return false
 	}
 	if incomplete {
@@ -160,6 +166,7 @@ func rssBusy(w http.ResponseWriter) {
 func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Addr) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	select {
 	case d.requests <- struct{}{}:
 		defer func() { <-d.requests }()
@@ -175,12 +182,17 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || r.URL.Fragment != "" {
+	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || r.URL.Fragment != "" || r.URL.Opaque != "" || r.URL.EscapedPath() != r.URL.Path {
 		http.NotFound(w, r)
 		return
 	}
 	p := strings.Split(r.URL.Path, "/")
-	if len(p) < 4 || !rssID(p[2]) {
+	if len(p) < 4 || p[0] != "" || p[1] != "archive" || !rssID(p[2]) {
+		http.NotFound(w, r)
+		return
+	}
+	cred, p, parsed := parseRSSCredential(r, p)
+	if len(p) < 4 {
 		http.NotFound(w, r)
 		return
 	}
@@ -190,6 +202,10 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	asset := len(p) == 5 && p[3] == "asset" && len(p[4]) == 64 && strings.Trim(p[4], "0123456789abcdef") == ""
 	if !feed && !cover && !media && !asset {
 		http.NotFound(w, r)
+		return
+	}
+	if !parsed {
+		cred.deny(w)
 		return
 	}
 	var ctx context.Context
@@ -207,16 +223,10 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
 	r = r.WithContext(ctx)
-	auth, ok := singleHeader(r.Header, "Authorization")
-	user, secret, parsed := r.BasicAuth()
-	if !ok || len(auth) > 512 || !parsed {
-		rssDenied(w)
-		return
-	}
 	// Admission itself remains short even when a subsequently authorized
 	// feed can assemble in the cancellable long slot.
 	authCtx, stopAuth := context.WithTimeout(ctx, 8*time.Second)
-	authorized := d.authorize(w, authCtx, p[2], user, secret)
+	authorized := d.authorize(w, authCtx, p[2], cred)
 	stopAuth()
 	if !authorized {
 		return
@@ -228,7 +238,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		}
 	}
 	if feed {
-		d.feed(w, r, p[2], user, secret)
+		d.feed(w, r, p[2], cred)
 		return
 	}
 	select {
@@ -249,12 +259,12 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	}
 	// Recheck the grant at admission under the same podcast lock used for
 	// repair/deletion. The open file pins the admitted inode, not a pathname.
-	if !d.authorize(w, ctx, p[2], user, secret) {
+	if !d.authorize(w, ctx, p[2], cred) {
 		unlock()
 		return
 	}
 	if asset {
-		serveCompanion(ctx, d, w, r, p[2], p[4], unlock, func() bool { return d.authorize(w, ctx, p[2], user, secret) })
+		serveCompanion(ctx, d, w, r, p[2], p[4], cred.base(d.origin, p[2]), unlock, func() bool { return d.authorize(w, ctx, p[2], cred) })
 		return
 	}
 	var item rssFile
@@ -677,7 +687,7 @@ func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, m
 	return files, result
 }
 
-func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user, secret string) {
+func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast string, cred rssCredential) {
 	ordinary, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	ctx := ordinary
@@ -687,7 +697,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 		return
 	}
 	defer unlock()
-	if !d.authorize(w, ctx, podcast, user, secret) {
+	if !d.authorize(w, ctx, podcast, cred) {
 		return
 	}
 	long := false
@@ -799,7 +809,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 	}
 	defer snap.close()
 
-	base := d.origin + "/archive/" + podcast
+	base := cred.base(d.origin, podcast)
 	title := podcastLabel(&meta)
 	doc := rssDocument{Version: "2.0", PodcastNS: podcastNamespace, ITunes: "http://www.itunes.com/dtds/podcast-1.0.dtd", Channel: rssChannel{Title: title, Link: base + "/feed.xml", Block: "Yes"}}
 	companionContext := archiveProofContext(&meta)
@@ -1018,7 +1028,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			return
 		}
 	}
-	if !d.authorize(w, ctx, podcast, user, secret) {
+	if !d.authorize(w, ctx, podcast, cred) {
 		return
 	}
 	if !long {

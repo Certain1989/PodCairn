@@ -74,7 +74,9 @@ func (g *rssTestGateway) exchangeWithin(t *testing.T, method, path string, cred 
 		body = strings.NewReader(form.Encode())
 	}
 	req, e := http.NewRequest(method, g.server.URL+path, body)
-	catMust(t, e)
+	if e != nil {
+		t.Fatal("local request construction failed")
+	}
 	for k, v := range headers {
 		req.Header[k] = v
 	}
@@ -91,7 +93,9 @@ func (g *rssTestGateway) exchangeWithin(t *testing.T, method, path string, cred 
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client.Timeout = timeout
 	res, e := client.Do(req)
-	catMust(t, e)
+	if e != nil {
+		t.Fatal("local HTTPS request failed")
+	}
 	defer res.Body.Close()
 	b, e := io.ReadAll(io.LimitReader(res.Body, maxFeedSize+1))
 	catMust(t, e)
@@ -100,7 +104,7 @@ func (g *rssTestGateway) exchangeWithin(t *testing.T, method, path string, cred 
 func (g *rssTestGateway) action(t *testing.T, path, action, grant string, status int) rssTestCredential {
 	t.Helper()
 	form := url.Values{"action": {action}, "grant": {grant}}
-	if action == "rotate" || action == "revoke" || action == "disable" {
+	if action == "rotate" || action == "revoke" || action == "disable" || action == "reactivate" {
 		code, _, b := g.exchange(t, "POST", path, rssTestCredential{}, nil, url.Values{"action": {"prepare-" + action}, "grant": {grant}})
 		if code != 200 {
 			t.Fatalf("prepare %s: %d", action, code)
@@ -357,6 +361,9 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	}
 	catMust(t, os.WriteFile(file, original, 0640))
 	_ = g.feed(t, id, cred, len(fixtures))
+	urlGrant := issueURLGrant(t, g, id, "")
+	assertURLFeedResources(t, g, id, cred, urlGrant, len(fixtures)+1)
+	g.action(t, manage, "revoke", urlGrant.id, 303)
 	g.server.Close()
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
@@ -401,9 +408,10 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 			rest, e := acquireArchiveRoots(ctx, rcfg.ConfigDir, rcfg.MediaDir, false)
 			catMust(t, e)
 			defer rest.Close()
-			for _, table := range []string{"rss_global", "rss_podcasts", "rss_grants"} {
+			for _, table := range []string{"rss_global", "rss_podcasts"} {
 				catalogueCount(t, rest.catalogue, table, 0)
 			}
+			catalogueCount(t, rest.catalogue, "rss_grants", 1)
 			for _, v := range archive {
 				b, e := os.ReadFile(filepath.Join(rcfg.MediaDir, folder, v.name))
 				catMust(t, e)

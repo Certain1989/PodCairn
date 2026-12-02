@@ -391,6 +391,16 @@ func MatchesSkipPattern(patterns []*regexp.Regexp, title, description string) bo
 	return false
 }
 
+// excludedByAcquisitionFilters is shared by observation, recovery and preview.
+// A cutoff is inclusive; an undated observation is not excluded by date alone.
+func excludedByAcquisitionFilters(patterns []*regexp.Regexp, cutoff *time.Time, title, description string, published time.Time) bool {
+	return MatchesSkipPattern(patterns, title, description) || beforeAcquisitionCutoff(cutoff, published)
+}
+
+func beforeAcquisitionCutoff(cutoff *time.Time, published time.Time) bool {
+	return cutoff != nil && !published.IsZero() && published.Before(*cutoff)
+}
+
 // sanitizeName normalizes a string into a filesystem-safe kebab-case form.
 // Used by both Slugify (for directory names) and SanitizeFilename (for episode files).
 func sanitizeName(s string, fallback string, maxLen int) string {

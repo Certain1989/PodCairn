@@ -29,6 +29,8 @@ const catalogueUpgradeBackupV13 = "catalogue-v12-to-v13"
 const catalogueUpgradeBackupV14 = "catalogue-v13-to-v14"
 const catalogueUpgradeBackupV15 = "catalogue-v14-to-v15"
 const catalogueUpgradeBackupV16 = "catalogue-v15-to-v16"
+const catalogueUpgradeBackupV17 = "catalogue-v16-to-v17"
+const catalogueUpgradeBackupV18 = "catalogue-v17-to-v18"
 
 var (
 	errUpgradeBackup = errors.New("catalogue upgrade backup unavailable or unverified")
@@ -139,6 +141,10 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 		name = catalogueUpgradeBackupV15
 	} else if c.version == 15 {
 		name = catalogueUpgradeBackupV16
+	} else if c.version == 16 {
+		name = catalogueUpgradeBackupV17
+	} else if c.version == 17 {
+		name = catalogueUpgradeBackupV18
 	}
 	d, e := upgradeBackupDir(backups, name)
 	if e != nil {
@@ -221,6 +227,10 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 			migration = catalogueMigrationV15
 		} else if from == 15 {
 			migration = catalogueMigrationV16
+		} else if from == 16 {
+			migration = catalogueMigrationV17
+		} else if from == 17 {
+			migration = catalogueMigrationV18
 		}
 		if e := upgradeCatalogueStep(ctx, r, migration); e != nil {
 			return e
@@ -644,7 +654,7 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 	}
 	e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		before := sha256.New()
-		n, e := exportLogicalRows(ctx, tx, before, catalogueLogicalTables(from))
+		n, e := exportLogicalRows(ctx, tx, before, catalogueLogicalTables(from), from)
 		if e != nil {
 			return e
 		}
@@ -656,9 +666,15 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 			return errUpgradeSchema
 		}
 		after := sha256.New()
-		m, e := exportLogicalRows(ctx, tx, after, catalogueLogicalTables(from))
+		m, e := exportLogicalRows(ctx, tx, after, catalogueLogicalTables(from), from)
 		if e != nil || n != m || !bytes.Equal(before.Sum(nil), after.Sum(nil)) {
 			return errUpgradeSchema
+		}
+		if from == 17 {
+			var bad bool
+			if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rss_grants WHERE credential_type!='basic' OR restore_pending!=0)`).Scan(&bad); e != nil || bad {
+				return errUpgradeSchema
+			}
 		}
 		// First prove preservation of every old row above. Then restrict only
 		// previously unheld journals whose current physical proof failed.

@@ -140,7 +140,7 @@ func TestRealBrowserForms(t *testing.T) {
 	scratch := t.TempDir()
 	opml := filepath.Join(scratch, "synthetic.opml")
 	catMust(t, os.WriteFile(opml, []byte(`<opml><body><outline xmlUrl="https://import.invalid/feed"/></body></opml>`), 0600))
-	ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
 	defer cancel()
 	browser := os.Getenv("BROWSER_BIN")
 	if browser == "" {
@@ -152,7 +152,7 @@ func TestRealBrowserForms(t *testing.T) {
 	output, e := cmd.CombinedOutput()
 	t.Log(string(output))
 	catMust(t, e)
-	if posts.Load() != 20 || len(app.scheduler.queue) != 2 {
+	if posts.Load() != 27 || len(app.scheduler.queue) != 2 {
 		t.Fatalf("unexpected browser posts=%d queue=%d", posts.Load(), len(app.scheduler.queue))
 	}
 	if deletionPolls.Load() < 3 {

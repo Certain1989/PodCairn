@@ -89,6 +89,19 @@ func TestPrivateRSSNative(t *testing.T) {
 		if len(doc.Channel.Items) != 1 || doc.Channel.Items[0].GUID.Value != "urn:podcairn:"+j.id || doc.Channel.Items[0].Enclosure.Type != "audio/mpeg" {
 			t.Fatal("wrong feed entries")
 		}
+		before := bytes.Clone(w.Body.Bytes())
+		audioBefore := request(h, get("GET", mediaPath, ""))
+		if audioBefore.Code != 200 {
+			t.Fatal(audioBefore.Code)
+		}
+		catMust(t, mutateAdminLabel(ctx, r.catalogue, "create", "", "Synthetic private grouping"))
+		label := testAdminLabels(t, r.catalogue, "")[0]
+		catMust(t, setAdminLabels(ctx, r.catalogue, testPodcastID, nil, []string{label.ID}))
+		labelled := request(h, get("GET", feedPath, ""))
+		audioAfter := request(h, get("GET", mediaPath, ""))
+		if labelled.Code != 200 || !bytes.Equal(before, labelled.Body.Bytes()) || audioAfter.Code != 200 || !bytes.Equal(audioBefore.Body.Bytes(), audioAfter.Body.Bytes()) {
+			t.Fatal("label changed RSS or media bytes")
+		}
 		var name string
 		catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
 			return c.QueryRowContext(ctx, `SELECT exact_name FROM path_claims WHERE episode_id=?`, j.id).Scan(&name)

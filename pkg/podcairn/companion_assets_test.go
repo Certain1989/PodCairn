@@ -216,6 +216,8 @@ func TestCompanionAssetsNative(t *testing.T) {
 			t.Fatal(h.Get("Content-Type"))
 		}
 	}
+	urlGrant := issueURLGrant(t, g, testPodcastID, "")
+	assertURLFeedResources(t, g, testPodcastID, cred, urlGrant, 5)
 	for loc := range seen {
 		if strings.Contains(loc, "example.org/article") {
 			t.Fatal("description link crawled")

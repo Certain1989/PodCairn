@@ -53,7 +53,7 @@ func opmlIrrelevantAction(action sqlite.AuthorizerActionCode, table, column, db 
 		if db != "main" {
 			return false
 		}
-		if table == "upstream_retry" || table == "requalification_retry" {
+		if table == "upstream_retry" || table == "requalification_retry" || table == "admin_labels" || table == "admin_label_assignments" {
 			return true
 		}
 		if action == sqlite.AuthUpdate {
@@ -74,8 +74,10 @@ func opmlIrrelevantAction(action sqlite.AuthorizerActionCode, table, column, db 
 // capture. If the driver cannot install the observer, conservatively treat
 // all commits as relevant; never weaken consistency for availability.
 func observeOPMLWrites(conn *sql.Conn, version int) func() bool {
-	const reviewedOPMLSchema = 16
-	if version != reviewedOPMLSchema {
+	// Schema 18 changes only credential representation; no OPML outline or
+	// disclosure query reads the new grant columns. Keep grant mutations
+	// conservatively relevant, as in the previous reviewed schemas.
+	if version != 18 && version != 17 && version != 16 {
 		return func() bool { return true }
 	}
 	changed := false

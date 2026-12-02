@@ -16,4 +16,14 @@
 - Add single-channel AMR/AMR-WB and Ogg Speex framing support, verified with independent speech encoders; preserve audio-only 3GP/3G2 AAC and ordinary and fragmented AMR/AMR-WB samples, including unfamiliar bounded compatibility brand codes when the audio structure is qualified.
 - Recover interrupted artwork publication, reconcile inactive archive namespaces, reuse bounded RSS verification evidence with deterministic working-set eviction, and return retry hints when RSS admission is busy.
 
+- Preview acquisition date and regex changes against known catalogue observations before saving, with full counts, bounded examples and explicit uncertainty for protected metadata.
+
+- Add a read-only archive explorer, current-problem overview and per-episode inspection with safe search, independent status axes and paginated retained material evidence.
+
+- Add acquisition activity and storage overviews with process-local transfer observations, recorded pending and retry counts, bounded polling, logical ownership totals and device-level capacity and reservation observations.
+
+- Add explicit, session-local bulk refresh, verify, pause and resume with confirmation and per-target admission/results. Add private subscription labels, filtering and schema-17 backup/restore support without modifying consumer RSS or OPML.
+
+- Add optional per-archive private RSS access URLs alongside Basic Auth, with verifier-only scoped credentials, independent resource authentication (including nested chapter images), rotation/revocation, and explicit restored-grant review in schema 18. Ordinary OPML exports remain credential-free.
+
 This draft is not release acceptance. Unrecognized or structurally unqualified variants remain held; protected originals remain private unless current qualification establishes safe exposure. Actual client interoperability and deployment filesystem qualification remain separate checks.

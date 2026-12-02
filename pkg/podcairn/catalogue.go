@@ -70,7 +70,13 @@ var catalogueMigrationV15 string
 //go:embed catalogue_v16.sql
 var catalogueMigrationV16 string
 
-const catalogueVersion = 16
+//go:embed catalogue_v17.sql
+var catalogueMigrationV17 string
+
+//go:embed catalogue_v18.sql
+var catalogueMigrationV18 string
+
+const catalogueVersion = 18
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
@@ -86,16 +92,17 @@ type catalogue struct {
 	mu sync.Mutex
 	// A live export retains its token. A new non-zero-sized allocation
 	// after a potentially relevant commit cannot equal a retained older token.
-	opmlEpoch    *byte // guarded by mu
-	opmlCaptures atomic.Int64
-	db           *sql.DB
-	dir          *os.File // borrowed from the writer's retained root
-	file         *os.File // retain the exact opened catalogue inode
-	archiveID    string
-	version      int
-	readOnly     bool
-	recoveryOnce sync.Once
-	poisoned     chan struct{}
+	opmlEpoch       *byte // guarded by mu
+	managementEpoch *byte // all committed writes, including verification and retry observations
+	opmlCaptures    atomic.Int64
+	db              *sql.DB
+	dir             *os.File // borrowed from the writer's retained root
+	file            *os.File // retain the exact opened catalogue inode
+	archiveID       string
+	version         int
+	readOnly        bool
+	recoveryOnce    sync.Once
+	poisoned        chan struct{}
 }
 
 func catalogueURI(path, mode string) string {
@@ -304,6 +311,12 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 		}
 		if err == nil && version >= 16 {
 			_, err = tx.ExecContext(ctx, catalogueMigrationV16)
+		}
+		if err == nil && version >= 17 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV17)
+		}
+		if err == nil && version >= 18 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV18)
 		}
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
@@ -517,6 +530,7 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 	if changed == nil || changed() {
 		c.opmlEpoch = new(byte)
 	}
+	c.managementEpoch = new(byte)
 	return nil
 }
 
@@ -562,10 +576,13 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 			`SELECT EXISTS(SELECT 1 FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN path_claims n ON n.episode_id=e.episode_id WHERE n.reason IS NOT 'owned' OR e.phase NOT IN ('prepared','archived') OR (e.phase='archived' AND e.tag_status!='passthrough') OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id AND NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id)))`,
 			`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.prepared_format IS NOT NULL AND (i.prepared_format IS NOT e.format OR (i.prepared_tag_status IS NOT e.tag_status AND NOT (e.format='mp3' AND e.tag_status='verified' AND i.prepared_tag_status='passthrough' AND i.repair_mode IN ('missing-replacement','damaged-replacement') AND i.phase!='published_cleanup'))))`,
 			`SELECT EXISTS(SELECT 1 FROM artwork_intents i JOIN path_claims p ON p.podcast_id=i.podcast_id AND p.claim_key=i.claim_key LEFT JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE p.reason!='sidecar' OR p.exact_name!='cover.jpg' OR (i.phase='published_cleanup' AND (a.sha256 IS NOT i.sha256 OR a.size IS NOT i.size)) OR (i.phase!='published_cleanup' AND a.sha256 IS NOT NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=i.podcast_id))`,
-			`SELECT EXISTS(SELECT 1 FROM rss_grants GROUP BY podcast_id HAVING count(*)>8) OR (SELECT count(*) FROM rss_grants)>128`,
+			`SELECT EXISTS(SELECT 1 FROM rss_grants GROUP BY podcast_id HAVING count(*)>8)`,
 			`SELECT EXISTS(SELECT 1 FROM capacity_revalidations v JOIN episodes e ON e.episode_id=v.episode_id WHERE e.podcast_id!=v.podcast_id)`,
 			`SELECT EXISTS(SELECT 1 FROM capacity_revalidations GROUP BY podcast_id HAVING count(*)>10000)`,
 		)
+	}
+	if version >= 4 && version < 18 {
+		checks = append(checks, `SELECT (SELECT count(*) FROM rss_grants)>128`)
 	}
 	if version >= 5 {
 		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_verifications v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.state!='retained' OR a.sha256 IS NOT v.baseline_sha256 OR julianday(v.checked_at) IS NULL)`)
@@ -739,6 +756,16 @@ func buildExpectedSchemaDigest(ctx context.Context, version int) (string, error)
 			return "", errCatalogue
 		}
 	}
+	if version >= 17 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV17); err != nil {
+			return "", errCatalogue
+		}
+	}
+	if version >= 18 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV18); err != nil {
+			return "", errCatalogue
+		}
+	}
 	return schemaDigest(ctx, db)
 }
 
@@ -781,6 +808,11 @@ func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID 
 	}
 	if err := checkCatalogueInvariants(ctx, conn); err != nil {
 		return err
+	}
+	if version >= 17 {
+		if e := validateAdminLabels(ctx, conn); e != nil {
+			return e
+		}
 	}
 	if version >= 13 {
 		rows, e := conn.QueryContext(ctx, `SELECT mime FROM companion_representation_mimes UNION SELECT mime FROM companion_intent_mimes`)

@@ -1,0 +1,40 @@
+{{define "title"}}{{.Title}} — PodCairn{{end}}
+{{define "content"}}
+<p>{{if .Back}}<a href="{{.Back}}">← Back to explorer results</a> · {{end}}<a href="/podcasts/{{.Meta.Slug}}">{{.Meta.Title}}</a></p>
+<h1>{{.Title}}</h1>
+{{if or .Author .Publisher}}<p>{{.Author}}{{if .Publisher}} · {{.Publisher}}{{end}}</p>{{end}}
+<p><small>Recorded catalogue observations as of {{formatTime .Observed}}. No live verification or acquisition is performed by this page.</small></p>
+<section class="card management-panel">
+<h2>Episode and audio</h2>
+<dl>
+<dt>Local episode identity</dt><dd class="break-value">{{.ID}}</dd>
+<dt>Publication date</dt><dd>{{formatDate .Published}}</dd>
+<dt>First recorded</dt><dd>{{formatTime .FirstSeen}}</dd>
+<dt>Source availability (last observation)</dt><dd>{{.Availability}}</dd>
+<dt>Acquisition</dt><dd>{{.Phase}}{{if .Intent}} · {{.Intent}}{{end}}</dd>
+<dt>Integrity</dt><dd>{{.Integrity}} · last verification {{formatTime .Checked}}</dd>
+<dt>Recorded audio format and size</dt><dd>{{if .Format}}{{.Format}} · {{formatSize .Size}}{{else}}Not recorded{{end}}</dd>
+<dt>Media qualification</dt><dd>{{.Qualification}}{{if .Protection}} · Protected original ({{.Protection}}){{end}}</dd>
+{{if .Digest}}<dt>Recorded final SHA-256</dt><dd class="break-value">{{.Digest}}</dd><dt>Digest provenance</dt><dd>{{.HashOrigin}}</dd>{{end}}
+{{if .RawDigest}}<dt>Acquired SHA-256</dt><dd class="break-value">{{.RawDigest}}</dd>{{end}}
+<dt>Private RSS</dt><dd>{{.RSSState}}</dd>
+</dl>
+<div class="archive-actions">
+{{if .CanVerify}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="episode" value="{{.ID}}"><button type="submit" data-variant="secondary">Verify episode</button></form><a class="action-link" href="/podcasts/{{.Meta.Slug}}/repair/{{.ID}}">Repair…</a>{{end}}
+{{if .CanRequalify}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/requalify/{{.ID}}">Recheck qualification…</a>{{end}}
+</div>
+</section>
+<section class="card management-panel"><h2>Publisher description</h2>{{if .Description}}<p class="publisher-note">{{.Description}}</p>{{else}}<p>No safely displayable description recorded.</p>{{end}}</section>
+<section class="card management-panel">
+<h2>Associated material</h2>
+<p>Current declarations and retained originals are separate observations. A zero count means no matching record, not proof the publisher never included that material. Embedded material remains in the audio; this inventory covers separately catalogued assets. Retained material may not qualify for distribution.</p>
+<div class="table episode-table" role="region" aria-label="Associated material summary" tabindex="0"><table><thead><tr><th>Kind</th><th>Current declarations</th><th>Pending or retrying declarations</th><th>Retained assets</th><th>Historical assets</th><th>Integrity or recovery issues</th></tr></thead><tbody>{{range .Summary}}<tr><th scope="row">{{.Kind}}</th><td>{{.Declarations}}</td><td>{{.Pending}}</td><td>{{.Retained}}</td><td>{{.Historical}}</td><td>{{.Damaged}}</td></tr>{{end}}</tbody></table></div>
+{{if .Overflow}}<p>Incomplete publisher declarations: {{.Overflow}} overflow observations (individual details not retained).</p>{{end}}
+{{if .Materials}}<h3>Recorded assets</h3>
+{{range .Materials}}<details><summary>{{.Kind}} · {{.Role}} · {{.State}}{{if .Version}} · {{.Version}}{{end}}</summary>
+<dl><dt>Asset identity</dt><dd class="break-value">{{.ID}}</dd>{{if .Parent}}<dt>Associated parent asset</dt><dd class="break-value">{{.Parent}}</dd>{{end}}<dt>Recorded integrity</dt><dd>{{.Integrity}} · {{formatTime .Checked}}</dd>{{if .Digest}}<dt>Recorded SHA-256</dt><dd class="break-value">{{.Digest}}</dd><dt>Recorded size</dt><dd>{{formatSize .Size}}</dd>{{end}}</dl>
+{{if .NoteState}}<p>{{.NoteState}}</p>{{end}}{{if .Note}}<p class="publisher-note">{{.Note}}</p>{{end}}</details>{{end}}
+{{if .Next}}<p><a href="?after={{.Next}}{{if .Return}}&amp;return={{.Return | urlquery}}{{end}}">Next associated assets →</a></p>{{end}}
+{{else}}<p>No recorded assets on this page.</p>{{end}}
+</section>
+{{end}}

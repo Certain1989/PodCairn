@@ -592,6 +592,71 @@ provisional schemas are refused rather than automatically converted.
 
 Manual and scheduled verification also check retained companion originals, including those belonging to episodes whose audio has not been acquired. They share the existing byte and observation budgets. Missing, unreadable or mismatched file-backed material and BLOB mismatches degrade completeness status and exclude the asset from private RSS, without replacing its recorded digest. Exact restoration followed by successful verification clears the mismatch. Oldest-first manual verification and alternating scheduled priority prevent either kind of material from permanently monopolizing a pass.
 
+### Exploring the catalogue and current problems
+
+Open **Explorer** from the management navigation, or from an archive page for
+that subscription alone. Search spans safely presentable titles, publishers,
+authors and descriptions, including withdrawn history and retained retired
+subscriptions. Protected text is excluded from search and sorting. Combine date,
+acquisition, integrity, companion, hold, subscription and recorded RSS
+eligibility filters. Dates are inclusive; undated entries are excluded only
+when a date filter is set. Sort by date, title, recorded audio size or integrity.
+The complete matching count is computed in bounded catalogue pages; 50 results
+are displayed at a time. Opening an episode and returning retains the filters.
+A concurrent catalogue write can invalidate a read: return to the first page
+and retry. Each page is a new observation, not a frozen search across requests.
+
+**Current problems** summarizes current recorded evidence across subscriptions,
+including refresh retry, recovery, missing/damaged audio, companion issues and
+stale or unchecked verification. Counts have different units and may overlap;
+never add them as a total number of affected episodes. Pausing or retiring an
+archive is not itself a fault. Last successful refresh and failure observations
+are process-local; persisted retry evidence remains after restart. Use the
+linked archive/episode views and existing verification or repair actions.
+Resolved observations cease appearing once their underlying evidence clears.
+Neither this dashboard nor the explorer scans or hashes the filesystem.
+
+Open an **episode** to inspect its local identity, recorded audio and digest
+provenance, acquisition and verification states, publisher description and
+associated assets. Current declarations, retained versions and historical
+versions are distinguished, with further asset pages when necessary. Only
+qualified safe note text is displayed; original bytes remain unchanged and
+private links and active markup are not rendered. A zero material count means
+no matching catalogue record, not proof that the upstream or embedded material
+was absent. Recorded RSS eligibility is not a guarantee of live distribution;
+consumer access continues to require the existing resource proofs.
+
+### Acquisition activity and storage
+
+**Activity** combines scheduler observations, bounded recent outcomes and
+management jobs with paged catalogue pending, held and retry counts. It does
+not start acquisition. The live section refreshes every five seconds while
+visible for up to 30 minutes, without replacing focused controls; reload to
+continue or refresh catalogue counts. No JavaScript is needed for manual
+reload. Times and recent outcomes describe the current process; persisted
+retry evidence may survive restart. A scheduled tick is not an ETA for a
+particular archive. A feed refresh can succeed while audio or companion
+acquisition remains incomplete. Response bytes and average receipt rates are
+observations, not publication evidence. Declared HTTP lengths and percentages
+are advisory; absent or inconsistent lengths remain indeterminate. Repair
+job details remain bound to their management session.
+
+**Storage** separates logical catalogue ownership (including protected audio,
+retained companion versions and archive artwork) from physical allocations.
+Shared companion records are counted once, not once per declaration. Missing
+or damaged retained objects still contribute their recorded sizes. Sort the
+paged archive totals by audio, retained bytes, companions or archived episode
+count. Live root capacity is sampled via retained directory descriptors; the
+same device is displayed only once. Outstanding device allowances and the
+admission floor reduce approximate headroom, which is not a reservation.
+Durable intent allowances are shown separately and may overlap the live ledger.
+Catalogue file length and allocated blocks include present journal files and
+BLOBs already represented in logical totals, so do not sum these figures.
+Temporary, recovery, foreign and total physical archive allocations are not
+measured separately; available filesystem capacity already reflects them.
+Neither view walks the archive tree or changes admission, deletion or repair
+policy. Concurrent catalogue changes may require a reload.
+
 ### Controlled repair
 
 Repair is never scheduled. The authenticated management UI offers per-episode
@@ -800,7 +865,7 @@ Both filters are managed per-podcast via the podcast detail page in the web UI.
 
 ### Download after (date filter)
 
-Only download episodes published after a given date. Older episodes are recorded in the index but not downloaded. Useful when subscribing to a large back-catalog podcast and you only want recent episodes.
+Exclude episodes with a known publication date strictly before the selected date (UTC). Episodes on that date and undated episodes are not excluded by the date filter alone. Older episodes are recorded in the index but not downloaded.
 
 ### Skip patterns (regex filter)
 
@@ -810,6 +875,23 @@ Example patterns:
 - `(?i)best\s+of` -- skip "Best Of" episodes (case-insensitive)
 - `(?i)rebroadcast` -- skip rebroadcasts
 - `(?i)ad\s*break` -- skip ad break episodes
+
+### Preview before applying filters
+
+Open **Preview proposed acquisition filters** on the podcast detail page. Select a date
+change and/or add, remove or replace a skip pattern. The preview evaluates the
+combined rules against known catalogue observations without fetching the feed,
+queuing downloads or changing settings. It counts exclusions and shows paged
+examples, including separately retained and not-retained episodes. Protected
+metadata is not exposed or tested through the preview; if it could change the
+result, the count is marked undetermined. Newly published or changed upstream
+items may produce different results on subsequent refreshes.
+
+Apply explicitly to save the proposed settings. Proposals expire after ten
+minutes, are private to the current session, and must be repeated if settings
+change before application. Existing archive files are not removed by filters.
+If the catalogue changes during evaluation, retry rather than relying on a
+partial result.
 
 ## License
 
@@ -865,13 +947,15 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue version 16. Normal startup automatically upgrades
-an existing, valid version 2 through 15 catalogue in sequential steps under both exclusive archive locks,
+Fresh archives use catalogue version 18. Normal startup automatically upgrades
+an existing, valid version 2 through 17 catalogue in sequential steps under both exclusive archive locks,
 before scheduling or opening the management listener. A consistent, byte-for-byte
 verified version 2 database backup is retained in the private config directory
 at `backups/catalogue-v2-to-v3/podcairn.sqlite` and a verified version 3
 copy at `backups/catalogue-v3-to-v4/podcairn.sqlite`, plus a verified version 4 copy at `backups/catalogue-v4-to-v5/podcairn.sqlite` and verified copies for every subsequent step (for example `backups/catalogue-v7-to-v8/podcairn.sqlite`; 0600; directories 0700).
 The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged. Version 6 separates external declarations from immutable retained versions, preserving all old asset IDs and bytes. Version 7 adds scoped companion-overflow evidence; older unscoped evidence is retained. Version 8 adds file-backed originals, their journal and independent file observations without rewriting existing BLOBs or their hashes. Version 9 adds companion exact repair evidence and journals. Version 10 adds explicit WavPack correction associations and structural evidence; the verified migration rebuilds companion tables without changing old rows, identities, or files. Version 11 adds normalized HTTP encoding evidence for immutable transcript originals and in-flight file journals. Version 12 records explicit companion clone reconciliation evidence. Version 13 preserves explicit HTTP transcript media types with or without a charset and supports additional registered character encodings without rewriting existing originals or interpretation records. Version 14 indexes publisher companion roles without changing retained original bytes or archive identities. Version 15 adds explicit, unambiguous publisher caption declarations separately from the retained transcript bytes; older observations do not imply a caption role until re-observed. Version 16 records standard RSS and iTunes show artwork declarations separately from retained original asset IDs; an ordinary full refresh re-observes the roles of older archives without guessing historical associations.
+Version 17 adds private administrative labels and assignments with foreign keys; the verified v16 backup is kept in `backups/catalogue-v16-to-v17/podcairn.sqlite`. Existing publisher metadata, archive identities and media are unchanged.
+Version 18 adds typed RSS grants and copied-restore review state, preserving existing Basic verifiers and settings. The verified v17 backup is kept in `backups/catalogue-v17-to-v18/podcairn.sqlite`.
 Each schema change runs in a transaction; all preexisting rows are compared
 by canonical row-stream digest before adding any necessary reconciliation
 holds, and the resulting catalogue is validated before service startup. No
@@ -915,35 +999,73 @@ held, not adopted or overwritten.
 
 ## Optional private archive RSS
 
-This feature is disabled globally and for every podcast on initialization,
-upgrade and restore. Open **Private RSS** in management to enable distribution
-globally, then enable individual podcasts and create per-feed credentials.
-Use the displayed HTTPS feed URL and the separate generated username/password
-in a client supporting Basic authentication on feed, artwork and media requests.
-Store the password securely: it is displayed once, never included in URLs,
-RSS, OPML or persisted plaintext. Copy each value separately using the copy
-controls or select and copy it manually. Optionally name each credential for
-its client (up to 40 characters; no passwords or URLs). The full credential
-ID distinguishes duplicate names. Rotation preserves the client name but
-issues a new username and password; update affected clients. Rotate or revoke
-a grant on that podcast's management page, then confirm the selected archive,
-credential and action. Confirmation expires after ten minutes or when the
-selected credential or activation changes; Cancel makes no changes. Global
-and individual disable also require confirmation and deny new admissions; they retain
-grants for deliberate later re-enablement. Native and logical restore revoke
-all grants and disable distribution even when the backup contained grants.
-The archive OPML export contains local feed URLs, not passwords; it is distinct
-from sensitive upstream-subscription OPML.
+This feature is disabled globally and for every podcast on initialization and
+copied restore. Open **Private RSS** in management to enable distribution
+globally, then enable individual podcasts and create per-archive credentials.
+Choose HTTP Basic Auth (the default) or a private RSS access URL. Both can
+be used for the same archive, with separate grants per client.
+
+For Basic Auth, use the displayed HTTPS feed address and supply the generated
+username and password separately. For a client that cannot send Basic Auth
+on every request, choose Private RSS access URL and paste the complete HTTPS
+URL into the client. No username/password prompt, cookie or custom header is
+needed. The opaque capability is part of the archive path
+(`/archive/<archive-id>/url/<grant-id>.<secret>/feed.xml`); all locally served
+resources from that feed carry the same scoped capability. A dedicated path
+segment avoids query-parameter merging and ambiguous authentication; it is
+not protection against URL logging. Anyone possessing
+such an address can read the corresponding archive, not other archives or
+management. Prefer Basic Auth when the client supports it to avoid credentials
+in request URLs. Do not copy private URLs into messages, shared client exports,
+logs or other untrusted services. Clients may retain or sync URLs and history;
+PodCairn cannot control their handling of the secret.
+
+Store the password or private URL securely: the secret is shown once, stored
+only as a verifier, and excluded from ordinary exports. Copy the displayed
+value using the copy control or select it manually. Optionally name each
+credential for its client (up to 40 characters; no passwords or URLs). The
+credential ID distinguishes duplicate names. Up to eight independently
+managed grants per archive are supported; there is no aggregate archive-count
+limit imposed by credential issuance. Rotation preserves the type and client
+name but issues a new identifier and secret. Update the client's subscription
+and refresh its feed to obtain new resource addresses. Previously cached
+private URL resource addresses cease to authorize new requests after rotation.
+GUIDs, archive identities and retained files are unchanged. Revoke a grant
+or rotate it on the archive's management page, then confirm the selected
+archive, credential and action. Confirmation expires after ten minutes or
+when the selected credential or activation changes; Cancel makes no changes.
+Global and individual disable deny new admissions while retaining grants for
+deliberate later re-enablement. Already admitted transfers may finish within
+their bounded transfer time; previously downloaded bytes cannot be recalled.
+
+Schema 18 retains verifier-only grants and private labels in both backup
+formats. On copied restore, global and per-archive distribution are disabled
+and every restored grant requires explicit individual review. Re-enabling
+distribution alone does not reactivate restored credentials. A backup may
+predate a later revocation or rotation: revoke or rotate any grant whose
+current trust is uncertain; explicitly reactivate only a known trusted grant.
+No backup can establish changes that happened after it was taken. Copied
+restores from earlier schemas continue to discard their old grants. The
+schema upgrade itself preserves existing grants and distribution settings.
+The archive OPML export contains only credential-free local feed addresses;
+it is distinct from sensitive upstream-subscription OPML.
 
 Only the configured HTTPS host and existing trusted TLS/proxy boundary are
 accepted. A reverse proxy must allow the archive path to reach PodCairn's own
-Basic authentication, forwarding Authorization on archive requests. In
-external-management mode the proxy must independently authenticate management
-paths and overwrite identity/TLS/client headers as documented. Do not put
-credentials in URLs, expose a static media directory, or add a bypass for
-a client unable to authenticate. No unauthenticated distribution mode exists.
+authentication, forwarding Authorization for Basic Auth and passing private
+URL paths unchanged. Do not normalize, redirect or rewrite token-bearing
+paths. Disable access/error logging for these paths or redact the entire
+request target, including query strings and any original URI or referer
+headers. Review tracing, metrics and proxy diagnostics as well; do not log
+Authorization headers. Do not cache archive responses in shared proxies.
+The application uses private/no-store and no-referrer responses, refuses
+noncanonical or ambiguous archive credentials, and does not expose a static
+media directory. External-management mode must independently authenticate
+management paths and overwrite identity/TLS/client headers as documented.
+There is no unauthenticated distribution mode or insecure fallback.
 
-Local GUIDs and enclosure URLs are stable across credential rotation. Feeds
+Local GUIDs and credential-free enclosure identities remain stable across
+credential rotation; private URL resource addresses necessarily change. Feeds
 include eligible archived history. Explicitly observed standard RSS and iTunes
 show-cover roles are delivered separately when their current retained originals
 qualify. Identical originals can share one asset identity. Absent or unqualified
@@ -1013,3 +1135,31 @@ revocation or deletion may finish within those bounds. No playback state,
 tracking or client sync is implemented. Paused and unsubscribed archives can
 remain available if explicitly enabled. Actual client interoperability must
 be verified on the target client before deployment.
+
+
+### Bulk actions and local labels
+
+Use **Bulk actions** to select explicit subscriptions across pages, including
+when filtering by a local label. Changing pages or filters does not select or
+remove subscriptions implicitly. Preview refresh, verify, pause or resume,
+then confirm the eligible targets. The scheduler retains its existing admission
+and deduplication rules; each target reports its own outcome, including stale
+or ineligible subscriptions and queue refusals. Refresh admission is not a
+successful download. Verification examines current retained evidence; pause and
+resume explicitly set the requested state rather than toggle it. No bulk deletion,
+repair approval or other destructive operation is offered. A batch is limited to
+200 targets (the existing queue bound). Selections and results are private to the
+management session, bounded to 16 sessions and expire ten minutes after the last selection or action change, or on process
+restart. Re-select refused targets after reviewing outcomes.
+
+Use **Local labels** to create, rename or remove private groups, and the archive's
+label page to change its assignments. Names are trimmed, valid UTF-8, at most
+64 Unicode code points and 256 bytes; control and format characters are rejected.
+Uniqueness uses Unicode lowercase, not locale-dependent or canonical Unicode
+normalization. A maximum of 128 labels and 32 assignments per subscription is
+supported. Concurrent assignment edits must be reviewed and retried. Removing a
+label removes its assignments only. Labels filter subscriptions, the explorer,
+problem overview and bulk selection, including an unlabelled filter. They are
+included in private physical and logical backups and removed from assignments
+when an archive is deleted. They never alter publisher metadata, acquisition
+policy, archive paths or consumer RSS/OPML. Do not put credentials in labels.

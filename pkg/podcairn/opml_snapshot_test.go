@@ -287,6 +287,8 @@ func TestOPMLPagedSnapshotMaintenanceWrites(t *testing.T) {
 		}
 		return nil
 	}))
+	catMust(t, mutateAdminLabel(ctx, r.catalogue, "create", "", "Synthetic maintenance group"))
+	label := testAdminLabels(t, r.catalogue, "")[0]
 	type result struct {
 		size   int64
 		digest string
@@ -368,6 +370,19 @@ func TestOPMLPagedSnapshotMaintenanceWrites(t *testing.T) {
 					catMust(t, r.catalogue.write(scheduler, func(tx *sql.Tx) error {
 						if _, e := tx.Exec(`UPDATE podcasts SET last_changed_at=? WHERE podcast_id=?`, time.Now().UTC().Format(time.RFC3339Nano), fmt.Sprintf("%032x", count)); e != nil {
 							return e
+						}
+						name := fmt.Sprintf("Synthetic group %d", commits%2)
+						if _, e := tx.Exec(`UPDATE admin_labels SET name=?,name_key=? WHERE label_id=?`, name, strings.ToLower(name), label.ID); e != nil {
+							return e
+						}
+						if commits%2 == 0 {
+							if _, e := tx.Exec(`INSERT OR IGNORE INTO admin_label_assignments(podcast_id,label_id) VALUES(?,?)`, fmt.Sprintf("%032x", count), label.ID); e != nil {
+								return e
+							}
+						} else {
+							if _, e := tx.Exec(`DELETE FROM admin_label_assignments WHERE podcast_id=? AND label_id=?`, fmt.Sprintf("%032x", count), label.ID); e != nil {
+								return e
+							}
 						}
 						return writeRetry(ctx, tx, fmt.Sprintf("%032x", count), "feed", retryState{failures: 1, next: time.Now().Add(time.Minute)})
 					}))

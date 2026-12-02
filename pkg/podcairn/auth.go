@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -477,12 +478,37 @@ func (g *authGate) sessionToken(r *http.Request, ip netip.Addr, now time.Time) s
 // The successful HTML renderer, not the path, decides whether to issue it.
 // Asset/cover requests must not replace the cookie for a rendered form.
 func managementDocument(path string) bool {
-	return path == "/" || path == "/add" || path == "/distribution" || strings.HasPrefix(path, "/jobs/") ||
+	return path == "/" || path == "/add" || path == "/distribution" || path == "/explorer" || path == "/problems" || path == "/storage" || path == "/activity" || path == "/bulk" || path == "/labels" || strings.HasPrefix(path, "/jobs/") ||
 		(strings.HasPrefix(path, "/podcasts/") && !strings.HasSuffix(path, "/cover.jpg"))
+}
+
+// Permit only bounded query strings for explicitly read-only document routes.
+// Each handler validates its own complete field vocabulary and duplicates.
+func managementReadQuery(r *http.Request) bool {
+	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || len(r.URL.RawQuery) > 8192 {
+		return false
+	}
+	if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/subscriptions/after/") || r.URL.Path == "/bulk" || r.URL.Path == "/explorer" || r.URL.Path == "/problems" || r.URL.Path == "/storage" || r.URL.Path == "/activity" {
+		return true
+	}
+	parts := strings.Split(r.URL.Path, "/")
+	return len(parts) == 5 && parts[1] == "podcasts" && strings.HasPrefix(parts[2], "p-") && validRootBinding(strings.TrimPrefix(parts[2], "p-")) && parts[3] == "episode" && validRootBinding(parts[4])
 }
 
 func (g *authGate) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		// The reserved capability segment must never enter management routing,
+		// even in a malformed path that ServeMux might otherwise redirect.
+		archive := rssPath(r.URL.Path) || rssPath(path.Clean(r.URL.Path)) || strings.Contains(r.URL.Path, "/url/")
+		if archive {
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
+		}
 		g.lifecycle.Lock()
 		if g.stopping {
 			g.lifecycle.Unlock()
@@ -492,12 +518,6 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		g.requestsDone.Add(1)
 		g.lifecycle.Unlock()
 		defer g.requestsDone.Done()
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		archive := g.rss != nil && rssPath(r.URL.Path)
 		if !archive {
 			select {
 			case g.inflight <- struct{}{}:
@@ -525,6 +545,10 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		}
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		if archive {
+			if g.rss == nil {
+				http.NotFound(w, r)
+				return
+			}
 			g.rss.serve(w, r, ip)
 			return
 		}
@@ -573,7 +597,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 				r.Header.Del(name)
 			}
 		}
-		if r.URL.RawQuery != "" {
+		if r.URL.RawQuery != "" && !managementReadQuery(r) {
 			http.Error(w, "unexpected query", http.StatusBadRequest)
 			return
 		}

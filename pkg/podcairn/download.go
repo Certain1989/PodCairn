@@ -209,7 +209,7 @@ func eligible(meta *PodcastMeta, ep *EpisodeEntry) bool {
 	return eligibleWithFilters(meta, ep, CompileSkipPatterns(meta.SkipPatterns))
 }
 func eligibleWithFilters(meta *PodcastMeta, ep *EpisodeEntry, filters []*regexp.Regexp) bool {
-	return !meta.Paused && ep.Filename == "" && ep.ReservedFilename == "" && ep.DownloadedAt.IsZero() && ep.FileSize == 0 && !ep.Skipped && ep.HeldReason == "" && ep.EnclosureURL != "" && ep.ConfirmedGeneration != nil && *ep.ConfirmedGeneration == meta.SourceGeneration && !MatchesSkipPattern(filters, ep.Title, ep.Description) && (meta.DownloadAfter == nil || ep.PubDate.IsZero() || !ep.PubDate.Before(*meta.DownloadAfter))
+	return !meta.Paused && ep.Filename == "" && ep.ReservedFilename == "" && ep.DownloadedAt.IsZero() && ep.FileSize == 0 && !ep.Skipped && ep.HeldReason == "" && ep.EnclosureURL != "" && ep.ConfirmedGeneration != nil && *ep.ConfirmedGeneration == meta.SourceGeneration && !excludedByAcquisitionFilters(filters, meta.DownloadAfter, ep.Title, ep.Description, ep.PubDate)
 }
 
 func pendingSnapshot(dataDir, slug string) (*PodcastMeta, *EpisodeEntry, error) {

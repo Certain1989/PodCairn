@@ -245,6 +245,24 @@ try {
     await navigate(dist,'Example');
     await click(action('prepare-revoke'),text('Confirm revoke'),'revoke confirmation');
     await click(action('revoke'),rows(1),'revoke credential');
+    await evaluate(`document.querySelector('#client-label').value='URL client';document.querySelector('#credential-type').value='url';true`);
+    await click(action('create'),text('Save this private URL now'),'one-time private URL');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,390]) {await viewport(width);await typography(`private URL ${scheme} ${width}`);}
+    }
+    await pressCopy('.credential-result [data-copy-value]');
+    await waitFor(text('Copied.'),'private URL copy');
+    const urlCopy=await page('Runtime.evaluate',{expression:`navigator.clipboard.readText().then(s=>s===document.querySelector('.credential-result code').textContent && s.includes('/url/'))`,awaitPromise:true,returnByValue:true});
+    assert(urlCopy.result.value===true,'private URL clipboard mismatch');
+    await navigate(dist,'Example');
+    assert(await evaluate(rows(2)),'mixed grant types absent');
+    assert(!await evaluate(`!!document.querySelector('.credential-result')`),'private URL redisplayed');
+    await click('.credential-row[data-kind="url"] '+action('prepare-rotate'),text('Confirm rotate'),'private URL rotation confirmation');
+    await click(action('rotate'),text('Save this private URL now'),'private URL rotation');
+    await navigate(dist,'Example');
+    await click('.credential-row[data-kind="url"] '+action('prepare-revoke'),text('Confirm revoke'),'private URL revocation confirmation');
+    await click(action('revoke'),rows(1),'private URL revoked');
     const unsupported=await page('Page.addScriptToEvaluateOnNewDocument',{source:`Object.defineProperty(navigator,'clipboard',{value:undefined});`});
     await navigate(dist,'Example');
     assert(await evaluate(`document.querySelector('[data-copy-value]').hidden && !!document.querySelector('#archive-feed-url').textContent`),'unsupported clipboard fallback missing');
@@ -426,6 +444,78 @@ try {
   await evaluate(`document.querySelector('form[action="/podcasts"] input[name=csrf]').value='wrong'; document.querySelector('#url').value='https://denied.invalid/feed'; true`);
   await inline('/podcasts');
   await waitFor(`location.pathname==='/add' && ${feedbackText('CSRF denied')}`, 'inline protected denial');
+  // The preview is a real server-rendered form, not a second acquisition path.
+  await navigate(detail + '/filters', 'Acquisition filter preview');
+  await evaluate(`document.querySelector('#pattern-mode').value='add'; document.querySelector('#preview-pattern').value='synthetic-preview-pattern'; document.querySelector('form[action$="/filters"]').requestSubmit(); true`);
+  await waitFor(`document.body.innerText.includes('Combined filter effect') && document.body.innerText.includes('Apply proposed filters')`, 'native acquisition preview');
+  assert(!await evaluate(`document.body.innerText.includes('synthetic-preview-pattern')`), 'private proposed pattern reflected');
+  await evaluate(`document.querySelector('form[action$="/filters/apply"]').requestSubmit(); true`);
+  await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('#filters')!==null`, 'native filter preview apply');
+  // Explorer and inspection use ordinary GET navigation and server-rendered results.
+  await navigate('/explorer', 'Archive explorer');
+  await evaluate(`document.querySelector('input[name=q]').value='Synthetic episode'; document.querySelector('form[action="/explorer"]').requestSubmit(); true`);
+  await waitFor(`location.pathname==='/explorer' && location.search.includes('q=') && !!document.querySelector('a[href^="${detail}/episode/${episode}"]')`, 'explorer search results');
+  await evaluate(`document.querySelector('a[href^="${detail}/episode/${episode}"]').click(); true`);
+  await waitFor(`location.pathname===${JSON.stringify(detail+'/episode/'+episode)} && document.body.innerText.includes('Associated material')`, 'episode inspection');
+  await viewport(375);
+  assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow inspection overflows document');
+  await evaluate(`Array.from(document.links).find(a=>a.textContent.includes('Back to explorer results')).click(); true`);
+  await waitFor(`location.pathname==='/explorer' && document.querySelector('input[name=q]').value==='Synthetic episode'`, 'restored explorer filters');
+  assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow explorer overflows document');
+  await navigate('/problems', 'Current problems');
+  assert(await evaluate(`document.querySelector('[aria-label="Current problem counts"]')!==null && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow problems layout');
+  await navigate('/activity', 'Acquisition activity');
+  assert(await evaluate(`!!document.querySelector('[data-activity-live]') && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow activity layout');
+  await waitFor(`document.querySelector('#activity-poll-status').textContent.includes('refreshed')`, 'read-only activity observation poll');
+  for (const scheme of ['dark','light']) {
+    await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+    for (const width of [1440,375]) { await viewport(width); await typography(`activity ${scheme} ${width}`); }
+  }
+  await page('Emulation.setScriptExecutionDisabled',{value:true});
+  await navigate('/activity', 'Acquisition activity');
+  assert(await evaluate(`!!document.querySelector('[data-activity-live]') && !!document.querySelector('a[href="/activity"]')`), 'activity manual reload unavailable');
+  await navigate('/storage', 'Archive storage');
+  assert(await evaluate(`!!document.querySelector('[aria-label="Filesystem capacity"]') && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow storage layout');
+  await evaluate(`document.querySelector('#storage-sort').value='companions'; document.querySelector('form[action="/storage"]').requestSubmit(); true`);
+  await waitFor(`location.search.includes('sort=companions') && document.querySelector('#storage-sort').value==='companions'`, 'native storage sorting');
+  await page('Emulation.setScriptExecutionDisabled',{value:false});
+  for (const scheme of ['dark','light']) {
+    await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+    for (const width of [1440,375]) { await viewport(width); await typography(`storage ${scheme} ${width}`); }
+  }
+  // Private grouping and confirmed bulk pause work without script assistance.
+  await page('Emulation.setScriptExecutionDisabled',{value:true});
+  await navigate('/labels', 'Local labels');
+  await evaluate(`document.querySelector('input[name=name]').value='Synthetic group'; document.querySelector('input[name=action][value=create]').form.requestSubmit(); true`);
+  await waitFor(`!!document.querySelector('a[href^="/?label="]')`, 'label created');
+  const labelID = await evaluate(`new URL(document.querySelector('a[href^="/?label="]').href).searchParams.get('label')`);
+  await settle();
+  await page('Page.navigate',{url:origin+detail+'/labels'});
+  await waitFor(`location.pathname===${JSON.stringify(detail+'/labels')} && !!document.querySelector('input[name=label][type=checkbox]')`, 'label assignments');
+  await evaluate(`document.querySelector('input[name=label][type=checkbox]').checked=true; document.querySelector('input[name=action][value=assign]').form.requestSubmit(); true`);
+  await waitFor(`!!document.querySelector('input[name=old]') && document.querySelector('input[name=label][type=checkbox]').checked`, 'label assignment saved');
+  for (const [path,heading] of [['/','Podcasts'],['/explorer','Archive explorer'],['/problems','Current problems'],['/bulk','Bulk non-destructive actions']]) {
+    await settle();
+    const next = await page('Page.navigate',{url:origin+path+'?label='+labelID});
+    if(next.errorText)throw new Error(`navigation failed: ${next.errorText}`);
+    await waitFor(`location.pathname===${JSON.stringify(path)} && document.querySelector('h1')?.textContent.trim()===${JSON.stringify(heading)} && document.querySelector('select[name=label]')?.value===${JSON.stringify(labelID)}`, 'label filter '+path);
+    assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow label filter overflows '+path);
+  }
+  await evaluate(`document.querySelector('input[name=target]').checked=true; document.querySelector('input[name=operation][value=add]').form.requestSubmit(); true`);
+  await waitFor(`document.body.innerText.includes('Selected (1)')`, 'bulk selection');
+  await evaluate(`document.querySelector('select[name=action]').value='pause'; document.querySelector('input[name=operation][value=preview]').form.requestSubmit(); true`);
+  await waitFor(`document.body.innerText.includes('Confirm pause') && document.body.innerText.includes('Eligible')`, 'bulk preview');
+  await evaluate(`document.querySelector('input[name=operation][value=apply]').form.requestSubmit(); true`);
+  await waitFor(`document.body.innerText.includes('Settings saved') && document.body.innerText.includes('Results for pause')`, 'bulk pause outcome');
+  await page('Emulation.setScriptExecutionDisabled',{value:false});
+  for (const scheme of ['dark','light']) {
+    await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+    for (const width of [1440,375]) { await viewport(width); await typography(`bulk ${scheme} ${width}`); }
+    await navigate('/labels', 'Local labels');
+    for (const width of [1440,375]) { await viewport(width); await typography(`labels ${scheme} ${width}`); }
+    await navigate('/bulk', 'Bulk non-destructive actions');
+  }
+  await viewport(1440);
   console.log('Real browser: native fallback plus in-place pause, settings, verification, cancellation, subscription and import, with preserved drafts and authentication denials.');
   console.log('Real browser: responsive typography, native RSS and OPML forms, authenticated download, and session/origin/CSRF denials passed.');
   }
