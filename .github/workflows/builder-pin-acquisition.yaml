@@ -1,0 +1,39 @@
+name: Builder pin acquisition
+on:
+  push:
+    branches: [work/builder-pin-refresh-2026-12-02]
+permissions:
+  contents: read
+jobs:
+  signed-package-hashes:
+    if: github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/work/builder-pin-refresh-2026-12-02'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - name: Fetch and authenticate exact Alpine package bytes
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker run --rm --env EXPECTED_ARCH golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf sh -ec '
+            test "$(cut -d. -f1,2 /etc/alpine-release)" = 3.24
+            arch=$(apk --print-arch)
+            test "$arch" = "$EXPECTED_ARCH"
+            mkdir /tmp/pins
+            cd /tmp/pins
+            for pkg in libcrypto3 libssl3; do
+              file="$pkg-3.5.10-r0.apk"
+              wget -T 30 -O "$file" "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/$arch/$file"
+              apk verify "./$file"
+              hash=$(sha256sum "$file" | cut -d " " -f1)
+              printf "VERIFIED_PIN %s %s %s 3.5.10-r0\n" "$arch" "$hash" "$pkg"
+            done
+          '
