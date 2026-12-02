@@ -19,7 +19,7 @@ REPO_ID = 1476064868
 WORKFLOW = ".github/workflows/validate.yaml"
 SHARD_COUNT = runpy.run_path(str(Path(__file__).with_name("race-shard.py")))["SHARD_COUNT"]
 RACE_JOBS = {f"race ({i})" for i in range(SHARD_COUNT)}
-JOBS = {"source-check", "check", "candidate", "deep", "race-compile", *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
+JOBS = {"source-check", "source-security", "check", "candidate", "deep", "race-compile", *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
         *(f"{kind} ({runner}, {arch})" for kind in ("qualification", "image-smoke")
           for runner, arch in (("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")))}
 LIMIT = 64 * 1024 * 1024

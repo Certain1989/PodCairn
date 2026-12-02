@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -104,7 +105,7 @@ class Admission(unittest.TestCase):
         self.assertIn('tools/race-shard.py --build-bundle', workflow)
         self.assertIn('tools/race-shard.py "$SHARD" --bundle', workflow)
         self.assertIn("race-compile", p.JOBS)
-        self.assertIn("needs: [source-check, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]", workflow)
+        self.assertIn("needs: [source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]", workflow)
         self.assertEqual(p.RACE_JOBS, {f"race ({i})" for i in indices})
         tests = sorted([("synthetic/package", name) for name in race.COST] +
                        [("synthetic/package", f"TestNew{i}") for i in range(100)])
@@ -116,7 +117,7 @@ class Admission(unittest.TestCase):
         self.assertEqual(len({i for i, shard in enumerate(shards)
                               for t in heavy if t in shard}), len(heavy))
         jobs = jobs_fixture()
-        for name in p.RACE_JOBS | {"race-compile", "deep", "filesystem (ext4)", "filesystem (xfs)"}:
+        for name in p.RACE_JOBS | {"source-check", "source-security", "race-compile", "deep", "filesystem (ext4)", "filesystem (xfs)"}:
             entries = [job for job in jobs if job["name"] != name]
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
@@ -124,6 +125,85 @@ class Admission(unittest.TestCase):
                        for job in jobs]
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
+
+    def test_independent_source_security_and_aggregate(self):
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        functional = workflow.split("  source-check:\n", 1)[1].split("  source-security:\n", 1)[0]
+        security = workflow.split("  source-security:\n", 1)[1].split("  race-compile:\n", 1)[0]
+        self.assertIn("source-security", p.JOBS)
+        self.assertNotIn("    needs:", security)
+        self.assertNotIn("\n    if:", security)
+        self.assertNotIn("install-media-packages", security)
+        self.assertNotIn("check-go-scanner.py", functional)
+        self.assertIn("tools/check-go-scanner.py", security)
+        self.assertIn("for arch in amd64 arm64", security)
+        self.assertIn("go-vulndb.py scan", security)
+        self.assertIn('if: github.event_name != \'schedule\' || github.event.schedule != \'17 5 * * 1\'', functional)
+        for job in (functional, security):
+            self.assertIn('test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"', job)
+            self.assertIn("go mod verify", job)
+        aggregate = workflow.split("  check:\n", 1)[1].split("  deep:\n", 1)[0]
+        script = textwrap.dedent(aggregate.split("        run: |\n", 1)[1])
+        keys = ("SOURCE_RESULT", "SOURCE_SECURITY_RESULT", "RACE_COMPILE_RESULT", "RACE_RESULT",
+                "FILESYSTEM_RESULT", "CANDIDATE_RESULT", "SMOKE_RESULT", "NATIVE_RESULT", "DEEP_RESULT")
+        complete = dict.fromkeys(keys, "success")
+        for kind, values in (("pull_request", dict(complete, DEEP_RESULT="skipped")),
+                             ("push", complete),
+                             ("schedule", dict(complete, SOURCE_RESULT="skipped", RACE_COMPILE_RESULT="skipped",
+                                               RACE_RESULT="skipped", FILESYSTEM_RESULT="skipped", DEEP_RESULT="skipped"))):
+            env = dict(os.environ, **values, GITHUB_EVENT_NAME=kind,
+                       SECURITY_ONLY="true" if kind == "schedule" else "false")
+            def run(**changes):
+                return subprocess.run(["bash", "-e", "-c", script], env=dict(env, **changes),
+                                      capture_output=True, timeout=5).returncode
+            self.assertEqual(run(), 0)
+            for key, value in values.items():
+                for invalid in ("failure", "cancelled", "skipped" if value == "success" else "success", ""):
+                    with self.subTest(mode=kind, key=key, invalid=invalid):
+                        self.assertNotEqual(run(**{key: invalid}), 0)
+
+    def test_media_package_provisioning(self):
+        # Exercise the actual shell helper without network access or privileges.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+with open(os.environ['COMMAND_LOG'], 'a') as log:
+    log.write(json.dumps([name, *args]) + '\\n')
+if name == 'apt-cache':
+    print('  Candidate: ' + ('(none)' if os.environ.get('MISSING') == args[-1] else '1.2.3-1'))
+if name == 'sudo' and os.environ.get('FAIL_COMMAND') in args:
+    sys.exit(1)
+"""
+            for name in ("sudo", "apt-cache", "dpkg-query"):
+                tool = root / name
+                tool.write_text(script)
+                tool.chmod(0o700)
+            log = root / "log"
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], COMMAND_LOG=str(log))
+            def run(mode, **extra):
+                log.write_text("")
+                result = subprocess.run(["bash", str(HERE / "install-media-packages.sh"), mode],
+                                        env=dict(env, **extra), capture_output=True, timeout=10)
+                return result.returncode, [json.loads(line) for line in log.read_text().splitlines()]
+            for mode, packages in (("full", ["ffmpeg", "flac", "libwavpack1"]), ("deep", ["ffmpeg"])):
+                code, calls = run(mode)
+                self.assertEqual(code, 0)
+                options = ["-o", "Acquire::Retries=2", "-o", "Acquire::http::Timeout=60", "-o", "Acquire::https::Timeout=60"]
+                self.assertEqual(calls, [["sudo", "apt-get", *options, "-o", "APT::Update::Error-Mode=any", "update", "-qq"],
+                                        *[["apt-cache", "policy", pkg] for pkg in packages],
+                                        ["sudo", "apt-get", *options, "install", "-y", "--no-install-recommends", *[pkg + "=1.2.3-1" for pkg in packages]],
+                                        ["dpkg-query", "-W", *packages]])
+            for extra in ({"FAIL_COMMAND": "update"}, {"MISSING": "flac"}, {"FAIL_COMMAND": "install"}):
+                code, calls = run("full", **extra)
+                self.assertNotEqual(code, 0)
+                self.assertFalse(any(c[0] == "dpkg-query" for c in calls))
+                if extra != {"FAIL_COMMAND": "install"}:
+                    self.assertFalse(any("install" in c for c in calls))
+            self.assertEqual(run("unknown"), (1, []))
 
     def test_test_execution_accounting(self):
         def events(name, end="pass", reason=None):

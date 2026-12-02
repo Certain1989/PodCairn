@@ -22,7 +22,11 @@ vulnerabilities promptly. Weekly scheduled Validate runs check Go advisories, na
 images and exact binary scans. Full functional, decoder, browser, race, filesystem
 and archive-scale validation runs monthly and on exact source changes (deep only
 on main or full canonical dispatch). Weekly security-only runs cannot authorize
-a release. The
+a release. The mandatory `source-security` job runs independently of the
+media-dependent `source-check` job; full qualification requires both.
+Test-only signed Ubuntu package retrieval has bounded retries and a separate
+installation budget for functional and deep validation; test timeouts and
+required tools are unchanged. The
 immutable multiarch candidate proves the actual distributed static builds, rather
 than separately compiled host binaries. Do not
 replace a failed scan with an advisory-only report. Go scanner jobs retrieve

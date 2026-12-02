@@ -30,8 +30,9 @@ env:
 
 jobs:
   source-check:
+    if: github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,10 +44,13 @@ jobs:
           cache: false
       - name: Verify source and toolchain
         id: source-verified
+        timeout-minutes: 5
         env:
           DISPATCH_REVISION: ${{ inputs.revision }}
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             test "$GITHUB_REPOSITORY" = Certain1989/PodCairn
             test "$GITHUB_REF" = refs/heads/main
@@ -62,25 +66,14 @@ jobs:
           go mod graph
           printf '%s\n' '91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41  pkg/podcairn/static/oat.min.css' '1b2fca2d30c604a4694cae21b9ac56551a260bb2728385c7fdeae76a03b49efc  pkg/podcairn/static/oat.min.js' | sha256sum -c -
       - name: Format and vet
-        if: github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1'
         run: |
           test -z "$(gofmt -l .)"
           GOPROXY=off go vet ./...
       - name: Install required independent media tools
-        if: github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1'
+        timeout-minutes: 25
         run: |
           set -euo pipefail
-          # Test-only tools from the runner's signed Ubuntu package sources.
-          # Resolve once, install that exact version, and retain version/hash evidence.
-          sudo apt-get update -qq
-          candidate=$(apt-cache policy ffmpeg | awk '/Candidate:/ {print $2; exit}')
-          test -n "$candidate" && test "$candidate" != '(none)'
-          flac_candidate=$(apt-cache policy flac | awk '/Candidate:/ {print $2; exit}')
-          test -n "$flac_candidate" && test "$flac_candidate" != '(none)'
-          wavpack_candidate=$(apt-cache policy libwavpack1 | awk '/Candidate:/ {print $2; exit}')
-          test -n "$wavpack_candidate" && test "$wavpack_candidate" != '(none)'
-          sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate" "flac=$flac_candidate" "libwavpack1=$wavpack_candidate"
-          dpkg-query -W ffmpeg flac libwavpack1
+          bash tools/install-media-packages.sh full
           # Build only the pinned Apache-licensed libxaac test encoder. The
           # Ubuntu fdkaac package lacks SBR/PS encoding support. No runtime
           # linkage, redistribution, registry access or workflow credentials.
@@ -101,7 +94,7 @@ jobs:
           sha256sum "$(command -v ffmpeg)" "$(command -v ffprobe)" "$(command -v metaflac)" "$(command -v xaacenc)" "$(command -v iconv)"
           printf '%s\n' "$xaac_build" >> "$GITHUB_PATH"
       - name: Test and coverage with required independent media tools
-        if: github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1'
+        timeout-minutes: 12
         env:
           PODCAIRN_REQUIRE_MEDIA_TOOLS: '1'
           PODCAIRN_REQUIRE_HEAAC_ENCODER: '1'
@@ -111,7 +104,8 @@ jobs:
           python3 -B tools/race-shard.py --check-events "$RUNNER_TEMP/source-tests.jsonl"
           go tool cover -func="$RUNNER_TEMP/coverage.out"
       - name: Real browser management forms
-        if: github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1'
+        if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
+        timeout-minutes: 6
         run: |
           set -euo pipefail
           export BROWSER_BIN="$(command -v google-chrome || command -v chromium)"
@@ -119,10 +113,46 @@ jobs:
           node --version
           GOPROXY=off go test -tags=browser -run '^TestRealBrowserForms$' -count=1 -timeout=120s ./pkg/podcairn
           GOPROXY=off go test -tags=browser -run '^TestRealBrowserRSSManagement$' -count=1 -timeout=120s ./pkg/podcairn
-      - name: Scan production source on both target architectures with pinned Go scanner
-        # Functional failures must not erase otherwise independent scanner evidence.
-        if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
+  # A slow test-only package mirror must not prevent source security evidence.
+  source-security:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Verify source and toolchain
+        id: source-verified
+        timeout-minutes: 5
+        env:
+          DISPATCH_REVISION: ${{ inputs.revision }}
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$GITHUB_REPOSITORY" = Certain1989/PodCairn
+            test "$GITHUB_REF" = refs/heads/main
+            test "$GITHUB_ACTOR" = Certain1989
+            test "$GITHUB_TRIGGERING_ACTOR" = Certain1989
+            test "$DISPATCH_REVISION" = "$(git rev-parse HEAD)"
+          fi
+          go version
+          test "$(go env GOVERSION)" = go1.27.4
+          go mod download
+          go mod verify
+          go list -m all
+          go mod graph
+          printf '%s\n' '91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41  pkg/podcairn/static/oat.min.css' '1b2fca2d30c604a4694cae21b9ac56551a260bb2728385c7fdeae76a03b49efc  pkg/podcairn/static/oat.min.js' | sha256sum -c -
+      - name: Scan production source on both target architectures with pinned Go scanner
+        timeout-minutes: 14
+        run: |
+          set -euo pipefail
           export GOBIN="$RUNNER_TEMP/scanner"
           GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           scanner="$GOBIN/govulncheck"
@@ -280,7 +310,7 @@ jobs:
 
   # Stable admission name; every required family must succeed.
   check:
-    needs: [source-check, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]
+    needs: [source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -288,6 +318,7 @@ jobs:
       - name: Require every qualification family
         env:
           SOURCE_RESULT: ${{ needs.source-check.result }}
+          SOURCE_SECURITY_RESULT: ${{ needs.source-security.result }}
           RACE_COMPILE_RESULT: ${{ needs.race-compile.result }}
           RACE_RESULT: ${{ needs.race.result }}
           FILESYSTEM_RESULT: ${{ needs.filesystem.result }}
@@ -297,12 +328,12 @@ jobs:
           DEEP_RESULT: ${{ needs.deep.result }}
           SECURITY_ONLY: ${{ github.event_name == 'schedule' && github.event.schedule == '17 5 * * 1' }}
         run: |
-          test "$SOURCE_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$NATIVE_RESULT" = success/success/success/success
+          test "$SOURCE_SECURITY_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$NATIVE_RESULT" = success/success/success/success
           if [[ "$SECURITY_ONLY" == true ]]; then
-            test "$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT/$DEEP_RESULT" = skipped/skipped/skipped/skipped
+            test "$SOURCE_RESULT/$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT/$DEEP_RESULT" = skipped/skipped/skipped/skipped/skipped
             echo 'Weekly security-only qualification; not release admission'
           else
-            test "$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT" = success/success/success
+            test "$SOURCE_RESULT/$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT" = success/success/success/success
             if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
               test "$DEEP_RESULT" = skipped
             else
@@ -313,7 +344,7 @@ jobs:
   deep:
     if: github.event_name != 'pull_request' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 50
     env:
       PODCAIRN_RSS_LARGE_STRESS: '1'
       PODCAIRN_RSS_COMPANION_STRESS: '2'
@@ -330,18 +361,24 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Run archive-scale stress with exact locked dependencies
+      - name: Verify exact locked dependencies
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           test "$(go env GOVERSION)" = go1.27.4
           go mod download
           go mod verify
-          sudo apt-get update -qq
-          candidate=$(apt-cache policy ffmpeg | awk '/Candidate:/ {print $2; exit}')
-          test -n "$candidate" && test "$candidate" != '(none)'
-          sudo apt-get install -y --no-install-recommends "ffmpeg=$candidate"
+      - name: Install required deep media tool
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          bash tools/install-media-packages.sh deep
           ffmpeg -version
           sha256sum "$(command -v ffmpeg)"
+      - name: Run archive-scale stress with exact locked dependencies
+        timeout-minutes: 17
+        run: |
+          set -euo pipefail
           GOPROXY=off go test -count=1 -timeout=15m -json -run "$(python3 -B tools/race-shard.py --selector deep)" ./pkg/podcairn | tee "$RUNNER_TEMP/deep-tests.jsonl"
           python3 -B tools/race-shard.py --check-events "$RUNNER_TEMP/deep-tests.jsonl" --deep
 
