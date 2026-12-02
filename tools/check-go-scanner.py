@@ -28,6 +28,7 @@ def main(scanner):
             "index/vulns.json": [{"id": ID, "modified": OLD, "aliases": []}],
             f"ID/{ID}.json": {"schema_version": "1.3.1", "id": ID, "modified": OLD,
                               "published": OLD, "summary": "Synthetic scanner control, not a vulnerability",
+                              "database_specific": {"url": "https://example.invalid/synthetic-advisory"},
                               "affected": [{"package": {"name": "stdlib", "ecosystem": "Go"},
                                             "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}]}],
                                             "ecosystem_specific": {"imports": [{"path": "fmt", "symbols": ["Println"]}]}}]}}
