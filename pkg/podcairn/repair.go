@@ -271,6 +271,8 @@ func previewExactRepair(ctx context.Context, r *archiveRoots, podcast, episode, 
 	return previewRepair(ctx, r, podcast, episode, root, mode, "backup", localRepairAuthority(), nil, qualify, fault)
 }
 func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root, mode, sourceKind, authority string, client HTTPClient, qualify exchangeQualification, fault acquisitionFault) (report repairReport, result error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	if !validRepairAuthority(authority) || !validRepairMode(mode) || sourceKind != "backup" && sourceKind != "upstream" || sourceKind == "backup" && repairReplacement(mode) {
 		return report, errSettings
 	}
@@ -789,6 +791,8 @@ func confirmExactRepair(ctx context.Context, r *archiveRoots, podcast, episode, 
 	return confirmRepair(ctx, r, podcast, episode, id, token, mode, localRepairAuthority(), qualify, fault)
 }
 func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, token, mode, authority string, qualify exchangeQualification, fault acquisitionFault) (result error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	if !validRootBinding(id) || !validRootBinding(token) {
 		return errSettings
 	}

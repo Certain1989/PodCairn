@@ -62,7 +62,7 @@ func TestSimpleChaptersNative(t *testing.T) {
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
 	code, _, b := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
-	if code != 200 || !bytes.Contains(b, []byte("/asset/"+id)) || bytes.Contains(b, []byte("synthetic-secret")) {
+	if code != 200 || !bytes.Contains(b, []byte("/asset/"+id)) || !bytes.Contains(b, []byte(`<psc:chapter start="00:00:01.500" title="Conclusion"`)) || !bytes.Contains(b, []byte(`<psc:chapters version="1.2">`)) || bytes.Contains(b, []byte("synthetic-secret")) {
 		t.Fatal("RSS declaration not safely delivered", code)
 	}
 	code, h, b := g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+id, cred, nil, nil)
@@ -119,5 +119,45 @@ func TestSimpleChapterTime(t *testing.T) {
 		if _, ok := simpleChapterTime(s); ok {
 			t.Fatal("invalid timestamp accepted", s)
 		}
+	}
+}
+
+func TestBothPublisherChapterForms(t *testing.T) {
+	ctx := context.Background()
+	r, media := companionPendingFixture(t, `<psc:chapters xmlns:psc="http://podlove.org/simple-chapters" version="1.2"><psc:chapter start="00:00:00.500" title="Inline opening"/></psc:chapters><podcast:chapters url="https://example.invalid/chapters.json" type="application/json+chapters"/>`)
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/audio.mp3":
+			return syntheticResponse(req, raw, "audio/mpeg"), nil
+		case "/chapters.json":
+			return syntheticResponse(req, []byte(`{"version":"1.2.0","chapters":[{"startTime":0,"title":"Document opening"}]}`), "application/json+chapters"), nil
+		default:
+			t.Fatal("unexpected fetch")
+			return nil, nil
+		}
+	})
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	catMust(t, e)
+	var external string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, "SELECT asset_id FROM companion_assets WHERE kind='chapters' AND mime!=? AND state='retained'", simpleChaptersMIME).Scan(&external)
+	}))
+	g := newRSSNativeTLS(t, r)
+	g.action(t, "/distribution", "enable", "", 303)
+	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, path, "enable", "", 303)
+	cred := g.action(t, path, "create", "", 200)
+	code, _, b := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+	if code != 200 || bytes.Count(b, []byte("<podcast:chapters ")) != 1 || !bytes.Contains(b, []byte("/asset/"+external)) || !bytes.Contains(b, []byte(`<psc:chapter start="00:00:00.500" title="Inline opening"`)) {
+		t.Fatal("publisher chapter forms collapsed or duplicated", code)
+	}
+	code, _, b = g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+external, cred, nil, nil)
+	if code != 200 || !bytes.Contains(b, []byte("Document opening")) {
+		t.Fatal("external representation lost", code)
 	}
 }

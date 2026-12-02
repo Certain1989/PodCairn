@@ -40,7 +40,7 @@ func (s *legacyScheduler) runRepairJob(job legacyJob) {
 	var report repairReport
 	var e error
 	if job.kind == "repair-preview" && job.repair.source == "upstream" && s.app.Roots != nil {
-		if e = s.loadNativeRetries(); e == nil && s.retryBlocked(job.slug, "media", s.retryNow()) {
+		if s.retryBlocked(job.slug, "media", s.retryNow()) {
 			e = errUpstreamDeferred
 		}
 	}
@@ -262,6 +262,8 @@ func (app *App) handleRepairJobView(w http.ResponseWriter, r *http.Request, id s
 }
 
 func repairDisplayPath(ctx context.Context, c *catalogue, podcast, path string) string {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	if path == "" {
 		return ""
 	}

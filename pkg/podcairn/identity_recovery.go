@@ -171,12 +171,12 @@ func corroborateUnallocated(ctx context.Context, tx *sql.Tx, podcast string, ep 
 }
 
 // The compact tier retains one fixed-size record per distinct unresolved
-// identity, not per attempt. Its separate finite cardinality prevents raw
-// observation overflow from consuming unbounded storage. If even this tier
-// fills, reject that snapshot transaction without losing accepted history.
-// A later snapshot that resolves evidence or requires no new reservations can
-// succeed. Resource exhaustion is not a permanent history-unknown flag.
-const maxCompactIdentities = maxObservationsPerPodcast
+// identity, not per attempt. Growth is governed by the catalogue transaction's
+// checked disk reservation and SQLite's actual storage availability, not a
+// lifetime count of unresolved identities. A stricter admission failure can
+// be injected for recovery qualification without manufacturing a production
+// archive-size limit. The override can only refuse new reservations.
+type compactIdentityLimitKey struct{}
 
 func compactIdentity(guid, locator string, guidless bool) string {
 	key := "guid\x00" + guid
@@ -236,7 +236,11 @@ func (w compactWitness) conflicts(next compactWitness, guidless bool) bool {
 	return knownDigestConflict(w.title, next.title) || knownDigestConflict(w.date, next.date) || (w.length > 0 && next.length > 0 && w.length != next.length) || (guidless && w.scopeSource() != next.scopeSource())
 }
 func rememberUnallocatedOverflow(ctx context.Context, tx *sql.Tx, podcast string, source int64, item RSSItem, budget *observationBudget) error {
-	return rememberCompactIdentity(ctx, tx, podcast, source, item, budget, maxCompactIdentities)
+	limit := -1
+	if n, ok := ctx.Value(compactIdentityLimitKey{}).(int); ok && n >= 0 {
+		limit = n
+	}
+	return rememberCompactIdentity(ctx, tx, podcast, source, item, budget, limit)
 }
 func rememberCompactIdentity(ctx context.Context, tx *sql.Tx, podcast string, source int64, item RSSItem, budget *observationBudget, limit int) error {
 	if item.GUID == "" && item.Enclosure.URL == "" {
@@ -250,17 +254,17 @@ func rememberCompactIdentity(ctx context.Context, tx *sql.Tx, podcast string, so
 	next := currentWitness(ep, source)
 	old, e := loadCompactWitness(ctx, tx, podcast, key)
 	if e == sql.ErrNoRows {
-		if !budget.compactLoaded {
+		if limit >= 0 && !budget.compactLoaded {
 			if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM identity_overflow WHERE podcast_id=?`, podcast).Scan(&budget.compactCount); e != nil {
 				return e
 			}
 			budget.compactLoaded = true
 		}
-		if budget.compactCount >= limit {
+		if limit >= 0 && budget.compactCount >= limit {
 			return errIdentityCapacity
 		}
 		_, e = tx.ExecContext(ctx, `INSERT INTO identity_overflow VALUES(?,?,?,?,?,?,?,?,?)`, podcast, key, next.title, next.date, next.partialLocator, next.length, next.source, next.partialSource, next.ambiguous)
-		if e == nil {
+		if e == nil && limit >= 0 {
 			budget.compactCount++
 		}
 		return e

@@ -104,11 +104,15 @@ func TestLargeSubtitleTranscriptsNative(t *testing.T) {
 		t.Run(v.format, func(t *testing.T) {
 			var text strings.Builder
 			if v.format == "webvtt" {
-				text.WriteString("WEBVTT\n\n")
+				text.WriteString("WEBVTT\n\nREGION\nid:main\nwidth:80%\nlines:3\nregionanchor:0%,100%\nviewportanchor:10%,90%\nscroll:up\n\n")
 			}
 			stamp := func(i int) string { return fmt.Sprintf("%02d:%02d:%02d%s000", i/3600, i/60%60, i%60, v.separator) }
 			for i := range count {
-				fmt.Fprintf(&text, "%d\n%s --> %s\n%s\n\n", i+1, stamp(i), stamp(i+1), line)
+				if v.format == "webvtt" {
+					fmt.Fprintf(&text, "%d\n%s --> %s region:main\n<v Narrator><lang en><c.emphasis>%s</c></lang></v>\n\n", i+1, stamp(i), stamp(i+1), line)
+				} else {
+					fmt.Fprintf(&text, "%d\n%s --> %s\n%s\n\n", i+1, stamp(i), stamp(i+1), line)
+				}
 			}
 			raw := []byte(text.String())
 			check := filepath.Join(t.TempDir(), "caption."+v.format)
@@ -192,6 +196,86 @@ func TestLargeNonJSONProjectionAdverse(t *testing.T) {
 			}
 			if !errors.Is(e, errMediaHeld) {
 				t.Fatal("unsafe projection qualified", e)
+			}
+		})
+	}
+}
+
+func TestSubtitleSemanticQualification(t *testing.T) {
+	ctx := context.Background()
+	m := &PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: []string{"boundary-private-value"}}
+	for _, tc := range []struct {
+		name, typ, text string
+		valid           bool
+	}{
+		{"vtt-settings", "text/vtt", "WEBVTT\n\n00:00.000 --> 00:01.001 line:50%,start position:20%,line-left size:90% align:start\n<b>Ordinary</b> &amp; readable.\n\n", true},
+		{"vtt-annotation", "text/vtt", "WEBVTT\n\nREGION\nid:main\nwidth:80%\nlines:3\nregionanchor:0%,100%\nviewportanchor:10%,90%\nscroll:up\n\n00:00.000 --> 00:01.000 region:main\n<v Narrator><lang en><c.emphasis>Ordinary<00:00.500> words.</c></lang></v>\n", true},
+		{"private-annotation", "text/vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\n<v boundary&#45;private&#45;value>Ordinary.</v>\n", false},
+		{"timestamp-outside", "text/vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\nOrdinary<00:01.500> words.\n", false},
+		{"timestamp-reversed", "text/vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\nOrdinary<00:00.800> words<00:00.200>.\n", false},
+		{"undefined-region", "text/vtt", "WEBVTT\n\n00:00.000 --> 00:01.000 region:missing\nOrdinary.\n", false},
+		{"invalid-region", "text/vtt", "WEBVTT\n\nREGION\nid:main\nwidth:101%\n\n00:00.000 --> 00:01.000 region:main\nOrdinary.\n", false},
+		{"srt-vtt-annotation", "application/x-subrip", "1\n00:00:00,000 --> 00:00:01,000\n<v Narrator>Ordinary.</v>\n", false},
+		{"srt-markup", "application/x-subrip", "1\r\n00:00:00,000 --> 00:00:01,001\r\n<i>Ordinary caption.</i>\r\n\r\n", true},
+		{"bad-components", "text/vtt", "WEBVTT\n\n00:60.000 --> 01:01.000\nInvalid.\n", false},
+		{"bad-position", "text/vtt", "WEBVTT\n\n00:00.000 --> 00:01.000 position:101%\nInvalid.\n", false},
+		{"bad-setting", "text/vtt", "WEBVTT\n\n00:00.000 --> 00:01.000 line:word\nInvalid.\n", false},
+		{"bad-final-cue", "text/vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\nValid.\n\n00:02.000 --> 00:03.000\n", false},
+		{"entity-private", "text/vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\nboundary&#45;private&#45;value\n", false},
+		{"markup-private", "text/vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\nboundary-<b>private</b>-value\n", false},
+		{"active-markup", "text/vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\n<a href=\"https://example.org\">Unsafe</a>\n", false},
+		{"unbalanced", "text/vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\n<b>Invalid.\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			e := projectSubtitle(ctx, m, tc.typ, strings.NewReader(tc.text), &out)
+			if (e == nil) != tc.valid {
+				t.Fatalf("valid=%v error=%v", tc.valid, e)
+			}
+			if tc.valid && out.String() != tc.text {
+				t.Fatal("qualified cue changed")
+			}
+		})
+	}
+}
+
+func TestTranscriptTokenWindowParity(t *testing.T) {
+	ctx := context.Background()
+	meta := &PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: []string{"boundary-private-value", "secret phrase"}, privateNoteURLs: map[string]bool{"example.invalid/private": true}}
+	for _, tc := range []struct {
+		name, value string
+		valid       bool
+	}{
+		{"percentage", "50% of listeners agree.", true},
+		{"public-link", "See https://example.org/articles/ordinary.", true},
+		{"benign-escape", "See https://example.org/articles/ordinary%20words.", true},
+		{"mixed-escapes", "50% and boundary%2dprivate%2dvalue", false},
+		{"double-escape", "50% and boundary%252dprivate%252dvalue", false},
+		{"cross-word", "secret phrase", false},
+		{"private-url", "https://example.invalid/private", false},
+		{"credential-link", "https://example.org/article?token=synthetic", false},
+		{"malformed-url", "https://example.org/path%xy", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The token begins near the actual 64 KiB proof chunk boundary and
+			// arrives in small fragments; no partial URL may authorize delivery.
+			prefix := strings.Repeat("ordinary words ", (64<<10)/len("ordinary words ")-1) + "near "
+			input := prefix + tc.value + " ordinary words.\n"
+			var out bytes.Buffer
+			overlap, check, e := largePlainTextPolicy(ctx, meta)
+			catMust(t, e)
+			w := transcriptWindowWriter{ctx: ctx, overlap: overlap, check: check, dst: &out, tokenAware: true}
+			for i := 0; i < len(input) && e == nil; i += 7 {
+				_, e = w.Write([]byte(input[i:min(i+7, len(input))]))
+			}
+			if e == nil {
+				e = w.finish()
+			}
+			if (e == nil) != tc.valid {
+				t.Fatalf("valid=%v error=%v", tc.valid, e)
+			}
+			if tc.valid && out.String() != input {
+				t.Fatal("text changed")
 			}
 		})
 	}

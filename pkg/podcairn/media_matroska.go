@@ -18,21 +18,24 @@ type ebmlElement struct {
 	unknown    bool
 }
 type ebmlInspector struct {
-	ctx        context.Context
-	f          *os.File
-	p          passthroughMetadata
-	count      int
-	track, uid uint64
-	streams    int
-	vorbis     *vorbisSetup
-	flac       *oggFLACStream // shared FLAC packet sequence verifier
-	pcmAlign   int
-	codec      string
-	scale      uint64
-	frames     uint64
-	lastTime   int64
-	webm       bool
-	lacing     bool
+	ctx                      context.Context
+	f                        *os.File
+	p                        passthroughMetadata
+	count                    int
+	track, uid               uint64
+	streams                  int
+	vorbis                   *vorbisSetup
+	flac                     *oggFLACStream // shared FLAC packet sequence verifier
+	pcmAlign                 int
+	audioRate, audioChannels int
+	alacFrames, alacMaxBytes uint32
+	alacDepth                uint32
+	codec                    string
+	scale                    uint64
+	frames                   uint64
+	lastTime                 int64
+	webm                     bool
+	lacing                   bool
 }
 
 func ebmlVint(b []byte, identifier bool) (uint64, int, bool) {
@@ -471,6 +474,32 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 		if p.webm || !ok || rate != float64(uint32(rate)) || !cfg.validClock(uint32(rate)) || uint64(cfg.channels) != ch {
 			return errMediaCodec
 		}
+	case "A_MPEG/L1", "A_MPEG/L2", "A_MPEG/L3":
+		if p.webm || len(config) != 0 || rate != float64(uint32(rate)) || ch > 2 {
+			return errMediaCodec
+		}
+	case "A_ALAC":
+		// Matroska CodecPrivate can carry an ALACSpecificConfig or a
+		// complete QuickTime ALAC box. Use the same cookie constraints
+		// as CAF and validate each packet's bounded frame evidence.
+		if p.webm || ch > 2 {
+			return errMediaCodec
+		}
+		if len(config) == 36 && bigEndian.Uint32(config) == 36 && string(config[4:8]) == "alac" && allZero(config[8:12]) {
+			config = config[12:]
+		}
+		if len(config) != 24 {
+			return errMediaCodec
+		}
+		frames := uint64(bigEndian.Uint32(config))
+		if frames == 0 || frames > 65536 {
+			return errMediaCodec
+		}
+		maxBytes, e := cafALACCookie(config, rate, frames, ch, depth)
+		if e != nil {
+			return e
+		}
+		p.alacFrames, p.alacMaxBytes, p.alacDepth = uint32(frames), uint32(maxBytes), uint32(config[5])
 	case "A_FLAC":
 		if p.webm {
 			return errMediaCodec
@@ -492,6 +521,7 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 		return errMediaCodec
 	}
 	p.codec = codec
+	p.audioRate, p.audioChannels = int(rate), int(ch)
 	return nil
 }
 
@@ -618,6 +648,17 @@ func (p *ebmlInspector) block(e ebmlElement, clock uint64) error {
 		case "A_FLAC":
 			if _, e := p.flac.frame(&p.p, packet); e != nil {
 				return e
+			}
+		case "A_MPEG/L1", "A_MPEG/L2", "A_MPEG/L3":
+			if len(packet) < 4 {
+				return errMediaCodec
+			}
+			if _, _, ok := mpegContainerFrame(packet[:4], len(packet), int(p.codec[len(p.codec)-1]-'0'), p.audioRate, p.audioChannels); !ok {
+				return errMediaCodec
+			}
+		case "A_ALAC":
+			if !alacContainerPacket(packet, p.alacFrames, p.alacMaxBytes, p.alacDepth, p.audioChannels) {
+				return errMediaCodec
 			}
 		case "A_AAC":
 			// As in MP4, a qualified ASC and bounded, nonempty framed

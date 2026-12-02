@@ -36,7 +36,7 @@ func (p *passthroughMetadata) text(s string) bool {
 	if s == "" {
 		return true
 	}
-	return utf8.ValidString(s) && p.meta.metadataClassified && p.meta.descriptiveMetadata && publicText(p.meta, s, "") == s
+	return utf8.ValidString(s) && p.meta.metadataClassified && p.meta.descriptiveMetadata && publicTextContext(p.ctx, p.meta, s, "") == s
 }
 func (p *passthroughMetadata) comment(key, value string) error {
 	if len(key) > 64 || !p.text(key) {

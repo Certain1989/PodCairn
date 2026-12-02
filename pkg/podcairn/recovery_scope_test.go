@@ -64,7 +64,7 @@ func TestCompactWitnessOmissionRecovery(t *testing.T) {
 }
 
 func TestCapacityLimitedConflictRecovery(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), compactIdentityLimitKey{}, maxCompactIdentities)
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 4)
 	item := func(i int) RSSItem {

@@ -324,47 +324,75 @@ func inspectWAVInfo(p *passthroughMetadata, d []byte) error {
 // Validate the full stream and constant codec configuration, including each
 // declared frame length. No arbitrary trailing bytes are accepted.
 func inspectADTS(ctx context.Context, f *os.File, size int64) error {
-	if size < 8 || size > maxEpisodeBytes {
-		return errMediaHeld
+	_, e := scanADTS(ctx, f, 0, size, nil)
+	return e
+}
+
+func hasTaggedADTS(f *os.File, size int64) bool {
+	start, end, _, e := inspectMP3Tag(f, size)
+	if e != nil || start == 0 || end-start < 7 {
+		return false
 	}
-	r := bufio.NewReaderSize(io.NewSectionReader(f, 0, size), 64<<10)
+	var h [2]byte
+	_, e = f.ReadAt(h[:], start)
+	return e == nil && h[0] == 0xff && h[1]&0xf6 == 0xf0
+}
+func scanADTS(ctx context.Context, f *os.File, start, end int64, offsets map[uint32]bool) (uint64, error) {
+	size := end - start
+	if start < 0 || size < 8 || end > maxEpisodeBytes {
+		return 0, errMediaHeld
+	}
+	r := bufio.NewReaderSize(io.NewSectionReader(f, start, size), 64<<10)
 	var config [3]byte
-	frames := 0
-	for left := size; left > 0; frames++ {
+	var samples uint64
+	var rate uint64
+	for pos := start; pos < end; {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return 0, ctx.Err()
+		}
+		if pos <= int64(^uint32(0)) {
+			if _, ok := offsets[uint32(pos)]; ok {
+				offsets[uint32(pos)] = true
+			}
 		}
 		var h [7]byte
 		if _, e := io.ReadFull(r, h[:]); e != nil {
-			return errMediaHeld
+			return 0, errMediaHeld
 		}
 		if h[0] != 0xff || h[1]&0xf6 != 0xf0 || h[2]>>2&15 >= 13 {
-			return errMediaHeld
+			return 0, errMediaHeld
 		}
 		channels := (h[2]&1)<<2 | h[3]>>6
 		if channels == 0 || channels > 7 {
-			return errMediaCodec
+			return 0, errMediaCodec
 		}
 		current := [3]byte{h[1] & 8, h[2] & 0xfd, h[3] & 0xc0}
-		if frames != 0 && config != current {
-			return errMediaCodec
+		if rate != 0 && config != current {
+			return 0, errMediaCodec
 		}
 		config = current
+		rate = [13]uint64{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}[h[2]>>2&15]
 		n := int64(h[3]&3)<<11 | int64(h[4])<<3 | int64(h[5]>>5)
 		header := int64(7)
 		if h[1]&1 == 0 {
 			header = 9
 		}
-		if n <= header || n > left {
-			return errMediaHeld
+		if n <= header || n > end-pos {
+			return 0, errMediaHeld
 		}
 		if _, e := io.CopyN(io.Discard, r, n-7); e != nil {
-			return errMediaHeld
+			return 0, errMediaHeld
 		}
-		left -= n
+		samples += 1024 * (uint64(h[6]&3) + 1)
+		pos += n
 	}
-	if frames == 0 {
-		return errMediaHeld
+	if end <= int64(^uint32(0)) {
+		if _, ok := offsets[uint32(end)]; ok {
+			offsets[uint32(end)] = true
+		}
 	}
-	return nil
+	if rate == 0 {
+		return 0, errMediaHeld
+	}
+	return (samples*1000 + rate - 1) / rate, nil
 }

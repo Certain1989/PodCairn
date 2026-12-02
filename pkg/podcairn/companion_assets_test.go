@@ -35,7 +35,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 	catMust(t, png.Encode(&im, image.NewRGBA(image.Rect(0, 0, 8, 8))))
 	var gifImage bytes.Buffer
 	catMust(t, gif.Encode(&gifImage, image.NewPaletted(image.Rect(0, 0, 8, 8), color.Palette{color.Black, color.White}), nil))
-	chapters := []byte(`{"version":"1.2.0","chapters":[{"startTime":0,"title":"Introduction","notes":"Opening notes","description":"Opening description","img":"https://assets.invalid/chapter.png"},{"startTime":1,"title":"Conclusion"}]}`)
+	chapters := []byte(`{"version":"1.2.0","author":"Publisher","chapters":[{"startTime":0,"title":"Introduction","notes":"Opening notes","description":"Opening description","group":"Part One","speaker":"Presenter","skip":false,"tags":["History","Introduction"],"privateExtension":"https://tracking.example/resource","img":"https://assets.invalid/chapter.png"},{"startTime":1,"title":"Conclusion"}]}`)
 	transcript := []byte(`{"version":"1.0.0","segments":[{"startTime":0,"endTime":1,"body":"Ordinary synthetic transcript","speaker":"Narrator"}],"opaque":"private unused field"}`)
 	htmlTranscript := []byte("<!DOCTYPE html><html><head><title>Non-content title</title></head><body>" + strings.Repeat("<p>Ordinary transcript paragraph.</p>", 2000) + "<script>hidden script</script></body></html>")
 	fail := true
@@ -184,6 +184,14 @@ func TestCompanionAssetsNative(t *testing.T) {
 		}
 		switch h.Get("Content-Type") {
 		case "application/json+chapters":
+			for _, want := range []string{`"author":"Publisher"`, `"group":"Part One"`, `"speaker":"Presenter"`, `"skip":false`, `"tags":["History","Introduction"]`} {
+				if !bytes.Contains(b, []byte(want)) {
+					t.Fatalf("missing chapter metadata: %s", want)
+				}
+			}
+			if bytes.Contains(b, []byte("tracking.example")) || bytes.Contains(b, []byte("privateExtension")) {
+				t.Fatal("unknown external chapter extension exposed")
+			}
 			var doc podcastChapters
 			catMust(t, json.Unmarshal(b, &doc))
 			if len(doc.Chapters) != 2 || doc.Chapters[0].Image == "" || doc.Chapters[0].Notes != "Opening notes" || doc.Chapters[0].Description != "Opening description" {

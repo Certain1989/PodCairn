@@ -132,39 +132,116 @@ func loadCatalogueMeta(ctx context.Context, c *catalogue, id string) (PodcastMet
 	e := c.read(ctx, func(conn *sql.Conn) error { var e error; m, e = catalogueMeta(ctx, conn, id); return e })
 	return m, e
 }
-func catalogueIDs(ctx context.Context, c *catalogue) ([]string, error) {
+
+// Keyset pages bound enumeration without making the page size a lifetime
+// subscription limit. Close each cursor before calling another query on q.
+const subscriptionPageSize = 64
+
+func catalogueIDPage(ctx context.Context, q catalogueQuery, after string, archivesOnly bool, limit int) ([]string, error) {
+	query := `SELECT p.podcast_id FROM podcasts p WHERE p.podcast_id>?`
+	if archivesOnly {
+		query += ` AND ` + rssScopeSQL
+	}
+	rows, e := q.QueryContext(ctx, query+` ORDER BY p.podcast_id LIMIT ?`, after, limit)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
 	var ids []string
-	e := c.read(ctx, func(conn *sql.Conn) error {
-		rows, e := conn.QueryContext(ctx, `SELECT podcast_id FROM podcasts ORDER BY podcast_id LIMIT ?`, maxSubscriptions+1)
+	for rows.Next() {
+		var id string
+		if e = rows.Scan(&id); e != nil {
+			return nil, e
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func eachCatalogueID(ctx context.Context, q catalogueQuery, archivesOnly bool, fn func(string) error) error {
+	after := ""
+	for {
+		ids, e := catalogueIDPage(ctx, q, after, archivesOnly, subscriptionPageSize)
 		if e != nil {
 			return e
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			if e = rows.Scan(&id); e != nil {
+		for _, id := range ids {
+			if e = ctx.Err(); e != nil {
 				return e
 			}
-			ids = append(ids, id)
+			if e = fn(id); e != nil {
+				return e
+			}
+			after = id
 		}
-		return rows.Err()
-	})
-	if len(ids) > maxSubscriptions {
-		return nil, errBudget
+		if len(ids) < subscriptionPageSize {
+			return nil
+		}
 	}
+}
+
+// Use separate read scopes when the visitor itself needs catalogue access.
+// This also permits a cancelled startup or local listing to stop between pages.
+func visitCatalogueIDs(ctx context.Context, c *catalogue, fn func(string) error) error {
+	after := ""
+	for {
+		var ids []string
+		e := c.read(ctx, func(conn *sql.Conn) error {
+			var e error
+			ids, e = catalogueIDPage(ctx, conn, after, false, subscriptionPageSize)
+			return e
+		})
+		if e != nil {
+			return e
+		}
+		for _, id := range ids {
+			if e = ctx.Err(); e != nil {
+				return e
+			}
+			if e = fn(id); e != nil {
+				return e
+			}
+			after = id
+		}
+		if len(ids) < subscriptionPageSize {
+			return nil
+		}
+	}
+}
+
+// Complete ID collection for callers that explicitly need the full list.
+// Native scheduler traversal uses bounded keyset pages instead.
+func catalogueIDs(ctx context.Context, c *catalogue) ([]string, error) {
+	var ids []string
+	e := c.read(ctx, func(conn *sql.Conn) error {
+		return eachCatalogueID(ctx, conn, false, func(id string) error {
+			ids = append(ids, id)
+			return nil
+		})
+	})
 	return ids, e
 }
+
 func resolveCatalogue(ctx context.Context, c *catalogue, id string) (string, error) {
-	ids, e := catalogueIDs(ctx, c)
+	var found string
+	e := c.read(ctx, func(conn *sql.Conn) error {
+		return eachCatalogueID(ctx, conn, false, func(p string) error {
+			if publicID(p) == id {
+				if found != "" {
+					return errOccupied
+				}
+				found = p
+			}
+			return nil
+		})
+	})
 	if e != nil {
 		return "", e
 	}
-	for _, p := range ids {
-		if publicID(p) == id {
-			return p, nil
-		}
+	if found == "" {
+		return "", errArchiveNotFound
 	}
-	return "", errArchiveNotFound
+	return found, nil
 }
 
 func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *legacyJob) error {
@@ -203,11 +280,8 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 		if e != nil {
 			return e
 		}
-		scanned = true
-		if r.catalogue.version >= 4 {
-			return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_scans WHERE podcast_id=?)`, id).Scan(&scanned)
-		}
-		return nil
+		scanned, e = companionScanComplete(ctx, conn, r.catalogue.version, id)
+		return e
 	}); e != nil {
 		return e
 	}
@@ -278,10 +352,6 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 		return "", e
 	}
 	defer release()
-	ids, e := catalogueIDs(ctx, r.catalogue)
-	if e != nil || len(ids) >= maxSubscriptions {
-		return "", errBudget
-	}
 	var duplicate bool
 	if e = r.catalogue.read(ctx, func(c *sql.Conn) error {
 		return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE source_url=?)`, locator).Scan(&duplicate)
@@ -347,7 +417,7 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 	}
 	e = commitCatalogueFeed(ctx, r.catalogue, id, feedScope{requested: locator, effective: effective, validators: validators}, feed, func(tx *sql.Tx) error {
 		var occupied bool
-		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE source_url=?) OR (SELECT count(*) FROM podcasts)>=?`, locator, maxSubscriptions).Scan(&occupied); e != nil {
+		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE source_url=?)`, locator).Scan(&occupied); e != nil {
 			return e
 		}
 		if occupied {
@@ -408,9 +478,6 @@ func editCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change f
 }
 
 func (s *legacyScheduler) refreshV2(id string, budget *passBudget, expected *legacyJob) bool {
-	if e := s.loadNativeRetries(); e != nil {
-		return false
-	}
 	if s.retryBlocked(id, "feed", s.retryNow()) || !budget.attempt() {
 		return false
 	}
@@ -423,7 +490,7 @@ func (s *legacyScheduler) refreshV2(id string, budget *passBudget, expected *leg
 		slog.Warn("feed refresh incomplete", "reason", failureReason(e), "podcast", publicID(id))
 		delete(s.mediaReady, id)
 		if errors.Is(e, errIdentityCapacity) {
-			if _, proofErr := nextCatalogueJob(ctx, s.app.Roots.catalogue, id); proofErr == nil {
+			if proofErr := catalogueJobAvailable(ctx, s.app.Roots.catalogue, id); proofErr == nil {
 				s.mediaReady[id] = true
 				s.mediaDue = true
 			}
@@ -435,27 +502,22 @@ func (s *legacyScheduler) refreshV2(id string, budget *passBudget, expected *leg
 	}
 	s.app.Heartbeat.Mark(id, time.Now().UTC())
 	s.clearRetry(id, "feed")
-	if !s.retryNow().Before(s.serverRetries[id].next) {
-		s.clearRetry(id, "server")
-	}
+	s.clearRetry(id, "server")
 	return true
 }
 
-// Keep a feed pass's ordered IDs, cursor and budget across scheduler turns.
-// A tick is coalesced while a pass is active, never restarts it mid-scan.
+// Preserve the poll cursor and budget across scheduler turns. A tick is
+// coalesced while a pass is active, never restarting it mid-scan.
 type nativePollPass struct {
-	ids                   []string
-	start, pos, attempted int
-	budget                *passBudget
-	started               time.Time
+	walk      *schedulerWalk
+	attempted int
+	last      string
+	budget    *passBudget
+	started   time.Time
 }
 
 func (s *legacyScheduler) startPollV2() *nativePollPass {
 	r := s.app.Roots
-	if e := s.loadNativeRetries(); e != nil {
-		slog.Warn("retry state unavailable")
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(s.ctx, min(max(s.pollInterval, time.Second), verificationTimeout))
 	s.retryHeldDeletion(ctx)
 	cancel()
@@ -481,102 +543,57 @@ func (s *legacyScheduler) startPollV2() *nativePollPass {
 		s.retryHeldJournal(ctx)
 		cancel()
 	}
-	ids, e := catalogueIDs(s.ctx, r.catalogue)
+	walk, e := newSchedulerWalk(s.ctx, r.catalogue, s.nativePollAfter)
 	if e != nil {
 		slog.Warn("catalogue unavailable")
 		return nil
 	}
-	if len(ids) == 0 {
-		clear(s.mediaReady)
-		clear(s.mediaRetries)
-		clear(s.retries)
-		clear(s.coverRetries)
-		clear(s.serverRetries)
-		clear(s.mediaAfter)
-		s.mu.Lock()
-		clear(s.mediaState)
-		s.mu.Unlock()
-		s.app.Heartbeat.Retain(map[string]struct{}{})
+	if walk.done {
 		return nil
 	}
-	keep := map[string]struct{}{}
-	for _, id := range ids {
-		keep[id] = struct{}{}
-	}
-	s.app.Heartbeat.Retain(keep)
-	for id := range s.mediaReady {
-		if _, ok := keep[id]; !ok {
-			delete(s.mediaReady, id)
-		}
-	}
-	for _, states := range []map[string]retryState{s.retries, s.mediaRetries, s.coverRetries, s.serverRetries} {
-		for id := range states {
-			if _, ok := keep[id]; !ok {
-				delete(states, id)
-			}
-		}
-	}
-	for id := range s.mediaAfter {
-		if _, ok := keep[id]; !ok {
-			delete(s.mediaAfter, id)
-		}
-	}
-	s.mu.Lock()
-	for id := range s.mediaState {
-		if _, ok := keep[id]; !ok {
-			delete(s.mediaState, id)
-		}
-	}
-	s.mu.Unlock()
-	start := s.cursor % len(ids)
-	ids = append(append([]string(nil), ids[start:]...), ids[:start]...)
-	return &nativePollPass{ids: ids, start: start, budget: newPassBudget(anchorDir(r.media)), started: time.Now()}
+	return &nativePollPass{walk: walk, budget: newPassBudget(anchorDir(r.media)), started: time.Now()}
 }
 
-// At most one feed request per turn, including failed requests. Skipped
-// entries advance the cursor too, so the next pass resumes at the real
-// boundary even if many entries are paused or backed off.
+// A turn visits at most one catalogue entry, including local reconciliation
+// of paused and backed-off entries. The key cursor is the actual last visited
+// subscription, independent of additions and removals elsewhere in the registry.
 func (s *legacyScheduler) stepPollV2(p *nativePollPass) bool {
 	r := s.app.Roots
-	for p.pos < len(p.ids) && p.attempted < 25 {
-		if s.ctx.Err() != nil || r.catalogue.recoveryRequired() {
-			return true
-		}
-		id := p.ids[p.pos]
-		p.pos++
-		s.cursor = (p.start + p.pos) % len(p.ids)
-		m, e := loadCatalogueMeta(s.ctx, r.catalogue, id)
-		if e != nil || m.Deleting {
-			delete(s.mediaReady, id)
-			continue
-		}
-		// Local ownership evidence is independent of permission to poll the
-		// publisher. A paused/retired or backed-off subscription still needs
-		// reconciliation after a physical namespace obstruction disappears.
-		backedOff := s.retryBlocked(id, "feed", s.retryNow())
-		if m.Paused || backedOff {
-			if m.Paused {
-				delete(s.mediaReady, id)
-			}
-			if unlock, ok := tryLockPodcast(id); ok {
-				ctx, cancel := context.WithTimeout(s.ctx, verificationTimeout)
-				e = inventoryPodcastClaims(ctx, r, id)
-				cancel()
-				unlock()
-				if e != nil {
-					slog.Warn("local inventory incomplete", "reason", failureReason(e), "podcast", publicID(id))
-				}
-			}
-			return p.pos == len(p.ids) || p.attempted == 25
-		}
-		p.attempted++
-		if s.refreshV2(id, p.budget, nil) {
-			s.clearRetry(id, "feed")
-			s.mediaReady[id] = true
-		}
-		return p.pos == len(p.ids) || p.attempted == 25
+	if p.attempted >= 25 || s.ctx.Err() != nil || r.catalogue.recoveryRequired() {
+		return true
 	}
-	return true
+	id, e := p.walk.next(s.ctx, r.catalogue)
+	if e != nil {
+		return true
+	}
+	p.last, s.nativePollAfter = id, id
+	m, e := loadCatalogueMeta(s.ctx, r.catalogue, id)
+	if e != nil || m.Deleting {
+		delete(s.mediaReady, id)
+		return p.walk.exhausted()
+	}
+	// Local ownership evidence is independent of permission to poll the publisher.
+	backedOff := s.retryBlocked(id, "feed", s.retryNow())
+	if m.Paused || backedOff {
+		if m.Paused {
+			delete(s.mediaReady, id)
+		}
+		if unlock, ok := tryLockPodcast(id); ok {
+			ctx, cancel := context.WithTimeout(s.ctx, verificationTimeout)
+			e = inventoryPodcastClaims(ctx, r, id)
+			cancel()
+			unlock()
+			if e != nil {
+				slog.Warn("local inventory incomplete", "reason", failureReason(e), "podcast", publicID(id))
+			}
+		}
+		return p.walk.exhausted()
+	}
+	p.attempted++
+	if s.refreshV2(id, p.budget, nil) {
+		s.mediaReady[id] = true
+	}
+	return p.walk.exhausted() || p.attempted == 25
 }
 
 func (s *legacyScheduler) pollV2() {
@@ -661,8 +678,8 @@ func (s *legacyScheduler) hasQueued() bool {
 // A failed episode advances the ordinal cursor and backs off its podcast;
 // it cannot permanently block newer eligible episodes. The next pass wraps.
 type nativeMediaPass struct {
-	ids                                            []string
-	pos                                            int
+	walk                                           *schedulerWalk
+	first                                          bool
 	progress                                       bool
 	blocked, coverDone, inventoried, companionDone map[string]bool
 	budget                                         *passBudget
@@ -673,15 +690,11 @@ func (s *legacyScheduler) startMediaV2(budget *passBudget) *nativeMediaPass {
 	if r == nil || r.catalogue.recoveryRequired() || len(s.mediaReady) == 0 {
 		return nil
 	}
-	ids, e := catalogueIDs(s.ctx, r.catalogue)
-	if e != nil || len(ids) == 0 {
+	walk, e := newSchedulerWalk(s.ctx, r.catalogue, s.nativeMediaAfter)
+	if e != nil || walk.done {
 		return nil
 	}
-	i := s.mediaRound % len(ids)
-	ids = append(append([]string(nil), ids[i:]...), ids[:i]...)
-	// Rotate each pass even when resource pressure prevents any success.
-	s.mediaRound = (i + 1) % len(ids)
-	return &nativeMediaPass{ids: ids, budget: budget, blocked: map[string]bool{}, coverDone: map[string]bool{}, inventoried: map[string]bool{}, companionDone: map[string]bool{}}
+	return &nativeMediaPass{walk: walk, first: true, budget: budget, blocked: map[string]bool{}, coverDone: map[string]bool{}, inventoried: map[string]bool{}, companionDone: map[string]bool{}}
 }
 
 // One ready podcast per turn, keeping the same pass budget and round state
@@ -689,20 +702,27 @@ func (s *legacyScheduler) startMediaV2(budget *passBudget) *nativeMediaPass {
 func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 	r := s.app.Roots
 	for {
-		if s.ctx.Err() != nil || r.catalogue.recoveryRequired() {
+		if s.ctx.Err() != nil || r.catalogue.recoveryRequired() || len(s.mediaReady) == 0 {
 			return true
 		}
-		if p.pos == len(p.ids) {
+		id, e := p.walk.next(s.ctx, r.catalogue)
+		if errors.Is(e, sql.ErrNoRows) {
 			if !p.progress {
 				return true
 			}
-			p.pos = 0
+			p.walk.reset()
 			p.progress = false
-		}
-		id := p.ids[p.pos]
-		p.pos++
-		if p.blocked[id] || !s.mediaReady[id] {
 			continue
+		}
+		if e != nil {
+			return true
+		}
+		if p.first {
+			s.nativeMediaAfter = id
+			p.first = false
+		}
+		if p.blocked[id] || !s.mediaReady[id] {
+			return false
 		}
 		m, e := loadCatalogueMeta(s.ctx, r.catalogue, id)
 		if e != nil {
@@ -739,7 +759,7 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 			return false
 		}
 		// Avoid reserving worst-case disk space when there is no eligible episode.
-		_, e = nextCatalogueJob(s.ctx, r.catalogue, id)
+		e = catalogueJobAvailable(s.ctx, r.catalogue, id)
 		if errors.Is(e, sql.ErrNoRows) {
 			s.clearRetry(id, "media")
 			delete(s.mediaAfter, id)
@@ -839,6 +859,8 @@ func catalogueFolder(ctx context.Context, c *catalogue, id string) (string, erro
 	return folder, e
 }
 func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	var owned bool
 	var hash string
 	var size int64

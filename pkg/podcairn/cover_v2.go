@@ -59,6 +59,8 @@ func currentArtwork(ctx context.Context, q catalogueQuery, id string, expected f
 }
 
 func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClient, id string, budget *passBudget) (done bool, result error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	if r.catalogue.version >= 4 {
 		if e := finishArtwork(ctx, r, id, nil); e != nil {
 			return false, e

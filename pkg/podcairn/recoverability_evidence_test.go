@@ -138,7 +138,7 @@ func TestUpgradeResolvedEmptyAcquisition(t *testing.T) {
 }
 
 func TestCapacityNeutralIdentitySnapshot(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), compactIdentityLimitKey{}, maxCompactIdentities)
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	a := sampleItem("synthetic-resolves", "Original title", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a")
@@ -341,7 +341,7 @@ func TestUpgradeResolvedApprovedDeletion(t *testing.T) {
 }
 
 func TestFullIdentityCapacityKnownWork(t *testing.T) {
-	ctx := context.Background()
+	ctx := context.WithValue(context.Background(), compactIdentityLimitKey{}, maxCompactIdentities)
 	r, config, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 4)
 	item := func(i int) RSSItem {

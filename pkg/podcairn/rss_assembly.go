@@ -74,3 +74,25 @@ func (d *rssDelivery) interruptAssembly(ctx context.Context, podcast string) {
 	case <-timer.C:
 	}
 }
+
+// Remember a proven expensive small archive across requests. Eviction only
+// loses a performance hint; it never waives a proof or grants access.
+func (d *rssDelivery) noteLongFeed(podcast string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.longHints.put(podcast, true)
+}
+func (d *rssDelivery) prefersLongFeed(podcast string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v, _ := d.longHints.get(podcast)
+	return v
+}
+
+// A complete ordinary response is positive evidence that the old hint is
+// no longer needed. Long-path success alone is not evidence of short cost.
+func (d *rssDelivery) clearLongFeedHint(podcast string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.longHints.remove(podcast)
+}

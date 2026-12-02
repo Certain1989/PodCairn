@@ -98,17 +98,18 @@ const contentNS = "http://purl.org/rss/1.0/modules/content/"
 const itunesNS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 
 type RSSChannel struct {
-	Title          string    `xml:"title"`
-	Link           string    `xml:"link"`
-	Description    string    `xml:"description"`
-	ContentEncoded string    `xml:"-" json:",omitempty"`
-	ITunesSummary  string    `xml:"-" json:",omitempty"`
-	Language       string    `xml:"language"`
-	LastBuildDate  string    `xml:"lastBuildDate"`
-	Image          RSSImage  `xml:"-"`
-	ITunesAuthor   string    `xml:"-"`
-	ITunesImage    string    `xml:"-"`
-	Items          []RSSItem `xml:"-"`
+	PublisherMetadata string    `xml:"-" json:",omitempty"`
+	Title             string    `xml:"title"`
+	Link              string    `xml:"link"`
+	Description       string    `xml:"description"`
+	ContentEncoded    string    `xml:"-" json:",omitempty"`
+	ITunesSummary     string    `xml:"-" json:",omitempty"`
+	Language          string    `xml:"language"`
+	LastBuildDate     string    `xml:"lastBuildDate"`
+	Image             RSSImage  `xml:"-"`
+	ITunesAuthor      string    `xml:"-"`
+	ITunesImage       string    `xml:"-"`
+	Items             []RSSItem `xml:"-"`
 }
 
 // RSS publishers normally escape HTML or put it in CDATA, but some supply
@@ -133,6 +134,7 @@ func decodePublisherNote(d *xml.Decoder, start *xml.StartElement, dst *string) e
 
 // UnmarshalXML handles the itunes:image vs image namespace conflict.
 func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	var metadata []publisherElement
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -156,17 +158,33 @@ func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 					return err
 				}
 				ch.ITunesAuthor = s
+				metadata = append(metadata, publisherElement{Name: t.Name, Parts: []publisherPart{{Text: s}}})
 			case t.Name.Local == "image" && t.Name.Space == "":
-				if err := d.DecodeElement(&ch.Image, &t); err != nil {
-					return err
+				// The URL is the acquisition declaration; the entire
+				// standard image element is also private publisher evidence.
+				el, e := readPublisherElement(d, t, 1)
+				if e != nil {
+					return e
 				}
-			case t.Name.Local == "item":
+				metadata = append(metadata, el)
+				for _, part := range el.Parts {
+					if part.Element != nil && part.Element.Name == (xml.Name{Local: "url"}) {
+						// Attributes are retained in the private element, but do
+						// not change the standard acquisition URL text.
+						url := *part.Element
+						url.Attr = nil
+						if value, ok := publisherLiteral(url); ok {
+							ch.Image.URL = value
+						}
+					}
+				}
+			case t.Name.Space == "" && t.Name.Local == "item":
 				var item RSSItem
 				if err := d.DecodeElement(&item, &t); err != nil {
 					return err
 				}
 				ch.Items = append(ch.Items, item)
-			case t.Name.Local == "title":
+			case t.Name.Space == "" && t.Name.Local == "title":
 				if err := d.DecodeElement(&ch.Title, &t); err != nil {
 					return err
 				}
@@ -174,6 +192,7 @@ func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 				if err := d.DecodeElement(&ch.Link, &t); err != nil {
 					return err
 				}
+				metadata = append(metadata, publisherElement{Name: t.Name, Parts: []publisherPart{{Text: ch.Link}}})
 			case t.Name.Space == contentNS && t.Name.Local == "encoded":
 				if err := decodePublisherNote(d, &t, &ch.ContentEncoded); err != nil {
 					return err
@@ -182,25 +201,30 @@ func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 				if err := decodePublisherNote(d, &t, &ch.ITunesSummary); err != nil {
 					return err
 				}
-			case t.Name.Local == "description":
+			case t.Name.Space == "" && t.Name.Local == "description":
 				if err := decodePublisherNote(d, &t, &ch.Description); err != nil {
 					return err
 				}
-			case t.Name.Local == "language":
+			case t.Name.Space == "" && t.Name.Local == "language":
 				if err := d.DecodeElement(&ch.Language, &t); err != nil {
 					return err
 				}
-			case t.Name.Local == "lastBuildDate":
+				metadata = append(metadata, publisherElement{Name: t.Name, Parts: []publisherPart{{Text: ch.Language}}})
+			case t.Name.Space == "" && t.Name.Local == "lastBuildDate":
 				if err := d.DecodeElement(&ch.LastBuildDate, &t); err != nil {
 					return err
 				}
 			default:
-				if err := d.Skip(); err != nil {
-					return err
+				el, e := readPublisherElement(d, t, 1)
+				if e != nil {
+					return e
 				}
+				metadata = append(metadata, el)
 			}
 		case xml.EndElement:
-			return nil
+			var e error
+			ch.PublisherMetadata, e = publisherMetadataJSON(metadata)
+			return e
 		}
 	}
 }
@@ -214,6 +238,7 @@ type RSSITunesImage struct {
 }
 
 type RSSItem struct {
+	PublisherMetadata        string         `xml:"-" json:",omitempty"`
 	AlternateJSON            string         `xml:"-" json:",omitempty"`
 	AlternateOverflow        bool           `xml:"-" json:",omitempty"`
 	CompanionOverflow        bool           `xml:"-" json:",omitempty"`
@@ -244,12 +269,20 @@ var errAmbiguousEnclosure = errors.New("conflicting RSS enclosures")
 
 func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	var seen bool
+	var metadata []publisherElement
 	var companions []companionDeclaration
-	companionSeen := make(map[companionDeclaration]struct{})
+	companionSeen := make(map[companionDeclaration]int)
 	omitted := make(map[string]bool)
 	var omittedList []string
 	addCompanion := func(v companionDeclaration) {
-		if _, exists := companionSeen[v]; exists {
+		// A relationship is not a second transport identity. Contradictory
+		// descriptions of one declaration cannot assert a caption role.
+		key := v
+		key.Relation = ""
+		if i, exists := companionSeen[key]; exists {
+			if companions[i].Relation != v.Relation {
+				companions[i].Relation = ""
+			}
 			return
 		}
 		if len(companions) >= maxEpisodeCompanionDeclarations {
@@ -265,7 +298,7 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 			}
 			return
 		}
-		companionSeen[v] = struct{}{}
+		companionSeen[key] = len(companions)
 		companions = append(companions, v)
 	}
 	var alternates []RSSEnclosure
@@ -330,8 +363,12 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 			case t.Name.Space == podcastNamespace && (t.Name.Local == "chapters" || t.Name.Local == "transcript"):
 				var v companionDeclaration
 				v.Kind = t.Name.Local
+				preserve, relationSeen := false, false
 				for _, a := range t.Attr {
 					if a.Name.Space != "" {
+						if a.Name.Space != "xmlns" {
+							preserve = true
+						}
 						continue
 					}
 					switch a.Name.Local {
@@ -341,6 +378,16 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 						v.MIME = a.Value
 					case "language":
 						v.Language = a.Value
+					case "rel":
+						if v.Kind == "transcript" && !relationSeen && a.Value == "captions" {
+							v.Relation = a.Value
+						} else {
+							v.Relation = ""
+						}
+						relationSeen = true
+						preserve = true
+					default:
+						preserve = true
 					}
 				}
 				if len(v.URL) > maxLocatorBytes || len(v.MIME) > 128 || len(v.Language) > 64 {
@@ -349,15 +396,22 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				} else {
 					addCompanion(v)
 				}
-				if err := d.Skip(); err != nil {
-					return err
+				el, e := readPublisherElement(d, t, 1)
+				if e != nil {
+					return e
+				}
+				for _, part := range el.Parts {
+					preserve = preserve || part.Element != nil || strings.TrimSpace(part.Text) != ""
+				}
+				if preserve {
+					metadata = append(metadata, el)
 				}
 				continue
 			case t.Name.Space == itunesNS && t.Name.Local == "duration":
 				dst = &item.ITunesDuration
 			case t.Name.Space == itunesNS && t.Name.Local == "image":
 				dst = &item.ITunesImage
-			case t.Name.Local == "title":
+			case t.Name.Space == "" && t.Name.Local == "title":
 				dst = &item.Title
 			case t.Name.Space == contentNS && t.Name.Local == "encoded":
 				if e := decodePublisherNote(d, &t, &item.ContentEncoded); e != nil {
@@ -369,25 +423,35 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 					return e
 				}
 				continue
-			case t.Name.Local == "description":
+			case t.Name.Space == "" && t.Name.Local == "description":
 				if e := decodePublisherNote(d, &t, &item.Description); e != nil {
 					return e
 				}
 				continue
-			case t.Name.Local == "guid":
+			case t.Name.Space == "" && t.Name.Local == "guid":
 				dst = &item.GUID
-			case t.Name.Local == "pubDate":
+			case t.Name.Space == "" && t.Name.Local == "pubDate":
 				dst = &item.PubDate
 			default:
-				if err := d.Skip(); err != nil {
-					return err
+				el, e := readPublisherElement(d, t, 1)
+				if e != nil {
+					return e
 				}
+				metadata = append(metadata, el)
 				continue
 			}
 			if err := d.DecodeElement(dst, &t); err != nil {
 				return err
 			}
+			if t.Name.Space == itunesNS && t.Name.Local == "duration" {
+				metadata = append(metadata, publisherElement{Name: t.Name, Parts: []publisherPart{{Text: item.ITunesDuration}}})
+			}
 		case xml.EndElement:
+			var e error
+			item.PublisherMetadata, e = publisherMetadataJSON(metadata)
+			if e != nil {
+				return e
+			}
 			if len(alternates) > 0 {
 				b, e := json.Marshal(alternates)
 				if e != nil {

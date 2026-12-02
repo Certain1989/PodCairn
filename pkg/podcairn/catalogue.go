@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -60,7 +61,16 @@ var catalogueMigrationV12 string
 //go:embed catalogue_v13.sql
 var catalogueMigrationV13 string
 
-const catalogueVersion = 13
+//go:embed catalogue_v14.sql
+var catalogueMigrationV14 string
+
+//go:embed catalogue_v15.sql
+var catalogueMigrationV15 string
+
+//go:embed catalogue_v16.sql
+var catalogueMigrationV16 string
+
+const catalogueVersion = 16
 
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
@@ -73,7 +83,11 @@ var (
 // the caller must reopen and reconcile actual durable state before mutation.
 // No callback may hold a transaction across network or filesystem work.
 type catalogue struct {
-	mu           sync.Mutex
+	mu sync.Mutex
+	// A live export retains its token. A new non-zero-sized allocation
+	// after a potentially relevant commit cannot equal a retained older token.
+	opmlEpoch    *byte // guarded by mu
+	opmlCaptures atomic.Int64
 	db           *sql.DB
 	dir          *os.File // borrowed from the writer's retained root
 	file         *os.File // retain the exact opened catalogue inode
@@ -282,6 +296,15 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 		if err == nil && version >= 13 {
 			_, err = tx.ExecContext(ctx, catalogueMigrationV13)
 		}
+		if err == nil && version >= 14 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV14)
+		}
+		if err == nil && version >= 15 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV15)
+		}
+		if err == nil && version >= 16 {
+			_, err = tx.ExecContext(ctx, catalogueMigrationV16)
+		}
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
 		}
@@ -320,7 +343,26 @@ func (c *catalogue) Close() error {
 // the worker to yield after a bounded interval.
 type schedulerCatalogueContext struct{}
 
+// Scoped deletion and admitted export work can queue for the existing mutex
+// without occupying the poll coordinator. Use normal mutex waiter admission
+// instead of competing indefinitely with foreground TryLock calls. This
+// never extends ordinary scheduler or management wait budgets.
+type catalogueQueuedContext struct{}
+
 func (c *catalogue) lockFor(ctx context.Context) bool {
+	if ctx.Value(catalogueQueuedContext{}) == true {
+		if ctx.Err() != nil {
+			return false
+		}
+		c.mu.Lock()
+		// Waiting is confined to separately admitted work. On cancellation, wait
+		// for the current catalogue holder to exit, then do no further work.
+		if ctx.Err() != nil {
+			c.mu.Unlock()
+			return false
+		}
+		return true
+	}
 	if c.mu.TryLock() {
 		return true
 	}
@@ -441,6 +483,13 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 			result = errCatalogueUncertain
 		}
 	}()
+	// Observe the actual statements prepared on this checked physical
+	// connection, including trigger/FK actions, rather than relying on each
+	// caller to correctly declare its write scope. Unknown changes invalidate.
+	var changed func() bool
+	if c.opmlCaptures.Load() != 0 {
+		changed = observeOPMLWrites(conn, c.version)
+	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return errCatalogue
@@ -464,6 +513,9 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 		c.poison()
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		return errCatalogueUncertain
+	}
+	if changed == nil || changed() {
+		c.opmlEpoch = new(byte)
 	}
 	return nil
 }
@@ -543,6 +595,12 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 	}
 	if version >= 11 {
 		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_representation_mimes m JOIN companion_assets a ON a.asset_id=m.asset_id WHERE a.kind!='transcript' OR a.state!='retained')`, `SELECT EXISTS(SELECT 1 FROM companion_intent_mimes m JOIN companion_file_intents i ON i.podcast_id=m.podcast_id JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.kind!='transcript')`)
+	}
+	if version >= 15 {
+		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_caption_declarations c JOIN companion_declarations d ON d.declaration_id=c.declaration_id WHERE d.kind!='transcript')`)
+	}
+	if version >= 16 {
+		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM show_artwork_roles r JOIN podcasts p ON p.podcast_id=r.podcast_id LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id WHERE r.source_generation>p.source_generation OR r.last_generation>p.generation OR (r.declaration_id IS NOT NULL AND (d.podcast_id!=r.podcast_id OR d.kind!='artwork' OR d.episode_id IS NOT NULL OR d.parent_id IS NOT NULL)))`, `SELECT EXISTS(SELECT 1 FROM show_artwork_roles GROUP BY podcast_id HAVING count(DISTINCT role)!=2 OR max(CASE WHEN role='rss' THEN last_generation END)!=max(CASE WHEN role='itunes' THEN last_generation END))`)
 	}
 	for _, query := range checks {
 		var bad bool
@@ -663,6 +721,21 @@ func buildExpectedSchemaDigest(ctx context.Context, version int) (string, error)
 	}
 	if version >= 13 {
 		if _, err = db.ExecContext(ctx, catalogueMigrationV13); err != nil {
+			return "", errCatalogue
+		}
+	}
+	if version >= 14 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV14); err != nil {
+			return "", errCatalogue
+		}
+	}
+	if version >= 15 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV15); err != nil {
+			return "", errCatalogue
+		}
+	}
+	if version >= 16 {
+		if _, err = db.ExecContext(ctx, catalogueMigrationV16); err != nil {
 			return "", errCatalogue
 		}
 	}

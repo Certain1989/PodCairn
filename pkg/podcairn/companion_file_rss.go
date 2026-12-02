@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -16,18 +17,17 @@ import (
 
 // A streaming presentation proof is deliberately narrower than retention.
 // A bounded overlap covers known sensitive values and the fixed policy tokens.
-// URLs and percent escapes require whole-token analysis and remain private on
-// this large plain-text path. Check decoded text, never just encoded bytes.
+// URLs and percent escapes require whole-token analysis. Check decoded
+// text, never just encoded bytes, with complete-token windows.
 func largePlainTextPolicy(ctx context.Context, meta *PodcastMeta) (int, func([]byte) bool, error) {
 	if meta.retentionOnly || !meta.metadataClassified || !meta.descriptiveMetadata {
 		return 0, nil, errMediaHeld
 	}
 	overlap := 64
-	for _, s := range meta.privateMetadata {
-		if len(s) > 64<<10 {
-			return 0, nil, errMediaHeld
-		}
-		overlap = max(overlap, 4*len(s)+64)
+	if n := metadataLongestSecret(meta); n > 64<<10 {
+		return 0, nil, errMediaHeld
+	} else {
+		overlap = max(overlap, 16*n+64)
 	}
 	// UTF-16 and single-byte conversion emit at most three UTF-8 bytes per
 	// input byte. This bound also covers the ordinary UTF-8 scan windows.
@@ -35,7 +35,7 @@ func largePlainTextPolicy(ctx context.Context, meta *PodcastMeta) (int, func([]b
 	p := passthroughMetadata{ctx: ctx, meta: meta}
 	return overlap, func(data []byte) bool {
 		s := string(data)
-		return !strings.Contains(s, "%") && !strings.Contains(s, "://") && p.notesBounded(s, window)
+		return p.notesBounded(s, window)
 	}, nil
 }
 
@@ -44,21 +44,66 @@ func qualifyLargePlainText(ctx context.Context, f *intentFile, meta *PodcastMeta
 	if e != nil {
 		return e
 	}
-	return scanCompanionText(ctx, f, overlap, check)
+	w := transcriptWindowWriter{ctx: ctx, overlap: overlap, check: check, tokenAware: true}
+	if _, e = io.Copy(&w, backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)}); e != nil {
+		return e
+	}
+	return w.finish()
 }
 
 // walkEncodedTranscript emits complete UTF-8 codepoints in bounded chunks.
 // Keep only the proof overlap and send each fresh decoded byte once to a
 // staged presentation. Do not turn a cancelled proof into negative evidence.
 type transcriptWindowWriter struct {
-	ctx     context.Context
-	overlap int
-	check   func([]byte) bool
-	dst     io.Writer
-	tail    []byte
+	ctx        context.Context
+	overlap    int
+	check      func([]byte) bool
+	dst        io.Writer
+	tail       []byte
+	pending    []byte
+	tokenAware bool
 }
 
+// Split at ASCII whitespace (the URL grammar uses the same separators).
+// A token that exceeds one working chunk cannot be qualified by a partial
+// URL match; retain the original privately instead. Overlap starts at a
+// complete token and covers encoded known secrets spanning multiple words.
+func transcriptSpace(b byte) bool { return b == ' ' || b == '\t' || b == '\r' || b == '\n' }
 func (w *transcriptWindowWriter) Write(data []byte) (int, error) {
+	if !w.tokenAware {
+		return w.writeWindow(data)
+	}
+	const chunk = 64 << 10
+	n := len(data)
+	for len(data) > 0 {
+		k := min(len(data), chunk-len(w.pending))
+		w.pending = append(w.pending, data[:k]...)
+		data = data[k:]
+		if len(w.pending) == chunk {
+			cut := len(w.pending)
+			for cut > 0 && !transcriptSpace(w.pending[cut-1]) {
+				cut--
+			}
+			if cut == 0 {
+				return 0, errMediaHeld
+			}
+			if _, e := w.writeWindow(w.pending[:cut]); e != nil {
+				return 0, e
+			}
+			w.pending = append(w.pending[:0], w.pending[cut:]...)
+		}
+	}
+	return n, nil
+}
+func (w *transcriptWindowWriter) finish() error {
+	if len(w.pending) > 0 {
+		_, e := w.writeWindow(w.pending)
+		w.pending = nil
+		return e
+	}
+	return w.ctx.Err()
+}
+func (w *transcriptWindowWriter) writeWindow(data []byte) (int, error) {
 	n := len(data)
 	window := append(w.tail, data...)
 	allowed := w.check(window)
@@ -78,7 +123,7 @@ func (w *transcriptWindowWriter) Write(data []byte) (int, error) {
 		}
 	}
 	start := max(0, len(window)-w.overlap)
-	for start > 0 && start < len(window) && !utf8.RuneStart(window[start]) {
+	for start > 0 && start < len(window) && (!utf8.RuneStart(window[start]) || w.tokenAware && !transcriptSpace(window[start-1])) {
 		start--
 	}
 	w.tail = append(window[:0], window[start:]...)
@@ -90,11 +135,13 @@ func qualifyLargeEncodedPlainText(ctx context.Context, v companionFilePresentati
 	if e != nil {
 		return e
 	}
-	input := io.NewSectionReader(v.f.file, int64(v.skip), v.f.size-int64(v.skip))
-	if v.encoding == "utf-8" {
-		return scanCompanionReader(ctx, input, overlap, check, dst)
-	}
-	return walkEncodedTranscript(ctx, input, v.encoding, &transcriptWindowWriter{ctx: ctx, overlap: overlap, check: check, dst: dst})
+	w := transcriptWindowWriter{ctx: ctx, overlap: overlap, check: check, dst: dst, tokenAware: true}
+	return withDecodedTranscript(ctx, v, func(input io.Reader) error {
+		if _, e := io.Copy(&w, input); e != nil {
+			return e
+		}
+		return w.finish()
+	})
 }
 
 type companionFilePresentation struct {
@@ -243,15 +290,19 @@ func (d *rssDelivery) projectLargeJSON(ctx context.Context, v companionFilePrese
 		}
 		count++
 		if v.kind == "chapters" {
-			var ch podcastChapter
-			if json.Unmarshal(raw, &ch) != nil || !validChapterRecord(raw, ch, previous) {
-				return errMediaHeld
+			ch, extensions, e := decodeProjectedChapter(&p, raw, previous)
+			if e != nil {
+				return e
 			}
 			previous = ch.Start
 			if e := projectChapter(ctx, d.roots, &p, v.podcast, v.episode, v.id, v.effective, d.origin+"/archive/"+v.podcast, &ch); e != nil {
 				return e
 			}
-			return enc.Encode(ch)
+			projected, e := encodeChapterProjection(&p, ch, extensions)
+			if e != nil {
+				return e
+			}
+			return enc.Encode(projected)
 		}
 		var seg transcriptSegment
 		if json.Unmarshal(raw, &seg) != nil || !validTranscriptSegment(&p, seg, previous) {
@@ -260,8 +311,14 @@ func (d *rssDelivery) projectLargeJSON(ctx context.Context, v companionFilePrese
 		previous = *seg.Start
 		return enc.Encode(seg)
 	}
+	extensions := map[string]json.RawMessage{}
 	member := func(name string, raw json.RawMessage) error {
 		if !strings.EqualFold(name, "version") {
+			if v.kind == "chapters" {
+				if value := qualifiedChapterExtension(&p, name, raw, true); value != nil {
+					extensions[name] = value
+				}
+			}
 			return nil
 		}
 		if seenVersion || json.Unmarshal(raw, &version) != nil || !p.notes(version) {
@@ -292,6 +349,23 @@ func (d *rssDelivery) projectLargeJSON(ctx context.Context, v companionFilePrese
 	}
 	if e = enc.Encode(version); e != nil {
 		return e
+	}
+	keys := make([]string, 0, len(extensions))
+	for k := range extensions {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		name, e := json.Marshal(k)
+		if e != nil {
+			return e
+		}
+		if _, e = io.WriteString(out, ","+string(name)+":"); e != nil {
+			return e
+		}
+		if e = enc.Encode(extensions[k]); e != nil {
+			return e
+		}
 	}
 	_, e = io.WriteString(out, "}")
 	return e

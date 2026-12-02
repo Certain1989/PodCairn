@@ -16,6 +16,14 @@ func inspectOriginalMP3(ctx context.Context, f *os.File, size int64, meta *Podca
 }
 
 func inspectOriginalMPEG(ctx context.Context, f *os.File, size int64, meta *PodcastMeta, layer int) error {
+	return inspectID3WrappedAudio(ctx, f, size, meta, func(ctx context.Context, f *os.File, start, end int64, offsets map[uint32]bool) (uint64, error) {
+		return scanMPEGAudio(ctx, f, start, end, offsets, layer)
+	})
+}
+
+// The ID3 structure and chapter graph are independent of the framed audio
+// codec. Qualify metadata and the complete framed stream together.
+func inspectID3WrappedAudio(ctx context.Context, f *os.File, size int64, meta *PodcastMeta, scan func(context.Context, *os.File, int64, int64, map[uint32]bool) (uint64, error)) error {
 	start, end, frames, err := inspectMP3Tag(f, size)
 	if err != nil {
 		return err
@@ -94,7 +102,7 @@ func inspectOriginalMPEG(ctx context.Context, f *os.File, size int64, meta *Podc
 		}
 		chapters = append(chapters, c)
 	}
-	duration, e := scanMPEGAudio(ctx, f, start, end, offsets, layer)
+	duration, e := scan(ctx, f, start, end, offsets)
 	if e != nil {
 		return e
 	}

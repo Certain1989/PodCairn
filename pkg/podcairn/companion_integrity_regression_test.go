@@ -196,3 +196,92 @@ func TestFileBackedGIFCompleteFrames(t *testing.T) {
 		})
 	}
 }
+
+// Exercise the actual authenticated delivery cache with same-size damage in
+// each BLOB representation, not just inline notes or an isolated hash helper.
+func TestRSSCachedCompanionBodyIntegrity(t *testing.T) {
+	ctx := context.Background()
+	r, media := companionPendingFixture(t, `<podcast:chapters url="https://example.invalid/chapters.json" type="application/json+chapters"/><podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/><itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.gif"/>`)
+	audio, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	var art bytes.Buffer
+	catMust(t, gif.Encode(&art, image.NewPaletted(image.Rect(0, 0, 8, 8), palette.Plan9), nil))
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/audio.mp3":
+			return syntheticResponse(req, audio, "audio/mpeg"), nil
+		case "/chapters.json":
+			return syntheticResponse(req, []byte(`{"version":"1.2.0","chapters":[{"startTime":0,"title":"Introduction"}]}`), "application/json+chapters"), nil
+		case "/transcript.txt":
+			return syntheticResponse(req, []byte("Ordinary synthetic transcript"), "text/plain"), nil
+		case "/art.gif":
+			return syntheticResponse(req, art.Bytes(), "image/gif"), nil
+		default:
+			t.Fatalf("unexpected synthetic request: %s", req.URL.Path)
+			return nil, nil
+		}
+	})
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+	for range 3 {
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		catMust(t, e)
+		if done {
+			t.Fatal("companion work missing")
+		}
+	}
+	g := newRSSNativeTLS(t, r)
+	g.action(t, "/distribution", "enable", "", 303)
+	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, path, "enable", "", 303)
+	cred := g.action(t, path, "create", "", 200)
+	feed := func() []byte {
+		t.Helper()
+		code, _, b := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+		if code != 200 {
+			t.Fatal("feed", code)
+		}
+		return b
+	}
+	for _, kind := range []string{"chapters", "transcript", "artwork"} {
+		t.Run(kind, func(t *testing.T) {
+			var id string
+			var original []byte
+			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, "SELECT asset_id,body FROM companion_assets WHERE kind=? AND state='retained'", kind).Scan(&id, &original)
+			}))
+			route := "/archive/" + testPodcastID + "/asset/" + id
+			if !bytes.Contains(feed(), []byte(route)) {
+				t.Fatal("positive control missing")
+			}
+			code, _, _ := g.exchange(t, "GET", route, cred, nil, nil)
+			if code != 200 {
+				t.Fatal("asset positive control", code)
+			}
+			change := func(b []byte) {
+				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+					_, e := tx.Exec("UPDATE companion_assets SET body=? WHERE asset_id=?", b, id)
+					return e
+				}))
+			}
+			change(bytes.Repeat([]byte{'x'}, len(original)))
+			if bytes.Contains(feed(), []byte(route)) {
+				t.Fatal("stale cached proof")
+			}
+			code, _, _ = g.exchange(t, "GET", route, cred, nil, nil)
+			if code != 404 {
+				t.Fatal("damaged asset exposed", code)
+			}
+			change(original)
+			if !bytes.Contains(feed(), []byte(route)) {
+				t.Fatal("exact restoration not requalified")
+			}
+		})
+	}
+	g.action(t, path, "revoke", cred.user, 303)
+	code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+	if code == 200 {
+		t.Fatal("revoked grant retains access")
+	}
+}

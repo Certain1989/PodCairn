@@ -48,6 +48,12 @@ func catalogueLogicalTables(version int) []string {
 	if version >= 12 {
 		tables = append(tables, "companion_clone_rebindings")
 	}
+	if version >= 15 {
+		tables = append(tables, "companion_caption_declarations")
+	}
+	if version >= 16 {
+		tables = append(tables, "show_artwork_roles")
+	}
 	return tables
 }
 

@@ -77,6 +77,8 @@ func promotionMatches(ctx context.Context, f *intentFile, v protectedPromotion) 
 }
 
 func promotionQualified(ctx context.Context, r *archiveRoots, v protectedPromotion, f *intentFile) (bool, error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	var meta PodcastMeta
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
 		var e error

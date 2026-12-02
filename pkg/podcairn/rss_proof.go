@@ -122,7 +122,14 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	}
 	copy := *f
 	copy.file = os.NewFile(uintptr(fd), "archive-proof")
+	releaseMetadata, ok := retainMetadataIndex(item.proofMeta)
+	if !ok {
+		copy.close()
+		releaseWorker()
+		return finish(f, false, errRSSProofIncomplete)
+	}
 	go func() {
+		defer releaseMetadata()
 		defer copy.close()
 		defer releaseWorker()
 		work, cancel := context.WithTimeout(d.ctx, 15*time.Minute)
@@ -157,6 +164,11 @@ func archiveProofContext(meta *PodcastMeta) string {
 		flags |= 8
 	}
 	h.Write([]byte{flags})
+	if meta.metadataIndex != nil {
+		add("indexed evidence")
+		add(meta.metadataIndex.digest)
+		return hex.EncodeToString(h.Sum(nil))
+	}
 	secrets := append([]string(nil), meta.privateMetadata...)
 	sort.Strings(secrets)
 	urls := make([]string, 0, len(meta.privateNoteURLs))

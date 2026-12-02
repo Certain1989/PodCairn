@@ -56,6 +56,8 @@ type mp4Track struct {
 	codec            string
 	amrFrames        int
 	amrModes         uint16
+	mpegObject       byte
+	mpegChannels     int
 }
 type mp4Map struct{ first, count uint32 }
 type mp4Time struct{ count, delta uint32 }
@@ -696,6 +698,17 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 		seen[c.kind] = true
 		switch c.kind {
 		case "esds":
+			if object, ok := mp4MPEGObject(c.data); ok {
+				if a.kind != "mp4a" || entryDepth != 16 || entryChannels > 2 || entryRate>>16 != t.scale {
+					return errMediaCodec
+				}
+				t.codec, t.mpegObject, t.mpegChannels = "mpeg3", object, int(entryChannels)
+				t.frameLimit = 1152
+				if object == 0x69 {
+					t.frameLimit = 576
+				}
+				continue
+			}
 			config, ok := mp4AAC(c.data)
 			// ISO sample entries may use the conventional two-channel
 			// placeholder for AAC; the ASC defines the actual channels.
@@ -781,6 +794,44 @@ func (r *aacBits) take(n int) uint32 {
 	return v
 }
 func (r *aacBits) left() int { return len(r.b)*8 - r.pos }
+
+// MPEG audio in an mp4a entry uses the MPEG-1 or MPEG-2 Audio object
+// type, not an AAC AudioSpecificConfig. No external ES references or
+// unqualified extra decoder data are admitted.
+func mp4MPEGObject(b []byte) (byte, bool) {
+	if !mp4Full(b, 0) {
+		return 0, false
+	}
+	es, rest, ok := mp4Descriptor(b[4:], 3)
+	if !ok || len(rest) != 0 || len(es) < 3 || es[2] != 0 {
+		return 0, false
+	}
+	dec, rest, ok := mp4Descriptor(es[3:], 4)
+	if !ok || len(dec) != 13 || dec[0] != 0x6b && dec[0] != 0x69 || dec[1] != 0x15 {
+		return 0, false
+	}
+	sl, tail, ok := mp4Descriptor(rest, 6)
+	if !ok || len(tail) != 0 || !bytes.Equal(sl, []byte{2}) {
+		return 0, false
+	}
+	return dec[0], true
+}
+
+func (t *mp4Track) inspectMPEGAt(f *os.File, offset int64, size, delta uint32, final bool) error {
+	var header [4]byte
+	if size < 4 {
+		return errMediaCodec
+	}
+	if _, e := f.ReadAt(header[:], offset); e != nil {
+		return errBodyRead
+	}
+	samples, version, ok := mpegContainerFrame(header[:], int(size), 3, int(t.scale), t.mpegChannels)
+	if !ok || t.mpegObject == 0x6b && version != 3 || t.mpegObject == 0x69 && version != 2 || delta == 0 || delta > uint32(samples) || !final && delta != uint32(samples) {
+		return errMediaCodec
+	}
+	return nil
+}
+
 func mp4AAC(b []byte) (aacConfiguration, bool) {
 	var config aacConfiguration
 	if !mp4Full(b, 0) {
@@ -1211,6 +1262,8 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 			return errMediaHeld
 		}
 		var index uint32
+		timing := 0
+		var timeIndex uint32
 		mapping := 0
 		for i, offset := range t.chunks {
 			if p.ctx.Err() != nil {
@@ -1235,6 +1288,19 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 				if t.amrFrames > 0 {
 					if e := t.inspectAMRAt(f, int64(end), size); e != nil {
 						return e
+					}
+				}
+				if t.mpegObject != 0 {
+					if timing >= len(t.timings) {
+						return errMediaCodec
+					}
+					if e := t.inspectMPEGAt(f, int64(end), size, t.timings[timing].delta, index+1 == t.count); e != nil {
+						return e
+					}
+					timeIndex++
+					if timeIndex == t.timings[timing].count {
+						timing++
+						timeIndex = 0
 					}
 				}
 				if t.kind == "text" {

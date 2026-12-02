@@ -175,6 +175,12 @@ func (p *mp4Inspector) fragment(f *os.File, b []byte, offset int64) error {
 					return e
 				}
 			}
+			if t.mpegObject != 0 {
+				// Fragment sample clocks describe complete MPEG frames.
+				if e := t.inspectMPEGAt(f, end, size, duration, false); e != nil {
+					return e
+				}
+			}
 			end += int64(size)
 			p.fragmentDuration += uint64(duration)
 		}

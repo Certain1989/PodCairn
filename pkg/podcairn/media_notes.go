@@ -33,7 +33,7 @@ func (p *passthroughMetadata) notesBounded(s string, limit int) bool {
 	if !m.metadataClassified || !m.descriptiveMetadata || !utf8.ValidString(s) || len(s) > limit {
 		return false
 	}
-	for _, form := range decodedForms(s) {
+	for _, form := range noteDecodedForms(s) {
 		if !utf8.ValidString(form) {
 			return false
 		}
@@ -43,13 +43,8 @@ func (p *passthroughMetadata) notesBounded(s string, limit int) bool {
 			}
 		}
 		lower := strings.ToLower(form)
-		for i, secret := range m.privateMetadata {
-			if i%256 == 0 && p.ctx.Err() != nil {
-				return false
-			}
-			if strings.Contains(lower, secret) {
-				return false
-			}
+		if metadataContainsSecret(p.ctx, m, lower) {
+			return false
 		}
 		// Every noteLink match contains the literal :// delimiter. Avoid
 		// two complete regexp scans of already URL-free transcript windows.
@@ -61,7 +56,7 @@ func (p *passthroughMetadata) notesBounded(s string, limit int) bool {
 					return false
 				}
 				host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-				if !strings.Contains(host, ".") || net.ParseIP(host) != nil || strings.HasSuffix(host, ".local") || m.privateNoteURLs[noteURLKey(u)] {
+				if !strings.Contains(host, ".") || net.ParseIP(host) != nil || strings.HasSuffix(host, ".local") || metadataKnownURL(p.ctx, m, noteURLKey(u)) {
 					return false
 				}
 				for _, seg := range strings.Split(u.Path, "/") {
@@ -78,4 +73,48 @@ func (p *passthroughMetadata) notesBounded(s string, limit int) bool {
 		}
 	}
 	return true
+}
+
+// A literal percentage sign in prose must not suppress inspection of valid
+// escapes elsewhere in that prose. Decode valid triplets independently;
+// preserve malformed literal text, and let URL parsing reject malformed URLs.
+func noteDecodedForms(s string) []string {
+	forms := []string{s}
+	hex := func(b byte) (byte, bool) {
+		switch {
+		case b >= '0' && b <= '9':
+			return b - '0', true
+		case b >= 'a' && b <= 'f':
+			return b - 'a' + 10, true
+		case b >= 'A' && b <= 'F':
+			return b - 'A' + 10, true
+		}
+		return 0, false
+	}
+	for range 2 {
+		if !strings.Contains(s, "%") {
+			break
+		}
+		var b strings.Builder
+		b.Grow(len(s))
+		for i := 0; i < len(s); i++ {
+			if s[i] == '%' && i+2 < len(s) {
+				x, xok := hex(s[i+1])
+				y, yok := hex(s[i+2])
+				if xok && yok {
+					b.WriteByte(x<<4 | y)
+					i += 2
+					continue
+				}
+			}
+			b.WriteByte(s[i])
+		}
+		next := b.String()
+		if next == s {
+			break
+		}
+		forms = append(forms, next)
+		s = next
+	}
+	return forms
 }

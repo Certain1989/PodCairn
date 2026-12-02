@@ -320,3 +320,117 @@ func TestRSSLargeEpisodeHistory(t *testing.T) {
 	cred := g.action(t, path, "create", "", 200)
 	readRSSScaleFeed(t, g, cred, maxDirectoryEntries+1, 0, "")
 }
+
+func TestRSSUnlinkedStaging(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f, e := openUnlinkedSpool(r.private)
+	catMust(t, e)
+	s := &rssSpool{ctx: ctx, dir: r.private, file: f}
+	defer s.close()
+	var st unix.Stat_t
+	catMust(t, unix.Fstat(int(f.Fd()), &st))
+	if st.Nlink != 0 || st.Mode&0777 != 0600 || st.Size != 0 {
+		t.Fatal("fallback not unlinked before writing")
+	}
+	block := bytes.Repeat([]byte("synthetic\n"), 1<<17)
+	for s.size <= maxRSSOutputBytes {
+		_, e = s.Write(block)
+		catMust(t, e)
+	}
+	rd, e := s.reader()
+	catMust(t, e)
+	n, e := io.Copy(io.Discard, rd)
+	catMust(t, e)
+	if n != s.size || s.mem.Len() != 0 {
+		t.Fatal("fallback truncated or memory resident")
+	}
+	cancel()
+	if _, e = s.Write(block); e == nil {
+		t.Fatal("cancelled fallback accepted bytes")
+	}
+	s.close()
+	if s.release != nil {
+		t.Fatal("fallback reservation leaked")
+	}
+}
+
+func TestRSSAdaptiveLongAdmission(t *testing.T) {
+	r, _ := rssScaleArchive(t, 1, 1)
+	g := newRSSNativeTLS(t, r)
+	g.action(t, "/distribution", "enable", "", 303)
+	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, path, "enable", "", 303)
+	cred := g.action(t, path, "create", "", 200)
+	g.feed(t, testPodcastID, cred, 1)
+	// Reuse the same advisory hint recorded when an authorized short
+	// assembly exhausts its budget. The count is below every large threshold.
+	g.delivery.noteLongFeed(testPodcastID)
+	_, finish, ok := g.delivery.beginLongAssembly(context.Background(), "synthetic-other", func() {})
+	if !ok {
+		t.Fatal("slot unavailable")
+	}
+	defer finish()
+	code, _, body := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+	if code != 200 || len(body) == 0 || g.delivery.prefersLongFeed(testPodcastID) {
+		t.Fatal("warm ordinary feed blocked by stale hint", code)
+	}
+	finish()
+	g.feed(t, testPodcastID, cred, 1)
+	g.action(t, path, "revoke", cred.user, 303)
+	code, _, _ = g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+	if code != 401 {
+		t.Fatal("hint bypassed revocation", code)
+	}
+}
+
+// Counts are admission hints, not an entitlement to or requirement for the
+// expensive slot. Exercise a complete cold and warm feed on the ordinary path
+// with a different assembly holding that slot, including current-byte proof
+// and grant checks on the fallback path.
+func TestRSSCountSelectedOrdinaryFallback(t *testing.T) {
+	const count = rssLargeEpisodeThreshold + 1
+	r, media := rssScaleArchive(t, count, 1)
+	g := newRSSNativeTLS(t, r)
+	g.action(t, "/distribution", "enable", "", 303)
+	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, path, "enable", "", 303)
+	cred := g.action(t, path, "create", "", 200)
+	feed := "/archive/" + testPodcastID + "/feed.xml"
+	_, finish, ok := g.delivery.beginLongAssembly(context.Background(), "other-synthetic-archive", func() {})
+	if !ok {
+		t.Fatal("rival slot unavailable")
+	}
+	defer finish()
+	var baseline []byte
+	for _, phase := range []string{"cold", "warm"} {
+		code, h, body := g.exchange(t, "GET", feed, cred, nil, nil)
+		var doc rssDocument
+		if code != 200 {
+			t.Fatalf("%s cheap count-selected feed rejected: %d", phase, code)
+		}
+		catMust(t, xml.Unmarshal(body, &doc))
+		if len(doc.Channel.Items) != count || h.Get("Content-Length") != strconv.Itoa(len(body)) {
+			t.Fatal("ordinary fallback sent incomplete history")
+		}
+		if baseline != nil && !bytes.Equal(baseline, body) {
+			t.Fatal("warm fallback changed complete response")
+		}
+		baseline = body
+	}
+	name := filepath.Join(media, "Example", "synthetic-1.mp3")
+	raw, e := os.ReadFile(name)
+	catMust(t, e)
+	damaged := bytes.Clone(raw)
+	damaged[len(damaged)-1] ^= 1
+	catMust(t, os.WriteFile(name, damaged, 0640))
+	g.feed(t, testPodcastID, cred, count-1)
+	catMust(t, os.WriteFile(name, raw, 0640))
+	g.feed(t, testPodcastID, cred, count)
+	g.action(t, path, "revoke", cred.user, 303)
+	code, _, _ := g.exchange(t, "GET", feed, cred, nil, nil)
+	if code != 401 {
+		t.Fatal("ordinary fallback bypassed revocation", code)
+	}
+}

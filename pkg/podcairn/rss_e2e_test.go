@@ -224,19 +224,19 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 		// filesystem work. Keep a bounded test-only completion deadline;
 		// this does not change any scheduler or publication timeout.
 		deadline := time.Now().Add(90 * time.Second)
-		var n, intents, covers int
+		var n, intents, covers, roleCovers int
 		var lastErr error
 		for time.Now().Before(deadline) {
 			e := r.catalogue.read(ctx, func(c *sql.Conn) error {
-				return c.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM episodes WHERE phase='archived'),(SELECT count(*) FROM intents),(SELECT count(*) FROM artwork_evidence)`).Scan(&n, &intents, &covers)
+				return c.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM episodes WHERE phase='archived'),(SELECT count(*) FROM intents),(SELECT count(*) FROM artwork_evidence),(SELECT count(*) FROM companion_assets WHERE kind='artwork' AND episode_id IS NULL AND state='retained')`).Scan(&n, &intents, &covers, &roleCovers)
 			})
 			lastErr = e
-			if e == nil && n == want && intents == 0 && covers == 1 {
+			if e == nil && n == want && intents == 0 && covers == 1 && roleCovers == 1 {
 				return
 			}
 			time.Sleep(25 * time.Millisecond)
 		}
-		t.Fatalf("native scheduler: archived=%d/%d intents=%d covers=%d last read=%v", n, want, intents, covers, lastErr)
+		t.Fatalf("native scheduler: archived=%d/%d intents=%d covers=%d roleCovers=%d last read=%v", n, want, intents, covers, roleCovers, lastErr)
 	}
 	wait(len(fixtures) - 1)
 	ids, e := catalogueIDs(ctx, r.catalogue)
@@ -288,7 +288,7 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	g.action(t, "/distribution", "enable", "", 303)
 	g.action(t, manage, "enable", "", 303)
 	first := g.feed(t, id, cred, len(fixtures))
-	if first.Channel.Title != "Synthetic archive & library" || first.Channel.Image == nil {
+	if first.Channel.Title != "Synthetic archive & library" || first.Channel.Image == nil || first.Channel.ITunesImage != nil {
 		t.Fatal("feed title/image missing")
 	}
 	imageURL, e := url.Parse(first.Channel.Image.URL)

@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"time"
 )
@@ -13,12 +14,15 @@ func rssEncodeValue(enc *xml.Encoder, name string, v any) error {
 
 func beginRSSDocument(enc *xml.Encoder, doc rssDocument) error {
 	root := rssElement("rss")
-	root.Attr = []xml.Attr{{Name: xml.Name{Local: "version"}, Value: doc.Version}, {Name: xml.Name{Local: "xmlns:itunes"}, Value: doc.ITunes}, {Name: xml.Name{Local: "xmlns:podcast"}, Value: doc.PodcastNS}, {Name: xml.Name{Local: "xmlns:content"}, Value: "http://purl.org/rss/1.0/modules/content/"}}
+	root.Attr = []xml.Attr{{Name: xml.Name{Local: "version"}, Value: doc.Version}, {Name: xml.Name{Local: "xmlns:itunes"}, Value: doc.ITunes}, {Name: xml.Name{Local: "xmlns:podcast"}, Value: doc.PodcastNS}, {Name: xml.Name{Local: "xmlns:content"}, Value: "http://purl.org/rss/1.0/modules/content/"}, {Name: xml.Name{Local: "xmlns:psc"}, Value: simpleChaptersNamespace}, {Name: xml.Name{Local: "xmlns:dc"}, Value: dublinCoreNS}}
 	if e := enc.EncodeToken(root); e != nil {
 		return e
 	}
 	if e := enc.EncodeToken(rssElement("channel")); e != nil {
 		return e
+	}
+	if site := publisherWebsite(doc.Channel.PublisherMetadata); site != "" {
+		doc.Channel.Link = site
 	}
 	for _, v := range []struct{ name, value string }{{"title", doc.Channel.Title}, {"link", doc.Channel.Link}, {"description", doc.Channel.Description}, {"itunes:summary", doc.Channel.Summary}, {"content:encoded", doc.Channel.Encoded}, {"itunes:block", doc.Channel.Block}} {
 		if v.value == "" && v.name != "description" {
@@ -28,8 +32,16 @@ func beginRSSDocument(enc *xml.Encoder, doc rssDocument) error {
 			return e
 		}
 	}
+	if e := encodePublisherMetadata(enc, doc.Channel.PublisherMetadata, true); e != nil {
+		return e
+	}
 	if doc.Channel.Image != nil {
-		return rssEncodeValue(enc, "image", doc.Channel.Image)
+		if e := rssEncodeValue(enc, "image", doc.Channel.Image); e != nil {
+			return e
+		}
+	}
+	if doc.Channel.ITunesImage != nil {
+		return rssEncodeValue(enc, "itunes:image", doc.Channel.ITunesImage)
 	}
 	return nil
 }
@@ -69,6 +81,8 @@ func encodeRSSCompanion(ctx context.Context, enc *xml.Encoder, base string, a co
 			tag = "itunes:summary"
 		case "encoded":
 			tag = "content:encoded"
+		case "metadata":
+			return encodePublisherMetadata(enc, p.excerpt, false)
 		}
 		return rssEncodeValue(enc, tag, p.excerpt)
 	case "chapters":
@@ -103,6 +117,23 @@ func (d *rssDelivery) encodeRSSBatch(ctx context.Context, enc *xml.Encoder, podc
 		return beginRSSItem(enc, files[i], base)
 	}
 	end := func() error {
+		if state.inlineChapters {
+			// Keep the genuine inline declaration even when the publisher also
+			// supplied a separate chapter document. Only one JSON reference is
+			// needed; provide the generated local compatibility view if necessary.
+			if !state.chapters {
+				if e := encodeRSSCompanion(ctx, enc, base, state.inlineRef, state.inlineProof, meta); e != nil {
+					return e
+				}
+			}
+			var inline rssSimpleChapters
+			if json.Unmarshal([]byte(state.inlineProof.excerpt), &inline) != nil {
+				return errMediaHeld
+			}
+			if e := rssEncodeValue(enc, "psc:chapters", inline); e != nil {
+				return e
+			}
+		}
 		i++
 		opened = false
 		return enc.EncodeToken(rssElement("item").End())
@@ -128,7 +159,14 @@ func (d *rssDelivery) encodeRSSBatch(ctx context.Context, enc *xml.Encoder, podc
 					return e
 				}
 			}
-			if e := d.emitCompanionRSS(ctx, podcast, base, row.episode, row.ref, &state, meta, contextKey, func(a companionRSSRef, p companionProof) error { return encodeRSSCompanion(ctx, enc, base, a, p, meta) }); e != nil {
+			if e := d.emitCompanionRSS(ctx, podcast, base, row.episode, row.ref, &state, meta, contextKey, func(a companionRSSRef, p companionProof) error {
+				if a.kind == "chapters" && a.role == "inline" {
+					state.inlineRef = a
+					state.inlineProof = p
+					return nil
+				}
+				return encodeRSSCompanion(ctx, enc, base, a, p, meta)
+			}); e != nil {
 				return e
 			}
 		}

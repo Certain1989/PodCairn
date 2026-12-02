@@ -90,3 +90,39 @@ func inlineChapterLocator(base string, body []byte) string {
 	// Do not rebind the same inline bytes to a later redirected feed location.
 	return "inline:" + catalogueDigest([]byte(base+"\x00"+catalogueDigest(body)))
 }
+
+// The original inline timing strings carry publisher semantics independently
+// of the JSON compatibility view. Only the already qualified title, links and
+// local image references are copied into the inline consumer representation.
+type rssSimpleChapters struct {
+	Version  string             `xml:"version,attr,omitempty"`
+	Chapters []rssSimpleChapter `xml:"psc:chapter"`
+}
+type rssSimpleChapter struct {
+	Start string `xml:"start,attr"`
+	Title string `xml:"title,attr,omitempty"`
+	Href  string `xml:"href,attr,omitempty"`
+	Image string `xml:"image,attr,omitempty"`
+}
+
+func projectSimpleChapters(raw []byte, doc podcastChapters, p *passthroughMetadata) (rssSimpleChapters, error) {
+	var source simpleChapterSource
+	var out rssSimpleChapters
+	if json.Unmarshal(raw, &source) != nil || len(source.Chapters) != len(doc.Chapters) {
+		return out, errMediaHeld
+	}
+	if p.notes(source.Version) {
+		out.Version = source.Version
+	}
+	for i, ch := range doc.Chapters {
+		if p.ctx.Err() != nil {
+			return out, p.ctx.Err()
+		}
+		start, ok := simpleChapterTime(source.Chapters[i].Start)
+		if !ok || start != ch.Start {
+			return out, errMediaHeld
+		}
+		out.Chapters = append(out.Chapters, rssSimpleChapter{Start: source.Chapters[i].Start, Title: ch.Title, Href: ch.URL, Image: ch.Image})
+	}
+	return out, nil
+}

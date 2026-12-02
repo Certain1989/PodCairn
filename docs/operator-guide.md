@@ -131,10 +131,10 @@ special-purpose addresses, literal IPs, userinfo and downgrade redirects
 are denied. Deploy independent egress filtering. No proxy environment trust.
 Feed validators are used only for a durably accepted direct resource scope. Redirects strip conditionals; unknown and rotated scopes require full responses.
 
-Bounds: 200 archive directory entries and queued jobs; 25 feed refreshes and
+Bounds: 200 queued jobs (not a lifetime subscription limit); 25 feed refreshes and
 100 total network acquisition attempts per pass; 4 GiB transfer budget; 2 GiB per episode, 6 GiB
 worst-case disk reservation and reserve floor max(2 GiB, 5% capacity). Feed
-10 MiB/10,000 items, OPML 2 MiB/200 feeds, cover 5 MiB/4096 per dimension/16M
+10 MiB/10,000 items, OPML import 2 MiB/200 feeds, cover 5 MiB/4096 per dimension/16M
 pixels, XML depth 64/field 64 KiB/locator 8 KiB,
 metadata 128 KiB, up to 32 regex filters of 1024 bytes each. Management headers
 16 KiB, ordinary form 32 KiB, OPML multipart 2 MiB + 32 KiB; 64 connections,
@@ -142,13 +142,17 @@ metadata 128 KiB, up to 32 regex filters of 1024 bytes each. Management headers
 finite global/client rate limits and 256 client buckets. Hashes are cached only
 for a short bounded interval using process-keyed credential digests. One
 expensive management view and one cover decode may run at a time. Directory
-collision scans are limited to 32,768 entries and are cancellable; oversized
-state is held, never truncated. Metadata temporary writes
+collision scans use bounded pages and are cancellable; incomplete namespace
+evidence is held, never truncated. Metadata temporary writes
 and new archive directories share the disk reservation ledger. Management forms use
 short-lived authenticated session tokens and origin validation.
 
-The scheduler does not overlap passes; manual refresh/import/add queue bounded
-jobs and return status IDs. Pause and settings changes invalidate stale work.
+The scheduler does not overlap passes; native feed and media passes walk the
+subscription registry in bounded keyset pages, and companion discovery yields
+between pages. Durable retry records are looked up on demand. Active scheduling
+and status state still grows with the number of active subscriptions. Manual
+refresh/import/add queue bounded jobs and return status IDs. Pause and settings
+changes invalidate stale work.
 Source rotation explicitly retains the archive; a different subscription
 creates a new archive and pauses the old one. Rotation holds uncorroborated
 old locators, uses generic display/tag labels to avoid old credential leakage,
@@ -197,7 +201,7 @@ not a guarantee against arbitrary unmarked path secrets or publisher text
 that reproduces them. Ordinary numeric non-credential query values do not
 suppress titles. Select **Conservative metadata redaction** on RSS Add for
 sensitive feeds requiring all URL path components to be treated as private;
-this can produce generic names. Unknown or oversized protected contexts
+this can produce generic names. Unknown or unqualifiable protected contexts
 also fall back. Existing paths are not renamed. The choice persists when
 the subscription URL changes. Observed effective media redirect locators are
 retained as private protection history before following them, not as new
@@ -221,8 +225,17 @@ of locator history; private RSS still requires safe generic file qualification.
 If historical index identities are genuinely missing, new unallocated items
 remain visibly unresolved until that evidence is restored; known episodes
 continue.
-The retained locator set has finite count and byte limits; exceeding them
-selects the same conservative mode rather than accumulating unlimited history.
+Complete native locator history is retained without a fixed aggregate count or
+byte ceiling. Large disclosure contexts use a bounded-memory, anonymous private
+disk-backed index. Durable incomplete-history restrictions remain in force;
+a failed qualification cannot authorize disclosure. Rebuilding the reusable
+index takes time and scratch space. The native management overview and OPML
+labels compare just the requested title and author against the complete
+retained evidence without building a reusable index. Overview pages contain
+up to 64 subscriptions and may yield earlier, after a complete archive, to
+preserve the existing response budget. Follow the continuation link to see
+remaining archives. Individual archive details, complete exports and RSS
+still require sufficient time and resources for complete qualification.
 
 Use a read-only media consumer mount with the private subtree independently
 masked. Existing owned filenames are not renamed or retagged.
@@ -238,19 +251,19 @@ of an older normalized baseline, not ordinary acquisition.
 | Format | Inspected variants |
 | --- | --- |
 | MPEG audio | MPEG Layer I/II/III with bounded ID3v2.2/2.3/2.4, chapters and TOCs |
-| Audio-only MP4 | AAC/ALAC, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata; 3GP/3G2 AAC and single-channel AMR/AMR-WB samples in ordinary and self-contained fragmented files |
+| Audio-only MP4 | AAC/ALAC and supported MPEG-1/2 Layer III sample entries, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata; 3GP/3G2 AAC and single-channel AMR/AMR-WB samples in ordinary and self-contained fragmented files |
 | FLAC | Native FLAC, Vorbis comments, pictures and bounded CUESHEET |
 | Ogg | Vorbis/Opus/FLAC, Speex narrowband/wideband/ultrawideband and mono/stereo framing, supported multichannel mappings and sequential same-codec chains |
 | WAV | RIFF, RF64/BW64 PCM, IEEE float, G.711 and IMA/MS ADPCM; Wave64 PCM and float |
-| Raw AAC | ADTS frames |
+| Raw AAC | ADTS frames, including bounded ID3 prefix and metadata; single-program/single-layer LOAS/LATM AAC with supported version-0 configuration |
 | Raw AMR / AMR-WB | Single-channel file storage frames, including ordinary speech modes |
 | AIFF / AIFC | Bounded PCM, float and companded audio representations |
-| CAF | Bounded constant-packet PCM, float and companded audio representations |
+| CAF | Bounded constant-packet PCM, float, companded audio and IMA4 ADPCM with checked packet headers; ALAC with consistent magic cookie and complete variable-packet accounting |
 | AU | Fixed-width PCM, float and G.711 |
 | TTA | Unencrypted TTA1, seek-table and frame CRCs |
 | Audio-only ASF / WMA | Single-stream WMA1/WMA2, fixed-size packets, bounded ordinary metadata, complete media-object extents; no encrypted streams, video or unqualified ASF extensions |
 | WavPack | Self-contained lossless and playable hybrid block streams, encoded-block checksums where present, bounded APEv2 tags; explicit correction companions retained privately, never guessed |
-| Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags |
+| Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC, MPEG Layers I–III, mono/stereo ALAC and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags |
 
 Ordinary inspected embedded JPEG/PNG artwork and publisher notes remain in
 original media, including independently tested ID3v2.3/v2.4 chapter-local
@@ -301,23 +314,30 @@ transcripts, chapter JSON and bounded JPEG/PNG/still WebP originals use ordinary
 SQLite. Acquisition is streamed with a 256 MiB transfer bound and a ten-minute
 request deadline; chapter JSON is parsed one bounded member at a time (10 MiB
 per member, 10,000 entries). The raster dimension/pixel and JPEG derivative
-limits are unchanged. Large qualified plain-text transcripts with these encodings can be delivered as a complete UTF-8 projection, with byte ranges and a representation-specific digest. The projection is staged privately in bounded memory/anonymous temporary storage, with no persistent second copy. The same disclosure policy checks the decoded stream, including sensitive values crossing a processing window. Large JSON transcripts in supported encodings and chapter documents are projected record by record into the same bounded staging mechanism. All qualified segment times, speakers, text and chapter titles/notes/descriptions are retained in the consumer representation, with local chapter-image links; unknown fields remain in the exact private original. A malformed timeline or late unsafe member cannot produce a partial successful response. Qualified SRT and WebVTT subtitles retain complete cue lines in UTF-8, including their line endings and timing syntax (64 KiB maximum line); active markup and unsupported syntax remain private. Qualified HTML/XHTML transcripts receive a bounded visible-text projection, excluding active/hidden elements and all attributes (1 MiB maximum token, 1 million tokens, depth 64). The original markup, formatting and metadata remain in the exact private original. Unsupported or unsafe presentation syntax is not served. The transcript encoding evidence is the publisher declaration, a Unicode BOM, or an explicit compatible HTTP Content-Type charset. Only supported, normalized representation types are recorded; unrelated header parameters are discarded. The feed declaration and original bytes remain unchanged. A changed interpretation of identical bytes is a distinct immutable version; a conflicting charset or changed encoding on a 304 requires a fresh complete response, not reinterpretation of the stored original. Other unlabelled legacy encodings are not guessed. Other large formats remain unqualified rather than
+limits are unchanged. Large qualified plain-text transcripts with these encodings can be delivered as a complete UTF-8 projection, with byte ranges and a representation-specific digest. The projection is staged privately in bounded memory/anonymous temporary storage, with no persistent second copy. The same disclosure policy checks the decoded stream, including sensitive values crossing a processing window. Large JSON transcripts in supported encodings and chapter documents are projected record by record into the same bounded staging mechanism. All qualified segment times, speakers, text and chapter titles/notes/descriptions are retained in the consumer representation, with local chapter-image links, qualified chapter locations and supported descriptive extensions; unknown fields remain in the exact private original. Explicit, unambiguous publisher caption relationships are emitted for the qualified current transcript version, not inferred from its MIME type. A malformed timeline or late unsafe member cannot produce a partial successful response. Qualified SRT and WebVTT subtitles retain complete cue lines in UTF-8, including their line endings, ordered timestamps, supported cue settings and balanced inert markup, including supported WebVTT voice/language/class annotations, internal cue timestamps and region definitions/references (64 KiB maximum line); malformed, active or unsupported syntax remains private. Plain transcript proof checks complete text tokens, decoded percent escapes and ordinary qualified links in bounded overlapping windows. Qualified HTML/XHTML transcripts receive a bounded visible-text projection, excluding active/hidden elements and all attributes (1 MiB maximum token, 1 million tokens, depth 64). The original markup, formatting and metadata remain in the exact private original. Unsupported or unsafe presentation syntax is not served. The transcript encoding evidence is the publisher declaration, a Unicode BOM, or an explicit compatible HTTP Content-Type charset. Only supported, normalized representation types are recorded; unrelated header parameters are discarded. The feed declaration and original bytes remain unchanged. A changed interpretation of identical bytes is a distinct immutable version; a conflicting charset or changed encoding on a 304 requires a fresh complete response, not reinterpretation of the stored original. Other unlabelled legacy encodings are not guessed. Other large formats remain unqualified rather than
 silently dropping content. There are at most 256 explicit chapter/transcript
 declarations per episode. These per-input limits do not impose a lifetime
 companion identity quota. Duplicate chapter/transcript declarations are counted once. RSS selects current companion representations in bounded catalogue pages, not a fixed lifetime reference quota. Ineligible rows and obsolete single-valued notes, chapters and artwork do not inflate the selected presentation. Older qualified candidates remain available as fallback. Response assembly has its own time and storage budgets (see private RSS delivery below); exhaustion fails the whole feed rather than truncating it. Pending
 companion work retries separately
 from audio, including selected episodes not yet published, with backoff and shared upstream throttling; previous declarations remain eligible after withdrawal
-within the same accepted source generation. Retained external declarations are rechecked at most daily while still declared, or earlier on a changed publisher observation, with conditional validators scoped to the unchanged source and direct locator. Corrected content is retained as a new immutable version; exact duplicate bytes within the same episode and representation share storage. Failed refreshes preserve the last original, and private RSS selects the current qualified version with historical fallback. Withdrawn originals are not periodically re-fetched. Distinct declarations omitted by the per-episode limit are tracked by bounded private fingerprints. A subsequent corroborated observation of the exact declaration in the same source scope resolves its witness; withdrawal or unrelated observations do not. Unknown legacy or exhausted evidence stays incomplete, and resolution does not relax confidentiality restrictions. Retained companion originals also prevent empty-only subscription removal. Incomplete material is visible in
+within the same accepted source generation. Retained external declarations are rechecked at most daily while still declared, or earlier on a changed publisher observation, with conditional validators scoped to the unchanged source and direct locator. Corrected content is retained as a new immutable version; exact duplicate bytes within the same episode and representation share storage. Failed refreshes preserve the last original, and private RSS selects the current qualified version with historical fallback. Withdrawn originals are not periodically re-fetched. Distinct declarations omitted by the per-episode limit are tracked by bounded private fingerprints (up to 4,096 per observation, with no accumulated witness-count ceiling). A subsequent corroborated observation of the exact declaration in the same source scope resolves its witness; withdrawal or unrelated observations do not. Unknown legacy or per-observation exhausted evidence stays incomplete, and resolution does not relax confidentiality restrictions. Retained companion originals also prevent empty-only subscription removal. Incomplete material is visible in
 integrity status.
 Recognizable external chapter JSON is retained with explicitly declared chapter
 images even if its timeline cannot be qualified for delivery. Mixed XML markup
 in publisher notes is retained rather than dropping nested text.
 The original remains private; eligible RSS grants receive qualified local asset
-links, safe plain-text notes (including bounded HTML-to-text presentation),
-qualified JSON transcripts, bounded HTML-to-text transcripts, bounded UTF-8 derivatives of supported encoded transcripts and subtitles, and bounded JPEG derivatives of JPEG, PNG or GIF
-artwork (first image for GIF; original retained). Structurally inspected still WebP originals, including large file-backed images, are retained privately; no WebP derivative or raw serving is provided. Long feed previews
-link to the complete qualified local note. Unqualified markup
-and unsafe chapter metadata remain private rather than being emitted as active
+links, complete qualified description, summary and encoded-content notes in
+their respective RSS fields (including inert formatting and qualified ordinary
+hyperlinks), qualified JSON transcripts, bounded HTML-to-text transcripts,
+bounded UTF-8 derivatives of supported encoded transcripts and subtitles, and
+bounded JPEG derivatives of JPEG, PNG or GIF artwork (first image for GIF;
+complete original retained after frame/container validation). Structurally
+inspected still WebP originals, including large file-backed images, are retained
+privately; no WebP derivative or raw serving is provided. Recognized RSS, iTunes
+and Podcasting 2.0 metadata and qualified Podlove inline chapters can be
+presented; unknown extensions remain private. Optional unavailable material is
+omitted, without inventing fields or adding operational diagnostics to the feed.
+Unqualified markup and unsafe chapter metadata remain private rather than being emitted as active
 content. Description links are not crawled. A unique audio alternate enclosure can
 be selected when no ordinary enclosure is declared or when a primary is missing
 or structurally unqualified before publication. Authentication failures,
@@ -326,7 +346,8 @@ alternatives remain unresolved rather than selecting a different edition
 arbitrarily; successful alternatives have private repair provenance.
 Large plain-text transcripts can be streamed through qualified authenticated
 asset links, including byte ranges, after a bounded content and digest check.
-Large JPEG/PNG artwork can receive a bounded metadata-free JPEG derivative.
+Large qualified JPEG/PNG/GIF artwork can receive a bounded metadata-free JPEG
+derivative; the complete original is preserved.
 Large non-UTF-8 transcripts, structured transcripts and chapter JSON remain private when consumer
 transformation cannot be qualified; their original bytes and explicitly declared
 chapter-image associations remain owned. No raw image or unsafe text is served.
@@ -361,8 +382,11 @@ external directory. It contains both trees, a content/alias manifest, and
 end count; integers lossless, BLOBs base64). Keep this entire bundle private.
 `podcairn restore /backup` targets distinct empty config/media mounts and
 preflights the manifest, logical export, full SQLite integrity and reference
-files before copying; verifies copied contents and alias topology, then checks
-the restored catalogue and settings before clearing the restore hold.
+files before copying. Inventory and manifest records are traversed incrementally;
+there is no fixed aggregate entry count, manifest byte limit or archive byte
+ceiling. Individual records, path depth, safe ownership, checked arithmetic and
+actual disk-space admission remain bounded. Restore verifies copied contents and
+alias topology, then checks the restored catalogue and settings before clearing the restore hold.
 `podcairn restore-logical /backup` performs the same checks on a coherent native
 backup and rebuilds the initial schema from its bounded JSONL export on empty
 clone mounts instead of copying the database file. It is not a salvage command
@@ -701,13 +725,14 @@ Known episode conflicts can clear only when a fresh current feed independently
 corroborates the original identity; original ordinals, claims and hashes remain
 unchanged. Unallocated ambiguous identities retain bounded independent evidence
 (200,000 observations or 64 MiB per subscription, whichever comes first).
-At raw-history exhaustion, a second bounded tier retains up to 200,000
-full-width identity digests and separate title, date, and locator evidence per
-subscription. Missing fields are not contradictions; incomplete GUID evidence
-can recover with a sufficiently corroborated singleton in the same source and
+At raw-history exhaustion, a compact tier retains full-width identity digests
+and separate title, date, and locator evidence. Its growth is governed by
+checked disk reservation and actual catalogue storage, not a second fixed
+identity-count ceiling. Missing fields are not contradictions; incomplete GUID
+evidence can recover with a sufficiently corroborated singleton in the same source and
 locator scope. Conflicting known fields remain held. Proven resolutions release
 capacity before new reservations are counted. No truncated fingerprint buckets
-are used. If the compact tier itself fills, a snapshot requiring another
+are used. If actual resource admission fails, a snapshot requiring another
 reservation is rejected atomically: no new identities, ordinals, locators,
 metadata or validators are accepted. A bounded current proof permits only
 existing exact locators independently corroborated by the rejected response;
@@ -734,8 +759,10 @@ one minute to one hour, with bounded Retry-After handling for HTTP 429 and 503.
 These statuses also defer other upstream operations for the affected subscription,
 including manual refresh, explicit requalification and upstream repair previews.
 At most four current retry records per subscription survive restart; successful
-work clears the corresponding records. Ordinary scheduler refresh can requalify
-one eligible never-published held episode per subscription every 15 minutes.
+work clears elapsed corresponding records without shortening newer upstream
+holds. The native scheduler reads these rows by subscription instead of
+loading the entire retry registry into memory. Ordinary scheduler refresh can
+requalify one eligible never-published held episode per subscription every 15 minutes.
 User pause, filtering, retirement and explicit archive actions remain separate
 from operational recovery. Restore copies with changed physical identities,
 unknown files and genuinely contradictory evidence still need investigation.
@@ -746,7 +773,26 @@ Import subscriptions from another podcast app:
 1. Export OPML from your current app
 2. Open podcairn, go to "Add", upload the OPML file
 
-Export subscriptions deliberately through the authenticated CSRF-protected POST form. Full OPML includes private feed URLs/credentials; protect the download. It is not a catalogue backup.
+Export subscriptions deliberately through the authenticated CSRF-protected POST form.
+Full OPML includes private feed URLs/credentials; protect the download. It is not
+a catalogue backup. Native exports assemble a complete consistent snapshot,
+using private anonymous staging if needed. They retain the single expensive-operation
+admission slot and the transmission idle deadline, but do not inherit the short
+management-page assembly deadline. Disconnect or service shutdown cancels assembly.
+Native exports capture exact outline and private disclosure evidence in bounded
+read sections, yielding catalogue admission between sections. The separately
+admitted export queues for a read section without extending ordinary foreground
+wait budgets. Anonymous snapshot staging, label qualification and XML formatting
+occur outside the catalogue lock.
+A potentially export-relevant commit during capture invalidates that attempt:
+the export retries from the beginning, never combines generations or transmits
+an incomplete snapshot. Proven maintenance-only changes (poll timestamps,
+validators, verification status/times and scheduler retry records) do not discard
+progress. All unclassified changes still invalidate the capture. If relevant
+state keeps changing, three failed attempts return a temporary busy result;
+retry after activity settles. Individual database queries and actual disk and
+memory admission can still constrain progress. These bounds do not impose an
+aggregate subscription or export size limit.
 
 ## Filtering episodes
 
@@ -788,9 +834,27 @@ and the deletion plan together. The confirmation binds the current generation
 and owned episode count. Before unlinking anything, PodCairn records a durable
 plan for exact claimed files,
 directory and inode identities, sizes and expected digests. It checks the
-namespace, verifies bytes immediately before each unlink, and synchronizes the
-directory before recording progress. Previously approved work can resume in
-bounded passes after restart. Unknown files, aliases, changed identities or
+namespace, verifies each selected file's digest and exact identity, and
+rechecks its open inode and directory evidence immediately before unlinking.
+The worker records the exact bounded batch as unlinking before mutation and
+synchronizes the directory before recording removal. An interrupted batch
+resumes using the original durable authorization. Previously approved work can
+resume in bounded file-count and byte-count passes after restart. A single
+scoped in-process deletion worker handles preflight, held proof and substantial
+approved work separately from ordinary feed polling and acquisition. Small,
+already approved continuations (at most one file-count pass and 4 MiB of
+recorded bytes across the original journal) may complete in the ordinary
+coordinator turn. This scheduling choice never rejects a larger archive.
+Other eligible archives and queued work remain schedulable. Catalogue reads
+are paged where practical. The worker
+can wait for catalogue admission without extending the foreground wait budget;
+shutdown joins the worker after the current catalogue holder releases admission. The atomic
+approval and final catalogue cleanup can still temporarily contend with other
+catalogue work. Complete namespace proof is required for each mutation pass;
+no cached proof of a child namespace is trusted across passes. Thus very large
+archives still require repeated scans, real I/O and time, rather than a fixed
+aggregate limit. Preflight is cancellable on service shutdown. Unknown files,
+aliases, changed identities or
 unresolved intents block deletion; unknown contents are never recursively
 removed. Native approved deletion journals are rechecked automatically when
 their original namespace and remaining exact evidence can be established.
@@ -801,18 +865,18 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue version 13. Normal startup automatically upgrades
-an existing, valid version 2 through 12 catalogue in sequential steps under both exclusive archive locks,
+Fresh archives use catalogue version 16. Normal startup automatically upgrades
+an existing, valid version 2 through 15 catalogue in sequential steps under both exclusive archive locks,
 before scheduling or opening the management listener. A consistent, byte-for-byte
 verified version 2 database backup is retained in the private config directory
 at `backups/catalogue-v2-to-v3/podcairn.sqlite` and a verified version 3
 copy at `backups/catalogue-v3-to-v4/podcairn.sqlite`, plus a verified version 4 copy at `backups/catalogue-v4-to-v5/podcairn.sqlite` and verified copies for every subsequent step (for example `backups/catalogue-v7-to-v8/podcairn.sqlite`; 0600; directories 0700).
-The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged. Version 6 separates external declarations from immutable retained versions, preserving all old asset IDs and bytes. Version 7 adds scoped companion-overflow evidence; older unscoped evidence is retained. Version 8 adds file-backed originals, their journal and independent file observations without rewriting existing BLOBs or their hashes. Version 9 adds companion exact repair evidence and journals. Version 10 adds explicit WavPack correction associations and structural evidence; the verified migration rebuilds companion tables without changing old rows, identities, or files. Version 11 adds normalized HTTP encoding evidence for immutable transcript originals and in-flight file journals. Version 12 records explicit companion clone reconciliation evidence. Version 13 preserves explicit HTTP transcript media types with or without a charset and supports additional registered character encodings without rewriting existing originals or interpretation records.
+The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged. Version 6 separates external declarations from immutable retained versions, preserving all old asset IDs and bytes. Version 7 adds scoped companion-overflow evidence; older unscoped evidence is retained. Version 8 adds file-backed originals, their journal and independent file observations without rewriting existing BLOBs or their hashes. Version 9 adds companion exact repair evidence and journals. Version 10 adds explicit WavPack correction associations and structural evidence; the verified migration rebuilds companion tables without changing old rows, identities, or files. Version 11 adds normalized HTTP encoding evidence for immutable transcript originals and in-flight file journals. Version 12 records explicit companion clone reconciliation evidence. Version 13 preserves explicit HTTP transcript media types with or without a charset and supports additional registered character encodings without rewriting existing originals or interpretation records. Version 14 indexes publisher companion roles without changing retained original bytes or archive identities. Version 15 adds explicit, unambiguous publisher caption declarations separately from the retained transcript bytes; older observations do not imply a caption role until re-observed. Version 16 records standard RSS and iTunes show artwork declarations separately from retained original asset IDs; an ordinary full refresh re-observes the roles of older archives without guessing historical associations.
 Each schema change runs in a transaction; all preexisting rows are compared
 by canonical row-stream digest before adding any necessary reconciliation
 holds, and the resulting catalogue is validated before service startup. No
 media, names, or deletion approvals change.
-An exact existing backup may be reused after interruption; a conflicting or
+Whole-catalogue backup and upgrade checks have no fixed ten-minute overall deadline; they are cancellable by service shutdown or interruption of the stopped-writer command. A sufficiently large catalogue can delay startup. Offline clone planning and confirmation independently verify the full backup; allow time for both scans and stop the command with SIGINT or SIGTERM if necessary. Per-object/network budgets remain in force. An exact existing backup may be reused after interruption; a conflicting or
 incomplete backup is preserved and startup refuses. Native and already
 restricted copied journals retain their records through migration. Native
 journals without current physical proof remain restricted until the upgraded
@@ -824,7 +888,7 @@ non-openable evidence identified by their exact byte digest. They do not block
 unrelated archive work; a matching valid episode stem still prevents conflicting
 publication, and any unknown occupant prevents whole-folder deletion. A stable
 complete inventory releases obsolete reservations after external removal.
-An over-limit directory scan preserves prior reservations; exact journal checks
+An incomplete directory scan preserves prior reservations; exact journal checks
 remain mandatory and the affected folder cannot authorize work without a complete
 namespace check. The reserved recovery directory is left untouched. Unsafe or
 unstable archive roots still block the upgrade. Full offline tree backup requires
@@ -880,17 +944,27 @@ credentials in URLs, expose a static media directory, or add a bypass for
 a client unable to authenticate. No unauthenticated distribution mode exists.
 
 Local GUIDs and enclosure URLs are stable across credential rotation. Feeds
-include eligible archived history, within the existing physical directory
-inventory limit (32,768 entries). The upstream input-window limits do not
-limit the accumulated history. XML is assembled in bounded episode batches
-and companion-reference pages, with no separate lifetime companion-reference
+include eligible archived history. Explicitly observed standard RSS and iTunes
+show-cover roles are delivered separately when their current retained originals
+qualify. Identical originals can share one asset identity. Absent or unqualified
+roles are omitted; legacy archives without role evidence can advertise a local
+cover without inventing an iTunes declaration. Physical namespace scans use bounded pages
+without a fixed lifetime directory-entry limit. The upstream input-window
+limits do not limit the accumulated history. XML is assembled in bounded
+episode batches and companion-reference pages, with no separate lifetime companion-reference
 ceiling. A complete response is staged before sending HTTP success: up to
 1 MiB in memory, then an anonymous, mode-0600 file in the existing protected
-media directory, subject to shared disk reservations and a 2 GiB response
-budget. No named spool files or persistent duplicate archive are created. On
-filesystems without anonymous staging, the bounded 64 MiB memory fallback
-remains. Insufficient time, storage or inventory capacity fails the entire
-feed, not silently truncates it. Missing, unowned, held,
+media directory, subject to incremental shared disk reservations and checked
+size arithmetic. There is no fixed aggregate response-size ceiling on this
+staging path. Individual companion projections remain bounded. No named spool
+files containing staged response bytes or persistent duplicate archives are created.
+If O_TMPFILE is unavailable, the writer can create an exclusive empty inode in
+its anchored private directory, check its identity, and unlink it before writing
+any response bytes. An interruption before unlink can leave an empty unknown
+entry; do not adopt or automatically remove it. Only when anonymous and
+unlink-on-open staging are unsupported does the bounded 64 MiB memory fallback
+remain. Insufficient time, storage or incomplete inventory evidence fails the
+entire feed rather than silently truncating it. Missing, unowned, held,
 prepared, aliased, mismatched or unverified entries are omitted. Both feed
 and media admission check the owned file's size, inode, permissions and digest.
 An uncertain operational error opening or inspecting a file or cover fails
@@ -901,9 +975,15 @@ Evidence is keyed to the exact file identity, stat metadata and, for metadata
 qualification, the current disclosure context. This avoids rehashing or
 reinspecting unchanged files on refresh and range requests.
 Ordinary cold feed assembly has an eight-second budget. A feed with more
-than 512 eligible episodes or 8,192 retained transcript rows can use one
-separate large-assembly slot with a 60-second budget, following ordinary
-admission and catalogue selection. It holds the podcast lock during assembly;
+than 512 eligible episodes, 8,192 retained transcript rows or 4,096 private
+locator records, or a large physical directory, can use one separate
+large-assembly slot, following ordinary authorization and admission. An authorized
+short assembly that exhausts its budget or requires an incomplete proof can
+also request this slot on a later retry, even below the count thresholds.
+Counts and hints are advisory: if the long slot is occupied, the request may
+still complete under its original ordinary budget. The long slot uses
+client/service cancellation rather than a fixed whole-feed deadline;
+per-object limits remain. A bounded in-memory hint is not authorization. It holds the podcast lock during assembly;
 authenticated management mutations for that podcast can request cancellation.
 Other work for that podcast may temporarily be busy. Large staged transfers
 share the existing stream slots and release the podcast lock before sending
@@ -916,7 +996,7 @@ file may receive 503; cache eviction or a restart requires fresh verification.
 Interleaved cold feeds share these bounded caches and may delay progress;
 client retry behavior is not guaranteed. Repeated failures on large feeds
 can indicate insufficient free disk, unavailable anonymous-file staging,
-verification or assembly cost, or physical inventory limits. Check storage
+verification or assembly cost, or incomplete namespace evidence. Check storage
 and integrity status without modifying archived originals. Local archive
 access and previously known eligible authenticated media URLs remain available
 when their own admission checks pass; no complete RSS result is claimed if
@@ -925,8 +1005,10 @@ with `Retry-After: 1`; callers should respect the hint rather than retry in a
 tight loop.
 External archive writers are
 unsupported. Read-only streaming supports GET, HEAD and one byte range,
-with two concurrent stream slots, 10-second write-idle and 15-minute total
-deadlines; verification has a 25-second cap. A response admitted before
+with two concurrent stream slots and a 10-second write-idle deadline. Individual
+media/asset requests retain their 15-minute total and 25-second verification
+caps; admitted complete feed transfers are idle-bounded rather than capped by
+an aggregate feed duration. A response admitted before
 revocation or deletion may finish within those bounds. No playback state,
 tracking or client sync is implemented. Paused and unsubscribed archives can
 remain available if explicitly enabled. Actual client interoperability must

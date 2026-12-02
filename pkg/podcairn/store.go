@@ -71,7 +71,8 @@ type PodcastMeta struct {
 	Slug                string          `json:"-"`
 	descriptiveMetadata bool            // native default; legacy remains conservative
 	privateNoteURLs     map[string]bool // known source URL host/path; never serialized
-	privateMetadata     []string        // bounded, ephemeral redaction context; nil means unclassified
+	privateMetadata     []string        // small, ephemeral redaction context
+	metadataIndex       *metadataIndex  // immutable disk-backed context for large native histories
 	metadataClassified  bool
 	metadataAttempted   bool
 	retentionOnly       bool // structural inspection for protected original storage, never public qualification

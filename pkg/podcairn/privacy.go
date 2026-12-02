@@ -1,22 +1,22 @@
 package podcairn
 
 import (
+	"context"
 	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
-// Limit the redaction working set and matching cost. If a complete context
-// cannot be built within these bounds, publish only generic descriptive labels.
+// Legacy in-memory bounds and native classifier spill thresholds. Native
+// archives keep matching complete after crossing the in-memory thresholds.
 const maxRedactionInputs = 4096
 const maxRedactionBytes = 256 << 10
 const maxDescriptiveSecrets = 32768
 const maxDescriptiveSecretBytes = 4 << 20
 
-// Descriptive metadata avoids expanding complete HTTP(S) URLs into the
-// matching set. Still bound the total history inspected, separately from
-// the protected-component matching budget.
+// Legacy snapshots bound total history independently of the protected-
+// component matching budget. Native catalogues stream their history.
 func redactionInputLimits(descriptive bool) (int, int) {
 	if descriptive {
 		return 3*maxFeedItems + 8, maxFeedSize
@@ -98,10 +98,23 @@ func decodedForms(s string) []string {
 	return forms
 }
 
+// Keep decoded/escaped secret variants identical for every projection.
+func visitMetadataSecretForms(secret string, add func(string) bool) bool {
+	for _, value := range decodedForms(secret) {
+		for _, v := range []string{value, url.QueryEscape(value), url.PathEscape(value)} {
+			if v != "" && !add(strings.ToLower(v)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Classify the entire archive's known locators and GUIDs once, not for every
 // rendered episode. Never retain an incomplete context after a bound is hit.
 func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	meta.privateMetadata = nil
+	meta.metadataIndex = nil
 	meta.privateNoteURLs = nil
 	meta.metadataClassified = false
 	meta.metadataAttempted = true
@@ -119,23 +132,17 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 		secretLimit, secretBytes = maxDescriptiveSecrets, maxDescriptiveSecretBytes
 	}
 	add := func(secret string) bool {
-		if secret == "" {
-			return true
-		}
-		for _, value := range decodedForms(secret) {
-			for _, v := range []string{value, url.QueryEscape(value), url.PathEscape(value)} {
-				v = strings.ToLower(v)
-				if v == "" || seen[v] {
-					continue
-				}
-				total += len(v)
-				if total > secretBytes || len(seen) >= secretLimit {
-					return false
-				}
-				seen[v] = true
+		return visitMetadataSecretForms(secret, func(v string) bool {
+			if seen[v] {
+				return true
 			}
-		}
-		return true
+			total += len(v)
+			if total > secretBytes || len(seen) >= secretLimit {
+				return false
+			}
+			seen[v] = true
+			return true
+		})
 	}
 	addRaw := func(raw string, guid bool) bool {
 		if raw == "" {
@@ -154,69 +161,10 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 			}
 		}
 		rawSeen[raw] = guid
-		u, err := url.Parse(raw)
-		// Complete HTTP(S) URLs are rejected structurally by publicText, even
-		// when signed. Non-URL GUIDs remain protected, except ordinary numeric
-		// identifiers in descriptive mode. Never deliberately copy a GUID.
-		webURL := err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http")
-		if webURL {
-			noteURLs[noteURLKey(u)] = true
-		}
-		if (!meta.descriptiveMetadata || !webURL && !(guid && len(raw) < 16 && decimalIdentifier(raw))) && !add(raw) {
-			return false
-		}
-		if err != nil || u.Host == "" {
+		return collectMetadataLocator(meta, raw, guid, add, func(v string) bool {
+			noteURLs[v] = true
 			return true
-		}
-		if u.User != nil {
-			if !add(u.User.Username()) {
-				return false
-			}
-			if v, ok := u.User.Password(); ok && !add(v) {
-				return false
-			}
-		}
-		marked := false
-		// Split after decoding too, so escaped credential markers/separators
-		// do not bypass the recognizer.
-		for _, path := range decodedForms(u.EscapedPath()) {
-			marked = false
-			for _, segment := range strings.Split(path, "/") {
-				if segment == "" {
-					continue
-				}
-				key, value, assigned := strings.Cut(segment, "=")
-				if !meta.descriptiveMetadata || marked || opaquePathComponent(segment) {
-					if !add(segment) {
-						return false
-					}
-				}
-				if assigned && credentialKey(key) && !add(value) {
-					return false
-				}
-				marked = !assigned && credentialKey(segment)
-			}
-		}
-		// A stored credential-bearing chapter reference can also carry a
-		// private fragment. Do not copy it into other descriptive fields.
-		if u.Fragment != "" && !add(u.Fragment) {
-			return false
-		}
-		query, err := url.ParseQuery(u.RawQuery)
-		if err != nil {
-			return false
-		}
-		for key, values := range query {
-			for _, v := range values {
-				if meta.descriptiveMetadata && !credentialKey(key) && len(v) < 16 && decimalIdentifier(v) {
-					continue
-				}
-				if !add(v) {
-					return false
-				}
-			}
-		}
-		return true
+		})
 	}
 	if !addRaw(meta.FeedURL, false) || !addRaw(meta.ImageURL, false) {
 		return
@@ -238,27 +186,123 @@ func classifyMetadata(meta *PodcastMeta, idx *EpisodeIndex) {
 	meta.metadataClassified = true
 }
 
+// Keep locator recognition identical for bounded legacy and streamed native
+// contexts. Both collectors retain the complete union of protected forms.
+func collectMetadataLocator(meta *PodcastMeta, raw string, guid bool, add, addURL func(string) bool) bool {
+	if raw == "" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	// Complete HTTP(S) URLs are rejected structurally by publicText, even
+	// when signed. Non-URL GUIDs remain protected, except ordinary numeric
+	// identifiers in descriptive mode. Never deliberately copy a GUID.
+	webURL := err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http")
+	if webURL {
+		if !addURL(noteURLKey(u)) {
+			return false
+		}
+	}
+	if (!meta.descriptiveMetadata || !webURL && !(guid && len(raw) < 16 && decimalIdentifier(raw))) && !add(raw) {
+		return false
+	}
+	if err != nil || u.Host == "" {
+		return true
+	}
+	if u.User != nil {
+		if !add(u.User.Username()) {
+			return false
+		}
+		if v, ok := u.User.Password(); ok && !add(v) {
+			return false
+		}
+	}
+	marked := false
+	// Split after decoding too, so escaped credential markers/separators
+	// do not bypass the recognizer.
+	for _, path := range decodedForms(u.EscapedPath()) {
+		marked = false
+		for _, segment := range strings.Split(path, "/") {
+			if segment == "" {
+				continue
+			}
+			key, value, assigned := strings.Cut(segment, "=")
+			if !meta.descriptiveMetadata || marked || opaquePathComponent(segment) {
+				if !add(segment) {
+					return false
+				}
+			}
+			if assigned && credentialKey(key) && !add(value) {
+				return false
+			}
+			marked = !assigned && credentialKey(segment)
+		}
+	}
+	// A stored credential-bearing chapter reference can also carry a
+	// private fragment. Do not copy it into other descriptive fields.
+	if u.Fragment != "" && !add(u.Fragment) {
+		return false
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return false
+	}
+	for key, values := range query {
+		for _, v := range values {
+			if meta.descriptiveMetadata && !credentialKey(key) && len(v) < 16 && decimalIdentifier(v) {
+				continue
+			}
+			if !add(v) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Compare known locator/GUID components before generating any public label.
 // Percent-encoded forms and private path components are also checked. This is
 // intentionally conservative, not a general arbitrary-secret detector.
 func publicText(meta *PodcastMeta, text, fallback string) string {
-	if !meta.metadataClassified || (!meta.descriptiveMetadata && meta.SourceGeneration != 0) || len(text) > 1024 || !utf8.ValidString(text) {
-		return fallback
+	ctx := context.Background()
+	if meta.metadataIndex != nil {
+		ctx = meta.metadataIndex.ctx
+	}
+	return publicTextContext(ctx, meta, text, fallback)
+}
+
+// The same structural checks and decoded variants apply to a label whether
+// compared against a reusable index or a single streamed evidence traversal.
+func publicLabelForms(text string) ([]string, bool) {
+	if len(text) > 1024 || !utf8.ValidString(text) {
+		return nil, false
 	}
 	for _, r := range text {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			return fallback
+			return nil, false
 		}
 	}
-	for _, v := range decodedForms(text) {
+	forms := decodedForms(text)
+	for i, v := range forms {
 		v = strings.ToLower(v)
 		if strings.Contains(v, "://") || strings.Contains(v, "www.") || strings.Contains(v, "http%3a") || strings.Contains(v, "https%3a") {
-			return fallback
+			return nil, false
 		}
-		for _, secret := range meta.privateMetadata {
-			if strings.Contains(v, secret) {
-				return fallback
-			}
+		forms[i] = v
+	}
+	return forms, true
+}
+
+func publicTextContext(ctx context.Context, meta *PodcastMeta, text, fallback string) string {
+	if !meta.metadataClassified || (!meta.descriptiveMetadata && meta.SourceGeneration != 0) {
+		return fallback
+	}
+	forms, ok := publicLabelForms(text)
+	if !ok {
+		return fallback
+	}
+	for _, v := range forms {
+		if metadataContainsSecret(ctx, meta, v) {
+			return fallback
 		}
 	}
 	return strings.TrimSpace(text)

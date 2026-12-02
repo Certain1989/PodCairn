@@ -66,6 +66,7 @@ type rssDelivery struct {
 	streams         chan struct{}
 	longFeeds       chan struct{}
 	assemblies      map[string]*rssAssembly
+	longHints       rssEvidenceCache[string, bool]
 	limiter         authGate
 	mu              sync.Mutex
 	verified        rssEvidenceCache[rssDigestKey, unix.Stat_t]
@@ -191,10 +192,20 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		http.NotFound(w, r)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Minute)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if feed {
+		// Complete feed assembly is admitted separately and cancellable. A
+		// fixed total deadline cannot bound an arbitrarily large history.
+		ctx, cancel = context.WithCancel(r.Context())
+	} else {
+		ctx, cancel = context.WithTimeout(r.Context(), 15*time.Minute)
+	}
 	defer cancel()
 	stop := context.AfterFunc(d.ctx, cancel)
 	defer stop()
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	r = r.WithContext(ctx)
 	auth, ok := singleHeader(r.Header, "Authorization")
 	user, secret, parsed := r.BasicAuth()
@@ -202,9 +213,15 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		rssDenied(w)
 		return
 	}
-	if !d.authorize(w, ctx, p[2], user, secret) {
+	// Admission itself remains short even when a subsequently authorized
+	// feed can assemble in the cancellable long slot.
+	authCtx, stopAuth := context.WithTimeout(ctx, 8*time.Second)
+	authorized := d.authorize(w, authCtx, p[2], user, secret)
+	stopAuth()
+	if !authorized {
 		return
 	}
+
 	for name := range r.Header {
 		if strings.HasPrefix(strings.ToLower(name), "x-forwarded-") || strings.EqualFold(name, "Forwarded") || strings.EqualFold(name, "Authorization") || strings.EqualFold(name, "Cookie") || strings.EqualFold(name, "X-PodCairn-User") {
 			r.Header.Del(name)
@@ -363,7 +380,7 @@ func rssMIME(format string) string {
 		return "audio/wav"
 	case "w64":
 		return "audio/x-w64"
-	case "aac":
+	case "aac", "loas":
 		return "audio/aac"
 	case "amr":
 		return "audio/amr"
@@ -412,16 +429,22 @@ func (d *rssDelivery) episode(ctx context.Context, podcast, id string) (rssFile,
 	f.tag = tag
 	return f, nil
 }
-func (d *rssDelivery) cover(ctx context.Context, podcast string) (rssFile, error) {
+func (d *rssDelivery) cover(ctx context.Context, podcast string, classified ...*PodcastMeta) (rssFile, error) {
 	var f rssFile
 	f.mime = "image/jpeg"
 	e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
-		meta, e := catalogueMeta(ctx, c, podcast)
-		if e != nil {
-			return e
-		}
-		if e := classifyCatalogue(ctx, c, podcast, &meta); e != nil {
-			return e
+		var meta PodcastMeta
+		if len(classified) == 1 {
+			meta = *classified[0]
+		} else {
+			var e error
+			meta, e = catalogueMeta(ctx, c, podcast)
+			if e != nil {
+				return e
+			}
+			if e := classifyCatalogue(ctx, c, podcast, &meta); e != nil {
+				return e
+			}
 		}
 		if meta.MetadataContextRestricted {
 			return sql.ErrNoRows
@@ -587,24 +610,28 @@ type rssAssetRef struct {
 	URL      string `xml:"url,attr"`
 	MIME     string `xml:"type,attr"`
 	Language string `xml:"language,attr,omitempty"`
+	Relation string `xml:"rel,attr,omitempty"`
 }
 type rssAssetImage struct {
 	Href string `xml:"href,attr"`
 }
 type rssImage struct {
-	URL   string `xml:"url"`
-	Title string `xml:"title"`
-	Link  string `xml:"link"`
+	URL         string `xml:"url"`
+	Title       string `xml:"title"`
+	Link        string `xml:"link"`
+	Description string `xml:"description,omitempty"`
 }
 type rssChannel struct {
-	Title       string    `xml:"title"`
-	Link        string    `xml:"link"`
-	Description string    `xml:"description,omitempty"`
-	Summary     string    `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd summary,omitempty"`
-	Encoded     string    `xml:"http://purl.org/rss/1.0/modules/content/ encoded,omitempty"`
-	Block       string    `xml:"itunes:block"`
-	Image       *rssImage `xml:"image,omitempty"`
-	Items       []rssItem `xml:"item"`
+	PublisherMetadata string         `xml:"-"`
+	Title             string         `xml:"title"`
+	Link              string         `xml:"link"`
+	Description       string         `xml:"description,omitempty"`
+	Summary           string         `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd summary,omitempty"`
+	Encoded           string         `xml:"http://purl.org/rss/1.0/modules/content/ encoded,omitempty"`
+	Block             string         `xml:"itunes:block"`
+	ITunesImage       *rssAssetImage `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd image,omitempty"`
+	Image             *rssImage      `xml:"image,omitempty"`
+	Items             []rssItem      `xml:"item"`
 }
 type rssDocument struct {
 	XMLName   xml.Name   `xml:"rss"`
@@ -651,8 +678,9 @@ func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, m
 }
 
 func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user, secret string) {
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	ordinary, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
+	ctx := ordinary
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
 		http.Error(w, "archive busy", 503)
@@ -662,6 +690,41 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 	if !d.authorize(w, ctx, podcast, user, secret) {
 		return
 	}
+	long := false
+	// Only authorized work can create a retry hint. The bounded cache is
+	// advisory; it confers no authority or entitlement to the single slot.
+	defer func() {
+		if !long && errors.Is(ordinary.Err(), context.DeadlineExceeded) {
+			d.noteLongFeed(podcast)
+		}
+	}()
+	finishAssembly := unlock
+	admitLong := func() bool {
+		next, finish, ok := d.beginLongAssembly(r.Context(), podcast, unlock)
+		if !ok {
+			return false
+		}
+		ctx, finishAssembly = next, finish
+		long = true
+		if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
+			return false
+		}
+		return true
+	}
+	defer func() {
+		if long {
+			finishAssembly()
+		}
+	}()
+	// A hint reflects a previous cost, not a mandatory admission class.
+	// If the slot is occupied, attempt the bounded ordinary path; warm
+	// proofs may now fit. Never replace its deadline on failed admission.
+	if d.prefersLongFeed(podcast) {
+		if !admitLong() && long { // slot acquired but response setup failed
+			return
+		}
+	}
+
 	var meta PodcastMeta
 	var folder string
 	var large bool
@@ -674,15 +737,12 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 		if e != nil {
 			return e
 		}
-		if e = classifyCatalogue(ctx, c, podcast, &meta); e != nil {
-			return e
-		}
 		if e = c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` LIMIT 1 OFFSET ?)`, podcast, rssLargeEpisodeThreshold).Scan(&large); e != nil {
 			return e
 		}
 
 		if !large && d.roots.catalogue.version >= 4 {
-			return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets WHERE podcast_id=? AND state='retained' AND kind='transcript' LIMIT 1 OFFSET ?)`, podcast, rssLargeCompanionThreshold).Scan(&large)
+			return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets WHERE podcast_id=? AND state='retained' AND kind='transcript' LIMIT 1 OFFSET ?) OR EXISTS(SELECT 1 FROM private_locators WHERE podcast_id=? LIMIT 1 OFFSET ?)`, podcast, rssLargeCompanionThreshold, podcast, 4096).Scan(&large)
 		}
 		return nil
 	})
@@ -715,20 +775,18 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			}
 		}
 	}
-	finishAssembly := unlock
-	if large {
-		var ok bool
-		ctx, finishAssembly, ok = d.beginLongAssembly(r.Context(), podcast, unlock)
-		if !ok {
-			rssBusy(w)
-			return
-		}
-		defer finishAssembly()
-		// The server's ordinary management write timeout is deliberately not
-		// the deadline of a large admitted RSS response.
-		if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
-			return
-		}
+	// Cardinality, like an earlier cost hint, is not proof that the current
+	// request needs long admission. If a rival holds the slot, keep the
+	// original ordinary deadline and attempt a complete qualified response.
+	if large && !long && !admitLong() && long {
+		return // acquired the slot, but response setup failed
+	}
+
+	if e = d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
+		return classifyCatalogue(ctx, c, podcast, &meta)
+	}); e != nil {
+		http.Error(w, "archive feed unavailable", 503)
+		return
 	}
 	if e = checkFolderName(ctx, d.roots.media, folder); e != nil {
 		http.Error(w, "archive unavailable", 503)
@@ -744,42 +802,59 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 	base := d.origin + "/archive/" + podcast
 	title := podcastLabel(&meta)
 	doc := rssDocument{Version: "2.0", PodcastNS: podcastNamespace, ITunes: "http://www.itunes.com/dtds/podcast-1.0.dtd", Channel: rssChannel{Title: title, Link: base + "/feed.xml", Block: "Yes"}}
-	cover, coverErr := d.cover(ctx, podcast)
-	if coverErr != nil && !errors.Is(coverErr, sql.ErrNoRows) {
-		http.Error(w, "archive feed unavailable", 503)
+	companionContext := archiveProofContext(&meta)
+	roles, rssGeneration, knownRoles, e := d.showArtwork(ctx, podcast, base, &meta, companionContext)
+	if e != nil {
+		if errors.Is(e, errRSSProofIncomplete) {
+			d.noteLongFeed(podcast)
+		}
+		http.Error(w, "archive artwork qualification incomplete", 503)
 		return
 	}
-	coverUnique := false
-	if coverErr == nil {
-		n, e := snap.stemCount(ctx, claimStem(cover.name))
-		if e != nil {
+	if knownRoles {
+		if roles["rss"] != "" {
+			doc.Channel.Image = &rssImage{URL: roles["rss"], Title: title, Link: base + "/feed.xml"}
+		}
+		if roles["itunes"] != "" {
+			doc.Channel.ITunesImage = &rssAssetImage{Href: roles["itunes"]}
+		}
+	} else {
+		cover, coverErr := d.cover(ctx, podcast, &meta)
+		if coverErr != nil && !errors.Is(coverErr, sql.ErrNoRows) {
 			http.Error(w, "archive feed unavailable", 503)
 			return
 		}
-		coverUnique = n == 1
-	}
-	if coverUnique {
-		f, e := rssOpenAt(dir, cover)
-		if errors.Is(e, errInspectionUncertain) {
-			http.Error(w, "archive feed unavailable", 503)
-			return
-		}
-		if e == nil {
-			e = d.verify(ctx, f, cover.hash)
-			f.close()
-			if e == nil {
-				doc.Channel.Image = &rssImage{base + "/cover.jpg", title, base + "/feed.xml"}
-			} else if !errors.Is(e, errRSSDigestMismatch) {
-				http.Error(w, "archive feed verification incomplete", 503)
+		coverUnique := false
+		if coverErr == nil {
+			n, e := snap.stemCount(ctx, claimStem(cover.name))
+			if e != nil {
+				http.Error(w, "archive feed unavailable", 503)
 				return
+			}
+			coverUnique = n == 1
+		}
+		if coverUnique {
+			f, e := rssOpenAt(dir, cover)
+			if errors.Is(e, errInspectionUncertain) {
+				http.Error(w, "archive feed unavailable", 503)
+				return
+			}
+			if e == nil {
+				e = d.verify(ctx, f, cover.hash)
+				f.close()
+				if e == nil {
+					doc.Channel.Image = &rssImage{URL: base + "/cover.jpg", Title: title, Link: base + "/feed.xml"}
+				} else if !errors.Is(e, errRSSDigestMismatch) {
+					http.Error(w, "archive feed verification incomplete", 503)
+					return
+				}
 			}
 		}
 	}
-	companionContext := archiveProofContext(&meta)
 	var showState companionRSSState
 	e = visitCompanionRSSRefs(ctx, d.roots.catalogue, podcast, []string{""}, func(page []companionRSSRow) error {
 		for _, row := range page {
-			if row.ref.kind != "notes" && row.ref.kind != "artwork" {
+			if row.ref.kind != "notes" && (row.ref.kind != "artwork" || knownRoles) {
 				continue
 			}
 			if e := d.emitCompanionRSS(ctx, podcast, base, "", row.ref, &showState, &meta, companionContext, func(a companionRSSRef, p companionProof) error {
@@ -789,12 +864,17 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 						doc.Channel.Summary = p.excerpt
 					case "encoded":
 						doc.Channel.Encoded = p.excerpt
+					case "metadata":
+						doc.Channel.PublisherMetadata = p.excerpt
+						if knownRoles && a.generation == rssGeneration {
+							applyPublisherImage(p.excerpt, doc.Channel.Image)
+						}
 					default:
 						doc.Channel.Description = p.excerpt
 					}
 				}
 				if a.kind == "artwork" && doc.Channel.Image == nil {
-					doc.Channel.Image = &rssImage{base + "/asset/" + a.id, title, base + "/feed.xml"}
+					doc.Channel.Image = &rssImage{URL: base + "/asset/" + a.id, Title: title, Link: base + "/feed.xml"}
 				}
 				return nil
 			}); e != nil {
@@ -804,6 +884,9 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 		return nil
 	})
 	if e != nil {
+		if errors.Is(e, errRSSProofIncomplete) {
+			d.noteLongFeed(podcast)
+		}
 		http.Error(w, "archive companion qualification incomplete", 503)
 		return
 	}
@@ -860,6 +943,9 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			if e == nil && (item.restricted || item.tag == "passthrough") {
 				allowed, proofErr := d.archiveProof(ctx, f, item)
 				if proofErr != nil {
+					if errors.Is(proofErr, errRSSProofIncomplete) {
+						d.noteLongFeed(podcast)
+					}
 					f.close()
 					http.Error(w, "archive feed qualification incomplete", 503)
 					return
@@ -882,6 +968,9 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			batch = append(batch, item)
 			if len(batch) == rssEpisodeBatch {
 				if e = flush(); e != nil {
+					if errors.Is(e, errRSSProofIncomplete) {
+						d.noteLongFeed(podcast)
+					}
 					http.Error(w, "archive companion qualification incomplete", 503)
 					return
 				}
@@ -889,6 +978,9 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 		}
 	}
 	if e = flush(); e != nil {
+		if errors.Is(e, errRSSProofIncomplete) {
+			d.noteLongFeed(podcast)
+		}
 		http.Error(w, "archive companion qualification incomplete", 503)
 		return
 	}
@@ -928,6 +1020,9 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 	}
 	if !d.authorize(w, ctx, podcast, user, secret) {
 		return
+	}
+	if !long {
+		d.clearLongFeedHint(podcast)
 	}
 	finishAssembly()
 	w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")

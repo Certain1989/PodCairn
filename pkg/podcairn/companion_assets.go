@@ -29,6 +29,7 @@ type companionDeclaration struct {
 	Kind, URL, MIME, Language string
 	Inline                    string `json:",omitempty"`
 	NoteRole                  string `json:",omitempty"`
+	Relation                  string `json:",omitempty"`
 }
 type companionAsset struct {
 	id, podcast, episode, kind, locator, mime, language, parent, hash, effective string
@@ -143,7 +144,7 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 		locator = "inline:" + digest.(string)
 		if d.Kind == "notes" && d.NoteRole != "" {
 			switch d.NoteRole {
-			case "description", "summary", "encoded":
+			case "description", "summary", "encoded", "metadata":
 				locator = "inline:notes:" + d.NoteRole + ":" + digest.(string)
 			default:
 				return errXMLBounds
@@ -204,6 +205,7 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 	if item.ITunesImage.Href != "" {
 		ds = append(ds, companionDeclaration{Kind: "artwork", URL: item.ITunesImage.Href})
 	}
+	captionRelations := map[string]bool{}
 	for _, d := range ds {
 		if d.Kind != "chapters" && d.Kind != "transcript" && d.Kind != "artwork" {
 			return errXMLBounds
@@ -241,6 +243,27 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 			if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, d, "", nil); e != nil {
 				return e
 			}
+			if batch.version >= 15 && d.Kind == "transcript" && len(d.MIME) <= 128 && len(d.Language) <= 64 {
+				if locator := companionURL(base, d.URL); locator != "" {
+					id := companionID(podcast, episode, d.Kind, locator, d.MIME, d.Language, "")
+					captions := d.Relation == "captions"
+					if previous, exists := captionRelations[id]; exists {
+						captions = previous && captions
+					}
+					captionRelations[id] = captions
+				}
+			}
+		}
+	}
+	// The presentation role belongs to the publisher declaration, not to the
+	// transcript's immutable bytes or ID. Conflicting roles cannot assert captions.
+	for id, captions := range captionRelations {
+		if captions {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_caption_declarations VALUES(?) ON CONFLICT DO NOTHING`, id); e != nil {
+				return e
+			}
+		} else if _, e := tx.ExecContext(ctx, `DELETE FROM companion_caption_declarations WHERE declaration_id=?`, id); e != nil {
+			return e
 		}
 	}
 	if batch.version >= 7 {
@@ -255,6 +278,9 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 	if e := recordWavPackCorrections(ctx, tx, batch, podcast, episode, source, generation, base, item); e != nil {
 		return e
 	}
+	if e := recordPublisherMetadata(ctx, tx, batch, podcast, episode, source, generation, base, item.PublisherMetadata); e != nil {
+		return e
+	}
 	return recordPublisherNotes(ctx, tx, batch, podcast, episode, source, generation, base, item.Description, item.ITunesSummary, item.ContentEncoded)
 }
 func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast string, source, generation int64, base string, ch RSSChannel) error {
@@ -266,12 +292,24 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 		}
 		batch.hint = catalogueDigest(raw)
 	}
-	for _, u := range []string{ch.Image.URL, ch.ITunesImage} {
-		if u != "" {
-			if e := recordCompanion(ctx, tx, batch, podcast, "", source, generation, base, companionDeclaration{Kind: "artwork", URL: u}, "", nil); e != nil {
+	for _, v := range []struct{ role, url string }{{"rss", ch.Image.URL}, {"itunes", ch.ITunesImage}} {
+		if v.url != "" {
+			if e := recordCompanion(ctx, tx, batch, podcast, "", source, generation, base, companionDeclaration{Kind: "artwork", URL: v.url}, "", nil); e != nil {
 				return e
 			}
 		}
+		if batch.version >= 16 {
+			id := ""
+			if locator := companionURL(base, v.url); v.url != "" && len(v.url) <= maxLocatorBytes && locator != "" {
+				id = companionID(podcast, "", "artwork", locator, "", "", "")
+			}
+			if _, e := tx.ExecContext(ctx, `INSERT INTO show_artwork_roles VALUES(?,?,?,?,?,?,?) ON CONFLICT(podcast_id,role,source_generation,role_key) DO UPDATE SET last_generation=excluded.last_generation`, podcast, v.role, source, id, dbText(id), generation, generation); e != nil {
+				return e
+			}
+		}
+	}
+	if e := recordPublisherMetadata(ctx, tx, batch, podcast, "", source, generation, base, ch.PublisherMetadata); e != nil {
+		return e
 	}
 	return recordPublisherNotes(ctx, tx, batch, podcast, "", source, generation, base, ch.Description, ch.ITunesSummary, ch.ContentEncoded)
 }
@@ -372,14 +410,30 @@ func validChapterRecord(raw json.RawMessage, ch podcastChapter, last float64) bo
 	var timeField struct {
 		Start *float64 `json:"startTime"`
 	}
-	return json.Unmarshal(raw, &timeField) == nil && timeField.Start != nil && !math.IsNaN(ch.Start) && !math.IsInf(ch.Start, 0) && ch.Start >= 0 && ch.Start > last && (ch.End == nil || (*ch.End >= ch.Start && !math.IsNaN(*ch.End) && !math.IsInf(*ch.End, 0))) && len(ch.Image) <= maxLocatorBytes && len(ch.URL) <= maxLocatorBytes && len(ch.Title) <= maxMediaNoteBytes && len(ch.Notes) <= maxMediaNoteBytes && len(ch.Description) <= maxMediaNoteBytes
+	return json.Unmarshal(raw, &timeField) == nil && timeField.Start != nil && validChapterValues(ch, last)
+}
+
+func validChapterValues(ch podcastChapter, last float64) bool {
+	return !math.IsNaN(ch.Start) && !math.IsInf(ch.Start, 0) && ch.Start >= 0 && ch.Start > last && (ch.End == nil || (*ch.End >= ch.Start && !math.IsNaN(*ch.End) && !math.IsInf(*ch.End, 0))) && len(ch.Image) <= maxLocatorBytes && len(ch.URL) <= maxLocatorBytes && len(ch.Title) <= maxMediaNoteBytes && len(ch.Notes) <= maxMediaNoteBytes && len(ch.Description) <= maxMediaNoteBytes
 }
 
 // Both small and streamed chapters use identical disclosure/child association
 // rules. Never expose the publisher's remote image URL.
 func projectChapter(ctx context.Context, r *archiveRoots, p *passthroughMetadata, podcast, episode, parent, effective, base string, ch *podcastChapter) error {
-	if !p.notes(ch.Title) || !p.notes(ch.Notes) || !p.notes(ch.Description) {
-		return errMediaHeld
+	if !p.notes(ch.Title) {
+		ch.Title = ""
+	}
+	// Safe formatted chapter notes remain complete. Unsafe optional content
+	// is omitted without inventing a title or losing the validated timeline.
+	for _, field := range []*string{&ch.Notes, &ch.Description} {
+		if !p.notes(*field) {
+			v, e := publisherNoteHTML(p, []byte(*field))
+			if e != nil {
+				*field = ""
+			} else {
+				*field = v
+			}
+		}
 	}
 	if ch.URL != "" {
 		u := chapterLink(effective, ch.URL)
@@ -703,6 +757,8 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 }
 
 func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, base string, formatted bool, classified ...*PodcastMeta) ([]byte, string, error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	var a companionAsset
 	var meta PodcastMeta
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -741,11 +797,8 @@ func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, bas
 		}
 		text := string(body)
 		if typ == "text/vtt" || typ == "application/x-subrip" || typ == "text/srt" {
-			if typ == "text/vtt" && !strings.HasPrefix(text, "WEBVTT") {
-				return nil, "", errMediaHeld
-			}
-			if !strings.Contains(text, " --> ") || !p.notesBounded(strings.ReplaceAll(text, " --> ", " "), int(maxCompanionBytes)) {
-				return nil, "", errMediaHeld
+			if e = projectSubtitle(ctx, &meta, typ, bytes.NewReader(body), nil); e != nil {
+				return nil, "", e
 			}
 			if typ != "text/vtt" {
 				typ = "application/x-subrip"
@@ -767,6 +820,13 @@ func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, bas
 		}
 		return body, "text/plain; charset=utf-8", nil
 	case "notes":
+		if a.mime == publisherMetadataMIME {
+			if !formatted || meta.MetadataContextRestricted {
+				return nil, "", errMediaHeld
+			}
+			b, e := qualifyPublisherMetadata(&p, a.body, a.episode == "")
+			return b, publisherMetadataMIME, e
+		}
 		if formatted {
 			text, e := publisherNoteHTML(&p, a.body)
 			return []byte(text), "text/plain; charset=utf-8", e
@@ -786,13 +846,25 @@ func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, bas
 		if e != nil {
 			return nil, "", e
 		}
-		if !p.notes(doc.Version) {
+		if !meta.metadataClassified || !meta.descriptiveMetadata || meta.MetadataContextRestricted || !p.notes(doc.Version) {
 			return nil, "", errMediaHeld
 		}
 		for i := range doc.Chapters {
 			if e = projectChapter(ctx, r, &p, podcast, a.episode, id, a.effective, base, &doc.Chapters[i]); e != nil {
 				return nil, "", e
 			}
+		}
+		if formatted && a.mime == simpleChaptersMIME {
+			inline, e := projectSimpleChapters(a.body, doc, &p)
+			if e != nil {
+				return nil, "", e
+			}
+			b, e := json.Marshal(inline)
+			return b, "application/json+chapters", e
+		}
+		if a.mime != simpleChaptersMIME {
+			b, e := chapterDocumentProjection(&p, doc, a.body)
+			return b, "application/json+chapters", e
 		}
 		b, e := json.Marshal(doc)
 		return b, "application/json+chapters", e
@@ -896,17 +968,48 @@ func validCompanionLanguage(s string) bool {
 // A retry is independent of the next upstream feed refresh. A previously
 // accepted declaration remains authoritative within its source generation,
 // even after withdrawal from the feed. A source change or pause suspends it.
-func dueCompanionPodcasts(ctx context.Context, c *catalogue, now time.Time) ([]string, error) {
+// Discover at most one page of candidate subscriptions at a time. The
+// continuation cursor advances over all candidates, including those excluded
+// by the exact selection filters. No aggregate registry slice is needed by
+// the coordinator. A subsequent continuation starts again at the beginning.
+func dueCompanionPodcastPage(ctx context.Context, c *catalogue, now time.Time, after string) (ids []string, next string, result error) {
 	if c.version < 4 {
-		return nil, nil
+		return nil, "", nil
 	}
-	var ids []string
-	e := c.read(ctx, func(q *sql.Conn) error {
+	result = c.read(ctx, func(q *sql.Conn) error {
 		due := `a.state='pending' AND a.retry_at<=?1`
 		if c.version >= 6 {
 			due = companionDueSQL(6)
 		}
-		rows, e := q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id,coalesce(a.episode_id,''),p.filters,coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,'') FROM `+companionJobSource(c.version)+` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE `+due+` AND p.paused=0 AND p.held_reason IS NULL AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND a.generation<=p.generation AND a.source_generation=p.source_generation AND NOT EXISTS(SELECT 1 FROM upstream_retry u WHERE u.podcast_id=p.podcast_id AND u.operation='server' AND u.retry_at>?1) AND `+companionEpisodeEligibilitySQL()+` ORDER BY a.podcast_id`, now.Unix())
+		from := ` FROM ` + companionJobSource(c.version) + ` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE ` + due + ` AND p.paused=0 AND p.held_reason IS NULL AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND a.generation<=p.generation AND a.source_generation=p.source_generation AND NOT EXISTS(SELECT 1 FROM upstream_retry u WHERE u.podcast_id=p.podcast_id AND u.operation='server' AND u.retry_at>?1) AND ` + companionEpisodeEligibilitySQL() + ` AND a.podcast_id>?2`
+		rows, e := q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id`+from+` ORDER BY a.podcast_id LIMIT ?3`, now.Unix(), after, subscriptionPageSize)
+		if e != nil {
+			return e
+		}
+		var last string
+		n := 0
+		for rows.Next() {
+			if e = rows.Scan(&last); e != nil {
+				rows.Close()
+				return e
+			}
+			n++
+		}
+		e = rows.Err()
+		ce := rows.Close()
+		if e != nil {
+			return e
+		}
+		if ce != nil {
+			return ce
+		}
+		if n == 0 {
+			return nil
+		}
+		if n == subscriptionPageSize {
+			next = last
+		}
+		rows, e = q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id,coalesce(a.episode_id,''),p.filters,coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,'')`+from+` AND a.podcast_id<=?3 ORDER BY a.podcast_id`, now.Unix(), after, last)
 		if e != nil {
 			return e
 		}
@@ -929,5 +1032,23 @@ func dueCompanionPodcasts(ctx context.Context, c *catalogue, now time.Time) ([]s
 		}
 		return rows.Err()
 	})
-	return ids, e
+	return
+}
+
+// Complete collection for callers explicitly asking for the full due set.
+// The production scheduler uses the page API and yields between pages.
+func dueCompanionPodcasts(ctx context.Context, c *catalogue, now time.Time) ([]string, error) {
+	var ids []string
+	after := ""
+	for {
+		page, next, e := dueCompanionPodcastPage(ctx, c, now, after)
+		if e != nil {
+			return nil, e
+		}
+		ids = append(ids, page...)
+		if next == "" {
+			return ids, nil
+		}
+		after = next
+	}
 }

@@ -369,7 +369,7 @@ func TestLargeCompanionArtworkAndChapters(t *testing.T) {
 	ctx := context.Background()
 	r, media := companionPendingFixture(t, `<podcast:chapters url="https://example.invalid/chapters.json" type="application/json+chapters"/>`)
 	var chapter bytes.Buffer
-	chapter.WriteString(`{"version":"1.2.0","chapters":[`)
+	chapter.WriteString(`{"version":"1.2.0","author":"File Publisher","chapters":[`)
 	note := strings.Repeat("a", 4096)
 	for i := range 2700 {
 		if i > 0 {
@@ -377,7 +377,7 @@ func TestLargeCompanionArtworkAndChapters(t *testing.T) {
 		}
 		fmt.Fprintf(&chapter, `{"startTime":%d,"title":"Chapter","description":%q`, i, note)
 		if i == 2699 {
-			chapter.WriteString(`,"img":"image.png","url":"https://example.invalid/info?token=synthetic-secret"`)
+			chapter.WriteString(`,"img":"image.png","url":"https://example.invalid/info?token=synthetic-secret","group":"Final section","tags":["Conclusion"],"privateExtension":"https://tracking.example/resource"`)
 		}
 		chapter.WriteByte('}')
 	}
@@ -477,6 +477,14 @@ func TestLargeCompanionArtworkAndChapters(t *testing.T) {
 	catMust(t, res.Body.Close())
 	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "application/json+chapters" || bytes.Contains(projected, []byte("synthetic-secret")) || res.Header.Get("ETag") != `"`+catalogueDigest(projected)+`"` {
 		t.Fatal("chapter projection", res.StatusCode)
+	}
+	for _, want := range []string{`"author":"File Publisher"`, `"group":"Final section"`, `"tags":["Conclusion"]`} {
+		if !bytes.Contains(projected, []byte(want)) {
+			t.Fatalf("missing file-backed chapter field %s", want)
+		}
+	}
+	if bytes.Contains(projected, []byte("tracking.example")) {
+		t.Fatal("unsafe file-backed extension exposed")
 	}
 	var doc podcastChapters
 	catMust(t, json.Unmarshal(projected, &doc))

@@ -8,13 +8,15 @@ import (
 	"strings"
 )
 
-// A bounded compact witness, not a second store of publisher URLs. Keep
-// unresolved witnesses across withdrawal; clear only the exact declaration
-// re-observed in the same corroborated episode and source. If the evidence
-// budget itself is exhausted, retain an explicit unscoped incompleteness hold.
+// A bounded per-observation witness, not a second store of publisher URLs.
+// Keep unresolved witnesses across withdrawal; clear only the exact declaration
+// re-observed in the same corroborated episode and source. The accumulated
+// catalogue is limited by actual storage admission, not this parser budget.
 const maxCompanionOverflowEvidence = 4096
 
 func companionFingerprint(d companionDeclaration) string {
+	// Preserve the transport witness identity across presentation-role changes.
+	d.Relation = ""
 	raw, _ := json.Marshal(d)
 	// Relative URLs and inline chapter documents depend on the effective base.
 	prefix := "r:"
@@ -63,34 +65,14 @@ func reconcileCompanionOverflow(ctx context.Context, tx *sql.Tx, podcast, episod
 	if len(omitted) == 0 {
 		return nil
 	}
-	var count int
-	if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM companion_overflow WHERE podcast_id=?`, podcast).Scan(&count); e != nil {
-		return e
-	}
 	for _, value := range omitted {
 		fingerprint, key, e := companionOverflowKey(value, base)
 		if e != nil {
 			return e
 		}
-		if count >= maxCompanionOverflowEvidence {
-			var exists bool
-			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_overflow WHERE podcast_id=? AND episode_id=? AND source_generation=? AND fingerprint=? AND base_key=?)`, podcast, episode, source, fingerprint, key).Scan(&exists); e != nil {
-				return e
-			}
-			if !exists {
-				return markCompanionLimit(ctx, tx, podcast)
-			}
-			continue
-		}
-		result, e := tx.ExecContext(ctx, `INSERT INTO companion_overflow VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, podcast, episode, source, fingerprint, key)
-		if e != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_overflow VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, podcast, episode, source, fingerprint, key); e != nil {
 			return e
 		}
-		n, e := result.RowsAffected()
-		if e != nil {
-			return e
-		}
-		count += int(n)
 	}
 	return nil
 }

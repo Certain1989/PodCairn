@@ -149,6 +149,7 @@ func (app *App) handleRemoveEmpty(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app.scheduler.cancelSlug(id)
+	app.scheduler.noteNativeRemoval(id)
 	app.Heartbeat.Forget(id)
 	actionSaved(w, r, "/")
 }

@@ -312,7 +312,6 @@ func TestRecoveryRetryStateRestart(t *testing.T) {
 	// Restart while the last deadline still applies.
 	now = now.Add(-60 * time.Minute)
 	s = makeScheduler()
-	catMust(t, s.loadNativeRetries())
 	if !s.retryBlocked(testPodcastID, "feed", now) {
 		t.Fatal("retry deadline lost")
 	}

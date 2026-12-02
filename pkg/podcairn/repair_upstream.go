@@ -136,6 +136,8 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 }
 
 func planRepair(ctx context.Context, r *archiveRoots, podcast, episode, root, mode, source string, qualify exchangeQualification) (repairReport, error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	if !validRepairMode(mode) {
 		return repairReport{}, errSettings
 	}

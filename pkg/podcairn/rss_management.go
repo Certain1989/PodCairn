@@ -213,6 +213,8 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 // A consistent bounded view is read either in the grant-creation transaction
 // or in a normal read transaction. No credential verifier enters the view.
 func loadRSSManagementView(ctx context.Context, q catalogueQuery, id string, v *rssManagementView) error {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rss_global)`).Scan(&v.Global); e != nil {
 		return e
 	}
@@ -291,55 +293,15 @@ func (app *App) archiveOPML(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var feeds []PodcastMeta
-	e := app.Roots.catalogue.read(r.Context(), func(conn *sql.Conn) error {
-		ctx := r.Context()
-		rows, e := conn.QueryContext(ctx, `SELECT p.podcast_id FROM podcasts p WHERE `+rssScopeSQL+` ORDER BY p.podcast_id LIMIT ?`, maxSubscriptions+1)
-		if e != nil {
-			return e
-		}
-		var ids []string
-		for rows.Next() {
-			var id string
-			if e = rows.Scan(&id); e != nil {
-				rows.Close()
-				return e
-			}
-			ids = append(ids, id)
-		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return e
-		}
-		if len(ids) > maxSubscriptions {
-			return errBudget
-		}
-		for _, id := range ids {
-			m, e := catalogueMeta(ctx, conn, id)
-			if e != nil {
-				return e
-			}
-			if e = classifyCatalogue(ctx, conn, id, &m); e != nil {
-				return e
-			}
-			feeds = append(feeds, PodcastMeta{Title: podcastLabel(&m), FeedURL: app.rss.origin + "/archive/" + id + "/feed.xml"})
-		}
-		return nil
-	})
+	spool, e := stageCatalogueOPML(r.Context(), app.Roots.catalogue, app.rss.origin)
 	if e != nil {
 		http.Error(w, "archive list unavailable", 503)
 		return
 	}
-	out, e := ExportOPML(feeds)
-	if e != nil {
-		http.Error(w, "archive list exceeds limit", 503)
-		return
-	}
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="podcairn-private-archives.opml"`)
-	_, _ = w.Write(out)
+	defer spool.close()
+	serveOPML(w, spool, "podcairn-private-archives.opml")
 }
+
 func deleteRSSScope(ctx context.Context, tx *sql.Tx, id string) error {
 	for _, q := range []string{`DELETE FROM rss_grants WHERE podcast_id=?`, `DELETE FROM rss_podcasts WHERE podcast_id=?`} {
 		if _, e := tx.ExecContext(ctx, q, id); e != nil {

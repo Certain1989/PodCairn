@@ -103,10 +103,10 @@ func validatedFeedObservations(feed *RSSFeed) (map[string][]catalogueObservation
 	// Hash only the accepted representation, not mutable LastBuildDate or
 	// validator churn. Preserve exact item order for stable ordinal ties.
 	snapshot := struct {
-		Title, Author, Description, Image, ITunesImage string
-		Items                                          []RSSItem
-		ContentEncoded, ITunesSummary                  string `json:",omitempty"`
-	}{feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.Items, feed.Channel.ContentEncoded, feed.Channel.ITunesSummary}
+		Title, Author, Description, Image, ITunesImage   string
+		Items                                            []RSSItem
+		ContentEncoded, ITunesSummary, PublisherMetadata string `json:",omitempty"`
+	}{feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.Items, feed.Channel.ContentEncoded, feed.Channel.ITunesSummary, feed.Channel.PublisherMetadata}
 	raw, e := json.Marshal(snapshot)
 	if e != nil || len(raw) > 4*maxFeedSize {
 		return nil, nil, "", errXMLBounds
@@ -172,6 +172,7 @@ func insertFeedObservationBounded(ctx context.Context, tx *sql.Tx, podcast, epis
 			v.ITunesSummary = ""
 			v.ITunesImage.Href = ""
 			v.CompanionJSON = ""
+			v.PublisherMetadata = ""
 			v.CompanionOmitted = ""
 			item = v
 		}
@@ -376,11 +377,8 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 			if e != nil {
 				return e
 			}
-			scanned = true
-			if c.version >= 4 {
-				return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_scans WHERE podcast_id=?)`, podcast).Scan(&scanned)
-			}
-			return nil
+			scanned, e = companionScanComplete(ctx, conn, c.version, podcast)
+			return e
 		})
 		if e != nil {
 			return e
@@ -795,62 +793,52 @@ func rotateCatalogueSource(ctx context.Context, c *catalogue, podcast, locator s
 	})
 }
 
-// Preserve historic credential evidence; at the count or byte bound,
-// restrict future output to independently qualified generic metadata.
+// Retain the complete known locator history without an aggregate limit.
+// A bounded incoming snapshot and the per-record schema limit protect
+// ingestion. A storage failure rejects the enclosing transaction. Preserve
+// the existing restricted-context policy: an interrupted or incomplete
+// history remains restricted and receives no new locator records.
 func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, values map[string]bool) error {
-	return retainPrivateLocatorsBounded(ctx, tx, podcast, values, maxObservationsPerPodcast, 64<<20)
-}
-
-func retainPrivateLocatorsBounded(ctx context.Context, tx *sql.Tx, podcast string, values map[string]bool, maxCount int, maxBytes int64) error {
 	for v := range values {
 		if len(v) > maxLocatorBytes {
 			return errXMLBounds
 		}
 	}
+	if len(values) == 0 {
+		return nil
+	}
 	restricted, e := contextRestricted(ctx, tx, podcast)
+	if e != nil || restricted {
+		return e
+	}
+	stmt, e := tx.PrepareContext(ctx, `INSERT INTO private_locators VALUES(?,?) ON CONFLICT DO NOTHING`)
 	if e != nil {
 		return e
 	}
-	// In restricted mode no arbitrary descriptive output is eligible. Keep all
-	// existing evidence; future source authority is still separately recorded.
-	if restricted {
-		return nil
-	}
-	var count, version int
-	var size int64
-	if e = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(length(CAST(value AS BLOB))),0) FROM private_locators WHERE podcast_id=?`, podcast).Scan(&count, &size); e != nil {
-		return e
-	}
-	if e = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
-		return e
-	}
+	defer stmt.Close()
 	for v := range values {
 		if v == "" {
 			continue
 		}
-		if count >= maxCount || int64(len(v)) > maxBytes-size {
-			var exists bool
-			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM private_locators WHERE podcast_id=? AND value=?)`, podcast, v).Scan(&exists); e != nil {
-				return e
-			}
-			if exists {
-				continue
-			}
-			if version < 4 {
-				return errBudget
-			}
-			return restrictMediaContext(ctx, tx, podcast, "locator-capacity")
-		}
-		result, e := tx.ExecContext(ctx, `INSERT INTO private_locators VALUES(?,?) ON CONFLICT DO NOTHING`, podcast, v)
-		if e != nil {
+		if _, e = stmt.ExecContext(ctx, podcast, v); e != nil {
 			return e
 		}
-		n, e := result.RowsAffected()
-		if e != nil {
-			return e
-		}
-		count += int(n)
-		size += n * int64(len(v))
 	}
 	return nil
+}
+
+// Older snapshots can contain original artwork without role evidence. A
+// normal unconditional refresh must observe the current declaration before
+// the quiet-poll shortcut (or a 304) can skip recording its association.
+func companionScanComplete(ctx context.Context, q catalogueQuery, version int, podcast string) (bool, error) {
+	if version < 4 {
+		return true, nil
+	}
+	var scanned bool
+	query := `SELECT EXISTS(SELECT 1 FROM companion_scans WHERE podcast_id=?1)`
+	if version >= 16 {
+		query += ` AND EXISTS(SELECT 1 FROM show_artwork_roles WHERE podcast_id=?1)`
+	}
+	e := q.QueryRowContext(ctx, query, podcast).Scan(&scanned)
+	return scanned, e
 }

@@ -12,7 +12,7 @@ import (
 )
 
 type catalogueSummary struct {
-	meta                                    PodcastMeta
+	meta, presented                         PodcastMeta
 	total, archived, skipped, pending, held int
 	rows                                    []EpisodeView
 	next, previous                          string
@@ -38,8 +38,16 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		if e != nil {
 			return e
 		}
-		if e = classifyCatalogue(ctx, conn, id, &s.meta); e != nil {
-			return e
+		if detail {
+			if e = classifyCatalogue(ctx, conn, id, &s.meta); e != nil {
+				return e
+			}
+			s.presented = publicMeta(s.meta)
+		} else {
+			s.presented, e = cataloguePublicMeta(ctx, conn, id, &s.meta)
+			if e != nil {
+				return e
+			}
 		}
 		now := time.Now().UTC()
 		s.integrity, e = readArchiveStatus(ctx, conn, id, now, s.meta.Invalid || (s.meta.MetadataHistoryUnknown && !s.meta.MetadataContextRestricted))
@@ -140,20 +148,73 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 	})
 	return s, e
 }
+func (app *App) catalogueHomePage(w http.ResponseWriter, r *http.Request) {
+	if app.Roots == nil {
+		http.NotFound(w, r)
+		return
+	}
+	app.catalogueHome(w, r)
+}
 func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
-	ids, e := catalogueIDs(r.Context(), app.Roots.catalogue)
+	ctx, c := r.Context(), app.Roots.catalogue
+	after := ""
+	if cursor := r.PathValue("after"); cursor != "" {
+		var e error
+		after, e = resolveCatalogue(ctx, c, cursor)
+		if e != nil {
+			http.Error(w, "archive page unavailable; return to first page", 409)
+			return
+		}
+	}
+	var ids []string
+	e := c.read(ctx, func(conn *sql.Conn) error {
+		var e error
+		ids, e = catalogueIDPage(ctx, conn, after, false, subscriptionPageSize+1)
+		return e
+	})
 	if e != nil {
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
+	var next, first string
+	if len(ids) > subscriptionPageSize {
+		ids = ids[:subscriptionPageSize]
+		next = publicID(ids[len(ids)-1])
+	}
+	if after != "" {
+		first = "/"
+	}
+
 	var views, retired []PodcastView
+	last := ""
 	for _, id := range ids {
-		s, e := summarizeCatalogue(r.Context(), app.Roots.catalogue, id, false)
+		// Preserve time for rendering the completed page. Once at least one
+		// archive has been read, a slow next archive is a continuation, not a
+		// reason to discard all completed work or expose partial evidence.
+		rowCtx := ctx
+		cancel := func() {}
+		if deadline, ok := ctx.Deadline(); ok && last != "" {
+			end := deadline.Add(-time.Second)
+			if !time.Now().Before(end) {
+				next = publicID(last)
+				break
+			}
+			rowCtx, cancel = context.WithDeadline(ctx, end)
+		}
+		viewCtx, closeMetadata := withMetadataScope(rowCtx)
+		s, e := summarizeCatalogue(viewCtx, app.Roots.catalogue, id, false)
+		timedOut := rowCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+		closeMetadata()
+		cancel()
 		if e != nil {
+			if timedOut && last != "" {
+				next = publicID(last)
+				break
+			}
 			http.Error(w, "archive view incomplete", 503)
 			return
 		}
-		v := PodcastView{Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, Held: s.integrity.Health == "Degraded", Failed: app.Heartbeat.Failed(id), Integrity: &s.integrity}
+		v := PodcastView{Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, Held: s.integrity.Health == "Degraded", Failed: app.Heartbeat.Failed(id), Integrity: &s.integrity}
 		if app.scheduler != nil {
 			v.Acquisition = app.scheduler.mediaStatus(id)
 		}
@@ -169,8 +230,9 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 		} else {
 			views = append(views, v)
 		}
+		last = id
 	}
-	app.render(w, r, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views, Retired: retired})
+	app.render(w, r, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views, Retired: retired, Next: next, FirstPage: first})
 }
 func (app *App) catalogueDetailPage(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil {
@@ -184,7 +246,9 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s, e := summarizeCataloguePage(r.Context(), app.Roots.catalogue, id, true, r.PathValue("after"))
+	ctx, closeMetadata := withMetadataScope(r.Context())
+	defer closeMetadata()
+	s, e := summarizeCataloguePage(ctx, app.Roots.catalogue, id, true, r.PathValue("after"))
 	if errors.Is(e, errSettings) {
 		http.Error(w, "invalid episode cursor", 400)
 		return
@@ -193,7 +257,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
-	v := PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, FirstRow: s.first, LastRow: s.last, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock}
+	v := PodcastDetailView{CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, FirstRow: s.first, LastRow: s.last, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock}
 	if app.scheduler != nil {
 		v.Acquisition = app.scheduler.mediaStatus(id)
 	}
@@ -202,33 +266,18 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	app.render(w, r, "podcast.html", v)
 }
+
 func buildCatalogueOPML(ctx context.Context, c *catalogue) ([]byte, error) {
-	ids, e := catalogueIDs(ctx, c)
+	spool, e := stageCatalogueOPML(ctx, c, "")
 	if e != nil {
 		return nil, e
 	}
-	list := make([]PodcastMeta, 0, len(ids))
-	for _, id := range ids {
-		m, e := loadCatalogueMeta(ctx, c, id)
-		if e != nil {
-			return nil, errCatalogue
-		}
-		if m.Retired {
-			continue
-		}
-		if m.Invalid {
-			return nil, errCatalogue
-		}
-		e = c.read(ctx, func(conn *sql.Conn) error { return classifyCatalogue(ctx, conn, id, &m) })
-		if e != nil {
-			return nil, e
-		}
-		m.Title = podcastLabel(&m)
-		m.Description = ""
-		m.privateMetadata = nil
-		list = append(list, m)
+	defer spool.close()
+	r, e := spool.reader()
+	if e != nil {
+		return nil, e
 	}
-	return ExportOPML(list)
+	return io.ReadAll(r)
 }
 
 func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, req localRequest, locators []string, out io.Writer) error {
@@ -251,41 +300,64 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		return encode(map[string]any{"completed": len(locators), "status": "complete"})
 	}
 	summary := func(id string, detail bool) (localSummary, error) {
+		ctx, closeMetadata := withMetadataScope(ctx)
+		defer closeMetadata()
 		after := ""
 		if detail {
 			after = req.After
 		}
 		s, e := summarizeCataloguePage(ctx, r.catalogue, id, detail, after)
-		return localSummary{ID: publicID(id), Title: podcastLabel(&s.meta), Paused: s.meta.Paused, Retired: s.meta.Retired, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Next: s.next, Integrity: &s.integrity}, e
+		return localSummary{ID: publicID(id), Title: s.presented.Title, Paused: s.meta.Paused, Retired: s.meta.Retired, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Next: s.next, Integrity: &s.integrity}, e
 	}
 	switch req.Action {
 	case "list":
-		ids, e := catalogueIDs(ctx, r.catalogue)
-		if e != nil {
+		spool := &rssSpool{ctx: ctx, dir: r.config}
+		defer spool.close()
+		if _, e := io.WriteString(spool, "["); e != nil {
 			return e
 		}
-		list := make([]localSummary, 0, len(ids))
-		for _, id := range ids {
+		first := true
+		enc := json.NewEncoder(spool)
+		e := visitCatalogueIDs(ctx, r.catalogue, func(id string) error {
 			v, e := summary(id, false)
 			if e != nil {
 				return e
 			}
-			list = append(list, v)
+			if !first {
+				if _, e = io.WriteString(spool, ","); e != nil {
+					return e
+				}
+			}
+			first = false
+			return enc.Encode(v)
+		})
+		if e != nil {
+			return e
 		}
-		return encode(list)
+		if _, e = io.WriteString(spool, "]\n"); e != nil {
+			return e
+		}
+		reader, e := spool.reader()
+		if e != nil {
+			return e
+		}
+		_, e = io.Copy(out, reader)
+		return e
 	case "export":
 		if !req.Confirm {
 			return errSettings
 		}
-		data, e := buildCatalogueOPML(ctx, r.catalogue)
+		spool, e := stageCatalogueOPML(ctx, r.catalogue, "")
 		if e != nil {
 			return e
 		}
-		n, e := out.Write(data)
-		if e != nil || n != len(data) {
-			return io.ErrShortWrite
+		defer spool.close()
+		reader, e := spool.reader()
+		if e != nil {
+			return e
 		}
-		return nil
+		_, e = io.Copy(out, reader)
+		return e
 	case "add":
 		if e := add(req.Locator); e != nil {
 			return e

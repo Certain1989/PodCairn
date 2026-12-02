@@ -269,3 +269,65 @@ func TestMediaEncoderProfiles(t *testing.T) {
 		})
 	}
 }
+
+func TestContainerPacketQualification(t *testing.T) {
+	header := []byte{0xff, 0xfb, 0x90, 0xc0} // 128 kbit/s MPEG-1 Layer III mono at 44.1 kHz
+	length := mpegFrameLength(header, 3)
+	if samples, version, ok := mpegContainerFrame(header, length, 3, 44100, 1); !ok || samples != 1152 || version != 3 {
+		t.Fatal("valid MPEG header rejected")
+	}
+	for _, tc := range []struct{ size, layer, rate, channels int }{{length - 1, 3, 44100, 1}, {length, 3, 48000, 1}, {length, 3, 44100, 2}, {length, 2, 44100, 1}} {
+		if _, _, ok := mpegContainerFrame(header, tc.size, tc.layer, tc.rate, tc.channels); ok {
+			t.Fatal("contradictory MPEG packet", tc)
+		}
+	}
+	// One uncompressed mono ALAC sample with explicit sample count and
+	// the required terminal element. This checks exact raw-packet accounting.
+	var packet []byte
+	bit := 0
+	put := func(v uint32, n int) {
+		for i := n - 1; i >= 0; i-- {
+			if bit%8 == 0 {
+				packet = append(packet, 0)
+			}
+			if v&(1<<i) != 0 {
+				packet[len(packet)-1] |= 1 << uint(7-bit%8)
+			}
+			bit++
+		}
+	}
+	put(0, 3)
+	put(0, 4)
+	put(0, 12)
+	put(1, 1)
+	put(0, 2)
+	put(1, 1)
+	put(1, 32)
+	put(0x1234, 16)
+	put(7, 3)
+	if !alacContainerPacket(packet, 4096, 0, 16, 1) {
+		t.Fatal("valid raw ALAC packet")
+	}
+	if alacContainerPacket(packet[:len(packet)-1], 4096, 0, 16, 1) || alacContainerPacket(packet, 4096, 0, 16, 2) {
+		t.Fatal("truncated or mismatched ALAC packet")
+	}
+	path := filepath.Join(t.TempDir(), "ima4")
+	b := make([]byte, 68)
+	b[35] = 88
+	catMust(t, os.WriteFile(path, b, 0600))
+	f, e := os.Open(path)
+	catMust(t, e)
+	catMust(t, inspectCAFIMA4(context.Background(), f, 0, 68, 34))
+	f.Close()
+	b[35] = 89
+	catMust(t, os.WriteFile(path, b, 0600))
+	f, e = os.Open(path)
+	catMust(t, e)
+	defer f.Close()
+	if e = inspectCAFIMA4(context.Background(), f, 0, 68, 34); !errors.Is(e, errMediaCodec) {
+		t.Fatal("invalid second IMA4 header", e)
+	}
+	if e = inspectCAFIMA4(context.Background(), f, 0, 67, 34); !errors.Is(e, errMediaCodec) {
+		t.Fatal("partial IMA4 packet", e)
+	}
+}

@@ -9,7 +9,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"time"
+	"os/signal"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -25,6 +26,9 @@ const catalogueUpgradeBackupV10 = "catalogue-v9-to-v10"
 const catalogueUpgradeBackupV11 = "catalogue-v10-to-v11"
 const catalogueUpgradeBackupV12 = "catalogue-v11-to-v12"
 const catalogueUpgradeBackupV13 = "catalogue-v12-to-v13"
+const catalogueUpgradeBackupV14 = "catalogue-v13-to-v14"
+const catalogueUpgradeBackupV15 = "catalogue-v14-to-v15"
+const catalogueUpgradeBackupV16 = "catalogue-v15-to-v16"
 
 var (
 	errUpgradeBackup = errors.New("catalogue upgrade backup unavailable or unverified")
@@ -35,7 +39,7 @@ var (
 // The offline command is retained for compatibility. Normal startup uses the
 // same backed-up migration while holding both existing writer locks.
 func UpgradeCatalogue(cfg Config) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	return upgradeCatalogue(ctx, cfg, true)
 }
@@ -129,6 +133,12 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 		name = catalogueUpgradeBackupV12
 	} else if c.version == 12 {
 		name = catalogueUpgradeBackupV13
+	} else if c.version == 13 {
+		name = catalogueUpgradeBackupV14
+	} else if c.version == 14 {
+		name = catalogueUpgradeBackupV15
+	} else if c.version == 15 {
+		name = catalogueUpgradeBackupV16
 	}
 	d, e := upgradeBackupDir(backups, name)
 	if e != nil {
@@ -180,8 +190,8 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 	if !supportedCatalogueVersion(r.catalogue.version) {
 		return errCatalogue
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
+	// Backup and integrity checks are whole-catalogue operations, not
+	// individually timed network acquisitions. Honor the caller cancellation.
 	for r.catalogue.version < catalogueVersion {
 		from := r.catalogue.version
 		migration := catalogueMigrationV3
@@ -205,6 +215,12 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 			migration = catalogueMigrationV12
 		} else if from == 12 {
 			migration = catalogueMigrationV13
+		} else if from == 13 {
+			migration = catalogueMigrationV14
+		} else if from == 14 {
+			migration = catalogueMigrationV15
+		} else if from == 15 {
+			migration = catalogueMigrationV16
 		}
 		if e := upgradeCatalogueStep(ctx, r, migration); e != nil {
 			return e
@@ -609,9 +625,9 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 	if e := check(); e != nil {
 		return e
 	}
-	// v10 and v13 rebuild companion tables; reserve the additional database growth
+	// v10 and v13 rebuild companion tables and v14 adds an index; reserve the additional database growth
 	// separately from the normal transaction rollback-journal reservation.
-	if from == 9 || from == 12 {
+	if from == 9 || from == 12 || from == 13 {
 		st, e := r.catalogue.file.Stat()
 		if e != nil || st.Size() < 0 {
 			return errUpgradeBackup

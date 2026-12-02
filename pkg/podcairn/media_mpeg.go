@@ -57,3 +57,32 @@ func originalMPEGLayer(f *os.File, size int64) (int, error) {
 	}
 	return layer, nil
 }
+
+// Container-framed MPEG audio must match the declared sample clock and
+// channel count and consume the entire packet. Structural evidence, not
+// entropy decoding, is the same policy as for standalone MPEG audio.
+func mpegContainerFrame(h []byte, size, layer, rate, channels int) (samples int, version byte, ok bool) {
+	if mpegFrameLength(h, layer) != size || size < 4 {
+		return 0, 0, false
+	}
+	version = (h[1] >> 3) & 3
+	clock := [3]int{44100, 48000, 32000}[(h[2]>>2)&3]
+	samples = 1152
+	if version != 3 {
+		clock /= 2
+		if layer == 3 {
+			samples = 576
+		}
+		if version == 0 {
+			clock /= 2
+		}
+	}
+	if layer == 1 {
+		samples = 384
+	}
+	ch := 2
+	if h[3]>>6 == 3 {
+		ch = 1
+	}
+	return samples, version, clock == rate && ch == channels
+}

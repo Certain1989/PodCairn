@@ -69,10 +69,15 @@ func (s *rssSpool) spill(n int64) error {
 		return e
 	}
 	fd, e := unix.Openat(int(s.dir.Fd()), ".", unix.O_TMPFILE|unix.O_EXCL|unix.O_RDWR|unix.O_CLOEXEC, 0600)
+	var f *os.File
+	if e == nil {
+		f = os.NewFile(uintptr(fd), "rss-response")
+	} else if errors.Is(e, unix.EOPNOTSUPP) || errors.Is(e, unix.EINVAL) || errors.Is(e, unix.ENOSYS) {
+		f, e = openUnlinkedSpool(s.dir)
+	}
 	if e != nil {
 		return e
 	}
-	f := os.NewFile(uintptr(fd), "rss-response")
 	if _, e = f.Write(s.mem.Bytes()); e != nil {
 		_ = f.Close()
 		return e
@@ -95,8 +100,8 @@ func (s *rssSpool) Write(p []byte) (int, error) {
 			if !errors.Is(e, unix.EOPNOTSUPP) && !errors.Is(e, unix.EINVAL) && !errors.Is(e, unix.ENOSYS) {
 				return 0, e
 			}
-			// No named scratch fallback. Keep the existing bounded in-memory
-			// capability on filesystems without anonymous temporary files.
+			// Neither anonymous nor unlink-on-open staging is supported.
+			// Keep the bounded memory-only fallback.
 			s.releaseReservations()
 			s.noSpill = true
 		}
@@ -148,4 +153,40 @@ func (s *rssSpool) close() {
 		s.file = nil
 	}
 	s.releaseReservations()
+}
+
+// Some otherwise suitable Linux filesystems lack O_TMPFILE. Create a fresh
+// exclusive empty inode in the anchored private directory, verify its
+// identity and unlink it before admitting even one private response byte.
+// A crash before unlink can leave an empty unknown entry, never a response;
+// it is not automatically adopted or removed on a later invocation.
+func openUnlinkedSpool(dir *os.File) (*os.File, error) {
+	if !ownedPrivateDir(dir) {
+		return nil, errUnsafePath
+	}
+	id, e := rssRandom(16)
+	if e != nil {
+		return nil, e
+	}
+	name := ".podcairn-spool-" + id
+	dfd := int(dir.Fd())
+	fd, e := unix.Openat(dfd, name, unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_RDWR|unix.O_CLOEXEC, 0600)
+	if e != nil {
+		return nil, e
+	}
+	f := os.NewFile(uintptr(fd), "rss-response")
+	var before, named, after unix.Stat_t
+	if !privateRegular(f) || unix.Fstat(fd, &before) != nil || before.Size != 0 || unix.Fstatat(dfd, name, &named, unix.AT_SYMLINK_NOFOLLOW) != nil || before.Dev != named.Dev || before.Ino != named.Ino || named.Nlink != 1 || named.Size != 0 {
+		f.Close()
+		return nil, errUnsafePath
+	}
+	if e = unix.Unlinkat(dfd, name, 0); e != nil {
+		f.Close()
+		return nil, e
+	}
+	if unix.Fstat(fd, &after) != nil || after.Dev != before.Dev || after.Ino != before.Ino || after.Nlink != 0 || after.Size != 0 || after.Mode != before.Mode || after.Uid != before.Uid {
+		f.Close()
+		return nil, errUnsafePath
+	}
+	return f, nil
 }

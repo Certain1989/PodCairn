@@ -66,31 +66,59 @@ func collectURLs(outlines []OPMLOutline, urls *[]string) {
 	}
 }
 
-// ExportOPML generates an OPML document from a list of podcasts.
+// The native export uses the same XML representation but stages its complete
+// response on private storage rather than treating an import request limit as
+// a limit on the subscription registry.
+func writeOPML(w io.Writer, each func(func(PodcastMeta) error) error) error {
+	if _, e := io.WriteString(w, xml.Header); e != nil {
+		return e
+	}
+	enc := xml.NewEncoder(w)
+	enc.Indent("", "  ")
+	start := xml.StartElement{Name: xml.Name{Local: "opml"}}
+	body := xml.StartElement{Name: xml.Name{Local: "body"}}
+	if e := enc.EncodeToken(start); e != nil {
+		return e
+	}
+	if e := enc.EncodeElement(OPMLHead{Title: "PodCairn subscriptions"}, xml.StartElement{Name: xml.Name{Local: "head"}}); e != nil {
+		return e
+	}
+	if e := enc.EncodeToken(body); e != nil {
+		return e
+	}
+	if e := each(func(p PodcastMeta) error {
+		if len(p.Title) > maxXMLField || len(p.FeedURL) > maxLocatorBytes {
+			return errXMLBounds
+		}
+		return enc.EncodeElement(OPMLOutline{Text: p.Title, Type: "rss", XMLURL: p.FeedURL}, xml.StartElement{Name: xml.Name{Local: "outline"}})
+	}); e != nil {
+		return e
+	}
+	if e := enc.EncodeToken(body.End()); e != nil {
+		return e
+	}
+	if e := enc.EncodeToken(start.End()); e != nil {
+		return e
+	}
+	return enc.Close()
+}
+
+// ExportOPML retains the bounded in-memory helper for legacy callers.
 func ExportOPML(podcasts []PodcastMeta) ([]byte, error) {
 	if len(podcasts) > maxOPMLFeeds {
 		return nil, errXMLBounds
 	}
 	var buf bytes.Buffer
-	buf.WriteString(xml.Header)
-	w := &limitWriter{w: &buf, remaining: maxOPMLSize - int64(buf.Len())}
-	enc := xml.NewEncoder(w)
-	enc.Indent("", "  ")
-	start := xml.StartElement{Name: xml.Name{Local: "opml"}}
-	body := xml.StartElement{Name: xml.Name{Local: "body"}}
-	if enc.EncodeToken(start) != nil || enc.EncodeElement(OPMLHead{Title: "PodCairn subscriptions"}, xml.StartElement{Name: xml.Name{Local: "head"}}) != nil || enc.EncodeToken(body) != nil {
-		return nil, errXMLBounds
-	}
-	for _, p := range podcasts {
-		if len(p.Title) > maxXMLField || len(p.FeedURL) > maxLocatorBytes {
-			return nil, errXMLBounds
+	w := &limitWriter{w: &buf, remaining: maxOPMLSize}
+	e := writeOPML(w, func(add func(PodcastMeta) error) error {
+		for _, p := range podcasts {
+			if e := add(p); e != nil {
+				return e
+			}
 		}
-		o := OPMLOutline{Text: p.Title, Type: "rss", XMLURL: p.FeedURL}
-		if enc.EncodeElement(o, xml.StartElement{Name: xml.Name{Local: "outline"}}) != nil {
-			return nil, errXMLBounds
-		}
-	}
-	if enc.EncodeToken(body.End()) != nil || enc.EncodeToken(start.End()) != nil || enc.Close() != nil {
+		return nil
+	})
+	if e != nil {
 		return nil, errXMLBounds
 	}
 	return buf.Bytes(), nil

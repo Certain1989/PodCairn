@@ -189,7 +189,9 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 	id := podcasts[0]
 	n, e := nativeTestArchived(ctx, r)
 	catMust(t, e)
-	if n != 0 || s.mediaState[id] != "http-status" || s.mediaRetries[id].failures != 1 {
+	mediaRetry, sharedRetry, e := nativeRetryPair(ctx, r.catalogue, id, "media", now)
+	catMust(t, e)
+	if n != 0 || s.mediaState[id] != "http-status" || mediaRetry.failures != 1 {
 		t.Fatal("transient failure not recorded")
 	}
 	// A 503 blocks other upstream operations until the shared deadline.
@@ -200,7 +202,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 		t.Fatal("503 did not defer later episodes")
 	}
 	// Advance only the test clock; retain both durable retry records.
-	now = s.serverRetries[id].next.Add(time.Second)
+	now = sharedRetry.next.Add(time.Second)
 	s.acquireReadyV2(newPassBudget(app.DataDir))
 	n, e = nativeTestArchived(ctx, r)
 	catMust(t, e)

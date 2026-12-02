@@ -218,6 +218,8 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 // admit a rotated locator, new metadata or a new accepted generation.
 // The caller holds the podcast lock after a fresh 200 and capacity rejection.
 func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job legacyJob, scope feedScope, feed *RSSFeed) error {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	if r.catalogue.version < 4 {
 		return errAcquisitionHeld
 	}
@@ -297,6 +299,8 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job legacyJo
 
 // The caller holds the podcast lock and has accepted a fresh 200 response.
 func requalifyAccepted(ctx context.Context, r *archiveRoots, job legacyJob, scope feedScope, feed *RSSFeed) error {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	_, _, hash, e := validatedFeedObservations(feed)
 	if e != nil {
 		return e
@@ -454,7 +458,8 @@ func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e = app.Roots.catalogue.read(r.Context(), func(q *sql.Conn) error {
-		ctx := r.Context()
+		ctx, closeMetadata := withMetadataScope(r.Context())
+		defer closeMetadata()
 		m, e := catalogueMeta(ctx, q, id)
 		if e != nil {
 			return e

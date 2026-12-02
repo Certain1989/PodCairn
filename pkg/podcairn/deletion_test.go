@@ -419,3 +419,172 @@ func TestDeletionBeyondHistoricalDirectoryLimit(t *testing.T) {
 	countRemoved(2 * deletionPassFiles)
 	t.Logf("approved %d owned files, removed %d in bounded passes with unknown-file hold and recovery", n, 2*deletionPassFiles)
 }
+
+func TestDeletionRemainingPlanAndFullCompletion(t *testing.T) {
+	ctx := context.Background()
+	n := 3*deletionPassFiles + 1
+	r, media := rssScaleArchive(t, n, 0)
+	id := testPodcastID
+	catMust(t, editCatalogueMeta(ctx, r, id, func(m *PodcastMeta) bool { return setRetirement(m, true) }))
+	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	catMust(t, beginDeletion(ctx, r, id, m.Generation, n))
+	done, e := processDeletion(ctx, r, id, nil)
+	catMust(t, e)
+	if done {
+		t.Fatal("unbounded pass")
+	}
+	p, e := loadDeletionPlanView(ctx, r.catalogue, id, true)
+	catMust(t, e)
+	var count int
+	catMust(t, p.index.QueryRowContext(ctx, "SELECT count(*) FROM planned").Scan(&count))
+	p.close()
+	if count != n-deletionPassFiles {
+		t.Fatal("remaining plan size", count)
+	}
+	var removed string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, "SELECT exact_name FROM deletion_files WHERE podcast_id=? AND phase='removed' LIMIT 1", id).Scan(&removed)
+	}))
+	foreign := filepath.Join(media, "Example", removed)
+	catMust(t, os.WriteFile(foreign, []byte("unowned replacement"), 0600))
+	if done, e = processDeletion(ctx, r, id, nil); done || e == nil {
+		t.Fatal("replacement not held", e)
+	}
+	b, e := os.ReadFile(foreign)
+	catMust(t, e)
+	if string(b) != "unowned replacement" {
+		t.Fatal("replacement modified")
+	}
+	catMust(t, os.Remove(foreign))
+	for i := 0; i < 3; i++ {
+		done, e = processDeletion(ctx, r, id, nil)
+		catMust(t, e)
+		if done != (i == 2) {
+			t.Fatal("unexpected completion", i, done)
+		}
+	}
+	catalogueCount(t, r.catalogue, "deletion_files", 0)
+	catalogueCount(t, r.catalogue, "podcasts", 0)
+}
+
+// A namespace change after preparation or a change to a later prepared inode
+// must not be hidden by batched journal authorization.
+func TestDeletionBatchRechecksPreparedEvidence(t *testing.T) {
+	for _, kind := range []string{"foreign-name", "changed-bytes"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := context.Background()
+			r, _, media, id, gen := deletionFixture(t)
+			catMust(t, beginDeletion(ctx, r, id, gen, 2))
+			p, e := loadDeletionPlan(ctx, r.catalogue, id)
+			catMust(t, e)
+			var names []string
+			catMust(t, p.each(ctx, true, func(f deletionFile) error {
+				names = append(names, f.name)
+				return nil
+			}))
+			p.close()
+			if len(names) != 3 {
+				t.Fatal("unexpected fixture", len(names))
+			}
+			target := filepath.Join(media, p.folder, names[1])
+			original, e := os.ReadFile(target)
+			catMust(t, e)
+			foreign := filepath.Join(media, p.folder, "unexpected.txt")
+			changed := append([]byte(nil), original...)
+			changed[0] ^= 1
+			called := false
+			done, e := processDeletion(ctx, r, id, func(step string) error {
+				if step != "deletion-unlinking" || called {
+					return nil
+				}
+				called = true
+				if kind == "foreign-name" {
+					return os.WriteFile(foreign, []byte("unowned"), 0600)
+				}
+				return os.WriteFile(target, changed, 0640)
+			})
+			if !called || done || e == nil {
+				t.Fatal("changed evidence admitted", done, e)
+			}
+			if kind == "foreign-name" {
+				for _, name := range names {
+					_, e := os.Stat(filepath.Join(media, p.folder, name))
+					catMust(t, e)
+				}
+				b, e := os.ReadFile(foreign)
+				catMust(t, e)
+				if string(b) != "unowned" {
+					t.Fatal("foreign bytes modified")
+				}
+				catMust(t, os.Remove(foreign))
+			} else {
+				b, e := os.ReadFile(target)
+				catMust(t, e)
+				if string(b) != string(changed) {
+					t.Fatal("changed bytes removed or overwritten")
+				}
+				if done, e = processDeletion(ctx, r, id, nil); done || e == nil {
+					t.Fatal("changed bytes accepted on resume")
+				}
+				catMust(t, os.WriteFile(target, original, 0640))
+			}
+			done, e = processDeletion(ctx, r, id, nil)
+			catMust(t, e)
+			if !done {
+				t.Fatal("restored evidence did not permit completion")
+			}
+			catalogueCount(t, r.catalogue, "deletion_files", 0)
+		})
+	}
+}
+
+// A scoped background worker must survive a busy foreground turn, but must
+// not begin a catalogue operation once its service context is cancelled.
+func TestDeletionWorkerCatalogueWaitAndCancellation(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	c := r.catalogue
+	for _, cancelled := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.WithValue(context.Background(), catalogueQueuedContext{}, true))
+		c.mu.Lock()
+		started := make(chan struct{})
+		finished := make(chan error, 1)
+		var visited atomic.Bool
+		go func() {
+			close(started)
+			finished <- c.read(ctx, func(q *sql.Conn) error {
+				visited.Store(true)
+				var n int
+				return q.QueryRowContext(ctx, "SELECT count(*) FROM podcasts").Scan(&n)
+			})
+		}()
+		<-started
+		// The same busy mutex does not expand management admission.
+		if e := c.read(context.Background(), func(*sql.Conn) error { return nil }); !errors.Is(e, errWriterBusy) {
+			c.mu.Unlock()
+			cancel()
+			<-finished
+			t.Fatal("foreground read did not refuse busy catalogue", e)
+		}
+		select {
+		case e := <-finished:
+			c.mu.Unlock()
+			cancel()
+			t.Fatal("background worker abandoned admission", e)
+		case <-time.After(300 * time.Millisecond):
+		}
+		if cancelled {
+			cancel()
+		}
+		c.mu.Unlock()
+		e := <-finished
+		cancel()
+		if cancelled {
+			if e == nil || visited.Load() {
+				t.Fatal("cancelled worker entered catalogue", e)
+			}
+		} else if e != nil || !visited.Load() {
+			t.Fatal("waiting worker failed to progress", e)
+		}
+	}
+}

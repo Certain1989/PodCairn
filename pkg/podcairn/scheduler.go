@@ -67,21 +67,24 @@ type legacyScheduler struct {
 	runningVerifyCancel                context.CancelFunc
 	retries, mediaRetries              map[string]retryState
 	serverRetries                      map[string]retryState
-	nativeRetriesLoaded                bool
 	// Owned exclusively by the scheduler goroutine; bounded by subscriptions.
-	mediaReady              map[string]bool
-	mediaAfter              map[string]uint32
-	coverRetries            map[string]retryState
-	mediaRound              int
-	deletionRecoveryCursor  string
-	journalRecoveryCursor   string
-	artworkRecoveryCursor   string
-	companionRecoveryCursor string
-	companionRepairCursor   string
-	promotionCursor         string
-	mediaDue                bool
+	mediaReady                                       map[string]bool
+	mediaAfter                                       map[string]uint32
+	coverRetries                                     map[string]retryState
+	nativePollAfter, nativeMediaAfter                string
+	deletionCursor, deletionRecoveryCursor           string
+	deletionResults                                  chan deletionWorkResult // coordinator-owned; one worker, joined on shutdown
+	deletionActive                                   bool
+	deletionDue, deletionHeldDue, deletionPreferHeld bool
+	journalRecoveryCursor                            string
+	artworkRecoveryCursor                            string
+	companionRecoveryCursor                          string
+	companionRepairCursor                            string
+	promotionCursor                                  string
+	mediaDue                                         bool
 	// Management readers see only fixed diagnostic categories.
 	mediaState map[string]string
+	removed    []string // successful HTTP empty-subscription removals; drained by coordinator
 }
 
 type retryState struct {
@@ -173,9 +176,19 @@ func (s *legacyScheduler) pop() (legacyJob, bool) {
 	if len(s.queue) == 0 {
 		return legacyJob{}, false
 	}
-	job := s.queue[0]
-	s.queue[0] = legacyJob{}
-	s.queue = s.queue[1:]
+	// A queued deletion must wait for the single scoped worker, not
+	// prevent unrelated management jobs from progressing.
+	index := 0
+	for index < len(s.queue) && s.deletionActive && s.queue[index].kind == "delete" {
+		index++
+	}
+	if index == len(s.queue) {
+		return legacyJob{}, false
+	}
+	job := s.queue[index]
+	copy(s.queue[index:], s.queue[index+1:])
+	s.queue[len(s.queue)-1] = legacyJob{}
+	s.queue = s.queue[:len(s.queue)-1]
 	s.status[job.id] = "running"
 	if job.isRepair() {
 		job.verifyCtx, s.runningRepairCancel = context.WithCancel(s.ctx)
@@ -242,7 +255,8 @@ func (s *legacyScheduler) begin(slug string) (context.Context, func()) {
 	s.mu.Lock()
 	s.active[slug] = cancel
 	s.mu.Unlock()
-	return ctx, func() { cancel(); s.mu.Lock(); delete(s.active, slug); s.mu.Unlock() }
+	ctx, closeMetadata := withMetadataScope(ctx)
+	return ctx, func() { cancel(); closeMetadata(); s.mu.Lock(); delete(s.active, slug); s.mu.Unlock() }
 }
 
 func validNewLocator(raw string) bool {
@@ -357,26 +371,7 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 			s.finish(job, "failed")
 			return
 		}
-		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Minute)
-		defer cancel()
-		if e := beginConfirmedDeletion(ctx, s.app.Roots, job.slug, job.generation, job.deleteOwned, job.deleteRetire, job.deleteCompanionFiles); e != nil {
-			slog.Warn("deletion refused", "reason", failureReason(e), "podcast", publicID(job.slug))
-			s.finish(job, deletionRefusal(e))
-			return
-		}
-		delete(s.mediaReady, job.slug)
-		done, e := processDeletion(ctx, s.app.Roots, job.slug, nil)
-		if e != nil {
-			slog.Warn("deletion incomplete", "reason", failureReason(e), "podcast", publicID(job.slug))
-			s.finish(job, "deletion incomplete; inspect unsubscribed archive")
-			return
-		}
-		if done {
-			s.app.Heartbeat.Forget(job.slug)
-			s.finish(job, "complete")
-		} else {
-			s.finish(job, "confirmed; deletion continues in bounded passes")
-		}
+		s.dispatchDeletion(job.slug, &job, false)
 		return
 	case "verify":
 		if s.app.Roots == nil {
@@ -400,7 +395,7 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 		if s.app.Roots != nil {
 			ctx, cancel := context.WithTimeout(s.ctx, 5*time.Minute)
 			defer cancel()
-			if e := s.loadNativeRetries(); e != nil || s.retryBlocked(job.slug, "feed", s.retryNow()) {
+			if s.retryBlocked(job.slug, "feed", s.retryNow()) {
 				s.finish(job, "upstream retry deferred")
 				return
 			}
@@ -614,18 +609,33 @@ func (s *legacyScheduler) run(interval time.Duration) {
 	}
 }
 
-// Native work uses one coordinator, with no lock or active operation carried
-// between turns. Each cycle services at most one queued job, one feed request,
+// Native work uses one coordinator for acquisition, polling and management.
+// One scoped deletion worker can carry approved work between turns; its
+// results and scheduling state remain coordinator-owned. Each cycle services
+// at most one queued job, one feed request,
 // one due recovery pass and one ready podcast. Overdue ticks coalesce; they
 // never displace other classes or restart a partly completed bounded pass.
 func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration) {
 	s.pollInterval = interval
+	s.deletionResults = make(chan deletionWorkResult, 1)
+	defer func() {
+		// The service owns archive roots until this coordinator returns.
+		// Cancellation reaches the worker; wait before allowing root close.
+		if s.deletionActive {
+			s.applyDeletionResult(<-s.deletionResults)
+			s.deletionActive = false
+		}
+		s.deletionResults = nil
+	}()
 	s.deletionPass()
 	pollTicker := time.NewTicker(interval)
 	defer pollTicker.Stop()
 	continuationTicker := time.NewTicker(continuationInterval)
 	defer continuationTicker.Stop()
 	pollDue, continuationDue := true, false
+	var companionScan bool
+	var companionAfter string
+	var companionNow time.Time
 	var poll *nativePollPass
 	var media *nativeMediaPass
 	// A completed poll offers its remaining budget to acquisition. Coalesce
@@ -640,6 +650,28 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 		}
 	}
 	for s.ctx.Err() == nil {
+		if s.deletionActive {
+			select {
+			case result := <-s.deletionResults:
+				s.deletionActive = false
+				s.applyDeletionResult(result)
+			default:
+			}
+		}
+		s.drainNativeRemovals()
+		// Coalesce a due pass while the deletion worker is occupied; alternate
+		// ordinary and held work when both are due. Do not lose an overdue tick.
+		servicedDeletion := false
+		if !s.deletionActive && (s.deletionDue || s.deletionHeldDue) {
+			if s.deletionHeldDue && (!s.deletionDue || s.deletionPreferHeld) {
+				s.retryHeldDeletion(s.ctx)
+				s.deletionPreferHeld = false
+			} else {
+				s.deletionPass()
+				s.deletionPreferHeld = true
+			}
+			servicedDeletion = true
+		}
 		select {
 		case <-pollTicker.C:
 			pollDue = true
@@ -650,7 +682,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 			continuationDue = true
 		default:
 		}
-		worked := false
+		worked := servicedDeletion
 		if job, ok := s.pop(); ok {
 			s.runJob(job)
 			invalidateMedia(job.slug)
@@ -679,7 +711,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 			before := poll.attempted
 			done := s.stepPollV2(poll)
 			if poll.attempted != before {
-				invalidateMedia(poll.ids[poll.pos-1])
+				invalidateMedia(poll.last)
 			}
 			if done {
 				pendingBudget = poll.budget
@@ -701,13 +733,28 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 		if continuationDue {
 			continuationDue = false
 			s.deletionPass()
-			if ids, err := dueCompanionPodcasts(s.ctx, s.app.Roots.catalogue, time.Now()); err == nil {
-				for _, id := range ids {
-					s.mediaReady[id] = true
-				}
+			if !companionScan {
+				companionScan = true
+				companionAfter = ""
+				companionNow = time.Now()
 			}
 			if len(s.mediaReady) != 0 {
 				s.mediaDue = true
+			}
+			worked = true
+		}
+		if companionScan {
+			ids, next, err := dueCompanionPodcastPage(s.ctx, s.app.Roots.catalogue, companionNow, companionAfter)
+			if err != nil {
+				companionScan = false
+			} else {
+				for _, id := range ids {
+					s.mediaReady[id] = true
+				}
+				if len(ids) != 0 {
+					s.mediaDue = true
+				}
+				companionAfter, companionScan = next, next != ""
 			}
 			worked = true
 		}

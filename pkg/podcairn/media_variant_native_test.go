@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -58,6 +59,11 @@ func TestOriginalPublicationVariants(t *testing.T) {
 		{"opus.webm", "audio/webm", []string{"-c:a", "libopus"}, false},
 		{"opus.mka", "audio/x-matroska", []string{"-c:a", "libopus"}, false},
 		{"aac.mka", "audio/x-matroska", []string{"-c:a", "aac"}, false},
+		{"mpeg.mka", "audio/x-matroska", []string{"-c:a", "libmp3lame"}, false},
+		{"alac.mka", "audio/x-matroska", []string{"-c:a", "alac"}, false},
+		{"alac-stereo.mka", "audio/x-matroska", []string{"-ac", "2", "-c:a", "alac"}, false},
+		{"mpeg.mp4", "audio/mp4", []string{"-c:a", "libmp3lame"}, false},
+		{"ima4.caf", "audio/x-caf", []string{"-c:a", "adpcm_ima_qt"}, false},
 		{"flac.mka", "audio/x-matroska", []string{"-c:a", "flac"}, false},
 		{"pcm.mka", "audio/x-matroska", []string{"-c:a", "pcm_s16le"}, false},
 		{"pcm-be.mka", "audio/x-matroska", []string{"-c:a", "pcm_s24be"}, false},
@@ -166,6 +172,17 @@ func TestOriginalPublicationVariants(t *testing.T) {
 				t.Fatalf("RSS publication: %d", code)
 			}
 			catMust(t, os.Remove(out))
+			switch tc.name {
+			case "mpeg.mka", "alac.mka", "alac-stereo.mka", "mpeg.mp4", "ima4.caf":
+				truncated := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+					return syntheticResponse(req, raw[:len(raw)/2], tc.mime), nil
+				})
+				if _, e := previewRepair(ctx, r, testPodcastID, j.id, "", "missing-replacement", "upstream", localRepairAuthority(), truncated, qualifiedRepairExchange, nil); !errors.Is(e, errMediaHeld) {
+					t.Fatalf("truncated container qualified: %v", e)
+				}
+				repairAbsent(t, out)
+				catalogueCount(t, r.catalogue, "intents", 0)
+			}
 			preview, e := previewRepair(ctx, r, testPodcastID, j.id, "", "missing-exact", "upstream", localRepairAuthority(), client, qualifiedRepairExchange, nil)
 			catMust(t, e)
 			catMust(t, confirmExactRepair(ctx, r, testPodcastID, j.id, preview.Transaction, preview.Token, preview.Mode, qualifiedRepairExchange, nil))

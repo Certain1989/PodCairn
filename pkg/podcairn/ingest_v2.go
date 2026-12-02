@@ -25,37 +25,11 @@ type catalogueJob struct {
 	alternateLength                          int64
 }
 
-// Build a bounded complete redaction context. Never expose a partial context
-// after overflow, and never erase the operational effect of unknown context.
+// Build a complete redaction context with bounded working memory. Never
+// expose partial evidence or erase the effect of unknown history.
 func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta) error {
-	var unknown bool
-	var filter string
-	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR `+mediaProtectionIncompleteSQL+` OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1),p.filters FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown, &filter); e != nil {
-		return e
-	}
-	f, e := decodeCatalogueFilters(filter)
-	if e != nil {
-		return e
-	}
-	m.descriptiveMetadata = !f.StrictMetadata
-	m.MetadataContextRestricted, e = contextRestricted(ctx, q, podcast)
-	if e != nil {
-		return e
-	}
-	if unknown {
-		m.MetadataHistoryUnknown = true
-		classifyMetadata(m, nil)
-		return nil
-	}
-	if m.MetadataContextRestricted {
-		classifyMetadata(m, nil)
-		return nil
-	}
-	// Even complete stored history can exceed the bounded classification
-	// working set. In v4 use the same conservative generic-only policy as
-	// incomplete context, rather than a terminal acquisition hold.
-	var version int
-	if e = q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
+	version, e := catalogueMetadataPolicy(ctx, q, podcast, m)
+	if e != nil || version == 0 {
 		return e
 	}
 	defer func() {
@@ -63,18 +37,15 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 			m.MetadataContextRestricted = true
 		}
 	}()
+	if version >= 4 {
+		return classifyNativeEvidence(ctx, q, podcast, m)
+	}
 	// Every actual RSS GUID is retained as an immutable episode identity
 	// or an unresolved/conflict observation in the same transaction as
 	// private_locators. Neither history is pruned independently. Use these
 	// roles, not URL spelling; a mixed-role value is always a GUID. Unknown
 	// history still fails closed; the stored strict preference is retained.
 	limit, byteLimit := redactionInputLimits(m.descriptiveMetadata)
-	var compact bool
-	if version >= 4 {
-		if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=?)`, podcast).Scan(&compact); e != nil {
-			return e
-		}
-	}
 	rows, e := q.QueryContext(ctx, `SELECT l.value, EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=l.podcast_id AND e.guid=l.value) OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=l.podcast_id AND o.identity_guid=l.value) FROM private_locators l WHERE l.podcast_id=? ORDER BY l.value LIMIT ?`, podcast, limit+1)
 	if e != nil {
 		return e
@@ -93,13 +64,7 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 			classifyMetadata(m, nil)
 			return nil
 		}
-		if compact && !guid {
-			// A compact record retains the GUID role without storing a
-			// second copy of the locator. Never treat it as a plain URL.
-			if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?)`, podcast, compactIdentity(value, "", false)).Scan(&guid); e != nil {
-				return e
-			}
-		}
+
 		if guid {
 			idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: value})
 		} else {
@@ -116,11 +81,140 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 	return nil
 }
 
+// Both the full classifier and the label-only projection use the same
+// completeness, operator preference and durable restriction decisions.
+// A zero version means no descriptive output may be qualified.
+func catalogueMetadataPolicy(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta) (int, error) {
+	classifyMetadata(m, nil)
+	var unknown bool
+	var filter string
+	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR `+mediaProtectionIncompleteSQL+` OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1),p.filters FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown, &filter); e != nil {
+		return 0, e
+	}
+	f, e := decodeCatalogueFilters(filter)
+	if e != nil {
+		return 0, e
+	}
+	m.descriptiveMetadata = !f.StrictMetadata
+	m.MetadataContextRestricted, e = contextRestricted(ctx, q, podcast)
+	if e != nil {
+		return 0, e
+	}
+	if unknown {
+		m.MetadataHistoryUnknown = true
+	}
+	if m.MetadataHistoryUnknown || m.MetadataContextRestricted {
+		return 0, nil
+	}
+	var version int
+	e = q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+	return version, e
+}
+
+// The catalogue connection may already be inside a write transaction. Close
+// each bounded page before looking up compact GUID roles on that connection.
+func classifyNativeEvidence(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta) error {
+	b := newMetadataBuilder(ctx, m.descriptiveMetadata)
+	defer b.close()
+	complete, e := visitNativeEvidence(ctx, q, podcast, m, func(raw string, guid bool) bool {
+		return collectMetadataLocator(m, raw, guid, b.secret, func(v string) bool { return b.add(v, true) })
+	})
+	if e != nil {
+		return e
+	}
+	if !complete {
+		return b.err
+	}
+	return b.finish(m)
+}
+
+// A false callback stops traversal without qualifying any partial context.
+func visitNativeEvidence(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta, add func(string, bool) bool) (bool, error) {
+	if !add(m.FeedURL, false) || !add(m.ImageURL, false) {
+		return false, ctx.Err()
+	}
+	var compact bool
+	if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=?)`, podcast).Scan(&compact); e != nil {
+		return false, e
+	}
+	const pageSize = 256
+	after := ""
+	for {
+		page, e := nativeEvidencePage(ctx, q, podcast, after, compact, pageSize)
+		if e != nil {
+			return false, e
+		}
+		for _, v := range page {
+			if !add(v.value, v.guid) {
+				return false, ctx.Err()
+			}
+			after = v.value
+		}
+		if len(page) < pageSize {
+			break
+		}
+	}
+	return ctx.Err() == nil, ctx.Err()
+}
+
+type nativeLocatorEvidence struct {
+	value string
+	guid  bool
+}
+
+// A closed cursor is essential: compact identities are looked up on the same
+// single connection. Export snapshots use a smaller page and release admission
+// between chunks, but classify exactly the same evidence as other consumers.
+func nativeEvidencePage(ctx context.Context, q catalogueQuery, podcast, after string, compact bool, limit int) ([]nativeLocatorEvidence, error) {
+	rows, e := q.QueryContext(ctx, `SELECT l.value, EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=l.podcast_id AND e.guid=l.value) OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=l.podcast_id AND o.identity_guid=l.value) FROM private_locators l WHERE l.podcast_id=? AND l.value>? ORDER BY l.value LIMIT ?`, podcast, after, limit)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	page := make([]nativeLocatorEvidence, 0, limit)
+	for rows.Next() {
+		var v nativeLocatorEvidence
+		if e = rows.Scan(&v.value, &v.guid); e != nil {
+			return nil, e
+		}
+		page = append(page, v)
+	}
+	if e = rows.Err(); e != nil {
+		return nil, e
+	}
+	if e = rows.Close(); e != nil {
+		return nil, e
+	}
+	if compact {
+		for i := range page {
+			v := &page[i]
+			if !v.guid {
+				if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?)`, podcast, compactIdentity(v.value, "", false)).Scan(&v.guid); e != nil {
+					return nil, e
+				}
+			}
+		}
+	}
+	return page, nil
+}
+
 func nextCatalogueJob(ctx context.Context, c *catalogue, podcast string) (catalogueJob, error) {
 	return nextCatalogueJobAfter(ctx, c, podcast, 0)
 }
 
 func nextCatalogueJobAfter(ctx context.Context, c *catalogue, podcast string, after uint32) (catalogueJob, error) {
+	return selectCatalogueJob(ctx, c, podcast, after, true)
+}
+
+// A scheduling probe applies exactly the same identity and current-snapshot
+// eligibility predicate, but does not build a private presentation snapshot
+// that would immediately be discarded. Actual acquisition always qualifies.
+func catalogueJobAvailable(ctx context.Context, c *catalogue, podcast string) error {
+	_, e := selectCatalogueJob(ctx, c, podcast, 0, false)
+	return e
+}
+
+func selectCatalogueJob(ctx context.Context, c *catalogue, podcast string, after uint32, qualify bool) (catalogueJob, error) {
 	var j catalogueJob
 	j.legacyMP3 = c.version < 4
 	j.allowProtected = c.version >= 4
@@ -128,6 +222,9 @@ func nextCatalogueJobAfter(ctx context.Context, c *catalogue, podcast string, af
 		var pub string
 		if e := conn.QueryRowContext(ctx, `SELECT e.episode_id,e.podcast_id,p.folder_name,p.publisher,p.source_generation,p.generation,e.ordinal,p.source_url,p.title,p.author,p.image_url,e.title,coalesce(e.published,''),e.current_locator,coalesce(e.advisory_length,0),coalesce(pc.exact_name,'') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims pc ON pc.episode_id=e.episode_id WHERE e.podcast_id=? AND e.phase='pending' AND `+locatorEligibilitySQL(c.version, "e", "p")+` AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.ordinal IS NOT NULL AND e.current_locator IS NOT NULL AND e.locator_source_generation=p.source_generation AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND p.paused=0 AND p.held_reason IS NULL AND ((SELECT user_version FROM pragma_user_version)>=4 OR (p.metadata_history_unknown=0 AND p.index_history_unknown=0)) AND NOT `+mediaProtectionIncompleteSQL+` AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1)) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND e.ordinal>? ORDER BY e.ordinal LIMIT 1`, podcast, after).Scan(&j.id, &j.podcast, &j.folder, &j.publisher, &j.source, &j.generation, &j.ordinal, &j.meta.FeedURL, &j.meta.Title, &j.meta.Author, &j.meta.ImageURL, &j.ep.Title, &pub, &j.ep.EnclosureURL, &j.ep.EnclosureLength, &j.reserved); e != nil {
 			return e
+		}
+		if !qualify {
+			return nil
 		}
 		j.meta.SourceGeneration = uint64(j.source)
 		j.ep.PubDate, _ = time.Parse(time.RFC3339Nano, pub)

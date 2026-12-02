@@ -145,22 +145,19 @@ func run(cfg Config, initIfEmpty bool) error {
 	if err = recoverAcquisitions(ctx, root); err != nil {
 		return startupError("acquisition and repair reconciliation", err)
 	}
-	ids, err := catalogueIDs(ctx, root.catalogue)
-	if err != nil {
-		return startupError("catalogue enumeration", err)
-	}
-	for _, id := range ids {
+	if err = visitCatalogueIDs(ctx, root.catalogue, func(id string) error {
 		m, e := loadCatalogueMeta(ctx, root.catalogue, id)
 		if e != nil {
-			return startupError("podcast inventory", e)
+			return e
 		}
 		if m.Deleting {
-			continue
+			return nil
 		}
-		if err = inventoryPodcastClaims(ctx, root, id); err != nil {
-			return startupError("podcast inventory", err)
-		}
+		return inventoryPodcastClaims(ctx, root, id)
+	}); err != nil {
+		return startupError("podcast inventory", err)
 	}
+
 	app := &App{Roots: root, DataDir: anchorDir(root.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), DownloadWorkers: cfg.DownloadWorkers, Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	app.scheduler.verifyInterval = cfg.VerifyInterval
@@ -234,12 +231,13 @@ func (app *App) routes() http.Handler {
 	staticSub, _ := fs.Sub(staticFiles, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
 	mux.HandleFunc("GET /{$}", app.expensivePage(app.handleHome))
+	mux.HandleFunc("GET /subscriptions/after/{after}", app.expensivePage(app.catalogueHomePage))
 	mux.HandleFunc("GET /add", app.handleAddPage)
 	mux.HandleFunc("GET /distribution", app.rssManagement)
 	mux.HandleFunc("POST /distribution", app.rssManagement)
 	mux.HandleFunc("GET /podcasts/{slug}/distribution", app.rssManagement)
 	mux.HandleFunc("POST /podcasts/{slug}/distribution", app.rssManagement)
-	mux.HandleFunc("POST /distribution/opml", app.expensivePage(app.archiveOPML))
+	mux.HandleFunc("POST /distribution/opml", app.expensiveExport(app.archiveOPML))
 	mux.HandleFunc("GET /podcasts/{slug}", app.expensivePage(app.handlePodcast))
 	mux.HandleFunc("GET /podcasts/{slug}/episodes/after/{after}", app.expensivePage(app.catalogueDetailPage))
 	mux.HandleFunc("GET /podcasts/{slug}/cover.jpg", app.handleServeCover)
@@ -263,6 +261,6 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /podcasts/{slug}/skip/delete", app.handleDeleteSkipPattern)
 	mux.HandleFunc("POST /podcasts/{slug}/source", app.handleSource)
 	mux.HandleFunc("POST /opml/import", app.handleOPMLImport)
-	mux.HandleFunc("POST /opml/export", app.expensivePage(app.handleOPMLExport))
+	mux.HandleFunc("POST /opml/export", app.expensiveExport(app.handleOPMLExport))
 	return mux
 }

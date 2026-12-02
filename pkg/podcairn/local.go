@@ -148,8 +148,8 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
+	// Offline writer-exclusive work can traverse the complete archive.
+	// The signal context controls cancellation; network/object budgets remain.
 	root, cfg, err := openConfiguredArchivePolicy(ctx, cfg, requireMount, req.Action == "repair-plan" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list", req.Action == "verify")
 	if err != nil {
 		return err

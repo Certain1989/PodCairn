@@ -9,7 +9,7 @@ import (
 // The scratch index is a bounded-memory view of the durable deletion journal
 // (or of a proposed plan before approval). It never confers unlink authority.
 func newDeletionIndex(ctx context.Context) (*sql.DB, error) {
-	return newScratchIndex(ctx, `CREATE TABLE planned(key TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,episode TEXT NOT NULL,hash TEXT NOT NULL,size INTEGER NOT NULL,mount TEXT NOT NULL,device TEXT NOT NULL,inode TEXT NOT NULL,phase TEXT NOT NULL,protected INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX planned_scope ON planned(protected,key);`)
+	return newScratchIndex(ctx, `CREATE TABLE planned(key TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,episode TEXT NOT NULL,hash TEXT NOT NULL,size INTEGER NOT NULL,mount TEXT NOT NULL,device TEXT NOT NULL,inode TEXT NOT NULL,phase TEXT NOT NULL,protected INTEGER NOT NULL,seen INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID; CREATE INDEX planned_scope ON planned(protected,key);`)
 }
 func (p deletionPlan) close() {
 	if p.index != nil {
@@ -20,7 +20,7 @@ func insertDeletionFile(ctx context.Context, tx *sql.Tx, f deletionFile) error {
 	if !safeComponent(f.name) || f.key != foldName(f.name) || len(f.hash) != 64 || f.size <= 0 || f.size > maxEpisodeBytes {
 		return errAcquisitionHeld
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO planned VALUES(?,?,?,?,?,?,?,?,?,?)`, f.key, f.name, f.episode, f.hash, f.size, f.identity.mount, f.identity.device, f.identity.inode, f.phase, f.protected)
+	_, e := tx.ExecContext(ctx, `INSERT INTO planned(`+deletionFields+`) VALUES(?,?,?,?,?,?,?,?,?,?)`, f.key, f.name, f.episode, f.hash, f.size, f.identity.mount, f.identity.device, f.identity.inode, f.phase, f.protected)
 	return e
 }
 
@@ -67,11 +67,6 @@ func (p deletionPlan) each(ctx context.Context, all bool, fn func(deletionFile) 
 		}
 		after = page[len(page)-1].key
 	}
-}
-func (p deletionPlan) namePhase(ctx context.Context, name string) (string, error) {
-	var phase string
-	e := p.index.QueryRowContext(ctx, `SELECT phase FROM planned WHERE name=? AND protected=?`, name, p.private).Scan(&phase)
-	return phase, e
 }
 func deletionProtectedSQL(version int, episode, name, podcast string) string {
 	expr := "0"
