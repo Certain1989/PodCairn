@@ -38,6 +38,8 @@ a.card-link:hover .card {
 .archive-actions a:focus-visible, .archive-actions button:focus-visible, a.card-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 
 .repair-digest { overflow-wrap: anywhere; word-break: break-word; }
+.repair-page select { box-sizing: border-box; max-width: 100%; min-width: 0; width: 100%; }
+.repair-page button { max-width: 100%; white-space: normal; }
 
 /* Keep navigation and long archive content inside narrow viewports. */
 nav[data-topnav] { flex-wrap: wrap; }

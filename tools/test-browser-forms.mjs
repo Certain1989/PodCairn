@@ -6,8 +6,9 @@ import {readFile, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const [browser, origin, scratch, opml, detail, episode, deletionPath, mode] = process.argv.slice(2);
+const [browser, origin, scratch, opml, detail, episode, deletionPath, mode, provider] = process.argv.slice(2);
 assert.match(origin, /^https:\/\/127\.0\.0\.1:\d+$/);
+if (mode === 'oidc') assert.match(provider, /^https:\/\/localhost:\d+$/);
 const downloads = join(scratch, 'downloads');
 await mkdir(downloads);
 const profile = join(scratch, 'browser');
@@ -107,7 +108,8 @@ try {
   // navigation requests can interfere with a native download. Pace user
   // actions instead, after the document and its local assets have settled.
   listeners.set('Fetch.requestPaused', async (event, sid) => {
-    const method = new URL(event.request.url).origin === origin ? 'Fetch.continueRequest' : 'Fetch.failRequest';
+    const requestOrigin = new URL(event.request.url).origin;
+    const method = requestOrigin === origin || mode === 'oidc' && requestOrigin === provider ? 'Fetch.continueRequest' : 'Fetch.failRequest';
     await send(method, {requestId: event.requestId, ...(method === 'Fetch.failRequest' ? {errorReason: 'BlockedByClient'} : {})}, sid);
   });
   // Record only bounded status codes and fixed resource classes, never
@@ -121,7 +123,7 @@ try {
   listeners.set('Fetch.authRequired', async (event, sid) => {
     const attempts = (authAttempts.get(event.requestId) || 0) + 1;
     authAttempts.set(event.requestId, attempts);
-    const allowed = new URL(event.request.url).origin === origin && event.authChallenge.source === 'Server' && attempts === 1;
+    const allowed = mode !== 'oidc' && new URL(event.request.url).origin === origin && event.authChallenge.source === 'Server' && attempts === 1;
     await send('Fetch.continueWithAuth', {requestId: event.requestId, authChallengeResponse: allowed ? {response: 'ProvideCredentials', username: 'test', password: 'synthetic-password-long'} : {response: 'CancelAuth'}}, sid);
   });
   await page('Page.enable');
@@ -170,6 +172,29 @@ try {
     await page('Emulation.setDeviceMetricsOverride', {width, height: 900, deviceScaleFactor: 1, mobile: false});
   }
   await viewport(1440);
+  if (mode === 'oidc') {
+    // Native links/forms only. Browser owns the cross-site flow and cookies.
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    await navigate('/', 'PodCairn');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) {
+        await viewport(width);
+        assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1 && !!document.querySelector('a[href="/auth/oidc/login"]')`),'OIDC sign-in layout');
+      }
+    }
+    await settle();
+    await evaluate(`document.querySelector('a[href="/auth/oidc/login"]').click(); true`);
+    await waitFor(`location.origin===${JSON.stringify(origin)} && location.pathname==='/' && document.readyState==='complete' && document.querySelector('h1')?.textContent.trim()==='Podcasts'`, 'OIDC authenticated landing');
+    await navigate('/labels','Local labels');
+    await evaluate(`document.querySelector('input[name=name]').value='Synthetic OIDC browser'; document.querySelector('input[name=action][value=create]').form.requestSubmit(); true`);
+    await waitFor(`document.body.innerText.includes('Synthetic OIDC browser')`, 'OIDC authorized native form');
+    await settle();
+    await evaluate(`document.querySelector('form[action="/auth/oidc/logout"]').requestSubmit(); true`);
+    await waitFor(`location.pathname==='/auth/oidc/sign-in' && !!document.querySelector('a[href="/auth/oidc/login"]')`, 'OIDC signed out');
+    await navigate('/', 'PodCairn');
+    console.log('Real browser: cross-site OIDC sign-in, native authenticated form, responsive login, and logout passed.');
+  } else {
   await navigate('/', 'Podcasts');
   const family = await evaluate('getComputedStyle(document.body).fontFamily');
   assert(!family.toLowerCase().includes('times new roman'), 'landing styles absent');
@@ -518,6 +543,7 @@ try {
   await viewport(1440);
   console.log('Real browser: native fallback plus in-place pause, settings, verification, cancellation, subscription and import, with preserved drafts and authentication denials.');
   console.log('Real browser: responsive typography, native RSS and OPML forms, authenticated download, and session/origin/CSRF denials passed.');
+  }
   }
 } catch (err) {
   console.error(`Browser diagnostic: exited=${exited}, status=${exitCode ?? 'running'}, stderrBytes=${stderrBytes}, commands=${sequence}, export download=${exportDownloadState}, recent HTTP statuses=${responseStatuses.join(',')}`);

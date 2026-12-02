@@ -5,6 +5,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -212,5 +213,56 @@ func TestRealBrowserRSSManagement(t *testing.T) {
 	}))
 	if len(app.scheduler.queue) != 1 || app.scheduler.queue[0].episode != episode {
 		t.Fatal("wrong recheck admission")
+	}
+}
+
+// Real cross-site browser redirects and cookie handling, with a synthetic
+// signed OIDC provider. No injected cookies or authorization headers.
+func TestRealBrowserOIDC(t *testing.T) {
+	f := newOIDCFixture(t, false)
+	_, port, e := net.SplitHostPort(f.server.Listener.Addr().String())
+	catMust(t, e)
+	f.server.URL = "https://localhost:" + port
+	app := browserDocumentApp(t)
+	app.Tmpl = loadTemplates(true)
+	front := httptest.NewUnstartedServer(nil)
+	origin := "https://" + front.Listener.Addr().String()
+	f.callbackOrigin = origin
+	cfg := oidcConfig(t, f)
+	cfg.PublicOrigin = origin
+	cfg.TrustedProxyIP = ""
+	cfg.TLSCertFile = "fixture-only"
+	cfg.TLSKeyFile = "fixture-only"
+	g := oidcGate(t, cfg, f)
+	// Trust the actual httptest certificate for this fixture only. Its
+	// DNS SAN need not include localhost; the certificate remains verified.
+	transport := f.server.Client().Transport.(*http.Transport).Clone()
+	if len(f.server.Certificate().DNSNames) == 0 {
+		t.Fatal("fixture certificate lacks DNS SAN")
+	}
+	transport.TLSClientConfig.ServerName = f.server.Certificate().DNSNames[0]
+	g.oidc.client.Transport.(*oidcTransport).base = transport
+	front.Config.Handler = g.middleware(app.routes())
+	front.StartTLS()
+	defer front.Close()
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 70*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, t.TempDir(), "", "", "", "", "oidc", f.server.URL)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	if f.exchanges.Load() != 1 {
+		t.Fatal("unexpected number of OIDC token exchanges")
+	}
+	g.oidc.mu.Lock()
+	defer g.oidc.mu.Unlock()
+	if len(g.oidc.sessions) != 0 {
+		t.Fatal("browser logout did not revoke session")
 	}
 }

@@ -26,4 +26,6 @@
 
 - Add optional per-archive private RSS access URLs alongside Basic Auth, with verifier-only scoped credentials, independent resource authentication (including nested chapter images), rotation/revocation, and explicit restored-grant review in schema 18. Ordinary OPML exports remain credential-free.
 
+- Add native OIDC management authentication with discovery, PKCE, signed identity authorization, bounded local sessions and logout. Basic, external and headless modes remain available; private RSS credentials and autonomous acquisition remain independent of provider availability. No catalogue schema change.
+
 This draft is not release acceptance. Unrecognized or structurally unqualified variants remain held; protected originals remain private unless current qualification establishes safe exposure. Actual client interoperability and deployment filesystem qualification remain separate checks.

@@ -160,6 +160,7 @@ type clientLimit struct {
 }
 type authGate struct {
 	rss                           *rssDelivery
+	oidc                          *oidcManagement
 	mode, user, origin, host      string
 	proxy                         netip.Addr
 	proxyHost                     *proxyHostTrust
@@ -183,7 +184,10 @@ func managementGate(cfg Config) (*authGate, error) {
 	if cfg.ManagementMode == "headless" {
 		return nil, nil
 	}
-	if cfg.ManagementMode != "basic" && cfg.ManagementMode != "external" || len(cfg.AuthUser) == 0 || len(cfg.AuthUser) > 128 || strings.ContainsAny(cfg.AuthUser, ":\r\n\x00") {
+	if cfg.ManagementMode != "basic" && cfg.ManagementMode != "external" && cfg.ManagementMode != "oidc" {
+		return nil, errManagementConfig
+	}
+	if cfg.ManagementMode != "oidc" && (len(cfg.AuthUser) == 0 || len(cfg.AuthUser) > 128 || strings.ContainsAny(cfg.AuthUser, ":\r\n\x00")) {
 		return nil, errManagementConfig
 	}
 	u, err := url.Parse(cfg.PublicOrigin)
@@ -230,6 +234,15 @@ func managementGate(cfg Config) (*authGate, error) {
 			if err != nil {
 				return nil, err
 			}
+		}
+	}
+	if cfg.ManagementMode == "oidc" {
+		if cfg.AuthHashFile != "" {
+			return nil, errManagementConfig
+		}
+		g.oidc, err = newOIDCManagement(cfg)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if _, err := rand.Read(g.cacheKey[:]); err != nil {
@@ -349,6 +362,12 @@ func (g *authGate) remember(key [32]byte) {
 }
 
 func (g *authGate) authorize(r *http.Request, ip netip.Addr) int {
+	if g.mode == "oidc" {
+		if g.oidc.authorized(r, g, ip) {
+			return http.StatusOK
+		}
+		return http.StatusUnauthorized
+	}
 	if g.mode == "external" {
 		identity, ok := singleHeader(r.Header, "X-PodCairn-User")
 		if ok && subtle.ConstantTimeCompare([]byte(identity), []byte(g.user)) == 1 {
@@ -433,9 +452,9 @@ func csrfToken(r *http.Request) string {
 	return token
 }
 
-// Stateless, bounded session authentication. The session cookie is not an
-// authorization credential; Basic or external auth is checked on every route.
-// Its MAC binds nonce and expiry to the configured identity and trusted client.
+// Signed, bounded form session. Basic or external auth is checked on every
+// route. OIDC additionally requires an admitted server-side session. The MAC
+// binds nonce and expiry to the configured identity and trusted client.
 func (g *authGate) sessionMAC(purpose, payload string, ip netip.Addr) string {
 	mac := hmac.New(sha256.New, g.cacheKey[:])
 	for _, v := range []string{purpose, g.mode, g.user, g.origin, ip.String(), payload} {
@@ -478,7 +497,7 @@ func (g *authGate) sessionToken(r *http.Request, ip netip.Addr, now time.Time) s
 // The successful HTML renderer, not the path, decides whether to issue it.
 // Asset/cover requests must not replace the cookie for a rendered form.
 func managementDocument(path string) bool {
-	return path == "/" || path == "/add" || path == "/distribution" || path == "/explorer" || path == "/problems" || path == "/storage" || path == "/activity" || path == "/bulk" || path == "/labels" || strings.HasPrefix(path, "/jobs/") ||
+	return path == "/" || path == "/add" || path == "/distribution" || path == "/explorer" || path == "/problems" || path == "/storage" || path == "/activity" || path == "/bulk" || path == "/labels" || strings.HasPrefix(path, "/jobs/") || strings.HasPrefix(path, "/subscriptions/after/") ||
 		(strings.HasPrefix(path, "/podcasts/") && !strings.HasSuffix(path, "/cover.jpg"))
 }
 
@@ -556,7 +575,14 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			http.Error(w, "busy", http.StatusTooManyRequests)
 			return
 		}
+		if g.oidc != nil && g.oidc.earlyRoute(w, r, g, ip) {
+			return
+		}
 		if status := g.authorize(r, ip); status != http.StatusOK {
+			if g.oidc != nil && status == http.StatusUnauthorized && r.Method == http.MethodGet && managementDocument(r.URL.Path) && r.URL.RawPath == "" {
+				g.oidc.signIn(w, r, true)
+				return
+			}
 			if status == http.StatusUnauthorized && g.mode == "basic" {
 				w.Header().Set("WWW-Authenticate", `Basic realm="podcairn", charset="UTF-8"`)
 			}
@@ -566,6 +592,10 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		// Validate a POST's authenticated session and origin before reading
 		// the bounded form body; the hidden token is checked after parsing.
 		token := g.sessionToken(r, ip, time.Now())
+		if g.oidc != nil && token == "" {
+			http.Error(w, "session expired", http.StatusUnauthorized)
+			return
+		}
 		if r.Method == http.MethodPost {
 			if token == "" {
 				http.Error(w, "session missing or expired; reload the management page", http.StatusForbidden)
@@ -641,6 +671,14 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			}
 		} else if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if g.oidc != nil && r.URL.Path == oidcLogoutPath {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			g.oidc.logout(w, token)
 			return
 		}
 		next.ServeHTTP(w, r)

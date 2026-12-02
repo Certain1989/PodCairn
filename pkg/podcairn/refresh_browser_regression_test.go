@@ -61,7 +61,7 @@ func TestInlineRefreshView(t *testing.T) {
 	}
 	w := request(h, protectedRequest("GET", path, nil))
 	body := w.Body.String()
-	if w.Code != 200 || !strings.Contains(body, "<td>Episode 2</td>") || !strings.Contains(body, "<td>2026-01-02</td>") {
+	if w.Code != 200 || !strings.Contains(body, `href="`+path+`/episode/`+s.rows[0].InspectionID+`">Episode 2</a>`) || !strings.Contains(body, "<td>2026-01-02</td>") {
 		t.Fatal("descriptive refreshed HTML not rendered")
 	}
 	q = inlineReply(t, inlinePost(h, path+"/delete", session, url.Values{"confirm": {"DELETE"}, "mode": {"retire-delete"}, "generation": {strconv.FormatUint(s.meta.Generation, 10)}, "owned": {strconv.Itoa(s.archived)}}), 202)

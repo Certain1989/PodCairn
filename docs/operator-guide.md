@@ -110,10 +110,10 @@ without any management listener.
 |---|---|
 | `CONFIG_DIR` | `/config`, private configuration mount |
 | `MEDIA_DIR` | `/media`, separate media mount |
-| `MANAGEMENT_MODE` | `basic`; alternatively `external` or `headless` |
+| `MANAGEMENT_MODE` | `basic`; alternatively `oidc`, `external` or `headless` |
 | `LISTEN_ADDR` | `127.0.0.1:8080` (or `PORT`); private/loopback or explicit `0.0.0.0`/`[::]` bind for proxy mode |
 | `PUBLIC_ORIGIN` | Required HTTPS origin, no path/query/fragment |
-| `AUTH_USER` | Required single administrator name |
+| `AUTH_USER` | Required single administrator name for Basic or external mode |
 | `AUTH_PASSWORD` | Runtime Basic Auth password, 12–1024 bytes; alternatively use `AUTH_HASH_FILE` |
 | `AUTH_HASH_FILE` | Absolute private hash file, mutually exclusive with `AUTH_PASSWORD` |
 | `TRUSTED_PROXY_IP` | Exact trusted proxy IP; mutually exclusive with hostname |
@@ -123,6 +123,95 @@ without any management listener.
 | `VERIFY_INTERVAL` | `off`; optional interval of at least `24h` |
 | `DOWNLOAD_WORKERS` | `2`, range 1–2 |
 | `LOG_FORMAT` | `text` or `json` |
+
+### Native OpenID Connect (OIDC)
+
+Select `MANAGEMENT_MODE=oidc` to authenticate the single administrative
+interface with a standards-compliant OpenID Connect provider. PodCairn uses
+HTTPS discovery, Authorization Code with PKCE S256, state and nonce, and
+verified signed ID tokens. No proxy authentication service, user database,
+registration, access-token login, or refresh tokens are required. The existing
+HTTPS origin and trusted-proxy rules still apply. RSS Basic Auth and private
+RSS URL grants are independent: do not put OIDC authentication in front of
+`/archive/` or supply management cookies to RSS clients.
+
+| Deployment variable | Meaning |
+|---|---|
+| `OIDC_ISSUER` | Exact HTTPS issuer, including any trailing slash |
+| `OIDC_CLIENT_ID` | Confidential client ID |
+| `OIDC_CLIENT_SECRET_FILE` | Absolute private secret file outside both archive roots |
+| `OIDC_ALLOWED_SUBJECT` | Optional exact stable `sub` claim |
+| `OIDC_REQUIRED_GROUP` | Optional exact member of the signed group claim array |
+| `OIDC_GROUP_CLAIM` | Group claim name; default `groups` |
+| `OIDC_SCOPES` | Space-separated scopes; default `openid profile`, `openid` required, no `offline_access` |
+| `OIDC_PROVIDER_NAME` | Login button label; default `OpenID Connect` |
+| `OIDC_AUTO_LOGIN` | `false` (login button) or `true` (automatic redirect from management documents) |
+
+Configure at least one of the subject and group restrictions; if both are
+configured, both must match. Every permitted identity has the same existing
+administrator authority, including deletion and RSS grant management. Restrict
+membership and enforce MFA at the provider. Names, email addresses, unsigned
+UserInfo claims and proxy identity headers are not authorization substitutes.
+
+#### Example: Authentik
+
+Create a confidential OAuth2/OpenID provider and associated application in
+Authentik. Register the exact redirect URI
+`https://podcairn.example.invalid/auth/oidc/callback`; select an asymmetric
+signing key (for example RSA), enable `openid` and `profile`, and enable
+**Include claims in ID token** so the profile mapping supplies the `groups`
+array. Restrict access to the intended administrator group using an Authentik
+application policy. Use the actual issuer from discovery (the default
+per-provider issuer ends in `/`). See the provider documentation at
+https://docs.goauthentik.io/add-secure-apps/providers/oauth2/.
+
+```yaml
+environment:
+  MANAGEMENT_MODE: oidc
+  PUBLIC_ORIGIN: https://podcairn.example.invalid
+  LISTEN_ADDR: 0.0.0.0:8080
+  TRUSTED_PROXY_HOST: trusted-proxy
+  AUTH_HASH_FILE: ""
+  OIDC_ISSUER: https://identity.example.invalid/application/o/podcairn/
+  OIDC_CLIENT_ID: podcairn
+  OIDC_CLIENT_SECRET_FILE: /run/podcairn-secrets/oidc-client-secret
+  OIDC_GROUP_CLAIM: groups
+  OIDC_REQUIRED_GROUP: podcairn-admins
+  OIDC_PROVIDER_NAME: Authentik
+  OIDC_AUTO_LOGIN: "false"
+volumes:
+  - ./config:/config
+  - ./media:/media
+  - ./secrets:/run/podcairn-secrets:ro
+```
+
+Remove any `AUTH_PASSWORD` setting when switching to OIDC and explicitly
+clear any saved Basic hash-file reference as shown. Provision the secret file
+as mode 0600, owned by the service UID, in a protected separate directory;
+mount the directory rather than the individual file. Never put the secret
+under `/config` or `/media`, into Compose text or into Git. The same deployment
+settings and external secret are needed when restoring the OIDC configuration.
+Use an ordinary trusted TLS certificate for the provider. Discovery, token and
+JWKS requests use a separate bounded HTTPS client with certificate verification,
+no redirects or environment proxy. The explicitly configured issuer controls
+these endpoints, which may be on private networks; trust the provider and
+restrict egress to the intended service. Endpoint URLs with query strings are
+not supported. Suppress request query logging for the callback and redact
+OIDC credentials/cookies in reverse-proxy and provider diagnostics.
+
+Login transactions expire after five minutes. Local authenticated sessions
+expire no later than 30 minutes or the ID token expiry, whichever is earlier,
+and are bound to the trusted client IP. Restart invalidates all transactions
+and sessions. Signing out revokes the local session; it does not sign out of
+the identity provider. Group or subject permission changes take effect on
+next login (existing sessions can remain valid until expiry); recreate the
+container for immediate local session invalidation. Provider discovery is
+performed on login, not startup. A provider outage prevents new logins but
+not autonomous acquisition or authorized RSS retrieval. Existing local
+sessions remain usable until expiry. If access must be recovered, stop and
+restart with explicit Basic mode, a valid `AUTH_USER` and one supported
+password source, or use headless mode for offline maintenance. Do not edit the
+catalogue or disable TLS validation to regain access.
 
 The old `HTTP_TIMEOUT` setting is retired. Feed/cover/media deadlines are
 2m/1m/60m, respectively; DNS/connect and TLS 10s, header 15s, body idle 30s.

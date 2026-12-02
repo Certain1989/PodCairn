@@ -57,7 +57,7 @@ var templateFuncs = template.FuncMap{
 
 // loadTemplates parses page templates, each combined with the layout.
 // Returns a map of page name to template.
-func loadTemplates() map[string]*template.Template {
+func embeddedPageStyles() template.CSS {
 	// Both stylesheets are trusted, compile-time embedded application assets.
 	// Render them in every page so styles do not depend on extra authenticated
 	// requests through the reverse proxy (or on a browser asset cache).
@@ -69,12 +69,17 @@ func loadTemplates() map[string]*template.Template {
 	if err != nil {
 		panic(err)
 	}
-	css := template.CSS(string(oat) + "\n" + string(style))
+	return template.CSS(string(oat) + "\n" + string(style))
+}
+
+func loadTemplates(oidcMode ...bool) map[string]*template.Template {
+	css := embeddedPageStyles()
+	oidcEnabled := len(oidcMode) > 0 && oidcMode[0]
 	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "episode.html", "explorer.html", "problems.html", "storage.html", "activity.html", "labels.html", "bulk.html"}
 	templates := make(map[string]*template.Template)
 
 	for _, page := range pages {
-		t := template.New("").Funcs(templateFuncs).Funcs(template.FuncMap{"pageStyles": func() template.CSS { return css }})
+		t := template.New("").Funcs(templateFuncs).Funcs(template.FuncMap{"pageStyles": func() template.CSS { return css }, "oidcEnabled": func() bool { return oidcEnabled }})
 		t = template.Must(t.ParseFS(templateFiles, "templates/layout.html", "templates/integrity.html", "templates/"+page))
 		templates[page] = t
 	}

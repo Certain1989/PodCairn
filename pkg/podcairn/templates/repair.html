@@ -1,5 +1,6 @@
 {{define "title"}}Repair episode — PodCairn{{end}}
 {{define "content"}}
+<div class="management-page repair-page">
 <h1>Controlled repair</h1>
 <p><a href="/podcasts/{{.Podcast}}#episodes">Back to episodes</a></p>
 <p>Episode: <code>{{.Episode}}</code>. Repair is never automatic. A plan reads the archive; a preview prepares private staging only.</p>
@@ -27,4 +28,5 @@
 {{if .CanStop}}<form method="POST" action="/jobs/{{.Job}}/cancel"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Stop preparation</button></form><p>Interrupted preparation may leave private evidence held for reconciliation.</p>{{end}}
 </div>
 {{end}}
+</div>
 {{end}}
