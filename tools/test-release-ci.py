@@ -220,7 +220,8 @@ elif tool == 'skopeo':
         Path(args[args.index('--authfile')+1]).write_text('{}')
     elif args[0] == 'inspect':
         if args[-1].startswith('docker://') and not (root/'push').exists():
-            if scenario == 'existing': print('already exists'); sys.exit(0)
+            if scenario == 'existing' or (scenario == 'late-existing' and (root/'checked-tag').exists()): print('already exists'); sys.exit(0)
+            (root/'checked-tag').touch()
             print('unauthorized' if scenario == 'uncertain' else 'manifest unknown', file=sys.stderr); sys.exit(1)
         if args[-1].startswith('docker://'):
             assert '--no-creds' in args
@@ -274,7 +275,7 @@ class Orchestration(unittest.TestCase):
         self.run_case("normal", "publish", True, True, True)
 
     def test_refusals(self):
-        for scenario in ("transport", "preflight", "existing", "uncertain", "changed-ref", "local-copy", "stale"):
+        for scenario in ("transport", "preflight", "existing", "late-existing", "uncertain", "changed-ref", "local-copy", "stale"):
             with self.subTest(scenario=scenario):
                 self.run_case(scenario, "publish", False, False, False)
         for scenario in ("partial", "private", "roundtrip-copy"):

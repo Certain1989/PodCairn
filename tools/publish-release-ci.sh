@@ -28,6 +28,7 @@ target="docker://ghcr.io/certain1989/podcairn:$version"
 require_tag_absent "$target" "$auth" "$work"
 python3 -B tools/release-scan-evidence.py check "$work/candidate/scans" "$work/candidate/inspection.txt" "$revision" "$index" "$archive"
 python3 -B tools/prepare-release.py recheck "$@" "$work/candidate"
+require_tag_absent "$target" "$auth" "$work"
 skopeo copy --all --preserve-digests --dest-authfile "$auth" "oci:$work/layout:verified" "$target"
 verify_anonymous_transfer "$image" "$index" "$target" "$work"
 # Do not publish the GitHub release automatically; retain a draft for owner review.

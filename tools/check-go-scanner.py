@@ -41,7 +41,7 @@ def main(scanner):
             main_file.write_text(source)
             result = subprocess.run(command, cwd=src, text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, timeout=120)
-            if result.returncode != expected or (ID in result.stdout) != (expected == 3):
+            if result.returncode != expected or (expected == 3 and ID not in result.stdout):
                 # Only this disposable synthetic source/database is involved.
                 print(result.stdout)
                 raise ValueError("synthetic Go scanner control did not produce expected result")

@@ -42,6 +42,7 @@ jobs:
           go-version: '1.27.4'
           cache: false
       - name: Verify source and toolchain
+        id: source-verified
         env:
           DISPATCH_REVISION: ${{ inputs.revision }}
         run: |
@@ -119,6 +120,8 @@ jobs:
           GOPROXY=off go test -tags=browser -run '^TestRealBrowserForms$' -count=1 -timeout=120s ./pkg/podcairn
           GOPROXY=off go test -tags=browser -run '^TestRealBrowserRSSManagement$' -count=1 -timeout=120s ./pkg/podcairn
       - name: Scan production source on both target architectures with pinned Go scanner
+        # Functional failures must not erase otherwise independent scanner evidence.
+        if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
         run: |
           export GOBIN="$RUNNER_TEMP/scanner"
           GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
@@ -269,8 +272,9 @@ jobs:
           # Keep the executable outside the noexec mount, then place all
           # test-created data on the verified filesystem during execution.
           GOPROXY=off go test -c -o "$scratch/podcairn.test" ./pkg/podcairn
+          GOPROXY=off go build -o "$scratch/test2json" cmd/test2json
           selector=$(python3 -B tools/race-shard.py --selector filesystem)
-          (cd pkg/podcairn; GOTMPDIR="$TMPDIR" go tool test2json -t -p github.com/Certain1989/PodCairn/pkg/podcairn "$scratch/podcairn.test" -test.count=1 -test.v=test2json -test.paniconexit0 -test.timeout=8m -test.run "$selector") | tee "$scratch/fs-events.jsonl"
+          (cd pkg/podcairn; GOTMPDIR="$TMPDIR" "$scratch/test2json" -t -p github.com/Certain1989/PodCairn/pkg/podcairn "$scratch/podcairn.test" -test.count=1 -test.v=test2json -test.paniconexit0 -test.timeout=8m -test.run "$selector") | tee "$scratch/fs-events.jsonl"
           python3 -B tools/race-shard.py --check-events "$scratch/fs-events.jsonl" --filesystem
           sync -f "$mountpoint"
 
