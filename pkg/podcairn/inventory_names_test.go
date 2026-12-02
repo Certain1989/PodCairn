@@ -162,110 +162,121 @@ func TestForeignMediaBlocksWholeFolderDeletion(t *testing.T) {
 
 // Exercise real directories beyond the former entry limit. Complete namespace
 // scans must preserve unknown evidence without stranding unrelated exact work.
-func TestForeignDirectoryInventoryBudgetScope(t *testing.T) {
+// Keep the three independent, equally mandatory large-directory fixtures
+// separately schedulable by the race matrix; no reduction in entry counts.
+func TestForeignPodcastDirectoryInventoryBudgetScope(t *testing.T) {
+	foreignDirectoryInventoryBudgetScope(t, "podcast")
+}
+
+func TestForeignStagingDirectoryInventoryBudgetScope(t *testing.T) {
+	foreignDirectoryInventoryBudgetScope(t, "staging")
+}
+
+func TestForeignRootDirectoryInventoryBudgetScope(t *testing.T) {
+	foreignDirectoryInventoryBudgetScope(t, "root")
+}
+
+func foreignDirectoryInventoryBudgetScope(t *testing.T, scope string) {
+	t.Helper()
 	ctx := context.Background()
-	for _, scope := range []string{"podcast", "staging", "root"} {
-		t.Run(scope, func(t *testing.T) {
-			r, _, media := syntheticArchive(t)
-			id := seedAcquisition(t, r, media)
-			data := syntheticPrepared(t, r, id)
-			dir := media
-			if scope == "staging" {
-				dir = filepath.Join(media, archivePrivate, archiveStaging)
+	r, _, media := syntheticArchive(t)
+	id := seedAcquisition(t, r, media)
+	data := syntheticPrepared(t, r, id)
+	dir := media
+	if scope == "staging" {
+		dir = filepath.Join(media, archivePrivate, archiveStaging)
+	}
+	if scope == "podcast" {
+		dir = filepath.Join(media, "Overflow")
+		catMust(t, os.Mkdir(dir, 0750))
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			if _, e := tx.Exec(`INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url) VALUES(?,'Overflow','overflow','https://overflow.invalid/feed')`, testIntentID); e != nil {
+				return e
 			}
-			if scope == "podcast" {
-				dir = filepath.Join(media, "Overflow")
-				catMust(t, os.Mkdir(dir, 0750))
-				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-					if _, e := tx.Exec(`INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url) VALUES(?,'Overflow','overflow','https://overflow.invalid/feed')`, testIntentID); e != nil {
-						return e
-					}
-					_, e := tx.Exec(`INSERT INTO folder_claims VALUES('overflow','Overflow',?,'owned')`, testIntentID)
-					return e
-				}))
-			}
-			for i := 0; i <= maxDirectoryEntries; i++ {
-				f, e := os.Create(filepath.Join(dir, fmt.Sprintf("foreign-%05d", i)))
-				catMust(t, e)
-				catMust(t, f.Close())
-			}
-			switch scope {
-			case "staging":
-				catMust(t, inventoryStagingHolds(ctx, r))
-				catalogueCount(t, r.catalogue, "staging_holds", maxDirectoryEntries+1)
-				catMust(t, recoverAcquisitions(ctx, r))
-			case "root":
-				catMust(t, inventoryRootClaims(ctx, r))
-				if r.rootInventoryIncomplete.Load() {
-					t.Fatal("complete root scan marked incomplete")
-				}
-				catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
-				m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
-				catMust(t, e)
-				if m.Invalid {
-					t.Fatal("complete exact folder scan held by unrelated inventory limit")
-				}
-				// The complete paged scan must still reject an actual alias.
-				alias := filepath.Join(media, "EXAMPLE")
-				catMust(t, os.Mkdir(alias, 0750))
-				catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
-				m, e = loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
-				catMust(t, e)
-				if !m.Invalid {
-					t.Fatal("actual root alias authorized")
-				}
-				catMust(t, os.Remove(alias))
-			case "podcast":
-				catMust(t, inventoryPodcastClaims(ctx, r, testIntentID))
-				m, e := loadCatalogueMeta(ctx, r.catalogue, testIntentID)
-				catMust(t, e)
-				if m.Invalid {
-					t.Fatal("large complete namespace held")
-				}
-				var unknown int
-				catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-					return q.QueryRowContext(ctx, `SELECT count(*) FROM path_claims WHERE podcast_id=? AND reason='unknown'`, testIntentID).Scan(&unknown)
-				}))
-				if unknown != maxDirectoryEntries+1 {
-					t.Fatal("unknown names lost", unknown)
-				}
-				catMust(t, recoverAcquisitions(ctx, r))
-			}
-			if scope == "staging" {
-				w := httptest.NewRecorder()
-				(&App{Roots: r}).handleHealthz(w, httptest.NewRequest("GET", "/healthz", nil))
-				if r.stagingInventoryIncomplete.Load() || !strings.Contains(w.Body.String(), `"status":"degraded"`) {
-					t.Fatal("complete inventory failed to report unknown scratch", w.Body.String())
-				}
-			}
-			if scope != "root" {
-				phase, hash := acquisitionState(t, r)
-				if phase != "archived" || hash != catalogueDigest(data) {
-					t.Fatal(phase, hash)
-				}
-			}
-			for i := 0; i <= maxDirectoryEntries; i++ {
-				catMust(t, os.Remove(filepath.Join(dir, fmt.Sprintf("foreign-%05d", i))))
-			}
-			catMust(t, inventoryRootClaims(ctx, r))
-			catMust(t, inventoryStagingHolds(ctx, r))
-			if r.rootInventoryIncomplete.Load() || r.stagingInventoryIncomplete.Load() {
-				t.Fatal("resolved inventory diagnostic retained")
-			}
-			catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
-			if scope == "podcast" {
-				catMust(t, inventoryPodcastClaims(ctx, r, testIntentID))
-				m, e := loadCatalogueMeta(ctx, r.catalogue, testIntentID)
-				catMust(t, e)
-				if m.Invalid {
-					t.Fatal("removed budget obstruction still held")
-				}
-			}
-			catMust(t, recoverAcquisitions(ctx, r))
-			phase, hash := acquisitionState(t, r)
-			if phase != "archived" || hash != catalogueDigest(data) {
-				t.Fatal(phase, hash)
-			}
-		})
+			_, e := tx.Exec(`INSERT INTO folder_claims VALUES('overflow','Overflow',?,'owned')`, testIntentID)
+			return e
+		}))
+	}
+	for i := 0; i <= maxDirectoryEntries; i++ {
+		f, e := os.Create(filepath.Join(dir, fmt.Sprintf("foreign-%05d", i)))
+		catMust(t, e)
+		catMust(t, f.Close())
+	}
+	switch scope {
+	case "staging":
+		catMust(t, inventoryStagingHolds(ctx, r))
+		catalogueCount(t, r.catalogue, "staging_holds", maxDirectoryEntries+1)
+		catMust(t, recoverAcquisitions(ctx, r))
+	case "root":
+		catMust(t, inventoryRootClaims(ctx, r))
+		if r.rootInventoryIncomplete.Load() {
+			t.Fatal("complete root scan marked incomplete")
+		}
+		catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
+		m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+		catMust(t, e)
+		if m.Invalid {
+			t.Fatal("complete exact folder scan held by unrelated inventory limit")
+		}
+		// The complete paged scan must still reject an actual alias.
+		alias := filepath.Join(media, "EXAMPLE")
+		catMust(t, os.Mkdir(alias, 0750))
+		catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
+		m, e = loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+		catMust(t, e)
+		if !m.Invalid {
+			t.Fatal("actual root alias authorized")
+		}
+		catMust(t, os.Remove(alias))
+	case "podcast":
+		catMust(t, inventoryPodcastClaims(ctx, r, testIntentID))
+		m, e := loadCatalogueMeta(ctx, r.catalogue, testIntentID)
+		catMust(t, e)
+		if m.Invalid {
+			t.Fatal("large complete namespace held")
+		}
+		var unknown int
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT count(*) FROM path_claims WHERE podcast_id=? AND reason='unknown'`, testIntentID).Scan(&unknown)
+		}))
+		if unknown != maxDirectoryEntries+1 {
+			t.Fatal("unknown names lost", unknown)
+		}
+		catMust(t, recoverAcquisitions(ctx, r))
+	}
+	if scope == "staging" {
+		w := httptest.NewRecorder()
+		(&App{Roots: r}).handleHealthz(w, httptest.NewRequest("GET", "/healthz", nil))
+		if r.stagingInventoryIncomplete.Load() || !strings.Contains(w.Body.String(), `"status":"degraded"`) {
+			t.Fatal("complete inventory failed to report unknown scratch", w.Body.String())
+		}
+	}
+	if scope != "root" {
+		phase, hash := acquisitionState(t, r)
+		if phase != "archived" || hash != catalogueDigest(data) {
+			t.Fatal(phase, hash)
+		}
+	}
+	for i := 0; i <= maxDirectoryEntries; i++ {
+		catMust(t, os.Remove(filepath.Join(dir, fmt.Sprintf("foreign-%05d", i))))
+	}
+	catMust(t, inventoryRootClaims(ctx, r))
+	catMust(t, inventoryStagingHolds(ctx, r))
+	if r.rootInventoryIncomplete.Load() || r.stagingInventoryIncomplete.Load() {
+		t.Fatal("resolved inventory diagnostic retained")
+	}
+	catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
+	if scope == "podcast" {
+		catMust(t, inventoryPodcastClaims(ctx, r, testIntentID))
+		m, e := loadCatalogueMeta(ctx, r.catalogue, testIntentID)
+		catMust(t, e)
+		if m.Invalid {
+			t.Fatal("removed budget obstruction still held")
+		}
+	}
+	catMust(t, recoverAcquisitions(ctx, r))
+	phase, hash := acquisitionState(t, r)
+	if phase != "archived" || hash != catalogueDigest(data) {
+		t.Fatal(phase, hash)
 	}
 }

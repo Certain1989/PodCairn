@@ -182,17 +182,33 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 			t.Fatal("scheduler did not stop")
 		}
 	}()
-	waitFeed := func() string {
+	// This is an ordering/fairness test, not a ten-second polling SLA.
+	// Each released feed is followed by real catalogue commits, verification,
+	// media proof and possibly deletion; race-instrumented I/O can take
+	// longer than ten seconds even while those turns make progress. Keep a
+	// finite per-transition watchdog and require the same queue, cursor,
+	// deletion and media invariants at every subsequent request.
+	const turnWatchdog = 30 * time.Second
+	waitFeed := func(turn int) string {
 		t.Helper()
+		started := time.Now()
+		timer := time.NewTimer(turnWatchdog)
+		defer timer.Stop()
 		select {
 		case path := <-entered:
+			t.Logf("poll turn %d entered %s after %s", turn, path, time.Since(started))
 			return path
-		case <-time.After(10 * time.Second):
-			t.Fatal("poll did not advance")
-			return ""
+		case <-stopped:
+			t.Fatalf("scheduler stopped before poll turn %d", turn)
+		case <-timer.C:
+			probeCtx, stop := context.WithTimeout(ctx, time.Second)
+			n, err := nativeTestArchived(probeCtx, r)
+			stop()
+			t.Fatalf("poll turn %d did not advance in %s (archived=%d, catalogue error=%v, queued=%t)", turn, turnWatchdog, n, err, s.hasQueued())
 		}
+		return ""
 	}
-	seen := map[string]bool{waitFeed(): true}
+	seen := map[string]bool{waitFeed(0): true}
 	// The startup deletion pass was deliberately busy. Only continuation
 	// scheduling can finish it after the first feed is released.
 	unlock()
@@ -210,7 +226,7 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("feed did not release")
 		}
-		path := waitFeed()
+		path := waitFeed(i + 1)
 		if seen[path] {
 			t.Fatal("poll pass restarted instead of preserving cursor")
 		}

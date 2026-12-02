@@ -105,7 +105,7 @@ COST = {
     "TestLargeEncodedCompanionTranscript": 30,
     "TestLegacyNormalizedRepairOriginalReplacement": 30,
     "TestMediaProtectionGuardRetry": 30,
-    "TestNativeSchedulerServicesOverduePollsAndQueuedWork": 40,
+    "TestNativeSchedulerServicesOverduePollsAndQueuedWork": 70,
     "TestDeletionRemainingPlanAndFullCompletion": 15,
     "TestDeletionBatchRechecksPreparedEvidence": 22,
     "TestDeletionWorkerCatalogueWaitAndCancellation": 5,
@@ -156,7 +156,12 @@ COST = {
     "TestAutomaticCatalogueUpgradeRefusesInsufficientBackupBudget": 15,
     "TestCatalogueEpisodeContinuationAndEligibility": 15,
     "TestCompanionFileNoClobber": 15,
-    "TestForeignDirectoryInventoryBudgetScope": 370,
+    # Independently measured podcast/staging cases took 191s/149s on a
+    # slow race runner; the root case was still active after 124s. Schedule
+    # each full-size fixture separately with headroom, not one 8m process.
+    "TestForeignPodcastDirectoryInventoryBudgetScope": 220,
+    "TestForeignStagingDirectoryInventoryBudgetScope": 180,
+    "TestForeignRootDirectoryInventoryBudgetScope": 220,
     "TestNativeAddRefreshAcquiresBacklogAndCover": 25,
     "TestNativeVerificationObservations": 15,
     "TestPausedAndRetiredNamespaceRecovery": 15,
