@@ -96,6 +96,8 @@ func fetchLargeStructuredTranscript(t *testing.T, typ, header string, original [
 
 func TestLargeSubtitleTranscriptsNative(t *testing.T) {
 	const count = 2800
+	const vttHeader = "WEBVTT\n\n"
+	const vttRegion = "REGION\nid:main\nwidth:80%\nlines:3\nregionanchor:0%,100%\nviewportanchor:10%,90%\nscroll:up\n\n"
 	line := strings.Repeat("Ordinary synthetic caption with Grüße. ", 110)
 	for _, v := range []struct {
 		typ, format, separator string
@@ -104,7 +106,7 @@ func TestLargeSubtitleTranscriptsNative(t *testing.T) {
 		t.Run(v.format, func(t *testing.T) {
 			var text strings.Builder
 			if v.format == "webvtt" {
-				text.WriteString("WEBVTT\n\nREGION\nid:main\nwidth:80%\nlines:3\nregionanchor:0%,100%\nviewportanchor:10%,90%\nscroll:up\n\n")
+				text.WriteString(vttHeader + vttRegion)
 			}
 			stamp := func(i int) string { return fmt.Sprintf("%02d:%02d:%02d%s000", i/3600, i/60%60, i%60, v.separator) }
 			for i := range count {
@@ -116,7 +118,17 @@ func TestLargeSubtitleTranscriptsNative(t *testing.T) {
 			}
 			raw := []byte(text.String())
 			check := filepath.Join(t.TempDir(), "caption."+v.format)
-			catMust(t, os.WriteFile(check, raw, 0600))
+			// FFmpeg 6.1's WebVTT demuxer stops on a REGION block, before
+			// reading any cues. For its independent packet-count check only,
+			// omit that known synthetic declaration. Every cue (including its
+			// identifier, timestamps, settings and annotated text) is unchanged.
+			// The full original, including REGION, must still be archived and
+			// returned byte-for-byte; semantic region checks are separate.
+			probeBytes := raw
+			if v.format == "webvtt" {
+				probeBytes = []byte(vttHeader + text.String()[len(vttHeader+vttRegion):])
+			}
+			catMust(t, os.WriteFile(check, probeBytes, 0600))
 			packets := strings.TrimSpace(string(mediaTool(t, "ffprobe", "-v", "error", "-f", v.format, "-count_packets", "-select_streams", "s:0", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", check)))
 			if packets != fmt.Sprint(count) {
 				t.Fatal("independent subtitle count", packets)
