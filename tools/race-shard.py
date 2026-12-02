@@ -300,12 +300,13 @@ def partition(tests, count):
 # These tests are deliberately exercised in separate actual qualification modes.
 DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
         "TestCollisionScansBeyondHistoricalDirectoryLimit", "TestRSSCurrentCompanionPages",
-        "TestArchiveInventoryBeyondHistoricalLimits"}
+        "TestArchiveInventoryBeyondHistoricalLimits", "TestDeletionBeyondHistoricalDirectoryLimit"}
 SEPARATE = {
     "TestCompanionActualFilesystemRepair": "requires an isolated ext4 or XFS test mount",
     "TestRSSLargeAggregateProofProgress": "opt-in 24 long episode stress",
     "TestRSSLargeEpisodeHistory": "enable large physical-file history stress explicitly",
     "TestCollisionScansBeyondHistoricalDirectoryLimit": "opt-in large physical directory stress",
+    "TestDeletionBeyondHistoricalDirectoryLimit": "deep directory qualification",
 }
 FILESYSTEM = {"TestWriterLockAndRoot", "TestAcquisitionProcessKill", "TestAcquisitionLinkCollisionAtSyscall",
               "TestCompanionFileNoClobber", "TestCompanionFileIntentRecovery", "TestCompanionActualFilesystemRepair",

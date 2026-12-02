@@ -843,247 +843,173 @@ func clearAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id strin
 // reservations in that case, and let subsequent passes retry the inventory.
 func recoverStagingInventory(ctx context.Context, r *archiveRoots) error {
 	e := inventoryStagingHolds(ctx, r)
-	if errors.Is(e, errDirectoryInventoryBudget) {
-		slog.Warn("staging inventory incomplete", "reason", "entry-limit")
+	if errors.Is(e, errInspectionUncertain) || errors.Is(e, errBudget) {
+		slog.Warn("staging inventory incomplete", "reason", failureReason(e))
 		return nil
 	}
 	return e
 }
 
 func inventoryStagingHolds(ctx context.Context, r *archiveRoots) (result error) {
-	// In-memory diagnostics reflect the current bound directory. Restart
-	// inventories reconstruct this evidence without writing per-attempt rows.
-	defer func() {
-		if result == nil {
-			r.stagingInventoryIncomplete.Store(false)
-		} else if errors.Is(result, errDirectoryInventoryBudget) {
-			r.stagingInventoryIncomplete.Store(true)
-		}
-	}()
+	defer func() { r.stagingInventoryIncomplete.Store(result != nil) }()
 	d, e := openArchiveDir(anchorDir(r.staging))
 	if e != nil {
 		return e
 	}
 	defer d.Close()
-	var before, after unix.Stat_t
-	if unix.Fstat(int(d.Fd()), &before) != nil {
-		return errInspectionUncertain
+	snap, e := snapshotDirectory(ctx, d)
+	if e != nil {
+		return e
 	}
-	entries, e := d.ReadDir(maxDirectoryEntries + 1)
-	if e != nil && e != io.EOF {
-		return errInspectionUncertain
+	defer snap.close()
+	db, e := newScratchIndex(ctx, `CREATE TABLE known(name TEXT PRIMARY KEY,mount TEXT NOT NULL,device TEXT NOT NULL,inode TEXT NOT NULL,alt_mount TEXT NOT NULL,alt_device TEXT NOT NULL,alt_inode TEXT NOT NULL) WITHOUT ROWID;`)
+	if e != nil {
+		return e
 	}
-	if len(entries) > maxDirectoryEntries {
-		if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
-			return errInspectionUncertain
-		}
-		return errDirectoryInventoryBudget
+	defer db.Close()
+	t, e := db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
 	}
-	known := map[string]intentIdentity{}
-	alternative := map[string]intentIdentity{}
-	recorded := map[string]bool{}
-	e = r.catalogue.read(ctx, func(conn *sql.Conn) error {
-		rows, e := conn.QueryContext(ctx, `SELECT staged_basename,coalesce(stage_mount,''),coalesce(stage_device,''),coalesce(stage_inode,''),txn_id,coalesce(raw_mount,''),coalesce(raw_device,''),coalesce(raw_inode,''),kind,phase,coalesce(repair_mode,''),coalesce(old_mount,''),coalesce(old_device,''),coalesce(old_inode,'') FROM intents LIMIT ?`, maxDirectoryEntries+1)
+	defer t.Rollback()
+	put := func(name string, id, alt intentIdentity) error {
+		_, e := t.ExecContext(ctx, `INSERT INTO known VALUES(?,?,?,?,?,?,?)`, name, id.mount, id.device, id.inode, alt.mount, alt.device, alt.inode)
+		return e
+	}
+	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, `SELECT staged_basename,coalesce(stage_mount,''),coalesce(stage_device,''),coalesce(stage_inode,''),txn_id,coalesce(raw_mount,''),coalesce(raw_device,''),coalesce(raw_inode,''),kind,phase,coalesce(repair_mode,''),coalesce(old_mount,''),coalesce(old_device,''),coalesce(old_inode,'') FROM intents`)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
-		n := 0
 		for rows.Next() {
-			n++
-			if n > maxDirectoryEntries {
-				return errBudget
-			}
 			var name, id, kind, phase, mode string
-			var stage, raw, old intentIdentity
+			var stage, raw, old, alt intentIdentity
 			if e = rows.Scan(&name, &stage.mount, &stage.device, &stage.inode, &id, &raw.mount, &raw.device, &raw.inode, &kind, &phase, &mode, &old.mount, &old.device, &old.inode); e != nil {
 				return e
 			}
 			if kind == "repair" && repairDamaged(mode) && phase == "repair_approved" {
-				alternative[name] = old
+				alt = old
 			}
 			if kind == "repair" && repairDamaged(mode) && (phase == "repair_exchanged" || phase == "published_cleanup") {
 				stage = old
 			}
 			if stage.inode != "" {
-				known[name] = stage
+				if e = put(name, stage, alt); e != nil {
+					return e
+				}
 			}
 			if raw.inode != "" {
-				known[id+".raw"] = raw
+				if e = put(id+".raw", raw, intentIdentity{}); e != nil {
+					return e
+				}
 			}
 		}
 		if e = rows.Err(); e != nil {
 			return e
 		}
-		if e = rows.Close(); e != nil {
-			return e
-		}
-		if r.catalogue.version >= 4 {
-			rows, e = conn.QueryContext(ctx, `SELECT staged_basename,stage_mount,stage_device,stage_inode FROM artwork_intents WHERE stage_inode IS NOT NULL LIMIT ?`, maxDirectoryEntries+1)
+		rows.Close()
+		load := func(query string) error {
+			rows, e := q.QueryContext(ctx, query)
 			if e != nil {
 				return e
 			}
-			n := 0
+			defer rows.Close()
 			for rows.Next() {
-				n++
-				if n > maxDirectoryEntries {
-					rows.Close()
-					return errBudget
-				}
 				var name string
 				var id intentIdentity
 				if e = rows.Scan(&name, &id.mount, &id.device, &id.inode); e != nil {
-					rows.Close()
 					return e
 				}
-				known[name] = id
+				if e = put(name, id, intentIdentity{}); e != nil {
+					return e
+				}
 			}
-			if e = rows.Err(); e != nil {
-				rows.Close()
-				return e
-			}
-			if e = rows.Close(); e != nil {
+			return rows.Err()
+		}
+		if r.catalogue.version >= 4 {
+			if e = load(`SELECT staged_basename,stage_mount,stage_device,stage_inode FROM artwork_intents WHERE stage_inode IS NOT NULL`); e != nil {
 				return e
 			}
 		}
 		if r.catalogue.version >= 8 {
-			rows, e = conn.QueryContext(ctx, `SELECT stage,stage_mount,stage_device,stage_inode FROM companion_file_intents WHERE stage_inode IS NOT NULL LIMIT ?`, maxDirectoryEntries+1)
-			if e != nil {
-				return e
-			}
-			for rows.Next() {
-				var name string
-				var id intentIdentity
-				if e = rows.Scan(&name, &id.mount, &id.device, &id.inode); e != nil {
-					rows.Close()
-					return e
-				}
-				known[name] = id
-				if len(known) > maxDirectoryEntries {
-					rows.Close()
-					return errBudget
-				}
-			}
-			if e = rows.Err(); e != nil {
-				rows.Close()
-				return e
-			}
-			if e = rows.Close(); e != nil {
+			if e = load(`SELECT stage,stage_mount,stage_device,stage_inode FROM companion_file_intents WHERE stage_inode IS NOT NULL`); e != nil {
 				return e
 			}
 		}
 		if r.catalogue.version >= 9 {
-			rows, e = conn.QueryContext(ctx, `SELECT txn_id,phase,stage_mount,stage_device,stage_inode,coalesce(old_mount,''),coalesce(old_device,''),coalesce(old_inode,'') FROM companion_file_repairs WHERE stage_inode IS NOT NULL LIMIT ?`, maxDirectoryEntries+1)
+			rs, e := q.QueryContext(ctx, `SELECT txn_id,phase,stage_mount,stage_device,stage_inode,coalesce(old_mount,''),coalesce(old_device,''),coalesce(old_inode,'') FROM companion_file_repairs WHERE stage_inode IS NOT NULL`)
 			if e != nil {
 				return e
 			}
-			for rows.Next() {
+			defer rs.Close()
+			for rs.Next() {
 				var id, phase string
-				var stage, old intentIdentity
-				if e = rows.Scan(&id, &phase, &stage.mount, &stage.device, &stage.inode, &old.mount, &old.device, &old.inode); e != nil {
-					rows.Close()
+				var stage, old, alt intentIdentity
+				if e = rs.Scan(&id, &phase, &stage.mount, &stage.device, &stage.inode, &old.mount, &old.device, &old.inode); e != nil {
 					return e
 				}
-				name := companionRepairStage(id)
 				if old.inode != "" && phase == "approved" {
-					alternative[name] = old
+					alt = old
 				}
 				if old.inode != "" && phase == "cleanup" {
 					stage = old
 				}
-				known[name] = stage
-				if len(known) > maxDirectoryEntries {
-					rows.Close()
-					return errBudget
+				if e = put(companionRepairStage(id), stage, alt); e != nil {
+					return e
 				}
 			}
-			if e = rows.Err(); e != nil {
-				rows.Close()
-				return e
-			}
-			if e = rows.Close(); e != nil {
-				return e
-			}
+			return rs.Err()
 		}
-		rows, e = conn.QueryContext(ctx, `SELECT basename FROM staging_holds LIMIT ?`, maxDirectoryEntries+1)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var name string
-			if e = rows.Scan(&name); e != nil {
-				return e
-			}
-			recorded[name] = true
-			if len(recorded) > maxDirectoryEntries {
-				return errBudget
-			}
-		}
-		return rows.Err()
+		return nil
 	})
 	if e != nil {
 		return e
 	}
-	var unknown, resolved []string
-	present := map[string]bool{}
-	for _, entry := range entries {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	if e = t.Commit(); e != nil {
+		return e
+	}
+	var count int64
+	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if e := pruneDirectoryRecords(ctx, tx, snap, `SELECT basename FROM staging_holds WHERE basename>? ORDER BY basename LIMIT 512`, nil, false, func(name string) error {
+			_, e := tx.ExecContext(ctx, `DELETE FROM staging_holds WHERE basename=?`, name)
+			return e
+		}); e != nil {
+			return e
 		}
-		name := inventoryName(entry.Name())
-		present[name] = true
-		if id, ok := known[name]; ok {
-			f, e := inspectIntentFile(r.staging, name)
-			matches := e == nil && (f.matches(id) || f.matches(alternative[name]))
-			f.close()
-			// A per-file inspection failure is not evidence of either a
-			// match or an unknown file. Preserve existing reservations and
-			// let the owning journal record/recheck the operational hold.
-			// Stable directory inventory is still required below.
-			if errors.Is(e, errInspectionUncertain) {
-				continue
-			}
-			if matches {
-				if recorded[name] {
-					resolved = append(resolved, name)
+		if e := snap.each(ctx, func(entry directoryRecord) error {
+			name := inventoryName(entry.Name())
+			var id, alt intentIdentity
+			e := db.QueryRowContext(ctx, `SELECT mount,device,inode,alt_mount,alt_device,alt_inode FROM known WHERE name=?`, name).Scan(&id.mount, &id.device, &id.inode, &alt.mount, &alt.device, &alt.inode)
+			if e == nil {
+				f, ie := inspectIntentFile(r.staging, name)
+				matches := ie == nil && (f.matches(id) || f.matches(alt))
+				f.close()
+				if errors.Is(ie, errInspectionUncertain) {
+					return nil
 				}
-				continue
+				if matches {
+					_, e = tx.ExecContext(ctx, `DELETE FROM staging_holds WHERE basename=?`, name)
+					return e
+				}
+			} else if !errors.Is(e, sql.ErrNoRows) {
+				return e
 			}
+			_, e = tx.ExecContext(ctx, `INSERT INTO staging_holds VALUES(?,'unknown-scratch') ON CONFLICT DO NOTHING`, name)
+			return e
+		}); e != nil {
+			return e
 		}
-		if !recorded[name] {
-			unknown = append(unknown, name)
+		if !snap.stable(d) || !snap.stable(r.staging) {
+			return errInspectionUncertain
 		}
+		return tx.QueryRowContext(ctx, `SELECT count(*) FROM staging_holds`).Scan(&count)
+	})
+	if e != nil {
+		return e
 	}
-	for name := range recorded {
-		if !present[name] {
-			resolved = append(resolved, name)
-		}
-	}
-	if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
-		return errInspectionUncertain
-	}
-	count := len(recorded) + len(unknown) - len(resolved)
 	if count > 0 {
 		slog.Warn("unknown staging evidence held", "count", count)
 	}
-	if len(unknown) == 0 && len(resolved) == 0 {
-		return nil
-	}
-	if count > maxDirectoryEntries {
-		return errBudget
-	}
-	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		for _, name := range resolved {
-			if _, e := tx.ExecContext(ctx, `DELETE FROM staging_holds WHERE basename=?`, name); e != nil {
-				return e
-			}
-		}
-		for _, name := range unknown {
-			if _, e := tx.ExecContext(ctx, `INSERT INTO staging_holds VALUES(?,'unknown-scratch') ON CONFLICT DO NOTHING`, name); e != nil {
-				return e
-			}
-		}
-		return nil
-	})
+	return nil
 }

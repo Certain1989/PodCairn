@@ -888,12 +888,21 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast, user
 			}
 		}
 	}
-	if !snap.stable(dir) {
+	if e = flush(); e != nil {
+		http.Error(w, "archive companion qualification incomplete", 503)
+		return
+	}
+	// Reopen the anchored name after all proof batches, not just the
+	// original descriptor: a replaced folder must not admit a stale feed.
+	current, e := openChildDir(d.roots.media, folder)
+	if e != nil {
 		http.Error(w, "archive feed unavailable", 503)
 		return
 	}
-	if e = flush(); e != nil {
-		http.Error(w, "archive companion qualification incomplete", 503)
+	stable := snap.stable(dir) && snap.stable(current)
+	current.Close()
+	if !stable || checkFolderName(ctx, d.roots.media, folder) != nil {
+		http.Error(w, "archive feed unavailable", 503)
 		return
 	}
 	if e = endRSSDocument(enc); e != nil || ctx.Err() != nil {

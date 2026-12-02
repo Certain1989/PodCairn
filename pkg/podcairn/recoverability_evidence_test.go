@@ -325,11 +325,9 @@ func TestUpgradeResolvedApprovedDeletion(t *testing.T) {
 				t.Fatal(done, e)
 			}
 			repairBytes(t, foreign, []byte("unowned"))
-			for _, f := range p.files {
-				if _, e = os.Stat(filepath.Join(media, p.folder, f.name)); e != nil {
-					t.Fatal(e)
-				}
-			}
+			catMust(t, p.each(ctx, true, func(f deletionFile) error { _, e := os.Stat(filepath.Join(media, p.folder, f.name)); return e }))
+			p.close()
+			after.close()
 			catMust(t, os.Remove(foreign))
 			done, e = processDeletion(ctx, r, id, nil)
 			catMust(t, e)

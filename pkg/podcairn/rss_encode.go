@@ -21,7 +21,7 @@ func beginRSSDocument(enc *xml.Encoder, doc rssDocument) error {
 		return e
 	}
 	for _, v := range []struct{ name, value string }{{"title", doc.Channel.Title}, {"link", doc.Channel.Link}, {"description", doc.Channel.Description}, {"itunes:summary", doc.Channel.Summary}, {"content:encoded", doc.Channel.Encoded}, {"itunes:block", doc.Channel.Block}} {
-		if v.value == "" {
+		if v.value == "" && v.name != "description" {
 			continue
 		}
 		if e := rssEncodeValue(enc, v.name, v.value); e != nil {

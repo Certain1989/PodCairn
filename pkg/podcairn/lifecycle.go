@@ -164,14 +164,14 @@ func (app *App) handleDeleteSubscription(w http.ResponseWriter, r *http.Request)
 	}
 	gen, e := strconv.ParseUint(field(r, "generation"), 10, 64)
 	count, ce := strconv.Atoi(field(r, "owned"))
-	if e != nil || ce != nil || count < 0 || count > maxDirectoryEntries || field(r, "confirm") != "DELETE" {
+	if e != nil || ce != nil || count < 0 || field(r, "confirm") != "DELETE" {
 		http.Error(w, "Explicit DELETE confirmation required", 400)
 		return
 	}
 	companionCount := 0
 	if value := field(r, "companion-files"); value != "" {
 		companionCount, ce = strconv.Atoi(value)
-		if ce != nil || companionCount < 0 || companionCount > maxDirectoryEntries {
+		if ce != nil || companionCount < 0 {
 			http.Error(w, "Invalid companion count", 400)
 			return
 		}

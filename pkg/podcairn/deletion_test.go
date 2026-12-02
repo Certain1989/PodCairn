@@ -132,7 +132,10 @@ func TestDeletionChangedFileHeld(t *testing.T) {
 	catMust(t, beginDeletion(ctx, r, id, gen, 2))
 	p, e := loadDeletionPlan(ctx, r.catalogue, id)
 	catMust(t, e)
-	path := filepath.Join(media, p.folder, p.files[0].name)
+	var name string
+	catMust(t, p.index.QueryRowContext(ctx, `SELECT name FROM planned ORDER BY key LIMIT 1`).Scan(&name))
+	p.close()
+	path := filepath.Join(media, p.folder, name)
 	b, e := os.ReadFile(path)
 	catMust(t, e)
 	b[0] ^= 1
@@ -146,11 +149,8 @@ func TestDeletionChangedFileHeld(t *testing.T) {
 	if p.held == "" {
 		t.Fatal("hold not durable")
 	}
-	for _, f := range p.files {
-		if _, e = os.Stat(filepath.Join(media, p.folder, f.name)); e != nil {
-			t.Fatal("file removed", e)
-		}
-	}
+	catMust(t, p.each(ctx, true, func(f deletionFile) error { _, e := os.Stat(filepath.Join(media, p.folder, f.name)); return e }))
+	p.close()
 }
 func TestDeletionRestoreJournalHeld(t *testing.T) {
 	ctx := context.Background()
@@ -177,11 +177,8 @@ func TestDeletionRestoreJournalHeld(t *testing.T) {
 		if _, e = nextDeletion(ctx, rest.catalogue); !errors.Is(e, sql.ErrNoRows) {
 			t.Fatal("restored deletion runnable", e)
 		}
-		for _, f := range p.files {
-			if _, e = os.Stat(filepath.Join(cfg.MediaDir, p.folder, f.name)); e != nil {
-				t.Fatal("restored file absent", e)
-			}
-		}
+		catMust(t, p.each(ctx, true, func(f deletionFile) error { _, e := os.Stat(filepath.Join(cfg.MediaDir, p.folder, f.name)); return e }))
+		p.close()
 		catMust(t, rest.Close())
 	}
 }
@@ -321,6 +318,7 @@ func TestDeletionFolderCleanupPreservesUnexpectedEntries(t *testing.T) {
 			}
 			p, e := loadDeletionPlan(ctx, r.catalogue, id)
 			catMust(t, e)
+			p.close()
 			if p.phase != "catalogue" || p.held != "" {
 				t.Fatal("unexpected journal state")
 			}
@@ -357,9 +355,67 @@ func TestDeletionFolderCleanupPreservesUnexpectedEntries(t *testing.T) {
 			catalogueCount(t, r.catalogue, "podcasts", 1)
 			p, e = loadDeletionPlan(ctx, r.catalogue, id)
 			catMust(t, e)
+			p.close()
 			if p.held == "" {
 				t.Fatal("hold not durable")
 			}
 		})
 	}
+}
+
+func TestDeletionBeyondHistoricalDirectoryLimit(t *testing.T) {
+	if os.Getenv("PODCAIRN_DIRECTORY_STRESS") != "1" {
+		t.Skip("deep directory qualification")
+	}
+	ctx := context.Background()
+	n := maxDirectoryEntries + 1
+	r, media := rssScaleArchive(t, n, 0)
+	id := testPodcastID
+	catMust(t, editCatalogueMeta(ctx, r, id, func(m *PodcastMeta) bool { return setRetirement(m, true) }))
+	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	foreign := filepath.Join(media, "Example", "foreign.txt")
+	catMust(t, os.WriteFile(foreign, []byte("unowned"), 0600))
+	if e = beginDeletion(ctx, r, id, m.Generation, n); e == nil {
+		t.Fatal("unowned file admitted")
+	}
+	catalogueCount(t, r.catalogue, "deletion_intents", 0)
+	catMust(t, os.Remove(foreign))
+	if e = beginDeletion(ctx, r, id, m.Generation, n-1); !errors.Is(e, errSettings) {
+		t.Fatal("incorrect count admitted", e)
+	}
+	catMust(t, beginDeletion(ctx, r, id, m.Generation, n))
+	catalogueCount(t, r.catalogue, "deletion_files", n)
+	countRemoved := func(want int) {
+		t.Helper()
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			var got int
+			if e := q.QueryRowContext(ctx, "SELECT count(*) FROM deletion_files WHERE phase='removed'").Scan(&got); e != nil {
+				return e
+			}
+			if got != want {
+				t.Fatalf("removed %d, want %d", got, want)
+			}
+			return nil
+		}))
+	}
+	done, e := processDeletion(ctx, r, id, nil)
+	catMust(t, e)
+	if done {
+		t.Fatal("unbounded deletion pass")
+	}
+	countRemoved(deletionPassFiles)
+	catMust(t, os.WriteFile(foreign, []byte("unowned"), 0600))
+	if done, e = processDeletion(ctx, r, id, nil); done || e == nil {
+		t.Fatal("unknown file not held", e)
+	}
+	countRemoved(deletionPassFiles)
+	catMust(t, os.Remove(foreign))
+	done, e = processDeletion(ctx, r, id, nil)
+	catMust(t, e)
+	if done {
+		t.Fatal("unbounded recovery pass")
+	}
+	countRemoved(2 * deletionPassFiles)
+	t.Logf("approved %d owned files, removed %d in bounded passes with unknown-file hold and recovery", n, 2*deletionPassFiles)
 }

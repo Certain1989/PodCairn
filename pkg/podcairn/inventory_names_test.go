@@ -3,7 +3,6 @@ package podcairn
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -192,9 +191,8 @@ func TestForeignDirectoryInventoryBudgetScope(t *testing.T) {
 			}
 			switch scope {
 			case "staging":
-				if e := inventoryStagingHolds(ctx, r); !errors.Is(e, errDirectoryInventoryBudget) {
-					t.Fatal(e)
-				}
+				catMust(t, inventoryStagingHolds(ctx, r))
+				catalogueCount(t, r.catalogue, "staging_holds", maxDirectoryEntries+1)
 				catMust(t, recoverAcquisitions(ctx, r))
 			case "root":
 				catMust(t, inventoryRootClaims(ctx, r))
@@ -236,8 +234,8 @@ func TestForeignDirectoryInventoryBudgetScope(t *testing.T) {
 			if scope == "staging" {
 				w := httptest.NewRecorder()
 				(&App{Roots: r}).handleHealthz(w, httptest.NewRequest("GET", "/healthz", nil))
-				if !strings.Contains(w.Body.String(), `"status":"degraded"`) || !strings.Contains(w.Body.String(), `"`+scope+`_inventory_incomplete":true`) {
-					t.Fatal("incomplete inventory advertised healthy", w.Body.String())
+				if r.stagingInventoryIncomplete.Load() || !strings.Contains(w.Body.String(), `"status":"degraded"`) {
+					t.Fatal("complete inventory failed to report unknown scratch", w.Body.String())
 				}
 			}
 			if scope != "root" {

@@ -214,81 +214,89 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 	return nil
 }
 
-type upgradeJournalRestrictions struct {
-	intents         []acquisitionIntent
-	deletions       []deletionPlan
-	unknownScratch  []string
-	resolvedScratch []string
+type upgradeJournalRestrictions struct{ index *sql.DB }
+
+func (r upgradeJournalRestrictions) close() {
+	if r.index != nil {
+		_ = r.index.Close()
+	}
 }
 
-// Catalogue-only migration never grants physical authority. Native journals
-// that cannot currently prove their topology must enter the new recovery
-// engine restricted; a copied or already held journal keeps its restriction.
-// This preflight is read-only. Unknown scratch is evidence, not authority;
-// catalogue-only migration may preserve it and reserve newly observed names.
-func upgradeJournalAllowance(ctx context.Context, r *archiveRoots, restricted *upgradeJournalRestrictions) (bool, error) {
-	var ids, deletions, recorded []string
-	err := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		collect := func(query string, dst *[]string) error {
-			rows, e := q.QueryContext(ctx, query, maxDirectoryEntries+1)
+// Read stable journal keys in bounded pages, release the catalogue reader
+// before checking physical evidence or opening another catalogue query.
+func upgradeKeys(ctx context.Context, c *catalogue, query string, fn func(string) error) error {
+	after := ""
+	for {
+		var keys []string
+		e := c.read(ctx, func(q *sql.Conn) error {
+			rows, e := q.QueryContext(ctx, query, after)
 			if e != nil {
 				return e
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var id string
-				if e = rows.Scan(&id); e != nil {
+				var key string
+				if e = rows.Scan(&key); e != nil {
 					return e
 				}
-				*dst = append(*dst, id)
-				if len(*dst) > maxDirectoryEntries {
-					return errBudget
-				}
+				keys = append(keys, key)
 			}
 			return rows.Err()
-		}
-		if e := collect(`SELECT txn_id FROM intents LIMIT ?`, &ids); e != nil {
+		})
+		if e != nil {
 			return e
 		}
-		if e := collect(`SELECT basename FROM staging_holds LIMIT ?`, &recorded); e != nil {
-			return e
+		if len(keys) == 0 {
+			return nil
 		}
-		if r.catalogue.version >= 3 {
-			return collect(`SELECT podcast_id FROM deletion_intents LIMIT ?`, &deletions)
+		for _, key := range keys {
+			if e = ctx.Err(); e != nil {
+				return e
+			}
+			if e = fn(key); e != nil {
+				return e
+			}
 		}
-		return nil
-	})
-	if err != nil {
-		return false, err
+		after = keys[len(keys)-1]
 	}
-	allowed := make(map[string]bool)
-	held := make(map[string]bool, len(recorded))
-	for _, name := range recorded {
-		held[name] = true
+}
+
+// Catalogue-only migration never grants physical authority. Keep all old
+// journal rows and record proposed restrictions in an independent scratch
+// index until the transaction proves byte-equivalent logical preservation.
+func upgradeJournalAllowance(ctx context.Context, r *archiveRoots, restricted *upgradeJournalRestrictions) (bool, error) {
+	db, e := newScratchIndex(ctx, `CREATE TABLE allowed(name TEXT PRIMARY KEY) WITHOUT ROWID; CREATE TABLE unknown(name TEXT PRIMARY KEY) WITHOUT ROWID; CREATE TABLE ih(id TEXT PRIMARY KEY,episode TEXT NOT NULL,kind TEXT NOT NULL,phase TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE dh(id TEXT PRIMARY KEY,generation INTEGER NOT NULL,phase TEXT NOT NULL) WITHOUT ROWID;`)
+	if e != nil {
+		return false, e
 	}
+	restricted.index = db
 	var before, after unix.Stat_t
 	if unix.Fstat(int(r.staging.Fd()), &before) != nil {
 		return false, nil
 	}
-	for _, id := range ids {
+	e = upgradeKeys(ctx, r.catalogue, `SELECT txn_id FROM intents WHERE txn_id>? ORDER BY txn_id LIMIT 256`, func(id string) error {
 		v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 		if e != nil {
-			return false, e
+			return e
 		}
 		if v.stage != v.id+".mp3" || !validRootBinding(v.id) {
-			return false, nil
+			return errUpgradeHeld
 		}
 		if v.stageID.inode != "" {
-			allowed[v.stage] = true
+			if _, e = db.ExecContext(ctx, `INSERT INTO allowed VALUES(?)`, v.stage); e != nil {
+				return e
+			}
 		}
 		if v.rawID.inode != "" {
-			allowed[v.id+".raw"] = true
+			if _, e = db.ExecContext(ctx, `INSERT INTO allowed VALUES(?)`, v.id+".raw"); e != nil {
+				return e
+			}
 		}
 		if v.hold == "restored-identity-unverified" {
-			continue // Never adopt or replay a copied inode.
+			return nil
 		}
 		if !replayableJournalHold(v.kind, v.hold) {
-			return false, nil
+			return errUpgradeHeld
 		}
 		var proved bool
 		switch v.kind {
@@ -297,33 +305,46 @@ func upgradeJournalAllowance(ctx context.Context, r *archiveRoots, restricted *u
 		case "repair":
 			proved = proveUpgradeRepair(ctx, r, v.id)
 		default:
-			return false, nil
+			return errUpgradeHeld
 		}
 		if !proved && v.hold == "" {
-			restricted.intents = append(restricted.intents, v)
+			_, e = db.ExecContext(ctx, `INSERT INTO ih VALUES(?,?,?,?)`, v.id, v.episode, v.kind, v.phase)
+			return e
 		}
-
+		return nil
+	})
+	if errors.Is(e, errUpgradeHeld) {
+		return false, nil
 	}
-	for _, id := range deletions {
-		p, e := loadDeletionPlan(ctx, r.catalogue, id)
+	if e != nil {
+		return false, e
+	}
+	if r.catalogue.version >= 3 {
+		e = upgradeKeys(ctx, r.catalogue, `SELECT podcast_id FROM deletion_intents WHERE podcast_id>? ORDER BY podcast_id LIMIT 256`, func(id string) error {
+			p, e := loadDeletionPlan(ctx, r.catalogue, id)
+			if e != nil {
+				return e
+			}
+			defer p.close()
+			if p.held == "restored-identity-unverified" {
+				return nil
+			}
+			if p.held != "" && p.held != "identity-or-namespace-unverified" {
+				return errUpgradeHeld
+			}
+			if proveDeletionTopology(ctx, r, p, true) != nil && p.held == "" {
+				_, e = db.ExecContext(ctx, `INSERT INTO dh VALUES(?,?,?)`, p.id, p.generation, p.phase)
+				return e
+			}
+			return nil
+		})
+		if errors.Is(e, errUpgradeHeld) {
+			return false, nil
+		}
 		if e != nil {
 			return false, e
 		}
-		// Copied deletion approvals are equally ineligible for replay.
-		// Preserve the hold and plan through catalogue-only migration.
-		if p.held == "restored-identity-unverified" {
-			continue
-		}
-		if p.held != "" && p.held != "identity-or-namespace-unverified" {
-			return false, nil
-		}
-		if proveDeletionTopology(ctx, r, p, true) != nil && p.held == "" {
-			restricted.deletions = append(restricted.deletions, p)
-		}
 	}
-	// Inventory scratch without opening or adopting unknown occupants.
-	// Known journals retain their physical proof requirements; unknown
-	// names are merely reservations and cannot confer ownership.
 	d, e := openChildDir(r.private, archiveStaging)
 	if e != nil {
 		return false, nil
@@ -332,46 +353,103 @@ func upgradeJournalAllowance(ctx context.Context, r *archiveRoots, restricted *u
 	if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
 		return false, nil
 	}
-	entries, e := d.ReadDir(maxDirectoryEntries + 1)
-	if e != nil && e != io.EOF {
-		return false, nil
+	snap, e := snapshotDirectory(ctx, d)
+	if e != nil {
+		return false, e
 	}
-	// An over-budget enumeration cannot authorize any new observation or
-	// release a reservation. The catalogue-only migration preserves existing
-	// rows; individual journal proof above remains mandatory for replay.
-	if len(entries) > maxDirectoryEntries {
-		slog.Warn("staging inventory incomplete during migration", "reason", "entry-limit")
-		entries = nil
-	}
-	present := make(map[string]bool, len(entries))
-	for _, entry := range entries {
+	defer snap.close()
+	e = snap.each(ctx, func(entry directoryRecord) error {
 		name := inventoryName(entry.Name())
-		if ctx.Err() != nil {
-			return false, nil
+		var allowed bool
+		e := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM allowed WHERE name=?)`, name).Scan(&allowed)
+		if e != nil {
+			return e
 		}
-		present[name] = true
-		if (!allowed[name] || !entry.Type().IsRegular()) && !held[name] {
-			restricted.unknownScratch = append(restricted.unknownScratch, name)
+		if !allowed || !entry.Type().IsRegular() {
+			_, e = db.ExecContext(ctx, `INSERT INTO unknown VALUES(?) ON CONFLICT DO NOTHING`, name)
+			return e
 		}
+		return nil
+	})
+	if e != nil {
+		return false, e
 	}
-	if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
+	if !snap.stable(d) || !snap.stable(r.staging) || unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
 		return false, nil
-	}
-	if len(recorded)+len(restricted.unknownScratch) > maxDirectoryEntries {
-		for _, name := range recorded {
-			if !present[name] {
-				restricted.resolvedScratch = append(restricted.resolvedScratch, name)
-			}
-		}
 	}
 	recovery, e := openChildDir(r.private, archiveRecovery)
 	if e != nil {
 		return false, nil
 	}
 	defer recovery.Close()
-	// The reserved recovery directory has no publication or replay path.
-	// Keep its contents untouched, but require the original trusted directory.
 	return unix.Fstat(int(r.recovery.Fd()), &before) == nil && unix.Fstat(int(recovery.Fd()), &after) == nil && statStable(before, after) && ctx.Err() == nil, nil
+}
+func (r upgradeJournalRestrictions) apply(ctx context.Context, tx *sql.Tx) error {
+	if r.index == nil {
+		return nil
+	}
+	rows, e := r.index.QueryContext(ctx, `SELECT name FROM unknown ORDER BY name`)
+	if e != nil {
+		return e
+	}
+	for rows.Next() {
+		var name string
+		if e = rows.Scan(&name); e != nil {
+			rows.Close()
+			return e
+		}
+		if _, e = tx.ExecContext(ctx, `INSERT INTO staging_holds VALUES(?,'unknown-scratch') ON CONFLICT DO NOTHING`, name); e != nil {
+			rows.Close()
+			return e
+		}
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return e
+	}
+	rows, e = r.index.QueryContext(ctx, `SELECT id,episode,kind,phase FROM ih ORDER BY id`)
+	if e != nil {
+		return e
+	}
+	for rows.Next() {
+		var id, episode, kind, phase string
+		if e = rows.Scan(&id, &episode, &kind, &phase); e != nil {
+			rows.Close()
+			return e
+		}
+		if e = exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason='reconciliation-incomplete' WHERE txn_id=? AND kind=? AND phase=? AND held_reason IS NULL`, id, kind, phase)); e != nil {
+			rows.Close()
+			return e
+		}
+		if kind == "acquire" {
+			if e = exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN phase='archived' THEN phase ELSE 'held' END,error_code=coalesce(error_code,'reconciliation-incomplete') WHERE episode_id=?`, episode)); e != nil {
+				rows.Close()
+				return e
+			}
+		}
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return e
+	}
+	rows, e = r.index.QueryContext(ctx, `SELECT id,generation,phase FROM dh ORDER BY id`)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, phase string
+		var generation uint64
+		if e = rows.Scan(&id, &generation, &phase); e != nil {
+			return e
+		}
+		if e = exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='identity-or-namespace-unverified' WHERE podcast_id=? AND generation=? AND phase=? AND held_reason IS NULL`, id, generation, phase)); e != nil {
+			return e
+		}
+	}
+	return rows.Err()
 }
 
 func proveUpgradeAcquisition(ctx context.Context, r *archiveRoots, v acquisitionIntent) bool {
@@ -504,7 +582,9 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 	// transaction. Preflight again after the backup; exclusive root writer
 	// locks exclude another application writer throughout this operation.
 	var restricted upgradeJournalRestrictions
+	defer func() { restricted.close() }()
 	check := func() error {
+		restricted.close()
 		restricted = upgradeJournalRestrictions{}
 		// v5 adds only observations; existing v4 journals retain their exact
 		// authority and topology for ordinary recovery after migration.
@@ -569,30 +649,8 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		// Their original phase, identities, digest and approval are untouched.
 		// Only after proving old rows were preserved, reconcile bounded
 		// namespace reservations; no physical operation is authorized.
-		for _, name := range restricted.resolvedScratch {
-			if _, e := tx.ExecContext(ctx, `DELETE FROM staging_holds WHERE basename=?`, name); e != nil {
-				return e
-			}
-		}
-		for _, name := range restricted.unknownScratch {
-			if _, e := tx.ExecContext(ctx, `INSERT INTO staging_holds VALUES(?,'unknown-scratch') ON CONFLICT DO NOTHING`, name); e != nil {
-				return e
-			}
-		}
-		for _, v := range restricted.intents {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason='reconciliation-incomplete' WHERE txn_id=? AND kind=? AND phase=? AND held_reason IS NULL`, v.id, v.kind, v.phase)); e != nil {
-				return e
-			}
-			if v.kind == "acquire" {
-				if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN phase='archived' THEN phase ELSE 'held' END,error_code=coalesce(error_code,'reconciliation-incomplete') WHERE episode_id=?`, v.episode)); e != nil {
-					return e
-				}
-			}
-		}
-		for _, p := range restricted.deletions {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='identity-or-namespace-unverified' WHERE podcast_id=? AND generation=? AND phase=? AND held_reason IS NULL`, p.id, p.generation, p.phase)); e != nil {
-				return e
-			}
+		if e = restricted.apply(ctx, tx); e != nil {
+			return e
 		}
 		return validateCatalogueQuery(ctx, tx, r.id, false, true)
 	})

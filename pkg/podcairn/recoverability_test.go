@@ -81,6 +81,7 @@ func TestRecoveryApprovedDeletion(t *testing.T) {
 	}
 	plan, e := loadDeletionPlan(ctx, r.catalogue, id)
 	catMust(t, e)
+	defer plan.close()
 	unknown := filepath.Join(media, plan.folder, "foreign.txt")
 	catMust(t, os.WriteFile(unknown, []byte("preserve"), 0600))
 	_, e = processDeletion(ctx, r, id, nil)

@@ -460,8 +460,10 @@ func TestCopiedPreviouslyHeldV3DeletionUpgrade(t *testing.T) {
 		t.Fatal(done, e)
 	}
 	catMust(t, os.Remove(foreign))
+	p.close()
 	p, e = loadDeletionPlan(ctx, r.catalogue, id)
 	catMust(t, e)
+	defer p.close()
 	if p.held != "identity-or-namespace-unverified" {
 		t.Fatal(p.held)
 	}
@@ -489,11 +491,15 @@ func TestCopiedPreviouslyHeldV3DeletionUpgrade(t *testing.T) {
 			if done, e := processDeletion(ctx, rest, id, nil); done || !errors.Is(e, errAcquisitionHeld) {
 				t.Fatal(done, e)
 			}
-			for _, f := range p.files {
+			catMust(t, p.each(ctx, true, func(f deletionFile) error {
 				original, e := os.ReadFile(filepath.Join(media, p.folder, f.name))
-				catMust(t, e)
+				if e != nil {
+					return e
+				}
 				repairBytes(t, filepath.Join(target.MediaDir, p.folder, f.name), original)
-			}
+				return nil
+			}))
+			copied.close()
 			catalogueCount(t, rest.catalogue, "deletion_intents", 1)
 		})
 	}

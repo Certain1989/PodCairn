@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net"
@@ -422,7 +423,8 @@ func assertRestrictedProtection(t *testing.T, r *archiveRoots, cred rssTestCrede
 	base := "/archive/" + testPodcastID
 	g.feed(t, testPodcastID, cred, want)
 	code, _, body := g.exchange(t, "GET", base+"/feed.xml", cred, nil, nil)
-	if code != 200 || bytes.Contains(body, []byte(protectionSentinel)) || !bytes.Contains(body, []byte("unqualified historical metadata")) {
+	var feed rssDocument
+	if code != 200 || bytes.Contains(body, []byte(protectionSentinel)) || bytes.Contains(body, []byte(protectionPrior)) || bytes.Contains(body, []byte("unqualified historical metadata")) || !bytes.Contains(body, []byte("<description></description>")) || xml.Unmarshal(body, &feed) != nil || feed.Channel.Title != "Podcast" || feed.Channel.Description != "" || feed.Channel.Summary != "" || feed.Channel.Encoded != "" || feed.Channel.Image != nil || len(feed.Channel.Items) != want {
 		t.Fatal("unsafe generic feed", code, string(body))
 	}
 	code, _, _ = g.exchange(t, "GET", base+"/media/"+archived, cred, nil, nil)

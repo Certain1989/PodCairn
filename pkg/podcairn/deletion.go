@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"os"
@@ -35,7 +34,7 @@ type deletionPlan struct {
 	retire                    bool
 	identity, privateIdentity intentIdentity
 	private                   bool
-	files                     []deletionFile
+	index                     *sql.DB
 }
 
 func directoryIdentity(d *os.File) (intentIdentity, error) {
@@ -57,72 +56,15 @@ func deletionRoot(r *archiveRoots, p deletionPlan) *os.File {
 }
 func deletionScopes(p deletionPlan) []deletionPlan {
 	public, private := p, p
-	public.files = nil
-	private.files = nil
 	private.folder = protectedFolder(p.id)
 	private.identity = p.privateIdentity
 	private.private = true
-	for _, f := range p.files {
-		if f.protected {
-			private.files = append(private.files, f)
-		} else {
-			public.files = append(public.files, f)
-		}
-	}
 	if p.privateIdentity.inode != "" {
 		return []deletionPlan{public, private}
 	}
 	return []deletionPlan{public}
 }
-func deletionProtection(ctx context.Context, q catalogueQuery, p *deletionPlan, version int) error {
-	if version < 4 {
-		return nil
-	}
-	rows, e := q.QueryContext(ctx, `SELECT pr.episode_id FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id WHERE e.podcast_id=?`, p.id)
-	if e != nil {
-		return e
-	}
-	defer rows.Close()
-	ids := map[string]bool{}
-	for rows.Next() {
-		var id string
-		if e = rows.Scan(&id); e != nil {
-			return e
-		}
-		ids[id] = true
-	}
-	if e = rows.Err(); e != nil {
-		return e
-	}
-	for i := range p.files {
-		p.files[i].protected = ids[p.files[i].episode]
-	}
-	if version >= 8 {
-		rows.Close()
-		rs, e := q.QueryContext(ctx, `SELECT 'companion-'||a.asset_id||'.asset' FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=?`, p.id)
-		if e != nil {
-			return e
-		}
-		defer rs.Close()
-		names := map[string]bool{}
-		for rs.Next() {
-			var name string
-			if e = rs.Scan(&name); e != nil {
-				return e
-			}
-			names[name] = true
-		}
-		if e = rs.Err(); e != nil {
-			return e
-		}
-		for i := range p.files {
-			if p.files[i].episode == "" && names[p.files[i].name] {
-				p.files[i].protected = true
-			}
-		}
-	}
-	return nil
-}
+
 func deletionDirectory(ctx context.Context, r *archiveRoots, p deletionPlan) (*os.File, error) {
 	if e := checkFolderName(ctx, deletionRoot(r, p), p.folder); e != nil {
 		return nil, e
@@ -144,66 +86,86 @@ func deletionDirectory(ctx context.Context, r *archiveRoots, p deletionPlan) (*o
 	return d, nil
 }
 func checkDeletionInventory(ctx context.Context, d *os.File, p deletionPlan) error {
-	entries, e := d.ReadDir(maxDirectoryEntries + 1)
-	if e != nil && e != io.EOF || len(entries) > maxDirectoryEntries {
-		return errBudget
+	snap, e := snapshotDirectory(ctx, d)
+	if e != nil {
+		return e
 	}
-	expected := make(map[string]string, len(p.files))
-	for _, f := range p.files {
+	defer snap.close()
+	if e = snap.each(ctx, func(entry directoryRecord) error {
+		phase, e := p.namePhase(ctx, entry.Name())
+		if errors.Is(e, sql.ErrNoRows) || phase == "removed" || !entry.Type().IsRegular() {
+			return errOccupied
+		}
+		return e
+	}); e != nil {
+		return e
+	}
+	if e = p.each(ctx, false, func(f deletionFile) error {
 		if !safeComponent(f.name) {
 			return errUnsafePath
 		}
-		expected[f.name] = f.phase
-	}
-	for _, entry := range entries {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if f.phase != "pending" {
+			return nil
 		}
-		phase, ok := expected[entry.Name()]
-		if !ok || phase == "removed" || !entry.Type().IsRegular() {
-			return errOccupied
+		var found bool
+		e := snap.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM names WHERE raw=?)`, []byte(f.name)).Scan(&found)
+		if e != nil {
+			return e
 		}
-		delete(expected, entry.Name())
-	}
-	for _, phase := range expected {
-		if phase == "pending" {
+		if !found {
 			return errAcquisitionHeld
 		}
+		return nil
+	}); e != nil {
+		return e
+	}
+	if !snap.stable(d) {
+		return errInspectionUncertain
 	}
 	return nil
 }
-func loadDeletionPlan(ctx context.Context, c *catalogue, id string) (deletionPlan, error) {
-	var p deletionPlan
+func loadDeletionPlan(ctx context.Context, c *catalogue, id string) (p deletionPlan, result error) {
 	p.id = id
 	if c.version < 3 {
 		return p, errSettings
 	}
-	e := c.read(ctx, func(q *sql.Conn) error {
+	var e error
+	p.index, e = newDeletionIndex(ctx)
+	if e != nil {
+		return p, e
+	}
+	defer func() {
+		if result != nil {
+			p.close()
+		}
+	}()
+	t, e := p.index.BeginTx(ctx, nil)
+	if e != nil {
+		return p, e
+	}
+	defer t.Rollback()
+	e = c.read(ctx, func(q *sql.Conn) error {
 		if e := q.QueryRowContext(ctx, `SELECT p.folder_name,d.generation,d.folder_mount,d.folder_device,d.folder_inode,d.phase,coalesce(d.held_reason,'') FROM deletion_intents d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE d.podcast_id=?`, id).Scan(&p.folder, &p.generation, &p.identity.mount, &p.identity.device, &p.identity.inode, &p.phase, &p.held); e != nil {
 			return e
 		}
-		rows, e := q.QueryContext(ctx, `SELECT claim_key,exact_name,coalesce(episode_id,''),sha256,size,file_mount,file_device,file_inode,phase FROM deletion_files WHERE podcast_id=? ORDER BY claim_key LIMIT ?`, id, maxDirectoryEntries+1)
+		rows, e := q.QueryContext(ctx, `SELECT f.claim_key,f.exact_name,coalesce(f.episode_id,''),f.sha256,f.size,f.file_mount,f.file_device,f.file_inode,f.phase,`+deletionProtectedSQL(c.version, "f.episode_id", "f.exact_name", "f.podcast_id")+` FROM deletion_files f WHERE f.podcast_id=? ORDER BY f.claim_key`, id)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var f deletionFile
-			if e = rows.Scan(&f.key, &f.name, &f.episode, &f.hash, &f.size, &f.identity.mount, &f.identity.device, &f.identity.inode, &f.phase); e != nil {
+			f, e := scanDeletionFile(rows)
+			if e != nil {
 				return e
 			}
-			p.files = append(p.files, f)
-			if len(p.files) > maxDirectoryEntries {
-				return errBudget
+			if e = insertDeletionFile(ctx, t, f); e != nil {
+				return e
 			}
 		}
 		if e = rows.Err(); e != nil {
 			return e
 		}
 		rows.Close()
-		if e = deletionProtection(ctx, q, &p, c.version); e != nil {
-			return e
-		}
 		if c.version >= 4 {
 			e = q.QueryRowContext(ctx, `SELECT folder_mount,folder_device,folder_inode FROM protected_deletion_dirs WHERE podcast_id=?`, id).Scan(&p.privateIdentity.mount, &p.privateIdentity.device, &p.privateIdentity.inode)
 			if e != nil && !errors.Is(e, sql.ErrNoRows) {
@@ -212,18 +174,36 @@ func loadDeletionPlan(ctx context.Context, c *catalogue, id string) (deletionPla
 		}
 		return nil
 	})
-	return p, e
+	if e != nil {
+		return p, e
+	}
+	return p, t.Commit()
 }
 
 // Caller holds the podcast lock. The entire namespace and every claim are
 // checked before recording approval; actual bytes are checked immediately
 // before each unlink. An unexpected name or unverifiable path stops the plan.
-func planDeletion(ctx context.Context, r *archiveRoots, id string, generation uint64, expectedOwned int, retire bool, companionCount ...int) (deletionPlan, error) {
-	p := deletionPlan{id: id, generation: generation, phase: "files", retire: retire}
-	if r.catalogue.version < 3 || expectedOwned < 0 || expectedOwned > maxDirectoryEntries || retire && generation >= math.MaxInt64 {
+func planDeletion(ctx context.Context, r *archiveRoots, id string, generation uint64, expectedOwned int, retire bool, companionCount ...int) (p deletionPlan, result error) {
+	p = deletionPlan{id: id, generation: generation, phase: "files", retire: retire}
+	if r.catalogue.version < 3 || expectedOwned < 0 || retire && generation >= math.MaxInt64 {
 		return p, errSettings
 	}
-	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+	var e error
+	p.index, e = newDeletionIndex(ctx)
+	if e != nil {
+		return p, e
+	}
+	defer func() {
+		if result != nil {
+			p.close()
+		}
+	}()
+	t, e := p.index.BeginTx(ctx, nil)
+	if e != nil {
+		return p, e
+	}
+	defer t.Rollback()
+	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
 		var eligible bool
 		var owned int
 		e := q.QueryRowContext(ctx, `SELECT p.folder_name,(SELECT count(*) FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.phase='archived'),(p.generation=? AND ((?=0 AND p.paused=1 AND json_extract(p.filters,'$.retired')=1) OR (?=1 AND coalesce(json_extract(p.filters,'$.retired'),0)=0)) AND p.held_reason IS NULL AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id) AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM staging_holds))) FROM podcasts p JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE p.podcast_id=?`, generation, retire, retire, id).Scan(&p.folder, &owned, &eligible)
@@ -259,7 +239,7 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 		if !eligible || owned != expectedOwned {
 			return errSettings
 		}
-		rows, e := q.QueryContext(ctx, `SELECT pc.claim_key,pc.exact_name,coalesce(pc.episode_id,''),pc.reason,coalesce(e.phase,''),coalesce(e.final_sha256,a.sha256,''),coalesce(e.final_size,a.size,-1) FROM path_claims pc LEFT JOIN episodes e ON e.episode_id=pc.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=pc.podcast_id AND a.claim_key=pc.claim_key WHERE pc.podcast_id=? ORDER BY pc.claim_key LIMIT ?`, id, maxDirectoryEntries+1)
+		rows, e := q.QueryContext(ctx, `SELECT pc.claim_key,pc.exact_name,coalesce(pc.episode_id,''),pc.reason,coalesce(e.phase,''),coalesce(e.final_sha256,a.sha256,''),coalesce(e.final_size,a.size,-1),`+deletionProtectedSQL(r.catalogue.version, "pc.episode_id", "pc.exact_name", "pc.podcast_id")+` FROM path_claims pc LEFT JOIN episodes e ON e.episode_id=pc.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=pc.podcast_id AND a.claim_key=pc.claim_key WHERE pc.podcast_id=? ORDER BY pc.claim_key`, id)
 		if e != nil {
 			return e
 		}
@@ -268,7 +248,7 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 		for rows.Next() {
 			var f deletionFile
 			var reason, phase string
-			if e = rows.Scan(&f.key, &f.name, &f.episode, &reason, &phase, &f.hash, &f.size); e != nil {
+			if e = rows.Scan(&f.key, &f.name, &f.episode, &reason, &phase, &f.hash, &f.size, &f.protected); e != nil {
 				return e
 			}
 			if !safeComponent(f.name) || f.key != foldName(f.name) || len(f.hash) != 64 || f.size <= 0 || f.size > maxEpisodeBytes {
@@ -288,9 +268,8 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 				return errAcquisitionHeld
 			}
 			f.phase = "pending"
-			p.files = append(p.files, f)
-			if len(p.files) > maxDirectoryEntries {
-				return errBudget
+			if e = insertDeletionFile(ctx, t, f); e != nil {
+				return e
 			}
 		}
 		if e = rows.Err(); e != nil {
@@ -301,7 +280,7 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 		}
 		rows.Close()
 		if r.catalogue.version >= 8 {
-			rs, e := q.QueryContext(ctx, `SELECT a.asset_id,a.sha256,f.size FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=? ORDER BY a.asset_id LIMIT ?`, id, maxDirectoryEntries+1)
+			rs, e := q.QueryContext(ctx, `SELECT a.asset_id,a.sha256,f.size FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=? ORDER BY a.asset_id`, id)
 			if e != nil {
 				return e
 			}
@@ -316,9 +295,8 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 				f.key = foldName(f.name)
 				f.phase = "pending"
 				f.protected = true
-				p.files = append(p.files, f)
-				if len(p.files) > maxDirectoryEntries {
-					return errBudget
+				if e = insertDeletionFile(ctx, t, f); e != nil {
+					return e
 				}
 			}
 			if e = rs.Err(); e != nil {
@@ -326,15 +304,18 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 			}
 			rs.Close()
 		}
-		return deletionProtection(ctx, q, &p, r.catalogue.version)
+		return nil
 	})
 	if e != nil {
 		return p, e
 	}
+	if e = t.Commit(); e != nil {
+		return p, e
+	}
 	if r.catalogue.version >= 4 {
-		required := false
-		for _, f := range p.files {
-			required = required || f.protected
+		var required bool
+		if e = p.index.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM planned WHERE protected=1)`).Scan(&required); e != nil {
+			return p, e
 		}
 		if required || r.catalogue.version >= 8 {
 			d, e := protectedDirectory(ctx, r, p.id, false)
@@ -367,22 +348,31 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 		if e = checkDeletionInventory(ctx, d, scope); e != nil {
 			return p, e
 		}
-		for i := range p.files {
-			f := &p.files[i]
-			if f.protected != scope.private {
-				continue
-			}
-			if ctx.Err() != nil {
-				return p, ctx.Err()
-			}
+		var before, after unix.Stat_t
+		if unix.Fstat(int(d.Fd()), &before) != nil {
+			return p, errInspectionUncertain
+		}
+		if e = scope.each(ctx, false, func(f deletionFile) error {
 			v, e := inspectIntentFile(d, f.name)
 			if e != nil || v == nil || v.links != 1 || v.size != f.size || v.mode != 0640 {
 				v.close()
-				return p, errAcquisitionHeld
+				return errAcquisitionHeld
 			}
-			f.identity = v.id
-			v.close()
+			defer v.close()
+			_, e = p.index.ExecContext(ctx, `UPDATE planned SET mount=?,device=?,inode=? WHERE key=?`, v.id.mount, v.id.device, v.id.inode, f.key)
+			return e
+		}); e != nil {
+			return p, e
 		}
+		current, e := deletionDirectory(ctx, r, scope)
+		if e != nil {
+			return p, e
+		}
+		defer current.Close()
+		if unix.Fstat(int(current.Fd()), &after) != nil || !statStable(before, after) {
+			return p, errInspectionUncertain
+		}
+
 	}
 	return p, nil
 }
@@ -410,12 +400,12 @@ func commitDeletionPlan(ctx context.Context, c *catalogue, p deletionPlan) error
 				return e
 			}
 		}
-		for _, f := range p.files {
+		return p.each(ctx, true, func(f deletionFile) error {
 			if _, e := tx.ExecContext(ctx, `INSERT INTO deletion_files(podcast_id,claim_key,exact_name,episode_id,sha256,size,file_mount,file_device,file_inode,phase) VALUES(?,?,?,?,?,?,?,?,?,'pending')`, p.id, f.key, f.name, dbText(f.episode), f.hash, f.size, f.identity.mount, f.identity.device, f.identity.inode); e != nil {
 				return e
 			}
-		}
-		return nil
+			return nil
+		})
 	})
 }
 func holdDeletion(ctx context.Context, c *catalogue, id string, err error) error {
@@ -689,7 +679,7 @@ func proveDeletionScope(ctx context.Context, r *archiveRoots, p deletionPlan, al
 			return e
 		}
 		checkedDigest := false
-		for _, f := range p.files {
+		if e = p.each(ctx, false, func(f deletionFile) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -708,6 +698,9 @@ func proveDeletionScope(ctx context.Context, r *archiveRoots, p deletionPlan, al
 			if !valid {
 				return errAcquisitionHeld
 			}
+			return nil
+		}); e != nil {
+			return e
 		}
 		if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
 			return errInspectionUncertain
@@ -736,6 +729,7 @@ func processDeletion(ctx context.Context, r *archiveRoots, id string, fault acqu
 	if e != nil {
 		return false, e
 	}
+	defer p.close()
 	if p.phase != "files" && p.phase != "catalogue" {
 		return false, errAcquisitionHeld
 	}
@@ -778,22 +772,30 @@ func processDeletion(ctx context.Context, r *archiveRoots, id string, fault acqu
 		if e = checkDeletionInventory(ctx, d, scope); e != nil {
 			return false, holdDeletion(ctx, r.catalogue, id, e)
 		}
-		for _, f := range scope.files {
+		e = scope.each(ctx, false, func(f deletionFile) error {
 			if f.phase == "removed" {
-				continue
+				return nil
 			}
 			if n >= deletionPassFiles || bytes+f.size > deletionPassBytes {
-				return false, nil
+				return errDeletionPassComplete
 			}
-			if e = unlinkDeletionFile(ctx, r, d, scope, f, fault); e != nil {
-				if fault != nil {
-					return false, e
-				}
-				return false, holdDeletion(ctx, r.catalogue, id, e)
+			if e := unlinkDeletionFile(ctx, r, d, scope, f, fault); e != nil {
+				return e
 			}
 			n++
 			bytes += f.size
+			return nil
+		})
+		if errors.Is(e, errDeletionPassComplete) {
+			return false, nil
 		}
+		if e != nil {
+			if fault != nil {
+				return false, e
+			}
+			return false, holdDeletion(ctx, r.catalogue, id, e)
+		}
+
 	}
 	if e = finalizeDeletion(ctx, r, p, fault); e != nil {
 		if fault != nil {
@@ -816,6 +818,7 @@ func beginConfirmedDeletion(ctx context.Context, r *archiveRoots, id string, gen
 	if e != nil {
 		return e
 	}
+	defer p.close()
 	return commitDeletionPlan(ctx, r.catalogue, p)
 }
 func nextDeletion(ctx context.Context, c *catalogue) (string, error) {
