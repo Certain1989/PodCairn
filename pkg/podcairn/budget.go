@@ -18,6 +18,19 @@ const (
 
 var errBudget = errors.New("acquisition resource budget exhausted")
 
+// Accumulated archive sizes are limited by the actual filesystem and the
+// representable signed byte count, not a fixed archive capacity ceiling.
+func checkedArchiveBytes(parts ...int64) (int64, error) {
+	var total int64
+	for _, n := range parts {
+		if n < 0 || n > math.MaxInt64-total {
+			return 0, errBudget
+		}
+		total += n
+	}
+	return total, nil
+}
+
 type diskSpace func() (available, capacity int64, err error)
 
 type passBudget struct {

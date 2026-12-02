@@ -1,0 +1,319 @@
+package podcairn
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestCompanionVersionRefresh(t *testing.T) {
+	ctx := context.Background()
+	decl := `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain" language="en"/>`
+	r, media := companionPendingFixture(t, decl)
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	content := []byte("First synthetic transcript")
+	etag := `"first"`
+	status := http.StatusOK
+	requests := 0
+	wantConditional := ""
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/audio.mp3" {
+			return syntheticResponse(req, raw, "audio/mpeg"), nil
+		}
+		requests++
+		if req.Header.Get("If-None-Match") != wantConditional {
+			t.Fatalf("unexpected conditional %q", req.Header.Get("If-None-Match"))
+		}
+		if req.Header.Get("Authorization") != "" {
+			t.Fatal("ambient auth")
+		}
+		resp := syntheticResponse(req, content, "text/plain")
+		resp.StatusCode = status
+		resp.Header.Set("ETag", etag)
+		if status == http.StatusNotModified {
+			resp = syntheticResponse(req, nil, "text/plain")
+			resp.StatusCode = status
+		}
+		return resp, nil
+	})
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+	acquire := func() {
+		t.Helper()
+		done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+		catMust(t, e)
+		if done {
+			t.Fatal("expected companion work")
+		}
+	}
+	current := func(locator string) (string, []byte) {
+		t.Helper()
+		var id string
+		var b []byte
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT a.asset_id,a.body FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.locator=?`, locator).Scan(&id, &b)
+		}))
+		return id, b
+	}
+	refresh := func(title, declaration string) {
+		t.Helper()
+		m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+		catMust(t, e)
+		f, e := ParseFeed([]byte(`<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Example</title><item><title>` + title + `</title><guid>synthetic-episode</guid><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/>` + declaration + `</item></channel></rss>`))
+		catMust(t, e)
+		scope := testCatalogueFeedScope(int64(m.Generation))
+		catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, f))
+	}
+	forceDue := func() {
+		t.Helper()
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.Exec(`UPDATE companion_declarations SET next_at=0,retry_at=0`)
+			return e
+		}))
+	}
+	locator := "https://example.invalid/transcript.txt"
+	acquire()
+	first, firstBody := current(locator)
+	if !bytes.Equal(firstBody, content) {
+		t.Fatal("first body")
+	}
+	// An unchanged episode in a fresh feed is not immediately re-fetched.
+	refresh("Episode", decl)
+	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	catMust(t, e)
+	if !done || requests != 1 {
+		t.Fatal("unnecessary fetch")
+	}
+	// A corrected publisher observation triggers revalidation; existing original
+	// remains available at its original asset identity.
+	content = []byte("Corrected synthetic transcript")
+	wantConditional = etag
+	etag = `"second"`
+	refresh("Episode updated", decl)
+	acquire()
+	second, b := current(locator)
+	if first == second || !bytes.Equal(b, content) {
+		t.Fatal("correction not retained")
+	}
+	catalogueCount(t, r.catalogue, "companion_assets", 2)
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var b []byte
+		var h string
+		if e := q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=?`, first).Scan(&b, &h); e != nil {
+			return e
+		}
+		if !bytes.Equal(b, firstBody) || h != catalogueDigest(firstBody) {
+			t.Fatal("old baseline changed")
+		}
+		return nil
+	}))
+	refs, e := loadCompanionRSSRefs(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	if len(refs[j.id]) != 1 || refs[j.id][0].id != second {
+		t.Fatal("obsolete version advertised", refs[j.id])
+	}
+	g := newRSSNativeTLS(t, r)
+	g.action(t, "/distribution", "enable", "", 303)
+	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, path, "enable", "", 303)
+	cred := g.action(t, path, "create", "", 200)
+	assertRSS := func(want string) {
+		t.Helper()
+		code, _, body := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+		if code != 200 || bytes.Count(body, []byte("<podcast:transcript ")) != 1 || !bytes.Contains(body, []byte("/asset/"+want+"\"")) {
+			t.Fatalf("current transcript selection failed: %d %s", code, body)
+		}
+	}
+	assertRSS(second)
+	for _, v := range []struct {
+		id   string
+		body []byte
+	}{{first, firstBody}, {second, content}} {
+		code, _, got := g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+v.id, cred, nil, nil)
+		if code != 200 || !bytes.Equal(got, v.body) {
+			t.Fatal("version not independently addressable", code)
+		}
+	}
+	// A 304 acknowledges the stored scoped baseline, not a new body.
+	forceDue()
+	wantConditional = etag
+	status = http.StatusNotModified
+	acquire()
+	catalogueCount(t, r.catalogue, "companion_assets", 2)
+	// A failed refresh must not replace the current body or fetch continuously.
+	forceDue()
+	status = http.StatusNotFound
+	done, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	if e == nil || done {
+		t.Fatal("failure not reported")
+	}
+	id, b := current(locator)
+	if id != second || !bytes.Equal(b, content) {
+		t.Fatal("failed refresh replaced original")
+	}
+	due, e := dueCompanionPodcasts(ctx, r.catalogue, time.Now())
+	catMust(t, e)
+	if len(due) != 0 {
+		t.Fatal("failed refresh ignored backoff")
+	}
+	// Signed locator rotation with identical content reuses the already verified
+	// asset, but the new declaration and its effective scope survive separately.
+	status = http.StatusOK
+	wantConditional = ""
+	rotated := `<podcast:transcript url="https://example.invalid/transcript.txt?revision=2" type="text/plain" language="en"/>`
+	refresh("Episode updated", rotated)
+	acquire()
+	id, b = current(locator + "?revision=2")
+	if id != second || !bytes.Equal(b, content) {
+		t.Fatal("duplicate retained body")
+	}
+	catalogueCount(t, r.catalogue, "companion_assets", 2)
+	catalogueCount(t, r.catalogue, "companion_declarations", 2)
+	catalogueCount(t, r.catalogue, "companion_versions", 3)
+	forceDue()
+	refresh("Episode updated", "")
+	done, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	catMust(t, e)
+	if !done {
+		t.Fatal("withdrawn originals re-fetched")
+	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+	// The old baseline remains usable even if a newer version is damaged.
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE companion_assets SET body=? WHERE asset_id=?`, []byte("damaged"), second)
+		return e
+	}))
+	st, _, e := verifyCompanion(ctx, r, testPodcastID, second, maxCompanionBytes)
+	catMust(t, e)
+	if st != "mismatch" {
+		t.Fatal(st)
+	}
+	assertRSS(first)
+	code, _, got := g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+first, cred, nil, nil)
+	if code != 200 || !bytes.Equal(got, firstBody) {
+		t.Fatal("original fallback lost")
+	}
+	code, _, _ = g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+second, cred, nil, nil)
+	if code != 404 {
+		t.Fatal("damaged version served")
+	}
+}
+
+func TestCompanionRefreshUnsolicited304(t *testing.T) {
+	ctx := context.Background()
+	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		resp := syntheticResponse(req, nil, "text/plain")
+		resp.StatusCode = http.StatusNotModified
+		return resp, nil
+	})
+	_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	if !errors.Is(e, errOutboundFetch) {
+		t.Fatal("unsolicited 304 accepted", e)
+	}
+	catalogueCount(t, r.catalogue, "companion_versions", 0)
+}
+
+func TestV5CompanionVersionMigrationRestore(t *testing.T) {
+	ctx := context.Background()
+	r, config, media := syntheticArchiveVersion(t, 5)
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	catMust(t, writeArchiveConfig(r, cfg, true))
+	seedCatalogue(t, r.catalogue)
+	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+	xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Example</title><item><title>Episode</title><guid>migration-episode</guid><pubDate>Tue, 06 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/></item></channel></rss>`
+	f, e := ParseFeed([]byte(xml))
+	catMust(t, e)
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), f))
+	original := []byte("Original synthetic transcript")
+	body := original
+	wantValidator := ""
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("If-None-Match") != wantValidator {
+			t.Fatal("wrong source validator")
+		}
+		resp := syntheticResponse(req, body, "text/plain")
+		resp.Header.Set("ETag", `"current"`)
+		return resp, nil
+	})
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	catMust(t, e)
+	var oldID string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT asset_id FROM companion_assets`).Scan(&oldID)
+	}))
+	catMust(t, r.Close())
+	before, e := os.ReadFile(filepath.Join(config, catalogueName))
+	catMust(t, e)
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
+	catMust(t, upgradeLockedCatalogue(ctx, r))
+	assertUpgradeBytes(t, filepath.Join(config, "backups", catalogueUpgradeBackupV6, catalogueName), before)
+	catalogueCount(t, r.catalogue, "companion_versions", 1)
+	body = []byte("New synthetic transcript")
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	catMust(t, e)
+	catalogueCount(t, r.catalogue, "companion_assets", 2)
+	// Reopen before source rotation; the old validator must not be used by a
+	// new source even if the identical transcript locator is declared again.
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
+	catMust(t, rotateCatalogueSource(ctx, r.catalogue, testPodcastID, "https://example.invalid/new-feed"))
+	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	catMust(t, e)
+	if !done {
+		t.Fatal("unaccepted rotated source authorized acquisition")
+	}
+	m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, feedScope{requested: "https://example.invalid/new-feed", effective: "https://example.invalid/new-feed", source: int64(m.SourceGeneration), generation: int64(m.Generation)}, f))
+	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	catMust(t, e)
+	check := func(c *catalogue) {
+		t.Helper()
+		catalogueCount(t, c, "companion_assets", 2)
+		catalogueCount(t, c, "companion_versions", 3)
+		catMust(t, c.read(ctx, func(q *sql.Conn) error {
+			var b []byte
+			var h string
+			if e := q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=?`, oldID).Scan(&b, &h); e != nil {
+				return e
+			}
+			if !bytes.Equal(b, original) || h != catalogueDigest(original) {
+				t.Fatal("migrated baseline changed")
+			}
+			if e := q.QueryRowContext(ctx, `SELECT a.body,a.sha256 FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.source_generation=1`).Scan(&b, &h); e != nil {
+				return e
+			}
+			if !bytes.Equal(b, body) || h != catalogueDigest(body) {
+				t.Fatal("current version changed")
+			}
+			return nil
+		}))
+		catMust(t, c.fullIntegrity(ctx))
+	}
+	check(r.catalogue)
+	catMust(t, r.Close())
+	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	catMust(t, backupArchive(ctx, cfg, backup, false))
+	for _, logical := range []bool{false, true} {
+		target := emptyRestoreTargets(t, cfg)
+		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
+		rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+		catMust(t, e)
+		check(rest.catalogue)
+		catMust(t, rest.Close())
+	}
+}

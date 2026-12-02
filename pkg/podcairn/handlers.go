@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 )
 
 type App struct {
+	rss             *rssDelivery
 	Roots           *archiveRoots
 	DataDir         string
 	Client          HTTPClient
@@ -41,12 +43,15 @@ type PodcastView struct {
 	Acquisition                       string
 }
 type EpisodeView struct {
-	Title, State string
-	PubDate      time.Time
-	FileSize     int64
-	ID           string `json:",omitempty"`
-	CheckedAt    time.Time
-	RepairState  string `json:",omitempty"`
+	Title, State    string
+	PubDate         time.Time
+	FileSize        int64
+	ID              string `json:",omitempty"`
+	CheckedAt       time.Time
+	RequalifyID     string `json:",omitempty"`
+	ProtectedReason string `json:",omitempty"`
+	HoldReason      string `json:",omitempty"`
+	RepairState     string `json:",omitempty"`
 }
 type PodcastDetailView struct {
 	CSRF                                               string
@@ -64,9 +69,10 @@ type PodcastDetailView struct {
 	Integrity                                          *archiveStatus
 }
 type HomeData struct {
-	CSRF     string
-	Podcasts []PodcastView
-	Retired  []PodcastView
+	CSRF            string
+	Podcasts        []PodcastView
+	Retired         []PodcastView
+	Next, FirstPage string
 }
 type JobData struct {
 	CSRF, State, Back, ID, Kind string
@@ -116,6 +122,12 @@ func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
 	}
 	switch err {
 	case nil:
+		// An authenticated, CSRF-checked management mutation has priority
+		// over a long RSS assembly for the same podcast. No stream already
+		// admitted for transmission is cancelled by this operation.
+		if r.Method == http.MethodPost && app.rss != nil {
+			app.rss.interruptAssembly(r.Context(), slug)
+		}
 		return slug, true
 	case errArchiveNotFound:
 		http.NotFound(w, r)
@@ -141,6 +153,52 @@ func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
 		next(w, r.WithContext(ctx))
 	}
 }
+
+// A complete native export is not a paginated management document. Keep the
+// existing single expensive-operation slot, but let actual progress and
+// request/service cancellation bound assembly instead of the page deadline.
+func (app *App) expensiveExport(next http.HandlerFunc) http.HandlerFunc {
+	if app.Roots == nil {
+		return app.expensivePage(next)
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !app.pageBusy.CompareAndSwap(false, true) {
+			http.Error(w, "archive view busy; retry", 429)
+			return
+		}
+		defer app.pageBusy.Store(false)
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		if app.rss != nil {
+			stop := context.AfterFunc(app.rss.ctx, cancel)
+			defer stop()
+		}
+		rc := http.NewResponseController(w)
+		if e := rc.SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
+			http.Error(w, "complete OPML unavailable", 503)
+			return
+		}
+		// The same idle-bounded writer used for complete native RSS responses
+		// bounds transmission (including errors); assembly has sent no bytes.
+		next(&opmlStreamWriter{rssStreamWriter{ResponseWriter: w, controller: rc, ctx: ctx}}, r.WithContext(ctx))
+	}
+}
+
+type opmlStreamWriter struct{ rssStreamWriter }
+
+func (w *opmlStreamWriter) WriteHeader(code int) {
+	// A cancelled assembly must not turn into net/http's implicit empty
+	// success response. Bound even the error-header write after cancellation.
+	if code < 400 && w.ctx.Err() != nil {
+		w.Header().Del("Content-Length")
+		w.Header().Del("Content-Disposition")
+		code = http.StatusServiceUnavailable
+	}
+	if e := w.controller.SetWriteDeadline(time.Now().Add(10 * time.Second)); e == nil || errors.Is(e, http.ErrNotSupported) {
+		w.ResponseWriter.WriteHeader(code)
+	}
+}
+
 func publicMeta(m PodcastMeta) PodcastMeta {
 	author := publicText(&m, m.Author, "")
 	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns))}
@@ -279,7 +337,7 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob
 		writeManagementJSON(w, http.StatusAccepted, managementReply{Jobs: ids, Kind: kind})
 		return
 	}
-	if len(jobs) > 0 && (jobs[0].kind == "refresh" || jobs[0].kind == "verify" || jobs[0].kind == "delete") {
+	if len(jobs) > 0 && (jobs[0].kind == "refresh" || jobs[0].kind == "verify" || jobs[0].kind == "delete" || jobs[0].kind == "requalify") {
 		back := "/podcasts/" + publicID(jobs[0].slug)
 		if field(r, "from") == "home" {
 			back = "/"
@@ -287,6 +345,9 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob
 		kind := "Feed refresh"
 		if jobs[0].kind == "verify" {
 			kind = "Verification"
+		} else if jobs[0].kind == "requalify" {
+			kind = "Episode recheck"
+			back += "#episodes"
 		} else if jobs[0].kind == "delete" {
 			kind = "Confirmed deletion"
 			back = "/"
@@ -543,13 +604,17 @@ func buildOPMLExport(ctx context.Context, dataDir string) ([]byte, error) {
 	return ExportOPML(list)
 }
 func (app *App) handleOPMLExport(w http.ResponseWriter, r *http.Request) {
-	var data []byte
-	var err error
 	if app.Roots != nil {
-		data, err = buildCatalogueOPML(r.Context(), app.Roots.catalogue)
-	} else {
-		data, err = buildOPMLExport(r.Context(), app.DataDir)
+		spool, err := stageCatalogueOPML(r.Context(), app.Roots.catalogue, "")
+		if err != nil {
+			http.Error(w, "complete OPML unavailable", 409)
+			return
+		}
+		defer spool.close()
+		serveOPML(w, spool, "podcairn-subscriptions.opml")
+		return
 	}
+	data, err := buildOPMLExport(r.Context(), app.DataDir)
 	if err != nil {
 		http.Error(w, "complete OPML unavailable", 409)
 		return
@@ -559,6 +624,21 @@ func (app *App) handleOPMLExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(data)
 }
+
+func serveOPML(w http.ResponseWriter, spool *rssSpool, filename string) {
+	reader, e := spool.reader()
+	if e != nil || spool.ctx.Err() != nil {
+		http.Error(w, "complete OPML unavailable", 503)
+		return
+	}
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", fmt.Sprint(spool.size))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.CopyBuffer(w, reader, make([]byte, 64<<10))
+}
+
 func (app *App) handleCancelVerify(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if validRootBinding(id) && app.scheduler != nil {
@@ -636,7 +716,10 @@ func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if holds > 0 {
+		rootIncomplete, stagingIncomplete := app.Roots.rootInventoryIncomplete.Load(), app.Roots.stagingInventoryIncomplete.Load()
+		if rootIncomplete || stagingIncomplete {
+			fmt.Fprintf(w, "{\"status\":\"degraded\",\"unknown_staging\":%d,\"root_inventory_incomplete\":%t,\"staging_inventory_incomplete\":%t}\n", holds, rootIncomplete, stagingIncomplete)
+		} else if holds > 0 {
 			fmt.Fprintf(w, "{\"status\":\"degraded\",\"unknown_staging\":%d}\n", holds)
 		} else {
 			_, _ = w.Write([]byte("{\"status\":\"ok\"}\n"))

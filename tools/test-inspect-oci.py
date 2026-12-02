@@ -151,6 +151,15 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
 
 
 class Inspection(unittest.TestCase):
+    def test_provenance_diagnostic_does_not_disclose_unknown_metadata(self):
+        self.assertEqual(oci.provenance_difference({"secret": "synthetic"}, {"known": 1}),
+                         "statement (object shape)")
+        self.assertEqual(oci.provenance_difference({"known": "synthetic"}, {"known": "expected"}),
+                         "statement.known (value)")
+        self.assertEqual(oci.provenance_difference({"known": True}, {"known": 1}),
+                         "statement.known (type)")
+        self.assertIsNone(oci.provenance_difference({"known": [1]}, {"known": [1]}))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

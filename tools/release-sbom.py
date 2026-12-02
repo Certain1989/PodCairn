@@ -64,7 +64,7 @@ def identity(receipt, inspection, arch):
             and fields[6] == "sha256:" + item["binary_sha256"]
             and all(re.fullmatch(r"sha256:[0-9a-f]{64}", fields[i]) for i in (2, 4, 6)),
             "platform receipt mismatch")
-    result = {key: item[key] for key in ("architecture", "revision", "index", "archive_sha256", "run_id", "run_attempt", "image_scanner")}
+    result = {key: item[key] for key in ("architecture", "revision", "index", "archive_sha256", "run_id", "run_attempt", "image_scanner", "candidate_builder", "native_builder", "builder_config")}
     result.update(receipt_sha256=sha(raw), manifest=fields[2], runtime_config=fields[4])
     return result
 
@@ -72,7 +72,7 @@ def identity(receipt, inspection, arch):
 def record(directory, inspection, arch, builder_id):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", builder_id), "invalid builder image ID")
     result = identity(directory / f"{arch}.json", inspection, arch)
-    result["builder_config"] = builder_id
+    require(result["builder_config"] == builder_id, "SBOM builder differs from scan receipt")
     result["sboms"] = {kind: sbom(read(directory / f"{arch}-{kind}.cdx.json", LIMIT)) for kind in KINDS}
     with (directory / f"{arch}-sboms.json").open("x") as f:
         json.dump(result, f, sort_keys=True)
@@ -83,7 +83,7 @@ def check(directory, inspection, output):
     for arch in ARCHES:
         expected = identity(directory / f"{arch}.json", inspection, arch)
         bundle = object_json(read(directory / f"{arch}-sboms.json", BUNDLE_LIMIT))
-        require(set(bundle) == set(expected) | {"builder_config", "sboms"}
+        require(set(bundle) == set(expected) | {"sboms"}
                 and all(bundle[key] == value for key, value in expected.items()), "SBOM binding mismatch")
         require(re.fullmatch(r"sha256:[0-9a-f]{64}", bundle["builder_config"]), "invalid builder identity")
         require(set(bundle["sboms"]) == set(KINDS), "missing SBOM kind")

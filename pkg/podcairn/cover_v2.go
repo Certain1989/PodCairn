@@ -22,7 +22,7 @@ func (s *legacyScheduler) acquireCoverV2(id string, budget *passBudget) (bool, e
 	if e != nil {
 		return false, e
 	}
-	if m.Paused || m.Invalid || m.ImageURL == "" {
+	if m.Paused || m.Invalid || m.MetadataContextRestricted || m.ImageURL == "" {
 		return true, nil
 	}
 	release, e := reserveSharedDisk(r.media, 3*maxCoverBytes)
@@ -54,15 +54,40 @@ func acceptedArtwork(p feedControl) bool {
 
 func currentArtwork(ctx context.Context, q catalogueQuery, id string, expected feedControl) bool {
 	p, e := loadFeedControl(ctx, q, id)
-	return e == nil && ctx.Err() == nil && acceptedArtwork(p) && p.source == expected.source && p.generation == expected.generation && p.locator == expected.locator && p.effective == expected.effective && p.hash == expected.hash && p.image == expected.image
+	limited, limitErr := capacityLimited(ctx, q, id)
+	return e == nil && limitErr == nil && !limited && ctx.Err() == nil && acceptedArtwork(p) && p.source == expected.source && p.generation == expected.generation && p.locator == expected.locator && p.effective == expected.effective && p.hash == expected.hash && p.image == expected.image
 }
 
 func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClient, id string, budget *passBudget) (done bool, result error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
+	if r.catalogue.version >= 4 {
+		if e := finishArtwork(ctx, r, id, nil); e != nil {
+			return false, e
+		}
+	}
 	var scope feedControl
 	e := r.catalogue.read(ctx, func(c *sql.Conn) error {
 		var e error
 		scope, e = loadFeedControl(ctx, c, id)
-		return e
+		if e != nil {
+			return e
+		}
+		meta, e := catalogueMeta(ctx, c, id)
+		if e != nil {
+			return e
+		}
+		if e = classifyCatalogue(ctx, c, id, &meta); e != nil {
+			return e
+		}
+		limited, e := capacityLimited(ctx, c, id)
+		if e != nil {
+			return e
+		}
+		if limited || meta.MetadataHistoryUnknown || meta.MetadataContextRestricted {
+			scope.image = ""
+		}
+		return nil
 	})
 	if e != nil {
 		return false, e
@@ -122,13 +147,13 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	if !budget.attempt() {
 		return false, errBudget
 	}
-	resp, e := fetchURL(client, scope.image, time.Minute)
+	resp, e := fetchAncillary(ctx, r.catalogue, client, id, scope.image, time.Minute)
 	if e != nil {
 		return false, safeFetchFailure(e)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false, &mediaHTTPFailure{status: resp.StatusCode}
+		return false, upstreamHTTPFailure(resp)
 	}
 	if resp.ContentLength > maxCoverBytes || resp.Uncompressed {
 		return false, errCover
@@ -144,6 +169,9 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	data, e = safeCover(data)
 	if e != nil {
 		return false, e
+	}
+	if r.catalogue.version >= 4 {
+		return acquireArtworkV4(ctx, r, id, folder, target, scope, data, nil)
 	}
 	name, e := randomName("cover-")
 	if e != nil {
@@ -239,7 +267,7 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 			return errAcquisitionHeld
 		}
 		_, e := tx.ExecContext(ctx, `INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,reason) VALUES(?,?,?,?,'sidecar')`, id, coverFilename, foldName(coverFilename), claimStem(coverFilename))
-		if e == nil && r.catalogue.version == 3 {
+		if e == nil && r.catalogue.version >= 3 {
 			_, e = tx.ExecContext(ctx, `INSERT INTO artwork_evidence(podcast_id,claim_key,sha256,size) VALUES(?,?,?,?)`, id, foldName(coverFilename), catalogueDigest(data), len(data))
 		}
 		return e

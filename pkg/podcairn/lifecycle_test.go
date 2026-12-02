@@ -71,7 +71,11 @@ func TestNativeRetirementAndEmptyRemoval(t *testing.T) {
 		t.Fatal("owned or unknown path claim removal accepted")
 	}
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM path_claims WHERE reason='unknown'`); return e }))
+	scratch := filepath.Join(media, archivePrivate, archiveStaging, "unrelated-scratch")
+	catMust(t, os.WriteFile(scratch, []byte("unknown"), 0600))
+	catMust(t, inventoryStagingHolds(ctx, r))
 	catMust(t, removeEmptySubscription(ctx, r, testPodcastID, m.Generation))
+	repairBytes(t, scratch, []byte("unknown"))
 	catalogueCount(t, r.catalogue, "podcasts", 0)
 	catalogueCount(t, r.catalogue, "episodes", 0)
 	var reason string
@@ -84,6 +88,11 @@ func TestNativeRetirementAndEmptyRemoval(t *testing.T) {
 	if _, e = os.Stat(filepath.Join(media, "Example")); e != nil {
 		t.Fatal("directory mutated")
 	}
+	catMust(t, inventoryRootClaims(ctx, r))
+	catalogueCount(t, r.catalogue, "folder_claims", 1)
+	catMust(t, os.Remove(filepath.Join(media, "Example")))
+	catMust(t, inventoryRootClaims(ctx, r))
+	catalogueCount(t, r.catalogue, "folder_claims", 0)
 }
 
 func TestNativeSubscriptionManagementAndJobNavigation(t *testing.T) {

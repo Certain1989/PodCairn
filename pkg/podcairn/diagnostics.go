@@ -5,16 +5,54 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
 	"syscall"
+	"time"
 )
 
 var (
 	errMediaLength   = fmt.Errorf("media response length mismatch: %w", errBodyRead)
 	errMediaEncoding = fmt.Errorf("media encoding unqualified: %w", errMediaHeld)
+	errMediaRange    = fmt.Errorf("media response has unexpected content range: %w", errMediaHeld)
 	errMediaType     = fmt.Errorf("media type unqualified: %w", errMediaHeld)
 )
 
-type mediaHTTPFailure struct{ status int }
+type mediaHTTPFailure struct {
+	status  int
+	retryAt time.Time
+}
+
+// Only a bounded parsed deadline survives; never retain an upstream header.
+func upstreamHTTPFailure(resp *http.Response) *mediaHTTPFailure {
+	return &mediaHTTPFailure{status: resp.StatusCode, retryAt: retryAfter(resp, time.Now())}
+}
+
+func retryAfter(resp *http.Response, now time.Time) time.Time {
+	if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable {
+		return time.Time{}
+	}
+	values := resp.Header.Values("Retry-After")
+	if len(values) != 1 || len(values[0]) > 128 {
+		return time.Time{}
+	}
+	value := strings.TrimSpace(values[0])
+	if n, err := strconv.ParseUint(value, 10, 64); err == nil {
+		return now.Add(time.Duration(min(n, uint64(3600))) * time.Second)
+	}
+	if when, err := http.ParseTime(value); err == nil && when.After(now) {
+		return minTime(when, now.Add(time.Hour))
+	}
+	return time.Time{}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
 
 func (e *mediaHTTPFailure) Error() string { return "media HTTP status rejected" }
 func (e *mediaHTTPFailure) Unwrap() error { return errOutboundFetch }
@@ -33,6 +71,10 @@ func safeFetchFailure(err error) error {
 func failureReason(err error) string {
 	var status *mediaHTTPFailure
 	switch {
+	case errors.Is(err, errIdentityCapacity):
+		return "identity-evidence-capacity"
+	case errors.Is(err, errUpstreamDeferred):
+		return "upstream-retry-deferred"
 	case errors.Is(err, errCatalogueUncertain):
 		return "catalogue-recovery-required"
 	case errors.As(err, &status):
@@ -53,8 +95,22 @@ func failureReason(err error) string {
 		return "size-limit"
 	case errors.Is(err, errMediaEncoding):
 		return "unsupported-content-encoding"
+	case errors.Is(err, errMediaRange):
+		return "unexpected-content-range"
 	case errors.Is(err, errMediaType):
 		return "unsupported-content-type"
+	case errors.Is(err, errMediaUnrecognized):
+		return "unrecognized-audio-format"
+	case errors.Is(err, errMediaMetadata):
+		return "unqualified-media-metadata"
+	case errors.Is(err, errMediaPicture):
+		return "unqualified-embedded-artwork"
+	case errors.Is(err, errMediaCodec):
+		return "unqualified-media-codec"
+	case errors.Is(err, errMediaPrivacy):
+		return "unqualified-media-disclosure"
+	case errors.Is(err, errMediaInspectionLimit):
+		return "media-inspection-limit"
 	case errors.Is(err, errMediaHeld):
 		return "unqualified-media"
 	case errors.Is(err, errCover):

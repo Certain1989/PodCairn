@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -75,14 +76,43 @@ func removeEmptySubscription(ctx context.Context, r *archiveRoots, id string, ge
 	if e != io.EOF || len(names) != 0 {
 		return errOccupied
 	}
+	// Empty-only removal is not authority to discard a protected namespace.
+	if r.catalogue.version >= 8 {
+		d, e := protectedDirectory(ctx, r, id, false)
+		if e == nil {
+			d.Close()
+			return errAcquisitionHeld
+		}
+		if !errors.Is(e, unix.ENOENT) {
+			return e
+		}
+	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		var eligible bool
-		e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts p JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE p.podcast_id=? AND p.generation=? AND p.paused=1 AND json_extract(p.filters,'$.retired')=1 AND p.held_reason IS NULL AND f.exact_name=? AND f.reason='owned' AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key) AND NOT EXISTS(SELECT 1 FROM path_claims c WHERE c.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=p.podcast_id AND (e.phase NOT IN ('pending','skipped') OR e.final_sha256 IS NOT NULL OR EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM repair_history h WHERE h.episode_id=e.episode_id))) AND NOT EXISTS(SELECT 1 FROM staging_holds))`, id, generation, folder).Scan(&eligible)
+		e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts p JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE p.podcast_id=? AND p.generation=? AND p.paused=1 AND json_extract(p.filters,'$.retired')=1 AND p.held_reason IS NULL AND f.exact_name=? AND f.reason='owned' AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key) AND NOT EXISTS(SELECT 1 FROM path_claims c WHERE c.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=p.podcast_id AND (e.phase NOT IN ('pending','skipped') OR e.final_sha256 IS NOT NULL OR EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM repair_history h WHERE h.episode_id=e.episode_id))) AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM staging_holds)))`, id, generation, folder).Scan(&eligible)
 		if e != nil {
 			return e
 		}
 		if !eligible {
 			return errAcquisitionHeld
+		}
+		if r.catalogue.version >= 4 {
+			var retained bool
+			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets WHERE podcast_id=? AND state='retained')`, id).Scan(&retained); e != nil {
+				return e
+			}
+			if retained {
+				return errAcquisitionHeld
+			}
+			if r.catalogue.version >= 8 {
+				var pending bool
+				if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_file_intents WHERE podcast_id=?)`, id).Scan(&pending); e != nil {
+					return e
+				}
+				if pending {
+					return errAcquisitionHeld
+				}
+			}
 		}
 		for _, q := range []string{`DELETE FROM accepted_items WHERE podcast_id=?`, `DELETE FROM observations WHERE podcast_id=?`, `DELETE FROM private_locators WHERE podcast_id=?`, `DELETE FROM episodes WHERE podcast_id=?`} {
 			if _, e = tx.ExecContext(ctx, q, id); e != nil {
@@ -91,6 +121,11 @@ func removeEmptySubscription(ctx context.Context, r *archiveRoots, id string, ge
 		}
 		if e = exactlyOne(tx.ExecContext(ctx, `UPDATE folder_claims SET podcast_id=NULL,reason='unknown' WHERE podcast_id=? AND reason='owned'`, id)); e != nil {
 			return e
+		}
+		if r.catalogue.version >= 4 {
+			if e := deleteRSSScope(ctx, tx, id); e != nil {
+				return e
+			}
 		}
 		return exactlyOne(tx.ExecContext(ctx, `DELETE FROM podcasts WHERE podcast_id=? AND generation=?`, id, generation))
 	})
@@ -114,12 +149,13 @@ func (app *App) handleRemoveEmpty(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app.scheduler.cancelSlug(id)
+	app.scheduler.noteNativeRemoval(id)
 	app.Heartbeat.Forget(id)
 	actionSaved(w, r, "/")
 }
 
 func (app *App) handleDeleteSubscription(w http.ResponseWriter, r *http.Request) {
-	if app.Roots == nil || app.Roots.catalogue.version != 3 {
+	if app.Roots == nil || app.Roots.catalogue.version < 3 {
 		http.Error(w, "Full deletion requires an explicitly upgraded catalogue", 409)
 		return
 	}
@@ -129,9 +165,17 @@ func (app *App) handleDeleteSubscription(w http.ResponseWriter, r *http.Request)
 	}
 	gen, e := strconv.ParseUint(field(r, "generation"), 10, 64)
 	count, ce := strconv.Atoi(field(r, "owned"))
-	if e != nil || ce != nil || count < 0 || count > maxDirectoryEntries || field(r, "confirm") != "DELETE" {
+	if e != nil || ce != nil || count < 0 || field(r, "confirm") != "DELETE" {
 		http.Error(w, "Explicit DELETE confirmation required", 400)
 		return
+	}
+	companionCount := 0
+	if value := field(r, "companion-files"); value != "" {
+		companionCount, ce = strconv.Atoi(value)
+		if ce != nil || companionCount < 0 {
+			http.Error(w, "Invalid companion count", 400)
+			return
+		}
 	}
 	mode := field(r, "mode")
 	retire := mode == "retire-delete"
@@ -145,5 +189,5 @@ func (app *App) handleDeleteSubscription(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Subscription state changed or archive held; reload before confirming deletion", 409)
 		return
 	}
-	app.enqueue(w, r, []legacyJob{{kind: "delete", slug: id, generation: gen, deleteOwned: count, deleteRetire: retire}})
+	app.enqueue(w, r, []legacyJob{{kind: "delete", slug: id, generation: gen, deleteOwned: count, deleteRetire: retire, deleteCompanionFiles: companionCount}})
 }

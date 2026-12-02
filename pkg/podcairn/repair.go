@@ -72,10 +72,10 @@ func validRepairMode(mode string) bool {
 	return mode == "missing-exact" || mode == "damaged-exact" || repairReplacement(mode)
 }
 func validRepairCandidate(v repairIntent) bool {
-	if !validRepairMode(v.mode) || !validRepairAuthority(v.authority) || v.hash == "" || v.size <= 0 || v.size > v.reserved || v.rawID.inode != "" || v.oldRaw == "" || v.format != "mp3" || v.tag != "verified" {
+	if !validRepairMode(v.mode) || !validRepairAuthority(v.authority) || v.hash == "" || v.size <= 0 || v.size > v.reserved || v.rawID.inode != "" || v.oldRaw == "" || !validQualifiedMedia(v.format, v.tag, v.final) {
 		return false
 	}
-	if v.sourceKind != "backup" && v.sourceKind != "upstream" || v.sourceKind == "upstream" && v.raw == "" {
+	if v.sourceKind != "backup" && v.sourceKind != "upstream" || v.sourceKind == "upstream" && (v.raw == "" || v.tag == "passthrough" && v.raw != v.hash) {
 		return false
 	}
 	equal := v.hash == v.expected && v.size == v.expectedSize
@@ -124,8 +124,23 @@ func repairTargetDir(ctx context.Context, r *archiveRoots, folder string, want i
 	}
 	return d, id, nil
 }
+func repairOwnedDir(ctx context.Context, r *archiveRoots, folder, podcast string, protected bool, want intentIdentity) (*os.File, intentIdentity, error) {
+	if !protected {
+		return repairTargetDir(ctx, r, folder, want)
+	}
+	d, e := protectedDirectory(ctx, r, podcast, false)
+	if e != nil {
+		return nil, intentIdentity{}, errRepairHeld
+	}
+	id, e := repairDirIdentity(d)
+	if e != nil || want.inode != "" && want != id {
+		d.Close()
+		return nil, intentIdentity{}, errRepairHeld
+	}
+	return d, id, nil
+}
 func recheckRepairDir(ctx context.Context, r *archiveRoots, v repairIntent) error {
-	d, _, e := repairTargetDir(ctx, r, v.folder, v.parent)
+	d, _, e := repairOwnedDir(ctx, r, v.folder, v.podcast, v.protected, v.parent)
 	if d != nil {
 		d.Close()
 	}
@@ -145,29 +160,18 @@ func repairBackupEntry(ctx context.Context, r *archiveRoots, root string, v veri
 		return nil, st, "", errRepairHeld
 	}
 	defer b.Close()
-	raw, e := privateInput(b, backupManifestName, 2*maxInventoryManifest)
-	if e != nil {
+	m, digest, e := readBackupManifest(ctx, b)
+	if e != nil || m.ArchiveID != r.id {
+		m.close()
 		return nil, st, "", errRepairHeld
 	}
-	var m backupManifest
-	if preflightLegacyJSON(raw, false) != nil || json.Unmarshal(raw, &m) != nil || m.Version != 1 || m.Kind != "v2" || m.ArchiveID != r.id {
-		return nil, st, "", errRepairHeld
+	defer m.close()
+	relative := v.folder + "/" + v.name
+	if v.protected {
+		relative = archivePrivate + "/" + protectedFolder(v.podcast) + "/" + v.name
 	}
-	media, ok := m.Trees["media"]
-	if !ok || len(media.Entries) > maxInventoryEntries {
-		return nil, st, "", errRepairHeld
-	}
-	n := 0
-	for _, entry := range media.Entries {
-		if entry.Path != v.folder+"/"+v.name {
-			continue
-		}
-		n++
-		if entry.Kind != "file" || entry.Alias != "" || entry.Links != 1 || entry.Size != v.size || entry.SHA256 != v.hash {
-			return nil, st, "", errRepairHeld
-		}
-	}
-	if n != 1 || ctx.Err() != nil {
+	entry, ok, e := m.Trees["media"].entry(ctx, relative)
+	if e != nil || !ok || entry.Kind != "file" || entry.Alias != "" || entry.Links != 1 || entry.Size != v.size || entry.SHA256 != v.hash || ctx.Err() != nil {
 		return nil, st, "", errRepairHeld
 	}
 	md, e := verificationOpen(b, "media", unix.O_DIRECTORY)
@@ -175,7 +179,16 @@ func repairBackupEntry(ctx context.Context, r *archiveRoots, root string, v veri
 		return nil, st, "", errRepairHeld
 	}
 	defer md.Close()
-	d, e := verificationOpen(md, v.folder, unix.O_DIRECTORY)
+	parent, folder := md, v.folder
+	if v.protected {
+		parent, e = verificationOpen(md, archivePrivate, unix.O_DIRECTORY)
+		if e != nil {
+			return nil, st, "", errRepairHeld
+		}
+		defer parent.Close()
+		folder = protectedFolder(v.podcast)
+	}
+	d, e := verificationOpen(parent, folder, unix.O_DIRECTORY)
 	if e != nil {
 		return nil, st, "", errRepairHeld
 	}
@@ -184,11 +197,12 @@ func repairBackupEntry(ctx context.Context, r *archiveRoots, root string, v veri
 		d.Close()
 		return nil, st, "", errRepairHeld
 	}
-	return d, st, catalogueDigest(raw), nil
+	return d, st, digest, nil
 }
 
-// Only acquisition-qualified native MP3 bytes may be restored. Unknown
-// privacy history anywhere in the podcast holds the repair too.
+// Only acquisition-qualified native bytes may be restored. Unknown
+// locator history does not invalidate an exact owned digest in v4. Upstream
+// repair separately requires independently corroborated current identity.
 func loadRepairTarget(ctx context.Context, c *catalogue, podcast, episode string) (verificationTarget, error) {
 	v, e := loadVerificationTarget(ctx, c, podcast, episode)
 	if e != nil {
@@ -196,11 +210,11 @@ func loadRepairTarget(ctx context.Context, c *catalogue, podcast, episode string
 	}
 	e = c.read(ctx, func(conn *sql.Conn) error {
 		var qualified bool
-		e := conn.QueryRowContext(ctx, `SELECT e.format='mp3' AND e.tag_status='verified' AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=e.podcast_id AND u.locator_history_unknown=1) FROM episodes e WHERE e.episode_id=? AND e.podcast_id=?`, episode, podcast).Scan(&qualified)
+		e := conn.QueryRowContext(ctx, `SELECT coalesce(e.format,''),e.tag_status, ((SELECT user_version FROM pragma_user_version)>=4 OR e.locator_history_unknown=0) AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=e.podcast_id AND u.locator_history_unknown=1)) FROM episodes e WHERE e.episode_id=? AND e.podcast_id=?`, episode, podcast).Scan(&v.format, &v.tag, &qualified)
 		if e != nil {
 			return e
 		}
-		if !qualified {
+		if !qualified || !validQualifiedMedia(v.format, v.tag, v.name) {
 			v.held = true
 		}
 		return nil
@@ -257,6 +271,8 @@ func previewExactRepair(ctx context.Context, r *archiveRoots, podcast, episode, 
 	return previewRepair(ctx, r, podcast, episode, root, mode, "backup", localRepairAuthority(), nil, qualify, fault)
 }
 func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root, mode, sourceKind, authority string, client HTTPClient, qualify exchangeQualification, fault acquisitionFault) (report repairReport, result error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	if !validRepairAuthority(authority) || !validRepairMode(mode) || sourceKind != "backup" && sourceKind != "upstream" || sourceKind == "backup" && repairReplacement(mode) {
 		return report, errSettings
 	}
@@ -337,6 +353,9 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		if client == nil {
 			return report, errRepairHeld
 		}
+		if e = nativeRetryGate(ctx, r.catalogue, podcast, "media", time.Now()); e != nil {
+			return report, e
+		}
 		job, source, e = loadUpstreamRepairJob(ctx, r.catalogue, podcast, episode)
 		if e != nil {
 			return report, e
@@ -358,14 +377,25 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		var count int
 		var total int64
-		if e := tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(reserved_bytes),0) FROM intents WHERE kind='repair'`).Scan(&count, &total); e != nil {
+		var e error
+		if r.catalogue.version >= 9 {
+			count, total, e = companionRepairReservations(ctx, tx)
+		} else {
+			e = tx.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE held_reason IS NULL),coalesce(sum(reserved_bytes) FILTER(WHERE held_reason IS NULL),0) FROM intents WHERE kind='repair'`).Scan(&count, &total)
+		}
+		if e != nil {
 			return e
 		}
 		if count >= 2 || total > maxPassBytes-reserved {
 			return errBudget
 		}
-		if e := exactlyOne(tx.ExecContext(ctx, `INSERT INTO intents(txn_id,episode_id,kind,phase,source_generation,generation,staged_basename,final_name,expected_old_sha256,expected_old_size,expected_old_origin,expected_old_raw_sha256,reserved_bytes,repair_mode,repair_source_kind,repair_source_ref,repair_authority,target_dir_mount,target_dir_device,target_dir_inode,old_mount,old_device,old_inode,damaged_sha256,damaged_size) SELECT ?,e.episode_id,'repair','repair_preview',p.source_generation,p.generation,?,n.exact_name,e.final_sha256,e.final_size,e.hash_origin,e.raw_sha256,?,?,?,?,?,?,?,?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),? FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived' AND e.final_sha256=? AND e.final_size=? AND p.generation=? AND e.error_code IS NULL AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND e.locator_history_unknown=0 AND e.format='mp3' AND e.tag_status='verified' AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=e.podcast_id AND u.locator_history_unknown=1)`, id, id+".mp3", reserved, mode, sourceKind, source, authority, parent.mount, parent.device, parent.inode, old.id.mount, old.id.device, old.id.inode, old.hash, report.ObservedSize, episode, podcast, v.hash, v.size, v.generation)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `INSERT INTO intents(txn_id,episode_id,kind,phase,source_generation,generation,staged_basename,final_name,expected_old_sha256,expected_old_size,expected_old_origin,expected_old_raw_sha256,reserved_bytes,repair_mode,repair_source_kind,repair_source_ref,repair_authority,target_dir_mount,target_dir_device,target_dir_inode,old_mount,old_device,old_inode,damaged_sha256,damaged_size) SELECT ?,e.episode_id,'repair','repair_preview',p.source_generation,p.generation,?,n.exact_name,e.final_sha256,e.final_size,e.hash_origin,e.raw_sha256,?,?,?,?,?,?,?,?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),? FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived' AND e.final_sha256=? AND e.final_size=? AND p.generation=? AND e.error_code IS NULL AND p.held_reason IS NULL AND ((SELECT user_version FROM pragma_user_version)>=4 OR (p.metadata_history_unknown=0 AND p.index_history_unknown=0)) AND ((SELECT user_version FROM pragma_user_version)>=4 OR e.locator_history_unknown=0) AND e.format=? AND e.tag_status=? AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=e.podcast_id AND u.locator_history_unknown=1))`, id, id+".mp3", reserved, mode, sourceKind, source, authority, parent.mount, parent.device, parent.inode, old.id.mount, old.id.device, old.id.inode, old.hash, report.ObservedSize, episode, podcast, v.hash, v.size, v.generation, v.format, v.tag)); e != nil {
 			return e
+		}
+		if r.catalogue.version >= 4 && job.selectedAlternate != "" {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO repair_alternate_sources VALUES(?,?,?)`, id, job.selectedAlternate, job.source); e != nil {
+				return e
+			}
 		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=? WHERE episode_id=? AND phase='archived'`, status, time.Now().UTC().Format(time.RFC3339Nano), episode))
 	})
@@ -393,6 +423,9 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 					}
 				}
 			}
+			if !interrupted && markOperationalJournal(ctx, r, id) {
+				return
+			}
 			r.catalogue.requireRecovery()
 		}
 	}()
@@ -402,12 +435,20 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 	var raw *os.File
 	var rawSize int64
 	var rawHash string
+	var declared mediaFamily
 	if sourceKind == "upstream" {
-		raw, rawSize, rawHash, e = receiveCatalogueRaw(ctx, r, client, job, id, fault)
+		raw, rawSize, rawHash, declared, e = receiveCatalogueRaw(ctx, r, client, &job, id, fault)
+		if raw != nil {
+			defer raw.Close()
+		}
+		// A fault hook models process interruption; do not make further
+		// durable writes after the simulated crash boundary.
+		if !interrupted && !r.catalogue.recoveryRequired() {
+			e = nativeUpstreamOutcome(ctx, r.catalogue, podcast, "media", e, time.Now())
+		}
 		if e != nil {
 			return report, e
 		}
-		defer raw.Close()
 	}
 	name := id + ".mp3"
 	f, e := openRegularAt(r.staging, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0600)
@@ -438,6 +479,7 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		return report, e
 	}
 	var h string
+	candidateTag := v.tag
 	if sourceKind == "backup" {
 		h, e = hashInventoryFile(ctx, bd, v.name, bs, f)
 		if e != nil || h != v.hash {
@@ -445,11 +487,46 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		}
 	} else {
 		tagCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		e = writeQualifiedMP3WithFault(tagCtx, f, raw, rawSize, &job.meta, &job.ep, job.ordinal, job.publisher, fault)
+		job.legacyMP3 = v.tag == "verified"
+		job.allowProtected = v.protected
+		// A historical MP3 normalizer can reconstruct an old exact digest, but
+		// its output must never become a newly approved replacement baseline.
+		qualified, qualErr := qualifyCatalogueMedia(tagCtx, f, raw, rawSize, declared, job, fault)
+		if job.legacyMP3 && r.catalogue.version >= 4 && (qualErr == nil || (fault == nil && tagCtx.Err() == nil && errors.Is(qualErr, errMediaHeld))) {
+			candidate, check := inspectIntentFile(r.staging, name)
+			if check != nil || !candidate.matches(st.id) {
+				candidate.close()
+				cancel()
+				return report, errRepairHeld
+			}
+			digest, check := digestIntentFile(tagCtx, candidate)
+			exact := qualErr == nil && check == nil && digest == v.hash && candidate.size == v.size
+			candidate.close()
+			if check != nil {
+				cancel()
+				return report, check
+			}
+			if !exact {
+				if e = f.Truncate(0); e == nil {
+					_, e = f.Seek(0, 0)
+				}
+				if e != nil {
+					cancel()
+					return report, e
+				}
+				job.legacyMP3 = false
+				qualified, qualErr = qualifyCatalogueMedia(tagCtx, f, raw, rawSize, declared, job, fault)
+			}
+		}
+		e = qualErr
 		cancel()
 		if e != nil {
 			return report, e
 		}
+		if qualified.protected && !v.protected || qualified.format != v.format || qualified.tagStatus != v.tag && !(r.catalogue.version >= 4 && v.format == "mp3" && v.tag == "verified" && qualified.tagStatus == "passthrough") {
+			return report, errMediaHeld
+		}
+		candidateTag = qualified.tagStatus
 		if e = raw.Close(); e != nil {
 			return report, e
 		}
@@ -475,6 +552,12 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		return report, e
 	}
 	equal := h == v.hash && candidateSize == v.size
+	if sourceKind == "upstream" && v.tag == "verified" && r.catalogue.version >= 4 && !equal && candidateTag != "passthrough" {
+		return report, errMediaHeld
+	}
+	if equal {
+		candidateTag = v.tag
+	}
 	if sourceKind == "backup" && !equal {
 		return report, errRepairHeld
 	}
@@ -542,7 +625,7 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 			}
 		}
 		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET repair_mode=?,raw_sha256=NULLIF(?,''),prepared_sha256=?,prepared_size=?,prepared_format='mp3',prepared_tag_status='verified',preview_expires_at=?,preview_token_sha256=?,raw_mount=NULL,raw_device=NULL,raw_inode=NULL,cancel_stage_sha256=NULL,cancel_stage_size=NULL,cancel_stage_mode=NULL,cancel_stage_stamp=NULL,cancel_raw_sha256=NULL,cancel_raw_size=NULL,cancel_raw_stamp=NULL WHERE txn_id=? AND kind='repair' AND phase='repair_preview' AND stage_inode=? AND held_reason IS NULL AND prepared_sha256 IS NULL AND ((repair_source_kind='backup' AND raw_inode IS NULL AND cancel_raw_sha256 IS NULL) OR (repair_source_kind='upstream' AND raw_inode IS NOT NULL AND cancel_raw_sha256=? AND cancel_raw_size=? AND cancel_stage_sha256=? AND cancel_stage_size=?))`, mode, rawHash, h, candidateSize, expires, fingerprint, id, st.id.inode, rawHash, rawSize, h, candidateSize)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET repair_mode=?,raw_sha256=NULLIF(?,''),prepared_sha256=?,prepared_size=?,prepared_format=?,prepared_tag_status=?,preview_expires_at=?,preview_token_sha256=?,raw_mount=NULL,raw_device=NULL,raw_inode=NULL,cancel_stage_sha256=NULL,cancel_stage_size=NULL,cancel_stage_mode=NULL,cancel_stage_stamp=NULL,cancel_raw_sha256=NULL,cancel_raw_size=NULL,cancel_raw_stamp=NULL WHERE txn_id=? AND kind='repair' AND phase='repair_preview' AND stage_inode=? AND held_reason IS NULL AND prepared_sha256 IS NULL AND ((repair_source_kind='backup' AND raw_inode IS NULL AND cancel_raw_sha256 IS NULL) OR (repair_source_kind='upstream' AND raw_inode IS NOT NULL AND cancel_raw_sha256=? AND cancel_raw_size=? AND cancel_stage_sha256=? AND cancel_stage_size=?))`, mode, rawHash, h, candidateSize, v.format, candidateTag, expires, fingerprint, id, st.id.inode, rawHash, rawSize, h, candidateSize)); e != nil {
 				return e
 			}
 			if sourceKind == "upstream" {
@@ -594,14 +677,14 @@ func observeRepairTarget(ctx context.Context, r *archiveRoots, v verificationTar
 	if v.held || v.size <= 0 || v.size > maxEpisodeBytes || v.hash == "" || !validRepairMode(mode) {
 		return nil, old, "held", errRepairHeld
 	}
-	status, _, e := observeVerification(ctx, r.media, v, maxEpisodeBytes, nil)
+	status, _, e := observeOwnedVerification(ctx, r, v, maxEpisodeBytes)
 	if e != nil {
 		return nil, old, status, e
 	}
 	if !repairDamaged(mode) && status != "missing" || repairDamaged(mode) && status != "mismatch" {
 		return nil, old, status, errRepairHeld
 	}
-	d, parent, e := repairTargetDir(ctx, r, v.folder, intentIdentity{})
+	d, parent, e := repairOwnedDir(ctx, r, v.folder, v.podcast, v.protected, intentIdentity{})
 	if e != nil {
 		return nil, old, "held", e
 	}
@@ -637,7 +720,7 @@ func observeRepairTarget(ctx context.Context, r *archiveRoots, v verificationTar
 		}
 		named.close()
 	}
-	check, _, e := repairTargetDir(ctx, r, v.folder, parent)
+	check, _, e := repairOwnedDir(ctx, r, v.folder, v.podcast, v.protected, parent)
 	if check != nil {
 		check.Close()
 	}
@@ -680,13 +763,17 @@ func repairExpiry(v repairIntent, now time.Time) bool {
 // Validate archived ownership, provenance, privacy, and generation without
 // rejecting this repair's own intent. No other intent may exist for the row.
 func repairBaseline(ctx context.Context, c *catalogue, v repairIntent) error {
+	return repairBaselineFor(ctx, c, v, false)
+}
+
+func repairBaselineFor(ctx context.Context, c *catalogue, v repairIntent, alreadyPublished bool) error {
 	hash, size, origin, raw := v.expected, v.expectedSize, v.origin, v.oldRaw
 	if v.phase == "published_cleanup" && repairReplacement(v.mode) {
 		hash, size, origin, raw = v.hash, v.size, "approved_replacement", v.raw
 	}
 	return c.read(ctx, func(conn *sql.Conn) error {
 		var valid bool
-		e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.podcast_id=e.podcast_id AND n.reason='owned' WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived' AND e.final_sha256=? AND e.final_size=? AND e.hash_origin=? AND e.raw_sha256=? AND e.format='mp3' AND e.tag_status='verified' AND e.error_code IS NULL AND e.locator_history_unknown=0 AND NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=e.podcast_id AND u.locator_history_unknown=1) AND p.held_reason IS NULL AND p.metadata_history_unknown=0 AND p.index_history_unknown=0 AND p.source_generation=? AND p.generation=? AND n.exact_name=? AND NOT EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, v.episode, v.podcast, hash, size, origin, raw, v.source, v.generation, v.final).Scan(&valid)
+		e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.podcast_id=e.podcast_id AND n.reason='owned' WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived' AND e.final_sha256=? AND e.final_size=? AND e.hash_origin=? AND e.raw_sha256=? AND e.format=? AND (e.tag_status=? OR (? AND e.format='mp3' AND e.tag_status='verified')) AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND ((SELECT user_version FROM pragma_user_version)>=4 OR e.locator_history_unknown=0) AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=e.podcast_id AND u.locator_history_unknown=1)) AND p.held_reason IS NULL AND ((SELECT user_version FROM pragma_user_version)>=4 OR (p.metadata_history_unknown=0 AND p.index_history_unknown=0)) AND (? OR (p.source_generation=? AND p.generation=?)) AND n.exact_name=? AND NOT EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, v.episode, v.podcast, hash, size, origin, raw, v.format, v.tag, c.version >= 4 && repairReplacement(v.mode) && v.phase != "published_cleanup" && v.tag == "passthrough", alreadyPublished && c.version >= 4, v.source, v.generation, v.final).Scan(&valid)
 		if e != nil {
 			return e
 		}
@@ -704,6 +791,8 @@ func confirmExactRepair(ctx context.Context, r *archiveRoots, podcast, episode, 
 	return confirmRepair(ctx, r, podcast, episode, id, token, mode, localRepairAuthority(), qualify, fault)
 }
 func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, token, mode, authority string, qualify exchangeQualification, fault acquisitionFault) (result error) {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	if !validRootBinding(id) || !validRootBinding(token) {
 		return errSettings
 	}
@@ -736,7 +825,7 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 			return errRepairHeld
 		}
 	}
-	d, _, e := repairTargetDir(ctx, r, v.folder, v.parent)
+	d, _, e := repairOwnedDir(ctx, r, v.folder, v.podcast, v.protected, v.parent)
 	if e != nil {
 		return e
 	}
@@ -770,6 +859,9 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 	}
 	defer func() {
 		if result != nil {
+			if fault == nil && markOperationalJournal(ctx, r, id) {
+				return
+			}
 			current, e := loadRepair(ctx, r.catalogue, id)
 			if !errors.Is(e, sql.ErrNoRows) && (e != nil || current.hold == "") {
 				r.catalogue.requireRecovery()
@@ -800,7 +892,7 @@ func recoverRepairWithQualification(ctx context.Context, r *archiveRoots, id str
 	}
 	if v.phase == "repair_preview" {
 		if v.hash == "" && v.token == "" && v.expires == "" {
-			return cancelRepairPreview(ctx, r, v)
+			return beginRepairCancellation(ctx, r, v, r.catalogue.version >= 4, nil)
 		}
 		expires, parseErr := time.Parse(time.RFC3339Nano, v.expires)
 		now := time.Now()
@@ -826,6 +918,9 @@ func recoverRepairWithQualification(ctx context.Context, r *archiveRoots, id str
 // publication is scheduled. Approval expiry is checked independently of this
 // cleanup; a busy writer can defer the private cleanup to another poll.
 func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) error {
+	if e := expireCompanionBlobPreviews(ctx, r.catalogue, now); e != nil {
+		return e
+	}
 	type entry struct{ id, podcast string }
 	var rowsToExpire []entry
 	e := r.catalogue.read(ctx, func(conn *sql.Conn) error {
@@ -857,7 +952,7 @@ func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) e
 			if parse == nil && !now.Before(expiry) {
 				e = cancelRepairPreview(ctx, r, v)
 			}
-			if e != nil {
+			if e != nil && !markOperationalJournal(ctx, r, a.id) {
 				current, check := loadRepair(ctx, r.catalogue, a.id)
 				if !errors.Is(check, sql.ErrNoRows) && (check != nil || current.hold == "") {
 					r.catalogue.requireRecovery()

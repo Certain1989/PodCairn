@@ -1,0 +1,208 @@
+package podcairn
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"os"
+	"sort"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// Proofs are bound to the exact disclosure context and verified file identity.
+// A positive result is never evidence for a new file, digest, or ordinal/date
+// expectation. The cache is in memory, so a policy change or restart starts
+// from no evidence. Keep four full feeds' evidence, independent of hash progress.
+type rssProofKey struct {
+	digest                           rssDigestKey
+	mime, published, tag, contextKey string
+	ordinal                          uint32
+}
+
+type rssProofEvidence struct {
+	stat    unix.Stat_t
+	allowed bool
+	checked time.Time
+}
+
+const rssInlineProofBytes = 8 << 20
+
+var errRSSProofIncomplete = errors.New("archive metadata proof incomplete")
+
+// Only a previously hash-verified stable open file is eligible. A long proof
+// can outlive a short feed request, but not the service or its bounded worker
+// deadline. It holds a duplicate of the admitted descriptor, never reopens a
+// path, and does not access the catalogue or retain the podcast lock.
+func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssFile) (bool, error) {
+	if e := ctx.Err(); e != nil {
+		return false, e
+	}
+	key := rssProofKey{rssDigestKey{f.id, item.hash}, item.mime, item.published, item.tag, item.proofContext, item.ordinal}
+	var before unix.Stat_t
+	if unix.Fstat(int(f.file.Fd()), &before) != nil {
+		return false, errInspectionUncertain
+	}
+	d.mu.Lock()
+	verified, ok := d.verified.get(key.digest)
+	if !ok || !statStable(verified, before) {
+		d.mu.Unlock()
+		return false, errRSSVerificationIncomplete
+	}
+	if proof, ok := d.proofs.get(key); ok {
+		if statStable(proof.stat, before) && (proof.allowed || time.Since(proof.checked) < time.Minute) {
+			d.mu.Unlock()
+			return proof.allowed, nil
+		}
+		d.proofs.remove(key)
+	}
+	if d.proofBusy[key] {
+		d.mu.Unlock()
+		return false, errRSSProofIncomplete
+	}
+	d.proofBusy[key] = true
+	d.mu.Unlock()
+
+	finish := func(f *intentFile, allowed bool, e error) (bool, error) {
+		var after unix.Stat_t
+		if unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
+			e = errInspectionUncertain
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		delete(d.proofBusy, key)
+		if e != nil {
+			return false, e
+		}
+		d.proofs.put(key, rssProofEvidence{after, allowed, time.Now()})
+		return allowed, nil
+	}
+
+	// In a cancellable long assembly qualify the current object before
+	// moving on. Cache eviction cannot make large histories retry forever.
+	if ctx.Value(rssLongContextKey{}) != nil {
+		work, cancel := context.WithTimeout(ctx, 15*time.Minute)
+		defer cancel()
+		allowed, e := currentArchiveProof(work, f, item)
+		return finish(f, allowed, e)
+	}
+	if f.size <= rssInlineProofBytes {
+		allowed, e := currentArchiveProof(ctx, f, item)
+		if !errors.Is(e, context.DeadlineExceeded) {
+			return finish(f, allowed, e)
+		}
+		// Even a small but expensive file must not restart on every short
+		// request. Give the worker a single independently bounded attempt.
+	}
+	if d.ctx.Err() != nil || errors.Is(ctx.Err(), context.Canceled) {
+		return finish(f, false, context.Canceled)
+	}
+	d.mu.Lock()
+	if d.stopping || d.proofWorkers >= 2 {
+		delete(d.proofBusy, key)
+		d.mu.Unlock()
+		return false, errRSSProofIncomplete
+	}
+	d.proofWorkers++
+	d.proofDone.Add(1)
+	d.mu.Unlock()
+	releaseWorker := func() {
+		d.mu.Lock()
+		d.proofWorkers--
+		d.mu.Unlock()
+		d.proofDone.Done()
+	}
+	fd, e := unix.FcntlInt(f.file.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	if e != nil {
+		releaseWorker()
+		return finish(f, false, errInspectionUncertain)
+	}
+	copy := *f
+	copy.file = os.NewFile(uintptr(fd), "archive-proof")
+	releaseMetadata, ok := retainMetadataIndex(item.proofMeta)
+	if !ok {
+		copy.close()
+		releaseWorker()
+		return finish(f, false, errRSSProofIncomplete)
+	}
+	go func() {
+		defer releaseMetadata()
+		defer copy.close()
+		defer releaseWorker()
+		work, cancel := context.WithTimeout(d.ctx, 15*time.Minute)
+		defer cancel()
+		allowed, err := currentArchiveProof(work, &copy, item)
+		_, _ = finish(&copy, allowed, err)
+	}()
+	return false, errRSSProofIncomplete
+}
+
+// Hash the bounded, immutable redaction context once per feed. Never persist or
+// display this key; separate contexts cannot reuse each other's proofs.
+func archiveProofContext(meta *PodcastMeta) string {
+	h := sha256.New()
+	add := func(v string) {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(v)))
+		h.Write(n[:])
+		h.Write([]byte(v))
+	}
+	flags := byte(0)
+	if meta.metadataClassified {
+		flags |= 1
+	}
+	if meta.descriptiveMetadata {
+		flags |= 2
+	}
+	if meta.MetadataContextRestricted {
+		flags |= 4
+	}
+	if meta.MetadataHistoryUnknown {
+		flags |= 8
+	}
+	h.Write([]byte{flags})
+	if meta.metadataIndex != nil {
+		add("indexed evidence")
+		add(meta.metadataIndex.digest)
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	secrets := append([]string(nil), meta.privateMetadata...)
+	sort.Strings(secrets)
+	urls := make([]string, 0, len(meta.privateNoteURLs))
+	for k, v := range meta.privateNoteURLs {
+		if v {
+			urls = append(urls, k)
+		}
+	}
+	sort.Strings(urls)
+	add("secrets")
+	var count [8]byte
+	binary.BigEndian.PutUint64(count[:], uint64(len(secrets)))
+	h.Write(count[:])
+	for _, v := range secrets {
+		add(v)
+	}
+	add("urls")
+	binary.BigEndian.PutUint64(count[:], uint64(len(urls)))
+	h.Write(count[:])
+	for _, v := range urls {
+		add(v)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+func currentArchiveProof(ctx context.Context, f *intentFile, item rssFile) (bool, error) {
+	if item.tag != "passthrough" || item.proofMeta == nil || item.restricted {
+		return genericArchiveProof(ctx, f, item)
+	}
+	q, e := inspectCatalogueMedia(ctx, f.file, f.size, mediaGeneric, catalogueJob{reserved: item.name, meta: *item.proofMeta})
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if errors.Is(e, errMediaHeld) || errors.Is(e, errMediaType) {
+		return false, nil
+	}
+	return e == nil && rssMIME(q.format) == item.mime && !q.protected, e
+}

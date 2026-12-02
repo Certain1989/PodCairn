@@ -12,7 +12,7 @@ import (
 )
 
 type catalogueSummary struct {
-	meta                                    PodcastMeta
+	meta, presented                         PodcastMeta
 	total, archived, skipped, pending, held int
 	rows                                    []EpisodeView
 	next, previous                          string
@@ -38,11 +38,19 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		if e != nil {
 			return e
 		}
-		if e = classifyCatalogue(ctx, conn, id, &s.meta); e != nil {
-			return e
+		if detail {
+			if e = classifyCatalogue(ctx, conn, id, &s.meta); e != nil {
+				return e
+			}
+			s.presented = publicMeta(s.meta)
+		} else {
+			s.presented, e = cataloguePublicMeta(ctx, conn, id, &s.meta)
+			if e != nil {
+				return e
+			}
 		}
 		now := time.Now().UTC()
-		s.integrity, e = readArchiveStatus(ctx, conn, id, now, s.meta.Invalid || s.meta.MetadataHistoryUnknown)
+		s.integrity, e = readArchiveStatus(ctx, conn, id, now, s.meta.Invalid || (s.meta.MetadataHistoryUnknown && !s.meta.MetadataContextRestricted))
 		if e != nil {
 			return e
 		}
@@ -59,7 +67,11 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		if e != nil {
 			return e
 		}
-		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),` + integrityBucket + integrityFrom
+		protectedReason := "''"
+		if c.version >= 4 {
+			protectedReason = `coalesce((SELECT reason FROM protected_originals pr WHERE pr.episode_id=e.episode_id),'')`
+		}
+		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket(c.version) + integrityFrom
 		args := []any{now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id}
 		s.first = 1
 		if after != "" {
@@ -99,24 +111,29 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 				s.next = last
 				break
 			}
-			var episode, title, date, phase, checked, intent, hold, bucket string
+			var episode, title, date, phase, checked, intent, hold, code, protection, bucket string
 			var size int64
-			if e = rows.Scan(&episode, &title, &date, &phase, &size, &checked, &intent, &hold, &bucket); e != nil {
+			if e = rows.Scan(&episode, &title, &date, &phase, &size, &checked, &intent, &hold, &code, &protection, &bucket); e != nil {
 				return e
 			}
 			last = episode
 			t, _ := time.Parse(time.RFC3339Nano, date)
 			c, _ := time.Parse(time.RFC3339Nano, checked)
 			v := EpisodeView{Title: episodeLabel(&s.meta, &EpisodeEntry{Title: title}), State: bucket, PubDate: t, FileSize: size, CheckedAt: c}
+			if phase == "held" && requalifiable(code) {
+				v.RequalifyID = episode
+				v.HoldReason = code
+			}
 			if phase == "archived" {
 				v.ID = episode
+				v.ProtectedReason = protection
 			}
 			switch intent {
 			case "repair_preview":
 				v.RepairState = "Repair preview"
 			case "repair_approved", "repair_exchanged":
 				v.RepairState = "Repair pending"
-			case "published_cleanup", "repair_cancel_cleanup":
+			case "published_cleanup", "repair_cancel_cleanup", "repair_abandon_cleanup":
 				v.RepairState = "Cleanup pending"
 			case "acquiring", "prepared":
 				v.RepairState = "Acquisition incomplete"
@@ -131,20 +148,73 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 	})
 	return s, e
 }
+func (app *App) catalogueHomePage(w http.ResponseWriter, r *http.Request) {
+	if app.Roots == nil {
+		http.NotFound(w, r)
+		return
+	}
+	app.catalogueHome(w, r)
+}
 func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
-	ids, e := catalogueIDs(r.Context(), app.Roots.catalogue)
+	ctx, c := r.Context(), app.Roots.catalogue
+	after := ""
+	if cursor := r.PathValue("after"); cursor != "" {
+		var e error
+		after, e = resolveCatalogue(ctx, c, cursor)
+		if e != nil {
+			http.Error(w, "archive page unavailable; return to first page", 409)
+			return
+		}
+	}
+	var ids []string
+	e := c.read(ctx, func(conn *sql.Conn) error {
+		var e error
+		ids, e = catalogueIDPage(ctx, conn, after, false, subscriptionPageSize+1)
+		return e
+	})
 	if e != nil {
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
+	var next, first string
+	if len(ids) > subscriptionPageSize {
+		ids = ids[:subscriptionPageSize]
+		next = publicID(ids[len(ids)-1])
+	}
+	if after != "" {
+		first = "/"
+	}
+
 	var views, retired []PodcastView
+	last := ""
 	for _, id := range ids {
-		s, e := summarizeCatalogue(r.Context(), app.Roots.catalogue, id, false)
+		// Preserve time for rendering the completed page. Once at least one
+		// archive has been read, a slow next archive is a continuation, not a
+		// reason to discard all completed work or expose partial evidence.
+		rowCtx := ctx
+		cancel := func() {}
+		if deadline, ok := ctx.Deadline(); ok && last != "" {
+			end := deadline.Add(-time.Second)
+			if !time.Now().Before(end) {
+				next = publicID(last)
+				break
+			}
+			rowCtx, cancel = context.WithDeadline(ctx, end)
+		}
+		viewCtx, closeMetadata := withMetadataScope(rowCtx)
+		s, e := summarizeCatalogue(viewCtx, app.Roots.catalogue, id, false)
+		timedOut := rowCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+		closeMetadata()
+		cancel()
 		if e != nil {
+			if timedOut && last != "" {
+				next = publicID(last)
+				break
+			}
 			http.Error(w, "archive view incomplete", 503)
 			return
 		}
-		v := PodcastView{Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, Held: s.integrity.Health == "Degraded", Failed: app.Heartbeat.Failed(id), Integrity: &s.integrity}
+		v := PodcastView{Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, Held: s.integrity.Health == "Degraded", Failed: app.Heartbeat.Failed(id), Integrity: &s.integrity}
 		if app.scheduler != nil {
 			v.Acquisition = app.scheduler.mediaStatus(id)
 		}
@@ -160,8 +230,9 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 		} else {
 			views = append(views, v)
 		}
+		last = id
 	}
-	app.render(w, r, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views, Retired: retired})
+	app.render(w, r, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views, Retired: retired, Next: next, FirstPage: first})
 }
 func (app *App) catalogueDetailPage(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil {
@@ -175,7 +246,9 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s, e := summarizeCataloguePage(r.Context(), app.Roots.catalogue, id, true, r.PathValue("after"))
+	ctx, closeMetadata := withMetadataScope(r.Context())
+	defer closeMetadata()
+	s, e := summarizeCataloguePage(ctx, app.Roots.catalogue, id, true, r.PathValue("after"))
 	if errors.Is(e, errSettings) {
 		http.Error(w, "invalid episode cursor", 400)
 		return
@@ -184,7 +257,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
-	v := PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(s.meta), TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, FirstRow: s.first, LastRow: s.last, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock}
+	v := PodcastDetailView{CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, FirstRow: s.first, LastRow: s.last, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock}
 	if app.scheduler != nil {
 		v.Acquisition = app.scheduler.mediaStatus(id)
 	}
@@ -193,33 +266,18 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	app.render(w, r, "podcast.html", v)
 }
+
 func buildCatalogueOPML(ctx context.Context, c *catalogue) ([]byte, error) {
-	ids, e := catalogueIDs(ctx, c)
+	spool, e := stageCatalogueOPML(ctx, c, "")
 	if e != nil {
 		return nil, e
 	}
-	list := make([]PodcastMeta, 0, len(ids))
-	for _, id := range ids {
-		m, e := loadCatalogueMeta(ctx, c, id)
-		if e != nil {
-			return nil, errCatalogue
-		}
-		if m.Retired {
-			continue
-		}
-		if m.Invalid {
-			return nil, errCatalogue
-		}
-		e = c.read(ctx, func(conn *sql.Conn) error { return classifyCatalogue(ctx, conn, id, &m) })
-		if e != nil {
-			return nil, e
-		}
-		m.Title = podcastLabel(&m)
-		m.Description = ""
-		m.privateMetadata = nil
-		list = append(list, m)
+	defer spool.close()
+	r, e := spool.reader()
+	if e != nil {
+		return nil, e
 	}
-	return ExportOPML(list)
+	return io.ReadAll(r)
 }
 
 func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, req localRequest, locators []string, out io.Writer) error {
@@ -242,41 +300,64 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		return encode(map[string]any{"completed": len(locators), "status": "complete"})
 	}
 	summary := func(id string, detail bool) (localSummary, error) {
+		ctx, closeMetadata := withMetadataScope(ctx)
+		defer closeMetadata()
 		after := ""
 		if detail {
 			after = req.After
 		}
 		s, e := summarizeCataloguePage(ctx, r.catalogue, id, detail, after)
-		return localSummary{ID: publicID(id), Title: podcastLabel(&s.meta), Paused: s.meta.Paused, Retired: s.meta.Retired, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Next: s.next, Integrity: &s.integrity}, e
+		return localSummary{ID: publicID(id), Title: s.presented.Title, Paused: s.meta.Paused, Retired: s.meta.Retired, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Next: s.next, Integrity: &s.integrity}, e
 	}
 	switch req.Action {
 	case "list":
-		ids, e := catalogueIDs(ctx, r.catalogue)
-		if e != nil {
+		spool := &rssSpool{ctx: ctx, dir: r.config}
+		defer spool.close()
+		if _, e := io.WriteString(spool, "["); e != nil {
 			return e
 		}
-		list := make([]localSummary, 0, len(ids))
-		for _, id := range ids {
+		first := true
+		enc := json.NewEncoder(spool)
+		e := visitCatalogueIDs(ctx, r.catalogue, func(id string) error {
 			v, e := summary(id, false)
 			if e != nil {
 				return e
 			}
-			list = append(list, v)
+			if !first {
+				if _, e = io.WriteString(spool, ","); e != nil {
+					return e
+				}
+			}
+			first = false
+			return enc.Encode(v)
+		})
+		if e != nil {
+			return e
 		}
-		return encode(list)
+		if _, e = io.WriteString(spool, "]\n"); e != nil {
+			return e
+		}
+		reader, e := spool.reader()
+		if e != nil {
+			return e
+		}
+		_, e = io.Copy(out, reader)
+		return e
 	case "export":
 		if !req.Confirm {
 			return errSettings
 		}
-		data, e := buildCatalogueOPML(ctx, r.catalogue)
+		spool, e := stageCatalogueOPML(ctx, r.catalogue, "")
 		if e != nil {
 			return e
 		}
-		n, e := out.Write(data)
-		if e != nil || n != len(data) {
-			return io.ErrShortWrite
+		defer spool.close()
+		reader, e := spool.reader()
+		if e != nil {
+			return e
 		}
-		return nil
+		_, e = io.Copy(out, reader)
+		return e
 	case "add":
 		if e := add(req.Locator); e != nil {
 			return e
@@ -288,6 +369,45 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		return e
 	}
 	switch req.Action {
+	case "requalify-plan":
+		report, e := planRequalification(ctx, r, id, req.Episode)
+		if e != nil {
+			_ = encode(report)
+			return e
+		}
+		return encode(report)
+	case "requalify":
+		if !req.Confirm {
+			return errSettings
+		}
+		m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+		if e != nil {
+			return e
+		}
+		if e = requalifyEpisode(ctx, r, scopedClient(ctx, client, budget), legacyJob{slug: id, episode: req.Episode, generation: m.Generation, sourceGeneration: m.SourceGeneration}); e != nil {
+			return e
+		}
+		return encode(map[string]string{"status": "pending"})
+	case "companion-list":
+		report, e := listRepairCompanions(ctx, r.catalogue, id, req.After)
+		if e != nil {
+			return e
+		}
+		return encode(report)
+	case "companion-clone-plan", "companion-clone-confirm":
+		report, e := runCompanionClone(ctx, r, id, req, qualifiedRepairExchange, nil)
+		if e != nil {
+			_ = encode(report)
+			return e
+		}
+		return encode(report)
+	case "companion-repair-plan", "companion-repair-preview", "companion-repair-confirm", "companion-repair-cancel":
+		report, e := runLocalCompanionRepair(ctx, r, id, req)
+		if e != nil {
+			_ = encode(report)
+			return e
+		}
+		return encode(report)
 	case "repair-plan", "repair-preview", "repair-confirm", "repair-cancel":
 		report, e := runLocalRepair(ctx, r, client, id, req)
 		if e != nil {
@@ -309,7 +429,11 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		}
 		return encode(v)
 	case "refresh":
-		if e = refreshCatalogue(ctx, r, scopedClient(ctx, client, budget), id, nil); e != nil {
+		if e = nativeRetryGate(ctx, r.catalogue, id, "feed", time.Now()); e != nil {
+			return e
+		}
+		e = refreshCatalogue(ctx, r, scopedClient(ctx, client, budget), id, nil)
+		if e = nativeUpstreamOutcome(ctx, r.catalogue, id, "feed", e, time.Now()); e != nil {
 			return e
 		}
 	case "pause", "resume", "unsubscribe", "resubscribe", "date", "filter-add", "filter-remove", "rotate", "new":
@@ -374,7 +498,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 // Catalogue-only eligibility hints. The worker still checks the complete
 // namespace, identity, current generation/count and actual bytes before unlink.
 func deletionEligibility(ctx context.Context, q catalogueQuery, version int, id string, held bool) (string, error) {
-	if version != 3 {
+	if version < 3 {
 		return "Catalogue version 2: restart the current writer to perform the backed-up automatic schema upgrade. If startup refuses, inspect its upgrade diagnostic.", nil
 	}
 	if held {
@@ -385,6 +509,25 @@ func deletionEligibility(ctx context.Context, q catalogueQuery, version int, id 
 	if e != nil {
 		return "", e
 	}
+	if version >= 4 {
+		var pending bool
+		if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artwork_intents WHERE podcast_id=?1) OR EXISTS(SELECT 1 FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1)`, id).Scan(&pending); e != nil {
+			return "", e
+		}
+		if pending {
+			return "An artwork or protected publication transaction remains unresolved; reconcile it before deleting.", nil
+		}
+	}
+	if version >= 9 {
+		var pending bool
+		if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_file_repairs WHERE podcast_id=?)`, id).Scan(&pending); e != nil {
+			return "", e
+		}
+		if pending {
+			return "A companion repair transaction remains unresolved; complete or reconcile it first.", nil
+		}
+	}
+
 	switch {
 	case folder:
 		return "Folder ownership is not established; reconcile the archive first.", nil
@@ -392,7 +535,7 @@ func deletionEligibility(ctx context.Context, q catalogueQuery, version int, id 
 		return "Ambiguous folder or file names are recorded; resolve the conflict first.", nil
 	case intents:
 		return "An acquisition or repair transaction remains unresolved; complete or reconcile it first.", nil
-	case staging:
+	case staging && version < 4:
 		return "Unresolved private staging evidence exists; reconcile it before deleting archives.", nil
 	case artwork:
 		return "Existing artwork lacks recorded digest evidence; preserve it and reconcile ownership before deletion.", nil

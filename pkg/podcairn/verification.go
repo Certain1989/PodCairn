@@ -20,8 +20,9 @@ var errVerificationDeferred = errors.New("verification exceeds remaining pass bu
 
 type verificationTarget struct {
 	podcast, episode, folder, name, hash, origin string
+	format, tag                                  string
 	size, generation                             int64
-	held                                         bool
+	held, namespaceHold, protected               bool
 }
 
 // Load only a known archived episode. Retain privacy, alias and recovery holds;
@@ -29,13 +30,24 @@ type verificationTarget struct {
 func loadVerificationTarget(ctx context.Context, c *catalogue, podcast, episode string) (verificationTarget, error) {
 	v := verificationTarget{podcast: podcast, episode: episode}
 	err := c.read(ctx, func(conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT p.folder_name,coalesce(n.exact_name,''),coalesce(e.final_sha256,''),coalesce(e.hash_origin,''),coalesce(e.final_size,-1),p.generation,
-			(p.held_reason IS NOT NULL OR p.metadata_history_unknown!=0 OR p.index_history_unknown!=0 OR e.locator_history_unknown!=0 OR e.error_code IS NOT NULL OR n.episode_id IS NULL OR
-			EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) OR
+		e := conn.QueryRowContext(ctx, `SELECT p.folder_name,coalesce(n.exact_name,''),coalesce(e.final_sha256,''),coalesce(e.hash_origin,''),coalesce(e.final_size,-1),p.generation,
+			(p.held_reason IS NOT NULL OR ((SELECT user_version FROM pragma_user_version)<4 AND (p.metadata_history_unknown!=0 OR p.index_history_unknown!=0)) OR `+mediaProtectionIncompleteSQL+` OR ((SELECT user_version FROM pragma_user_version)<4 AND e.locator_history_unknown!=0) OR e.error_code IS NOT NULL OR n.episode_id IS NULL OR
+			EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') OR EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) OR
 			EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) OR
-			EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))
+			EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))),
+ (coalesce(p.held_reason,'') IN ('folder-alias','folder-unavailable') OR coalesce(e.error_code,'')='physical-name-alias')
 			FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned'
-			WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived'`, episode, podcast).Scan(&v.folder, &v.name, &v.hash, &v.origin, &v.size, &v.generation, &v.held)
+			WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived'`, episode, podcast).Scan(&v.folder, &v.name, &v.hash, &v.origin, &v.size, &v.generation, &v.held, &v.namespaceHold)
+		if e != nil {
+			return e
+		}
+		if c.version >= 4 {
+			var pending bool
+			e = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=?1), EXISTS(SELECT 1 FROM protected_promotions WHERE episode_id=?1)`, v.episode).Scan(&v.protected, &pending)
+			v.held = v.held || pending
+			return e
+		}
+		return nil
 	})
 	return v, err
 }
@@ -217,7 +229,18 @@ func verifyCatalogueEpisodeCursor(ctx context.Context, r *archiveRoots, podcast,
 	if e != nil {
 		return "", 0, e
 	}
-	status, n, e := observeVerification(ctx, r.media, v, remaining, nil)
+	if v.namespaceHold {
+		// A namespace hold is not a permanent integrity verdict. Restrict
+		// recovery to fresh physical evidence; other holds remain unchanged.
+		if e = inventoryPodcastClaims(ctx, r, podcast); e != nil {
+			return "", 0, e
+		}
+		v, e = loadVerificationTarget(ctx, r.catalogue, podcast, episode)
+		if e != nil {
+			return "", 0, e
+		}
+	}
+	status, n, e := observeOwnedVerification(ctx, r, v, remaining)
 	if e != nil {
 		return "", n, e
 	}
@@ -249,7 +272,7 @@ func verificationRows(ctx context.Context, c *catalogue, podcast, cursor string)
 		query := `SELECT podcast_id,episode_id FROM episodes WHERE phase='archived' AND episode_id>? ORDER BY episode_id LIMIT 65`
 		args := []any{cursor}
 		if podcast != "" {
-			query = `SELECT podcast_id,episode_id FROM episodes WHERE phase='archived' AND podcast_id=? ORDER BY final_size>1073741824,checked_at IS NOT NULL,checked_at,episode_id LIMIT 65`
+			query = `SELECT podcast_id,episode_id FROM episodes WHERE phase='archived' AND podcast_id=? ORDER BY checked_at IS NOT NULL,checked_at,episode_id LIMIT 65`
 			args = []any{podcast}
 		}
 		rs, e := conn.QueryContext(ctx, query, args...)
@@ -270,14 +293,19 @@ func verificationRows(ctx context.Context, c *catalogue, podcast, cursor string)
 }
 
 type verificationReport struct {
-	Observed int    `json:"observed"`
-	Bytes    int64  `json:"bytes_read_budget"`
-	Status   string `json:"status"`
+	Observed           int    `json:"observed"`
+	CompanionsObserved int    `json:"companions_observed,omitempty"`
+	CompanionsDamaged  int    `json:"companions_damaged,omitempty"`
+	Bytes              int64  `json:"bytes_read_budget"`
+	Status             string `json:"status"`
 }
 
 func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string) (verificationReport, error) {
 	ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
 	defer cancel()
+	if r.catalogue.version >= 5 {
+		return verifyArchiveMaterial(ctx, r, podcast, episode)
+	}
 	report := verificationReport{Status: "complete"}
 	if episode != "" {
 		if !validRootBinding(episode) {
@@ -297,17 +325,30 @@ func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string
 		report.Status = "partial"
 	}
 	for _, row := range rows[:min(len(rows), maxVerificationRows)] {
-		_, n, e := verifyCatalogueEpisode(ctx, r, row.podcast, row.episode, verificationPassBytes-report.Bytes)
+		remaining := verificationPassBytes - report.Bytes
+		_, n, e := verifyCatalogueEpisode(ctx, r, row.podcast, row.episode, remaining)
+		// An otherwise empty pass may verify one larger supported object.
+		// Do not split a digest across unstable reads or exceed the per-file
+		// bound. Retain oldest-first order instead of starving large files.
+		if errors.Is(e, errVerificationDeferred) && report.Bytes == 0 {
+			_, n, e = verifyCatalogueEpisode(ctx, r, row.podcast, row.episode, maxEpisodeBytes)
+		}
 		report.Bytes += n
 		if errors.Is(e, errVerificationDeferred) {
 			report.Status = "partial"
-			continue
+			break
 		}
 		if e != nil {
 			report.Status = "incomplete"
 			return report, e
 		}
 		report.Observed++
+		if report.Bytes >= verificationPassBytes {
+			if report.Observed < len(rows) {
+				report.Status = "partial"
+			}
+			break
+		}
 	}
 	return report, nil
 }
@@ -348,29 +389,61 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 			return e
 		}
 	}
-	if len(rows) == 0 {
+	companions, e := companionVerificationRows(ctx, r.catalogue, "", "", now.Add(-interval))
+	if e != nil {
+		return e
+	}
+	if len(rows) == 0 && len(companions) == 0 {
 		return nil
+	}
+	companionFirst := len(rows) == 0
+	if len(rows) > 0 && len(companions) > 0 && r.catalogue.version >= 5 {
+		if e = r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT coalesce((SELECT companion_first FROM companion_verification_schedule WHERE singleton=1),0)`).Scan(&companionFirst)
+		}); e != nil {
+			return e
+		}
 	}
 	// Compare the previously read state to guard against accidental concurrent
 	// admission even though there is one scheduler under the root writer lock.
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_started=? WHERE singleton=1 AND verification_started IS ? AND verification_cursor=?`, now.Unix(), started, cursor))
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_started=? WHERE singleton=1 AND verification_started IS ? AND verification_cursor=?`, now.Unix(), started, cursor)); e != nil {
+			return e
+		}
+		if r.catalogue.version >= 5 && len(rows) > 0 && len(companions) > 0 {
+			return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verification_schedule VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET companion_first=excluded.companion_first`, !companionFirst))
+		}
+		return nil
 	})
 	if e != nil {
 		return e
 	}
 	remaining := capBytes
-	for _, row := range rows[:min(len(rows), maxVerificationRows)] {
+	rowBudget := maxVerificationRows
+	if companionFirst && len(companions) > 0 {
+		observed, _, n, _, e := verifyCompanionPass(ctx, r, companions, remaining, yield)
+		if e != nil {
+			return e
+		}
+		remaining -= n
+		rowBudget -= observed
+	}
+	for _, row := range rows[:min(len(rows), rowBudget)] {
 		if yield() {
 			return nil
 		}
 		_, n, e := verifyCatalogueEpisodeCursor(ctx, r, row.podcast, row.episode, remaining, true)
 		remaining -= n
 		if errors.Is(e, errVerificationDeferred) {
-			// When a fresh pass cannot fit this file, it needs a manual full
-			// verify. Advance without changing its observation. Otherwise
-			// retain the previous cursor so the next pass can try this file.
-			if remaining == capBytes {
+			// A supported file larger than the normal production budget
+			// gets an isolated pass, with the same stable read and cursor
+			// commit. A partially consumed pass leaves it for next time.
+			if remaining == capBytes && capBytes == verificationPassBytes && !yield() {
+				_, _, e = verifyCatalogueEpisodeCursor(ctx, r, row.podcast, row.episode, maxEpisodeBytes, true)
+				return e
+			}
+			// A smaller explicitly supplied cap must still be respected.
+			if remaining == capBytes && capBytes < verificationPassBytes {
 				return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 					return exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_cursor=? WHERE singleton=1`, row.episode))
 				})
@@ -380,9 +453,27 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 		if e != nil {
 			return e
 		}
+		rowBudget--
 		if remaining == 0 {
 			return nil
 		}
 	}
+	if !companionFirst && len(companions) > 0 && rowBudget > 0 && remaining > 0 {
+		_, _, _, _, e := verifyCompanionPass(ctx, r, companions[:min(len(companions), rowBudget)], remaining, yield)
+		return e
+	}
 	return nil
+}
+
+func observeOwnedVerification(ctx context.Context, r *archiveRoots, v verificationTarget, remaining int64) (string, int64, error) {
+	if v.protected {
+		d, e := protectedDirectory(ctx, r, v.podcast, false)
+		if e != nil {
+			return verificationError(e), 0, nil
+		}
+		d.Close()
+		v.folder = protectedFolder(v.podcast)
+		return observeVerification(ctx, r.private, v, remaining, nil)
+	}
+	return observeVerification(ctx, r.media, v, remaining, nil)
 }

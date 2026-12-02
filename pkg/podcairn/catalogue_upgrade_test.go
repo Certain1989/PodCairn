@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -85,7 +86,7 @@ func TestAutomaticCatalogueUpgradeStartup(t *testing.T) {
 	for _, init := range []bool{false, true, false} {
 		r, _, e = openStartupArchive(ctx, cfg, false, init)
 		catMust(t, e)
-		if r.id != id || r.catalogue.version != 3 {
+		if r.id != id || r.catalogue.version != catalogueVersion {
 			t.Fatal("wrong upgraded version/binding")
 		}
 		catalogueCount(t, r.catalogue, "episodes", 1)
@@ -150,7 +151,7 @@ SELECT * FROM nonexistent_migration_test_table;`); !errors.Is(e, errUpgradeSchem
 	catMust(t, e)
 	r, _, e = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, e)
-	if r.catalogue.version != 3 {
+	if r.catalogue.version != catalogueVersion {
 		t.Fatal("retry not upgraded")
 	}
 	catMust(t, r.Close())
@@ -165,7 +166,7 @@ SELECT * FROM nonexistent_migration_test_table;`); !errors.Is(e, errUpgradeSchem
 
 func TestAutomaticCatalogueUpgradeRefusesUnsafeBackupAndHold(t *testing.T) {
 	ctx := context.Background()
-	for _, scenario := range []string{"partial", "foreign", "symlink", "staging"} {
+	for _, scenario := range []string{"partial", "foreign", "symlink", "untrusted-staging"} {
 		t.Run(scenario, func(t *testing.T) {
 			cfg, _, before, media := v2StartupFixture(t)
 			backup := upgradeBackupPath(cfg)
@@ -184,9 +185,10 @@ func TestAutomaticCatalogueUpgradeRefusesUnsafeBackupAndHold(t *testing.T) {
 				catMust(t, os.WriteFile(backup, retained, 0600))
 			case "symlink":
 				catMust(t, os.Symlink(t.TempDir(), filepath.Join(cfg.ConfigDir, "backups")))
-			case "staging":
-				expectedErr = errUpgradeHeld
-				catMust(t, os.WriteFile(filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging, "unknown"), []byte("held"), 0600))
+			case "untrusted-staging":
+				expectedErr = errUnsafePath
+				catMust(t, os.Chmod(filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging), 0755))
+				catMust(t, os.WriteFile(filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging, `unsafe\name`), []byte("held"), 0600))
 			}
 			if r, _, e := openStartupArchive(ctx, cfg, false, false); !errors.Is(e, expectedErr) {
 				if r != nil {
@@ -199,8 +201,9 @@ func TestAutomaticCatalogueUpgradeRefusesUnsafeBackupAndHold(t *testing.T) {
 			if retained != nil {
 				assertUpgradeBytes(t, backup, retained)
 			}
-			if scenario == "staging" {
-				assertUpgradeBytes(t, filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging, "unknown"), []byte("held"))
+			if scenario == "untrusted-staging" {
+				assertUpgradeBytes(t, filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging, `unsafe\name`), []byte("held"))
+				catMust(t, os.Chmod(filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging), 0700))
 			}
 			r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 			catMust(t, e)
@@ -227,7 +230,7 @@ func TestAutomaticCatalogueUpgradeBackupRestore(t *testing.T) {
 		assertUpgradeBytes(t, upgradeBackupPath(clone), before)
 		r, _, e := openStartupArchive(ctx, clone, false, false)
 		catMust(t, e)
-		if r.catalogue.version != 3 || r.id != id {
+		if r.catalogue.version != catalogueVersion || r.id != id {
 			t.Fatal("restored version/binding")
 		}
 		catalogueCount(t, r.catalogue, "episodes", 1)
@@ -260,8 +263,154 @@ func TestAutomaticCatalogueUpgradeRefusesInsufficientBackupBudget(t *testing.T) 
 	r, _, e = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, e)
 	defer r.Close()
-	if r.catalogue.version != 3 {
+	if r.catalogue.version != catalogueVersion {
 		t.Fatal("retry after budget admission")
 	}
 	assertUpgradeBytes(t, upgradeBackupPath(cfg), before)
+}
+
+func TestCatalogueV4RollbackAndRetry(t *testing.T) {
+	ctx := context.Background()
+	cfg, id, _, media := v2StartupFixture(t)
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV3))
+	catMust(t, r.Close())
+	path := filepath.Join(cfg.ConfigDir, catalogueName)
+	before, e := os.ReadFile(path)
+	catMust(t, e)
+	original, e := os.Stat(media)
+	catMust(t, e)
+	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	if r.catalogue.version != 3 {
+		t.Fatal("not v3")
+	}
+	if e = upgradeCatalogueStep(ctx, r, catalogueMigrationV4+"\nSELECT * FROM nonexistent_migration_test_table;"); !errors.Is(e, errUpgradeSchema) {
+		t.Fatal("expected v4 rollback", e)
+	}
+	catMust(t, r.Close())
+	backup := filepath.Join(cfg.ConfigDir, "backups", catalogueUpgradeBackupV4, catalogueName)
+	assertUpgradeBytes(t, backup, before)
+	info, e := os.Stat(backup)
+	catMust(t, e)
+	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	if r.catalogue.version != 3 || r.id != id {
+		t.Fatal("v3 rollback changed identity")
+	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+	catMust(t, r.Close())
+	r, _, e = openStartupArchive(ctx, cfg, false, false)
+	catMust(t, e)
+	if r.catalogue.version != catalogueVersion || r.id != id {
+		t.Fatal("v4 retry failed")
+	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+	catalogueCount(t, r.catalogue, "rss_grants", 0)
+	catalogueCount(t, r.catalogue, "episodes", 1)
+	catMust(t, r.Close())
+	assertUpgradeBytes(t, backup, before)
+	after, e := os.Stat(backup)
+	catMust(t, e)
+	if !os.SameFile(info, after) {
+		t.Fatal("backup replaced")
+	}
+	after, e = os.Stat(media)
+	catMust(t, e)
+	if !os.SameFile(original, after) {
+		t.Fatal("media replaced")
+	}
+	assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))
+}
+
+func TestRecoveryUpgradeStaleStagingHold(t *testing.T) {
+	ctx := context.Background()
+	cfg, _, _, media := v2StartupFixture(t)
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`INSERT INTO staging_holds VALUES('absent','unknown-scratch')`)
+		return e
+	}))
+	catMust(t, r.Close())
+	before, e := os.ReadFile(filepath.Join(cfg.ConfigDir, catalogueName))
+	catMust(t, e)
+	r, _, e = openStartupArchive(ctx, cfg, false, false)
+	catMust(t, e)
+	defer r.Close()
+	catalogueCount(t, r.catalogue, "staging_holds", 1)
+	catMust(t, inventoryStagingHolds(ctx, r))
+	catalogueCount(t, r.catalogue, "staging_holds", 0)
+	assertUpgradeBytes(t, upgradeBackupPath(cfg), before)
+	assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))
+}
+
+// Unknown entries are evidence, not journal authority. Both previously
+// recorded and newly observed names must survive catalogue-only migration.
+func TestUpgradeUnknownScratchScoped(t *testing.T) {
+	ctx := context.Background()
+	for _, version := range []int{2, 3, 4} {
+		for _, recorded := range []bool{false, true} {
+			t.Run(fmt.Sprintf("v%d/recorded=%t", version, recorded), func(t *testing.T) {
+				cfg, _, _, media := v2StartupFixture(t)
+				r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+				catMust(t, e)
+				if version >= 3 {
+					catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV3))
+				}
+				if version >= 4 {
+					catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV4))
+				}
+				stage := filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging, "unknown-synthetic")
+				reserve := filepath.Join(cfg.MediaDir, archivePrivate, archiveRecovery, "retained-synthetic")
+				catMust(t, os.WriteFile(stage, []byte("unowned scratch bytes"), 0600))
+				catMust(t, os.WriteFile(reserve, []byte("unowned recovery bytes"), 0600))
+				beforeStage, e := os.Stat(stage)
+				catMust(t, e)
+				beforeReserve, e := os.Stat(reserve)
+				catMust(t, e)
+				if recorded {
+					catMust(t, recoverAcquisitions(ctx, r))
+					catalogueCount(t, r.catalogue, "staging_holds", 1)
+				}
+				catMust(t, r.Close())
+				before, e := os.ReadFile(filepath.Join(cfg.ConfigDir, catalogueName))
+				catMust(t, e)
+				r, _, e = openStartupArchive(ctx, cfg, false, false)
+				catMust(t, e)
+				defer r.Close()
+				if r.catalogue.version != catalogueVersion {
+					t.Fatal("not upgraded")
+				}
+				if version < 4 {
+					backup := catalogueUpgradeBackupV4
+					if version == 2 {
+						backup = catalogueUpgradeBackup
+					}
+					assertUpgradeBytes(t, filepath.Join(cfg.ConfigDir, "backups", backup, catalogueName), before)
+					catalogueCount(t, r.catalogue, "staging_holds", 1)
+				}
+				for range 2 {
+					catMust(t, recoverAcquisitions(ctx, r))
+					catalogueCount(t, r.catalogue, "staging_holds", 1)
+					catalogueCount(t, r.catalogue, "intents", 0)
+				}
+				assertUpgradeBytes(t, stage, []byte("unowned scratch bytes"))
+				assertUpgradeBytes(t, reserve, []byte("unowned recovery bytes"))
+				assertUpgradeBytes(t, media, []byte("synthetic archived bytes"))
+				afterStage, e := os.Stat(stage)
+				catMust(t, e)
+				afterReserve, e := os.Stat(reserve)
+				catMust(t, e)
+				if !os.SameFile(beforeStage, afterStage) || !os.SameFile(beforeReserve, afterReserve) {
+					t.Fatal("unknown object replaced")
+				}
+				catMust(t, os.Remove(stage))
+				catMust(t, recoverAcquisitions(ctx, r))
+				catalogueCount(t, r.catalogue, "staging_holds", 0)
+				assertUpgradeBytes(t, reserve, []byte("unowned recovery bytes"))
+			})
+		}
+	}
 }

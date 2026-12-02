@@ -15,8 +15,9 @@
     <p class="text-light" style="margin-top:0">
       {{if .Meta.Author}}<strong>{{.Meta.Author}}</strong> · {{end}}
       {{if not .Integrity}}{{.TotalEpisodes}} episodes · {{.DownloadedEpisodes}} recorded (unverified){{if .SkippedEpisodes}} · {{.SkippedEpisodes}} skipped{{end}}{{end}}
-      {{if .Meta.Retired}} · <span class="badge" data-variant="warning">Unsubscribed</span>{{else if .Meta.Paused}} · <span class="badge" data-variant="warning">Paused</span>{{end}}
+      {{if .Meta.Retired}} · <span class="badge warning">Unsubscribed</span>{{else if .Meta.Paused}} · <span class="badge warning">Paused</span>{{else}} · <span class="badge success">Active</span>{{end}}
     </p>
+    {{if .Meta.MetadataContextRestricted}}<p>Historical metadata context incomplete. Acquisition may continue with generic labels; private RSS excludes unqualified files.</p>{{end}}
     {{if .Meta.Description}}<p class="text-lighter">{{truncate .Meta.Description 300}}</p>{{end}}
   </div>
 </div>
@@ -26,6 +27,7 @@
 {{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}
 {{if not .Meta.Deleting}}
 <div class="archive-actions mt-4 mb-2">
+  {{if ge .CatalogueVersion 4}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/distribution">Private RSS</a>{{end}}
   {{if not .Meta.Retired}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button type="submit" data-variant="secondary">Refresh Feed</button>
   </form>
@@ -47,8 +49,8 @@
   <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/unsubscribe"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Unsubscribe — keep media</button></form>{{end}}
   <details id="delete-confirmation"><summary>Delete podcast and archived media</summary>
     {{if .CanDelete}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/delete" class="source-change-form">
-      <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="owned" value="{{.DownloadedEpisodes}}">{{if not .Meta.Retired}}<input type="hidden" name="mode" value="retire-delete">{{end}}
-      <p><strong>Permanent deletion:</strong> stop acquisition and remove this subscription, {{.DownloadedEpisodes}} archived episodes ({{formatSize .Integrity.Bytes}} recorded episode size), and verified owned artwork. Unexpected, changed or unverified files cause refusal or a hold. Previously removed files cannot be recovered without a backup. The empty podcast directory is removed and its name released after successful deletion.</p>
+      <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="owned" value="{{.DownloadedEpisodes}}"><input type="hidden" name="companion-files" value="{{.Integrity.CompanionFiles}}">{{if not .Meta.Retired}}<input type="hidden" name="mode" value="retire-delete">{{end}}
+      <p><strong>Permanent deletion:</strong> stop acquisition and remove this subscription, {{.DownloadedEpisodes}} archived episodes ({{formatSize .Integrity.Bytes}} recorded episode size), verified owned artwork, and all retained companion originals ({{.Integrity.CompanionFiles}} file-backed). Unexpected, changed or unverified files cause refusal or a hold. Previously removed files cannot be recovered without a backup. The empty podcast directory is removed and its name released after successful deletion.</p>
       <div class="source-change-field"><label for="delete-confirm">Type DELETE to confirm</label><input id="delete-confirm" name="confirm" type="text" required autocomplete="off" pattern="DELETE"></div>
       <div class="source-change-actions"><button type="submit" data-variant="danger">Permanently delete podcast and media</button></div>
     </form>{{else}}<p role="status">{{.DeletionBlock}}</p>{{end}}
@@ -143,7 +145,7 @@
         <td>{{.Title}}</td>
         <td>{{formatDate .PubDate}}</td>
         <td>
-          {{.State}}{{if .RepairState}} · {{.RepairState}}{{end}}
+          {{.State}}{{if .ProtectedReason}} · Protected original (not distributed; initial qualification: {{.ProtectedReason}}){{end}}{{if .RepairState}} · {{.RepairState}}{{end}}{{if .HoldReason}} · {{.HoldReason}}{{end}}{{if and .RequalifyID (not $.Meta.Deleting)}}<p><a href="/podcasts/{{$.Meta.Slug}}/requalify/{{.RequalifyID}}">Recheck…</a></p>{{end}}
           {{if and .ID (not $.Meta.Deleting)}}<p><small>Last verification: {{formatTime .CheckedAt}}</small></p>
           <div class="archive-actions"><form data-inline method="POST" action="/podcasts/{{$.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="episode" value="{{.ID}}"><button type="submit" data-variant="secondary" aria-label="Verify episode {{.Title}}">Verify</button></form><a class="action-link" href="/podcasts/{{$.Meta.Slug}}/repair/{{.ID}}">Repair</a></div>{{end}}
         </td>

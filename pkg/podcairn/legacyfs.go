@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/text/cases"
@@ -92,7 +93,7 @@ func openArchiveDir(path string) (*os.File, error) {
 func foldName(s string) string { return norm.NFC.String(cases.Fold().String(norm.NFC.String(s))) }
 
 func safeComponent(s string) bool {
-	return s != "" && s != "." && s != ".." && len(s) <= 255 && !strings.ContainsAny(s, "/\\\x00")
+	return utf8.ValidString(s) && s != "" && s != "." && s != ".." && len(s) <= 255 && !strings.ContainsAny(s, "/\\\x00")
 }
 
 func openRegularAt(dir *os.File, name string, flags int, mode uint64) (*os.File, error) {
@@ -445,13 +446,11 @@ func (s *legacyStage) occupiedContext(ctx context.Context, name string) bool {
 		return true
 	}
 	defer dup.Close()
-	scanned := 0
 	for {
-		if ctx.Err() != nil || scanned >= maxDirectoryEntries {
+		if ctx.Err() != nil {
 			return true
 		}
-		es, e := dup.ReadDir(min(256, maxDirectoryEntries-scanned))
-		scanned += len(es)
+		es, e := dup.ReadDir(256)
 		for _, entry := range es {
 			if foldName(entry.Name()) == foldName(name) || (filepath.Ext(name) == ".mp3" && foldName(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))) == foldName(strings.TrimSuffix(name, filepath.Ext(name)))) {
 				return true

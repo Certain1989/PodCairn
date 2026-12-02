@@ -1,18 +1,25 @@
 """Offline tests of release admission and the no-write/partial-write boundaries."""
 import hashlib
 import importlib.util
+import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
+from unittest.mock import patch
 import zipfile
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("prepare", HERE / "prepare-release.py")
 p = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(p)
+race_spec = importlib.util.spec_from_file_location("race_shard", HERE / "race-shard.py")
+race = importlib.util.module_from_spec(race_spec)
+race_spec.loader.exec_module(race)
 REV = "1" * 40
 TAG = "v1.2.3"
 INDEX = "sha256:" + hashlib.sha256(b"synthetic index").hexdigest()
@@ -25,6 +32,11 @@ CTX = {"GITHUB_REPOSITORY": p.REPO, "GITHUB_REPOSITORY_ID": str(p.REPO_ID),
 RUN = {"id": 123, "run_attempt": 1, "repository": {"id": p.REPO_ID},
        "head_repository": {"id": p.REPO_ID}, "path": p.WORKFLOW, "event": "push",
        "head_branch": "main", "head_sha": REV, "status": "completed", "conclusion": "success"}
+
+
+def jobs_fixture():
+    return [{"name": name, "id": i + 1, "run_id": 123, "run_attempt": 1, "head_sha": REV,
+             "status": "completed", "conclusion": "success"} for i, name in enumerate(sorted(p.JOBS))]
 
 
 class Admission(unittest.TestCase):
@@ -51,6 +63,13 @@ class Admission(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(p.PreflightError):
                 p.context(dict(CTX, **{key: "wrong"}), REV)
 
+    def test_manual_context(self):
+        p.manual_context({}, {"login": "Certain1989", "id": 142095853})
+        for env, user in (({"GITHUB_ACTIONS": "true"}, {"login": "Certain1989", "id": 142095853}),
+                          ({}, {"login": "Certain1989", "id": 1}), ({}, {"login": "synthetic", "id": 142095853})):
+            with self.assertRaises(p.PreflightError):
+                p.manual_context(env, user)
+
     def test_refs(self):
         def obj(sha, typ="commit"):
             return {"object": {"sha": sha, "type": typ}}
@@ -70,22 +89,165 @@ class Admission(unittest.TestCase):
                            ("head_repository", {"id": 1})):
             with self.subTest(key=key), self.assertRaises(p.PreflightError):
                 p.validate_run(dict(RUN, **{key: value}), REV, "123", "1")
-        jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in sorted(p.JOBS)]
-        p.validate_jobs({"jobs": jobs, "total_count": len(jobs)})
-        for entries in (jobs[:-1], jobs + jobs[:1], [dict(jobs[0], conclusion="skipped")] + jobs[1:]):
+        jobs = jobs_fixture()
+        p.validate_jobs({"jobs": jobs, "total_count": len(jobs)}, REV, "123", "1")
+        for entries in (jobs[:-1], jobs + jobs[:1], [dict(jobs[0], conclusion="skipped")] + jobs[1:],
+                        [dict(jobs[0], head_sha="0" * 40)] + jobs[1:],
+                        [dict(jobs[0], run_attempt=2)] + jobs[1:],
+                        [dict(jobs[0], id=jobs[1]["id"])] + jobs[1:]):
             with self.assertRaises(p.PreflightError):
-                p.validate_jobs({"jobs": entries, "total_count": len(entries)})
+                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
+
+    def test_race_inventory_and_release_gate(self):
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        indices = list(range(race.SHARD_COUNT))
+        self.assertIn("shard: ${{ fromJSON(needs.race-compile.outputs.matrix) }}", workflow)
+        self.assertIn('tools/race-shard.py --build-bundle', workflow)
+        self.assertIn('tools/race-shard.py "$SHARD" --bundle', workflow)
+        self.assertIn("race-compile", p.JOBS)
+        self.assertIn("needs: [source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]", workflow)
+        self.assertEqual(p.RACE_JOBS, {f"race ({i})" for i in indices})
+        tests = sorted([("synthetic/package", name) for name in race.COST] +
+                       [("synthetic/package", f"TestNew{i}") for i in range(100)])
+        shards = race.partition(tests, len(indices))
+        self.assertEqual(sorted(t for shard in shards for t in shard), tests)
+        self.assertEqual(shards, race.partition(list(reversed(tests)), len(indices)))
+        # The three most expensive tests must not be assigned to one worker.
+        heavy = sorted(tests, key=lambda t: -race.cost(t))[:3]
+        self.assertEqual(len({i for i, shard in enumerate(shards)
+                              for t in heavy if t in shard}), len(heavy))
+        jobs = jobs_fixture()
+        for name in p.RACE_JOBS | {"source-check", "source-security", "race-compile", "deep", "filesystem (ext4)", "filesystem (xfs)"}:
+            entries = [job for job in jobs if job["name"] != name]
+            with self.assertRaises(p.PreflightError):
+                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
+            entries = [dict(job, conclusion="failure") if job["name"] == name else job
+                       for job in jobs]
+            with self.assertRaises(p.PreflightError):
+                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
+
+    def test_independent_source_security_and_aggregate(self):
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        functional = workflow.split("  source-check:\n", 1)[1].split("  source-security:\n", 1)[0]
+        security = workflow.split("  source-security:\n", 1)[1].split("  race-compile:\n", 1)[0]
+        self.assertIn("source-security", p.JOBS)
+        self.assertNotIn("    needs:", security)
+        self.assertNotIn("\n    if:", security)
+        self.assertNotIn("install-media-packages", security)
+        self.assertNotIn("check-go-scanner.py", functional)
+        self.assertIn("tools/check-go-scanner.py", security)
+        self.assertIn("for arch in amd64 arm64", security)
+        self.assertIn("go-vulndb.py scan", security)
+        self.assertIn('if: github.event_name != \'schedule\' || github.event.schedule != \'17 5 * * 1\'', functional)
+        for job in (functional, security):
+            self.assertIn('test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"', job)
+            self.assertIn("go mod verify", job)
+        aggregate = workflow.split("  check:\n", 1)[1].split("  deep:\n", 1)[0]
+        script = textwrap.dedent(aggregate.split("        run: |\n", 1)[1])
+        keys = ("SOURCE_RESULT", "SOURCE_SECURITY_RESULT", "RACE_COMPILE_RESULT", "RACE_RESULT",
+                "FILESYSTEM_RESULT", "CANDIDATE_RESULT", "SMOKE_RESULT", "NATIVE_RESULT", "DEEP_RESULT")
+        complete = dict.fromkeys(keys, "success")
+        for kind, values in (("pull_request", dict(complete, DEEP_RESULT="skipped")),
+                             ("push", complete),
+                             ("schedule", dict(complete, SOURCE_RESULT="skipped", RACE_COMPILE_RESULT="skipped",
+                                               RACE_RESULT="skipped", FILESYSTEM_RESULT="skipped", DEEP_RESULT="skipped"))):
+            env = dict(os.environ, **values, GITHUB_EVENT_NAME=kind,
+                       SECURITY_ONLY="true" if kind == "schedule" else "false")
+            def run(**changes):
+                return subprocess.run(["bash", "-e", "-c", script], env=dict(env, **changes),
+                                      capture_output=True, timeout=5).returncode
+            self.assertEqual(run(), 0)
+            for key, value in values.items():
+                for invalid in ("failure", "cancelled", "skipped" if value == "success" else "success", ""):
+                    with self.subTest(mode=kind, key=key, invalid=invalid):
+                        self.assertNotEqual(run(**{key: invalid}), 0)
+
+    def test_media_package_provisioning(self):
+        # Exercise the actual shell helper without network access or privileges.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+with open(os.environ['COMMAND_LOG'], 'a') as log:
+    log.write(json.dumps([name, *args]) + '\\n')
+if name == 'apt-cache':
+    print('  Candidate: ' + ('(none)' if os.environ.get('MISSING') == args[-1] else '1.2.3-1'))
+if name == 'sudo' and os.environ.get('FAIL_COMMAND') in args:
+    sys.exit(1)
+"""
+            for name in ("sudo", "apt-cache", "dpkg-query"):
+                tool = root / name
+                tool.write_text(script)
+                tool.chmod(0o700)
+            log = root / "log"
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], COMMAND_LOG=str(log))
+            def run(mode, **extra):
+                log.write_text("")
+                result = subprocess.run(["bash", str(HERE / "install-media-packages.sh"), mode],
+                                        env=dict(env, **extra), capture_output=True, timeout=10)
+                return result.returncode, [json.loads(line) for line in log.read_text().splitlines()]
+            for mode, packages in (("full", ["ffmpeg", "flac", "libwavpack1"]), ("deep", ["ffmpeg"])):
+                code, calls = run(mode)
+                self.assertEqual(code, 0)
+                options = ["-o", "Acquire::Retries=2", "-o", "Acquire::http::Timeout=60", "-o", "Acquire::https::Timeout=60"]
+                self.assertEqual(calls, [["sudo", "apt-get", *options, "-o", "APT::Update::Error-Mode=any", "update", "-qq"],
+                                        *[["apt-cache", "policy", pkg] for pkg in packages],
+                                        ["sudo", "apt-get", *options, "install", "-y", "--no-install-recommends", *[pkg + "=1.2.3-1" for pkg in packages]],
+                                        ["dpkg-query", "-W", *packages]])
+            for extra in ({"FAIL_COMMAND": "update"}, {"MISSING": "flac"}, {"FAIL_COMMAND": "install"}):
+                code, calls = run("full", **extra)
+                self.assertNotEqual(code, 0)
+                self.assertFalse(any(c[0] == "dpkg-query" for c in calls))
+                if extra != {"FAIL_COMMAND": "install"}:
+                    self.assertFalse(any("install" in c for c in calls))
+            self.assertEqual(run("unknown"), (1, []))
+
+    def test_test_execution_accounting(self):
+        def events(name, end="pass", reason=None):
+            base = {"Package": "example.invalid/synthetic", "Test": name}
+            return [dict(base, Action="run"),
+                    *([dict(base, Action="output", Output=reason)] if reason else []),
+                    dict(base, Action=end)]
+        race.check_events(events("TestNew"), ["TestNew"])
+        race.check_events(events("TestCompanionActualFilesystemRepair", "skip", "requires an isolated ext4 or XFS test mount\n"))
+        race.check_events(events("TestMedia", "skip", "independent ffmpeg not installed\n"), allow_optional_media=True)
+        for es in (events("TestNew")[:-1], events("TestNew", "fail"),
+                   events("TestNew", "skip", "unrelated failure"),
+                   events("TestNew") + events("TestNew")):
+            with self.assertRaises(ValueError):
+                race.check_events(es, allow_optional_media=True)
+        with self.assertRaises(ValueError):
+            race.check_events(events("TestNew"), ["TestOther"])
+        with self.assertRaises(ValueError):
+            race.check_events(events("TestMedia", "skip", "independent ffmpeg not installed\n"))
+        race.check_events([e for name in race.DEEP for e in events(name)], deep=True)
+
+    def test_paginated_inventory(self):
+        pages = [{"total_count": 2, "artifacts": [{"id": 1}]}, {"total_count": 2, "artifacts": [{"id": 2}]}]
+        with patch.object(p.subprocess, "check_output", return_value=json.dumps(pages)):
+            self.assertEqual(p.paginated("synthetic?per_page=1", "artifacts"),
+                             {"total_count": 2, "artifacts": [{"id": 1}, {"id": 2}]})
+        for bad in (pages[:1], [pages[0], dict(pages[1], total_count=3)], []):
+            with patch.object(p.subprocess, "check_output", return_value=json.dumps(bad)), self.assertRaises(p.PreflightError):
+                p.paginated("synthetic?per_page=1", "artifacts")
 
     def test_artifacts(self):
-        names = [f"candidate-oci-{REV}", *(f"{kind}-evidence-{arch}-{REV}-1" for kind in ("scan", "sbom") for arch in ("amd64", "arm64"))]
+        names = [f"candidate-oci-{REV}-1", *(f"{kind}-evidence-{arch}-{REV}-1" for kind in ("scan", "sbom") for arch in ("amd64", "arm64"))]
         artifacts = [{"name": name, "id": i + 1, "size_in_bytes": 100,
-                      "expired": False, "digest": "sha256:" + "a" * 64} for i, name in enumerate(names)]
-        p.select_artifacts({"artifacts": artifacts, "total_count": 5}, REV, "1")
+                      "expired": False, "digest": "sha256:" + "a" * 64,
+                      "workflow_run": {"id": 123, "repository_id": p.REPO_ID, "head_repository_id": p.REPO_ID,
+                                       "head_branch": "main", "head_sha": REV}} for i, name in enumerate(names)]
+        p.select_artifacts({"artifacts": artifacts, "total_count": 5}, REV, "123", "1")
         for entries in (artifacts[:-1], artifacts + artifacts[:1],
                         [dict(artifacts[0], expired=True)] + artifacts[1:],
-                        [dict(artifacts[0], digest=None)] + artifacts[1:]):
+                        [dict(artifacts[0], digest=None)] + artifacts[1:],
+                        [dict(artifacts[0], workflow_run=dict(artifacts[0]["workflow_run"], id=124))] + artifacts[1:],
+                        [dict(artifacts[0], id=artifacts[1]["id"])] + artifacts[1:]):
             with self.assertRaises((p.PreflightError, TypeError)):
-                p.select_artifacts({"artifacts": entries, "total_count": len(entries)}, REV, "1")
+                p.select_artifacts({"artifacts": entries, "total_count": len(entries)}, REV, "123", "1")
 
     def test_zip_extraction(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -132,13 +294,14 @@ if tool == 'python3':
 elif tool == 'git': print(root/'checkout')
 elif tool == 'skopeo':
     if args == ['--version']:
-        print('skopeo version 1.13.4' if scenario == 'transport' else 'skopeo version 1.13.3')
+        print('skopeo version 1.12.0' if scenario == 'transport' else 'skopeo version 1.18.0')
     elif args[0] == 'login':
         assert sys.stdin.read() == 'synthetic-token'
         Path(args[args.index('--authfile')+1]).write_text('{}')
     elif args[0] == 'inspect':
         if args[-1].startswith('docker://') and not (root/'push').exists():
-            if scenario == 'existing': print('already exists'); sys.exit(0)
+            if scenario == 'existing' or (scenario == 'late-existing' and (root/'checked-tag').exists()): print('already exists'); sys.exit(0)
+            (root/'checked-tag').touch()
             print('unauthorized' if scenario == 'uncertain' else 'manifest unknown', file=sys.stderr); sys.exit(1)
         if args[-1].startswith('docker://'):
             assert '--no-creds' in args
@@ -192,7 +355,7 @@ class Orchestration(unittest.TestCase):
         self.run_case("normal", "publish", True, True, True)
 
     def test_refusals(self):
-        for scenario in ("transport", "preflight", "existing", "uncertain", "changed-ref", "local-copy", "stale"):
+        for scenario in ("transport", "preflight", "existing", "late-existing", "uncertain", "changed-ref", "local-copy", "stale"):
             with self.subTest(scenario=scenario):
                 self.run_case(scenario, "publish", False, False, False)
         for scenario in ("partial", "private", "roundtrip-copy"):

@@ -462,7 +462,11 @@ func downloadPendingFixture(client HTTPClient, dir string, workers int) error {
 		return err
 	}
 	ctx := context.Background()
-	for _, ok := range downloadPassControlled(ctx, client, dir, workers, newPassBudget(dir), list, func(string) (context.Context, func()) { return ctx, func() {} }) {
+	// This fixture exercises pending/paused scheduling, not host disk admission.
+	// Supply deterministic capacity to avoid a TryLock refusal when its two
+	// workers contend for the process-wide real-device ledger.
+	budget := &passBudget{space: func() (int64, int64, error) { return 16 << 30, 32 << 30, nil }}
+	for _, ok := range downloadPassControlled(ctx, client, dir, workers, budget, list, func(string) (context.Context, func()) { return ctx, func() {} }) {
 		if !ok {
 			return errMediaHeld
 		}

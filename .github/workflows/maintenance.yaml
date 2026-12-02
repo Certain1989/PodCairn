@@ -17,6 +17,9 @@ jobs:
     if: github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      advisory: ${{ steps.report.outputs.advisory }}
+      availability: ${{ steps.report.outputs.availability }}
     env:
       GOTOOLCHAIN: local
       GOWORK: 'off'
@@ -34,25 +37,48 @@ jobs:
           set -euo pipefail
           go mod download
           go mod verify
-          cd tools/dependency-probe
-          go mod download
-          go mod verify
-          GOPROXY=off CGO_ENABLED=0 go test -run '^TestReconnectConstraintsBackup$' -count=1 -v . | tee "$RUNNER_TEMP/sqlite-probe.txt"
+          GOPROXY=off CGO_ENABLED=0 go test -run '^TestReconnectConstraintsBackup$' -count=1 -v ./tools/dependency-probe | tee "$RUNNER_TEMP/sqlite-probe.txt"
       - name: Report advisory matches and upstream release inventory
+        id: report
+        if: ${{ always() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 -B tools/maintenance-report.py "$RUNNER_TEMP/sqlite-probe.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -B tools/maintenance-report.py "$RUNNER_TEMP/sqlite-probe.txt" "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  advisory:
+    needs: inventory
+    if: ${{ always() && needs.inventory.result == 'success' && needs.inventory.outputs.advisory != '' && needs.inventory.outputs.advisory != 'unknown' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require review of applicable advisory signals
+        env:
+          RESULT: ${{ needs.inventory.outputs.advisory }}
+        run: test "$RESULT" = pass
+
+  availability:
+    needs: inventory
+    if: ${{ always() && github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require complete monitoring evidence
+        env:
+          RESULT: ${{ needs.inventory.outputs.availability }}
+          INVENTORY: ${{ needs.inventory.result }}
+        run: test "$RESULT/$INVENTORY" = pass/success
 
   incident:
-    needs: inventory
-    if: always() && github.run_attempt == 1 && github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.actor == github.repository_owner)
+    needs: [advisory, availability]
+    if: always() && github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner))
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
       contents: read
       issues: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,8 +86,17 @@ jobs:
       - name: Report or close maintenance incident
         env:
           GH_TOKEN: ${{ github.token }}
-          RESULT: ${{ needs.inventory.result }}
+          ADVISORY: ${{ needs.advisory.result }}
+          AVAILABILITY: ${{ needs.availability.result }}
         run: |
-          status=fail
-          if [[ "$RESULT" == success ]]; then status=pass; fi
-          python3 -B tools/maintenance-incident.py inventory "$status" "$GITHUB_RUN_ID"
+          set -euo pipefail
+          report() {
+            case "$2" in
+              success) status=pass ;;
+              failure) status=fail ;;
+              *) return 0 ;; # unknown evidence must not close an existing advisory
+            esac
+            python3 -B tools/maintenance-incident.py "$1" "$status" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+          }
+          report inventory "$AVAILABILITY"
+          report inventory-advisory "$ADVISORY"

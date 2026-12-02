@@ -15,8 +15,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/bogem/id3v2/v2"
 )
 
 func TestPublicPathNames(t *testing.T) {
@@ -118,12 +116,7 @@ func TestPremiumSubscriptionLifecycle(t *testing.T) {
 	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
 	catMust(t, e)
 	mp3 := filepath.Join(media, folder, "2026-01-01-episode-1.mp3")
-	tag, e := id3v2.Open(mp3, id3v2.Options{Parse: true})
-	catMust(t, e)
-	if tag.Album() != "The Podcast Workshop" || tag.Title() != "Episode 1" {
-		t.Fatal("readable MP3 tags not written")
-	}
-	catMust(t, tag.Close())
+	repairBytes(t, mp3, raw)
 	if _, e = os.Stat(filepath.Join(media, folder, coverFilename)); e != nil {
 		t.Fatal("artwork missing")
 	}
@@ -240,12 +233,7 @@ func TestPremiumLongBacklog(t *testing.T) {
 		}
 	}
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-	tag, e := id3v2.Open(filepath.Join(media, j.folder, "2026-01-01-episode-1.mp3"), id3v2.Options{Parse: true})
-	catMust(t, e)
-	defer tag.Close()
-	if tag.Album() != "Readable Premium Archive" || tag.Title() != "Episode 1" {
-		t.Fatal("large backlog MP3 tags suppressed")
-	}
+	repairBytes(t, filepath.Join(media, j.folder, "2026-01-01-episode-1.mp3"), raw)
 }
 
 func TestPublicPathGUIDHistory(t *testing.T) {
@@ -279,12 +267,7 @@ func TestPublicPathGUIDHistory(t *testing.T) {
 			t.Fatal("GUID component was not redacted in complete context")
 		}
 		catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
-		tag, e := id3v2.Open(filepath.Join(media, j.folder, day+"-episode.mp3"), id3v2.Options{Parse: true})
-		catMust(t, e)
-		defer tag.Close()
-		if tag.Title() != "Episode" || tag.Album() != "Readable Archive" {
-			t.Fatal("GUID component escaped into tags or unrelated title suppressed")
-		}
+		repairBytes(t, filepath.Join(media, j.folder, day+"-episode.mp3"), raw)
 	}
 	check("2026-01-01")
 	// The conflicting GUID is no longer in the accepted snapshot and never
@@ -368,12 +351,7 @@ func TestPremiumNormalizedLongFilenameCredential(t *testing.T) {
 			if name != "2026-01-01-episode.mp3" {
 				t.Fatal("normalized protected value in filename")
 			}
-			tag, e := id3v2.Open(filepath.Join(media, j.folder, name), id3v2.Options{Parse: true})
-			catMust(t, e)
-			defer tag.Close()
-			if tag.Title() != title {
-				t.Fatal("unrelated descriptive tag changed")
-			}
+			repairBytes(t, filepath.Join(media, j.folder, name), raw)
 		})
 	}
 }

@@ -109,7 +109,7 @@ func TestDirectDeletionConfirmation(t *testing.T) {
 	s := sessionFor(t, g)
 	base := "/podcasts/" + publicID(id)
 	w := request(h, protectedRequest("GET", base, nil))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "Unsubscribe — keep media") || !strings.Contains(w.Body.String(), `value="retire-delete"`) || !strings.Contains(w.Body.String(), `Catalogue version 3`) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Unsubscribe — keep media") || !strings.Contains(w.Body.String(), `value="retire-delete"`) || !strings.Contains(w.Body.String(), `Catalogue version `+strconv.Itoa(catalogueVersion)) {
 		t.Fatal("active confirmation unavailable")
 	}
 	values := url.Values{"confirm": {"DELETE"}, "mode": {"retire-delete"}, "generation": {strconv.FormatUint(m.Generation, 10)}, "owned": {"2"}}
@@ -256,7 +256,10 @@ func TestDeletionJobTerminalStatus(t *testing.T) {
 	catMust(t, beginDeletion(ctx, r, id, gen, 2))
 	plan, e := loadDeletionPlan(ctx, r.catalogue, id)
 	catMust(t, e)
-	file := filepath.Join(media, plan.folder, plan.files[0].name)
+	defer plan.close()
+	var name string
+	catMust(t, plan.index.QueryRowContext(ctx, `SELECT name FROM planned ORDER BY key LIMIT 1`).Scan(&name))
+	file := filepath.Join(media, plan.folder, name)
 	b, e := os.ReadFile(file)
 	catMust(t, e)
 	b[0] ^= 1
@@ -268,9 +271,5 @@ func TestDeletionJobTerminalStatus(t *testing.T) {
 	if q := inlineReply(t, inlineGet(h, path), 200); !strings.HasPrefix(q.State, "Deletion held — 0 of 3 files removed") || q.Cancellable {
 		t.Fatal(q)
 	}
-	for _, f := range plan.files {
-		if _, e := os.Stat(filepath.Join(media, plan.folder, f.name)); e != nil {
-			t.Fatal(e)
-		}
-	}
+	catMust(t, plan.each(ctx, true, func(f deletionFile) error { _, e := os.Stat(filepath.Join(media, plan.folder, f.name)); return e }))
 }

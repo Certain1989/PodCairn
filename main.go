@@ -11,9 +11,17 @@ func main() {
 		fmt.Println("PodCairn " + podcairn.Version())
 		return
 	}
+	cfg := podcairn.LoadConfig()
+	// SQLite scratch indexes are anonymous files. The private config mount is
+	// the default writable filesystem in the read-only container.
+	if os.Getenv("SQLITE_TMPDIR") == "" {
+		if err := os.Setenv("SQLITE_TMPDIR", cfg.ConfigDir); err != nil {
+			fmt.Fprintln(os.Stderr, "cannot configure scratch storage")
+			os.Exit(1)
+		}
+	}
 	initIfEmpty := len(os.Args) == 2 && os.Args[1] == "--init-if-empty"
 	if len(os.Args) > 1 && !initIfEmpty {
-		cfg := podcairn.LoadConfig()
 		var offlineErr error
 		offline := true
 		switch {
@@ -70,7 +78,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, "password setup failed or invalid command")
 		os.Exit(1)
 	}
-	cfg := podcairn.LoadConfig()
 	run := podcairn.Run
 	if initIfEmpty {
 		run = podcairn.RunWithInitialization

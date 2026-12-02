@@ -1,0 +1,42 @@
+# Shared by the local and Actions publishers. No credentials or writes here.
+MIN_SKOPEO_VERSION=1.13.3
+
+require_skopeo() {
+    local version major minor patch floor_major floor_minor floor_patch
+    version=$(skopeo --version)
+    [[ $version =~ ^skopeo\ version\ (0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] || fail 'Unrecognized stable Skopeo version'
+    major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+    # 1.13.3 is the previously qualified feature floor, not a forever pin.
+    # Every later executable must still prove the exact digest-preserving transfer.
+    read -r floor_major floor_minor floor_patch <<< "${MIN_SKOPEO_VERSION//./ }"
+    (( major > floor_major || (major == floor_major && (minor > floor_minor || (minor == floor_minor && patch >= floor_patch))) )) || fail 'Skopeo below qualified feature floor'
+    printf 'Registry transport: %s\n' "$version"
+    sha256sum "$(command -v skopeo)"
+}
+
+verify_local_transfer() {
+    local image=$1 index=$2 work=$3 src
+    src="oci-archive:$image"
+    skopeo inspect --raw "$src" > "$work/index.json"
+    [[ sha256:$(sha256sum "$work/index.json" | cut -d ' ' -f1) == "$index" ]] || fail 'Transfer index mismatch'
+    skopeo copy --all --preserve-digests "$src" "oci:$work/layout:verified"
+    skopeo inspect --raw "oci:$work/layout:verified" > "$work/local-index.json"
+    python3 -B tools/compare-layout.py "$image" "$work/layout" "$work/local-index.json" "$index"
+}
+
+verify_anonymous_transfer() {
+    local image=$1 index=$2 target=$3 work=$4
+    skopeo inspect --raw --no-creds "$target" > "$work/published.json" || fail 'Anonymous registry inspection failed'
+    cmp "$work/index.json" "$work/published.json" || fail 'Published index differs; stop and investigate'
+    skopeo copy --all --preserve-digests --src-no-creds "$target" "oci:$work/roundtrip:verified"
+    skopeo inspect --raw "oci:$work/roundtrip:verified" > "$work/roundtrip-index.json"
+    python3 -B tools/compare-layout.py "$image" "$work/roundtrip" "$work/roundtrip-index.json" "$index"
+}
+
+require_tag_absent() {
+    local target=$1 auth=$2 work=$3
+    if skopeo inspect --raw --authfile "$auth" "$target" > "$work/existing" 2> "$work/error"; then
+        fail 'Version tag exists; no overwrite'
+    fi
+    grep -Eiq 'manifest unknown|name unknown' "$work/error" || fail 'Cannot establish tag absence'
+}

@@ -64,7 +64,7 @@ func loadTemplates() map[string]*template.Template {
 		panic(err)
 	}
 	css := template.CSS(string(oat) + "\n" + string(style))
-	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html"}
+	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html"}
 	templates := make(map[string]*template.Template)
 
 	for _, page := range pages {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 )
@@ -24,10 +25,11 @@ const (
 // Both root descriptors and their stable locks survive for the entire writer
 // lifetime. Configuration always locks before media.
 type archiveRoots struct {
-	config, media, private, staging, recovery *os.File
-	configLock, mediaLock                     *os.File
-	catalogue                                 *catalogue
-	id                                        string
+	config, media, private, staging, recovery           *os.File
+	configLock, mediaLock                               *os.File
+	catalogue                                           *catalogue
+	id                                                  string
+	rootInventoryIncomplete, stagingInventoryIncomplete atomic.Bool
 }
 
 func (r *archiveRoots) Close() error {

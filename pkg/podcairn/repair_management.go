@@ -37,7 +37,19 @@ func (s *legacyScheduler) runRepairJob(job legacyJob) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
 	defer cancel()
-	report, e := executeRepairJob(ctx, s.app, job)
+	var report repairReport
+	var e error
+	if job.kind == "repair-preview" && job.repair.source == "upstream" && s.app.Roots != nil {
+		if s.retryBlocked(job.slug, "media", s.retryNow()) {
+			e = errUpstreamDeferred
+		}
+	}
+	if e == nil {
+		report, e = executeRepairJob(ctx, s.app, job)
+	}
+	if errors.Is(e, errUpstreamDeferred) {
+		report.Status = "upstream retry deferred"
+	}
 	state := "complete"
 	if e != nil {
 		state = "failed"
@@ -250,6 +262,8 @@ func (app *App) handleRepairJobView(w http.ResponseWriter, r *http.Request, id s
 }
 
 func repairDisplayPath(ctx context.Context, c *catalogue, podcast, path string) string {
+	ctx, closeMetadata := withMetadataScope(ctx)
+	defer closeMetadata()
 	if path == "" {
 		return ""
 	}

@@ -1,0 +1,147 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+)
+
+func promotionFixture(t *testing.T) (*archiveRoots, string, string, verificationTarget, []byte) {
+	t.Helper()
+	ctx := context.Background()
+	r, config, media := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`DELETE FROM episodes; UPDATE podcasts SET filters=json_set(filters,'$.strict_metadata',json('true'))`)
+		return e
+	}))
+	raw, e := os.ReadFile("testdata/media/audio.flac")
+	catMust(t, e)
+	item := sampleItem("promotion", "Episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/audio.flac")
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(item)))
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) { return syntheticResponse(req, raw, "audio/flac"), nil }), j))
+	v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
+	catMust(t, e)
+	if !v.protected {
+		t.Fatal("strict original was not protected")
+	}
+	return r, config, media, v, raw
+}
+func TestProtectedPromotionKillHelper(t *testing.T) {
+	if os.Getenv("PODCAIRN_TEST_PROMOTION") != "1" {
+		return
+	}
+	ctx := context.Background()
+	r, e := acquireArchiveRoots(ctx, os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
+	catMust(t, e)
+	defer r.Close()
+	e = beginProtectedPromotion(ctx, r, testPodcastID, os.Getenv("PODCAIRN_TEST_ID"), func(step string) error {
+		if step == os.Getenv("PODCAIRN_TEST_STEP") {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		}
+		return nil
+	})
+	t.Fatal("kill boundary not reached", e)
+}
+func TestProtectedPromotionRecovery(t *testing.T) {
+	for _, step := range []string{"promotion-prepared", "promotion-before-rename", "promotion-renamed", "promotion-public-synced", "promotion-private-synced", "promotion-before-commit"} {
+		t.Run(step, func(t *testing.T) {
+			ctx := context.Background()
+			r, config, media, v, raw := promotionFixture(t)
+			private := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), v.name)
+			public := filepath.Join(media, v.folder, v.name)
+			before, e := os.Stat(private)
+			catMust(t, e)
+			catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, v.episode, nil))
+			catalogueCount(t, r.catalogue, "protected_promotions", 0)
+			if _, e = os.Stat(public); !os.IsNotExist(e) {
+				t.Fatal("strict original published", e)
+			}
+			catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { m.descriptiveMetadata = true; m.Paused = true; return true }))
+			catMust(t, r.Close())
+			cmd := exec.Command(os.Args[0], "-test.run=^TestProtectedPromotionKillHelper$")
+			cmd.Env = append(os.Environ(), "PODCAIRN_TEST_PROMOTION=1", "PODCAIRN_TEST_CONFIG="+config, "PODCAIRN_TEST_MEDIA="+media, "PODCAIRN_TEST_ID="+v.episode, "PODCAIRN_TEST_STEP="+step)
+			out, e := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(e, &exit) || !exit.Sys().(syscall.WaitStatus).Signaled() || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+				t.Fatalf("child not killed: %v %s", e, out)
+			}
+			for range 2 {
+				r, e = acquireArchiveRoots(ctx, config, media, false)
+				catMust(t, e)
+				catMust(t, recoverAcquisitions(ctx, r))
+				catalogueCount(t, r.catalogue, "protected_promotions", 0)
+				catalogueCount(t, r.catalogue, "protected_originals", 0)
+				if _, e = os.Stat(private); !os.IsNotExist(e) {
+					t.Fatal("private alias remains", e)
+				}
+				repairBytes(t, public, raw)
+				after, e := os.Stat(public)
+				catMust(t, e)
+				if !os.SameFile(before, after) {
+					t.Fatal("original inode replaced")
+				}
+				current, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, v.episode)
+				catMust(t, e)
+				if current.protected || current.hash != v.hash || current.name != v.name || current.origin != v.origin {
+					t.Fatal("ownership changed")
+				}
+				status, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, v.episode, maxEpisodeBytes)
+				catMust(t, e)
+				if status != "verified" {
+					t.Fatal(status)
+				}
+				catMust(t, r.Close())
+			}
+		})
+	}
+}
+func TestProtectedPromotionPausedCollisionAndRestrictedContext(t *testing.T) {
+	ctx := context.Background()
+	r, _, media, v, raw := promotionFixture(t)
+	private := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), v.name)
+	public := filepath.Join(media, v.folder, v.name)
+	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { m.descriptiveMetadata = true; m.Paused = true; return true }))
+	stop := errors.New("synthetic interruption")
+	e := beginProtectedPromotion(ctx, r, testPodcastID, v.episode, func(step string) error {
+		if step == "promotion-prepared" {
+			return stop
+		}
+		return nil
+	})
+	if !errors.Is(e, stop) {
+		t.Fatal(e)
+	}
+	catMust(t, os.WriteFile(public, []byte("unrelated"), 0640))
+	catMust(t, finishProtectedPromotion(ctx, r, v.episode, nil))
+	catalogueCount(t, r.catalogue, "protected_promotions", 0)
+	repairBytes(t, public, []byte("unrelated"))
+	repairBytes(t, private, raw)
+	catMust(t, os.Remove(public))
+	var calls int
+	s := newScheduler(ctx, &App{Roots: r, Client: fixtureHTTP(func(req *http.Request) (*http.Response, error) { calls++; return nil, errors.New("unexpected fetch") }), Heartbeat: NewPollHeartbeat()})
+	s.pollV2()
+	if calls != 0 {
+		t.Fatal("paused upstream request")
+	}
+	repairBytes(t, public, raw)
+	catalogueCount(t, r.catalogue, "protected_originals", 0)
+	// A genuine unknown historical context cannot be cleared by a successful
+	// local verification or a later ordinary scheduler pass.
+	r, _, media, v, raw = promotionFixture(t)
+	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { m.descriptiveMetadata = true; m.Paused = true; return true }))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { return restrictMediaContext(ctx, tx, testPodcastID, "interrupted-context") }))
+	catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, v.episode, nil))
+	catalogueCount(t, r.catalogue, "protected_originals", 1)
+	catalogueCount(t, r.catalogue, "protected_promotions", 0)
+	repairBytes(t, filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), v.name), raw)
+}

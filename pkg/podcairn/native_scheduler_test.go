@@ -182,17 +182,33 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 			t.Fatal("scheduler did not stop")
 		}
 	}()
-	waitFeed := func() string {
+	// This is an ordering/fairness test, not a ten-second polling SLA.
+	// Each released feed is followed by real catalogue commits, verification,
+	// media proof and possibly deletion; race-instrumented I/O can take
+	// longer than ten seconds even while those turns make progress. Keep a
+	// finite per-transition watchdog and require the same queue, cursor,
+	// deletion and media invariants at every subsequent request.
+	const turnWatchdog = 30 * time.Second
+	waitFeed := func(turn int) string {
 		t.Helper()
+		started := time.Now()
+		timer := time.NewTimer(turnWatchdog)
+		defer timer.Stop()
 		select {
 		case path := <-entered:
+			t.Logf("poll turn %d entered %s after %s", turn, path, time.Since(started))
 			return path
-		case <-time.After(10 * time.Second):
-			t.Fatal("poll did not advance")
-			return ""
+		case <-stopped:
+			t.Fatalf("scheduler stopped before poll turn %d", turn)
+		case <-timer.C:
+			probeCtx, stop := context.WithTimeout(ctx, time.Second)
+			n, err := nativeTestArchived(probeCtx, r)
+			stop()
+			t.Fatalf("poll turn %d did not advance in %s (archived=%d, catalogue error=%v, queued=%t)", turn, turnWatchdog, n, err, s.hasQueued())
 		}
+		return ""
 	}
-	seen := map[string]bool{waitFeed(): true}
+	seen := map[string]bool{waitFeed(0): true}
 	// The startup deletion pass was deliberately busy. Only continuation
 	// scheduling can finish it after the first feed is released.
 	unlock()
@@ -210,7 +226,7 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("feed did not release")
 		}
-		path := waitFeed()
+		path := waitFeed(i + 1)
 		if seen[path] {
 			t.Fatal("poll pass restarted instead of preserving cursor")
 		}
@@ -249,14 +265,19 @@ func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 	s := newScheduler(ctx, &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()})
 	p := s.startPollV2()
 	budget := p.budget
+	// The paused entry has a bounded local reconciliation turn, but may
+	// consume neither an upstream request nor the active-feed budget.
+	if done := s.stepPollV2(p); done || len(fetched) != 0 || p.budget != budget || budget.attempts != 0 || s.nativePollAfter != ids[0] {
+		t.Fatal("paused entry consumed the feed budget or skipped its cursor")
+	}
 	for i := 1; i <= 25; i++ {
 		done := s.stepPollV2(p)
 		if len(fetched) != i || p.budget != budget || budget.attempts != i || done != (i == 25) {
 			t.Fatal("poll slice lost budget, work limit or cursor")
 		}
 	}
-	if s.cursor != 26 {
-		t.Fatalf("cursor skipped or repeated entries: %d", s.cursor)
+	if s.nativePollAfter != ids[25] {
+		t.Fatal("cursor skipped or repeated entries")
 	}
 	m, e := loadCatalogueMeta(ctx, r.catalogue, ids[26])
 	catMust(t, e)
@@ -265,4 +286,119 @@ func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 	if len(fetched) != 26 || fetched[25] != m.FeedURL {
 		t.Fatal("next poll did not resume at first unvisited entry")
 	}
+}
+
+func TestPausedAndRetiredNamespaceRecovery(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		t.Run(fmt.Sprint("retired=", retired), func(t *testing.T) {
+			ctx := context.Background()
+			r, _, media := syntheticArchive(t)
+			raw := nativeIngestFixture(t, r, media, 1)
+			job, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), job))
+			catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool {
+				m.Paused, m.Retired = true, retired
+				return true
+			}))
+			g := newRSSNativeTLS(t, r)
+			g.action(t, "/distribution", "enable", "", 303)
+			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+			g.action(t, path, "enable", "", 303)
+			cred := g.action(t, path, "create", "", 200)
+			g.feed(t, testPodcastID, cred, 1)
+			var requests int
+			client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+				requests++
+				return nil, errors.New("unexpected upstream request")
+			})
+			s := newScheduler(ctx, &App{Roots: r, Client: client, Heartbeat: NewPollHeartbeat()})
+			alias := filepath.Join(media, "EXAMPLE")
+			catMust(t, os.Mkdir(alias, 0750))
+			s.pollV2()
+			code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+			if code != 401 {
+				t.Fatalf("ambiguous namespace admitted: %d", code)
+			}
+			catMust(t, os.Remove(alias))
+			s.pollV2()
+			g.feed(t, testPodcastID, cred, 1)
+			m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			if !m.Paused || m.Retired != retired || m.Invalid || requests != 0 {
+				t.Fatal("local reconciliation changed scheduling or did not recover")
+			}
+		})
+	}
+}
+
+// Real archive files and a real native poll cycle. A single deletion worker
+// must complete every bounded pass while unrelated feeds continue progressing.
+func TestNativeLargeDeletionKeepsPolling(t *testing.T) {
+	const count = 1001
+	r, media := rssScaleArchive(t, count, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { return setRetirement(m, true) }))
+	m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, beginDeletion(ctx, r, testPodcastID, m.Generation, count))
+	seed := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, nativeTestFeed(0), "application/rss+xml"), nil
+	})
+	id, e := createCatalogueSubscription(ctx, r, seed, "https://media.invalid/other-feed")
+	catMust(t, e)
+	var polls atomic.Int32
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/other-feed" {
+			polls.Add(1)
+			return syntheticResponse(req, nativeTestFeed(0), "application/rss+xml"), nil
+		}
+		return nil, errors.New("synthetic optional asset unavailable")
+	})
+	app := &App{Roots: r, DataDir: media, Client: client, Heartbeat: NewPollHeartbeat()}
+	s := newScheduler(ctx, app)
+	app.scheduler = s
+	stopped := make(chan struct{})
+	start := time.Now()
+	go func() { defer close(stopped); s.runNative(25*time.Millisecond, 20*time.Millisecond) }()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	readCtx := context.WithValue(ctx, schedulerCatalogueContext{}, true)
+	var sawPollDuringDeletion bool
+	for {
+		var pending int
+		e := r.catalogue.read(readCtx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, "SELECT count(*) FROM deletion_intents WHERE podcast_id=?", testPodcastID).Scan(&pending)
+		})
+		if e == nil && pending == 0 {
+			break
+		}
+		if e == nil && polls.Load() > 0 {
+			sawPollDuringDeletion = true
+		}
+		if e != nil && !errors.Is(e, errWriterBusy) {
+			catMust(t, e)
+		}
+		if ctx.Err() != nil {
+			t.Fatal("large approved deletion did not complete", ctx.Err())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-stopped
+	if !sawPollDuringDeletion || polls.Load() == 0 {
+		t.Fatal("unrelated polls did not progress during deletion")
+	}
+	if _, e := os.Lstat(filepath.Join(media, "Example")); !os.IsNotExist(e) {
+		t.Fatal("approved archive still present", e)
+	}
+	catalogueCount(t, r.catalogue, "deletion_files", 0)
+	catalogueCount(t, r.catalogue, "podcasts", 1)
+	if _, e := loadCatalogueMeta(context.Background(), r.catalogue, id); e != nil {
+		t.Fatal("unrelated archive affected", e)
+	}
+	t.Logf("removed all %d owned files while servicing %d unrelated feed requests in %s", count, polls.Load(), time.Since(start))
 }

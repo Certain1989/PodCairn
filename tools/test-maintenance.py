@@ -1,4 +1,6 @@
 """Offline input and issue-state tests; no live network or issue writes."""
+import datetime
+import hashlib
 import importlib.util
 import io
 import tarfile
@@ -16,9 +18,23 @@ def load(name):
 
 report = load("maintenance-report")
 incident = load("maintenance-incident")
+db_age = load("check-db-age")
 
 
 class Maintenance(unittest.TestCase):
+    def test_db_age(self):
+        now = datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.timezone.utc)
+        for age in (datetime.timedelta(0), datetime.timedelta(days=7)):
+            updated = now - age
+            self.assertEqual(db_age.require_recent({"UpdatedAt": updated.isoformat()}, "UpdatedAt", now), updated)
+        for age, message in ((datetime.timedelta(seconds=-1), "future-dated"),
+                             (datetime.timedelta(days=7, seconds=1), "older than seven days")):
+            with self.assertRaisesRegex(ValueError, message):
+                db_age.require_recent({"UpdatedAt": (now-age).isoformat()}, "UpdatedAt", now)
+        for data in ({}, {"UpdatedAt": None}, {"UpdatedAt": "not a date"}, {"UpdatedAt": "2026-12-01T12:00:00"}):
+            with self.assertRaisesRegex(ValueError, "missing or malformed"):
+                db_age.require_recent(data, "UpdatedAt", now)
+
     def test_probe(self):
         self.assertEqual(report.sqlite_version("probe: SQLite version=3.54.1 source=synthetic"), "3.54.1")
         for text in ("", "SQLite version=bad source=", "SQLite version=3.1.1 source=\nSQLite version=3.1.2 source="):
@@ -52,18 +68,97 @@ class Maintenance(unittest.TestCase):
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
             return buf.getvalue()
-        pins = {"libcrypto3": "3.5.9-r1", "libssl3": "3.5.9-r1", "zlib": "1.4-r0",
+        pins = {"libcrypto3": "3.5.9-r2", "libssl3": "3.5.9-r2", "zlib": "1.4-r0",
                 "ca-certificates": "20261020-r0", "ca-certificates-bundle": "20261020-r0"}
         dockerfile = "FROM golang:1.27.4-alpine@sha256:" + "a"*64
-        overlay = "ca_version=20261020-r0\nfor package in libcrypto3-3.5.9-r1 libssl3-3.5.9-r1 zlib-1.4-r0; do\nhttps://example.invalid/alpine/v3.24/main/"
+        overlay = "ca_version=20261020-r0\nhttps://example.invalid/alpine/v3.24/main/"
+        apk = b"synthetic APK bytes"
+        digest = hashlib.sha256(apk).hexdigest()
+        lock = "\n".join(f"{arch} {digest} {name} {value}" for arch in report.builder_pins.ARCHES
+                         for name, value in pins.items() if not name.startswith("ca-certificates"))
         with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"a"*64), patch.object(report, "fetch_bytes", return_value=archive(pins)):
-            self.assertEqual(report.builder_drift(dockerfile, overlay), [])
-        with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"b"*64), patch.object(report, "fetch_bytes", return_value=archive(dict(pins, zlib="1.4-r1"))):
-            changes = report.builder_drift(dockerfile, overlay)
+            self.assertEqual(report.builder_drift(dockerfile, overlay, lock), [])
+        with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"b"*64), patch.object(report, "fetch_bytes", side_effect=lambda url: archive(dict(pins, zlib="1.4-r1")) if url.endswith("APKINDEX.tar.gz") else apk):
+            changes = report.builder_drift(dockerfile, overlay, lock)
             self.assertEqual(len(changes), 3)
             self.assertIn("digest changed", changes[0])
         with self.assertRaises(ValueError):
             report.apk_versions(archive({"zlib": "1.4-r0"}), pins)
+        # A missing exact package does not hide the other architecture's drift.
+        unavailable = []
+        def fetch(url):
+            if "x86_64" in url:
+                raise OSError("synthetic unavailable")
+            return archive(dict(pins, zlib="1.4-r1")) if url.endswith("APKINDEX.tar.gz") else b"changed"
+        with patch.object(report.subprocess, "check_output", side_effect=OSError()), patch.object(report, "fetch_bytes", side_effect=fetch):
+            changes = report.builder_drift(dockerfile, overlay, lock, unavailable)
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(unavailable, ["Go builder manifest", "Alpine x86_64 index", "Locked Alpine APK aarch64 zlib"])
+        for bad in (lock + "\n" + lock.splitlines()[0], "\n".join(lock.splitlines()[:-1]), lock.replace(digest, "bad", 1), lock.replace("zlib 1.4-r0", "zlib 1.4-r1", 1)):
+            with self.assertRaises(ValueError):
+                report.builder_pins.parse(bad)
+
+
+    def test_inventory_classification(self):
+        unavailable = []
+        self.assertEqual(report.collect("synthetic success", lambda: [], unavailable), [])
+        self.assertEqual(report.inventory_status([], [], unavailable), 0)
+        self.assertEqual(report.inventory_status(["CVE-2099-1234"], [], []), 1)
+        self.assertEqual(report.collect("synthetic failure", lambda: (_ for _ in ()).throw(OSError()), unavailable), None)
+        self.assertEqual(report.collect("independent success", lambda: ["value"], unavailable), ["value"])
+        self.assertEqual(report.inventory_status([], [], unavailable), 1)
+
+    def test_classification_independence(self):
+        self.assertEqual(report.classifications([], [], [], ["synthetic update"]),
+                         {"advisory": "pass", "availability": "pass", "drift": "review"})
+        self.assertEqual(report.classifications(None, [], ["unavailable"], []),
+                         {"advisory": "unknown", "availability": "fail", "drift": "none"})
+        self.assertEqual(report.classifications(["CVE-2099-1234"], None, ["unavailable"], []),
+                         {"advisory": "fail", "availability": "fail", "drift": "none"})
+
+    def test_nvd_pagination(self):
+        def page(start, ident, total=2):
+            return {"totalResults": total, "startIndex": start, "vulnerabilities": [{"cve": {"id": ident}}]}
+        one, two = page(0, "CVE-2099-1234"), page(1, "CVE-2099-1235")
+        with patch.object(report, "fetch", side_effect=[one, two]):
+            self.assertEqual(report.nvd_matches("synthetic"), ["CVE-2099-1234", "CVE-2099-1235"])
+        for bad in (dict(two, startIndex=0), dict(two, totalResults=3), page(1, "CVE-2099-1234")):
+            with patch.object(report, "fetch", side_effect=[one, bad]), self.assertRaises(ValueError):
+                report.nvd_matches("synthetic")
+
+    def test_incident_categories(self):
+        run = {"id": 1, "run_attempt": 2, "head_sha": "1"*40}
+        def evidence(**results):
+            jobs = [{"name": name, "id": i, "run_id": 1, "run_attempt": 2, "head_sha": run["head_sha"],
+                     "status": "completed", "conclusion": result} for i, (name, result) in enumerate(results.items(), 1)]
+            return {"jobs": jobs, "total_count": len(jobs)}
+        weekly = evidence(**{"race-compile": "skipped", "check": "success"})
+        full = evidence(**{"race-compile": "success", "check": "failure"})
+        self.assertIsNone(incident.job_evidence(weekly, run, "validation"))
+        self.assertEqual(incident.job_evidence(weekly, run, "validation-security"), "pass")
+        self.assertEqual(incident.job_evidence(full, run, "validation"), "fail")
+        self.assertIsNone(incident.job_evidence(full, run, "validation-security"))
+        inventory = evidence(advisory="skipped", availability="failure")
+        self.assertIsNone(incident.job_evidence(inventory, run, "inventory-advisory"))
+        self.assertEqual(incident.job_evidence(inventory, run, "inventory"), "fail")
+        with self.assertRaises(ValueError):
+            incident.job_evidence(weekly, dict(run, run_attempt=3), "validation")
+
+    def test_incident_order(self):
+        run = {"id": 123, "run_attempt": 2, "run_number": 4, "event": "schedule", "head_branch": "main",
+               "path": ".github/workflows/validate.yaml", "repository": {"id": incident.REPO_ID},
+               "head_repository": {"id": incident.REPO_ID}}
+        newer = dict(run, id=124, run_number=5, status="completed", conclusion="success")
+        self.assertFalse(incident.current_evidence(run, {"total_count": 1, "workflow_runs": [newer]}, "validation", "123", "2"))
+        self.assertTrue(incident.current_evidence(run, {"total_count": 1, "workflow_runs": [newer]}, "validation", "123", "2", lambda other, key: False))
+        for other in (dict(newer, conclusion="cancelled"), dict(newer, status="in_progress"),
+                      dict(newer, run_number=3), dict(newer, event="pull_request")):
+            self.assertTrue(incident.current_evidence(run, {"total_count": 1, "workflow_runs": [other]}, "validation", "123", "2"))
+        for current, payload, attempt in ((dict(run, head_branch="other"), {"total_count": 0, "workflow_runs": []}, "2"),
+                                           (run, {"total_count": 1, "workflow_runs": []}, "2"),
+                                           (run, {"total_count": 0, "workflow_runs": []}, "1")):
+            with self.assertRaises(ValueError):
+                incident.current_evidence(current, payload, "validation", "123", attempt)
 
     def test_incident(self):
         key = "validation"
@@ -71,7 +166,7 @@ class Maintenance(unittest.TestCase):
                  "user": {"login": "github-actions[bot]"}}
         self.assertEqual(incident.plan([], key, "fail"), ("create", None))
         self.assertEqual(incident.plan([], key, "pass"), ("none", None))
-        self.assertEqual(incident.plan([issue], key, "fail"), ("keep", 17))
+        self.assertEqual(incident.plan([issue], key, "fail"), ("update", 17))
         self.assertEqual(incident.plan([issue], key, "pass"), ("close", 17))
         self.assertEqual(incident.plan([dict(issue, user={"login": "someone"})], key, "pass"), ("none", None))
         with self.assertRaises(ValueError):

@@ -2,31 +2,59 @@
 
 ## Routine maintenance
 
-Dependabot proposes Go application/probe module, Docker and GitHub Actions
-updates. Review dependency graphs and both module locks together when changing
-SQLite or its generated libc. Keep Go's exact patch synchronized across the
+Dependabot proposes Go application module, Docker and GitHub Actions updates.
+The isolated native probes use the application module lock, not a second graph.
+Review the graph when changing SQLite or its generated libc. Keep Go's exact patch synchronized across the
 builder, validation and development tools; review Alpine builder package pins,
-CA bundle, BuildKit, scanners and vendored UI assets. Check upstream Podstash
+CA bundle, BuildKit, Skopeo, scanners and vendored UI assets. The tracked
+`tools/builder-apks.lock` contains the exact signed Alpine overlay package versions
+and architecture-specific SHA-256 digests. The build downloads and verifies only
+those files, installs them offline and refuses any other package changes. BusyBox
+can update its builder account database; the runtime copies a snapshot of the original pinned
+base account file, and OCI inspection continues to check the exact passwd and
+CA bundle hashes. Review
+new versions and signatures before updating both architecture records. The
+maintenance inventory distinguishes newer packages from unavailable or changed
+locked APKs. Check upstream Podstash
 for independently applicable fixes without importing incompatible code or
 changing archive scope. Review these items monthly and address urgent reachable
-vulnerabilities promptly. Weekly Validate runs already check Go advisories,
-native builds, race tests, runtime/builder images and exact binary scans; do not
-replace a failed scan with an advisory-only report.
+vulnerabilities promptly. Weekly scheduled Validate runs check Go advisories, native probes, runtime/builder
+images and exact binary scans. Full functional, decoder, browser, race, filesystem
+and archive-scale validation runs monthly and on exact source changes (deep only
+on main or full canonical dispatch). Weekly security-only runs cannot authorize
+a release. The mandatory `source-security` job runs independently of the
+media-dependent `source-check` job; full qualification requires both.
+Test-only signed Ubuntu package retrieval has bounded retries and a separate
+installation budget for functional and deep validation; test timeouts and
+required tools are unchanged. The
+immutable multiarch candidate proves the actual distributed static builds, rather
+than separately compiled host binaries. Do not
+replace a failed scan with an advisory-only report. Go scanner jobs retrieve
+and validate the authoritative bulk vulnerability database independently, use
+an immutable local snapshot for their scans, and record its SHA-256, retrieval
+and scan completion times, and advisory modification timestamp. An unchanged
+Go advisory modification timestamp is not stale evidence. Missing, invalid or
+unsuccessful scans fail qualification; release evidence expires seven days after
+retrieval or scanning. Trivy uses a freshly retrieved schema-2 database from
+its documented mirror. The receipt binds the database and metadata hashes before
+and after scanning, refresh and download timestamps, and both report hashes;
+its seven-day content age policy remains in effect.
 
 The weekly **Dependency maintenance inventory** workflow measures the embedded
-SQLite version using the native probe, compares application/probe module pins,
+SQLite version using the native probe, reports the shared application/probe module pins,
 queries NVD for that exact version and compares fixes in SQLite's own advisory
 table. It compares supported Go patches, Oat, BuildKit, Trivy and govulncheck
 against tracked pins, the current Go builder tag against its pinned multiarch
 digest, and both Alpine architectures' overlay and CA package versions against
-the official repository indexes. A possible SQLite CVE, dependency drift or
+the official repository indexes. Routine version drift is reported for review; a possible SQLite CVE or
 incomplete query fails the monitor; a CPE match is a triage signal, not proof
 of reachable impact, and no matches are not proof of safety. The maintainer
 reviews upstream Podstash changes monthly using the reported head, and checks
 actual builder SBOM and CA digest whenever the base is updated. The inventory
-does not automatically modify dependency pins. Scheduled failures
-and recovery update one bot-owned incident per check, without copying logs into
-issues. Dependabot proposal volume is capped per ecosystem.
+does not automatically modify dependency pins. Scheduled failures and recovery update distinct bot-owned incidents for full
+qualification, weekly security qualification, advisory triage and incomplete
+monitoring. Unknown advisory results never close a prior finding; newer completed
+evidence must concern the same check. No logs are copied into issues. Dependabot proposal volume is capped per ecosystem.
 
 A dependency update is not accepted until the complete candidate passes its
 required checks. Do not automatically merge or float dependency versions.
@@ -46,7 +74,11 @@ schema version is independent.
 Integrate it only after successful validation. Create the explicit version tag
 at the approved integrated revision, not at an unrelated or dirty checkout.
 The OCI index, archive checksum, successful Validate run and attempt must identify
-the same candidate. A successful main push does not itself authorize publication.
+the same candidate. A release requires a coherent completed attempt, including
+archive-scale stress. A partial retry can diagnose or repair a failed job but
+is not release evidence if jobs or artifacts come from different attempts.
+Dispatch Validate on exact main for a new nonpublishing qualification instead
+of making a dummy source commit; the dispatch requires the exact current revision. A successful main push does not itself authorize publication.
 
 Use immutable version tags and digest-pinned deployments. Never republish or
 replace an existing release tag. Keep the validated original OCI archive and
@@ -57,13 +89,17 @@ and recorded digest. No mutable `latest` alias is assumed.
 
 The existing interactive `tools/publish-oci.sh` remains available for explicit
 owner-controlled recovery and manual release, as described in Development.
-Use qualified Skopeo 1.13.3 for the current candidate; a version change requires
-requalification. Manual publication requires both scan receipts and both SBOM
-bundles from the approved run and independently verifies anonymous registry
+Use a stable distribution Skopeo package at least 1.13.3. CI verifies the installed runner distribution package or resolves and installs
+the exact signed Ubuntu package candidate if absent, recording its version and
+executable hash. Each invocation must pass full local digest-preserving transfer, regardless
+of version. Manual publication requires the authenticated owner and exact successful canonical
+main run/attempt, retrieves the approved archive and receipts/SBOM bundles through
+the same preflight as Actions, and independently verifies anonymous registry
 access and every OCI blob. Do not run a manual publisher concurrently with an
 automated release.
 If a transfer partially succeeds or a tag is occupied, stop and verify the
-remote index and blobs; do not delete, overwrite or blindly retry the tag.
+remote index and blobs with the read-only `verify-published` mode described in
+Development; do not delete, overwrite or blindly retry the tag.
 
 ### Automated publication
 
@@ -80,5 +116,9 @@ local transfer, refuses existing tags, publishes with the ephemeral token and
 checks the remote image anonymously before creating a draft GitHub release.
 The draft retains both platform runtime and builder SBOMs, their exact binding
 records, and scan receipts; builder SBOMs describe separately scanned builders.
-The release is not automatically made public. If any step after upload fails,
+The AMD64 builder fingerprint from the actual candidate solve is compared against
+the separately scanned native AMD64 toolchain/OS inputs (installed package
+inventory, executable and library bytes, compiler tree, symlinks, CA and account
+files). ARM64 independently qualifies the alternate native build environment,
+not the actual AMD64 cross-build. The release is not automatically made public. If any step after upload fails,
 inspect the existing tag and recover manually; do not rerun the dispatch blindly.

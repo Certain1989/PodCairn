@@ -18,8 +18,12 @@ import (
 // it. The only network observations are synthetic, scoped fixture responses.
 func upstreamRepairFixture(t *testing.T) (*archiveRoots, Config, string, string, []byte, []byte, RSSItem) {
 	t.Helper()
+	return upstreamRepairFixtureVersion(t, catalogueVersion)
+}
+func upstreamRepairFixtureVersion(t *testing.T, version int) (*archiveRoots, Config, string, string, []byte, []byte, RSSItem) {
+	t.Helper()
 	ctx := context.Background()
-	r, config, media := syntheticArchive(t)
+	r, config, media := syntheticArchiveVersion(t, version)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
@@ -248,7 +252,7 @@ func TestUpstreamPreviewInterruption(t *testing.T) {
 				repairAbsent(t, path)
 				catalogueCount(t, reopened.catalogue, "repair_history", 0)
 				switch step {
-				case "after-preview-intent", "after-repair-raw-removal-decision", "before-raw-unlink", "after-raw-unlink", "after-raw-dir-sync", "before-raw-clear-commit":
+				case "after-preview-intent", "after-raw-record-commit", "after-raw-stream", "before-tag-readback", "after-repair-raw-removal-decision", "before-raw-unlink", "after-raw-unlink", "after-raw-dir-sync", "before-raw-clear-commit":
 					catalogueCount(t, reopened.catalogue, "intents", 0)
 					entries, e := os.ReadDir(filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging))
 					catMust(t, e)
@@ -317,4 +321,51 @@ func TestCopiedReplacementRetainsDamagedOriginal(t *testing.T) {
 			repairBytes(t, filepath.Join(cfg.MediaDir, stage), old)
 		})
 	}
+}
+
+// Older normalized archives retain exact reconstruction, while explicit
+// replacement approval records the unchanged publisher original as baseline.
+func TestLegacyNormalizedRepairOriginalReplacement(t *testing.T) {
+	ctx := context.Background()
+	r, cfg, id, path, raw, normalized, item := upstreamRepairFixtureVersion(t, 3)
+	if bytes.Equal(raw, normalized) {
+		t.Fatal("legacy fixture not normalized")
+	}
+	catMust(t, r.Close())
+	r, _, e := openStartupArchive(ctx, cfg, false, false)
+	catMust(t, e)
+	defer r.Close()
+	p, e := previewRepair(ctx, r, testPodcastID, id, "", "missing-exact", "upstream", localRepairAuthority(), repairFixtureClient(t, item.Enclosure.URL, raw), qualifiedRepairExchange, nil)
+	catMust(t, e)
+	if p.Mode != "missing-exact" || p.Candidate != catalogueDigest(normalized) {
+		t.Fatal("legacy exact reconstruction failed", p.Mode)
+	}
+	catMust(t, confirmExactRepair(ctx, r, testPodcastID, id, p.Transaction, p.Token, p.Mode, qualifiedRepairExchange, nil))
+	repairBytes(t, path, normalized)
+	catMust(t, os.Remove(path))
+	changed := append([]byte(nil), raw...)
+	changed[len(changed)-1] ^= 1
+	p, e = previewRepair(ctx, r, testPodcastID, id, "", "missing-exact", "upstream", localRepairAuthority(), repairFixtureClient(t, item.Enclosure.URL, changed), qualifiedRepairExchange, nil)
+	catMust(t, e)
+	if p.Mode != "missing-replacement" || p.Candidate != catalogueDigest(changed) {
+		t.Fatal("replacement not original", p.Mode)
+	}
+	if e = confirmExactRepair(ctx, r, testPodcastID, id, p.Transaction, p.Token, "missing-exact", qualifiedRepairExchange, nil); e == nil {
+		t.Fatal("replacement accepted as exact")
+	}
+	catMust(t, confirmExactRepair(ctx, r, testPodcastID, id, p.Transaction, p.Token, p.Mode, qualifiedRepairExchange, nil))
+	repairBytes(t, path, changed)
+	v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, id)
+	catMust(t, e)
+	if v.hash != catalogueDigest(changed) {
+		t.Fatal("new digest")
+	}
+	catMust(t, os.Remove(path))
+	p, e = previewRepair(ctx, r, testPodcastID, id, "", "missing-exact", "upstream", localRepairAuthority(), repairFixtureClient(t, item.Enclosure.URL, changed), qualifiedRepairExchange, nil)
+	catMust(t, e)
+	if p.Mode != "missing-exact" {
+		t.Fatal("new original not exact")
+	}
+	catMust(t, confirmExactRepair(ctx, r, testPodcastID, id, p.Transaction, p.Token, p.Mode, qualifiedRepairExchange, nil))
+	repairBytes(t, path, changed)
 }

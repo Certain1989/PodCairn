@@ -1,0 +1,202 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+const maxCompanionVerificationRows = 16
+
+// Verify retained bytes independently of audio, including material without an
+// archived episode. Existing digests are never changed by an observation.
+func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string, remaining int64) (string, int64, error) {
+	unlock, ok := tryLockPodcast(podcast)
+	if !ok {
+		return "", 0, errWriterBusy
+	}
+	defer unlock()
+	if r.catalogue.version >= 8 {
+		v, e := companionClaim(ctx, r.catalogue, podcast, asset)
+		if e == nil {
+			return verifyCompanionFile(ctx, r, v, remaining)
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return "", 0, e
+		}
+	}
+	var body []byte
+	var hash string
+	var size int64
+	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT CASE WHEN length(body)<=? THEN body END,sha256,length(body) FROM companion_assets WHERE asset_id=? AND podcast_id=? AND state='retained'`, remaining, asset, podcast).Scan(&body, &hash, &size)
+	})
+	if e != nil {
+		return "", 0, e
+	}
+	if size > remaining {
+		return "", 0, errVerificationDeferred
+	}
+	if size < 0 || size > maxCompanionBytes || int64(len(body)) != size {
+		return "", 0, errCatalogue
+	}
+	observed := catalogueDigest(body)
+	if ctx.Err() != nil {
+		return "", size, ctx.Err()
+	}
+	status := "verified"
+	if observed != hash {
+		status = "mismatch"
+	}
+	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		// The WHERE clause also guards against an unexpected concurrent change
+		// between the copied BLOB and the result transaction.
+		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verifications(asset_id,baseline_sha256,observed_sha256,status,checked_at) SELECT asset_id,sha256,?,?,? FROM companion_assets WHERE asset_id=? AND podcast_id=? AND state='retained' AND sha256=? AND body=? ON CONFLICT(asset_id) DO UPDATE SET baseline_sha256=excluded.baseline_sha256,observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, observed, status, time.Now().UTC().Format(time.RFC3339Nano), asset, podcast, hash, body))
+	})
+	return status, size, e
+}
+
+type companionVerificationRow struct{ podcast, asset string }
+
+func companionVerificationRows(ctx context.Context, c *catalogue, podcast, episode string, olderThan time.Time) ([]companionVerificationRow, error) {
+	if c.version < 5 {
+		return nil, nil
+	}
+	var rows []companionVerificationRow
+	e := c.read(ctx, func(q *sql.Conn) error {
+		rs, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id FROM companion_assets a LEFT JOIN `+companionVerificationSource(c.version)+` v ON v.asset_id=a.asset_id WHERE a.state='retained' AND (?='' OR a.podcast_id=?) AND (?='' OR a.episode_id=?) AND (?='' OR v.checked_at IS NULL OR julianday(v.checked_at)<julianday(?)) ORDER BY v.checked_at IS NOT NULL,v.checked_at,a.asset_id LIMIT ?`, podcast, podcast, episode, episode, verificationCutoff(olderThan), verificationCutoff(olderThan), maxCompanionVerificationRows+1)
+		if e != nil {
+			return e
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var v companionVerificationRow
+			if e = rs.Scan(&v.podcast, &v.asset); e != nil {
+				return e
+			}
+			rows = append(rows, v)
+		}
+		return rs.Err()
+	})
+	return rows, e
+}
+func verificationCutoff(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// A bounded oldest-first pass. Use the same byte budget as audio verification;
+// an incomplete pass never marks unchecked assets as verified.
+func verifyCompanionPass(ctx context.Context, r *archiveRoots, rows []companionVerificationRow, remaining int64, yield func() bool) (observed, damaged int, consumed int64, partial bool, err error) {
+	partial = len(rows) > maxCompanionVerificationRows
+	for _, v := range rows[:min(len(rows), maxCompanionVerificationRows)] {
+		if yield != nil && yield() {
+			return observed, damaged, consumed, true, nil
+		}
+		status, n, e := verifyCompanion(ctx, r, v.podcast, v.asset, remaining-consumed)
+		consumed += n
+		if errors.Is(e, errVerificationDeferred) {
+			return observed, damaged, consumed, true, nil
+		}
+		if e != nil {
+			return observed, damaged, consumed, true, e
+		}
+		observed++
+		if status != "verified" {
+			damaged++
+		}
+	}
+	return
+}
+
+// A manual archive verification selects audio and companions from one oldest-
+// first queue. This keeps both kinds progressing within the same byte and row
+// budgets, including when a single large audio file needs an isolated pass.
+func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episode string) (verificationReport, error) {
+	report := verificationReport{Status: "complete"}
+	if episode != "" && !validRootBinding(episode) {
+		return report, errSettings
+	}
+	type work struct{ kind, id string }
+	var rows []work
+	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=? AND phase='archived' AND (?='' OR episode_id=?) UNION ALL SELECT 'companion',a.asset_id,v.checked_at FROM companion_assets a LEFT JOIN `+companionVerificationSource(r.catalogue.version)+` v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained' AND (?='' OR a.episode_id=?)) ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?`, podcast, episode, episode, podcast, episode, episode, maxVerificationRows+1)
+		if e != nil {
+			return e
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var v work
+			if e = rs.Scan(&v.kind, &v.id); e != nil {
+				return e
+			}
+			rows = append(rows, v)
+		}
+		return rs.Err()
+	})
+	if e != nil {
+		return report, e
+	}
+	if len(rows) == 0 && episode != "" {
+		return report, sql.ErrNoRows
+	}
+	if len(rows) > maxVerificationRows {
+		report.Status = "partial"
+	}
+	audioStatus := ""
+	for i, v := range rows[:min(len(rows), maxVerificationRows)] {
+		remaining := verificationPassBytes - report.Bytes
+		var status string
+		var n int64
+		var e error
+		if v.kind == "audio" {
+			status, n, e = verifyCatalogueEpisode(ctx, r, podcast, v.id, remaining)
+			if errors.Is(e, errVerificationDeferred) && report.Bytes == 0 {
+				status, n, e = verifyCatalogueEpisode(ctx, r, podcast, v.id, maxEpisodeBytes)
+			}
+			if e == nil {
+				report.Observed++
+				audioStatus = status
+			}
+		} else {
+			status, n, e = verifyCompanion(ctx, r, podcast, v.id, remaining)
+			if e == nil {
+				report.CompanionsObserved++
+				if status != "verified" {
+					report.CompanionsDamaged++
+				}
+			}
+		}
+		report.Bytes += n
+		if errors.Is(e, errVerificationDeferred) {
+			report.Status = "partial"
+			break
+		}
+		if e != nil {
+			report.Status = "incomplete"
+			return report, e
+		}
+		if report.Bytes >= verificationPassBytes && i+1 < len(rows) {
+			report.Status = "partial"
+			break
+		}
+	}
+	if report.Status == "complete" {
+		if report.CompanionsDamaged > 0 {
+			report.Status = "degraded"
+		} else if episode != "" && audioStatus != "" {
+			report.Status = audioStatus
+		}
+	}
+	return report, nil
+}
+
+func companionVerificationSource(version int) string {
+	if version >= 8 {
+		return "companion_all_verifications"
+	}
+	return "companion_verifications"
+}

@@ -19,7 +19,7 @@ class Evidence(unittest.TestCase):
             for arch in s.ARCHES:
                 item = dict(architecture=arch, revision="5"*40, index="sha256:"+"6"*64,
                             archive_sha256="7"*64, run_id="123", run_attempt="1",
-                            image_scanner="v0.76.2", binary_sha256="3"*64)
+                            image_scanner="v0.76.2", binary_sha256="3"*64, candidate_builder="b"*64, native_builder="b"*64, builder_config="sha256:"+"8"*64)
                 (d / f"{arch}.json").write_text(json.dumps(item))
                 for kind in s.KINDS:
                     data = {"bomFormat": "CycloneDX", "specVersion": "1.6", "metadata": {"component": {"name": kind}},
@@ -33,7 +33,7 @@ class Evidence(unittest.TestCase):
                     self.assertEqual((d/name).read_bytes(), (d/"out"/name).read_bytes())
             path = d / "arm64-sboms.json"
             original = path.read_bytes()
-            for key, value in (("run_attempt", "2"), ("manifest", "sha256:"+"9"*64), ("receipt_sha256", "0"*64), ("sboms", {})):
+            for key, value in (("run_attempt", "2"), ("manifest", "sha256:"+"9"*64), ("receipt_sha256", "0"*64), ("builder_config", "sha256:"+"9"*64), ("sboms", {})):
                 bundle = json.loads(original)
                 bundle[key] = value
                 path.write_text(json.dumps(bundle))

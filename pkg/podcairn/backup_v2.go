@@ -6,11 +6,11 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -128,48 +128,46 @@ func mountPhysicalPath(id uint64, path string) (string, error) {
 	}
 	return "", errUnsafePath
 }
-func readBackup(ctx context.Context, d *os.File) (backupManifest, error) {
-	var m backupManifest
-	raw, e := privateInput(d, backupManifestName, 2*maxInventoryManifest)
+func readBackup(ctx context.Context, d *os.File) (m backupManifest, result error) {
+	m, digest, e := readBackupManifest(ctx, d)
 	if e != nil {
 		return m, e
 	}
-	if json.Unmarshal(raw, &m) != nil || m.Version != 1 || !filepath.IsAbs(m.ConfigRoot) || filepath.Clean(m.ConfigRoot) != m.ConfigRoot || m.Kind != "v2" || !validRootBinding(m.ArchiveID) {
-		return m, errCatalogue
-	}
-	names := []string{"config", "media"}
-	if len(m.Trees) != len(names) {
-		return m, errCatalogue
-	}
-	for _, name := range names {
-		want, ok := m.Trees[name]
-		if !ok {
-			return m, errCatalogue
+	defer func() {
+		if result != nil {
+			m.close()
 		}
+	}()
+	for _, name := range []string{"config", "media"} {
 		child, e := openChildDir(d, name)
 		if e != nil {
 			return m, e
 		}
 		got, e := inventoryTree(ctx, child)
 		child.Close()
-		if e != nil || !samePortableInventory(want, got) {
+		if e != nil {
+			return m, e
+		}
+		same := samePortableInventory(ctx, m.Trees[name], got)
+		got.close()
+		if !same {
 			return m, errCatalogue
 		}
 	}
+	again, e := currentManifestDigest(ctx, d)
+	if e != nil || again != digest {
+		return m, errCatalogue
+	}
 	return m, nil
 }
-
-// Reserve conservatively for allocated file blocks, directories, metadata,
-// and bounded export. Count aliases as full copies (overestimates space).
 func inventoryReservation(inv treeInventory) (int64, error) {
 	var total int64 = 64 << 20
-	for _, v := range inv.Entries {
-		if v.Size < 0 || v.Size > maxInventoryBytes || total > maxInventoryBytes-v.Size-8192 {
-			return 0, errBudget
-		}
-		total += v.Size + 8192
-	}
-	return total, nil
+	e := inv.each(context.Background(), false, func(v inventoryEntry) error {
+		var e error
+		total, e = checkedArchiveBytes(total, v.Size, 8192)
+		return e
+	})
+	return total, e
 }
 
 type backupContextReader struct {
@@ -203,12 +201,13 @@ func verifyLogicalEvidence(ctx context.Context, d *os.File, expected string) (in
 		return 0, errUnsafePath
 	}
 	st, e := f.Stat()
-	if e != nil || st.Size() <= 0 || st.Size() > maxInventoryBytes {
+	if e != nil || st.Size() <= 0 {
 		return 0, errBudget
 	}
 	h := sha256.New()
-	n, e := io.Copy(h, io.LimitReader(backupContextReader{ctx, f}, maxInventoryBytes+1))
-	if e != nil || ctx.Err() != nil || n != st.Size() || fmt.Sprintf("%x", h.Sum(nil)) != expected {
+	n, e := io.Copy(h, backupContextReader{ctx, io.NewSectionReader(f, 0, st.Size())})
+	after, statErr := f.Stat()
+	if e != nil || statErr != nil || after.Size() != st.Size() || after.ModTime() != st.ModTime() || ctx.Err() != nil || n != st.Size() || fmt.Sprintf("%x", h.Sum(nil)) != expected {
 		return 0, errCatalogue
 	}
 	return n, nil
@@ -393,6 +392,7 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 		return errOccupied
 	}
 	m := backupManifest{Version: 1, Kind: "v2", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
+	defer m.close()
 	if _, e = readArchiveConfig(r, cfg); e != nil {
 		return e
 	}
@@ -411,7 +411,7 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	}
 	// Measure exact export length before opening any destination file. Locks
 	// prevent a writer from changing the catalogue or either inventory.
-	count := &boundedCounter{limit: maxInventoryBytes}
+	count := &boundedCounter{limit: math.MaxInt64}
 	h := sha256.New()
 	if e = exportLogical(ctx, r.catalogue, io.MultiWriter(count, h)); e != nil {
 		return e
@@ -424,6 +424,9 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 		}
 		m.Trees[name] = inv
 	}
+	if e = verifyCompanionInventory(ctx, r.catalogue, m.Trees["media"]); e != nil {
+		return e
+	}
 	a, e := inventoryReservation(m.Trees["config"])
 	if e != nil {
 		return e
@@ -432,11 +435,15 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	if e != nil {
 		return e
 	}
-	manifestBytes, e := json.Marshal(m)
-	if e != nil || len(manifestBytes)+1 > 2*maxInventoryManifest {
-		return errBudget
+	manifestCount := &boundedCounter{limit: math.MaxInt64}
+	if e = writeBackupManifest(ctx, manifestCount, m); e != nil {
+		return e
 	}
-	release, e := reserveSharedDisk(d, a+b+count.n+int64(len(manifestBytes))+8192)
+	need, e := checkedArchiveBytes(a, b, count.n, manifestCount.n, 8192)
+	if e != nil {
+		return e
+	}
+	release, e := reserveSharedDisk(d, need)
 	if e != nil {
 		return e
 	}
@@ -463,8 +470,11 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 		if e == nil {
 			var got treeInventory
 			got, e = inventoryTree(ctx, child)
-			if e == nil && !samePortableInventory(inv, got) {
-				e = errCatalogue
+			if e == nil {
+				if !samePortableInventory(ctx, inv, got) {
+					e = errCatalogue
+				}
+				got.close()
 			}
 		}
 		ce := child.Close()
@@ -477,7 +487,7 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 		return e
 	}
 
-	return privateOutput(d, backupManifestName, func(w io.Writer) error { _, e := w.Write(append(manifestBytes, '\n')); return e })
+	return privateOutput(d, backupManifestName, func(w io.Writer) error { return writeBackupManifest(ctx, w, m) })
 }
 
 // Admission covers the entire restore before either target is modified.
@@ -486,17 +496,13 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 // new database by max_page_count and allow a full journal plus growth room.
 func restoreSpaceBudget(m backupManifest, logicalBytes int64, logical bool) (config, media, rebuildLimit int64, err error) {
 	inv := m.Trees["config"]
-	var dbSize int64
-	for _, entry := range inv.Entries {
-		if entry.Path == catalogueName && entry.Kind == "file" {
-			dbSize = entry.Size
-		}
-	}
-	if dbSize <= 0 || dbSize > maxInventoryBytes || logicalBytes <= 0 || logicalBytes > maxInventoryBytes {
+	entry, ok, e := inv.entry(context.Background(), catalogueName)
+	if e != nil || !ok || entry.Kind != "file" || entry.Size <= 0 || logicalBytes <= 0 {
 		return 0, 0, 0, errBudget
 	}
+	dbSize := entry.Size
 	if logical {
-		inv.Entries = slices.DeleteFunc(slices.Clone(inv.Entries), func(v inventoryEntry) bool { return v.Path == catalogueName })
+		inv = inv.without(catalogueName)
 	}
 	config, err = inventoryReservation(inv)
 	if err != nil {
@@ -507,15 +513,15 @@ func restoreSpaceBudget(m backupManifest, logicalBytes int64, logical bool) (con
 		return
 	}
 	if logical {
-		rebuildLimit = 4*logicalBytes + (64 << 20)
-		if rebuildLimit > maxInventoryBytes {
-			return 0, 0, 0, errBudget
+		rebuildLimit, err = checkedArchiveBytes(logicalBytes, logicalBytes, logicalBytes, logicalBytes, 64<<20)
+		if err != nil {
+			return 0, 0, 0, err
 		}
 		// At peak a rebuilt DB and its full DELETE journal coexist. The
 		// catalogue writer reserves the journal separately after copy release.
-		config += 2*rebuildLimit + (64 << 20)
+		config, err = checkedArchiveBytes(config, rebuildLimit, rebuildLimit, 64<<20)
 	} else {
-		config += dbSize + (64 << 20)
+		config, err = checkedArchiveBytes(config, dbSize, 64<<20)
 	}
 	return
 }
@@ -541,6 +547,7 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	if e != nil {
 		return e
 	}
+	defer m.close()
 	if !emptyDir(r.config) || !emptyDir(r.media) {
 		return errOccupied
 	}
@@ -588,12 +595,16 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			return e
 		}
 		inv, e := inventoryTree(ctx, src)
+		if e == nil && !samePortableInventory(ctx, m.Trees[name], inv) {
+			e = errCatalogue
+		}
 		if logical && name == "config" {
-			inv.Entries = slices.DeleteFunc(inv.Entries, func(v inventoryEntry) bool { return v.Path == catalogueName })
+			inv = inv.without(catalogueName)
 		}
 		if e == nil {
 			e = copyInventoryTree(ctx, src, root, inv, map[string]bool{archiveLock: true, archivePrivate: true, archivePrivate + "/" + archiveLock: true})
 		}
+		inv.close()
 		src.Close()
 		if e != nil {
 			return e
@@ -603,18 +614,15 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			return e
 		}
 		if name == "config" {
-			for i, v := range got.Entries {
-				if v.Path == restoreMarker {
-					got.Entries = append(got.Entries[:i], got.Entries[i+1:]...)
-					break
-				}
-			}
+			got = got.without(restoreMarker)
 		}
 		want := m.Trees[name]
 		if logical && name == "config" {
-			want.Entries = slices.DeleteFunc(slices.Clone(want.Entries), func(v inventoryEntry) bool { return v.Path == catalogueName })
+			want = want.without(catalogueName)
 		}
-		if !samePortableInventory(want, got) {
+		same := samePortableInventory(ctx, want, got)
+		got.close()
+		if !same {
 			return errCatalogue
 		}
 		if e = tripAcquisition(fault, "restore-copy-"+name); e != nil {
@@ -675,26 +683,41 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	if e = r.catalogue.fullIntegrity(ctx); e != nil {
 		return e
 	}
+	if e = verifyCompanionInventory(ctx, r.catalogue, m.Trees["media"]); e != nil {
+		return e
+	}
 	h := sha256.New()
 	if e = exportLogical(ctx, r.catalogue, h); e != nil || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
 		return errCatalogue
 	}
-	f, e := openRegularAt(d, logicalExportName, unix.O_RDONLY, 0)
-	if e != nil {
-		return e
-	}
-	h.Reset()
-	_, e = io.Copy(h, io.LimitReader(backupContextReader{ctx, f}, maxInventoryBytes+1))
-	ce := f.Close()
-	if e != nil || ce != nil || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
+	verifiedSize, e := verifyLogicalEvidence(ctx, d, m.LogicalSHA256)
+	if e != nil || verifiedSize != logicalBytes {
 		return errCatalogue
 	}
+
 	// Physical identities cannot survive a copied restore. Keep all original
 	// intents and claims, but require explicit reconciliation before mutation.
 	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, `UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
-		if e == nil && r.catalogue.version == 3 {
-			_, e = tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
+		if e := sealInterruptedMediaProtection(ctx, tx, true); e != nil {
+			return e
+		}
+		_, e := tx.ExecContext(ctx, `UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
+		if e == nil && r.catalogue.version >= 4 {
+			// A copied physical identity cannot be revalidated as an ordinary
+			// operational hold, even if it was already held before backup.
+			_, e = tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
+		} else if e == nil && r.catalogue.version == 3 {
+			e = restrictRestoredV3Deletions(ctx, tx, r.id)
+		}
+		if e == nil && r.catalogue.version >= 4 {
+			_, e = tx.ExecContext(ctx, `UPDATE artwork_intents SET restored=1;UPDATE protected_promotions SET restored=1;DELETE FROM rss_grants;DELETE FROM rss_podcasts;DELETE FROM rss_global`)
+		}
+		if e == nil && r.catalogue.version >= 8 {
+			_, e = tx.ExecContext(ctx, `UPDATE companion_file_intents SET restored=1`)
+		}
+		if e == nil && r.catalogue.version >= 9 {
+			// A copied archive never inherits a pending approval token.
+			_, e = tx.ExecContext(ctx, `DELETE FROM companion_blob_repair_previews; UPDATE companion_file_repairs SET restored=1`)
 		}
 		return e
 	}); e != nil {
@@ -724,6 +747,40 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	}
 	return r.config.Sync()
 }
+
+// The released v3 trigger freezes even an operational hold. While the
+// restored archive is still marked pending and both roots exclusively locked,
+// strengthen copied deletion holds in the same transaction that restores the
+// exact trigger. No physical approval, phase, digest or name changes. The
+// original schema is checked before and after the transaction-local change.
+func restrictRestoredV3Deletions(ctx context.Context, tx *sql.Tx, id string) error {
+	var alreadyHeld bool
+	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deletion_intents WHERE held_reason IS NOT NULL AND held_reason!='restored-identity-unverified')`).Scan(&alreadyHeld); e != nil {
+		return e
+	}
+	if !alreadyHeld {
+		_, e := tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
+		return e
+	}
+	if e := validateCatalogueQuery(ctx, tx, id, false, false); e != nil {
+		return e
+	}
+	var trigger string
+	if e := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='immutable_deletion_intent'`).Scan(&trigger); e != nil {
+		return e
+	}
+	if _, e := tx.ExecContext(ctx, `DROP TRIGGER immutable_deletion_intent`); e != nil {
+		return e
+	}
+	if _, e := tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`); e != nil {
+		return e
+	}
+	if _, e := tx.ExecContext(ctx, trigger); e != nil {
+		return e
+	}
+	return validateCatalogueQuery(ctx, tx, id, false, false)
+}
+
 func BackupArchive(cfg Config, dir string) error {
 	return backupArchive(context.Background(), cfg, dir, true)
 }

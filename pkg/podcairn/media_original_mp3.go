@@ -1,0 +1,258 @@
+package podcairn
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"os"
+	"strings"
+)
+
+// Inspect the original MP3 rather than synthesize a replacement tag. Unknown
+// frame payloads are not suitable for public delivery merely because an ID3
+// reader can skip them. A protected retention pass can keep the intact tag.
+func inspectOriginalMP3(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) error {
+	return inspectOriginalMPEG(ctx, f, size, meta, 3)
+}
+
+func inspectOriginalMPEG(ctx context.Context, f *os.File, size int64, meta *PodcastMeta, layer int) error {
+	return inspectID3WrappedAudio(ctx, f, size, meta, func(ctx context.Context, f *os.File, start, end int64, offsets map[uint32]bool) (uint64, error) {
+		return scanMPEGAudio(ctx, f, start, end, offsets, layer)
+	})
+}
+
+// The ID3 structure and chapter graph are independent of the framed audio
+// codec. Qualify metadata and the complete framed stream together.
+func inspectID3WrappedAudio(ctx context.Context, f *os.File, size int64, meta *PodcastMeta, scan func(context.Context, *os.File, int64, int64, map[uint32]bool) (uint64, error)) error {
+	start, end, frames, err := inspectMP3Tag(f, size)
+	if err != nil {
+		return err
+	}
+	p := originalID3{metadata: passthroughMetadata{ctx: ctx, meta: meta}, parser: id3Inspector{frames: len(frames)}}
+	var chapters []id3Chapter
+	ids := map[string]int{}
+	offsets := map[uint32]bool{}
+	for _, frame := range frames {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if frame.id != "CHAP" && frame.id != "CTOC" {
+			if e := p.frame(frame); e != nil {
+				return e
+			}
+			continue
+		}
+		if len(chapters) >= maxID3Chapters || frame.opaque && !meta.retentionOnly {
+			return errMediaHeld
+		}
+		c := id3Chapter{kind: frame.id}
+		var rest []byte
+		c.id, rest, err = id3Element(frame.data)
+		if err != nil || !p.metadata.text(c.id) {
+			return errMediaHeld
+		}
+		if _, ok := ids[c.id]; ok {
+			return errMediaHeld
+		}
+		ids[c.id] = len(chapters)
+		if c.kind == "CHAP" {
+			if len(rest) < 16 {
+				return errMediaHeld
+			}
+			for i := range 2 {
+				c.times[i] = binary.BigEndian.Uint32(rest[4*i:])
+				c.offsets[i] = binary.BigEndian.Uint32(rest[8+4*i:])
+				if c.offsets[i] != unknownChapterOffset {
+					offsets[c.offsets[i]] = false
+				}
+			}
+			if c.times[0] >= c.times[1] || c.times[1] == unknownChapterOffset {
+				return errMediaHeld
+			}
+			rest = rest[16:]
+		} else {
+			if len(rest) < 2 || rest[0]&0xfc != 0 || rest[1] == 0 {
+				return errMediaHeld
+			}
+			c.flags = rest[0]
+			n := int(rest[1])
+			rest = rest[2:]
+			seen := map[string]bool{}
+			for range n {
+				var child string
+				child, rest, err = id3Element(rest)
+				if err != nil || seen[child] || !p.metadata.text(child) {
+					return errMediaHeld
+				}
+				seen[child] = true
+				c.children = append(c.children, child)
+			}
+		}
+		sub, e := p.parser.parse(rest, frame.version, false, false)
+		if e != nil {
+			return e
+		}
+		for _, s := range sub {
+			if s.id == "CHAP" || s.id == "CTOC" {
+				return errMediaHeld
+			}
+			if e = p.frame(s); e != nil {
+				return e
+			}
+		}
+		chapters = append(chapters, c)
+	}
+	duration, e := scan(ctx, f, start, end, offsets)
+	if e != nil {
+		return e
+	}
+	if e = validateChapterGraph(chapters, ids, duration); e != nil {
+		return e
+	}
+	// Offsets are hints from publishers. If not on a frame boundary, the
+	// original still has valid audio and timings, but do not qualify it for
+	// public distribution until that metadata can be safely handled.
+	if !meta.retentionOnly {
+		for _, valid := range offsets {
+			if !valid {
+				return errMediaHeld
+			}
+		}
+	}
+	if end != size && !meta.retentionOnly {
+		var tag [128]byte
+		if _, e = f.ReadAt(tag[:], end); e != nil {
+			return errBodyRead
+		}
+		for _, field := range [][]byte{tag[3:33], tag[33:63], tag[63:93], tag[93:97], tag[97:127]} {
+			// ID3v1.1 uses the final two comment bytes for a numeric track.
+			if len(field) == 30 && &field[0] == &tag[97] && field[28] == 0 {
+				field = field[:28]
+			}
+			s, _, e := id3String(0, bytes.TrimRight(field, "\x00 "), false)
+			if e != nil || !p.metadata.notes(s) {
+				return errMediaHeld
+			}
+		}
+	}
+	return ctx.Err()
+}
+
+type originalID3 struct {
+	metadata passthroughMetadata
+	parser   id3Inspector
+}
+
+// A second UTF-16 field may use the byte order declared by the first one.
+func id3FollowingString(enc byte, first, rest []byte) (string, error) {
+	if enc == 1 && len(rest) > 0 && (len(rest) < 2 || !(rest[0] == 0xfe && rest[1] == 0xff || rest[0] == 0xff && rest[1] == 0xfe)) {
+		if len(first) < 2 {
+			return "", errMediaHeld
+		}
+		rest = append(append([]byte{}, first[:2]...), rest...)
+	}
+	// Publishers commonly terminate the last text field as well.
+	if enc == 1 || enc == 2 {
+		for len(rest) >= 2 && rest[len(rest)-1] == 0 && rest[len(rest)-2] == 0 {
+			rest = rest[:len(rest)-2]
+		}
+	} else {
+		rest = bytes.TrimRight(rest, "\x00")
+	}
+	s, _, e := id3String(enc, rest, false)
+	return s, e
+}
+
+func (p *originalID3) frame(f inspectedID3Frame) error {
+	if p.metadata.ctx.Err() != nil {
+		return p.metadata.ctx.Err()
+	}
+	if f.opaque && !p.metadata.meta.retentionOnly {
+		return errMediaHeld
+	}
+	switch f.id {
+	case "APIC", "PIC":
+		if len(f.data) < 6 {
+			return errMediaHeld
+		}
+		enc, rest := f.data[0], f.data[1:]
+		var mime string
+		if f.id == "PIC" {
+			switch string(rest[:3]) {
+			case "PNG":
+				mime = "image/png"
+			case "JPG":
+				mime = "image/jpeg"
+			default:
+				return errMediaHeld
+			}
+			rest = rest[3:]
+		} else {
+			at := bytes.IndexByte(rest, 0)
+			if at < 1 || at > 32 {
+				return errMediaHeld
+			}
+			mime = strings.ToLower(string(rest[:at]))
+			rest = rest[at+1:]
+		}
+		if len(rest) < 2 || rest[0] > 20 {
+			return errMediaHeld
+		}
+		desc, img, e := id3String(enc, rest[1:], true)
+		if e != nil || !p.metadata.notes(desc) {
+			return errMediaHeld
+		}
+		return p.metadata.picture(mime, img, 0, 0)
+	case "COMM", "COM", "USLT", "ULT":
+		if len(f.data) < 5 {
+			return errMediaHeld
+		}
+		for _, b := range f.data[1:4] {
+			if b < 'a' || b > 'z' {
+				return errMediaHeld
+			}
+		}
+		desc, rest, e := id3String(f.data[0], f.data[4:], true)
+		if e != nil || !p.metadata.notes(desc) {
+			return errMediaHeld
+		}
+		s, e := id3FollowingString(f.data[0], f.data[4:], rest)
+		if e != nil || !p.metadata.notes(s) {
+			return errMediaHeld
+		}
+		return nil
+	case "TXXX", "TXX", "WXXX", "WXX":
+		desc, rest, e := id3String(f.data[0], f.data[1:], true)
+		if e != nil || !p.metadata.notes(desc) {
+			return errMediaHeld
+		}
+		enc := f.data[0]
+		if f.id[0] == 'W' {
+			enc = 0
+		}
+		s, e := id3FollowingString(enc, f.data[1:], rest)
+		if e != nil || !p.metadata.notes(s) {
+			return errMediaHeld
+		}
+		return nil
+	}
+	if f.id[0] == 'T' {
+		s, e := id3FollowingString(f.data[0], f.data[1:], f.data[1:])
+		if e != nil || !p.metadata.notes(s) {
+			return errMediaHeld
+		}
+		return nil
+	}
+	if f.id[0] == 'W' {
+		s, e := id3FollowingString(0, f.data, f.data)
+		if e != nil || !p.metadata.notes(s) {
+			return errMediaHeld
+		}
+		return nil
+	}
+	// Uninterpreted metadata is retained only inside the protected archive.
+	if p.metadata.meta.retentionOnly {
+		return nil
+	}
+	return errMediaHeld
+}

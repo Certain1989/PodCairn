@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 )
 
@@ -16,10 +17,44 @@ import (
 var logicalTablesV2 = []string{"archive", "podcasts", "folder_claims", "folder_aliases", "episodes", "path_claims", "path_aliases", "observations", "accepted_items", "private_locators", "intents", "repair_history", "staging_holds"}
 
 func catalogueLogicalTables(version int) []string {
-	if version == 3 {
-		return append(append([]string{}, logicalTablesV2...), "artwork_evidence", "deletion_intents", "deletion_files")
+	tables := append([]string{}, logicalTablesV2...)
+	if version >= 3 {
+		tables = append(tables, "artwork_evidence", "deletion_intents", "deletion_files")
 	}
-	return logicalTablesV2
+	if version >= 4 {
+		tables = append(tables, "artwork_intents", "protected_originals", "protected_promotions", "protected_deletion_dirs", "companion_assets", "companion_limits", "companion_scans", "audio_alternates", "archived_alternate_sources", "repair_alternate_sources", "rss_global", "rss_podcasts", "rss_grants", "media_context_restrictions", "requalification_retry", "upstream_retry", "identity_overflow", "locator_revalidations", "feed_capacity_limits", "capacity_revalidations")
+	}
+	if version >= 5 {
+		tables = append(tables, "companion_verifications", "companion_verification_schedule")
+	}
+	if version >= 6 {
+		tables = append(tables, "companion_declarations", "companion_versions")
+	}
+	if version >= 7 {
+		tables = append(tables, "companion_overflow")
+	}
+	if version >= 8 {
+		tables = append(tables, "companion_files", "companion_file_intents", "companion_file_observations")
+	}
+	if version >= 9 {
+		tables = append(tables, "companion_blob_repair_previews", "companion_blob_repair_history", "companion_file_repairs", "companion_file_repair_history")
+	}
+	if version >= 10 {
+		tables = append(tables, "wavpack_correction_bindings", "wavpack_base_proofs", "wavpack_correction_proofs")
+	}
+	if version >= 11 {
+		tables = append(tables, "companion_representation_mimes", "companion_intent_mimes")
+	}
+	if version >= 12 {
+		tables = append(tables, "companion_clone_rebindings")
+	}
+	if version >= 15 {
+		tables = append(tables, "companion_caption_declarations")
+	}
+	if version >= 16 {
+		tables = append(tables, "show_artwork_roles")
+	}
+	return tables
 }
 
 type logicalRecord struct {
@@ -54,7 +89,6 @@ func logicalColumns(ctx context.Context, q catalogueQuery, table string) ([]logi
 	return cols, rows.Err()
 }
 
-const maxLogicalRows int64 = 2000000
 const maxLogicalRecord = 16 << 20
 
 func exportLogical(ctx context.Context, c *catalogue, w io.Writer) error {
@@ -74,11 +108,20 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 	if e = enc.Encode(logicalRecord{Kind: "header", Version: version, Schema: schema}); e != nil {
 		return e
 	}
+	count, e := exportLogicalRows(ctx, conn, w, logicalTables)
+	if e != nil {
+		return e
+	}
+	return enc.Encode(logicalRecord{Kind: "end", Count: count})
+}
+
+// The row stream is also used to prove migration preserves every preexisting row.
+func exportLogicalRows(ctx context.Context, conn catalogueQuery, w io.Writer, tables []string) (int64, error) {
 	var count int64
-	for _, table := range logicalTables {
+	for _, table := range tables {
 		cols, e := logicalColumns(ctx, conn, table)
 		if e != nil {
-			return e
+			return 0, e
 		}
 		names := make([]string, len(cols))
 		for i, col := range cols {
@@ -86,12 +129,12 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 		}
 		rows, e := conn.QueryContext(ctx, "SELECT "+strings.Join(names, ",")+" FROM "+table+" ORDER BY "+strings.Join(names, ","))
 		if e != nil {
-			return e
+			return 0, e
 		}
 		for rows.Next() {
-			if ctx.Err() != nil || count >= maxLogicalRows {
+			if ctx.Err() != nil || count == math.MaxInt64 {
 				rows.Close()
-				return errBudget
+				return 0, errBudget
 			}
 			count++
 			values := make([]any, len(cols))
@@ -101,37 +144,37 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 			}
 			if e = rows.Scan(ptrs...); e != nil {
 				rows.Close()
-				return e
+				return 0, e
 			}
 			rec := logicalRecord{Kind: "row", Table: table, Values: make([]json.RawMessage, len(cols))}
 			for i, v := range values {
 				raw, e := json.Marshal(v)
 				if e != nil {
 					rows.Close()
-					return e
+					return 0, e
 				}
 				rec.Values[i] = raw
 			}
 			raw, e := json.Marshal(rec)
 			if e != nil || len(raw) > maxLogicalRecord {
 				rows.Close()
-				return errBudget
+				return 0, errBudget
 			}
 			if _, e = w.Write(append(raw, '\n')); e != nil {
 				rows.Close()
-				return e
+				return 0, e
 			}
 		}
 		e = rows.Err()
 		ce := rows.Close()
 		if e != nil {
-			return e
+			return 0, e
 		}
 		if ce != nil {
-			return ce
+			return 0, ce
 		}
 	}
-	return enc.Encode(logicalRecord{Kind: "end", Count: count})
+	return count, nil
 }
 
 // Only a new pending catalogue may receive an import. The restore caller
@@ -202,7 +245,7 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 				}
 				break
 			}
-			if rec.Kind != "row" || count >= maxLogicalRows || ctx.Err() != nil {
+			if rec.Kind != "row" || count == math.MaxInt64 || ctx.Err() != nil {
 				return errCatalogue
 			}
 			count++

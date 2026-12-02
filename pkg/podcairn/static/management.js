@@ -266,3 +266,29 @@
     if (details) details.open = true;
   }
 })();
+
+/* Copy only after an explicit user action. The displayed value remains
+ * selectable even with no JS, an unavailable API, or denied permission. */
+(() => {
+  'use strict';
+  for (const button of document.querySelectorAll('[data-copy-value]')) {
+    const field = button.closest('.copy-field');
+    const value = field?.querySelector('code');
+    if (!value) continue;
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') continue;
+    button.hidden = false;
+    const status = document.createElement('p');
+    status.className = 'copy-status form-hint';
+    status.setAttribute('role', 'status');
+    field.append(status);
+    button.addEventListener('click', async () => {
+      status.textContent = '';
+      try {
+        await navigator.clipboard.writeText(value.textContent);
+        status.textContent = 'Copied.';
+      } catch {
+        status.textContent = 'Copy unavailable. Select the displayed value and copy it manually.';
+      }
+    });
+  }
+})();
