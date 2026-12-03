@@ -76,10 +76,11 @@ func inspectWave64(ctx context.Context, f *os.File, size int64, m *PodcastMeta) 
 			if w.block == 0 || gotData {
 				return errMediaHeld
 			}
-			if e := w.checkBlocks(ctx, f, pos, n); e != nil {
+			var e error
+			capacity, e = w.checkAudio(ctx, f, pos, n)
+			if e != nil {
 				return e
 			}
-			capacity = uint64(n) / w.block * w.samples
 			gotData = true
 		case "fact" + wave64Suffix:
 			if gotFact || n != 8 {

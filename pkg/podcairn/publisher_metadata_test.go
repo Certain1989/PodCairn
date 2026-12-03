@@ -63,6 +63,27 @@ func TestRSSPublisherMetadataSemanticProjection(t *testing.T) {
 			t.Fatalf("unsafe or unqualified field: %s", bad)
 		}
 	}
+	inspection, e := readEpisodeInspection(ctx, r.catalogue, testPodcastID, j.id, "")
+	catMust(t, e)
+	var projected string
+	for _, a := range inspection.Materials {
+		if a.Role == "metadata" {
+			projected = a.Note
+			if !strings.Contains(a.NoteState, "Qualified metadata fields") {
+				t.Fatal("metadata not marked as projection")
+			}
+		}
+	}
+	for _, want := range []string{"dc:creator: Example Creator", "itunes:duration: 00:09:10"} {
+		if !strings.Contains(projected, want) {
+			t.Fatalf("missing inspection field %q", want)
+		}
+	}
+	for _, bad := range []string{"syntheticprivatevalue", "Private verification challenge", "https://", "urn:synthetic:extension"} {
+		if strings.Contains(projected, bad) {
+			t.Fatalf("unqualified inspection field %q", bad)
+		}
+	}
 	// The private source is not an asset endpoint for raw publisher XML/JSON.
 	code, _, _ = g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+showID, cred, nil, nil)
 	if code != 404 {

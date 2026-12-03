@@ -116,9 +116,15 @@ local transfer, refuses existing tags, publishes with the ephemeral token and
 checks the remote image anonymously before creating a draft GitHub release.
 The draft retains both platform runtime and builder SBOMs, their exact binding
 records, and scan receipts; builder SBOMs describe separately scanned builders.
-The AMD64 builder fingerprint from the actual candidate solve is compared against
-the separately scanned native AMD64 toolchain/OS inputs (installed package
-inventory, executable and library bytes, compiler tree, symlinks, CA and account
-files). ARM64 independently qualifies the alternate native build environment,
-not the actual AMD64 cross-build. The release is not automatically made public. If any step after upload fails,
+Each platform builder fingerprint from the actual native candidate solve is
+compared against the separately scanned native toolchain/OS inputs (installed
+package inventory, executable and library bytes, compiler tree, symlinks, CA and
+account files). The candidate merges exact verified native OCI outputs without
+rebuilding the executables. Native decoder component notices, corresponding
+source and vulnerability coverage must be verified before decoder-bearing
+artifact admission; the initial integration explicitly blocks distribution
+until those requirements are satisfied. Scheduled maintenance monitors FFmpeg
+release and NVD inventory and decoder builder package version drift; these
+are triage signals rather than complete runtime vulnerability evidence.
+The release is not automatically made public. If any step after upload fails,
 inspect the existing tag and recover manually; do not rerun the dispatch blindly.

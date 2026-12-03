@@ -251,8 +251,9 @@ reconstructed, including when a refresh saves observations but fails to save
 metadata. Existing paths and bytes remain unchanged.
 Uncertain names and interrupted publications are held rather than adopted or
 redownloaded; no archive deletion. A pending publication commits its stable claim and exact prepared inode and digest before linking. A durable cleanup intent survives interruption. Do not remove the marker or reservation to force a retry;
-retain the affected archive for investigation. Portable-name aliases are held. New media is restricted to the structurally qualified profiles below. Structural plausibility
-is not audio decode or provenance verification. Every acquired episode has a
+retain the affected archive for investigation. Portable-name aliases are held. New media is restricted to the structurally qualified profiles below.
+Ordinary publication additionally requires successful confined audio decoding.
+Neither structural inspection nor decoding establishes provenance. Every acquired episode has a
 final digest baseline; known metadata risks remain held rather than silently
 exposed.
 
@@ -340,14 +341,14 @@ of an older normalized baseline, not ordinary acquisition.
 | Format | Inspected variants |
 | --- | --- |
 | MPEG audio | MPEG Layer I/II/III with bounded ID3v2.2/2.3/2.4, chapters and TOCs |
-| Audio-only MP4 | AAC/ALAC and supported MPEG-1/2 Layer III sample entries, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata; 3GP/3G2 AAC and single-channel AMR/AMR-WB samples in ordinary and self-contained fragmented files |
+| Audio-only MP4 | AAC/ALAC/Opus/FLAC and supported MPEG-1/2 Layer III sample entries, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata; 3GP/3G2 AAC and single-channel AMR/AMR-WB samples in ordinary and self-contained fragmented files |
 | FLAC | Native FLAC, Vorbis comments, pictures and bounded CUESHEET |
 | Ogg | Vorbis/Opus/FLAC, Speex narrowband/wideband/ultrawideband and mono/stereo framing, supported multichannel mappings and sequential same-codec chains |
-| WAV | RIFF, RF64/BW64 PCM, IEEE float, G.711 and IMA/MS ADPCM; Wave64 PCM and float |
+| WAV | RIFF, RF64/BW64 PCM, IEEE float, MPEG Layer III, G.711 and IMA/MS ADPCM; Wave64 PCM and float |
 | Raw AAC | ADTS frames, including bounded ID3 prefix and metadata; single-program/single-layer LOAS/LATM AAC with supported version-0 configuration |
 | Raw AMR / AMR-WB | Single-channel file storage frames, including ordinary speech modes |
 | AIFF / AIFC | Bounded PCM, float and companded audio representations |
-| CAF | Bounded constant-packet PCM, float, companded audio and IMA4 ADPCM with checked packet headers; ALAC with consistent magic cookie and complete variable-packet accounting |
+| CAF | Bounded constant-packet PCM, float, companded audio and IMA4 ADPCM with complete packet extents; ALAC with consistent magic cookie and complete variable-packet accounting |
 | AU | Fixed-width PCM, float and G.711 |
 | TTA | Unencrypted TTA1, seek-table and frame CRCs |
 | Audio-only ASF / WMA | Single-stream WMA1/WMA2, fixed-size packets, bounded ordinary metadata, complete media-object extents; no encrypted streams, video or unqualified ASF extensions |
@@ -358,7 +359,8 @@ Ordinary inspected embedded JPEG/PNG artwork and publisher notes remain in
 original media, including independently tested ID3v2.3/v2.4 chapter-local
 pictures and comments. Bounded opaque metadata, including other picture representations
 and long notes, can be retained without being qualified for delivery. Where audio
-structure is qualified but metadata cannot be safely exposed, the original is retained once under `.podcairn-private/owned-<id>`;
+structure is qualified but decoding is unsuccessful or indeterminate, or
+metadata cannot be safely exposed, the original is retained once under `.podcairn-private/owned-<id>`;
 its catalogue identity, digest, verification, exact repair and approved deletion
 remain available. Management displays the initial qualification reason, without
 source values. Protected files are not advertised by private RSS and must
@@ -375,9 +377,16 @@ failed structural qualification, not diagnosed as corruption. Diagnostics distin
 codec configuration, publisher metadata, embedded artwork, disclosure, and
 inspection limits where the failure is established at that boundary. Some
 malformed or unsupported structures still share the general qualification hold;
-none of those diagnostics include source metadata values. Structural inspection is not full codec decoding. Video,
-encryption, external media references and malformed or truncated audio remain
-outside this path. FFmpeg and FFprobe are test tools, not runtime dependencies.
+none of those diagnostics include source metadata values. Structural inspection and actual decoding establish different properties.
+The separately invoked, confined FFmpeg CLI checks the completed local audio
+bytes before ordinary acquisition, upstream repair or protected-original
+promotion. It discards decoded samples and never creates a derivative.
+The independent container and metadata inspectors still prove completeness,
+chapter relationships, and disclosure qualification; a successful decoder exit
+alone does not authorize distribution. Decoder failure or unavailability never
+qualifies an ordinary publication. Video, encryption and external media
+references remain outside the supported archive profile. FFprobe and the full
+independent FFmpeg test installation are not runtime dependencies.
 
 Publisher-declared WavPack correction material (`audio/x-wavpack-correction`)
 is a private companion, not playable alternate audio. An explicit supporting
@@ -664,7 +673,7 @@ remaining SQLite journal. Use normal writer startup for reconciliation.
 The built-in optional scheduled pass is disabled by default; set `VERIFY_INTERVAL`
 to at least `24h` when initializing/configuring the stopped archive. It runs after
 acquisition, uses a durable catalogue cursor and interval, and is limited to
-1 GiB, 64 episode observations and 10 minutes (or the remaining poll window).
+1 GiB, 64 combined audio and companion observations and 10 minutes (or the remaining poll window).
 A supported file larger than 1 GiB receives an isolated pass of up to 2 GiB,
 with the same time and stable-read limits; a partially used pass defers it to
 the next pass instead of skipping it indefinitely. A manual podcast pass uses
@@ -673,7 +682,13 @@ A manual single episode check can read up to 2 GiB in 10 minutes. Cancelled or i
 never create a verified observation. Use the authenticated Verify buttons and
 job status/cancel links, or the offline `verify` management action with an
 opaque archive ID and optional episode ID from `show`. A partial pass is not
-an archive-wide health certificate. Media and source locators are not exposed.
+an archive-wide health certificate. A completed pass can report degraded health;
+its result distinguishes coverage from observed audio and companion outcomes.
+At a 24-hour interval, seven-day freshness permits at most 448 scheduled
+observations in seven days, often fewer because of byte and time limits or
+acquisition activity. Larger archives cannot rely on scheduled verification alone
+to keep every object fresh; use manual passes as needed and expect truthful stale
+status. Media and source locators are not exposed.
 
 The catalogue schema is checked against the exact embedded schema at open and
 restore. Provision only a fresh archive for this schema; earlier incompatible

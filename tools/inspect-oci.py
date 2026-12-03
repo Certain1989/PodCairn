@@ -10,13 +10,14 @@ import argparse
 import zlib
 import hashlib
 import io
+import importlib.util
 import json
 import re
 import tarfile
 from pathlib import Path
 
-LIMIT = 64 * 1024 * 1024
-MEMBERS = 64
+LIMIT = 128 * 1024 * 1024
+MEMBERS = 96
 INDEX = "application/vnd.oci.image.index.v1+json"
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 CONFIG = "application/vnd.oci.image.config.v1+json"
@@ -30,19 +31,35 @@ HISTORY = [
     "COPY /tmp/podcairn-runtime-passwd /etc/passwd # buildkit",
     "COPY /podcairn /podcairn # buildkit",
     "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/ # buildkit",
+    "COPY /decoder/podcairn-ffmpeg /podcairn-ffmpeg # buildkit",
+    "COPY /decoder/notices /licenses/ffmpeg/ # buildkit",
     "USER nobody",
     "ENV CONFIG_DIR=/config MEDIA_DIR=/media",
     "EXPOSE 8080/tcp",
     'ENTRYPOINT ["/podcairn"]',
 ]
+NOTICE_HASHES = {
+    "COPYING.LGPLv2.1": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30",
+    "COPYING.LGPLv3": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
+    "LICENSE.md": "e6dc72d5665a1ebd6dcc841de59278dad4ca77ecc47b03f1064a55c3e9ea8bb8",
+    "CREDITS": "28ecc96d495fa5ad48c76739a8f8d2c8980548d7a171585a6eb3f27a9ac8e4a2",
+}
 FILES = {
     "podcairn",
+    "podcairn-ffmpeg",
+    "licenses/ffmpeg/PodCairn-MIT",
     "etc/passwd",
     "etc/ssl/certs/ca-certificates.crt",
     "licenses/LICENSE",
     "licenses/THIRD_PARTY_NOTICES.md",
 }
-DIRS = {"etc", "etc/ssl", "etc/ssl/certs", "licenses"}
+FILES |= {"licenses/ffmpeg/" + name for name in NOTICE_HASHES}
+DIRS = {"etc", "etc/ssl", "etc/ssl/certs", "licenses", "licenses/ffmpeg"}
+
+# Reuse the native export ELF validator instead of a weaker duplicate.
+_decoder_spec = importlib.util.spec_from_file_location("decoder_verify", Path(__file__).with_name("decoder") / "verify-artifacts.py")
+_decoder = importlib.util.module_from_spec(_decoder_spec)
+_decoder_spec.loader.exec_module(_decoder)
 
 
 def require(ok, message):
@@ -139,7 +156,7 @@ def provenance(stmt, subject, arch, revision, origin):
             "buildDefinition": {
                 "buildType": "https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md",
                 "resolvedDependencies": [{
-                    "uri": "pkg:docker/golang@1.27.4-alpine?digest=sha256:" + BASE + "&platform=linux%2Famd64",
+                    "uri": "pkg:docker/golang@1.27.4-alpine?digest=sha256:" + BASE + "&platform=linux%2F" + arch,
                     "digest": {"sha256": BASE},
                 }],
                 "externalParameters": {
@@ -150,7 +167,7 @@ def provenance(stmt, subject, arch, revision, origin):
                                          "request": {"args": {"vcs:" + k: v for k, v in vcs.items()}}},
                                 "compatibilityVersion": 30},
                 },
-                "internalParameters": {"builderPlatform": "linux/amd64",
+                "internalParameters": {"builderPlatform": "linux/" + arch,
                                        "dockerfileVersion": "1.29.0",
                                        "targetPlatform": "linux/" + arch},
             },
@@ -187,13 +204,13 @@ def runtime_config(config, arch, revision, version):
     keys(config["rootfs"], "type diff_ids")
     require(config["rootfs"]["type"] == "layers"
             and type(config["rootfs"]["diff_ids"]) is list
-            and len(config["rootfs"]["diff_ids"]) == 4, "unexpected rootfs")
+            and len(config["rootfs"]["diff_ids"]) == 6, "unexpected rootfs")
     require(type(config["history"]) is list and len(config["history"]) == len(HISTORY),
             "unexpected image history")
     for i, (item, command) in enumerate(zip(config["history"], HISTORY, strict=True)):
         expected = {"created": timestamp(item["created"]), "created_by": command,
                     "comment": "buildkit.dockerfile.v0"}
-        if i >= 4:
+        if i >= 6:
             expected["empty_layer"] = True
         require(json.dumps(item, sort_keys=True) == json.dumps(expected, sort_keys=True),
                 "unexpected history metadata")
@@ -250,7 +267,7 @@ def put(tar, name, data):
     tar.addfile(entry, io.BytesIO(data))
 
 
-def inspect(archive, expected, revision, source, arch=None, output=None, *, origin):
+def inspect(archive, expected, revision, source, arch=None, output=None, *, origin, native=None, evidence=None, layout=None):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", expected), "invalid index digest")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid source revision")
     version = (source / "pkg/podcairn/VERSION").read_text(encoding="ascii")
@@ -305,7 +322,9 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
     raw = blob(outer)
     index = decode(raw)
     index_shape(index)
-    require(len(index["manifests"]) == 4, "expected two images and two attestations")
+    platforms = {native} if native else {"amd64", "arm64"}
+    require(platforms <= {"amd64", "arm64"}, "unexpected native platform")
+    require(len(index["manifests"]) == 2 * len(platforms), "unexpected image and attestation inventory")
     if "blobs/sha256/" + expected[7:] in entries:
         require(entries["blobs/sha256/" + expected[7:]] == raw, "duplicate index mismatch")
         seen.add("blobs/sha256/" + expected[7:])
@@ -323,7 +342,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         if plat == {"architecture": "unknown", "os": "unknown"}:
             continue
         descriptor(desc, MANIFEST, "platform")
-        require(plat["os"] == "linux" and platform_arch in {"amd64", "arm64"} and platform_arch not in images,
+        require(plat["os"] == "linux" and platform_arch in platforms and platform_arch not in images,
                 "invalid or duplicate image platform")
         a = platform_arch
         manifest = decode(blob(desc))
@@ -355,12 +374,20 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
                         continue
                     require(member.isfile() and name in FILES and name not in files,
                             "unexpected runtime file")
-                    member_metadata(member, 0o755 if name == "podcairn" else 0o644)
+                    member_metadata(member, 0o755 if name in {"podcairn", "podcairn-ffmpeg"} else 0o644)
                     files[name] = fs.extractfile(member).read()
         require(set(files) == FILES, "runtime file inventory mismatch")
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
             require(files["licenses/" + name] == (source / name).read_bytes(),
                     "notice mismatch")
+        require(files["licenses/ffmpeg/PodCairn-MIT"] == (source / "LICENSE").read_bytes(), "decoder integration licence mismatch")
+        for name, pin in NOTICE_HASHES.items():
+            require(digest(files["licenses/ffmpeg/" + name]) == "sha256:" + pin, "decoder notice mismatch")
+        _decoder.static_elf(files["podcairn-ffmpeg"], a)
+        decoder_hash = digest(files["podcairn-ffmpeg"])
+        if evidence is not None:
+            evidence[a] = {"decoder": decoder_hash, "manifest": desc["digest"], "config": manifest["config"]["digest"]}
+        print(a, "decoder", decoder_hash)
         require(files["podcairn"].startswith(b"\x7fELF"), "not an ELF binary")
         machine = int.from_bytes(files["podcairn"][18:20], "little")
         require(machine == {"amd64": 62, "arm64": 183}[a], "ELF architecture mismatch")
@@ -372,7 +399,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         print(a, "rootfs", sorted(files))
         images[a] = (desc["digest"], manifest["config"]["digest"], config_raw, layers)
 
-    require(set(images) == {"amd64", "arm64"}, "both architectures required")
+    require(set(images) == platforms, "required architecture inventory mismatch")
     for desc in index["manifests"]:
         if desc["platform"] != {"architecture": "unknown", "os": "unknown"}:
             continue
@@ -398,6 +425,8 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         attestations[subject] = True
     require(set(attestations) == {v[0] for v in images.values()}, "missing provenance")
     require(seen == {n for n in entries if n.startswith("blobs/")}, "unreferenced OCI blobs")
+    if layout is not None:
+        layout.update(entries=entries, outer=outer, descriptors=index["manifests"])
     print("verified image index", expected, "revision", revision)
     if output:
         _, config_digest, config_raw, layers = images[arch]
@@ -422,12 +451,14 @@ def main():
     p.add_argument("--source", type=Path, default=Path("."))
     p.add_argument("--origin", required=True)
     p.add_argument("--arch", choices=["amd64", "arm64"])
+    p.add_argument("--native", choices=["amd64", "arm64"], help="verify a single native producer archive, not a release candidate")
     p.add_argument("--docker-tar", type=Path)
     a = p.parse_args()
     require(bool(a.arch) == bool(a.docker_tar), "arch and docker-tar must be paired")
     require(re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.origin),
             "expected public HTTPS origin without credentials")
-    inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar, origin=a.origin)
+    require(not a.native or not a.arch or a.native == a.arch, "native load architecture mismatch")
+    inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar, origin=a.origin, native=a.native)
 
 
 if __name__ == "__main__":

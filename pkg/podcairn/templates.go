@@ -75,7 +75,7 @@ func embeddedPageStyles() template.CSS {
 func loadTemplates(oidcMode ...bool) map[string]*template.Template {
 	css := embeddedPageStyles()
 	oidcEnabled := len(oidcMode) > 0 && oidcMode[0]
-	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "episode.html", "explorer.html", "problems.html", "storage.html", "activity.html", "labels.html", "bulk.html"}
+	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "episode.html", "explorer.html", "problems.html", "problem_detail.html", "storage.html", "activity.html", "labels.html", "bulk.html"}
 	templates := make(map[string]*template.Template)
 
 	for _, page := range pages {

@@ -538,7 +538,7 @@ func projectLargeHTML(ctx context.Context, v companionFilePresentation, dst io.W
 					return errMediaHeld
 				}
 				tag := strings.ToLower(t.Name.Local)
-				if hidden == 0 && publisherExcludedElement(tag) {
+				if hidden == 0 && publisherHiddenElement(t) {
 					hidden = depth
 				}
 				if hidden == 0 && publisherBlockElement(tag) {

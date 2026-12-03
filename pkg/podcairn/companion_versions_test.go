@@ -139,11 +139,16 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	inspection, e := readEpisodeInspection(ctx, r.catalogue, testPodcastID, j.id, "")
 	catMust(t, e)
 	versions := map[string]string{}
+	selection := map[string]string{}
 	for _, asset := range inspection.Materials {
 		versions[asset.ID] = asset.Version
+		selection[asset.ID] = asset.Selection
 	}
 	if versions[first] != "Historical version" || versions[second] != "Current declaration or untracked retained asset" || !strings.Contains(inspection.RSSState, "eligible") {
 		t.Fatal("inspection lost version or eligibility evidence", versions, inspection.RSSState)
+	}
+	if !inspection.HasGrant || !strings.Contains(selection[second], "Selected catalogue candidate") || !strings.Contains(selection[first], "Not a primary catalogue candidate") {
+		t.Fatal("inspection lost selection evidence", selection)
 	}
 	for _, v := range []struct {
 		id   string
@@ -209,6 +214,11 @@ func TestCompanionVersionRefresh(t *testing.T) {
 		t.Fatal(st)
 	}
 	assertRSS(first)
+	inspection, e = readEpisodeInspection(ctx, r.catalogue, testPodcastID, j.id, "", second)
+	catMust(t, e)
+	if len(inspection.Materials) != 1 || !strings.Contains(inspection.Materials[0].Distribution, "prevents qualification") || inspection.Materials[0].Selection != "" {
+		t.Fatal("damaged asset represented as selected", inspection.Materials)
+	}
 	code, _, got := g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+first, cred, nil, nil)
 	if code != 200 || !bytes.Equal(got, firstBody) {
 		t.Fatal("original fallback lost")

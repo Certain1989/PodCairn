@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -120,10 +121,10 @@ func readOIDCSecret(cfg Config) (string, error) {
 }
 
 type oidcFlow struct {
-	state, nonce, verifier string
-	deadline               time.Time
-	oauth                  oauth2.Config
-	verify                 *oidc.IDTokenVerifier
+	state, nonce, verifier, destination string
+	deadline                            time.Time
+	oauth                               oauth2.Config
+	verify                              *oidc.IDTokenVerifier
 }
 type oidcManagement struct {
 	issuer, clientID, secret, subject, groupClaim, group, name, origin string
@@ -237,7 +238,138 @@ func (o *oidcManagement) show(w http.ResponseWriter, status int, message string)
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }
-func (o *oidcManagement) signIn(w http.ResponseWriter, r *http.Request, auto bool) {
+
+// The return target is never supplied by the provider or reflected into the
+// sign-in page. Restrict it to registered, read-only management documents and
+// their bounded local query vocabulary. Unrecognized targets return home.
+func oidcDestination(u *url.URL) string {
+	if u == nil || u.IsAbs() || u.Host != "" || u.User != nil || u.Opaque != "" || u.Fragment != "" || u.RawPath != "" || u.ForceQuery || len(u.RequestURI()) > 2048 || path.Clean(u.Path) != u.Path || strings.ContainsAny(u.Path, "\\%\r\n\x00") {
+		return "/"
+	}
+	p := strings.Split(u.Path, "/")
+	public := func(s string) bool {
+		return strings.HasPrefix(s, "p-") && validRootBinding(strings.TrimPrefix(s, "p-"))
+	}
+	allowed := false
+	if slices.Contains([]string{"/", "/add", "/distribution", "/explorer", "/problems", "/storage", "/activity", "/bulk", "/labels"}, u.Path) {
+		allowed = true
+	}
+	if len(p) == 3 && p[1] == "jobs" && validRootBinding(p[2]) {
+		allowed = true
+	}
+	if len(p) == 4 && p[1] == "subscriptions" && p[2] == "after" && public(p[3]) {
+		allowed = true
+	}
+	if len(p) >= 3 && p[1] == "podcasts" && public(p[2]) {
+		switch len(p) {
+		case 3:
+			allowed = true
+		case 4:
+			allowed = slices.Contains([]string{"labels", "distribution", "filters"}, p[3])
+		case 5:
+			allowed = slices.Contains([]string{"episode", "repair", "requalify"}, p[3]) && validRootBinding(p[4])
+		case 6:
+			allowed = p[3] == "episodes" && p[4] == "after" && validRootBinding(p[5])
+		}
+	}
+	if !allowed {
+		return "/"
+	}
+	q, e := url.ParseQuery(u.RawQuery)
+	if e != nil {
+		return "/"
+	}
+	if len(q) == 0 {
+		return u.Path
+	}
+	// Free text is accepted only as an explorer search, without URL or
+	// credential syntax. Nested explorer return queries are checked identically.
+	explorer := func(v url.Values) bool {
+		f, e := parseExplorer(v)
+		if e != nil {
+			return false
+		}
+		return strings.IndexFunc(f.Query, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !strings.ContainsRune(" -_.'", r)
+		}) < 0
+	}
+	if u.Path == "/explorer" {
+		if !explorer(q) {
+			return "/"
+		}
+		return u.RequestURI()
+	}
+	for k, v := range q {
+		if len(v) != 1 {
+			return "/"
+		}
+		ok := false
+		switch {
+		case u.Path == "/" || strings.HasPrefix(u.Path, "/subscriptions/after/"):
+			ok = k == "label" && validLabelFilter(v[0])
+		case u.Path == "/bulk":
+			ok = k == "label" && validLabelFilter(v[0]) || k == "after" && validRootBinding(v[0])
+		case u.Path == "/activity":
+			ok = k == "after" && validRootBinding(v[0])
+		case u.Path == "/problems":
+			_, offsetErr := parseProblemOffset(v[0])
+			ok = k == "label" && validLabelFilter(v[0]) || k == "after" && validRootBinding(v[0]) || k == "archive" && public(v[0]) || k == "offset" && offsetErr == nil
+			if k == "issue" {
+				for _, c := range problemCategories {
+					ok = ok || c.Key == v[0]
+				}
+			}
+		case u.Path == "/storage":
+			n, e := strconv.ParseInt(v[0], 10, 64)
+			ok = k == "sort" && slices.Contains([]string{"total", "audio", "companions", "episodes"}, v[0]) || k == "after" && validRootBinding(v[0]) || k == "bytes" && e == nil && n >= 0
+		case len(p) == 5 && p[1] == "podcasts" && p[3] == "episode":
+			ok = (k == "after" || k == "asset") && validCompanionID(v[0])
+			if k == "return" {
+				nested, e := url.ParseQuery(v[0])
+				ok = e == nil && explorer(nested)
+			}
+		}
+		if !ok {
+			return "/"
+		}
+	}
+	return u.RequestURI()
+}
+
+func oidcPriorFlow(r *http.Request) [32]byte {
+	if c := r.CookiesNamed(oidcTransactionCookie); len(c) == 1 && oidcHandle(c[0].Value) {
+		return sha256.Sum256([]byte(c[0].Value))
+	}
+	return [32]byte{}
+}
+func setOIDCFlowCookie(w http.ResponseWriter, handle string) {
+	http.SetCookie(w, &http.Cookie{Name: oidcTransactionCookie, Value: handle, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: int(oidcTransactionTTL / time.Second)})
+}
+func (o *oidcManagement) signIn(w http.ResponseWriter, r *http.Request, auto bool, g *authGate, ip netip.Addr) {
+	destination := oidcDestination(r.URL)
+	if destination != "/" && !g.admit(ip, true) {
+		o.show(w, 429, "Too many pending sign-ins. Try again shortly.")
+		return
+	}
+	previous := oidcPriorFlow(r)
+	// The pre-login destination shares the same global bound and expiry as
+	// active authorization transactions. It has no valid OAuth state yet.
+	o.mu.Lock()
+	o.sweep(time.Now())
+	_, replacing := o.flows[previous]
+	if destination != "/" && (replacing || len(o.flows) < oidcFlowLimit) {
+		if handle, e := oidcRandom(); e == nil {
+			if replacing {
+				delete(o.flows, previous)
+			}
+			o.flows[sha256.Sum256([]byte(handle))] = oidcFlow{destination: destination, deadline: time.Now().Add(oidcTransactionTTL)}
+			setOIDCFlowCookie(w, handle)
+		}
+	} else if replacing {
+		delete(o.flows, previous)
+		expireOIDCCookie(w, oidcTransactionCookie, http.SameSiteLaxMode)
+	}
+	o.mu.Unlock()
 	if auto && o.auto {
 		w.Header().Set("Location", oidcLoginPath)
 		w.WriteHeader(http.StatusSeeOther)
@@ -263,7 +395,7 @@ func (o *oidcManagement) earlyRoute(w http.ResponseWriter, r *http.Request, g *a
 	}
 	switch p {
 	case oidcSignInPath:
-		o.signIn(w, r, false)
+		o.signIn(w, r, false, g, ip)
 	case oidcLoginPath, oidcCallbackPath:
 		if p == oidcLoginPath && o.authorized(r, g, ip) {
 			w.Header().Set("Location", "/")
@@ -297,9 +429,11 @@ func (o *oidcManagement) earlyRoute(w http.ResponseWriter, r *http.Request, g *a
 }
 func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
+	previous := oidcPriorFlow(r)
 	o.mu.Lock()
 	o.sweep(now)
-	full := len(o.flows) >= oidcFlowLimit
+	_, replacing := o.flows[previous]
+	full := len(o.flows) >= oidcFlowLimit && !replacing
 	o.mu.Unlock()
 	if full {
 		o.show(w, 429, "Too many pending sign-ins. Try again shortly.")
@@ -339,18 +473,20 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request) {
 	f := oidcFlow{state: state, nonce: nonce, verifier: verifier, deadline: time.Now().Add(oidcTransactionTTL), oauth: oauth2.Config{ClientID: o.clientID, ClientSecret: o.secret, Endpoint: endpoint, RedirectURL: o.origin + oidcCallbackPath, Scopes: o.scopes}, verify: provider.Verifier(&oidc.Config{ClientID: o.clientID})}
 	o.mu.Lock()
 	o.sweep(time.Now())
-	if len(o.flows) >= oidcFlowLimit {
+	prior, replacing := o.flows[previous]
+	if len(o.flows) >= oidcFlowLimit && !replacing {
 		o.mu.Unlock()
 		o.show(w, 429, "Too many pending sign-ins. Try again shortly.")
 		return
 	}
 	// Replace only this browser's prior transaction.
-	if c := r.CookiesNamed(oidcTransactionCookie); len(c) == 1 && oidcHandle(c[0].Value) {
-		delete(o.flows, sha256.Sum256([]byte(c[0].Value)))
+	if replacing {
+		f.destination = prior.destination
+		delete(o.flows, previous)
 	}
 	o.flows[sha256.Sum256([]byte(handle))] = f
 	o.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: oidcTransactionCookie, Value: handle, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: int(oidcTransactionTTL / time.Second)})
+	setOIDCFlowCookie(w, handle)
 	w.Header().Set("Location", f.oauth.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)))
 	w.WriteHeader(http.StatusSeeOther)
 }
@@ -447,7 +583,11 @@ func (o *oidcManagement) callback(w http.ResponseWriter, r *http.Request, g *aut
 	cookie.SameSite = http.SameSiteLaxMode
 	cookie.MaxAge = max(1, int(until.Sub(now)/time.Second))
 	http.SetCookie(w, cookie)
-	w.Header().Set("Location", "/")
+	destination := "/"
+	if u, e := url.Parse(f.destination); e == nil {
+		destination = oidcDestination(u)
+	}
+	w.Header().Set("Location", destination)
 	w.WriteHeader(http.StatusSeeOther)
 }
 func (o *oidcManagement) acceptID(id *oidc.IDToken, f oidcFlow, accessToken string) bool {

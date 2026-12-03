@@ -148,7 +148,7 @@ func corroborateRetainedRotations(ctx context.Context, c *sql.Conn, podcast stri
 			return errAcquisitionHeld
 		}
 		ep, e := observe(item)
-		if e != nil || ep.Title != t.m.firstTitle || !ep.PubDate.Equal(firstDate) || ep.EnclosureLength > maxEpisodeBytes || !corroborateCatalogue(t.m, ep, source) {
+		if e != nil || ep.Title != t.m.firstTitle || !ep.PubDate.Equal(firstDate) || !corroborateCatalogue(t.m, ep, source) {
 			return errAcquisitionHeld
 		}
 	}
@@ -241,7 +241,7 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job legacyJo
 		if t.m.kind == "guid" && v.GUID != t.guid || t.m.kind == "guidless" && (v.GUID != "" || v.EnclosureURL != t.m.firstLocator) {
 			continue
 		}
-		if seen || len(variants) != 1 || v.EnclosureURL != t.m.currentLocator || !independentlyCorroborated(t.m, v, scope.source) || v.EnclosureLength > maxEpisodeBytes {
+		if seen || len(variants) != 1 || v.EnclosureURL != t.m.currentLocator || !independentlyCorroborated(t.m, v, scope.source) {
 			return errAcquisitionHeld
 		}
 		ep, seen = v, true
@@ -346,7 +346,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job legacyJob, scop
 				continue
 			}
 			v, e := observe(item)
-			if e != nil || !validNewLocator(v.EnclosureURL) || v.EnclosureLength > maxEpisodeBytes || !corroborateCatalogue(m, v, cur.source) || t.locatorUnknown && !independentlyCorroborated(m, v, cur.source) || seen && chosen != item {
+			if e != nil || !validNewLocator(v.EnclosureURL) || !corroborateCatalogue(m, v, cur.source) || t.locatorUnknown && !independentlyCorroborated(m, v, cur.source) || seen && chosen != item {
 				return errAcquisitionHeld
 			}
 			chosen, ep, seen = item, v, true

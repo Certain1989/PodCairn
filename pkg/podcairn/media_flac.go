@@ -89,6 +89,7 @@ func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta)
 			if e != nil {
 				return e
 			}
+			p.flacChannels = stream.channels
 		case 1:
 			if len(bytes.Trim(data, "\x00")) != 0 {
 				return errMediaHeld

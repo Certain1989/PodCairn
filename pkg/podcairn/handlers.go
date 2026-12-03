@@ -83,8 +83,8 @@ type HomeData struct {
 	Label           string
 }
 type JobData struct {
-	CSRF, State, Back, ID, Kind string
-	Cancellable                 bool
+	CSRF, State, Back, ID, Kind, Summary string
+	Cancellable                          bool
 }
 type AcceptedData struct {
 	CSRF, Back, Kind string
@@ -689,6 +689,10 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info := app.scheduler.jobInfo(id)
+	summary := ""
+	if s != "queued" && s != "running" {
+		summary = info.verificationSummary
+	}
 	status := http.StatusOK
 	// A deletion job can finish its first bounded pass before the durable
 	// journal finishes. Report progress until the archive actually vanishes.
@@ -702,16 +706,19 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if inlineAction(r) {
-		writeManagementJSON(w, status, managementReply{State: s, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
+		writeManagementJSON(w, status, managementReply{State: s, Summary: summary, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Add("Vary", "Accept")
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
-		app.renderStatus(w, r, status, "job.html", JobData{CSRF: csrfToken(r), State: s, Back: info.back, Kind: info.kind, ID: id, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
+		app.renderStatus(w, r, status, "job.html", JobData{CSRF: csrfToken(r), State: s, Summary: summary, Back: info.back, Kind: info.kind, ID: id, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(status)
+	if summary != "" {
+		s += "; " + summary
+	}
 	_, _ = w.Write([]byte(s + "\n"))
 }
 func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -818,6 +825,7 @@ type managementReply struct {
 	Kind        string   `json:"kind,omitempty"`
 	Back        string   `json:"back,omitempty"`
 	State       string   `json:"state,omitempty"`
+	Summary     string   `json:"summary,omitempty"`
 	Cancellable bool     `json:"cancellable,omitempty"`
 }
 

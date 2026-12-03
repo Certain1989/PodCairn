@@ -37,7 +37,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 	catMust(t, gif.Encode(&gifImage, image.NewPaletted(image.Rect(0, 0, 8, 8), color.Palette{color.Black, color.White}), nil))
 	chapters := []byte(`{"version":"1.2.0","author":"Publisher","chapters":[{"startTime":0,"title":"Introduction","notes":"Opening notes","description":"Opening description","group":"Part One","speaker":"Presenter","skip":false,"tags":["History","Introduction"],"privateExtension":"https://tracking.example/resource","img":"https://assets.invalid/chapter.png"},{"startTime":1,"title":"Conclusion"}]}`)
 	transcript := []byte(`{"version":"1.0.0","segments":[{"startTime":0,"endTime":1,"body":"Ordinary synthetic transcript","speaker":"Narrator"}],"opaque":"private unused field"}`)
-	htmlTranscript := []byte("<!DOCTYPE html><html><head><title>Non-content title</title></head><body>" + strings.Repeat("<p>Ordinary transcript paragraph.</p>", 2000) + "<script>hidden script</script></body></html>")
+	htmlTranscript := []byte("<!DOCTYPE html><html><head><title>Non-content title</title></head><body>" + strings.Repeat("<p>Ordinary transcript paragraph.</p>", 2000) + `<span hidden>Hidden marker A<b>Hidden child</b></span><div style="display:none">Hidden marker B</div><x:span xmlns:x="urn:synthetic">Hidden marker C</x:span><script>hidden script</script></body></html>`)
 	fail := true
 	seen := map[string]int{}
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -208,7 +208,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 				t.Fatal("transcript changed")
 			}
 		case "text/plain; charset=utf-8":
-			if bytes.Count(b, []byte("Ordinary transcript paragraph.")) != 2000 || bytes.Contains(b, []byte("hidden script")) || bytes.Contains(b, []byte("Non-content title")) || bytes.Contains(b, []byte("<p>")) {
+			if bytes.Count(b, []byte("Ordinary transcript paragraph.")) != 2000 || bytes.Contains(b, []byte("hidden script")) || bytes.Contains(b, []byte("Hidden marker")) || bytes.Contains(b, []byte("Hidden child")) || bytes.Contains(b, []byte("Non-content title")) || bytes.Contains(b, []byte("<p>")) {
 				t.Fatal("HTML transcript lost or exposed unsafe markup")
 			}
 		case "image/jpeg":

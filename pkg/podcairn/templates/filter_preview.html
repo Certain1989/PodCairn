@@ -7,6 +7,7 @@
 {{if .Proposal}}
 <section class="card management-panel" aria-labelledby="preview-results">
 <h2 id="preview-results">Combined filter effect</h2>
+<p>{{.PatternSummary}} · {{.DateSummary}} · settings generation {{.Meta.Generation}}</p>
 <p>Observed {{formatTime .Observed}} UTC · proposed cutoff {{if .ProposedCutoff}}{{formatDateValue .ProposedCutoff}}{{else}}none{{end}} · {{.ProposedPatterns}} private patterns</p>
 <dl>
 <dt>Known episodes</dt><dd>{{.Counts.Total}}</dd>
@@ -26,6 +27,7 @@
 {{else}}
 <section class="card management-panel">
 <h2>Propose changes</h2>
+{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
 <p>Current cutoff: {{if .Meta.DownloadAfter}}{{formatDateValue .Meta.DownloadAfter}}{{else}}none{{end}} · {{len .Meta.SkipPatterns}} private patterns. Existing expressions are not displayed.</p>
 <form method="POST" action="/podcasts/{{.Meta.Slug}}/filters" class="source-change-form">
 <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}">

@@ -77,7 +77,7 @@ type companionRSSRow struct {
 // open while performing filesystem or consumer qualification. A nil selection
 // is used by catalogue regression tests; production passes only the episodes
 // in its current verified batch (or the explicit show-level selection).
-func visitCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string, episodes []string, visit func([]companionRSSRow) error) error {
+func visitCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string, episodes []string, visit func([]companionRSSRow) error, only ...[]string) error {
 	cursor := companionRSSRow{ordinal: -1}
 	filter := ""
 	show := episodes == nil
@@ -99,6 +99,21 @@ func visitCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string, ep
 			}
 			filter = " AND e.episode_id IN (" + strings.Join(placeholders, ",") + ")"
 		}
+	}
+	// Management can ask for membership of its bounded visible asset page.
+	// Apply this predicate AFTER single-role and preferred-version selection;
+	// filtering candidates earlier would incorrectly promote older versions.
+	selectedFilter := ""
+	if len(only) != 0 {
+		if len(only[0]) == 0 {
+			return nil
+		}
+		var placeholders []string
+		for _, id := range only[0] {
+			placeholders = append(placeholders, "?"+strconv.Itoa(7+len(ids)))
+			ids = append(ids, id)
+		}
+		selectedFilter = " WHERE a.asset_id IN (" + strings.Join(placeholders, ",") + ")"
 	}
 	showSQL := ""
 	if show {
@@ -146,7 +161,7 @@ func visitCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string, ep
 ), selected AS (
  SELECT e.episode,e.ordinal,a.asset_id FROM singles e JOIN companion_assets a ON a.asset_id=e.id WHERE ` + position + `
  UNION ALL SELECT e.episode,e.ordinal,a.asset_id FROM eligible e CROSS JOIN ` + assetSource + ` ON a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind='transcript' AND a.state='retained' AND ` + transcripts + ` WHERE ` + position + `
-) SELECT coalesce(s.episode,'') AS episode,s.ordinal,a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL(c.version, "a") + `,NOT (` + companionIntegritySQL(c.version, "a") + `),` + companionFileFlag(c.version, "a") + `,CASE WHEN a.kind='transcript' AND ` + companionRepresentationSQL(c.version, "a") + `='text/plain' AND length(a.body) BETWEEN 1 AND ` + strconv.Itoa(rssCompanionInlineBytes) + ` THEN a.body END,` + captionDeclarationSQL(c.version, "a") + ` FROM selected s JOIN companion_assets a ON a.asset_id=s.asset_id ORDER BY s.ordinal,episode,a.generation DESC,priority,a.asset_id LIMIT ` + strconv.Itoa(rssCompanionPageSize)
+) SELECT coalesce(s.episode,'') AS episode,s.ordinal,a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL(c.version, "a") + `,NOT (` + companionIntegritySQL(c.version, "a") + `),` + companionFileFlag(c.version, "a") + `,CASE WHEN a.kind='transcript' AND ` + companionRepresentationSQL(c.version, "a") + `='text/plain' AND length(a.body) BETWEEN 1 AND ` + strconv.Itoa(rssCompanionInlineBytes) + ` THEN a.body END,` + captionDeclarationSQL(c.version, "a") + ` FROM selected s JOIN companion_assets a ON a.asset_id=s.asset_id` + selectedFilter + ` ORDER BY s.ordinal,episode,a.generation DESC,priority,a.asset_id LIMIT ` + strconv.Itoa(rssCompanionPageSize)
 	for {
 		if e := ctx.Err(); e != nil {
 			return e

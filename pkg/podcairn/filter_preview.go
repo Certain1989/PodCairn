@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -21,11 +22,12 @@ const filterPreviewSlots = 16
 const filterExamplePage = 50
 
 type filterProposal struct {
-	id, podcast, session string
-	generation           uint64
-	patterns             []string
-	cutoff               *time.Time
-	expires              time.Time
+	id, podcast, session        string
+	generation                  uint64
+	patternSummary, dateSummary string
+	patterns                    []string
+	cutoff                      *time.Time
+	expires                     time.Time
 }
 
 type filterPreviewStore struct {
@@ -95,7 +97,9 @@ func proposedFilters(r *http.Request, m PodcastMeta) (filterProposal, error) {
 	}
 	switch field(r, "date_mode") {
 	case "keep":
+		p.dateSummary = "Keep current cutoff"
 	case "clear":
+		p.dateSummary = "Remove cutoff"
 		p.cutoff = nil
 	case "set":
 		date, e := time.Parse("2006-01-02", field(r, "date"))
@@ -103,16 +107,19 @@ func proposedFilters(r *http.Request, m PodcastMeta) (filterProposal, error) {
 			return p, errSettings
 		}
 		p.cutoff = &date
+		p.dateSummary = "Set inclusive cutoff"
 	default:
 		return p, errSettings
 	}
 	pattern := field(r, "pattern")
 	switch field(r, "pattern_mode") {
 	case "keep":
+		p.patternSummary = "Keep all private patterns"
 		if pattern != "" {
 			return p, errSettings
 		}
 	case "add":
+		p.patternSummary = "Add private pattern"
 		if pattern == "" {
 			return p, errSettings
 		}
@@ -126,11 +133,13 @@ func proposedFilters(r *http.Request, m PodcastMeta) (filterProposal, error) {
 			if pattern != "" {
 				return p, errSettings
 			}
+			p.patternSummary = fmt.Sprintf("Remove private pattern %d", i)
 			p.patterns = slices.Delete(p.patterns, i, i+1)
 		} else {
 			if pattern == "" {
 				return p, errSettings
 			}
+			p.patternSummary = fmt.Sprintf("Replace private pattern %d", i)
 			p.patterns[i] = pattern
 		}
 	default:
@@ -188,14 +197,15 @@ type filterPreviewCounts struct {
 }
 
 type filterPreviewView struct {
-	CSRF, Proposal, Next string
-	Meta                 PodcastMeta
-	Indices              []int
-	ProposedCutoff       *time.Time
-	ProposedPatterns     int
-	Counts               filterPreviewCounts
-	Rows                 []filterPreviewRow
-	Observed             time.Time
+	CSRF, Proposal, Next               string
+	PatternSummary, DateSummary, Error string
+	Meta                               PodcastMeta
+	Indices                            []int
+	ProposedCutoff                     *time.Time
+	ProposedPatterns                   int
+	Counts                             filterPreviewCounts
+	Rows                               []filterPreviewRow
+	Observed                           time.Time
 }
 
 var errPreviewChanged = errors.New("catalogue changed during filter preview")
@@ -287,6 +297,7 @@ func readFilterPreview(ctx context.Context, c *catalogue, p filterProposal, afte
 	}
 	v.Meta = publicMeta(m)
 	v.ProposedCutoff, v.ProposedPatterns = p.cutoff, len(p.patterns)
+	v.PatternSummary, v.DateSummary = p.patternSummary, p.dateSummary
 	old, proposed := CompileSkipPatterns(m.SkipPatterns), CompileSkipPatterns(p.patterns)
 	cursor := ""
 	for {
@@ -416,7 +427,11 @@ func (app *App) handleFilterPreview(w http.ResponseWriter, r *http.Request) {
 	} else {
 		p, e = proposedFilters(r, m)
 		if e != nil {
-			http.Error(w, "invalid date, pattern, selection or changed settings; reload and check the regular expression", http.StatusBadRequest)
+			v := filterPreviewView{CSRF: csrfToken(r), Meta: publicMeta(m), Error: "Invalid date, pattern, selection or changed settings. Check the current settings and regular expression; private input was not retained."}
+			for i := range m.SkipPatterns {
+				v.Indices = append(v.Indices, i)
+			}
+			app.renderStatus(w, r, http.StatusBadRequest, "filter_preview.html", v)
 			return
 		}
 	}

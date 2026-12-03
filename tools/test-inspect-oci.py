@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import tarfile
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,13 +19,14 @@ PASSWD = b"nobody:x:65534:65534:nobody:/:/sbin/nologin\n"
 CA = b"synthetic CA"
 oci.PASSWD = oci.digest(PASSWD)
 oci.CA = oci.digest(CA)
+oci.NOTICE_HASHES = {name: oci.digest(("synthetic " + name).encode())[7:] for name in oci.NOTICE_HASHES}
 
 
 def encoded(obj):
     return json.dumps(obj, separators=(",", ":")).encode()
 
 
-def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False):
+def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False):
     blobs = {}
 
     def put(data, media):
@@ -33,7 +35,8 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
         return {"digest": d, "size": len(data), "mediaType": media}
 
     manifests = []
-    for arch, machine in [("amd64", 62), ("arm64", 183)]:
+    for arch in platforms:
+        machine = {"amd64": 62, "arm64": 183}[arch]
         binary = bytearray(64)
         binary[:4] = b"\x7fELF"
         binary[18:20] = machine.to_bytes(2, "little")
@@ -44,16 +47,27 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             "licenses/LICENSE": (source / "LICENSE").read_bytes(),
             "licenses/THIRD_PARTY_NOTICES.md": (source / "THIRD_PARTY_NOTICES.md").read_bytes(),
         }
+        decoder = bytearray(120)
+        decoder[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HH", decoder, 16, 2, 183 if wrong_decoder else machine)
+        struct.pack_into("<Q", decoder, 32, 64)
+        struct.pack_into("<HH", decoder, 54, 56, 1)
+        struct.pack_into("<I", decoder, 64, 1)
+        if not missing_decoder:
+            files["podcairn-ffmpeg"] = bytes(decoder)
+        files["licenses/ffmpeg/PodCairn-MIT"] = files["licenses/LICENSE"]
+        files.update({"licenses/ffmpeg/" + name: ("synthetic " + name).encode() for name in oci.NOTICE_HASHES})
         if extra:
             files["unexpected.txt"] = b"synthetic"
         layers, diffids = [], []
         for group in [("etc/ssl/certs/ca-certificates.crt",), ("etc/passwd",),
-                      ("podcairn",), tuple(n for n in files if n.startswith("licenses/") or n == "unexpected.txt")]:
+                      ("podcairn",), tuple(n for n in files if n in ("licenses/LICENSE", "licenses/THIRD_PARTY_NOTICES.md", "unexpected.txt")),
+                      tuple(n for n in files if n == "podcairn-ffmpeg"), tuple(n for n in files if n.startswith("licenses/ffmpeg/"))]:
             out = io.BytesIO()
             with tarfile.open(fileobj=out, mode="w:") as layer:
                 for name in group:
                     member = tarfile.TarInfo(name)
-                    member.mode = (0o4755 if bad_mode else 0o755) if name == "podcairn" else 0o644
+                    member.mode = (0o4755 if bad_mode else 0o755) if name in {"podcairn", "podcairn-ffmpeg"} else 0o644
                     member.size = len(files[name])
                     layer.addfile(member, io.BytesIO(files[name]))
             raw = out.getvalue()
@@ -75,7 +89,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                        "Labels": {"org.opencontainers.image.revision": REV, "org.opencontainers.image.version": "1.2.3"}},
             "history": [{"created": STAMP, "created_by": command,
                          "comment": "buildkit.dockerfile.v0",
-                         **({"empty_layer": True} if i >= 4 else {})}
+                         **({"empty_layer": True} if i >= 6 else {})}
                         for i, command in enumerate(oci.HISTORY)],
             "rootfs": {"type": "layers", "diff_ids": diffids},
         }
@@ -97,14 +111,14 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                     "buildDefinition": {
                         "buildType": "https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md",
                         "resolvedDependencies": [{
-                            "uri": "pkg:docker/golang@1.27.4-alpine?digest=sha256:" + oci.BASE + "&platform=linux%2Famd64",
+                            "uri": "pkg:docker/golang@1.27.4-alpine?digest=sha256:" + oci.BASE + "&platform=linux%2F" + arch,
                             "digest": {"sha256": oci.BASE}}],
                         "externalParameters": {"configSource": {"path": "Dockerfile"},
                             "request": {"frontend": "dockerfile.v0", "locals": [{"name": "context"}, {"name": "dockerfile"}],
                                         "root": {"configSource": {"path": "Dockerfile"},
                                                  "request": {"args": {"vcs:" + k: v for k, v in vcs.items()}}},
                                         "compatibilityVersion": 30}},
-                        "internalParameters": {"builderPlatform": "linux/amd64", "dockerfileVersion": "1.29.0",
+                        "internalParameters": {"builderPlatform": "linux/" + arch, "dockerfileVersion": "1.29.0",
                                                "targetPlatform": "linux/" + arch}},
                     "runDetails": {"builder": {"id": ""}, "metadata": {
                         "invocationId": "a" * 25, "startedOn": STAMP, "finishedOn": STAMP,

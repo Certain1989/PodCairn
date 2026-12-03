@@ -158,16 +158,13 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 				status, n, e = verifyCatalogueEpisode(ctx, r, podcast, v.id, maxEpisodeBytes)
 			}
 			if e == nil {
-				report.Observed++
+				report.recordAudio(status)
 				audioStatus = status
 			}
 		} else {
 			status, n, e = verifyCompanion(ctx, r, podcast, v.id, remaining)
 			if e == nil {
-				report.CompanionsObserved++
-				if status != "verified" {
-					report.CompanionsDamaged++
-				}
+				report.recordCompanion(status)
 			}
 		}
 		report.Bytes += n
@@ -189,6 +186,8 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 			report.Status = "degraded"
 		} else if episode != "" && audioStatus != "" {
 			report.Status = audioStatus
+		} else if report.AudioOutcomes["verified"] != report.Observed {
+			report.Status = "degraded"
 		}
 	}
 	return report, nil

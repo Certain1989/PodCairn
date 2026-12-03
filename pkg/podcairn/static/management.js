@@ -174,6 +174,7 @@
     let message = `${item.label}: ${result.state}`;
     if (item.kind === 'refresh' && result.state === 'complete') message = `${item.label}: feed refreshed; media acquisition is separate.`;
     if (item.kind === 'verify' && result.state === 'complete') message = `${item.label}: verification pass finished. See recorded integrity results.`;
+    if (item.kind === 'verify' && typeof result.summary === 'string' && result.summary) message += ` ${result.summary}`;
     if (item.kind === 'add' && result.state === 'complete' && /^\/podcasts\/p-[a-f0-9]{32}$/.test(result.back || '')) {
       item.note.actions.append(link('Open subscription', result.back));
     }

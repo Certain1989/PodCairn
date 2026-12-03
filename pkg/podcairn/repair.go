@@ -523,6 +523,10 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		if e != nil {
 			return report, e
 		}
+		qualified, e = qualifyDecodedCandidate(ctx, r.staging, name, f, qualified, v.protected)
+		if e != nil {
+			return report, e
+		}
 		if qualified.protected && !v.protected || qualified.format != v.format || qualified.tagStatus != v.tag && !(r.catalogue.version >= 4 && v.format == "mp3" && v.tag == "verified" && qualified.tagStatus == "passthrough") {
 			return report, errMediaHeld
 		}

@@ -13,8 +13,8 @@ import (
 // block-compressed PCM variants. Unknown ancillary chunks are retained only
 // in protected storage, not exposed by default. Codec payload is not decoded.
 type wavFormat struct {
-	kind, channels, block, samples uint64
-	coefficients                   byte
+	kind, channels, block, samples, rate uint64
+	coefficients                         byte
 }
 
 func parseWAVFormat(d []byte) (wavFormat, error) {
@@ -25,7 +25,8 @@ func parseWAVFormat(d []byte) (wavFormat, error) {
 	u16 := func(i int) uint64 { return uint64(binary.LittleEndian.Uint16(d[i:])) }
 	w.kind, w.channels, w.block = u16(0), u16(2), u16(12)
 	rate, byteRate, bits := uint64(binary.LittleEndian.Uint32(d[4:])), uint64(binary.LittleEndian.Uint32(d[8:])), u16(14)
-	if w.channels == 0 || w.channels > 64 || rate == 0 || rate > 768000 || w.block == 0 || byteRate == 0 || bits == 0 || bits > 64 {
+	w.rate = rate
+	if w.channels == 0 || w.channels > 64 || rate == 0 || rate > 768000 || w.block == 0 || w.kind != 0x55 && (byteRate == 0 || bits == 0 || bits > 64) {
 		return w, errMediaCodec
 	}
 	if len(d) != 16 && (len(d) < 18 || u16(16) != uint64(len(d)-18)) {
@@ -57,6 +58,17 @@ func parseWAVFormat(d []byte) (wavFormat, error) {
 			return w, errMediaCodec
 		}
 		w.samples = 1
+	case 0x55: // MPEG Layer III WAVEFORMATEX, checked against every frame below.
+		if len(d) != 30 || bits != 0 || w.channels > 2 || u16(18) != 1 || binary.LittleEndian.Uint32(d[20:24]) > 2 || u16(24) == 0 || u16(26) != 1 {
+			return w, errMediaCodec
+		}
+		w.samples = 1152
+		if rate <= 24000 {
+			w.samples = 576
+		}
+		if w.block != 1 && w.block != w.samples {
+			return w, errMediaCodec
+		}
 	case 0x11: // Microsoft IMA ADPCM (four bits per sample)
 		if bits != 4 || len(d) != 20 || w.channels > 8 || w.block <= 4*w.channels || (w.block-4*w.channels)%(4*w.channels) != 0 {
 			return w, errMediaCodec
@@ -83,6 +95,48 @@ func parseWAVFormat(d []byte) (wavFormat, error) {
 		return w, errMediaCodec
 	}
 	return w, nil
+}
+
+// MPEG WAVE block alignment is a codec hint, not a byte stride through
+// variable-sized MPEG frames. Validate their entire extent and sample clock.
+func (w wavFormat) checkAudio(ctx context.Context, f *os.File, pos, n int64) (uint64, error) {
+	if w.kind != 0x55 {
+		if e := w.checkBlocks(ctx, f, pos, n); e != nil {
+			return 0, e
+		}
+		return uint64(n) / w.block * w.samples, nil
+	}
+	r := bufio.NewReaderSize(io.NewSectionReader(f, pos, n), 64<<10)
+	var h [4]byte
+	var total uint64
+	for n > 0 {
+		if e := ctx.Err(); e != nil {
+			return 0, e
+		}
+		if n < 4 {
+			return 0, errMediaHeld
+		}
+		if _, e := io.ReadFull(r, h[:]); e != nil {
+			return 0, errMediaHeld
+		}
+		length := mpegFrameLength(h[:], 3)
+		if length < 4 || int64(length) > n {
+			return 0, errMediaHeld
+		}
+		samples, _, ok := mpegContainerFrame(h[:], length, 3, int(w.rate), int(w.channels))
+		if !ok || uint64(samples) != w.samples {
+			return 0, errMediaCodec
+		}
+		if _, e := io.CopyN(io.Discard, r, int64(length-4)); e != nil {
+			return 0, errMediaHeld
+		}
+		total += uint64(samples)
+		n -= int64(length)
+	}
+	if total == 0 {
+		return 0, errMediaHeld
+	}
+	return total, nil
 }
 
 func (w wavFormat) checkBlocks(ctx context.Context, f *os.File, pos, n int64) error {
@@ -230,10 +284,11 @@ func inspectWAV(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 			if w.block == 0 || gotData {
 				return errMediaHeld
 			}
-			if e := w.checkBlocks(ctx, f, pos, n); e != nil {
+			var e error
+			capacity, e = w.checkAudio(ctx, f, pos, n)
+			if e != nil {
 				return e
 			}
-			capacity = uint64(n) / w.block * w.samples
 			gotData = true
 		case "fact":
 			if gotFact || n != 4 {

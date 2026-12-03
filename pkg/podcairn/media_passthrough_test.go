@@ -158,6 +158,11 @@ func TestAdverseMediaNative(t *testing.T) {
 		{"audio.flac", "audio/flac", func(b []byte) []byte { b[len(b)-1] ^= 1; return b }},
 		{"vorbis.ogg", "audio/ogg", func(b []byte) []byte { b[len(b)-1] ^= 1; return b }},
 		{"audio.opus", "audio/opus", func(b []byte) []byte { return b[:len(b)-1] }},
+		{"audio.flac", "audio/flac", func(b []byte) []byte { return append(b, []byte("SYNTHETIC TRAILING BYTES")...) }},
+		{"vorbis.ogg", "audio/ogg", func(b []byte) []byte { return append(b, []byte("SYNTHETIC TRAILING BYTES")...) }},
+		{"audio.opus", "audio/opus", func(b []byte) []byte { return append(b, []byte("SYNTHETIC TRAILING BYTES")...) }},
+		{"alac.m4a", "audio/mp4", func(b []byte) []byte { return append(b, []byte("SYNTHETIC TRAILING BYTES")...) }},
+		{"aac.m4a", "audio/mp4", func(b []byte) []byte { return append(b, []byte("SYNTHETIC TRAILING BYTES")...) }},
 		{"audio.flac", "audio/mpeg", func(b []byte) []byte { return b }},
 		{"aac.m4a", "audio/mp4", func(b []byte) []byte { return bytes.Replace(b, []byte("Synthetic tone"), []byte("https://bad.xx"), 1) }},
 	} {

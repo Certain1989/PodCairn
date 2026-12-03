@@ -44,7 +44,7 @@ func (j legacyJob) key() string {
 	return fmt.Sprintf("refresh:%s:%d:%d", j.slug, j.generation, j.sourceGeneration)
 }
 
-type jobNavigation struct{ back, kind, deletionID string }
+type jobNavigation struct{ back, kind, deletionID, verificationSummary string }
 
 type legacyScheduler struct {
 	retryClock                         func() time.Time // optional deterministic scheduler clock
@@ -389,7 +389,12 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 				state = "cancelled"
 			}
 		}
-		s.finish(job, state)
+		s.mu.Lock()
+		info := s.navigation[job.id]
+		info.verificationSummary = report.summary()
+		s.navigation[job.id] = info
+		s.finishLocked(job, state)
+		s.mu.Unlock()
 		return
 	case "requalify":
 		if s.app.Roots != nil {

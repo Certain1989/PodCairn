@@ -35,6 +35,33 @@ func oggCRC(data []byte) uint32 {
 	return crc
 }
 
+// OpusHead and ISO dOps share the channel-mapping layout, with different
+// byte order for the preceding technical fields. Keep one bounded parser
+// for the mapping and reject unknown or unused mapping bytes.
+func opusMapping(ch int, mapping []byte) (int, bool) {
+	if ch < 1 || ch > 8 || len(mapping) == 0 {
+		return 0, false
+	}
+	if mapping[0] == 0 {
+		return 1, ch <= 2 && len(mapping) == 1
+	}
+	if mapping[0] != 1 || len(mapping) != 3+ch {
+		return 0, false
+	}
+	streams, coupled := int(mapping[1]), int(mapping[2])
+	if streams < 1 || coupled > streams || streams+coupled != ch {
+		return 0, false
+	}
+	var seen [8]bool
+	for _, v := range mapping[3:] {
+		if int(v) >= ch || seen[v] {
+			return 0, false
+		}
+		seen[v] = true
+	}
+	return streams, true
+}
+
 // Validate the Opus packet envelope (RFC 6716 section 3). This does not
 // decode the compressed frames. Opaque nonzero padding is not admitted.
 func opusPacketSamples(packet []byte) (uint64, bool) {
@@ -328,29 +355,9 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					if len(packet) < 19 || packet[8] != 1 || packet[9] == 0 {
 						return mediaGeneric, errMediaHeld
 					}
-					ch := int(packet[9])
-					streams = 1
-					if packet[18] == 0 {
-						if len(packet) != 19 || ch > 2 {
-							return mediaGeneric, errMediaHeld
-						}
-					} else if packet[18] == 1 {
-						if ch > 8 || len(packet) != 21+ch {
-							return mediaGeneric, errMediaHeld
-						}
-						streams = int(packet[19])
-						coupled := int(packet[20])
-						if streams < 1 || coupled > streams || streams+coupled != ch {
-							return mediaGeneric, errMediaHeld
-						}
-						seen := map[byte]bool{}
-						for _, mapping := range packet[21:] {
-							if int(mapping) >= ch || seen[mapping] {
-								return mediaGeneric, errMediaHeld
-							}
-							seen[mapping] = true
-						}
-					} else {
+					var ok bool
+					streams, ok = opusMapping(int(packet[9]), packet[18:])
+					if !ok {
 						return mediaGeneric, errMediaHeld
 					}
 					family = mediaOpus

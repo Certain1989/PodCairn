@@ -63,6 +63,8 @@ func TestOriginalPublicationVariants(t *testing.T) {
 		{"alac.mka", "audio/x-matroska", []string{"-c:a", "alac"}, false},
 		{"alac-stereo.mka", "audio/x-matroska", []string{"-ac", "2", "-c:a", "alac"}, false},
 		{"mpeg.mp4", "audio/mp4", []string{"-c:a", "libmp3lame"}, false},
+		{"opus.mp4", "audio/mp4", []string{"-c:a", "libopus", "-strict", "experimental"}, false},
+		{"flac.mp4", "audio/mp4", []string{"-c:a", "flac", "-strict", "experimental"}, false},
 		{"ima4.caf", "audio/x-caf", []string{"-c:a", "adpcm_ima_qt"}, false},
 		{"flac.mka", "audio/x-matroska", []string{"-c:a", "flac"}, false},
 		{"pcm.mka", "audio/x-matroska", []string{"-c:a", "pcm_s16le"}, false},
@@ -90,6 +92,7 @@ func TestOriginalPublicationVariants(t *testing.T) {
 		{"float.w64", "audio/x-w64", []string{"-c:a", "pcm_f32le", "-f", "w64"}, false},
 		{"pcm24.w64", "audio/x-w64", []string{"-c:a", "pcm_s24le", "-f", "w64"}, false},
 		{"lossless.tta", "audio/x-tta", []string{"-c:a", "tta"}, false},
+		{"mpeg-layer3.wav", "audio/wav", []string{"-c:a", "libmp3lame"}, false},
 		{"g711-mulaw.wav", "audio/wav", []string{"-c:a", "pcm_mulaw", "-ar", "8000"}, false},
 		{"g711-alaw.wav", "audio/wav", []string{"-c:a", "pcm_alaw", "-ar", "8000"}, false},
 		{"ima-adpcm.wav", "audio/wav", []string{"-c:a", "adpcm_ima_wav"}, false},
@@ -173,7 +176,7 @@ func TestOriginalPublicationVariants(t *testing.T) {
 			}
 			catMust(t, os.Remove(out))
 			switch tc.name {
-			case "mpeg.mka", "alac.mka", "alac-stereo.mka", "mpeg.mp4", "ima4.caf":
+			case "mpeg.mka", "alac.mka", "alac-stereo.mka", "mpeg.mp4", "opus.mp4", "flac.mp4", "ima4.caf", "mpeg-layer3.wav":
 				truncated := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 					return syntheticResponse(req, raw[:len(raw)/2], tc.mime), nil
 				})
@@ -291,6 +294,72 @@ func TestNativeHEAACPublication(t *testing.T) {
 			repairBytes(t, out, raw)
 			if !bytes.Equal(pcm, decodedPCM(t, out)) {
 				t.Fatal("decoded HE-AAC changed")
+			}
+		})
+	}
+}
+
+// Independently encoded multichannel FLAC must remain exact and distributable
+// when the only extra comment is a valid technical speaker mask. Paired
+// controls change only that comment, not the audio frames or stream info.
+func TestFLACChannelMaskQualification(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "surround.flac")
+	mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2", "-ac", "6", "-c:a", "flac", input)
+	original, e := os.ReadFile(input)
+	catMust(t, e)
+	tag := []byte("WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x3f")
+	if !bytes.Contains(original, tag) {
+		t.Fatal("encoder omitted expected technical mask")
+	}
+	pcm := decodedPCM(t, input)
+	for _, tc := range []struct {
+		name, replacement string
+		protected         bool
+	}{
+		{"standard", string(tag), false},
+		{"inconsistent", "WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x03", true},
+		{"unknown", "SYNTHETIC_UNQUALIFIED_FIELD______=0x3f", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := bytes.Replace(original, tag, []byte(tc.replacement), 1)
+			if len(raw) != len(original) {
+				t.Fatal("fixture changed comment length")
+			}
+			local := filepath.Join(t.TempDir(), "audio.flac")
+			catMust(t, os.WriteFile(local, raw, 0600))
+			if tc.name != "inconsistent" && !bytes.Equal(decodedPCM(t, local), pcm) {
+				t.Fatal("comment changed decoded audio")
+			}
+			ctx := context.Background()
+			r, _, media := syntheticArchive(t)
+			seedCatalogue(t, r.catalogue)
+			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+			item := sampleItem("surround", "Synthetic surround", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/surround.flac")
+			item.Enclosure.Type = "audio/flac"
+			catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(item)))
+			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			catMust(t, ingestCatalogueEpisode(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) { return syntheticResponse(req, raw, "audio/flac"), nil }), j))
+			v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
+			catMust(t, e)
+			if v.protected != tc.protected {
+				t.Fatalf("protected=%t want %t", v.protected, tc.protected)
+			}
+			if v.protected {
+				return
+			}
+			repairBytes(t, filepath.Join(media, v.folder, v.name), raw)
+			g := newRSSNativeTLS(t, r)
+			g.action(t, "/distribution", "enable", "", 303)
+			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+			g.action(t, path, "enable", "", 303)
+			cred := g.action(t, path, "create", "", 200)
+			g.feed(t, testPodcastID, cred, 1)
+			code, _, delivered := g.exchange(t, "GET", "/archive/"+testPodcastID+"/media/"+j.id, cred, nil, nil)
+			if code != 200 || !bytes.Equal(raw, delivered) {
+				t.Fatal("incorrect RSS publication", code)
 			}
 		})
 	}

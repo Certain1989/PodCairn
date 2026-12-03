@@ -154,10 +154,10 @@ func TestLargeHTMLTranscriptNative(t *testing.T) {
 	for range count {
 		fmt.Fprintf(&text, `<p>%s&amp; <a href="https://example.invalid/private">meaningful label</a></p>`, line)
 	}
-	text.WriteString(`<script>hidden script</script></body></html>`)
+	text.WriteString(`<span hidden>Hidden marker A<b>Hidden child</b></span><div style="display:none">Hidden marker B</div><x:span xmlns:x="urn:synthetic">Hidden marker C</x:span><script>hidden script</script></body></html>`)
 	original := []byte(text.String())
 	got, typ := fetchLargeStructuredTranscript(t, "text/html", "text/html; charset=utf-8", original)
-	if typ != "text/plain; charset=utf-8" || bytes.ContainsAny(got, "<>") || bytes.Contains(got, []byte("hidden script")) || bytes.Contains(got, []byte("https:")) || bytes.Count(got, []byte(line+"& meaningful label")) != count {
+	if typ != "text/plain; charset=utf-8" || bytes.ContainsAny(got, "<>") || bytes.Contains(got, []byte("hidden script")) || bytes.Contains(got, []byte("Hidden marker")) || bytes.Contains(got, []byte("Hidden child")) || bytes.Contains(got, []byte("https:")) || bytes.Count(got, []byte(line+"& meaningful label")) != count {
 		t.Fatal("incomplete or unsafe HTML projection", typ, len(got))
 	}
 }

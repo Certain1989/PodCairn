@@ -11,7 +11,10 @@ RULES = ["**", "!Dockerfile", "!go.mod", "!go.sum", "!main.go", "!LICENSE",
          "!THIRD_PARTY_NOTICES.md", "!pkg/", "!pkg/podcairn/", "!pkg/podcairn/*.go",
          "!pkg/podcairn/VERSION", "!pkg/podcairn/catalogue_v*.sql", "pkg/podcairn/*_test.go",
          "!pkg/podcairn/static/", "!pkg/podcairn/static/**", "!pkg/podcairn/templates/",
-         "!pkg/podcairn/templates/**", "!tools/", "tools/**", "!tools/patch-builder.sh", "!tools/builder-apks.lock", "!tools/builder-fingerprint.sh"]
+         "!pkg/podcairn/templates/**", "!tools/", "tools/**", "!tools/patch-builder.sh", "!tools/builder-apks.lock", "!tools/builder-fingerprint.sh",
+         "!tools/decoder/", "!tools/decoder/apks.lock", "!tools/decoder/lock.awk",
+         "!tools/decoder/provision.sh", "!tools/decoder/fetch-source.sh", "!tools/decoder/build.sh",
+         "!tools/decoder/ffmpeg.patch", "!tools/decoder/sandbox.h", "!tools/decoder/sandbox-test.c", "!tools/decoder/descriptor-test.c"]
 TOP = {rule[1:] for rule in RULES if rule.startswith("!") and not rule.endswith("/") and "*" not in rule}
 SCHEMA = re.compile(r"catalogue_v[0-9]+\.sql\Z")
 
@@ -52,7 +55,9 @@ class Context(unittest.TestCase):
         self.assertIn("COPY --from=builder /tmp/podcairn-runtime-passwd /etc/passwd\n", dockerfile)
         self.assertNotIn("COPY --from=builder /etc/passwd", dockerfile)
         copies = [line for line in dockerfile.splitlines() if line.startswith("COPY ") and not line.startswith("COPY --from=")]
-        self.assertEqual(copies, ["COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/", "COPY go.mod go.sum ./",
+        self.assertEqual(copies, ["COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/", "COPY LICENSE ./",
+                                 "COPY tools/decoder/apks.lock tools/decoder/lock.awk tools/decoder/provision.sh tools/decoder/fetch-source.sh tools/decoder/build.sh tools/decoder/ffmpeg.patch tools/decoder/sandbox.h tools/decoder/sandbox-test.c tools/decoder/descriptor-test.c ./tools/decoder/",
+                                 "COPY go.mod go.sum ./",
                                  "COPY main.go ./", "COPY pkg/podcairn/*.go pkg/podcairn/VERSION ./pkg/podcairn/",
                                  "COPY pkg/podcairn/catalogue_v*.sql ./pkg/podcairn/",
                                  "COPY pkg/podcairn/static/ ./pkg/podcairn/static/", "COPY pkg/podcairn/templates/ ./pkg/podcairn/templates/",

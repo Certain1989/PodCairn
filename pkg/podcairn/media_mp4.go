@@ -648,7 +648,7 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 		t.codec = "text"
 		return nil
 	}
-	if a.kind != "mp4a" && a.kind != "alac" && a.kind != "samr" && a.kind != "sawb" || len(d) < 28 || !mp4Zero(d[8:16]) || binary.BigEndian.Uint16(d[16:]) == 0 || binary.BigEndian.Uint16(d[16:]) > 8 || !mp4Zero(d[20:24]) || mp4U32(d[24:]) == 0 {
+	if a.kind != "mp4a" && a.kind != "alac" && a.kind != "samr" && a.kind != "sawb" && a.kind != "Opus" && a.kind != "fLaC" || len(d) < 28 || !mp4Zero(d[8:16]) || binary.BigEndian.Uint16(d[16:]) == 0 || binary.BigEndian.Uint16(d[16:]) > 8 || !mp4Zero(d[20:24]) || mp4U32(d[24:]) == 0 {
 		return errMediaHeld
 	}
 	entryChannels := uint32(binary.BigEndian.Uint16(d[16:]))
@@ -730,6 +730,28 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 				return errMediaHeld
 			}
 			t.codec, t.frameLimit, t.frameBytes = "alac", frames, mp4U32(c.data[16:])
+		case "dOps":
+			// ISO Opus configuration consists solely of technical fields;
+			// the shared mapping parser rejects surplus opaque bytes. The
+			// confined decoder validates the actual compressed packets.
+			if a.kind != "Opus" || len(c.data) < 11 || c.data[0] != 0 || uint32(c.data[1]) != entryChannels || entryDepth != 16 || entryRate>>16 != 48000 || t.scale != 48000 {
+				return errMediaCodec
+			}
+			if _, ok := opusMapping(int(entryChannels), c.data[10:]); !ok {
+				return errMediaCodec
+			}
+			t.codec, t.frameLimit = "opus", 5760
+		case "dfLa":
+			// Only the bounded STREAMINFO block is currently ordinary;
+			// additional FLAC metadata needs its own disclosure proof.
+			if a.kind != "fLaC" || len(c.data) != 42 || !mp4Full(c.data, 0) || !bytes.Equal(c.data[4:8], []byte{0x80, 0, 0, 34}) {
+				return errMediaCodec
+			}
+			stream, err := parseFLACStreamInfo(c.data[8:])
+			if err != nil || uint32(stream.channels) != entryChannels || uint32(stream.rate) != t.scale || entryRate>>16 != t.scale || uint32(stream.bits) != entryDepth {
+				return errMediaCodec
+			}
+			t.codec, t.frameLimit, t.frameBytes = "flac", uint32(stream.maxBlock), uint32(stream.maxFrame)
 		case "btrt":
 			if len(c.data) != 12 {
 				return errMediaHeld

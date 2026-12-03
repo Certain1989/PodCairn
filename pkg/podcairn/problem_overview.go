@@ -175,7 +175,9 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 					continue
 				}
 				link := "/podcasts/" + p.Meta.Slug
-				if k.Integrity != "" {
+				if problemDetailQuery(k.Key) != "" {
+					link = problemDetailLink(p.Meta.Slug, k.Key, 0)
+				} else if k.Integrity != "" {
 					link = explorerFilters{Archive: p.Meta.Slug, Integrity: k.Integrity, Sort: "date"}.link()
 				}
 				p.Issues = append(p.Issues, problemCounter{problemCategory: k, Count: n, Link: link})
@@ -263,6 +265,10 @@ func (app *App) handleProblemOverview(w http.ResponseWriter, r *http.Request) {
 	q, e := url.ParseQuery(r.URL.RawQuery)
 	if e != nil {
 		http.Error(w, "invalid problem filter", 400)
+		return
+	}
+	if q.Has("archive") {
+		app.handleProblemDetail(w, r, q)
 		return
 	}
 	for k, v := range q {

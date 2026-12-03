@@ -427,7 +427,7 @@ func wavPackRIFFHeader(b []byte) bool {
 			}
 			var e error
 			format, e = parseWAVFormat(b[:n])
-			if e != nil {
+			if e != nil || format.kind == 0x55 {
 				return false
 			}
 		case "JUNK", "junk", "PAD ":

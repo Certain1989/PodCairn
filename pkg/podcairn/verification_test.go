@@ -71,6 +71,20 @@ func TestNativeVerificationObservations(t *testing.T) {
 				if got != want {
 					t.Fatal(got)
 				}
+				report, e := verifyPodcast(ctx, r, testPodcastID, "")
+				catMust(t, e)
+				state := "degraded"
+				if want == "verified" {
+					state = "complete"
+				}
+				if report.Status != state || report.Coverage != "complete" || report.Observed != 1 || report.AudioOutcomes[want] != 1 {
+					t.Fatalf("incorrect archive-wide result: %+v", report)
+				}
+				report, e = verifyPodcast(ctx, r, testPodcastID, testEpisodeID)
+				catMust(t, e)
+				if report.Status != want || report.Coverage != "complete" || report.AudioOutcomes[want] != 1 {
+					t.Fatalf("incorrect episode result: %+v", report)
+				}
 				catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
 					var hash, origin, obs, checked string
 					if e := c.QueryRowContext(ctx, `SELECT final_sha256,hash_origin,verification_status,checked_at FROM episodes WHERE episode_id=?`, testEpisodeID).Scan(&hash, &origin, &obs, &checked); e != nil {
@@ -218,6 +232,17 @@ func TestVerificationManagementAndStatus(t *testing.T) {
 	_, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, testEpisodeID, maxEpisodeBytes)
 	catMust(t, e)
 	check("Missing")
+	if w := request(h, postRequest(p+"/verify", session, nil)); w.Code != 202 {
+		t.Fatal(w.Code)
+	}
+	job, ok = app.scheduler.pop()
+	if !ok {
+		t.Fatal("no archive verification job")
+	}
+	app.scheduler.runJob(job)
+	if w := request(h, protectedRequest("GET", "/jobs/"+job.id, nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "degraded; coverage: complete; audio checked: 1") || !strings.Contains(w.Body.String(), "audio missing: 1") {
+		t.Fatal(w.Code, w.Body.String())
+	}
 	if w := request(h, protectedRequest("GET", "/", nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "Degraded") || !strings.Contains(w.Body.String(), "Missing") {
 		t.Fatalf("card %d %s", w.Code, w.Body.String())
 	}

@@ -28,8 +28,7 @@ type ebmlInspector struct {
 	flac                     *oggFLACStream // shared FLAC packet sequence verifier
 	pcmAlign                 int
 	audioRate, audioChannels int
-	alacFrames, alacMaxBytes uint32
-	alacDepth                uint32
+	alacMaxBytes             uint32
 	codec                    string
 	scale                    uint64
 	frames                   uint64
@@ -407,24 +406,9 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 		if len(config) < 19 || !bytes.Equal(config[:8], []byte("OpusHead")) || config[8] != 1 || uint64(config[9]) != ch || rate != 48000 {
 			return errMediaHeld
 		}
-		p.streams = 1
-		if config[18] == 0 {
-			if ch > 2 || len(config) != 19 {
-				return errMediaHeld
-			}
-		} else if config[18] == 1 {
-			if len(config) != 21+int(ch) || config[19] == 0 || config[20] > config[19] || uint64(config[19])+uint64(config[20]) != ch {
-				return errMediaHeld
-			}
-			p.streams = int(config[19])
-			seen := map[byte]bool{}
-			for _, v := range config[21:] {
-				if uint64(v) >= ch || seen[v] {
-					return errMediaHeld
-				}
-				seen[v] = true
-			}
-		} else {
+		var ok bool
+		p.streams, ok = opusMapping(int(ch), config[18:])
+		if !ok {
 			return errMediaHeld
 		}
 	case "A_VORBIS":
@@ -481,7 +465,7 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 	case "A_ALAC":
 		// Matroska CodecPrivate can carry an ALACSpecificConfig or a
 		// complete QuickTime ALAC box. Use the same cookie constraints
-		// as CAF and validate each packet's bounded frame evidence.
+		// as CAF. The strict decoder consumes the complete access units.
 		if p.webm || ch > 2 {
 			return errMediaCodec
 		}
@@ -499,7 +483,7 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 		if e != nil {
 			return e
 		}
-		p.alacFrames, p.alacMaxBytes, p.alacDepth = uint32(frames), uint32(maxBytes), uint32(config[5])
+		p.alacMaxBytes = uint32(maxBytes)
 	case "A_FLAC":
 		if p.webm {
 			return errMediaCodec
@@ -657,7 +641,7 @@ func (p *ebmlInspector) block(e ebmlElement, clock uint64) error {
 				return errMediaCodec
 			}
 		case "A_ALAC":
-			if !alacContainerPacket(packet, p.alacFrames, p.alacMaxBytes, p.alacDepth, p.audioChannels) {
+			if len(packet) == 0 || p.alacMaxBytes != 0 && uint64(len(packet)) > uint64(p.alacMaxBytes) {
 				return errMediaCodec
 			}
 		case "A_AAC":

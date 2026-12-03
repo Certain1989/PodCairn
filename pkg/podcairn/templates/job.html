@@ -3,6 +3,7 @@
 <h1>Job status</h1>
 {{if .Kind}}<p>{{.Kind}}</p>{{end}}
 <p role="status">{{.State}}</p>
+{{if .Summary}}<p>{{.Summary}}</p>{{end}}
 <p>Reload this page to check the current status. Subscription and refresh jobs confirm catalogue work, not completion of media acquisition.</p>
 <div class="archive-actions">
 {{if .Cancellable}}<form method="POST" action="/jobs/{{.ID}}/cancel"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Cancel verification</button></form>{{end}}

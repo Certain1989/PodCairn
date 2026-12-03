@@ -123,10 +123,12 @@ func recordWavPackCorrectionProof(ctx context.Context, tx *sql.Tx, id, envelope 
 // envelope. Old versions remain intact. Pair evidence is structural only.
 func unmatchedWavPackCorrections(ctx context.Context, q catalogueQuery, podcast string) (int, error) {
 	var n int
-	e := q.QueryRowContext(ctx, `SELECT count(*) FROM companion_declarations d WHERE d.podcast_id=? AND d.kind='wavpack-correction' AND d.current_id IS NOT NULL AND NOT EXISTS(
+	e := q.QueryRowContext(ctx, `SELECT count(*)`+unmatchedWavPackFrom, podcast).Scan(&n)
+	return n, e
+}
+
+const unmatchedWavPackFrom = ` FROM companion_declarations d WHERE d.podcast_id=?1 AND d.kind='wavpack-correction' AND d.current_id IS NOT NULL AND NOT EXISTS(
  SELECT 1 FROM wavpack_correction_bindings b JOIN companion_versions v ON v.declaration_id=b.declaration_id AND v.source_generation=b.source_generation AND v.asset_id=d.current_id
  JOIN wavpack_correction_proofs c ON c.asset_id=v.asset_id JOIN episodes ep ON ep.episode_id=d.episode_id
  JOIN wavpack_base_proofs p ON p.episode_id=ep.episode_id AND p.sha256=ep.final_sha256 AND p.source_generation=b.source_generation AND p.locator=b.base_locator AND p.envelope=c.envelope
- WHERE b.declaration_id=d.declaration_id AND b.source_generation=d.source_generation AND ep.phase='archived' AND ep.format='wv')`, podcast).Scan(&n)
-	return n, e
-}
+ WHERE b.declaration_id=d.declaration_id AND b.source_generation=d.source_generation AND ep.phase='archived' AND ep.format='wv')`

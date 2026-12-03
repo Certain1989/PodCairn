@@ -134,3 +134,127 @@ func TestEpisodeInspectionMaterialEvidenceAndPrivacy(t *testing.T) {
 		t.Fatal("inspection mutated archive")
 	}
 }
+
+func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
+	ctx := context.Background()
+	app := browserDocumentApp(t)
+	c := app.Roots.catalogue
+	otherPodcast := strings.Repeat("a", 32)
+	otherEpisode := strings.Repeat("b", 32)
+	secondEpisode := strings.Repeat("c", 32)
+	asset := func(i int) string { return fmt.Sprintf("%064x", i) }
+	locator := "https://example.invalid/transcript?token=synthetic-private-problem"
+	checked := time.Now().UTC()
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.Exec(`INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title) VALUES(?,'Other','other','https://other.invalid/feed','Other')`, otherPodcast); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`INSERT INTO folder_claims VALUES('other','Other',?,'owned')`, otherPodcast); e != nil {
+			return e
+		}
+		for _, pair := range [][2]string{{secondEpisode, testPodcastID}, {otherEpisode, otherPodcast}} {
+			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,'Synthetic episode','pending')`, pair[0], pair[1], pair[0]); e != nil {
+				return e
+			}
+		}
+		for i := 1; i <= 26; i++ {
+			podcast, episode := testPodcastID, any(testEpisodeID)
+			if i == 2 {
+				episode = nil
+			}
+			if i == 3 {
+				episode = secondEpisode
+			}
+			if i == 26 {
+				podcast, episode = otherPodcast, otherEpisode
+			}
+			body := []byte("Synthetic transcript")
+			if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,body,sha256) VALUES(?,?,?,'transcript',?,'text/plain','',0,0,'retained',?,?)`, asset(i), podcast, episode, locator, body, catalogueDigest(body)); e != nil {
+				return e
+			}
+			if i <= 3 || i == 26 {
+				observed, status, when := catalogueDigest(body), "verified", checked.Add(-8*24*time.Hour)
+				if i == 1 || i == 26 {
+					observed, status, when = strings.Repeat("f", 64), "mismatch", checked
+				}
+				if _, e := tx.Exec(`INSERT INTO companion_verifications VALUES(?,?,?,?,?)`, asset(i), catalogueDigest(body), observed, status, when.Format(time.RFC3339Nano)); e != nil {
+					return e
+				}
+			}
+		}
+		if _, e := tx.Exec(`INSERT INTO companion_limits VALUES(?)`, testPodcastID); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`INSERT INTO observations(observation_id,podcast_id,episode_id,source_generation,kind,fingerprint,private_data,reason,identity_locator) VALUES(?,?,?,0,'conflict',?,X'','synthetic-private-problem',?)`, strings.Repeat("d", 32), testPodcastID, secondEpisode, strings.Repeat("d", 64), locator); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`UPDATE episodes SET phase='held' WHERE episode_id=?`, secondEpisode); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`INSERT INTO intents(txn_id,episode_id,kind,phase,source_generation,generation,staged_basename,held_reason) VALUES(?,?,'acquire','acquiring',0,0,'synthetic-stage','synthetic-private-problem')`, strings.Repeat("e", 32), secondEpisode); e != nil {
+			return e
+		}
+		return nil
+	}))
+	slug := publicID(testPodcastID)
+	for _, tc := range []struct {
+		issue string
+		n     int64
+	}{{"companion-damaged", 1}, {"companion-stale", 2}, {"companion-unchecked", 22}, {"incomplete", 2}, {"conflict", 1}, {"recovery", 1}, {"unknown", 0}, {"protected", 0}} {
+		t.Run(tc.issue, func(t *testing.T) {
+			v, e := readProblemDetail(ctx, app, slug, tc.issue, 0)
+			catMust(t, e)
+			if v.Total != tc.n || int64(len(v.Rows)) != min(tc.n, int64(problemPageSize)) {
+				t.Fatalf("wrong observation inventory: %+v", v)
+			}
+			for _, r := range v.Rows {
+				if strings.Contains(fmt.Sprint(r), "synthetic-private-problem") || r.Episode == otherEpisode {
+					t.Fatal("wrong scope or private data", r)
+				}
+			}
+			if tc.n > problemPageSize {
+				next, e := readProblemDetail(ctx, app, slug, tc.issue, problemPageSize)
+				catMust(t, e)
+				if int64(len(next.Rows)) != tc.n-problemPageSize || v.Next == "" || next.Next != "" || next.Previous == "" {
+					t.Fatal("wrong pagination")
+				}
+				seen := map[string]bool{}
+				for _, r := range append(v.Rows, next.Rows...) {
+					if seen[r.Asset] {
+						t.Fatal("duplicate asset")
+					}
+					seen[r.Asset] = true
+				}
+			}
+		})
+	}
+	g := testGate(t, app)
+	h := g.middleware(app.routes())
+	overview := request(h, protectedRequest("GET", "/problems?issue=companion-damaged", nil))
+	if overview.Code != 200 || !strings.Contains(overview.Body.String(), "archive="+slug+"&amp;issue=companion-damaged") {
+		t.Fatal("no category detail link", overview.Code)
+	}
+	detail := request(h, protectedRequest("GET", problemDetailLink(slug, "companion-damaged", 0), nil))
+	if detail.Code != 200 || !strings.Contains(detail.Body.String(), "?asset="+asset(1)) || strings.Contains(detail.Body.String(), "synthetic-private-problem") || strings.Contains(detail.Body.String(), asset(26)) {
+		t.Fatal("incorrect detail document", detail.Code, detail.Body.String())
+	}
+	episode := request(h, protectedRequest("GET", "/podcasts/"+slug+"/episode/"+testEpisodeID+"?asset="+asset(1), nil))
+	if episode.Code != 200 || !strings.Contains(episode.Body.String(), asset(1)) || strings.Contains(episode.Body.String(), asset(4)) {
+		t.Fatal("wrong asset selection", episode.Code)
+	}
+	for _, target := range []string{asset(26), asset(3)} {
+		response := request(h, protectedRequest("GET", "/podcasts/"+slug+"/episode/"+testEpisodeID+"?asset="+target, nil))
+		if response.Code != 404 {
+			t.Fatal("cross-episode asset admitted", response.Code)
+		}
+	}
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`DELETE FROM companion_verifications WHERE asset_id=?`, asset(1))
+		return e
+	}))
+	resolved, e := readProblemDetail(ctx, app, slug, "companion-damaged", 0)
+	catMust(t, e)
+	if resolved.Total != 0 {
+		t.Fatal("obsolete observation remains")
+	}
+}

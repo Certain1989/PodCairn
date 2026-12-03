@@ -379,14 +379,8 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 			if !m.retentionOnly && !allZero(edit[:]) {
 				return errMediaHeld
 			}
-			if codec == "ima4" {
-				// Each channel has one 34-byte packet: the header carries
-				// a 9-bit predictor and a 7-bit step-table index (0..88).
-				// Validate all packets, not only the first packet of data.
-				if e := inspectCAFIMA4(ctx, f, pos+4, n-4, int(packet)); e != nil {
-					return e
-				}
-			}
+			// Integral IMA4 packet extents are covered above; the confined
+			// decoder checks each predictor/index and decodes each packet.
 			gotData = true
 			dataBytes = uint64(n - 4)
 		case "chan":
@@ -517,28 +511,4 @@ func cafALACPackets(ctx context.Context, f *os.File, pos, n int64, frames uint64
 		return 0, 0, 0, 0, errMediaCodec
 	}
 	return count, valid, total, largest, nil
-}
-
-func inspectCAFIMA4(ctx context.Context, f *os.File, pos, n int64, packet int) error {
-	if packet < 34 || packet%34 != 0 || n <= 0 || n%int64(packet) != 0 {
-		return errMediaCodec
-	}
-	buf := make([]byte, (64<<10)/packet*packet)
-	for n > 0 {
-		if e := ctx.Err(); e != nil {
-			return e
-		}
-		count := min(n, int64(len(buf)))
-		if _, e := f.ReadAt(buf[:count], pos); e != nil {
-			return errBodyRead
-		}
-		for i := 0; i < int(count); i += 34 {
-			if buf[i+1]&0x7f > 88 {
-				return errMediaCodec
-			}
-		}
-		pos += count
-		n -= count
-	}
-	return nil
 }

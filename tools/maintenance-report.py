@@ -223,6 +223,42 @@ def builder_drift(dockerfile, overlay, lock, unavailable=None):
     return changes
 
 
+def ffmpeg_version(value):
+    value = version(value, r"\d+\.\d+(?:\.\d+)?")
+    return tuple(map(int, (value + (".0" if value.count(".") == 1 else "")).split(".")))
+
+
+def ffmpeg_releases(html):
+    # Only ordinary final release source archives, never snapshots or prereleases.
+    matches = set(re.findall(r'href="ffmpeg-(\d+\.\d+(?:\.\d+)?)\.tar\.xz"', html.decode("utf-8")))
+    require(matches, "FFmpeg release inventory unavailable or changed")
+    return max(matches, key=ffmpeg_version)
+
+
+def decoder_drift(lock, provision, unavailable):
+    branch = pinned(r"/alpine/v(\d+\.\d+)/main/", provision)
+    # Reuse the native build lock validator. The monitoring path never installs
+    # or downloads compiler packages, which may exceed the index response bound.
+    changes = []
+    for arch in builder_pins.ARCHES:
+        def compare(arch=arch):
+            subprocess.check_output(["awk", "-v", "arch=" + arch, "-f", "tools/decoder/lock.awk"],
+                                    input=lock, text=True, timeout=30)
+            packages = {name: ver for target, _, name, ver in (line.split() for line in lock.splitlines()) if target == arch}
+            base = f"https://dl-cdn.alpinelinux.org/alpine/v{branch}/main/{arch}/"
+            current = apk_versions(fetch_bytes(base + "APKINDEX.tar.gz"), packages)
+            for name, pin in sorted(packages.items()):
+                if current[name] != pin:
+                    changes.append(f"Decoder builder {arch} {name}: pinned {pin}, repository {current[name]}; review update")
+        collect(f"Decoder builder {arch} inventory", compare, unavailable)
+    return changes
+
+
+def combine_advisories(*inventories):
+    found = sorted({item for inventory in inventories if inventory is not None for item in inventory})
+    return found if found or all(inventory is not None for inventory in inventories) else None
+
+
 def collect(label, operation, unavailable):
     """One unavailable upstream does not suppress independent checks."""
     try:
@@ -315,7 +351,7 @@ def main(probe, output=None):
         return actual
     comparisons = [
         ("Oat", lambda: pinned(r"MIT, v(\d+\.\d+\.\d+)", Path("THIRD_PARTY_NOTICES.md").read_text()), lambda: version(fetch("https://registry.npmjs.org/@knadh%2foat/latest")["version"])),
-        ("BuildKit", lambda: pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", validate), lambda: release("moby/buildkit")),
+        ("BuildKit", lambda: pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", validate + "\n" + Path("tools/decoder/qualify-native.sh").read_text()), lambda: release("moby/buildkit")),
         ("Trivy", lambda: pinned(r"trivy/releases/download/(v\d+\.\d+\.\d+)/", validate), lambda: release("aquasecurity/trivy")),
         ("govulncheck", lambda: pinned(r"govulncheck@(v\d+\.\d+\.\d+)", validate), lambda: version(fetch("https://proxy.golang.org/golang.org/x/vuln/@latest")["Version"])),
         ("Skopeo", transport, lambda: release("containers/skopeo"))]
@@ -329,6 +365,17 @@ def main(probe, output=None):
     drift = collect("Builder pin configuration", lambda: builder_drift(dockerfile, overlay, Path("tools/builder-apks.lock").read_text(), unavailable), unavailable)
     if drift is not None:
         changes.extend(drift)
+    decoder = collect("FFmpeg source version pin", lambda: pinned(r"/releases/ffmpeg-(\d+\.\d+(?:\.\d+)?)\.tar\.xz", Path("tools/decoder/fetch-source.sh").read_text()), unavailable)
+    latest_decoder = collect("FFmpeg upstream releases", lambda: ffmpeg_releases(fetch_bytes("https://ffmpeg.org/releases/")), unavailable)
+    decoder_ids = None
+    if decoder is not None:
+        print(f"- FFmpeg: pinned {decoder}, upstream {latest_decoder or 'unavailable'}")
+        if latest_decoder is not None and ffmpeg_version(latest_decoder) > ffmpeg_version(decoder):
+            changes.append(f"FFmpeg release available: {decoder} -> {latest_decoder}")
+        decoder_ids = collect("NVD FFmpeg query", lambda: nvd_matches(f"cpe:2.3:a:ffmpeg:ffmpeg:{decoder}:*:*:*:*:*:*:*"), unavailable)
+    print("FFmpeg NVD CPE matches requiring applicability review:", "unavailable" if decoder_ids is None else ", ".join(decoder_ids) or "none returned")
+    ids = combine_advisories(ids, decoder_ids)
+    changes.extend(decoder_drift(Path("tools/decoder/apks.lock").read_text(), Path("tools/decoder/provision.sh").read_text(), unavailable))
     def upstream_head():
         branch = gh("repos/lucasroesler/podstash")["default_branch"]
         require(re.fullmatch(r"[A-Za-z0-9_.-]+", branch), "unexpected upstream branch")

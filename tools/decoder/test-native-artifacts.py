@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Synthetic verification controls; no claim of native compilation or execution."""
+import importlib.util
+import io
+from pathlib import Path
+import struct
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("verify_artifacts", Path(__file__).with_name("verify-artifacts.py"))
+verify = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(verify)
+
+
+def elf(machine):
+    data = bytearray(120)
+    data[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into("<HH", data, 16, 2, machine)
+    struct.pack_into("<Q", data, 32, 64)
+    struct.pack_into("<HH", data, 54, 56, 1)
+    struct.pack_into("<I", data, 64, 1)
+    return bytes(data)
+
+
+class NativeExport(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.material = self.root / "corresponding-source"
+        self.material.mkdir()
+        (self.root / "notices").mkdir()
+        (self.material / "tools/decoder").mkdir(parents=True)
+        for name in ("podcairn-ffmpeg", "sandbox-test", "descriptor-test"):
+            path = self.root / name
+            path.write_bytes(elf(62))
+            path.chmod(0o755)
+        for name in verify.NOTICES[:-1]:
+            (self.root / "notices" / name).write_bytes(b"synthetic notice")
+        with tarfile.open(self.material / "ffmpeg-9.1.tar.xz", "w:xz") as archive:
+            for name in verify.NOTICES[:-1]:
+                value = b"synthetic notice"
+                info = tarfile.TarInfo("ffmpeg-9.1/" + name)
+                info.size = len(value)
+                archive.addfile(info, io.BytesIO(value))
+        for name in ("ffmpeg-9.1.tar.xz.asc", "ffmpeg-devel.asc"):
+            (self.material / name).write_bytes(b"synthetic signature material")
+        source_pins = {name: verify.sha((self.material / name).read_bytes()) for name in verify.SOURCE}
+        p = patch.object(verify, "SOURCE", source_pins)
+        p.start()
+        self.addCleanup(p.stop)
+        for name in verify.RECIPE:
+            (self.material / "tools/decoder" / name).write_bytes((verify.ROOT / "tools/decoder" / name).read_bytes())
+        licence = (verify.ROOT / "LICENSE").read_bytes()
+        (self.material / "LICENSE").write_bytes(licence)
+        (self.root / "notices/PodCairn-MIT").write_bytes(licence)
+        (self.material / "binary-sha256").write_text(verify.sha(elf(62)) + "  podcairn-ffmpeg\n")
+        (self.material / "config.h").write_text("".join(f"#define CONFIG_{flag} 0\n" for flag in ("GPL", "NONFREE", "VERSION3", "NETWORK")))
+        (self.material / "config_components.h").write_text("#define CONFIG_FD_PROTOCOL 1\n#define CONFIG_NULL_MUXER 1\n")
+        (self.material / "configure-summary").write_text("License: LGPL version 2.1 or later\n")
+        for name in ("configure-arguments", "ffmpeg-link.map", "elf-inventory", "compiler-version", "linker-version", "config.mak"):
+            (self.material / name).write_text("synthetic build evidence\n")
+        rows = [line.split() for line in (verify.ROOT / "tools/decoder/apks.lock").read_text().splitlines()]
+        (self.material / "installed-apks").write_text("".join(f"{name}={version}\n" for arch, _, name, version in rows if arch == "x86_64"))
+
+    def test_valid_synthetic_export(self):
+        self.assertEqual(verify.verify(self.root, "amd64"), verify.sha(elf(62)))
+
+    def test_wrong_architecture(self):
+        with self.assertRaisesRegex(ValueError, "architecture mismatch"):
+            verify.verify(self.root, "arm64")
+
+    def test_wrong_digest(self):
+        (self.material / "binary-sha256").write_text("0" * 64 + "  podcairn-ffmpeg\n")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            verify.verify(self.root, "amd64")
+
+    def test_enabled_network(self):
+        path = self.material / "config.h"
+        path.write_text(path.read_text().replace("CONFIG_NETWORK 0", "CONFIG_NETWORK 1"))
+        with self.assertRaisesRegex(ValueError, "network capability"):
+            verify.verify(self.root, "amd64")
+
+    def test_changed_notice(self):
+        (self.root / "notices/CREDITS").write_text("wrong notice\n")
+        with self.assertRaisesRegex(ValueError, "notice mismatch"):
+            verify.verify(self.root, "amd64")
+
+    def test_extra_file(self):
+        (self.root / "unexpected").write_text("synthetic\n")
+        with self.assertRaisesRegex(ValueError, "unexpected native export file"):
+            verify.verify(self.root, "amd64")
+
+    def test_wrong_package(self):
+        path = self.material / "installed-apks"
+        path.write_text("\n".join(line for line in path.read_text().splitlines() if not line.startswith("musl=")) + "\n")
+        with self.assertRaisesRegex(ValueError, "package lock mismatch"):
+            verify.verify(self.root, "amd64")
+
+    def test_dynamic_binary(self):
+        data = bytearray(elf(62))
+        struct.pack_into("<I", data, 64, 3)
+        (self.root / "descriptor-test").write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "not a static executable"):
+            verify.verify(self.root, "amd64")
+
+    def test_symlink(self):
+        (self.root / "sandbox-test").unlink()
+        (self.root / "sandbox-test").symlink_to("podcairn-ffmpeg")
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            verify.verify(self.root, "amd64")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -113,7 +113,11 @@ func promotionQualified(ctx context.Context, r *archiveRoots, v protectedPromoti
 	if errors.Is(e, errMediaHeld) || errors.Is(e, errMediaType) {
 		return false, nil
 	}
-	return e == nil && q.format == v.format && !q.protected, e
+	if e != nil || q.format != v.format || q.protected {
+		return false, e
+	}
+	result, e := validateDecoderFile(ctx, f)
+	return e == nil && result == decoderQualified, e
 }
 
 // The caller holds the podcast lock. No intent is created for a persistent

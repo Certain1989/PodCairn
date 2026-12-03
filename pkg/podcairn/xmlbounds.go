@@ -6,6 +6,9 @@ import (
 	"errors"
 	"io"
 	"strings"
+
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/transform"
 )
 
 const (
@@ -24,8 +27,11 @@ var errXMLBounds = errors.New("invalid or excessive XML document")
 // input bytes have already been capped before either parser allocates.
 func validateXML(data []byte, root string, countElement string, maxCount int) error {
 	d := xml.NewDecoder(bytes.NewReader(data))
+	if root == "rss" {
+		d = boundedXMLDecoder(data)
+	}
 	var textSizes [maxXMLDepth]int
-	depth, roots, count := 0, 0, 0
+	depth, roots, count, channels := 0, 0, 0, 0
 	for {
 		tok, err := d.Token()
 		if err == io.EOF {
@@ -39,6 +45,12 @@ func validateXML(data []byte, root string, countElement string, maxCount int) er
 			if depth == 0 {
 				roots++
 				if roots != 1 || v.Name.Local != root {
+					return errXMLBounds
+				}
+			}
+			if root == "rss" && v.Name.Local == "channel" && (depth == 1 || v.Name.Space == "") {
+				channels++
+				if depth != 1 || channels != 1 || v.Name.Space != "" {
 					return errXMLBounds
 				}
 			}
@@ -88,8 +100,22 @@ func validateXML(data []byte, root string, countElement string, maxCount int) er
 			}
 		}
 	}
-	if roots != 1 || depth != 0 {
+	if roots != 1 || depth != 0 || root == "rss" && channels != 1 {
 		return errXMLBounds
 	}
 	return nil
+}
+
+// Both RSS passes must interpret the same declared character encoding. The
+// bounded input can expand at most twofold for this single-byte encoding;
+// existing token/field bounds apply to decoded UTF-8 bytes. No external lookup.
+func boundedXMLDecoder(data []byte) *xml.Decoder {
+	d := xml.NewDecoder(bytes.NewReader(data))
+	d.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
+		if strings.EqualFold(label, "ISO-8859-1") {
+			return transform.NewReader(input, charmap.ISO8859_1.NewDecoder()), nil
+		}
+		return nil, errXMLBounds
+	}
+	return d
 }

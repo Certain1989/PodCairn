@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -198,6 +199,9 @@ func oidcRequest(method, target string, form url.Values, cookies ...*http.Cookie
 		body = strings.NewReader(form.Encode())
 	}
 	r := protectedRequest(method, target, body)
+	// Model the origin-form request seen by the production HTTP server.
+	r.URL.Scheme, r.URL.Host = "", ""
+	r.RequestURI = r.URL.RequestURI()
 	r.Header.Del("Authorization")
 	if form != nil {
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -217,9 +221,9 @@ func oidcCookie(t *testing.T, w *httptest.ResponseRecorder, name string) *http.C
 	t.Fatal("expected session cookie absent")
 	return nil
 }
-func oidcStart(t *testing.T, h http.Handler, f *oidcFixture) (*http.Cookie, string) {
+func oidcStart(t *testing.T, h http.Handler, f *oidcFixture, pending ...*http.Cookie) (*http.Cookie, string) {
 	t.Helper()
-	w := request(h, oidcRequest("GET", oidcLoginPath, nil))
+	w := request(h, oidcRequest("GET", oidcLoginPath, nil, pending...))
 	if w.Code != 303 {
 		t.Fatalf("login status %d", w.Code)
 	}
@@ -602,5 +606,72 @@ func TestOIDCRSSIndependenceAndAutoLogin(t *testing.T) {
 	// Local logout does not automatically invoke a provider-wide sign-out.
 	if w := request(h, oidcRequest("GET", oidcSignInPath, nil)); w.Code != 401 || w.Header().Get("Location") != "" {
 		t.Fatal("explicit sign-in page did not suppress automatic login")
+	}
+}
+
+func TestOIDCReplacementAtCapacity(t *testing.T) {
+	f := newOIDCFixture(t, false)
+	g := oidcGate(t, oidcConfig(t, f), f)
+	h := g.middleware(browserDocumentApp(t).routes())
+	old, callback := oidcStart(t, h, f)
+	g.oidc.mu.Lock()
+	for len(g.oidc.flows) < oidcFlowLimit {
+		handle, e := oidcRandom()
+		catMust(t, e)
+		g.oidc.flows[sha256.Sum256([]byte(handle))] = oidcFlow{deadline: time.Now().Add(time.Minute)}
+	}
+	g.oidc.mu.Unlock()
+	if w := request(h, oidcRequest("GET", oidcLoginPath, nil)); w.Code != 429 {
+		t.Fatal("new flow admitted at capacity", w.Code)
+	}
+	w := request(h, oidcRequest("GET", oidcLoginPath, nil, old))
+	if w.Code != 303 {
+		t.Fatal("own flow not replaced", w.Code)
+	}
+	fresh := oidcCookie(t, w, oidcTransactionCookie)
+	if fresh.Value == old.Value {
+		t.Fatal("transaction handle reused")
+	}
+	if w := request(h, oidcRequest("GET", callback, nil, old)); w.Code != 401 {
+		t.Fatal("old callback accepted", w.Code)
+	}
+	g.oidc.mu.Lock()
+	defer g.oidc.mu.Unlock()
+	if len(g.oidc.flows) != oidcFlowLimit {
+		t.Fatal("capacity changed", len(g.oidc.flows))
+	}
+}
+
+func TestOIDCManagementDestination(t *testing.T) {
+	for _, raw := range []string{"https://other.invalid/explorer", "//other.invalid/explorer", "/explorer?q=https%3A%2F%2Fother.invalid", "/explorer?token=synthetic-secret", "/explorer?q=music&q=other", "/explorer?q=user%3Apassword%40host", "/auth/oidc/login", "/archive/synthetic/feed.xml", "/podcasts/p-123/verify", "/explorer/../add", "/explorer?q=%0D%0A"} {
+		u, e := url.Parse(raw)
+		catMust(t, e)
+		if got := oidcDestination(u); got != "/" {
+			t.Fatalf("unsafe destination accepted: %s", got)
+		}
+	}
+	for _, automatic := range []bool{false, true} {
+		t.Run(fmt.Sprint(automatic), func(t *testing.T) {
+			f := newOIDCFixture(t, false)
+			cfg := oidcConfig(t, f)
+			if automatic {
+				cfg.OIDCAutoLogin = "true"
+			}
+			g := oidcGate(t, cfg, f)
+			h := g.middleware(browserDocumentApp(t).routes())
+			target := "/explorer?q=music&sort=title"
+			w := request(h, oidcRequest("GET", target, nil))
+			if automatic && (w.Code != 303 || w.Header().Get("Location") != oidcLoginPath) || !automatic && w.Code != 401 {
+				t.Fatal(w.Code)
+			}
+			if strings.Contains(w.Body.String(), "music") {
+				t.Fatal("destination leaked into login page")
+			}
+			pending := oidcCookie(t, w, oidcTransactionCookie)
+			flow, callback := oidcStart(t, h, f, pending)
+			if w = request(h, oidcRequest("GET", callback, nil, flow)); w.Code != 303 || w.Header().Get("Location") != target {
+				t.Fatal(w.Code, w.Header().Get("Location"))
+			}
+		})
 	}
 }

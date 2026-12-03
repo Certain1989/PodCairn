@@ -1,0 +1,48 @@
+--- a/fftools/ffmpeg.c
++++ b/fftools/ffmpeg.c
+@@ -0,0 +1 @@
++#define _GNU_SOURCE
+@@ -26,0 +28 @@
++#include "podcairn_sandbox.h"
+@@ -1000,0 +1003,3 @@
++
++    if (pc_decoder_confine())
++        return 125; /* No parsing without confinement. */
+--- a/libavformat/file.c
++++ b/libavformat/file.c
+@@ -0,0 +1,2 @@
++#define _GNU_SOURCE
++#include <sys/syscall.h>
+@@ -256 +258 @@
+-        ret = fstat(c->fd, &st);
++        ret = syscall(SYS_fstat, c->fd, &st);
+@@ -524 +526 @@
+-    if (fstat(c->fd, &st) < 0)
++    if (syscall(SYS_fstat, c->fd, &st) < 0)
+--- a/libavcodec/alac.c
++++ b/libavcodec/alac.c
+@@ -249 +249,3 @@
+-    skip_bits(gb, 12); /* unused header bits */
++    /* In strict validation, reserved bits are not an opaque data channel. */
++    if (get_bits(gb, 12) && (avctx->err_recognition & AV_EF_EXPLODE))
++        return AVERROR_INVALIDDATA;
+@@ -290,0 +293,4 @@
++    if ((avctx->err_recognition & AV_EF_EXPLODE) &&
++        (alac->extra_bits >= alac->sample_size || (!is_compressed && alac->extra_bits)))
++        return AVERROR_INVALIDDATA;
++
+@@ -352,0 +359,2 @@
++                if (avctx->err_recognition & AV_EF_EXPLODE)
++                    return AVERROR_INVALIDDATA;
+@@ -456 +464,2 @@
+-        if (ret < 0 && get_bits_left(&alac->gb))
++        if (ret < 0 && (get_bits_left(&alac->gb) ||
++                        (avctx->err_recognition & AV_EF_EXPLODE)))
+@@ -463,0 +473,7 @@
++    }
++
++    if (avctx->err_recognition & AV_EF_EXPLODE) {
++        int left = get_bits_left(&alac->gb);
++        if (left < 0 || left > 7 || (left && get_bits(&alac->gb, left)) ||
++            alac->channels != ch || !alac->nb_samples)
++            return AVERROR_INVALIDDATA;

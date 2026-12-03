@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -139,4 +141,106 @@ func TestCatalogueSourceRotationAndScope(t *testing.T) {
 		t.Fatal("rotation lost identity")
 	}
 	catalogueCount(t, r.catalogue, "episodes", 2)
+}
+
+func TestCatalogueRSSStructureAndLegacyEncoding(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	body := []byte(`<rss/>`)
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, body, "application/rss+xml"), nil
+	})
+	locator := "https://example.invalid/legacy-feed"
+	if id, e := createCatalogueSubscriptionWithPrivacy(ctx, r, client, locator, false); e == nil || id != "" {
+		t.Fatal("malformed subscription accepted")
+	}
+	catalogueCount(t, r.catalogue, "podcasts", 0)
+	body = []byte(`<?xml version="1.0" encoding="ISO-8859-1"?><rss><channel><title>Caf` + "\xe9" + `</title><item><title>Premier</title><guid>synthetic-first</guid><pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3"/></item></channel></rss>`)
+	id, e := createCatalogueSubscriptionWithPrivacy(ctx, r, client, locator, false)
+	catMust(t, e)
+	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	if m.Title != "Café" {
+		t.Fatal("wrong decoded title", m.Title)
+	}
+	j, e := nextCatalogueJob(ctx, r.catalogue, id)
+	catMust(t, e)
+	body = []byte(`<rss><channel/><channel/></rss>`)
+	if e = refreshCatalogue(ctx, r, client, id, nil); e == nil {
+		t.Fatal("invalid refresh accepted")
+	}
+	after, e := nextCatalogueJob(ctx, r.catalogue, id)
+	catMust(t, e)
+	if after.id != j.id || after.generation != j.generation {
+		t.Fatal("invalid refresh changed accepted identity")
+	}
+	body = []byte(`<?xml version="1.0" encoding="ISO-8859-1"?><rss><channel><title>Caf` + "\xe9" + `</title><item><title>Premier</title><guid>synthetic-first</guid><pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3"/></item></channel></rss>`)
+	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
+	after, e = nextCatalogueJob(ctx, r.catalogue, id)
+	catMust(t, e)
+	if after.id != j.id {
+		t.Fatal("legacy refresh changed identity")
+	}
+	body = []byte(`<rss><channel><title>Empty</title></channel></rss>`)
+	if _, e = createCatalogueSubscriptionWithPrivacy(ctx, r, client, "https://example.invalid/empty-feed", false); e != nil {
+		t.Fatal("valid empty channel rejected", e)
+	}
+}
+
+func TestCatalogueAdvisorySizeCorrection(t *testing.T) {
+	ctx := context.Background()
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	for _, length := range []int64{0, 1, maxEpisodeBytes + 1} {
+		for _, archiveFirst := range []bool{false, true} {
+			t.Run(strconv.FormatInt(length, 10)+"/"+strconv.FormatBool(archiveFirst), func(t *testing.T) {
+				r, _, media := syntheticArchive(t)
+				seedCatalogue(t, r.catalogue)
+				catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+				item := sampleItem("size-correction", "Episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/audio.mp3")
+				item.Enclosure.Length = strconv.FormatInt(length, 10)
+				catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(item)))
+				j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+				catMust(t, e)
+				client := fixtureHTTP(func(req *http.Request) (*http.Response, error) { return syntheticResponse(req, raw, "audio/mpeg"), nil })
+				if archiveFirst {
+					catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+				}
+				item.Enclosure.Length = strconv.Itoa(len(raw))
+				catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), feedWith(item)))
+				if !archiveFirst {
+					next, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+					catMust(t, e)
+					if next.id != j.id || next.ep.EnclosureLength != int64(len(raw)) {
+						t.Fatal("advisory not corrected")
+					}
+					catMust(t, ingestCatalogueEpisode(ctx, r, client, next))
+				}
+				v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
+				catMust(t, e)
+				if v.held || v.protected || v.hash == "" {
+					t.Fatal("stable original no longer qualified", v)
+				}
+				repairBytes(t, filepath.Join(media, v.folder, v.name), raw)
+				var advisory int64
+				catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+					return q.QueryRowContext(ctx, `SELECT advisory_length FROM episodes WHERE episode_id=?`, j.id).Scan(&advisory)
+				}))
+				if advisory != int64(len(raw)) {
+					t.Fatal("stale advisory", advisory)
+				}
+				catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(2), feedWith(item)))
+				g := newRSSNativeTLS(t, r)
+				g.action(t, "/distribution", "enable", "", 303)
+				path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+				g.action(t, path, "enable", "", 303)
+				cred := g.action(t, path, "create", "", 200)
+				code, _, body := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
+				if code != 200 || !bytes.Contains(body, []byte(j.id)) {
+					t.Fatal("corrected episode missing from RSS", code)
+				}
+			})
+		}
+	}
 }

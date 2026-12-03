@@ -97,7 +97,7 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 	values := func(pattern string) url.Values {
 		return url.Values{"generation": {"0"}, "date_mode": {"set"}, "date": {"2026-01-02"}, "pattern_mode": {"replace"}, "index": {"0"}, "pattern": {pattern}}
 	}
-	if w := request(h, postRequest(path, s, values("["))); w.Code != 400 {
+	if w := request(h, postRequest(path, s, values("["))); w.Code != 400 || !strings.Contains(w.Body.String(), "Preview without saving") || !strings.Contains(w.Body.String(), "role=\"alert\"") {
 		t.Fatal("invalid pattern", w.Code)
 	}
 	w := request(h, postRequest(path, s, values("(?i)bonus")))
@@ -107,7 +107,7 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 	if strings.Contains(w.Body.String(), "synthetic-secret") || strings.Contains(w.Body.String(), "old-rule") || strings.Contains(w.Body.String(), "(?i)bonus") {
 		t.Fatal("preview disclosed private fields")
 	}
-	for _, text := range []string{"Excluded by proposed rules</dt><dd>53 (1 undetermined)", "Next examples", "Apply proposed filters"} {
+	for _, text := range []string{"Excluded by proposed rules</dt><dd>53 (1 undetermined)", "Next examples", "Apply proposed filters", "Replace private pattern 0", "Set inclusive cutoff", "settings generation 0"} {
 		if !strings.Contains(w.Body.String(), text) {
 			t.Fatal("missing result", text)
 		}

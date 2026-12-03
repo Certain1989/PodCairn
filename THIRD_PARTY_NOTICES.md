@@ -2519,6 +2519,18 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## Standalone audio validation executable
+
+FFmpeg 9.1 is the upstream LGPL-2.1-or-later component selected for the
+separately invoked audio validator. No FFmpeg library is linked into the
+MIT-licensed PodCairn application. The build recipe in `tools/decoder`
+verifies the upstream signed source, disables GPL and nonfree components,
+and preserves the exact source, modifications, configuration and applicable
+notices. See https://ffmpeg.org/legal.html. Upstream files and modifications
+retain their applicable upstream licensing. Distribution of a decoder-bearing
+image requires the completed native-component notices, corresponding-source
+and scanner qualification; a build-only output is not a qualified release.
+
 ## Reference research and external media test tooling
 
 The following projects are reference material or test-only tools, not
@@ -2529,7 +2541,7 @@ additional linked or vendored application components:
   and Podlove Simple Chapters behavior were consulted for independent Go
   implementation; no AntennaPod source code is incorporated.
   https://github.com/AntennaPod/AntennaPod/tree/9f4c8eec495a339118003e7d542815c4bbc66ca8
-- FFmpeg/ffprobe (LGPL/GPL depending on build) and FLAC's metaflac utility:
+- The separate full FFmpeg/ffprobe test installation (LGPL/GPL depending on build) and FLAC's metaflac utility:
   external executables used to generate, inspect and compare synthetic media
   in tests. See https://ffmpeg.org/legal.html and https://xiph.org/flac/.
 - libxaac (Apache-2.0), source revision
@@ -2547,7 +2559,7 @@ additional linked or vendored application components:
   tool or its source. https://github.com/quodlibet/mutagen and
   https://github.com/python-pillow/Pillow.
 
-These external test tools are not shipped in the PodCairn runtime image.
+These independent test tools are not shipped in the PodCairn runtime image.
 The application remains MIT-licensed, with the applicable third-party notices
 retained.
 

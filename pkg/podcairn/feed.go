@@ -506,7 +506,7 @@ func ParseFeed(data []byte) (*RSSFeed, error) {
 		return nil, err
 	}
 	var feed RSSFeed
-	if err := xml.Unmarshal(data, &feed); err != nil {
+	if err := boundedXMLDecoder(data).Decode(&feed); err != nil {
 		if errors.Is(err, errAmbiguousEnclosure) {
 			return nil, errAmbiguousEnclosure
 		}

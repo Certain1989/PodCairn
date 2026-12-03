@@ -580,7 +580,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		}
 		if status := g.authorize(r, ip); status != http.StatusOK {
 			if g.oidc != nil && status == http.StatusUnauthorized && r.Method == http.MethodGet && managementDocument(r.URL.Path) && r.URL.RawPath == "" {
-				g.oidc.signIn(w, r, true)
+				g.oidc.signIn(w, r, true, g, ip)
 				return
 			}
 			if status == http.StatusUnauthorized && g.mode == "basic" {

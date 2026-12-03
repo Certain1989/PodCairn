@@ -5,8 +5,9 @@ import (
 	"math/bits"
 )
 
-// Vorbis I setup is bit-packed least-significant bit first. Validate the
-// configuration without constructing decoder tables or decoding audio.
+// Vorbis I setup is bit-packed least-significant bit first. Walk its
+// complete technical extent and obtain the mode durations for container and
+// disclosure proof. The confined decoder validates the actual codebooks.
 // https://xiph.org/vorbis/doc/Vorbis_I_spec.html sections 3, 4 and 6–9.
 type vorbisBits struct {
 	b   []byte
@@ -86,7 +87,6 @@ func parseVorbisSetup(ctx context.Context, data []byte, channels uint32, small, 
 		if dim == 0 || dim > 256 || entries == 0 || entries > 1<<20 || entriesTotal > 4<<20 {
 			return nil, false
 		}
-		var counts [33]uint32
 		if r.take(1) == 1 {
 			length := r.take(5) + 1
 			for done := uint32(0); done < entries; length++ {
@@ -97,7 +97,6 @@ func parseVorbisSetup(ctx context.Context, data []byte, channels uint32, small, 
 				if n > entries-done {
 					return nil, false
 				}
-				counts[length] += n
 				done += n
 			}
 		} else {
@@ -107,24 +106,9 @@ func parseVorbisSetup(ctx context.Context, data []byte, channels uint32, small, 
 					return nil, false
 				}
 				if !sparse || r.take(1) == 1 {
-					counts[r.take(5)+1]++
+					r.skip(5)
 				}
 			}
-		}
-		// Verify a complete prefix tree, allowing the specified one-entry
-		// exception only for a one-bit codeword.
-		var used uint64
-		slots := uint64(1)
-		for l := 1; l <= 32; l++ {
-			slots *= 2
-			if uint64(counts[l]) > slots {
-				return nil, false
-			}
-			slots -= uint64(counts[l])
-			used += uint64(counts[l])
-		}
-		if used == 0 || slots != 0 && !(used == 1 && counts[1] == 1) {
-			return nil, false
 		}
 		lookup := r.take(4)
 		if lookup > 2 {
