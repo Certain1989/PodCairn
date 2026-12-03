@@ -5,6 +5,7 @@ import importlib.util
 import io
 from pathlib import Path
 import struct
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -89,6 +90,50 @@ def fixture_link_map(arch, source=verify.ROOT):
     rows = verify.native_input_rows(arch, source)
     paths = [line.split()[-1] for line in rows.decode("ascii").splitlines()]
     return ("\n".join("LOAD " + path for path in paths + sorted(verify.FFMPEG_ARCHIVES)) + "\n").encode()
+
+
+class ArmLinkMap(unittest.TestCase):
+    def test_generated_stubs_are_not_external_files(self):
+        rows = verify.native_input_rows('arm64')
+        verify.check_native_inputs(rows, fixture_link_map('arm64') + b'LOAD linker stubs\n', 'arm64')
+
+    def test_build_verifier_recognizes_only_arm_generated_stubs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            script = scripts / 'native-inputs.sh'
+            script.write_bytes((verify.ROOT / 'tools/decoder/native-inputs.sh').read_bytes())
+            (scripts / 'apks.lock').write_bytes((verify.ROOT / 'tools/decoder/apks.lock').read_bytes())
+            build = root / 'build'
+            build.mkdir()
+            for arch in ('amd64', 'arm64'):
+                rows, loads = [], []
+                for line in verify.native_input_rows(arch).decode().splitlines():
+                    target, _, package, version, path = line.split()
+                    file = root / path
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(path.encode())
+                    rows.append(f'{target} {verify.sha(file.read_bytes())} {package} {version} {path}\n')
+                    loads.append(f'LOAD {file}\n')
+                (scripts / 'native-inputs.lock').write_text(''.join(rows))
+                output = root / 'receipt'
+                for record, allowed in (('', True), ('LOAD linker stubs\n', arch == 'arm64'),
+                                        ('LOAD linker stubs extra\n', False)):
+                    (build / 'ffmpeg-link.map').write_text(''.join(loads) + record)
+                    result = subprocess.run(['sh', str(script), str(build), str(root), target, str(output)],
+                                            capture_output=True, timeout=10)
+                    with self.subTest(arch=arch, record=record):
+                        self.assertEqual(result.returncode == 0, allowed, result.stderr.decode())
+                        self.assertEqual(output.exists(), allowed)
+                    output.unlink(missing_ok=True)
+
+    def test_unexpected_record_is_still_refused(self):
+        for arch, line in (('amd64', b'LOAD linker stubs\n'),
+                           ('arm64', b'LOAD linker stubs extra\n'),
+                           ('arm64', b'LOAD unknown input\n')):
+            with self.subTest(arch=arch, line=line), self.assertRaisesRegex(ValueError, 'LOAD record shape'):
+                verify.check_native_inputs(verify.native_input_rows(arch), fixture_link_map(arch) + line, arch)
 
 
 class NativeExport(unittest.TestCase):

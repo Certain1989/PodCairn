@@ -3,8 +3,8 @@
 """Conservative advisory evidence for the pinned native decoder inputs.
 
 Use the existing NVD client and the Alpine branch's security fixes, not Go
-binary discovery. A version match requires review unless both the exact
-Alpine source recipe and the current branch database identify its fix.
+binary discovery. A version match requires review unless exact source evidence establishes
+that it is fixed (including corroborated Alpine backports).
 This is not reachability analysis or a guarantee of absence of vulnerabilities.
 """
 import argparse
@@ -15,6 +15,8 @@ import json
 from pathlib import Path
 import re
 import sys
+import tarfile
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -33,6 +35,48 @@ verify = load('decoder_verify', HERE / 'verify-artifacts.py')
 maintenance = load('maintenance_report', HERE.parent / 'maintenance-report.py')
 SECDB = 'https://secdb.alpinelinux.org/v3.24/main.json'
 CVE = r'CVE-\d{4}-\d{4,}'
+
+
+# Both CVE records cite d5873b; FFmpeg n9.1 (74e4393) contains that
+# commit, and the signed release archive contains the corrected failure path.
+# https://github.com/FFmpeg/FFmpeg/commit/d5873be583ada9e1fb887e2fe8dcfd4b12e0efcd
+# https://security-tracker.debian.org/tracker/CVE-2025-25468
+# https://security-tracker.debian.org/tracker/CVE-2025-25469
+# Never transfer this assessment to another source or local patch revision.
+FFMPEG_REVIEW = {
+    'version': '9.1',
+    'source_sha256': '1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433',
+    'patch_sha256': '27c94ef3addd01d66fdaacff9d724a44ba963e773ebcee0e24e4c3fd95ad2384',
+    'release_commit': '74e4393595cf2b5857f0da925c4e0dd74ea306e5',
+    'fix_commit': 'd5873be583ada9e1fb887e2fe8dcfd4b12e0efcd',
+    'fixed_source_sha256': '628a965e70e3b547eddf78e1b226f85025c466030891e734e1a1e7452028e6d3',
+    'advisories': ('CVE-2025-25468', 'CVE-2025-25469'),
+}
+
+
+def ffmpeg_review_matches(version, ids, download=source.fetch):
+    review = FFMPEG_REVIEW
+    matches = set(ids) & set(review['advisories'])
+    if not matches or version != review['version']:
+        return set()
+    name = 'ffmpeg-' + version + '.tar.xz'
+    if (verify.SOURCE.get(name) != review['source_sha256']
+            or verify.sha((HERE / 'ffmpeg.patch').read_bytes()) != review['patch_sha256']):
+        return set()
+    # Recheck the exact upstream archive and reviewed source member. Native
+    # build admission additionally verifies the release signature and recipe.
+    with tempfile.TemporaryDirectory(prefix='ffmpeg-advisory-') as tmp:
+        archive = Path(tmp) / name
+        download('https://ffmpeg.org/releases/' + name, archive, 'sha256',
+                 review['source_sha256'], verify.MAX_FILE)
+        require(verify.sha(verify.regular(archive)) == review['source_sha256'], 'FFmpeg reviewed source hash mismatch')
+        with tarfile.open(archive, 'r:xz') as tar:
+            member = tar.getmember('ffmpeg-' + version + '/libavformat/iamf_parse.c')
+            require(member.isfile() and 0 < member.size <= 1024 * 1024, 'invalid reviewed FFmpeg source member')
+            with tar.extractfile(member) as stream:
+                require(hashlib.sha256(stream.read()).hexdigest() == review['fixed_source_sha256'],
+                        'FFmpeg reviewed fix source mismatch')
+    return matches
 
 
 def require(ok, message):
@@ -89,7 +133,7 @@ def identities():
             'gcc': (source.COMPONENTS['gcc']['version'], 'gnu:gcc', source.COMPONENTS['gcc']['version'].split('-r')[0])}
 
 
-def query(directory, nvd=maintenance.nvd_matches, fetch_bytes=maintenance.fetch_bytes, components=None):
+def query(directory, nvd=maintenance.nvd_matches, fetch_bytes=maintenance.fetch_bytes, components=None, ffmpeg_review=ffmpeg_review_matches):
     components = identities() if components is None else components
     raw = fetch_bytes(SECDB)
     payload = json.loads(raw)
@@ -108,10 +152,15 @@ def query(directory, nvd=maintenance.nvd_matches, fetch_bytes=maintenance.fetch_
             # don't implement a second package-manager version comparator.
             fixed = {ident for _, ident in pinned & current}
             vendor_only = {ident for _, ident in current - pinned}
-        unresolved = (set(ids) - fixed) | vendor_only
+        upstream_fixed = ffmpeg_review(version, ids) if origin == 'ffmpeg' else set()
+        require(upstream_fixed <= set(ids), 'invalid reviewed advisory inventory')
+        unresolved = (set(ids) - fixed - upstream_fixed) | vendor_only
         results[origin] = {'version': version, 'cpe': cpe, 'upstream_matches': sorted(ids),
-                           'vendor_fixed_matches': sorted(set(ids) & fixed), 'unresolved': sorted(unresolved)}
-        print(f'{origin} {version}: upstream matches={len(ids)}, vendor-confirmed fixes={len(set(ids) & fixed)}, unresolved={", ".join(sorted(unresolved)) or "none returned"}', flush=True)
+                           'vendor_fixed_matches': sorted(set(ids) & fixed),
+                           'upstream_fixed_matches': sorted(upstream_fixed), 'unresolved': sorted(unresolved)}
+        if upstream_fixed:
+            results[origin]['upstream_fix_evidence'] = {key: value for key, value in FFMPEG_REVIEW.items() if key != 'advisories'}
+        print(f'{origin} {version}: upstream matches={len(ids)}, vendor-confirmed fixes={len(set(ids) & fixed)}, reviewed upstream fixes={len(upstream_fixed)}, unresolved={", ".join(sorted(unresolved)) or "none returned"}', flush=True)
     return {'retrieved': dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z'),
             'alpine_source': SECDB, 'alpine_sha256': hashlib.sha256(raw).hexdigest(), 'components': results}
 
@@ -129,5 +178,5 @@ if __name__ == '__main__':
         require(not any(row['unresolved'] for row in result['components'].values()),
                 'unresolved native advisory matches require applicability review')
         print('Native version-specific advisory queries completed without unresolved matches; not a reachability finding')
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
         raise SystemExit('Native advisory evidence incomplete or unresolved (' + type(error).__name__ + ')') from None

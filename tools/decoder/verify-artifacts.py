@@ -158,7 +158,12 @@ def native_input_rows(arch, source=ROOT):
 def check_native_inputs(data, linker_map, arch, source=ROOT):
     require(data == native_input_rows(arch, source), "native linker input evidence mismatch")
     names = {Path(line.split()[-1]).name for line in data.decode("ascii").splitlines()}
-    observed = link_inventory(linker_map.decode("utf-8"))
+    text = linker_map.decode("utf-8")
+    for line in text.splitlines():
+        if line.startswith("LOAD "):
+            require(len(line.split()) == 2 or (arch == "arm64" and line == "LOAD linker stubs"),
+                    "unexpected linker LOAD record shape")
+    observed = link_inventory(text)
     require(observed["loaded-archives"] == FFMPEG_ARCHIVES | {name for name in names if name.endswith(".a")}
             and observed["startup-objects"] == {name for name in names if name.endswith(".o")}
             and observed["referenced-archives"] <= observed["loaded-archives"], "native linker map differs from input lock")

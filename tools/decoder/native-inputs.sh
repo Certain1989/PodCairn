@@ -18,7 +18,16 @@ test ! -e "$output"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$build"
-awk '/^LOAD / { if (NF != 2) exit 1; print $2 }' ffmpeg-link.map > "$work/loads" || fail 'unexpected LOAD record shape'
+# GNU ld on AArch64 creates an internal input named "linker stubs".
+# It is not a file or external library. Accept only this exact synthetic
+# record on that architecture, never arbitrary multi-field LOAD records.
+awk -v arch="$arch" '
+    /^LOAD / {
+        if (arch == "aarch64" && $0 == "LOAD linker stubs") next
+        if (NF != 2) exit 1
+        print $2
+    }
+' ffmpeg-link.map > "$work/loads" || fail 'unexpected LOAD record shape'
 test -s "$work/loads" || fail 'no linker LOAD records'
 : > "$work/actual"
 while IFS= read -r input; do

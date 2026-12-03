@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -52,6 +53,39 @@ class NativeSecurity(unittest.TestCase):
         result = self.query(nvd=lambda _: ['CVE-2099-1234', 'CVE-2099-1236'])['components']
         self.assertEqual(result['musl']['unresolved'], ['CVE-2099-1236'])
         self.assertEqual(result['ffmpeg']['unresolved'], ['CVE-2099-1234', 'CVE-2099-1236'])
+
+    def test_reviewed_upstream_fix_bound_to_exact_source(self):
+        value = b'synthetic corrected source'
+        archive = self.root / 'source.tar.xz'
+        with tarfile.open(archive, 'w:xz') as tar:
+            member = tarfile.TarInfo('ffmpeg-9.1/libavformat/iamf_parse.c')
+            member.size = len(value)
+            tar.addfile(member, io.BytesIO(value))
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        review = dict(security.FFMPEG_REVIEW, source_sha256=digest,
+                      fixed_source_sha256=hashlib.sha256(value).hexdigest())
+        ids = list(review['advisories']) + ['CVE-2099-1234']
+        def download(url, dest, algorithm, expected, limit):
+            dest.write_bytes(archive.read_bytes())
+        with patch.object(security, 'FFMPEG_REVIEW', review), patch.object(security.verify, 'SOURCE', {'ffmpeg-9.1.tar.xz': digest}):
+            self.assertEqual(security.ffmpeg_review_matches('9.1', ids, download), set(review['advisories']))
+            self.assertEqual(security.ffmpeg_review_matches('9.2', ids, download), set())
+            with patch.dict(review, {'patch_sha256': '0' * 64}):
+                self.assertEqual(security.ffmpeg_review_matches('9.1', ids, download), set())
+            with patch.dict(review, {'fixed_source_sha256': '0' * 64}):
+                with self.assertRaisesRegex(ValueError, 'fix source mismatch'):
+                    security.ffmpeg_review_matches('9.1', ids, download)
+
+    def test_reviewed_match_retained_in_report_new_match_blocks(self):
+        ids = list(security.FFMPEG_REVIEW['advisories'])
+        with patch.object(security.source, 'COMPONENTS', {'musl': self.component}), contextlib.redirect_stdout(io.StringIO()):
+            result = security.query(self.root, nvd=lambda cpe: ids + ['CVE-2099-1234'] if 'ffmpeg' in cpe else [],
+                fetch_bytes=lambda url: json.dumps(self.payload).encode(), components=self.components,
+                ffmpeg_review=lambda version, matched: set(ids))['components']['ffmpeg']
+        self.assertEqual(result['upstream_matches'], ids + ['CVE-2099-1234'])
+        self.assertEqual(result['upstream_fixed_matches'], ids)
+        self.assertEqual(result['unresolved'], ['CVE-2099-1234'])
+        self.assertEqual(result['upstream_fix_evidence']['fix_commit'], security.FFMPEG_REVIEW['fix_commit'])
 
     def test_modified_recipe_rejected(self):
         (self.root / 'musl/APKBUILD').write_bytes(self.recipe + b'changed')
