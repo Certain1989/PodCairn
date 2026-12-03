@@ -121,7 +121,7 @@ without any management listener.
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | Required for native TLS |
 | `POLL_INTERVAL` | `60m`, minimum `1m` |
 | `VERIFY_INTERVAL` | `off`; optional interval of at least `24h` |
-| `DOWNLOAD_WORKERS` | `2`, range 1–2 |
+| `DOWNLOAD_WORKERS` | Legacy configuration field; accepted range 1–2, default 2. Does not change native scheduler concurrency. |
 | `LOG_FORMAT` | `text` or `json` |
 
 ### Native OpenID Connect (OIDC)

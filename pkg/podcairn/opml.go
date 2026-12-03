@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"bytes"
 	"encoding/xml"
 	"io"
 )
@@ -101,25 +100,4 @@ func writeOPML(w io.Writer, each func(func(PodcastMeta) error) error) error {
 		return e
 	}
 	return enc.Close()
-}
-
-// ExportOPML retains the bounded in-memory helper for legacy callers.
-func ExportOPML(podcasts []PodcastMeta) ([]byte, error) {
-	if len(podcasts) > maxOPMLFeeds {
-		return nil, errXMLBounds
-	}
-	var buf bytes.Buffer
-	w := &limitWriter{w: &buf, remaining: maxOPMLSize}
-	e := writeOPML(w, func(add func(PodcastMeta) error) error {
-		for _, p := range podcasts {
-			if e := add(p); e != nil {
-				return e
-			}
-		}
-		return nil
-	})
-	if e != nil {
-		return nil, errXMLBounds
-	}
-	return buf.Bytes(), nil
 }

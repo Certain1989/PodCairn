@@ -3,24 +3,15 @@ package podcairn
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"golang.org/x/sys/unix"
-	"io"
-	"path/filepath"
+	"golang.org/x/text/unicode/norm"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
-
-	"golang.org/x/text/unicode/norm"
 )
 
 const (
-	metaFilename      = ".podcairn.meta.json"
-	indexFilename     = ".podcairn.index.json"
-	podcastsDir       = "podcasts"
 	maxSlugLen        = 80
 	maxMetaJSON       = 128 << 10
 	maxLegacyEpisodes = 100000
@@ -30,7 +21,7 @@ const (
 
 var multiHyphenRe = regexp.MustCompile(`-{2,}`)
 
-// PodcastMeta holds podcast-level metadata, stored in .podcairn.meta.json.
+// PodcastMeta holds podcast-level metadata and request-scoped privacy evidence.
 type PodcastMeta struct {
 	FeedURL                   string    `json:"feed_url"`
 	Title                     string    `json:"title"`
@@ -79,7 +70,7 @@ type PodcastMeta struct {
 	Invalid             bool `json:"-"`
 }
 
-// EpisodeEntry represents a single episode in the index.
+// EpisodeEntry holds an episode observation and its archival evidence.
 type EpisodeEntry struct {
 	GUID                  string    `json:"guid"`
 	IdentityKind          string    `json:"identity_kind,omitzero"`     // guid or locator; absent means historical provenance unknown
@@ -178,188 +169,6 @@ func podcastLockCount() int {
 	return len(podcastMutexes.m)
 }
 
-// PodcastDir returns the full path to a podcast's directory.
-func PodcastDir(dataDir, slug string) string {
-	return filepath.Join(dataDir, podcastsDir, slug)
-}
-
-// LoadMeta reads the .podcairn.meta.json file from the given podcast directory.
-func LoadMeta(dir string) (*PodcastMeta, error) {
-	data, err := readArchiveFile(filepath.Join(dir, metaFilename), maxMetaJSON)
-	if err != nil {
-		return nil, fmt.Errorf("load meta: %w", err)
-	}
-	var meta PodcastMeta
-	if err := strictLegacyJSON(data, &meta); err != nil {
-		return nil, fmt.Errorf("parse meta: %w", err)
-	}
-
-	// Meta written before LastChangedAt existed carries last_checked_at, which
-	// was set on every poll. It is the closest thing to a change time those
-	// files have, so adopt it rather than showing the zero time. The adopted
-	// value is rewritten under the current key whenever something next saves
-	// meta, which for a quiet feed may not be soon: quiet polls no longer
-	// write.
-	if meta.LastChangedAt.IsZero() {
-		meta.LastChangedAt = meta.LegacyLastCheckedAt
-	}
-	if meta.FeedURL == "" || len(meta.FeedURL) > maxLocatorBytes || len(meta.ImageURL) > maxLocatorBytes || !validFilters(meta.SkipPatterns) {
-		return nil, errLegacyState
-	}
-
-	meta.Slug = filepath.Base(dir)
-	return &meta, nil
-}
-
-// SaveMeta atomically writes the .podcairn.meta.json file.
-func SaveMeta(dir string, meta *PodcastMeta) error {
-	if !validFilters(meta.SkipPatterns) || len(meta.FeedURL) > maxLocatorBytes || len(meta.ImageURL) > maxLocatorBytes || len(meta.Title)+len(meta.Author)+len(meta.Description)+len(meta.ETag)+len(meta.LastModified) > maxMetaJSON {
-		return errLegacyState
-	}
-	data, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil || len(data)+1 > maxMetaJSON {
-		return errLegacyState
-	}
-	return writeLegacyJSON(filepath.Join(dir, metaFilename), append(data, '\n'))
-}
-
-// LoadIndex reads the .podcairn.index.json file from the given podcast directory.
-func LoadIndex(dir string) (*EpisodeIndex, error) {
-	path := filepath.Join(dir, indexFilename)
-	data, err := readArchiveFile(path, maxLegacyJSON)
-	if err != nil {
-		return nil, fmt.Errorf("load index: %w", err)
-	}
-	var idx EpisodeIndex
-	if err := strictLegacyJSON(data, &idx); err != nil {
-		return nil, fmt.Errorf("parse index: %w", err)
-	}
-	if len(idx.Episodes) > maxLegacyEpisodes {
-		return nil, errLegacyState
-	}
-	for _, e := range idx.Episodes {
-		if !validLegacyEpisode(e) {
-			return nil, errLegacyState
-		}
-	}
-	return &idx, nil
-}
-
-// SaveIndex atomically writes the .podcairn.index.json file.
-func validLegacyEpisode(e EpisodeEntry) bool {
-	return len(e.EnclosureURL) <= maxLocatorBytes && len(e.GUID) <= maxXMLField && len(e.Title) <= maxXMLField && len(e.Description) <= maxXMLField && len(e.EnclosureType) <= maxXMLField && len(e.HeldReason) <= 128 && (e.IdentityKind == "" || e.IdentityKind == "guid" || e.IdentityKind == "locator" && e.GUID == e.EnclosureURL) && e.EnclosureLength >= 0 && e.FileSize >= 0 && (e.Filename == "" || safeComponent(e.Filename)) && (e.ReservedFilename == "" || (safeComponent(e.ReservedFilename) && e.Filename == "" && e.HeldReason != ""))
-}
-
-// Bound output as it is constructed, before allocating an unbounded marshal
-// of a merged index. Never truncate legacy observations or silently evict.
-func encodeLegacyIndex(idx *EpisodeIndex) ([]byte, error) {
-	if idx == nil || len(idx.Episodes) > maxLegacyEpisodes {
-		return nil, errLegacyState
-	}
-	var buf bytes.Buffer
-	buf.WriteString("{\n")
-	if idx.MetadataHistoryUnknown {
-		buf.WriteString("  \"metadata_history_unknown\": true,\n")
-	}
-	if idx.Episodes == nil {
-		buf.WriteString("  \"episodes\": null\n}\n")
-		return buf.Bytes(), nil
-	}
-	buf.WriteString("  \"episodes\": [")
-	for i, e := range idx.Episodes {
-		if !validLegacyEpisode(e) {
-			return nil, errLegacyState
-		}
-		row, err := json.MarshalIndent(e, "    ", "  ")
-		if err != nil || buf.Len()+len(row)+16 > maxLegacyJSON {
-			return nil, errLegacyState
-		}
-		if i > 0 {
-			buf.WriteByte(',')
-		}
-		buf.WriteString("\n    ")
-		buf.Write(row)
-	}
-	if len(idx.Episodes) > 0 {
-		buf.WriteString("\n  ")
-	}
-	buf.WriteString("]\n}\n")
-	return buf.Bytes(), nil
-}
-func SaveIndex(dir string, idx *EpisodeIndex) error {
-	data, err := encodeLegacyIndex(idx)
-	if err != nil {
-		return err
-	}
-	return writeLegacyJSON(filepath.Join(dir, indexFilename), data)
-}
-
-type archiveName struct {
-	slug      string
-	ambiguous bool
-}
-
-// Scan a bounded registry once, including non-directory occupants in alias
-// detection. Route resolution does not repeatedly decode all metadata.
-func archiveNames(dataDir string) ([]archiveName, error) {
-	d, err := openArchiveDir(filepath.Join(dataDir, podcastsDir))
-	if err != nil {
-		return nil, err
-	}
-	defer d.Close()
-	entries, err := d.ReadDir(maxSubscriptions + 1)
-	if (err != nil && !errors.Is(err, io.EOF)) || len(entries) > maxSubscriptions {
-		return nil, errLegacyState
-	}
-	aliases := make(map[string]int, len(entries))
-	for _, e := range entries {
-		aliases[foldName(e.Name())]++
-	}
-	names := make([]archiveName, 0, len(entries))
-	for _, e := range entries {
-		if e.IsDir() && ValidSlug(e.Name()) {
-			names = append(names, archiveName{e.Name(), aliases[foldName(e.Name())] > 1})
-		}
-	}
-	return names, nil
-}
-
-// ListPodcasts scans the data directory and loads bounded metadata summaries.
-func ListPodcasts(dataDir string) ([]PodcastMeta, error) {
-	names, err := archiveNames(dataDir)
-	if err != nil {
-		return nil, err
-	}
-	var podcasts []PodcastMeta
-	for _, n := range names {
-		if n.ambiguous {
-			podcasts = append(podcasts, PodcastMeta{Slug: n.slug, Title: "Held archive", Invalid: true, Paused: true})
-			continue
-		}
-		meta, err := LoadMeta(PodcastDir(dataDir, n.slug))
-		if err != nil {
-			podcasts = append(podcasts, PodcastMeta{Slug: n.slug, Title: "Held archive", Invalid: true, Paused: true})
-			continue
-		}
-		meta.Description = ""
-		meta.SkipPatterns = make([]string, len(meta.SkipPatterns))
-		meta.ETag = ""
-		meta.LastModified = ""
-		podcasts = append(podcasts, *meta)
-	}
-	return podcasts, nil
-}
-
-// HasGUID checks whether an episode with the given GUID exists in the index.
-func (idx *EpisodeIndex) HasGUID(guid string) bool {
-	for _, ep := range idx.Episodes {
-		if ep.GUID == guid {
-			return true
-		}
-	}
-	return false
-}
-
 // CompileSkipPatterns compiles the skip patterns from a PodcastMeta.
 // Invalid patterns are silently skipped.
 func CompileSkipPatterns(patterns []string) []*regexp.Regexp {
@@ -429,43 +238,6 @@ func sanitizeName(s string, fallback string, maxLen int) string {
 // Slugify converts a title into a filesystem-safe kebab-case directory name.
 func Slugify(title string) string {
 	return sanitizeName(title, "podcast", maxSlugLen)
-}
-
-// ValidSlug returns true if slug is safe to use as a path component.
-func ValidSlug(slug string) bool {
-	if slug == "" || slug == "." || slug == ".." {
-		return false
-	}
-	return safeComponent(slug)
-}
-
-// CheckDataDirWritable verifies the data directory accepts writes, by creating
-// and removing a probe file. Called once at startup: a data directory that is
-// missing or read-only is a misconfigured mount, and failing immediately beats
-// surfacing it later as a failed download.
-//
-// The probe name is unique per call, so a leftover from an earlier run can
-// never make a writable directory look unwritable and abort startup.
-func CheckDataDirWritable(dataDir string) error {
-	d, err := openArchiveDir(filepath.Join(dataDir, podcastsDir))
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	name, err := randomName(".podcairn-writecheck-")
-	if err != nil {
-		return err
-	}
-	f, err := openRegularAt(d, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
-	if err != nil {
-		return errLegacyState
-	}
-	closeErr := f.Close()
-	unlinkErr := unix.Unlinkat(int(d.Fd()), name, 0)
-	if closeErr != nil || unlinkErr != nil {
-		return errLegacyState
-	}
-	return nil
 }
 
 func validFilters(patterns []string) bool {
