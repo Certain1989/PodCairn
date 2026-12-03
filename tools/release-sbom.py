@@ -5,6 +5,7 @@ Builder SBOM describes the separately scanned pinned builder, not the runtime.
 """
 import base64
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -14,6 +15,9 @@ LIMIT = 4 * 1024 * 1024
 BUNDLE_LIMIT = 12 * 1024 * 1024
 ARCHES = ("amd64", "arm64")
 KINDS = ("runtime", "builder")
+_spec = importlib.util.spec_from_file_location("native_evidence", Path(__file__).with_name("decoder") / "native-evidence.py")
+native = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(native)
 
 
 def require(ok, message):
@@ -65,7 +69,10 @@ def identity(receipt, inspection, arch):
             and all(re.fullmatch(r"sha256:[0-9a-f]{64}", fields[i]) for i in (2, 4, 6)),
             "platform receipt mismatch")
     result = {key: item[key] for key in ("architecture", "revision", "index", "archive_sha256", "run_id", "run_attempt", "image_scanner", "candidate_builder", "native_builder", "builder_config")}
-    result.update(receipt_sha256=sha(raw), manifest=fields[2], runtime_config=fields[4])
+    decoders = [line.split() for line in inspection.read_text().splitlines() if line.startswith(arch + " decoder ")]
+    require(len(decoders) == 1 and len(decoders[0]) == 3 and re.fullmatch(r"sha256:[0-9a-f]{64}", decoders[0][2]),
+            "missing inspected decoder digest")
+    result.update(receipt_sha256=sha(raw), manifest=fields[2], runtime_config=fields[4], decoder_sha256=decoders[0][2][7:])
     return result
 
 
@@ -73,6 +80,9 @@ def record(directory, inspection, arch, builder_id):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", builder_id), "invalid builder image ID")
     result = identity(directory / f"{arch}.json", inspection, arch)
     require(result["builder_config"] == builder_id, "SBOM builder differs from scan receipt")
+    evidence = object_json(read(directory / f"{arch}-native-evidence.json", native.JSON_LIMIT))
+    native.check_platform_record(evidence, result)
+    result["native"] = evidence
     result["sboms"] = {kind: sbom(read(directory / f"{arch}-{kind}.cdx.json", LIMIT)) for kind in KINDS}
     with (directory / f"{arch}-sboms.json").open("x") as f:
         json.dump(result, f, sort_keys=True)
@@ -80,10 +90,11 @@ def record(directory, inspection, arch, builder_id):
 
 def check(directory, inspection, output):
     verified = {}
+    source_records = []
     for arch in ARCHES:
         expected = identity(directory / f"{arch}.json", inspection, arch)
         bundle = object_json(read(directory / f"{arch}-sboms.json", BUNDLE_LIMIT))
-        require(set(bundle) == set(expected) | {"sboms"}
+        require(set(bundle) == set(expected) | {"sboms", "native"}
                 and all(bundle[key] == value for key, value in expected.items()), "SBOM binding mismatch")
         require(re.fullmatch(r"sha256:[0-9a-f]{64}", bundle["builder_config"]), "invalid builder identity")
         require(set(bundle["sboms"]) == set(KINDS), "missing SBOM kind")
@@ -93,13 +104,18 @@ def check(directory, inspection, output):
             require(sbom(data) == obj, "SBOM checksum or format mismatch")
             verified[f"{arch}-{kind}.cdx.json"] = data
             del obj["base64"]
+        evidence = bundle["native"]
+        source_records.append(native.check_platform_record(evidence, expected))
+        verified[f"{arch}-native.cdx.json"] = (json.dumps(evidence["sbom"], sort_keys=True, indent=2) + "\n").encode()
+        verified[f"{arch}-native-evidence.json"] = (json.dumps(evidence, sort_keys=True, indent=2) + "\n").encode()
         verified[f"{arch}-sbom-binding.json"] = (json.dumps(bundle, sort_keys=True, indent=2) + "\n").encode()
+    require(source_records[0] == source_records[1], "native platforms use different runtime source or advisory evidence")
     if output is not None:
         output.mkdir(mode=0o700)
         for name, data in verified.items():
             with (output / name).open("xb") as f:
                 f.write(data)
-    print("Both platform runtime and builder SBOMs bound to exact scan evidence")
+    print("Both platform runtime, builder and native SBOMs bound to exact scan evidence")
 
 
 if __name__ == "__main__":

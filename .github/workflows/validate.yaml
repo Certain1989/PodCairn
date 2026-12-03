@@ -185,10 +185,20 @@ jobs:
           python3 -B tools/decoder/test-native-source.py
           work=$(mktemp -d "$RUNNER_TEMP/native-source.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
-          python3 -B tools/decoder/native-source.py "$work/material" --bundle "$work/native-runtime-source.tar"
-          python3 -B tools/decoder/native-source.py "$work/native-runtime-source.tar" --check-bundle
+          mkdir "$RUNNER_TEMP/native-source-evidence"
+          evidence="$RUNNER_TEMP/native-source-evidence"
+          python3 -B tools/decoder/native-source.py "$work/material" --bundle "$evidence/native-runtime-source.tar"
           python3 -B tools/decoder/test-native-security.py
-          python3 -B tools/decoder/native-security.py "$work/material" "$work/native-advisories.json"
+          python3 -B tools/decoder/test-native-evidence.py
+          python3 -B tools/decoder/native-security.py "$work/material" "$evidence/native-advisories.json"
+          python3 -B tools/decoder/native-evidence.py record-source "$evidence"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-source-evidence/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
   # Same-run/attempt only; no persistent executable cache or privileged consumer.
   race-compile:
@@ -856,6 +866,11 @@ jobs:
             fi
           done
           python3 -B tools/trivy_evidence.py finish "$RUNNER_TEMP/trivy-cache/db" "$RUNNER_TEMP/trivy-db.json" "$RUNNER_TEMP/trivy-db-before.json" "$RUNNER_TEMP/runtime-vulns.json" "$RUNNER_TEMP/builder-vulns.json"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-evidence-${{ matrix.arch }}-${{ needs.candidate.outputs.revision }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scan-evidence
+          digest-mismatch: error
       - name: Record exact-artifact scanner freshness
         env:
           ARCH: ${{ matrix.arch }}
@@ -880,6 +895,9 @@ jobs:
           if-no-files-found: error
 
   qualification:
+    needs: source-security
+    # Keep native runtime diagnostics independent of a failed source feed.
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -966,6 +984,27 @@ jobs:
           python3 -B "$GITHUB_WORKSPACE/tools/go-vulndb.py" fetch "$RUNNER_TEMP/go-db"
           GOPROXY=off python3 -B "$GITHUB_WORKSPACE/tools/go-vulndb.py" scan "$RUNNER_TEMP/go-db" "$scanner" -test ./tools/dependency-probe
           python3 -B "$GITHUB_WORKSPACE/tools/go-vulndb.py" scan "$RUNNER_TEMP/go-db" "$scanner" -mode=binary "$RUNNER_TEMP/probe.test"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.source-security.result == 'success' }}
+        with:
+          name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-source-evidence
+          digest-mismatch: error
+      - name: Bind native SBOM and advisory evidence to the exact decoder
+        env:
+          ARCH: ${{ matrix.arch }}
+          SOURCE_RESULT: ${{ needs.source-security.result }}
+        run: |
+          set -euo pipefail
+          test "$SOURCE_RESULT" = success
+          python3 -B tools/decoder/native-evidence.py record-platform "$RUNNER_TEMP/native-source-evidence" --native "$RUNNER_TEMP/native-qualified/native" --arch "$ARCH" --output "$RUNNER_TEMP/$ARCH-native-evidence.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-evidence-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}-native-evidence.json
+          if-no-files-found: error
+          retention-days: 7
 
       # Native artifacts include a redistributed statically linked executable.
       # Do not publish even short-lived workflow artifacts until the actual
