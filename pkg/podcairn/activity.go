@@ -340,7 +340,7 @@ func readActivityOverview(ctx context.Context, app *App, after, authority string
 		e = s.read(ctx, func(q *sql.Conn) error {
 			cutoff := v.Observed.Add(-verificationFreshness).UTC().Format(time.RFC3339Nano)
 			until := v.Observed.Format(time.RFC3339Nano)
-			if e := q.QueryRowContext(ctx, `SELECT coalesce(sum(bucket='Pending'),0),coalesce(sum(bucket='Held'),0) FROM (SELECT `+integrityBucket(s.c.version)+` AS bucket`+integrityFrom+`)`, cutoff, until, id).Scan(&row.Pending, &row.Held); e != nil {
+			if e := q.QueryRowContext(ctx, `SELECT coalesce(sum(bucket='Pending'),0),coalesce(sum(bucket='Held'),0) FROM (SELECT `+integrityBucket()+` AS bucket`+integrityFrom+`)`, cutoff, until, id).Scan(&row.Pending, &row.Held); e != nil {
 				return e
 			}
 			if e := q.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE a.state='pending'),count(*) FILTER(WHERE a.state='pending' AND a.retry_at>?1)+(SELECT count(*) FROM companion_declarations d WHERE d.podcast_id=?2 AND d.current_id IS NOT NULL AND d.retry_at>?1 AND d.source_generation=p.source_generation AND d.generation=p.generation) FROM podcasts p LEFT JOIN companion_assets a ON a.podcast_id=p.podcast_id AND a.source_generation=p.source_generation WHERE p.podcast_id=?2`, v.Observed.Unix(), id).Scan(&row.CompanionPending, &row.CompanionRetry); e != nil {
@@ -377,7 +377,7 @@ func readActivityOverview(ctx context.Context, app *App, after, authority string
 	return v, nil
 }
 func (app *App) handleActivity(w http.ResponseWriter, r *http.Request) {
-	if app.Roots == nil || app.Roots.catalogue.version < 8 {
+	if app.Roots == nil {
 		http.NotFound(w, r)
 		return
 	}

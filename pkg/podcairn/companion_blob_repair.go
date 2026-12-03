@@ -100,16 +100,14 @@ func backupCompanionBlob(ctx context.Context, r *archiveRoots, podcast, asset, b
 		return nil, "", errRepairHeld
 	}
 	defer c.Close()
-	if c.version < 4 {
-		return nil, "", errRepairHeld
-	}
+
 	var body []byte
 	var hash string
 	e = c.read(ctx, func(q *sql.Conn) error {
 		filter := ""
-		if c.version >= 8 {
-			filter = " AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id)"
-		}
+
+		filter = " AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id)"
+
 		return q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND state='retained'`+filter, asset, podcast).Scan(&body, &hash)
 	})
 	if e != nil || int64(len(body)) > maxCompanionBytes || hash != baseline || catalogueDigest(body) != baseline || c.checkFile() != nil {
@@ -125,9 +123,7 @@ func backupCompanionBlob(ctx context.Context, r *archiveRoots, podcast, asset, b
 }
 
 func expireCompanionBlobPreviews(ctx context.Context, c *catalogue, now time.Time) error {
-	if c.version < 9 {
-		return nil
-	}
+
 	when := now.UTC().Format(time.RFC3339Nano)
 	var exists bool
 	if e := c.read(ctx, func(q *sql.Conn) error {
@@ -145,7 +141,7 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 	report.Asset = req.Companion
 	report.Mode = "damaged-exact"
 	report.Source = "backup"
-	if r.catalogue.version < 9 || !validCompanionID(req.Companion) || req.RepairSource != "" && req.RepairSource != "backup" {
+	if !validCompanionID(req.Companion) || req.RepairSource != "" && req.RepairSource != "backup" {
 		return report, errSettings
 	}
 	if _, e := companionClaim(ctx, r.catalogue, podcast, req.Companion); e == nil {
@@ -301,16 +297,16 @@ type companionListPage struct {
 
 func listRepairCompanions(ctx context.Context, c *catalogue, podcast, after string) (companionListPage, error) {
 	out := companionListPage{Rows: []companionListEntry{}}
-	if c.version < 8 || after != "" && !validCompanionID(after) {
+	if after != "" && !validCompanionID(after) {
 		return out, errSettings
 	}
 	e := c.read(ctx, func(q *sql.Conn) error {
 		extra := ",'', ''"
 		joins := ""
-		if c.version >= 9 {
-			extra = `,coalesce(fr.txn_id,bp.txn_id,''),CASE WHEN fr.restored=1 THEN 'restored-identity-unverified' WHEN fr.held=1 THEN fr.phase||'-held' WHEN fr.txn_id IS NOT NULL THEN fr.phase WHEN bp.txn_id IS NOT NULL THEN 'preview' ELSE '' END`
-			joins = ` LEFT JOIN companion_file_repairs fr ON fr.asset_id=a.asset_id LEFT JOIN companion_blob_repair_previews bp ON bp.asset_id=a.asset_id`
-		}
+
+		extra = `,coalesce(fr.txn_id,bp.txn_id,''),CASE WHEN fr.restored=1 THEN 'restored-identity-unverified' WHEN fr.held=1 THEN fr.phase||'-held' WHEN fr.txn_id IS NOT NULL THEN fr.phase WHEN bp.txn_id IS NOT NULL THEN 'preview' ELSE '' END`
+		joins = ` LEFT JOIN companion_file_repairs fr ON fr.asset_id=a.asset_id LEFT JOIN companion_blob_repair_previews bp ON bp.asset_id=a.asset_id`
+
 		rows, e := q.QueryContext(ctx, `SELECT a.asset_id,a.kind,CASE WHEN f.asset_id IS NULL THEN 'catalogue' ELSE 'file' END,coalesce(v.status,'unchecked'),coalesce(f.size,length(a.body))`+extra+` FROM companion_assets a LEFT JOIN companion_files f ON f.asset_id=a.asset_id LEFT JOIN companion_all_verifications v ON v.asset_id=a.asset_id`+joins+` WHERE a.podcast_id=? AND a.state='retained' AND a.asset_id>? ORDER BY a.asset_id LIMIT 501`, podcast, after)
 
 		if e != nil {

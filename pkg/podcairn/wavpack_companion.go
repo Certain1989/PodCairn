@@ -16,7 +16,7 @@ func isWavPackCorrection(typ string) bool { return typ == wavPackCorrectionMIME 
 // edition. Require an unambiguous publisher-declared WavPack base in the
 // same accepted item. Do not construct a URL by changing a file suffix.
 func recordWavPackCorrections(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base string, item RSSItem) error {
-	if batch.version < 10 || item.AlternateJSON == "" {
+	if item.AlternateJSON == "" {
 		return nil
 	}
 	var variants []RSSEnclosure

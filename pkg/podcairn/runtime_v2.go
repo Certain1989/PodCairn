@@ -280,7 +280,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 		if e != nil {
 			return e
 		}
-		scanned, e = companionScanComplete(ctx, conn, r.catalogue.version, id)
+		scanned, e = companionScanComplete(ctx, conn, id)
 		return e
 	}); e != nil {
 		return e
@@ -889,11 +889,9 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 		if meta.MetadataHistoryUnknown || meta.MetadataContextRestricted {
 			return errCover
 		}
-		if r.catalogue.version >= 4 {
-			owned = true
-			return c.QueryRowContext(ctx, `SELECT a.sha256,a.size FROM path_claims p JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE p.podcast_id=?1 AND p.exact_name=?2 AND p.reason='sidecar' AND NOT EXISTS(SELECT 1 FROM artwork_intents i WHERE i.podcast_id=p.podcast_id)`, id, coverFilename).Scan(&hash, &size)
-		}
-		return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM path_claims WHERE podcast_id=? AND exact_name=? AND reason='sidecar')`, id, coverFilename).Scan(&owned)
+
+		owned = true
+		return c.QueryRowContext(ctx, `SELECT a.sha256,a.size FROM path_claims p JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE p.podcast_id=?1 AND p.exact_name=?2 AND p.reason='sidecar' AND NOT EXISTS(SELECT 1 FROM artwork_intents i WHERE i.podcast_id=p.podcast_id)`, id, coverFilename).Scan(&hash, &size)
 	}); e != nil || !owned {
 		return nil, errCover
 	}
@@ -909,30 +907,25 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 		return nil, e
 	}
 	defer dir.Close()
-	if r.catalogue.version >= 4 {
-		if e = checkFinalNames(ctx, dir, coverFilename, true); e != nil {
-			return nil, errCover
-		}
-		f, e := inspectIntentFile(dir, coverFilename)
-		if e != nil || f == nil {
-			f.close()
-			return nil, errCover
-		}
-		defer f.close()
-		if f.links != 1 || f.size != size || size <= 0 || size > maxCoverBytes {
-			return nil, errCover
-		}
-		data, e := readBounded(f.file, maxCoverBytes)
-		if e != nil || int64(len(data)) != size || catalogueDigest(data) != hash {
-			return nil, errCover
-		}
-		return safeCover(data)
+
+	if e = checkFinalNames(ctx, dir, coverFilename, true); e != nil {
+		return nil, errCover
 	}
-	data, e := readRegularAt(dir, coverFilename, maxCoverBytes)
-	if e != nil {
-		return nil, e
+	f, e := inspectIntentFile(dir, coverFilename)
+	if e != nil || f == nil {
+		f.close()
+		return nil, errCover
+	}
+	defer f.close()
+	if f.links != 1 || f.size != size || size <= 0 || size > maxCoverBytes {
+		return nil, errCover
+	}
+	data, e := readBounded(f.file, maxCoverBytes)
+	if e != nil || int64(len(data)) != size || catalogueDigest(data) != hash {
+		return nil, errCover
 	}
 	return safeCover(data)
+
 }
 
 // Inventory reserves observed root names. Only v4 observations with explicit
@@ -1007,18 +1000,17 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
 		if !snap.stable(d) {
 			return errInspectionUncertain
 		}
-		if r.catalogue.version >= 4 {
-			if e := pruneDirectoryRecords(ctx, tx, snap, `SELECT f.claim_key FROM folder_claims f WHERE f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key) AND f.claim_key>? ORDER BY f.claim_key LIMIT 512`, nil, true, func(key string) error {
-				if _, e := tx.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key=? AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.claim_key=? AND f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key))`, key, key); e != nil {
-					return e
-				}
-				_, e := tx.ExecContext(ctx, `DELETE FROM folder_claims WHERE claim_key=? AND reason='unknown' AND podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=folder_claims.claim_key)`, key)
-				return e
-			}); e != nil {
+
+		if e := pruneDirectoryRecords(ctx, tx, snap, `SELECT f.claim_key FROM folder_claims f WHERE f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key) AND f.claim_key>? ORDER BY f.claim_key LIMIT 512`, nil, true, func(key string) error {
+			if _, e := tx.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key=? AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.claim_key=? AND f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key))`, key, key); e != nil {
 				return e
 			}
-
+			_, e := tx.ExecContext(ctx, `DELETE FROM folder_claims WHERE claim_key=? AND reason='unknown' AND podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=folder_claims.claim_key)`, key)
+			return e
+		}); e != nil {
+			return e
 		}
+
 		if e := snap.each(ctx, func(entry directoryRecord) error {
 			name := entry.Name()
 			if name == archivePrivate {
@@ -1176,7 +1168,7 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 				return e
 			}
 			protected := false
-			if r.catalogue.version >= 4 && owner.Valid {
+			if owner.Valid {
 				if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=? AND NOT EXISTS(SELECT 1 FROM protected_promotions WHERE episode_id=?))`, owner.String, owner.String).Scan(&protected); e != nil {
 					return e
 				}

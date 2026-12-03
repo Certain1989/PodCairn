@@ -342,16 +342,12 @@ func transcriptResponseMIME(declared, response string) (string, error) {
 	return mime.FormatMediaType(rt, map[string]string{"charset": rc}), nil
 }
 
-func companionRepresentationSQL(version int, alias string) string {
-	if version < 11 {
-		return alias + ".mime"
-	}
+func companionRepresentationSQL(alias string) string {
+
 	return `coalesce((SELECT m.mime FROM companion_representation_mimes m WHERE m.asset_id=` + alias + `.asset_id),` + alias + `.mime)`
 }
-func companionRepresentationMatch(version int, alias string) string {
-	if version < 11 {
-		return ` AND ?=''`
-	}
+func companionRepresentationMatch(alias string) string {
+
 	return ` AND coalesce((SELECT m.mime FROM companion_representation_mimes m WHERE m.asset_id=` + alias + `.asset_id),'')=?`
 }
 func (a companionAsset) representationMIME() string {

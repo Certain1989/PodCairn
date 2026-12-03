@@ -273,7 +273,7 @@ func readStorageOverview(ctx context.Context, r *archiveRoots, order string, aft
 	return v, nil
 }
 func (app *App) handleStorageOverview(w http.ResponseWriter, r *http.Request) {
-	if app.Roots == nil || app.Roots.catalogue.version < 8 {
+	if app.Roots == nil {
 		http.NotFound(w, r)
 		return
 	}

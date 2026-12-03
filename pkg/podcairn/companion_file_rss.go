@@ -172,7 +172,7 @@ func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast
 				return e
 			}
 		}
-		return q.QueryRowContext(ctx, `SELECT a.kind,`+companionRepresentationSQL(r.catalogue.version, "a")+`,a.sha256,f.size,coalesce(a.episode_id,''),coalesce(a.effective,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+companionIntegritySQL(r.catalogue.version, "a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&kind, &typ, &v.hash, &size, &v.episode, &v.effective)
+		return q.QueryRowContext(ctx, `SELECT a.kind,`+companionRepresentationSQL("a")+`,a.sha256,f.size,coalesce(a.episode_id,''),coalesce(a.effective,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&kind, &typ, &v.hash, &size, &v.episode, &v.effective)
 	})
 	if e != nil {
 		return v, e
@@ -253,10 +253,8 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	}
 	return data, mime, nil
 }
-func companionFileFlag(version int, alias string) string {
-	if version < 8 {
-		return "0"
-	}
+func companionFileFlag(alias string) string {
+
 	return "EXISTS(SELECT 1 FROM companion_files cf WHERE cf.asset_id=" + alias + ".asset_id)"
 }
 

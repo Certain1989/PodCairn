@@ -62,21 +62,17 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		s.pending = a.Pending
 		s.held = a.Held + a.Ambiguous + a.Unreadable
 		if !detail {
-			if c.version >= 17 {
-				s.labels, e = labelsQuery(ctx, conn, id)
-				return e
-			}
-			return nil
+
+			s.labels, e = labelsQuery(ctx, conn, id)
+			return e
 		}
-		s.deletionBlock, e = deletionEligibility(ctx, conn, c.version, id, s.meta.Invalid)
+		s.deletionBlock, e = deletionEligibility(ctx, conn, id, s.meta.Invalid)
 		if e != nil {
 			return e
 		}
-		protectedReason := "''"
-		if c.version >= 4 {
-			protectedReason = `coalesce((SELECT reason FROM protected_originals pr WHERE pr.episode_id=e.episode_id),'')`
-		}
-		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket(c.version) + integrityFrom
+		protectedReason := `coalesce((SELECT reason FROM protected_originals pr WHERE pr.episode_id=e.episode_id),'')`
+
+		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket() + integrityFrom
 		args := []any{now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id}
 		s.first = 1
 		if after != "" {
@@ -522,35 +518,31 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 
 // Catalogue-only eligibility hints. The worker still checks the complete
 // namespace, identity, current generation/count and actual bytes before unlink.
-func deletionEligibility(ctx context.Context, q catalogueQuery, version int, id string, held bool) (string, error) {
-	if version < 3 {
-		return "Catalogue version 2: restart the current writer to perform the backed-up automatic schema upgrade. If startup refuses, inspect its upgrade diagnostic.", nil
-	}
+func deletionEligibility(ctx context.Context, q catalogueQuery, id string, held bool) (string, error) {
+
 	if held {
 		return "Archive held: reconcile the recorded archive or deletion hold before deleting.", nil
 	}
-	var folder, aliases, intents, staging, artwork, claims bool
-	e := q.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM folder_claims f JOIN podcasts p ON p.podcast_id=f.podcast_id WHERE p.podcast_id=?1 AND f.reason='owned' AND f.exact_name=p.folder_name), EXISTS(SELECT 1 FROM folder_aliases a JOIN folder_claims f ON f.claim_key=a.claim_key WHERE f.podcast_id=?1) OR EXISTS(SELECT 1 FROM path_aliases WHERE podcast_id=?1), EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1), EXISTS(SELECT 1 FROM staging_holds), EXISTS(SELECT 1 FROM path_claims pc WHERE pc.podcast_id=?1 AND pc.reason='sidecar' AND NOT EXISTS(SELECT 1 FROM artwork_evidence a WHERE a.podcast_id=pc.podcast_id AND a.claim_key=pc.claim_key)), EXISTS(SELECT 1 FROM path_claims pc LEFT JOIN episodes e ON e.episode_id=pc.episode_id WHERE pc.podcast_id=?1 AND (pc.reason NOT IN ('owned','sidecar') OR (pc.reason='owned' AND (e.phase IS NOT 'archived' OR e.final_sha256 IS NULL))))`, id).Scan(&folder, &aliases, &intents, &staging, &artwork, &claims)
+	var folder, aliases, intents, artwork, claims bool
+	e := q.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM folder_claims f JOIN podcasts p ON p.podcast_id=f.podcast_id WHERE p.podcast_id=?1 AND f.reason='owned' AND f.exact_name=p.folder_name), EXISTS(SELECT 1 FROM folder_aliases a JOIN folder_claims f ON f.claim_key=a.claim_key WHERE f.podcast_id=?1) OR EXISTS(SELECT 1 FROM path_aliases WHERE podcast_id=?1), EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1), EXISTS(SELECT 1 FROM path_claims pc WHERE pc.podcast_id=?1 AND pc.reason='sidecar' AND NOT EXISTS(SELECT 1 FROM artwork_evidence a WHERE a.podcast_id=pc.podcast_id AND a.claim_key=pc.claim_key)), EXISTS(SELECT 1 FROM path_claims pc LEFT JOIN episodes e ON e.episode_id=pc.episode_id WHERE pc.podcast_id=?1 AND (pc.reason NOT IN ('owned','sidecar') OR (pc.reason='owned' AND (e.phase IS NOT 'archived' OR e.final_sha256 IS NULL))))`, id).Scan(&folder, &aliases, &intents, &artwork, &claims)
 	if e != nil {
 		return "", e
 	}
-	if version >= 4 {
-		var pending bool
-		if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artwork_intents WHERE podcast_id=?1) OR EXISTS(SELECT 1 FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1)`, id).Scan(&pending); e != nil {
-			return "", e
-		}
-		if pending {
-			return "An artwork or protected publication transaction remains unresolved; reconcile it before deleting.", nil
-		}
+
+	var pending bool
+	if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artwork_intents WHERE podcast_id=?1) OR EXISTS(SELECT 1 FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1)`, id).Scan(&pending); e != nil {
+		return "", e
 	}
-	if version >= 9 {
-		var pending bool
-		if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_file_repairs WHERE podcast_id=?)`, id).Scan(&pending); e != nil {
-			return "", e
-		}
-		if pending {
-			return "A companion repair transaction remains unresolved; complete or reconcile it first.", nil
-		}
+	if pending {
+		return "An artwork or protected publication transaction remains unresolved; reconcile it before deleting.", nil
+	}
+
+	var repairPending bool
+	if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_file_repairs WHERE podcast_id=?)`, id).Scan(&repairPending); e != nil {
+		return "", e
+	}
+	if repairPending {
+		return "A companion repair transaction remains unresolved; complete or reconcile it first.", nil
 	}
 
 	switch {
@@ -560,8 +552,6 @@ func deletionEligibility(ctx context.Context, q catalogueQuery, version int, id 
 		return "Ambiguous folder or file names are recorded; resolve the conflict first.", nil
 	case intents:
 		return "An acquisition or repair transaction remains unresolved; complete or reconcile it first.", nil
-	case staging && version < 4:
-		return "Unresolved private staging evidence exists; reconcile it before deleting archives.", nil
 	case artwork:
 		return "Existing artwork lacks recorded digest evidence; preserve it and reconcile ownership before deletion.", nil
 	case claims:

@@ -328,7 +328,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job legacyJob, scop
 			}
 			n++
 			total += len(raw)
-			if n > maxFeedItems || len(raw) > maxAcceptedItem(r.catalogue.version) || total > 4*maxFeedSize {
+			if n > maxFeedItems || len(raw) > maxAcceptedItem || total > 4*maxFeedSize {
 				return errBudget
 			}
 			var item RSSItem

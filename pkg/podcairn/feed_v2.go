@@ -15,9 +15,7 @@ import (
 // production callers always fetch unconditionally and reject 304 responses.
 const feedRepresentation = "rss-v1"
 const maxPrivateObservation = 128 << 10
-const maxAcceptedItemV4 = 4 << 20
-
-func maxAcceptedItem(version int) int { return maxAcceptedItemV4 }
+const maxAcceptedItem = 4 << 20
 
 const maxObservationsPerPodcast = 200000
 
@@ -314,10 +312,6 @@ func holdMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, sou
 	if len(found) == 1 {
 		episode = found[0].id
 	}
-	var version int
-	if e := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
-		return e
-	}
 	if episode != "" {
 		// The known episode and current accepted snapshot retain the identity
 		// and current contradiction. Retaining every old response is not
@@ -375,7 +369,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 			if e != nil {
 				return e
 			}
-			scanned, e = companionScanComplete(ctx, conn, c.version, podcast)
+			scanned, e = companionScanComplete(ctx, conn, podcast)
 			return e
 		})
 		if e != nil {
@@ -432,7 +426,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 			return e
 		}
 		lastDate, _ := time.Parse(time.RFC3339Nano, latest)
-		companions := newCompanionBatch(c.version)
+		companions := newCompanionBatch()
 
 		var newItems []catalogueObservation
 		budget := &observationBudget{}
@@ -669,7 +663,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		locators := map[string]bool{p.locator: true, scope.effective: true, p.image: true, feed.Channel.Image.URL: true, feed.Channel.ITunesImage: true}
 		for i, item := range feed.Channel.Items {
 			raw, e := json.Marshal(item)
-			if e != nil || len(raw) > maxAcceptedItem(c.version) {
+			if e != nil || len(raw) > maxAcceptedItem {
 				return errXMLBounds
 			}
 			if _, e = tx.ExecContext(ctx, `INSERT INTO accepted_items VALUES(?,?,?)`, podcast, i, raw); e != nil {
@@ -820,7 +814,7 @@ func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, valu
 // Older snapshots can contain original artwork without role evidence. A
 // normal unconditional refresh must observe the current declaration before
 // the quiet-poll shortcut (or a 304) can skip recording its association.
-func companionScanComplete(ctx context.Context, q catalogueQuery, version int, podcast string) (bool, error) {
+func companionScanComplete(ctx context.Context, q catalogueQuery, podcast string) (bool, error) {
 
 	var scanned bool
 	query := `SELECT EXISTS(SELECT 1 FROM companion_scans WHERE podcast_id=?1) AND EXISTS(SELECT 1 FROM show_artwork_roles WHERE podcast_id=?1)`

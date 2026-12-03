@@ -624,9 +624,7 @@ func reconcileCompanionFileRepair(ctx context.Context, r *archiveRoots, txn stri
 	return errRepairHeld
 }
 func recoverCompanionFileRepairs(ctx context.Context, r *archiveRoots) error {
-	if r.catalogue.version < 9 {
-		return nil
-	}
+
 	cursor := ""
 	for {
 		var txn, podcast string
@@ -656,7 +654,7 @@ func recoverCompanionFileRepairs(ctx context.Context, r *archiveRoots) error {
 }
 func (s *legacyScheduler) retryCompanionFileRepair(ctx context.Context) {
 	r := s.app.Roots
-	if r.catalogue.version < 9 || r.catalogue.recoveryRequired() {
+	if r.catalogue.recoveryRequired() {
 		return
 	}
 	var txn, podcast string

@@ -117,7 +117,7 @@ func cloneProofDigest(p cloneProof, r *archiveRoots, kind, podcast, subject, pha
 func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req localRequest, qualify exchangeQualification, fault acquisitionFault) (report companionCloneReport, result error) {
 	kind := req.RepairMode
 	report = companionCloneReport{Kind: kind, Subject: req.Transaction, Status: "held"}
-	if r.catalogue.version < 12 || kind != "acquisition" && kind != "repair" {
+	if kind != "acquisition" && kind != "repair" {
 		return report, errSettings
 	}
 	unlock, ok := tryLockPodcast(podcast)
@@ -158,9 +158,7 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 		return report, e
 	}
 	defer original.Close()
-	if original.version < 8 {
-		return report, errRepairHeld
-	}
+
 	// Recheck the original database against its manifest entry, not simply
 	// a valid database opened at the same path after the inventory check.
 	dbEntry, e := manifestEntry(ctx, manifest.Trees["config"], catalogueName)
@@ -233,7 +231,7 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 			}
 			var owned bool
 			if e = r.catalogue.read(ctx, func(q *sql.Conn) error {
-				return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=? AND a.asset_id=? AND f.size=? AND a.sha256=?`+companionRepresentationMatch(r.catalogue.version, "a")+`)`, podcast, v.asset, v.size, v.hash, v.representation).Scan(&owned)
+				return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=? AND a.asset_id=? AND f.size=? AND a.sha256=?`+companionRepresentationMatch("a")+`)`, podcast, v.asset, v.size, v.hash, v.representation).Scan(&owned)
 			}); e != nil {
 				return report, e
 			}

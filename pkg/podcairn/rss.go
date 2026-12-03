@@ -133,12 +133,7 @@ func (d *rssDelivery) authorize(w http.ResponseWriter, ctx context.Context, podc
 	var salt, verifier string
 	var incomplete bool
 	e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
-		if d.roots.catalogue.version < 18 {
-			if cred.kind != rssBasic {
-				return sql.ErrNoRows
-			}
-			return c.QueryRowContext(ctx, `SELECT g.salt,g.verifier,`+mediaProtectionIncompleteSQL+` FROM rss_grants g JOIN podcasts p ON p.podcast_id=g.podcast_id WHERE g.grant_id=? AND p.podcast_id=? AND `+rssGrantScopeSQL, cred.id, podcast).Scan(&salt, &verifier, &incomplete)
-		}
+
 		return c.QueryRowContext(ctx, `SELECT g.salt,g.verifier,`+mediaProtectionIncompleteSQL+` FROM rss_grants g JOIN podcasts p ON p.podcast_id=g.podcast_id WHERE g.grant_id=? AND p.podcast_id=? AND g.credential_type=? AND g.restore_pending=0 AND `+rssGrantScopeSQL, cred.id, podcast, cred.kind).Scan(&salt, &verifier, &incomplete)
 	})
 	if ctx.Err() != nil || errors.Is(e, errWriterBusy) {
@@ -757,7 +752,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 			return e
 		}
 
-		if !large && d.roots.catalogue.version >= 4 {
+		if !large {
 			return c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets WHERE podcast_id=? AND state='retained' AND kind='transcript' LIMIT 1 OFFSET ?) OR EXISTS(SELECT 1 FROM private_locators WHERE podcast_id=? LIMIT 1 OFFSET ?)`, podcast, rssLargeCompanionThreshold, podcast, 4096).Scan(&large)
 		}
 		return nil

@@ -28,7 +28,7 @@
 {{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}
 {{if not .Meta.Deleting}}
 <div class="archive-actions mt-4 mb-2">
-  {{if ge .CatalogueVersion 4}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/distribution">Private RSS</a>{{end}}
+  <a class="action-link" href="/podcasts/{{.Meta.Slug}}/distribution">Private RSS</a>
   {{if not .Meta.Retired}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button type="submit" data-variant="secondary">Refresh Feed</button>
   </form>

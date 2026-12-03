@@ -47,7 +47,7 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 			}
 			n++
 			total += len(raw)
-			if n > maxFeedItems || len(raw) > maxAcceptedItem(c.version) || total > 4*maxFeedSize || ctx.Err() != nil {
+			if n > maxFeedItems || len(raw) > maxAcceptedItem || total > 4*maxFeedSize || ctx.Err() != nil {
 				return errBudget
 			}
 			var item RSSItem

@@ -60,7 +60,7 @@ func clearMatchedObservationState(ctx context.Context, tx *sql.Tx, podcast strin
 }
 
 // Use only internal constant aliases.
-func locatorEligibilitySQL(version int, episode, podcast string) string {
+func locatorEligibilitySQL(episode, podcast string) string {
 
 	return "((" + episode + ".locator_history_unknown=0 OR EXISTS(SELECT 1 FROM locator_revalidations l WHERE l.episode_id=" + episode + ".episode_id AND l.source_generation=" + podcast + ".source_generation AND l.generation=" + podcast + ".generation AND l.locator=" + episode + ".current_locator)) AND " + capacityEligibilitySQL(episode, podcast) + ")"
 }
@@ -359,7 +359,7 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 					return e
 				}
 				total += len(raw)
-				if len(raw) > maxAcceptedItem(c.version) || total > 4*maxFeedSize || len(feed.Channel.Items) >= maxFeedItems {
+				if len(raw) > maxAcceptedItem || total > 4*maxFeedSize || len(feed.Channel.Items) >= maxFeedItems {
 					return errBudget
 				}
 				var item RSSItem

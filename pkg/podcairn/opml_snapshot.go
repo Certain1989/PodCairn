@@ -267,12 +267,8 @@ func (s *opmlCapture) startRecord(ctx context.Context, c *catalogue, conn *sql.C
 	if origin != "" {
 		link = origin + "/archive/" + id + "/feed.xml"
 	}
-	if c.version < 4 || m.MetadataHistoryUnknown || m.MetadataContextRestricted {
-		if c.version < 4 {
-			if e = classifyCatalogue(ctx, conn, id, &m); e != nil {
-				return e
-			}
-		}
+	if m.MetadataHistoryUnknown || m.MetadataContextRestricted {
+
 		if e = w.WriteByte(0); e != nil {
 			return e
 		}

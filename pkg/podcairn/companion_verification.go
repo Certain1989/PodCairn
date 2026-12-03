@@ -17,19 +17,19 @@ func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string
 		return "", 0, errWriterBusy
 	}
 	defer unlock()
-	if r.catalogue.version >= 8 {
-		v, e := companionClaim(ctx, r.catalogue, podcast, asset)
-		if e == nil {
-			return verifyCompanionFile(ctx, r, v, remaining)
-		}
-		if !errors.Is(e, sql.ErrNoRows) {
-			return "", 0, e
-		}
+
+	v, e := companionClaim(ctx, r.catalogue, podcast, asset)
+	if e == nil {
+		return verifyCompanionFile(ctx, r, v, remaining)
 	}
+	if !errors.Is(e, sql.ErrNoRows) {
+		return "", 0, e
+	}
+
 	var body []byte
 	var hash string
 	var size int64
-	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT CASE WHEN length(body)<=? THEN body END,sha256,length(body) FROM companion_assets WHERE asset_id=? AND podcast_id=? AND state='retained'`, remaining, asset, podcast).Scan(&body, &hash, &size)
 	})
 	if e != nil {
@@ -60,12 +60,10 @@ func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string
 type companionVerificationRow struct{ podcast, asset string }
 
 func companionVerificationRows(ctx context.Context, c *catalogue, podcast, episode string, olderThan time.Time) ([]companionVerificationRow, error) {
-	if c.version < 5 {
-		return nil, nil
-	}
+
 	var rows []companionVerificationRow
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rs, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id FROM companion_assets a LEFT JOIN `+companionVerificationSource(c.version)+` v ON v.asset_id=a.asset_id WHERE a.state='retained' AND (?='' OR a.podcast_id=?) AND (?='' OR a.episode_id=?) AND (?='' OR v.checked_at IS NULL OR julianday(v.checked_at)<julianday(?)) ORDER BY v.checked_at IS NOT NULL,v.checked_at,a.asset_id LIMIT ?`, podcast, podcast, episode, episode, verificationCutoff(olderThan), verificationCutoff(olderThan), maxCompanionVerificationRows+1)
+		rs, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id FROM companion_assets a LEFT JOIN `+companionVerificationSource()+` v ON v.asset_id=a.asset_id WHERE a.state='retained' AND (?='' OR a.podcast_id=?) AND (?='' OR a.episode_id=?) AND (?='' OR v.checked_at IS NULL OR julianday(v.checked_at)<julianday(?)) ORDER BY v.checked_at IS NOT NULL,v.checked_at,a.asset_id LIMIT ?`, podcast, podcast, episode, episode, verificationCutoff(olderThan), verificationCutoff(olderThan), maxCompanionVerificationRows+1)
 		if e != nil {
 			return e
 		}
@@ -123,7 +121,7 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 	type work struct{ kind, id string }
 	var rows []work
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=? AND phase='archived' AND (?='' OR episode_id=?) UNION ALL SELECT 'companion',a.asset_id,v.checked_at FROM companion_assets a LEFT JOIN `+companionVerificationSource(r.catalogue.version)+` v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained' AND (?='' OR a.episode_id=?)) ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?`, podcast, episode, episode, podcast, episode, episode, maxVerificationRows+1)
+		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=? AND phase='archived' AND (?='' OR episode_id=?) UNION ALL SELECT 'companion',a.asset_id,v.checked_at FROM companion_assets a LEFT JOIN `+companionVerificationSource()+` v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained' AND (?='' OR a.episode_id=?)) ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?`, podcast, episode, episode, podcast, episode, episode, maxVerificationRows+1)
 		if e != nil {
 			return e
 		}
@@ -193,9 +191,7 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 	return report, nil
 }
 
-func companionVerificationSource(version int) string {
-	if version >= 8 {
-		return "companion_all_verifications"
-	}
-	return "companion_verifications"
+func companionVerificationSource() string {
+
+	return "companion_all_verifications"
 }

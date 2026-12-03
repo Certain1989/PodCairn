@@ -350,7 +350,7 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				if err != nil {
 					return err
 				}
-				if len(v.Chapters) > 10000 || len(b) > maxAcceptedItemV4/4 {
+				if len(v.Chapters) > 10000 || len(b) > maxAcceptedItem/4 {
 					item.CompanionOverflow = true
 					item.CompanionOverflowUnknown = true
 				} else {

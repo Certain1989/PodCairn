@@ -45,16 +45,12 @@ func refreshChildDeclarations(ctx context.Context, tx *sql.Tx, parent string, so
 	return e
 }
 
-func companionJobSource(version int) string {
-	if version < 6 {
-		return `companion_assets a`
-	}
+func companionJobSource() string {
+
 	return `companion_declarations a LEFT JOIN companion_assets pending ON pending.asset_id=a.declaration_id AND pending.state='pending'`
 }
-func companionDueSQL(version int) string {
-	if version < 6 {
-		return `a.state='pending' AND a.retry_at<=?`
-	}
+func companionDueSQL() string {
+
 	// Only initial acquisition survives withdrawal. Revalidation requires the
 	// declaration to be present in the current accepted snapshot, including its
 	// chapter parent. Retired and stale source/generation are excluded outside.
@@ -65,11 +61,11 @@ func companionDueSQL(version int) string {
 // episode/representation. A chapter document also binds its effective base;
 // identical JSON under different bases can declare different images/links.
 // This query never treats a digest alone as authority to replace bytes.
-func retainCompanionVersion(ctx context.Context, tx *sql.Tx, version int, a companionAsset, body []byte, effective string, validators FeedValidators) (string, error) {
+func retainCompanionVersion(ctx context.Context, tx *sql.Tx, a companionAsset, body []byte, effective string, validators FeedValidators) (string, error) {
 	hash := catalogueDigest(body)
 	var id string
 	var previous []byte
-	e := tx.QueryRowContext(ctx, `SELECT asset_id,body FROM companion_assets a WHERE podcast_id=? AND episode_id IS ? AND kind=? AND mime=? AND language=? AND parent_id IS ? AND sha256=? AND state='retained' AND (kind!='chapters' OR effective=?)`+companionRepresentationMatch(version, "a")+` ORDER BY asset_id LIMIT 1`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent), hash, effective, a.representation).Scan(&id, &previous)
+	e := tx.QueryRowContext(ctx, `SELECT asset_id,body FROM companion_assets a WHERE podcast_id=? AND episode_id IS ? AND kind=? AND mime=? AND language=? AND parent_id IS ? AND sha256=? AND state='retained' AND (kind!='chapters' OR effective=?)`+companionRepresentationMatch("a")+` ORDER BY asset_id LIMIT 1`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent), hash, effective, a.representation).Scan(&id, &previous)
 	if e == nil && !bytes.Equal(body, previous) {
 		return "", errMediaHeld
 	}
@@ -123,7 +119,7 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 	// A changed encoding header on a 304 is not evidence that the old body
 	// has that interpretation. Preserve the old version and require a fresh
 	// complete response instead of perpetuating the now ambiguous validator.
-	if c.version >= 11 && a.kind == "transcript" {
+	if a.kind == "transcript" {
 		header := resp.Header.Get("Content-Type")
 		// A type-only header may also change the recorded interpretation.
 		// An omitted header says nothing about the previous representation.
@@ -161,28 +157,28 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 	}
 	fileBacked := false
 	var baseline companionFileClaim
-	if c.version >= 8 {
-		v, e := companionClaim(ctx, c, a.podcast, a.current)
-		if e == nil {
-			fileBacked = true
-			baseline = v
-			d, e := protectedDirectory(ctx, r, a.podcast, false)
-			if e != nil {
-				return errAcquisitionHeld
-			}
-			defer d.Close()
-			f, e := inspectIntentFile(d, companionFilename(v.id))
-			if e != nil {
-				return e
-			}
-			defer f.close()
-			if !exactCompanionFile(ctx, f, v.size, v.hash) {
-				return errAcquisitionHeld
-			}
-		} else if !errors.Is(e, sql.ErrNoRows) {
+
+	v, e := companionClaim(ctx, c, a.podcast, a.current)
+	if e == nil {
+		fileBacked = true
+		baseline = v
+		d, e := protectedDirectory(ctx, r, a.podcast, false)
+		if e != nil {
+			return errAcquisitionHeld
+		}
+		defer d.Close()
+		f, e := inspectIntentFile(d, companionFilename(v.id))
+		if e != nil {
 			return e
 		}
+		defer f.close()
+		if !exactCompanionFile(ctx, f, v.size, v.hash) {
+			return errAcquisitionHeld
+		}
+	} else if !errors.Is(e, sql.ErrNoRows) {
+		return e
 	}
+
 	return c.write(ctx, func(tx *sql.Tx) error {
 		now, e := loadFeedControl(ctx, tx, a.podcast)
 		if e != nil {
@@ -219,9 +215,7 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 		var body []byte
 		var hash string
 		e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-			if r.catalogue.version < 6 {
-				return q.QueryRowContext(ctx, `SELECT asset_id,body,sha256 FROM companion_assets a WHERE asset_id=? AND parent_id=? AND state='retained' AND `+companionIntegritySQL(r.catalogue.version, "a"), declaration, parent).Scan(&id, &body, &hash)
-			}
+
 			// Select metadata first to avoid sorting large image BLOBs.
 			if previous == "" {
 				e := q.QueryRowContext(ctx, `SELECT current_id FROM companion_declarations WHERE declaration_id=? AND podcast_id=? AND parent_id=? AND current_id IS NOT NULL`, declaration, podcast, parent).Scan(&id)
@@ -233,17 +227,17 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 			} else {
 				// Historical fallback is needed only if the preferred derivative cannot
 				// be qualified. Iterate by stable version identity, not body size.
-				e := q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a WHERE a.podcast_id=? AND a.parent_id=? AND a.state='retained' AND a.asset_id>? AND EXISTS(SELECT 1 FROM companion_versions v WHERE v.asset_id=a.asset_id AND v.declaration_id=?) AND NOT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.declaration_id=? AND d.current_id=a.asset_id) AND `+companionIntegritySQL(r.catalogue.version, "a")+` ORDER BY a.asset_id LIMIT 1`, podcast, parent, previous, declaration, declaration).Scan(&id)
+				e := q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a WHERE a.podcast_id=? AND a.parent_id=? AND a.state='retained' AND a.asset_id>? AND EXISTS(SELECT 1 FROM companion_versions v WHERE v.asset_id=a.asset_id AND v.declaration_id=?) AND NOT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.declaration_id=? AND d.current_id=a.asset_id) AND `+companionIntegritySQL("a")+` ORDER BY a.asset_id LIMIT 1`, podcast, parent, previous, declaration, declaration).Scan(&id)
 				if e != nil {
 					return e
 				}
 			}
-			return q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND parent_id=? AND state='retained' AND `+companionIntegritySQL(r.catalogue.version, "a"), id, podcast, parent).Scan(&body, &hash)
+			return q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND parent_id=? AND state='retained' AND `+companionIntegritySQL("a"), id, podcast, parent).Scan(&body, &hash)
 		})
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return "", e
 		}
-		if e == nil && r.catalogue.version >= 8 && len(body) == 0 {
+		if e == nil && len(body) == 0 {
 			v, ce := companionClaim(ctx, r.catalogue, podcast, id)
 			if ce == nil {
 				d, ce := protectedDirectory(ctx, r, podcast, false)
@@ -274,7 +268,7 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 				return "", e
 			}
 		}
-		if r.catalogue.version < 6 || previous != "" && errors.Is(e, sql.ErrNoRows) {
+		if previous != "" && errors.Is(e, sql.ErrNoRows) {
 			return "", sql.ErrNoRows
 		}
 		if previous == "" {

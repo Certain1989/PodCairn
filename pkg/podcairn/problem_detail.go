@@ -96,9 +96,7 @@ func readProblemDetail(ctx context.Context, app *App, slug, issue string, offset
 	if e != nil {
 		return v, e
 	}
-	if c.version < 18 {
-		return v, errCatalogue
-	}
+
 	capture, releaseCapture := beginManagementCapture(c)
 	defer releaseCapture()
 	p, e := readProblemArchive(ctx, app, &capture, id, v.Observed)
