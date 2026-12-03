@@ -84,6 +84,40 @@ class SourceRelease(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing'):
             check()
 
+    def test_source_visibility_retry_and_exact_upload(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        records = [dict(name=name, id=i+1, expired=False, digest='sha256:'+'1'*64,
+                        expires_at=(now + dt.timedelta(days=10)).isoformat(),
+                        workflow_run=dict(id=123, repository_id=1476064868, head_sha=self.revision))
+                   for i, name in enumerate((f'native-source-{self.revision}-1',
+                                             f'native-ffmpeg-source-arm64-{self.revision}-1'))]
+        ready = dict(total_count=2, artifacts=records)
+        pending = dict(total_count=1, artifacts=records[:1])
+        delays = []
+
+        def run(fetch):
+            s.await_ci_retention(fetch, self.revision, '123', '1', ('arm64',), '2', delays.append)
+
+        results = iter([pending, pending, ready])
+        run(lambda: next(results))
+        self.assertEqual(delays, [5, 5])
+        delays.clear()
+        with self.assertRaises(s.SourceArtifactPending):
+            run(lambda: pending)
+        self.assertEqual(delays, [5]*5)
+        delays.clear()
+        for value in (dict(ready, artifacts=[records[0], dict(records[1], id=3)]),
+                      dict(ready, artifacts=[records[0], dict(records[1], expired=True)]),
+                      dict(ready, artifacts=[records[0], dict(records[1], digest=None)]),
+                      dict(ready, artifacts=[records[0], dict(records[1], expires_at=(now + dt.timedelta(days=7)).isoformat())]),
+                      dict(total_count=1, artifacts=[dict(records[1], id=3)]),
+                      dict(total_count=3, artifacts=records+[records[1]]),
+                      dict(ready, artifacts=[records[0], dict(records[1], workflow_run=dict(records[1]['workflow_run'], id=124))])):
+            with self.assertRaises(ValueError) as failure:
+                run(lambda: value)
+            self.assertNotIsInstance(failure.exception, s.SourceArtifactPending)
+            self.assertEqual(delays, [])
+
     def test_exact_public_source(self):
         s.public_sources(self.tag, self.work, self.open)
 

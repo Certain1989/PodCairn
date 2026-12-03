@@ -121,6 +121,8 @@ COST = {
     "TestV4CompanionVerificationMigration": 35,
     "TestCatalogueV4RollbackAndRetry": 30,
     "TestCatalogueSchemaRegistry": 35,
+    "TestHeadlessManagementUsesSameState": 25,
+    "TestCatalogueRefreshRedactionSurvivesRestart": 30,
     "TestCompactPartialWitnessRecovery": 30,
     "TestExplicitCatalogueUpgradePreservesV2": 30,
     "TestFailedRepairPreviewsReleaseReservations": 30,

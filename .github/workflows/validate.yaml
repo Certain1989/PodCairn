@@ -1050,20 +1050,28 @@ jobs:
       # Source-only artifacts precede executable artifacts, share the same
       # access boundary, and outlive their seven-day binary recipients.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: ffmpeg-source-upload
         with:
           name: native-ffmpeg-source-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-qualified/native/ffmpeg-source.tar.gz
           if-no-files-found: error
           retention-days: 10
           compression-level: 0
+      - name: Confirm exact source upload is visible before readback
+        env:
+          ARCH: ${{ matrix.arch }}
+          SOURCE_ARTIFACT_ID: ${{ steps.ffmpeg-source-upload.outputs.artifact-id }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/release-sources.py ci-retention "$ARCH" "$SOURCE_ARTIFACT_ID"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: native-ffmpeg-source-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          artifact-ids: ${{ steps.ffmpeg-source-upload.outputs.artifact-id }}
           path: ${{ runner.temp }}/native-ffmpeg-source-readback
           digest-mismatch: error
       - name: Require native redistribution and scan admission
         env:
           ARCH: ${{ matrix.arch }}
+          SOURCE_ARTIFACT_ID: ${{ steps.ffmpeg-source-upload.outputs.artifact-id }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -1072,7 +1080,7 @@ jobs:
           # admitting transient binary artifacts. No registry publication.
           python3 -B tools/decoder/native-evidence.py record-platform "$RUNNER_TEMP/native-source-evidence" --native "$RUNNER_TEMP/native-qualified/native" --arch "$ARCH" --output "$RUNNER_TEMP/native-admission.json"
           cmp "$RUNNER_TEMP/native-admission.json" "$RUNNER_TEMP/$ARCH-native-evidence.json"
-          python3 -B tools/release-sources.py ci-retention "$ARCH"
+          python3 -B tools/release-sources.py ci-retention "$ARCH" "$SOURCE_ARTIFACT_ID"
           if [[ "$ARCH" == amd64 ]]; then
             python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/native-qualified/test-decoder" "$RUNNER_TEMP/native-admitted-test-decoder"
           fi

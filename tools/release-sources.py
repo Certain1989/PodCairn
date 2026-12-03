@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sys
 import subprocess
+import time
 import urllib.request
 import tarfile
 import zlib
@@ -61,39 +62,69 @@ def bind(work, revision, run, attempt, index, archive):
     print('Both decoder digests bound to exact corresponding-source release assets')
 
 
-def check_ci_retention(payload, revision, run, attempt, arches, now):
+class SourceArtifactPending(ValueError):
+    """An expected upload is not yet visible in the service inventory."""
+
+
+def check_ci_retention(payload, revision, run, attempt, arches, now, artifact_id=None):
     native.handoff.context(revision, run, attempt)
     require(arches and set(arches) <= set(native.handoff.ARCHES), 'invalid native source architecture')
+    require(artifact_id is None or len(arches) == 1 and re.fullmatch(r'[1-9][0-9]*', artifact_id),
+            'invalid source upload ID')
     records = payload['artifacts']
     require(type(records) is list and payload['total_count'] == len(records) <= 100,
             'incomplete CI artifact inventory')
     names = {f'native-source-{revision}-{attempt}',
              *(f'native-ffmpeg-source-{arch}-{revision}-{attempt}' for arch in arches)}
-    for name in names:
+    missing = False
+    for name in sorted(names):
         matches = [a for a in records if a['name'] == name]
-        require(len(matches) == 1, 'missing or ambiguous CI corresponding source')
+        if not matches:
+            missing = True
+            continue
+        require(len(matches) == 1, 'ambiguous CI corresponding source')
         item = matches[0]
+        if artifact_id is not None and name.startswith('native-ffmpeg-source-'):
+            require(type(item['id']) is int and item['id'] == int(artifact_id), 'incorrect CI source upload ID')
         origin = item['workflow_run']
         require(origin['id'] == int(run) and origin['repository_id'] == 1476064868
                 and origin['head_sha'] == revision and item['expired'] is False
+                and isinstance(item['digest'], str)
                 and re.fullmatch(r'sha256:[a-f0-9]{64}', item['digest']), 'incorrect CI source artifact identity')
         expires = dt.datetime.fromisoformat(item['expires_at'])
         # Seven-day binary retention plus an hour for the bounded remaining
         # job. Verify actual service metadata rather than requested retention.
         require(expires >= now + dt.timedelta(days=7, hours=1), 'CI source expires before binary retention')
+    if missing:
+        raise SourceArtifactPending('missing CI corresponding source')
     print('Corresponding source artifacts exist and outlive seven-day CI binaries')
 
 
-def ci_retention(arch):
+def await_ci_retention(fetch, revision, run, attempt, arches, artifact_id=None, sleep=time.sleep):
+    # Immediately after a successful upload, the artifact inventory may lag.
+    # Retry only absence, never an identity, expiry, digest or API failure.
+    for i in range(6):
+        try:
+            check_ci_retention(fetch(), revision, run, attempt, arches,
+                               dt.datetime.now(dt.timezone.utc), artifact_id)
+            return
+        except SourceArtifactPending:
+            if i == 5:
+                raise
+            sleep(5)
+
+
+def ci_retention(arch, artifact_id=None):
     require(os.environ['GITHUB_REPOSITORY'] == REPO and os.environ['GITHUB_REPOSITORY_ID'] == '1476064868',
             'incorrect CI repository')
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     run, attempt = os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT']
     native.handoff.context(revision, run, attempt)
-    payload = json.loads(subprocess.check_output(['gh', 'api', '--hostname', 'github.com',
-        f'repos/{REPO}/actions/runs/{run}/artifacts?per_page=100'], timeout=30))
-    check_ci_retention(payload, revision, run, attempt, native.handoff.ARCHES if arch == 'both' else (arch,),
-                       dt.datetime.now(dt.timezone.utc))
+    def fetch():
+        return json.loads(subprocess.check_output(['gh', 'api', '--hostname', 'github.com',
+            f'repos/{REPO}/actions/runs/{run}/artifacts?per_page=100'], timeout=30))
+
+    await_ci_retention(fetch, revision, run, attempt, native.handoff.ARCHES if arch == 'both' else (arch,), artifact_id)
 
 
 class HTTPSOnly(urllib.request.HTTPRedirectHandler):

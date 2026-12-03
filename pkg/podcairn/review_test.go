@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -413,31 +414,107 @@ func TestSessionContextsAndExpiry(t *testing.T) {
 }
 
 func TestHeadlessManagementUsesSameState(t *testing.T) {
-	_, root := testApp(t)
-	seedPodcast(t, root, "test")
-	id := publicID("test")
-	var out bytes.Buffer
 	ctx := context.Background()
-	client := newCheckedClient(ctx)
-	for _, req := range []localRequest{{Action: "pause", Archive: id}, {Action: "filter-add", Archive: id, Pattern: "synthetic-filter"}, {Action: "date", Archive: id, Date: "2025-01-01"}, {Action: "rotate", Archive: id, Locator: "https://rotated.invalid/feed", Confirm: true}, {Action: "resume", Archive: id}, {Action: "list"}, {Action: "show", Archive: id}} {
-		out.Reset()
-		if err := runLocalCommand(ctx, root, client, req, nil, &out); err != nil {
-			t.Fatal(req.Action, err)
+	r, config, media := syntheticArchive(t)
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	catMust(t, writeArchiveConfig(r, cfg, true))
+	const old = "https://example.invalid/feed?token=synthetic-secret"
+	const rotated = "https://rotated.invalid/feed?token=synthetic-new-secret"
+	const body = `<rss><channel><title>Archive synthetic-secret</title><item><guid>synthetic-guid</guid><title>synthetic-guid</title><pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/></item></channel></rss>`
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, []byte(body), "application/rss+xml"), nil
+	})
+	id, err := createCatalogueSubscriptionWithPrivacy(ctx, r, client, old, false)
+	catMust(t, err)
+	before, err := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, err)
+	j, err := nextCatalogueJob(ctx, r.catalogue, id)
+	catMust(t, err)
+	raw, err := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, err)
+	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
+	v, err := loadVerificationTarget(ctx, r.catalogue, id, j.id)
+	catMust(t, err)
+	if v.protected || v.hash != catalogueDigest(raw) {
+		t.Fatal("original fixture did not qualify")
+	}
+	path := filepath.Join(media, v.folder, v.name)
+	repairBytes(t, path, raw)
+	stat, err := os.Stat(path)
+	catMust(t, err)
+	catMust(t, r.Close())
+
+	// Exercise the actual offline JSON entry point with its exclusive root
+	// lock, settings and recovery admission. Each command reopens the archive.
+	archive := publicID(id)
+	if _, err := localFixtureCommand(t, cfg, localRequest{Action: "rotate", Archive: archive, Locator: rotated}); !errors.Is(err, errSettings) {
+		t.Fatal("unconfirmed rotation admitted", err)
+	}
+	for _, req := range []localRequest{
+		{Action: "pause", Archive: archive},
+		{Action: "filter-add", Archive: archive, Pattern: "synthetic-filter"},
+		{Action: "date", Archive: archive, Date: "2025-01-01"},
+		{Action: "rotate", Archive: archive, Locator: rotated, Confirm: true},
+		{Action: "resume", Archive: archive},
+		{Action: "list"},
+		{Action: "show", Archive: archive},
+	} {
+		out, err := localFixtureCommand(t, cfg, req)
+		catMust(t, err)
+		for _, secret := range []string{"synthetic-secret", "synthetic-new-secret", "synthetic-guid", "synthetic-filter", "rotated.invalid"} {
+			if bytes.Contains(out, []byte(secret)) {
+				t.Fatal("ordinary local output leaks", req.Action)
+			}
 		}
-		if strings.Contains(out.String(), "synthetic-secret") || strings.Contains(out.String(), "synthetic-guid") || strings.Contains(out.String(), "synthetic-filter") || strings.Contains(out.String(), "rotated.invalid") {
-			t.Fatal("ordinary local output leaks")
+		check := func(summary localSummary) {
+			if summary.ID != archive || summary.Title != "Podcast" || summary.Recorded != 1 || summary.Paused || summary.FilterCount != 1 || summary.DownloadAfter == nil {
+				t.Fatal("ordinary local summary is incorrect", req.Action)
+			}
+		}
+		switch req.Action {
+		case "list":
+			var summaries []localSummary
+			catMust(t, json.Unmarshal(out, &summaries))
+			if len(summaries) != 1 {
+				t.Fatal("local list did not enumerate the archive")
+			}
+			check(summaries[0])
+		case "show":
+			var summary localSummary
+			catMust(t, json.Unmarshal(out, &summary))
+			check(summary)
+			if len(summary.Episodes) != 1 || summary.Episodes[0].Title != "Episode" {
+				t.Fatal("local show did not retain the safely presented episode")
+			}
 		}
 	}
-	m, err := LoadMeta(PodcastDir(root, "test"))
-	if err != nil || m.Paused || m.Generation != 5 || m.SourceGeneration != 1 || len(m.SkipPatterns) != 1 || m.DownloadAfter == nil {
-		t.Fatal("local state not durable", err)
+	out, err := localFixtureCommand(t, cfg, localRequest{Action: "export"})
+	if !errors.Is(err, errSettings) || len(out) != 0 {
+		t.Fatal("unconfirmed export", err)
 	}
-	out.Reset()
-	if err := runLocalCommand(ctx, root, client, localRequest{Action: "export"}, nil, &out); err == nil || out.Len() != 0 {
-		t.Fatal("unconfirmed export")
+	out, err = localFixtureCommand(t, cfg, localRequest{Action: "export", Confirm: true})
+	catMust(t, err)
+	if !bytes.Contains(out, []byte(rotated)) || bytes.Contains(out, []byte(old)) || bytes.Contains(out, []byte("synthetic-guid")) {
+		t.Fatal("deliberate export did not preserve current source and hide historical evidence")
 	}
-	if err := runLocalCommand(ctx, root, client, localRequest{Action: "export", Confirm: true}, nil, &out); err != nil || !strings.Contains(out.String(), "rotated.invalid") {
-		t.Fatal("deliberate export failed", err)
+	r, err = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, err)
+	defer r.Close()
+	m, err := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, err)
+	if m.Paused || m.Generation != before.Generation+5 || m.SourceGeneration != before.SourceGeneration+1 || len(m.SkipPatterns) != 1 || m.SkipPatterns[0] != "synthetic-filter" || m.DownloadAfter == nil || m.DownloadAfter.Format("2006-01-02") != "2025-01-01" || m.FeedURL != rotated {
+		t.Fatal("local state not durable")
+	}
+	after, err := loadVerificationTarget(ctx, r.catalogue, id, j.id)
+	catMust(t, err)
+	if after.hash != v.hash || after.name != v.name || after.folder != v.folder || after.size != v.size {
+		t.Fatal("headless settings changed archived identity")
+	}
+	repairBytes(t, path, raw)
+	actual, err := os.Stat(path)
+	catMust(t, err)
+	if !os.SameFile(stat, actual) {
+		t.Fatal("headless settings replaced archived bytes")
 	}
 }
 
