@@ -3,6 +3,7 @@ import gzip
 import importlib.util
 import io
 import json
+import os
 import tarfile
 import struct
 import tempfile
@@ -193,6 +194,27 @@ class Inspection(unittest.TestCase):
             self.assertEqual(oci.digest(tar.extractfile(manifest["Config"]).read()), images["arm64"][1])
             self.assertEqual(oci.digest(tar.extractfile(manifest["Layers"][0]).read()),
                              json.loads(images["arm64"][2])["rootfs"]["diff_ids"][0])
+
+    def test_materialized_layout_preserves_wrapper_and_blob_bytes(self):
+        index = archive(self.path, self.root)
+        target = self.root / "layout"
+        oci.materialize_layout(self.path, index, REV, self.root, target, origin=ORIGIN)
+        with tarfile.open(self.path) as tar:
+            expected = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+        actual = {p.relative_to(target).as_posix(): p.read_bytes() for p in target.rglob("*") if p.is_file()}
+        self.assertEqual(actual, expected)
+        for p in target.rglob("*"):
+            self.assertEqual(p.stat().st_uid, os.geteuid())
+        with self.assertRaises(FileExistsError):
+            oci.materialize_layout(self.path, index, REV, self.root, target, origin=ORIGIN)
+        self.assertEqual((target / "index.json").read_bytes(), expected["index.json"])
+
+    def test_invalid_archive_cannot_create_layout(self):
+        index = archive(self.path, self.root, extra=True)
+        target = self.root / "layout"
+        with self.assertRaises(ValueError):
+            oci.materialize_layout(self.path, index, REV, self.root, target, origin=ORIGIN)
+        self.assertFalse(target.exists())
 
     def test_wrong_version(self):
         index = archive(self.path, self.root)

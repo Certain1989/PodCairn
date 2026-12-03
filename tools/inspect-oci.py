@@ -444,6 +444,25 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
     return images
 
 
+def materialize_layout(archive, expected, revision, source, target, *, origin):
+    """Write verified OCI wrapper bytes, without applying archive ownership.
+
+    This is not rootfs extraction: every path is the strict inspector's fixed
+    OCI layout inventory, and every content-addressed blob is unchanged.
+    A fresh private directory avoids Skopeo's archive unpack/chown behavior.
+    """
+    layout = {}
+    inspect(archive, expected, revision, source, origin=origin, layout=layout)
+    target.mkdir(mode=0o700)
+    (target / "blobs").mkdir(mode=0o700)
+    (target / "blobs/sha256").mkdir(mode=0o700)
+    for name, data in layout["entries"].items():
+        # inspect has already validated each name, including blob digests.
+        with (target / name).open("xb") as out:
+            out.write(data)
+    print("Materialized verified OCI layout without archive ownership changes")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("archive", type=Path)
@@ -454,12 +473,17 @@ def main():
     p.add_argument("--arch", choices=["amd64", "arm64"])
     p.add_argument("--native", choices=["amd64", "arm64"], help="verify a single native producer archive, not a release candidate")
     p.add_argument("--docker-tar", type=Path)
+    p.add_argument("--layout-directory", type=Path)
     a = p.parse_args()
     require(bool(a.arch) == bool(a.docker_tar), "arch and docker-tar must be paired")
     require(re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.origin),
             "expected public HTTPS origin without credentials")
     require(not a.native or not a.arch or a.native == a.arch, "native load architecture mismatch")
-    inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar, origin=a.origin, native=a.native)
+    if a.layout_directory is not None:
+        require(not a.native and not a.arch and not a.docker_tar, "layout materialization requires a complete candidate")
+        materialize_layout(a.archive, a.index_digest, a.revision, a.source, a.layout_directory, origin=a.origin)
+    else:
+        inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar, origin=a.origin, native=a.native)
 
 
 if __name__ == "__main__":

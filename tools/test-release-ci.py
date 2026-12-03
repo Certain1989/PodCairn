@@ -299,6 +299,12 @@ if tool == 'python3':
                 for kind in ('runtime.cdx','builder.cdx','sbom-binding'):
                     (d/'sboms'/f'{arch}-{kind}.json').write_text('{}')
         elif scenario == 'changed-ref': sys.exit(1)
+    elif args[1] == 'tools/inspect-oci.py':
+        assert args[4] == '1'*40 and args[-2:] == ['--origin', 'https://github.com/Certain1989/PodCairn']
+        assert '--layout-directory' in args
+        d = Path(args[args.index('--layout-directory')+1])
+        d.mkdir()
+        (d/'synthetic').write_bytes(Path(args[2]).read_bytes())
     elif args[1] == 'tools/release-scan-evidence.py' and scenario == 'stale': sys.exit(1)
     elif args[1] == 'tools/release-sources.py':
         assert args[2] == 'public'
@@ -330,6 +336,9 @@ elif tool == 'skopeo':
     elif args[0] == 'copy' and args[-2].startswith('docker://'):
         assert '--src-no-creds' in args
         (root/'roundtrip').touch()
+    elif args[0] == 'copy':
+        assert args[-2].startswith('oci:') and args[-2].endswith('/source-layout:candidate')
+        assert (Path(args[-2].removeprefix('oci:').removesuffix(':candidate'))/'synthetic').read_text() == 'synthetic'
 elif tool == 'gh':
     assert args[:2] == ['release', 'create'] and '--draft' in args and '--verify-tag' in args
     assert not (root/'push').exists()

@@ -122,9 +122,26 @@ jobs:
           export BROWSER_BIN="$(command -v google-chrome || command -v chromium)"
           "$BROWSER_BIN" --version
           node --version
-          GOPROXY=off go test -tags=browser -run '^TestRealBrowserForms$' -count=1 -timeout=120s ./pkg/podcairn
-          GOPROXY=off go test -tags=browser -run '^TestRealBrowserRSSManagement$' -count=1 -timeout=120s ./pkg/podcairn
-          GOPROXY=off go test -tags=browser -run '^TestRealBrowserOIDC$' -count=1 -timeout=90s ./pkg/podcairn
+          # Run every required browser family even if another fails; insist
+          # on actual test start and terminal success, not an empty selector.
+          failed=0
+          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC; do
+            limit=120s
+            if [[ "$name" == TestRealBrowserOIDC ]]; then limit=90s; fi
+            log="$RUNNER_TEMP/browser-$name.jsonl"
+            if GOPROXY=off go test -json -tags=browser -run "^$name$" -count=1 -timeout="$limit" ./pkg/podcairn | tee "$log"; then
+              if ! python3 -B - "$name" "$log" <<'PY'
+          import json, runpy, sys
+          from pathlib import Path
+          check = runpy.run_path("tools/race-shard.py")["check_events"]
+          check((json.loads(line) for line in Path(sys.argv[2]).read_text().splitlines()), expected=[sys.argv[1]])
+          PY
+              then failed=1; fi
+            else
+              failed=1
+            fi
+          done
+          exit "$failed"
   # A slow test-only package mirror must not prevent source security evidence.
   source-security:
     runs-on: ubuntu-24.04

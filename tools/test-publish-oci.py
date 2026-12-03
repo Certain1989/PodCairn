@@ -35,6 +35,10 @@ if tool == "python3":
     if args[0:2] == ["-B", "tools/inspect-oci.py"]:
         assert Path(args[2]).read_bytes() == b"synthetic archive"
         assert args[-2:] == ["--origin", "https://github.com/Certain1989/PodCairn"]
+        if "--layout-directory" in args:
+            d = Path(args[args.index("--layout-directory")+1])
+            d.mkdir()
+            (d / "synthetic").write_bytes(Path(args[2]).read_bytes())
         for arch in ("amd64", "arm64"):
             print(arch, "manifest", "sha256:" + "1" * 64, "config", "sha256:" + "2" * 64, "binary", "sha256:" + "3" * 64, "CA", "sha256:" + "4" * 64)
     elif args[0:2] == ["-B", "tools/prepare-release.py"]:
@@ -101,8 +105,9 @@ elif tool == "skopeo":
                     print("unauthorized" if scenario == "ambiguous" else "manifest unknown", file=sys.stderr)
                     sys.exit(1)
         else:
-            if target.startswith("oci-archive:"):
-                assert Path(target.removeprefix("oci-archive:")).read_bytes() == b"synthetic archive"
+            assert target.startswith("oci:") and target.endswith((":candidate", ":verified"))
+            if target.endswith(":candidate"):
+                assert (Path(target.removeprefix("oci:").removesuffix(":candidate")) / "synthetic").read_bytes() == b"synthetic archive"
             sys.stdout.buffer.write(b"synthetic index")
     elif args[0] == "copy":
         src, dst = args[-2:]
@@ -117,7 +122,8 @@ elif tool == "skopeo":
             (root / "roundtrip").touch()
             Path(dst.removeprefix("oci:").removesuffix(":verified")).mkdir()
         else:
-            assert src.startswith("oci-archive:") and Path(src.removeprefix("oci-archive:")).read_bytes() == b"synthetic archive"
+            assert src.startswith("oci:") and src.endswith("/source-layout:candidate")
+            assert (Path(src.removeprefix("oci:").removesuffix(":candidate")) / "synthetic").read_bytes() == b"synthetic archive"
             Path(dst.removeprefix("oci:").removesuffix(":verified")).mkdir()
     else:
         raise AssertionError(args)

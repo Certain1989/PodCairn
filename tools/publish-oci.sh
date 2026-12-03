@@ -24,7 +24,7 @@ cp -- "$archive" "$work/input.tar"
 [[ $(sha256sum "$work/input.tar" | cut -d ' ' -f1) == "$checksum" ]] || fail "archive checksum mismatch"
 python3 -B tools/inspect-oci.py "$work/input.tar" "$index" "$revision" --origin "$origin" | tee "$work/inspection.txt"
 require_skopeo
-verify_local_transfer "$work/input.tar" "$index" "$work"
+verify_local_transfer "$work/input.tar" "$index" "$work" "$revision" "$origin"
 if [[ $mode == verify ]]; then
     [[ $# == 5 ]] || fail "verify does not take a tag"
     echo "Local transfer verified; no registry write"

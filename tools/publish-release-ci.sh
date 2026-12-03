@@ -15,7 +15,7 @@ require_skopeo
 python3 -B tools/prepare-release.py prepare "$@" "$work/candidate"
 cd "$(git rev-parse --show-toplevel)"
 image=$work/candidate/podcairn.oci.tar
-verify_local_transfer "$image" "$index" "$work"
+verify_local_transfer "$image" "$index" "$work" "$revision" "https://github.com/Certain1989/PodCairn"
 if [[ $mode == verify ]]; then exit 0; fi
 # Owner dispatch and exact main/tag/run checked again before using write access.
 python3 -B tools/prepare-release.py recheck "$@" "$work/candidate"

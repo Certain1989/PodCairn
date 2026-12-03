@@ -199,13 +199,13 @@ try {
   const family = await evaluate('getComputedStyle(document.body).fontFamily');
   assert(!family.toLowerCase().includes('times new roman'), 'landing styles absent');
   async function typography(label) {
-    const result = await evaluate(`(() => {const controls=[...document.querySelectorAll('button,input:not([type=hidden]),textarea,select')]; const file=document.querySelector('input[type=file]'); return {font:getComputedStyle(document.body).fontFamily,controls:controls.filter(e=>e.getClientRects().length).map(e=>getComputedStyle(e).fontFamily),exportFont:getComputedStyle(document.querySelector('form[action="/opml/export"] button')).fontFamily,fileFont:file?getComputedStyle(file,'::file-selector-button').fontFamily:null,overflow:document.documentElement.scrollWidth>innerWidth+1,icon:document.querySelector('link[rel=icon]')?.getAttribute('href')}})()`);
+    const result = await evaluate(`(() => {const controls=[...document.querySelectorAll('button,input:not([type=hidden]),textarea,select')]; const file=document.querySelector('input[type=file]'); return {font:getComputedStyle(document.body).fontFamily,controls:controls.filter(e=>e.getClientRects().length).map(e=>getComputedStyle(e).fontFamily),exportFont:getComputedStyle(document.querySelector('form[action="/opml/export"] button')).fontFamily,fileFont:file?getComputedStyle(file,'::file-selector-button').fontFamily:null,overflow:document.documentElement.scrollWidth>innerWidth+1,viewport:[innerWidth,document.documentElement.scrollWidth],offenders:[...document.querySelectorAll("body *")].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&(r.right>innerWidth+1||r.left< -1)}).slice(0,12).map(e=>{const r=e.getBoundingClientRect();return [e.tagName,Math.round(r.left),Math.round(r.right)]}),icon:document.querySelector('link[rel=icon]')?.getAttribute('href')}})()`);
     assert.equal(result.font, family, `${label}: inconsistent document font`);
     assert.equal(result.exportFont, family, `${label}: export font differs`);
     assert(result.controls.every(f => f === family), `${label}: inconsistent control font`);
     if (result.fileFont) assert.equal(result.fileFont, family, `${label}: file selector font differs`);
     assert.equal(result.icon, '/static/favicon.svg');
-    assert(!result.overflow, `${label}: horizontal overflow`);
+    assert(!result.overflow, `${label}: horizontal overflow ${JSON.stringify({viewport:result.viewport,offenders:result.offenders})}`);
   }
   if (mode === 'rss') {
     const dist = detail + '/distribution';
@@ -341,7 +341,20 @@ try {
   }
   await viewport(1440);
   await navigate(detail+'/repair/'+episode, 'Controlled repair');
-  for (const width of [1440,390]) { await viewport(width); await typography(`repair at ${width}`); }
+  for (const scheme of ['dark','light']) {
+    await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+    for (const width of [1440,390]) {
+      await viewport(width); await typography(`repair ${scheme} at ${width}`);
+      assert(await evaluate(`(() => {const form=document.querySelector('.repair-page form[action$="/plan"]'); const fields=[...form.querySelectorAll('fieldset')]; const choices=[...form.querySelectorAll('input[type=radio]')]; const data=new FormData(form); return fields.length===2 && choices.length===4 && data.get('mode')==='missing-exact' && data.get('source')==='backup' && choices.every(e=>{const label=e.closest('label'); const text=label.querySelector('span'); const r=label.getBoundingClientRect(); const t=text.getBoundingClientRect(); return r.width>0 && r.left>=0 && r.right<=innerWidth+1 && t.width>0 && t.right<=innerWidth+1 && text.scrollWidth<=text.clientWidth+1 && !e.disabled;});})()`), 'repair choices must be visible, wrapped and preserve defaults');
+    }
+  }
+  await evaluate(`document.querySelector('.repair-page input[name=mode]:checked').focus(); true`);
+  const arrow = {key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40,nativeVirtualKeyCode:40};
+  await page('Input.dispatchKeyEvent',{type:'keyDown',...arrow});
+  await page('Input.dispatchKeyEvent',{type:'keyUp',...arrow});
+  assert(await evaluate(`new FormData(document.querySelector('.repair-page form[action$="/plan"]')).get('mode')==='damaged-exact'`), 'repair choice keyboard selection');
+  await evaluate(`document.querySelector('.repair-page form[action$="/plan"]').reset(); true`);
+  await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
   await viewport(1440);
   await settle();
   await evaluate(`document.querySelector('nav a[href="/add"]').click()`);
