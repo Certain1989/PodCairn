@@ -127,6 +127,12 @@ class SourceCollection(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid recipe checksum entry'):
             source.manifest(recipe, component)
 
+    def test_leading_underscore_source_filename(self):
+        # Alpine musl's recipe includes a C source with this naming pattern.
+        recipe = self.recipe.replace(b'change.patch', b'__synthetic.c')
+        component = dict(self.component, recipe_sha256=hashlib.sha256(recipe).hexdigest())
+        self.assertIn('__synthetic.c', source.manifest(recipe, component))
+
     def test_incomplete_recipe_refused(self):
         component = dict(self.component, entries=3)
         with self.assertRaisesRegex(ValueError, 'incomplete recipe'):

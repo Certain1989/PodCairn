@@ -26,6 +26,10 @@ int main(int argc, char **argv) {
     CHECK(socket(AF_UNIX,SOCK_STREAM,0) < 0 && errno == EPERM);
     CHECK(kill(parent,0) < 0 && errno == EPERM);
     CHECK(fork() < 0 && errno == EPERM);
+    /* Legacy musl flag alone must not grant a process clone. */
+    long child = syscall(__NR_clone, CLONE_DETACHED|SIGCHLD, 0, 0, 0, 0);
+    if (child == 0) _exit(6);
+    CHECK(child < 0 && errno == EPERM);
     char *args[]={"/bin/true",NULL}; char *env[]={NULL};
     CHECK(execve(args[0],args,env) < 0 && errno == EPERM);
     CHECK(mmap(NULL, 900UL*1024*1024, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS,-1,0) == MAP_FAILED);

@@ -96,7 +96,7 @@ def manifest(recipe, component):
     require(len(matches) == 1, "unexpected recipe checksum manifest")
     result = {}
     for line in matches[0].splitlines():
-        match = re.fullmatch(r"([0-9a-f]{128})[ \t]+([A-Za-z0-9][A-Za-z0-9._+-]{0,159})", line)
+        match = re.fullmatch(r"([0-9a-f]{128})[ \t]+([A-Za-z0-9_][A-Za-z0-9._+-]{0,159})", line)
         require(match is not None, "invalid recipe checksum entry")
         digest, name = match.groups()
         require(name not in result and name != "APKBUILD", "duplicate or reserved recipe filename")

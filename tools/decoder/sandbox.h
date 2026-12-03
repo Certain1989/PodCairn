@@ -37,7 +37,9 @@
 /* Restrict clones to threads sharing the current address space and signal
  * handlers. No process, namespace, pidfd, tracing or child exit signal. */
 #define PC_THREAD_REQUIRED (CLONE_VM|CLONE_SIGHAND|CLONE_THREAD)
-#define PC_THREAD_ALLOWED (PC_THREAD_REQUIRED|CLONE_FS|CLONE_FILES|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID)
+/* musl pthread_create also sets CLONE_DETACHED, ignored by legacy clone.
+ * The required thread-sharing flags and all other restrictions still apply. */
+#define PC_THREAD_ALLOWED (PC_THREAD_REQUIRED|CLONE_FS|CLONE_FILES|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|CLONE_DETACHED)
 
 static int pc_close_extra_fds(void)
 {
