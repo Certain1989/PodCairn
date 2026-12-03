@@ -58,13 +58,17 @@ case "$(uname -m)" in
   *) echo 'unsupported native architecture' >&2; exit 1;;
 esac
 printf '%s\n' "$@" > "$out/configure-arguments"
+echo "Configuring FFmpeg $version for $(uname -m)"
 "$src/configure" "$@" > "$out/configure-summary"
+echo "FFmpeg configuration complete"
 for flag in GPL NONFREE VERSION3; do grep -Fx "#define CONFIG_$flag 0" config.h >/dev/null; done
 grep -Fx 'License: LGPL version 2.1 or later' "$out/configure-summary" >/dev/null
 # Compile-time inventory: only the descriptor input protocol and null muxer.
 test "$(grep -E '^#define CONFIG_[A-Z0-9_]+_PROTOCOL 1$' config_components.h)" = '#define CONFIG_FD_PROTOCOL 1'
 test "$(grep -E '^#define CONFIG_[A-Z0-9_]+_MUXER 1$' config_components.h)" = '#define CONFIG_NULL_MUXER 1'
-make -j"${BUILD_JOBS:-2}" ffmpeg > "$out/build.log" 2>&1
+echo "Compiling FFmpeg with ${BUILD_JOBS:-2} jobs"
+make -j"${BUILD_JOBS:-2}" ffmpeg
+echo "FFmpeg compilation complete; checking executable and collecting corresponding source"
 # Keep the actual linker map and toolchain identity, not merely a list of
 # requested dependencies. This is input to the native component/SBOM review.
 test -s ffmpeg-link.map
