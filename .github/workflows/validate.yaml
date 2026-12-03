@@ -185,7 +185,10 @@ jobs:
           python3 -B tools/decoder/test-native-source.py
           work=$(mktemp -d "$RUNNER_TEMP/native-source.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
-          python3 -B tools/decoder/native-source.py "$work/material"
+          python3 -B tools/decoder/native-source.py "$work/material" --bundle "$work/native-runtime-source.tar"
+          python3 -B tools/decoder/native-source.py "$work/native-runtime-source.tar" --check-bundle
+          python3 -B tools/decoder/test-native-security.py
+          python3 -B tools/decoder/native-security.py "$work/material" "$work/native-advisories.json"
 
   # Same-run/attempt only; no persistent executable cache or privileged consumer.
   race-compile:

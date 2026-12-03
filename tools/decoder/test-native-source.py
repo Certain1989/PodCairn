@@ -147,6 +147,38 @@ class SourceCollection(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'differs from image pin'):
             source.verify_notice_material(self.root, pins)
 
+    def bundle(self):
+        self.collect()
+        components = {'synthetic': self.component}
+        pins = {'synthetic-COPYRIGHT': hashlib.sha256(b'synthetic copyright notice\n').hexdigest()}
+        bundle = self.root / 'native-source.tar'
+        digest = source.pack_bundle(self.dest, bundle, components, pins)
+        self.assertEqual(source.check_bundle(bundle, components, pins), digest)
+        return bundle, components, pins
+
+    def test_source_bundle_round_trip_and_determinism(self):
+        bundle, components, pins = self.bundle()
+        other = self.root / 'other.tar'
+        self.assertEqual(source.pack_bundle(self.dest, other, components, pins), source.check_bundle(bundle, components, pins))
+
+    def test_source_bundle_modified_member(self):
+        bundle, components, pins = self.bundle()
+        with tarfile.open(bundle) as archive:
+            offset = archive.getmember('synthetic/change.patch').offset_data
+        with bundle.open('r+b') as raw:
+            raw.seek(offset)
+            raw.write(b'X')
+        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+            source.check_bundle(bundle, components, pins)
+
+    def test_source_bundle_hidden_trailing_data(self):
+        bundle, components, pins = self.bundle()
+        with bundle.open('r+b') as raw:
+            raw.seek(-1, 2)
+            raw.write(b'X')
+        with self.assertRaisesRegex(ValueError, 'trailing'):
+            source.check_bundle(bundle, components, pins)
+
     def test_incomplete_recipe_refused(self):
         component = dict(self.component, entries=3)
         with self.assertRaisesRegex(ValueError, 'incomplete recipe'):

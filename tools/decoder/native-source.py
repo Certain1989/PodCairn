@@ -195,14 +195,139 @@ def verify_notice_material(destination, pins=None):
                 "native source notice differs from image pin")
     print("Image native notice pins match exact upstream source archives")
 
+def material_inventory(read, components, pins):
+    """Derive the exact file inventory from verified recipe bytes, never archive names."""
+    expected = {}
+    inventory = {}
+    for origin, component in components.items():
+        recipe = origin + '/APKBUILD'
+        expected[recipe] = ('sha256', component['recipe_sha256'], RECIPE_LIMIT)
+        checksums = manifest(read(recipe, RECIPE_LIMIT), component)
+        for name, digest in checksums.items():
+            expected[origin + '/' + name] = ('sha512', digest,
+                ARCHIVE_LIMIT if name == component['archive'] else PATCH_LIMIT)
+        notice_hashes = {name: pins[origin + '-' + name] for name in component['notices']}
+        for name, digest in notice_hashes.items():
+            expected[origin + '/notices/' + name] = ('sha256', digest, NOTICE_LIMIT)
+        inventory[origin] = {'version': component['version'], 'aports_commit': component['commit'],
+            'recipe_sha256': component['recipe_sha256'], 'source_sha512': checksums,
+            'notice_sha256': notice_hashes}
+    data = (json.dumps(inventory, sort_keys=True, indent=2) + '\n').encode()
+    expected['source-inventory.json'] = ('sha256', hashlib.sha256(data).hexdigest(), RECIPE_LIMIT)
+    return expected
+
+
+def notice_pins():
+    spec = importlib.util.spec_from_file_location('decoder_verify', Path(__file__).with_name('verify-artifacts.py'))
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    return verifier.native_notice_pins()
+
+
+def check_stream(stream, size, algorithm, expected, limit):
+    require(0 < size <= limit, 'invalid native source member size')
+    digest = hashlib.new(algorithm)
+    count = 0
+    while block := stream.read(256 * 1024):
+        count += len(block)
+        require(count <= size, 'oversize native source member')
+        digest.update(block)
+    require(count == size and digest.hexdigest() == expected, 'native source bundle checksum mismatch')
+
+
+def check_bundle(bundle, components=COMPONENTS, pins=None):
+    pins = notice_pins() if pins is None else pins
+    size = bundle.stat().st_size
+    require(bundle.is_file() and not bundle.is_symlink() and 0 < size <= TOTAL_LIMIT + 1024 * 1024,
+            'invalid native source bundle size')
+    with tarfile.open(bundle, mode='r:') as archive:
+        members = []
+        for member in archive:
+            require(len(members) < 128, 'oversize native source member inventory')
+            members.append(member)
+        require(0 < len(members) <= 128 and len({m.name for m in members}) == len(members),
+                'invalid native source member inventory')
+        by_name = {m.name: m for m in members}
+        def read(name, limit):
+            require(name in by_name, 'missing native source recipe member')
+            m = by_name[name]
+            require(m.isfile() and 0 < m.size <= limit, 'invalid native source recipe member')
+            return archive.extractfile(m).read(limit + 1)
+        expected = material_inventory(read, components, pins)
+        require(set(by_name) == set(expected), 'unexpected native source bundle member')
+        require([m.name for m in members] == sorted(expected), 'noncanonical native source member order')
+        offset = 0
+        for m in members:
+            require(m.isfile() and not m.pax_headers and not m.linkname and m.mode == 0o644
+                    and m.uid == m.gid == m.mtime == 0 and not m.uname and not m.gname
+                    and m.offset == offset and m.offset_data == offset + 512,
+                    'noncanonical native source member')
+            header = tarfile.TarInfo(m.name)
+            header.mode = 0o644
+            header.size = m.size
+            with bundle.open('rb') as raw:
+                raw.seek(offset)
+                require(raw.read(512) == header.tobuf(format=tarfile.USTAR_FORMAT), 'noncanonical native source header')
+                raw.seek(m.offset_data + m.size)
+                require(not any(raw.read((-m.size) % 512)), 'nonzero native source member padding')
+            algorithm, digest, limit = expected[m.name]
+            with archive.extractfile(m) as stream:
+                check_stream(stream, m.size, algorithm, digest, limit)
+            offset = m.offset_data + ((m.size + 511) // 512) * 512
+        require(size == ((offset + 1024 + 10239) // 10240) * 10240,
+                'noncanonical native source bundle extent')
+        with bundle.open('rb') as raw:
+            raw.seek(offset)
+            require(not any(raw.read()), 'unexpected trailing native source bundle bytes')
+    with bundle.open('rb') as raw:
+        return hashlib.file_digest(raw, 'sha256').hexdigest()
+
+
+def pack_bundle(directory, bundle, components=COMPONENTS, pins=None):
+    pins = notice_pins() if pins is None else pins
+    require(not bundle.exists() and not bundle.is_symlink(), 'native source bundle already exists')
+    def read(name, limit):
+        p = directory / name
+        require(p.is_file() and not p.is_symlink() and 0 < p.stat().st_size <= limit,
+                'invalid native source recipe file')
+        return p.read_bytes()
+    expected = material_inventory(read, components, pins)
+    created = False
+    try:
+        with tarfile.open(bundle, mode='x:', format=tarfile.USTAR_FORMAT) as archive:
+            created = True
+            for name in sorted(expected):
+                p = directory / name
+                require(p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(directory.resolve()),
+                        'invalid native source material file')
+                m = tarfile.TarInfo(name)
+                m.mode = 0o644
+                m.size = p.stat().st_size
+                require(0 < m.size <= expected[name][2], 'invalid native source material size')
+                with p.open('rb') as stream:
+                    archive.addfile(m, stream)
+        return check_bundle(bundle, components, pins)
+    except BaseException:
+        if created:
+            bundle.unlink(missing_ok=True)
+        raise
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--check-bundle", action="store_true")
     args = parser.parse_args()
     try:
         check_lock()
-        collect(args.destination)
-        verify_notice_material(args.destination)
+        if args.check_bundle:
+            require(args.bundle is None, "unexpected bundle output")
+            print("Verified native source bundle sha256=" + check_bundle(args.destination))
+        else:
+            collect(args.destination)
+            verify_notice_material(args.destination)
+            if args.bundle is not None:
+                print("Verified native source bundle sha256=" + pack_bundle(args.destination, args.bundle))
     except (OSError, ValueError, UnicodeError, tarfile.TarError):
         raise SystemExit("Native source collection failed; no source inventory admitted") from None
