@@ -99,7 +99,7 @@ func declaredMediaType(h http.Header) (mediaFamily, error) {
 		return mediaAU, nil
 	case "audio/mp3", "audio/x-mp3", "audio/mpeg3", "audio/x-mpeg-3":
 		return mediaMP3, nil
-	case "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/m4b", "audio/x-m4b", "application/mp4", "video/mp4", "audio/3gpp", "audio/3gpp2", "video/3gpp", "video/3gpp2":
+	case "audio/mp4", "audio/quicktime", "video/quicktime", "audio/m4a", "audio/x-m4a", "audio/m4b", "audio/x-m4b", "application/mp4", "video/mp4", "audio/3gpp", "audio/3gpp2", "video/3gpp", "video/3gpp2":
 		return mediaMP4, nil
 	case "audio/flac", "audio/x-flac":
 		return mediaFLAC, nil
@@ -167,7 +167,7 @@ func mediaForFormat(format string) qualifiedMedia {
 		return qualifiedMedia{family: mediaMP2, extension: ".mp2", format: format, tagStatus: "passthrough"}
 	case "mp3":
 		return qualifiedMedia{family: mediaMP3, extension: ".mp3", format: "mp3", tagStatus: "passthrough"}
-	case "m4a", "m4b", "mp4", "3gp", "3g2":
+	case "m4a", "m4b", "mp4", "mov", "3gp", "3g2":
 		return qualifiedMedia{family: mediaMP4, extension: "." + format, format: format, tagStatus: "passthrough"}
 	case "flac":
 		return qualifiedMedia{family: mediaFLAC, extension: ".flac", format: "flac", tagStatus: "passthrough"}
@@ -315,7 +315,7 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 		} else if u, e := url.Parse(j.ep.EnclosureURL); e == nil {
 			hint = strings.ToLower(path.Ext(u.Path))
 		}
-		if ext != ".3gp" && ext != ".3g2" && (hint == ".m4b" || hint == ".mp4" || hint == ".m4a") {
+		if ext != ".3gp" && ext != ".3g2" && ext != ".mov" && (hint == ".m4b" || hint == ".mp4" || hint == ".m4a") {
 			ext = hint
 		}
 		q = mediaForFormat(strings.TrimPrefix(ext, "."))

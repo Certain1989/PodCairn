@@ -26,7 +26,7 @@ func parseWAVFormat(d []byte) (wavFormat, error) {
 	w.kind, w.channels, w.block = u16(0), u16(2), u16(12)
 	rate, byteRate, bits := uint64(binary.LittleEndian.Uint32(d[4:])), uint64(binary.LittleEndian.Uint32(d[8:])), u16(14)
 	w.rate = rate
-	if w.channels == 0 || w.channels > 64 || rate == 0 || rate > 768000 || w.block == 0 || w.kind != 0x55 && (byteRate == 0 || bits == 0 || bits > 64) {
+	if w.channels == 0 || w.channels > 64 || rate == 0 || rate > 768000 || w.block == 0 || w.kind != 0x55 && w.kind != 0x31 && (byteRate == 0 || bits == 0 || bits > 64) {
 		return w, errMediaCodec
 	}
 	if len(d) != 16 && (len(d) < 18 || u16(16) != uint64(len(d)-18)) {
@@ -58,6 +58,18 @@ func parseWAVFormat(d []byte) (wavFormat, error) {
 			return w, errMediaCodec
 		}
 		w.samples = 1
+	case 0x31: // GSM 6.10 WAV49: two 160-sample frames per 65-byte block.
+		if len(d) != 20 || bits != 0 || w.channels != 1 || rate != 8000 || byteRate != 1625 || w.block != 65 || u16(18) != 320 {
+			return w, errMediaCodec
+		}
+		w.samples = 320
+	case 0x028f: // G.722 64 kbit/s: one octet represents two 16 kHz samples.
+		// Some encoders write the sample rate as the average byte rate.
+		// The actual coded extent and fact clock below do not rely on it.
+		if len(d) != 18 || bits != 4 || w.channels != 1 || rate != 16000 || w.block != 1 || byteRate != 8000 && byteRate != 16000 {
+			return w, errMediaCodec
+		}
+		w.samples = 2
 	case 0x55: // MPEG Layer III WAVEFORMATEX, checked against every frame below.
 		if len(d) != 30 || bits != 0 || w.channels > 2 || u16(18) != 1 || binary.LittleEndian.Uint32(d[20:24]) > 2 || u16(24) == 0 || u16(26) != 1 {
 			return w, errMediaCodec

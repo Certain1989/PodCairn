@@ -384,6 +384,8 @@ func rssMIME(format string) string {
 		return "audio/3gpp2"
 	case "m4a", "m4b", "mp4":
 		return "audio/mp4"
+	case "mov":
+		return "video/quicktime"
 	case "flac":
 		return "audio/flac"
 	case "wav":

@@ -49,12 +49,14 @@ func syntheticLayerOne() []byte {
 	return out
 }
 
+type publicationVariant struct {
+	name, mime string
+	args       []string
+	chain      bool
+}
+
 func TestOriginalPublicationVariants(t *testing.T) {
-	for _, tc := range []struct {
-		name, mime string
-		args       []string
-		chain      bool
-	}{
+	testPublicationVariants(t, []publicationVariant{
 		{"vorbis.webm", "audio/webm", []string{"-c:a", "libvorbis"}, false},
 		{"opus.webm", "audio/webm", []string{"-c:a", "libopus"}, false},
 		{"opus.mka", "audio/x-matroska", []string{"-c:a", "libopus"}, false},
@@ -106,7 +108,30 @@ func TestOriginalPublicationVariants(t *testing.T) {
 		{"surround.opus", "audio/opus", []string{"-ac", "6", "-c:a", "libopus", "-mapping_family", "1"}, false},
 		{"chained.ogg", "audio/ogg", []string{"-c:a", "libvorbis"}, true},
 		{"chained.opus", "audio/opus", []string{"-c:a", "libopus"}, true},
-	} {
+	})
+}
+
+func TestAdditionalPublicationVariants(t *testing.T) {
+	testPublicationVariants(t, []publicationVariant{
+		{"pcm.mov", "audio/quicktime", []string{"-c:a", "pcm_s16le"}, false},
+		{"pcm.mp4", "audio/mp4", []string{"-c:a", "pcm_s16le"}, false},
+		{"gsm.wav", "audio/wav", []string{"-ar", "8000", "-c:a", "libgsm_ms"}, false},
+		{"g722.wav", "audio/wav", []string{"-ar", "16000", "-c:a", "g722"}, false},
+		{"float64.wav", "audio/wav", []string{"-c:a", "pcm_f64le"}, false},
+		{"pcm24.wav", "audio/wav", []string{"-c:a", "pcm_s24le"}, false},
+		{"mulaw.aiff", "audio/aiff", []string{"-ar", "8000", "-c:a", "pcm_mulaw"}, false},
+		{"alaw.caf", "audio/x-caf", []string{"-ar", "8000", "-c:a", "pcm_alaw"}, false},
+		{"mp2.mka", "audio/x-matroska", []string{"-c:a", "mp2"}, false},
+		{"low.mp3", "audio/mpeg", []string{"-ar", "8000", "-c:a", "libmp3lame", "-b:a", "8k"}, false},
+		{"96k.aac", "audio/aac", []string{"-ar", "96000", "-c:a", "aac"}, false},
+		{"stereo-aac.m4a", "audio/mp4", []string{"-ac", "2", "-c:a", "aac", "-movflags", "faststart"}, false},
+		{"long-pcm.mp4", "audio/mp4", []string{"-c:a", "pcm_s16le", "-af", "apad=pad_dur=48"}, false},
+	})
+}
+
+func testPublicationVariants(t *testing.T, cases []publicationVariant) {
+	t.Helper()
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			r, _, media := syntheticArchive(t)
@@ -169,19 +194,45 @@ func TestOriginalPublicationVariants(t *testing.T) {
 			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, path, "enable", "", 303)
 			cred := g.action(t, path, "create", "", 200)
-			g.feed(t, testPodcastID, cred, 1)
-			code, _, delivered := g.exchange(t, "GET", "/archive/"+testPodcastID+"/media/"+j.id, cred, nil, nil)
+			doc := g.feed(t, testPodcastID, cred, 1)
+			code, headers, delivered := g.exchange(t, "GET", "/archive/"+testPodcastID+"/media/"+j.id, cred, nil, nil)
 			if code != 200 || !bytes.Equal(raw, delivered) {
 				t.Fatalf("RSS publication: %d", code)
 			}
+			if tc.name == "pcm.mov" || tc.name == "pcm.mp4" || tc.name == "long-pcm.mp4" {
+				want := "audio/mp4"
+				if tc.name == "pcm.mov" {
+					want = "video/quicktime"
+				}
+				if filepath.Ext(v.name) != filepath.Ext(tc.name) || doc.Channel.Items[0].Enclosure.Type != want || headers.Get("Content-Type") != want {
+					t.Fatal("incorrect PCM filename or MIME")
+				}
+			}
 			catMust(t, os.Remove(out))
 			switch tc.name {
-			case "mpeg.mka", "alac.mka", "alac-stereo.mka", "mpeg.mp4", "opus.mp4", "flac.mp4", "ima4.caf", "mpeg-layer3.wav":
+			case "mpeg.mka", "alac.mka", "alac-stereo.mka", "mpeg.mp4", "opus.mp4", "flac.mp4", "ima4.caf", "mpeg-layer3.wav", "gsm.wav", "g722.wav", "pcm.mov", "pcm.mp4", "long-pcm.mp4":
 				truncated := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 					return syntheticResponse(req, raw[:len(raw)/2], tc.mime), nil
 				})
 				if _, e := previewRepair(ctx, r, testPodcastID, j.id, "", "missing-replacement", "upstream", localRepairAuthority(), truncated, qualifiedRepairExchange, nil); !errors.Is(e, errMediaHeld) {
 					t.Fatalf("truncated container qualified: %v", e)
+				}
+				repairAbsent(t, out)
+				catalogueCount(t, r.catalogue, "intents", 0)
+			}
+			if tc.name == "long-pcm.mp4" {
+				// Change the fixed sample size without changing the container extent.
+				bad := bytes.Clone(raw)
+				at := bytes.LastIndex(bad, []byte("stsz"))
+				if at < 0 || at+12 > len(bad) || !bytes.Equal(bad[at+8:at+12], []byte{0, 0, 0, 2}) {
+					t.Fatal("unexpected PCM sample table")
+				}
+				bad[at+11] = 4
+				badClient := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+					return syntheticResponse(req, bad, tc.mime), nil
+				})
+				if _, e := previewRepair(ctx, r, testPodcastID, j.id, "", "missing-replacement", "upstream", localRepairAuthority(), badClient, qualifiedRepairExchange, nil); !errors.Is(e, errMediaHeld) {
+					t.Fatalf("inconsistent PCM sample table qualified: %v", e)
 				}
 				repairAbsent(t, out)
 				catalogueCount(t, r.catalogue, "intents", 0)
