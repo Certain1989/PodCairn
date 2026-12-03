@@ -194,7 +194,7 @@ func TestCatalogueAdvisorySizeCorrection(t *testing.T) {
 	for _, length := range []int64{0, 1, maxEpisodeBytes + 1} {
 		for _, archiveFirst := range []bool{false, true} {
 			t.Run(strconv.FormatInt(length, 10)+"/"+strconv.FormatBool(archiveFirst), func(t *testing.T) {
-				r, _, media := syntheticArchive(t)
+				r, config, media := syntheticArchive(t)
 				seedCatalogue(t, r.catalogue)
 				catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
@@ -204,8 +204,14 @@ func TestCatalogueAdvisorySizeCorrection(t *testing.T) {
 				j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 				catMust(t, e)
 				client := fixtureHTTP(func(req *http.Request) (*http.Response, error) { return syntheticResponse(req, raw, "audio/mpeg"), nil })
+				var initial verificationTarget
+				var initialFile os.FileInfo
 				if archiveFirst {
 					catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+					initial, e = loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
+					catMust(t, e)
+					initialFile, e = os.Stat(filepath.Join(media, initial.folder, initial.name))
+					catMust(t, e)
 				}
 				item.Enclosure.Length = strconv.Itoa(len(raw))
 				catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), feedWith(item)))
@@ -222,7 +228,13 @@ func TestCatalogueAdvisorySizeCorrection(t *testing.T) {
 				if v.held || v.protected || v.hash == "" {
 					t.Fatal("stable original no longer qualified", v)
 				}
-				repairBytes(t, filepath.Join(media, v.folder, v.name), raw)
+				retained := filepath.Join(media, v.folder, v.name)
+				repairBytes(t, retained, raw)
+				before, e := os.Stat(retained)
+				catMust(t, e)
+				if archiveFirst && (!os.SameFile(initialFile, before) || initial.name != v.name || initial.hash != v.hash || initial.origin != v.origin) {
+					t.Fatal("advisory correction replaced archival identity")
+				}
 				var advisory int64
 				catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 					return q.QueryRowContext(ctx, `SELECT advisory_length FROM episodes WHERE episode_id=?`, j.id).Scan(&advisory)
@@ -231,6 +243,20 @@ func TestCatalogueAdvisorySizeCorrection(t *testing.T) {
 					t.Fatal("stale advisory", advisory)
 				}
 				catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(2), feedWith(item)))
+				catMust(t, r.Close())
+				r, e = acquireArchiveRoots(ctx, config, media, false)
+				catMust(t, e)
+				defer r.Close()
+				catMust(t, recoverAcquisitions(ctx, r))
+				current, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
+				catMust(t, e)
+				after, e := os.Stat(retained)
+				catMust(t, e)
+				if current.held || current.protected || current.hash != v.hash || current.name != v.name || current.origin != v.origin || !os.SameFile(before, after) {
+					t.Fatal("restart changed corrected archive")
+				}
+				repairBytes(t, retained, raw)
+				catalogueCount(t, r.catalogue, "episodes", 1)
 				g := newRSSNativeTLS(t, r)
 				g.action(t, "/distribution", "enable", "", 303)
 				path := "/podcasts/" + publicID(testPodcastID) + "/distribution"

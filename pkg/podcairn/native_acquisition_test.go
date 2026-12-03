@@ -224,7 +224,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 	}
 }
 func TestNativeAcquisitionRejectsIncompleteHTTP(t *testing.T) {
-	for _, size := range []int64{2, -1} {
+	for _, size := range []int64{2, -1, maxEpisodeBytes + 1} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			ctx := context.Background()
 			r, _, media := syntheticArchive(t)

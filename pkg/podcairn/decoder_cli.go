@@ -40,6 +40,12 @@ const (
 // establishes its syscall/descriptor and resource limits before opening the
 // input. No output bytes, metadata, or diagnostic text reach PodCairn.
 func validateDecoderFile(ctx context.Context, input *intentFile) (decoderOutcome, error) {
+	return validateDecoderFileWithin(ctx, input, decoderWallLimit)
+}
+
+// The production caller always supplies the fixed wall budget. Keeping the
+// duration explicit here permits bounded process-lifecycle regression tests.
+func validateDecoderFileWithin(ctx context.Context, input *intentFile, wall time.Duration) (decoderOutcome, error) {
 	if ctx.Err() != nil {
 		return decoderInterrupted, ctx.Err()
 	}
@@ -49,7 +55,7 @@ func validateDecoderFile(ctx context.Context, input *intentFile) (decoderOutcome
 	var before, after unix.Stat_t
 	fd := int(input.file.Fd())
 	flags, err := unix.FcntlInt(input.file.Fd(), unix.F_GETFL, 0)
-	if err != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || unix.Fstat(fd, &before) != nil || before.Mode&unix.S_IFMT != unix.S_IFREG || before.Size != input.size {
+	if err != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || unix.Fstat(fd, &before) != nil || before.Mode&unix.S_IFMT != unix.S_IFREG || before.Size != input.size || before.Nlink != 1 || before.Uid != uint32(os.Geteuid()) {
 		return decoderInterrupted, errInspectionUncertain
 	}
 	if _, err := input.file.Seek(0, io.SeekStart); err != nil {
@@ -63,7 +69,7 @@ func validateDecoderFile(ctx context.Context, input *intentFile) (decoderOutcome
 	if owner, ok := info.Sys().(*syscall.Stat_t); !ok || owner.Uid != decoderOwner {
 		return decoderUnavailable, nil
 	}
-	bounded, cancel := context.WithTimeout(ctx, decoderWallLimit)
+	bounded, cancel := context.WithTimeout(ctx, wall)
 	defer cancel()
 	select {
 	case decoderAdmission <- struct{}{}:
@@ -79,6 +85,11 @@ func validateDecoderFile(ctx context.Context, input *intentFile) (decoderOutcome
 			return decoderInterrupted, ctx.Err()
 		}
 		return decoderBudget, nil
+	}
+	// Admission may have taken time. Do not start a child on a descriptor
+	// whose identity or metadata changed while waiting for the permit.
+	if unix.Fstat(fd, &after) != nil || !statStable(before, after) {
+		return decoderInterrupted, errInspectionUncertain
 	}
 	// No PATH lookup, shell, ambient environment, inherited directory, input
 	// pathname, credentials, or output file. ExtraFiles[0] is child fd 3.

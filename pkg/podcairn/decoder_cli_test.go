@@ -312,3 +312,100 @@ func TestDecoderAdmissionAndMissingExecutable(t *testing.T) {
 		t.Fatalf("decoder did not recover: %v %v", result, e)
 	}
 }
+
+// Both independent audio tracks must be structurally complete and decoded.
+// A valid first track cannot hide a corrupt second one. Retain the latter
+// original privately and never deliver it as an ordinary enclosure.
+func TestConfinedDecoderMultipleAudioTracks(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "two-audio.m4a")
+	mediaTool(t, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2", "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=1", "-map", "0:a:0", "-map", "1:a:0", "-map_metadata", "-1", "-c:a", "aac", p)
+	pcm := func(path, track string) []byte {
+		return mediaTool(t, "ffmpeg", "-v", "error", "-xerror", "-i", path, "-map", track, "-f", "s16le", "-")
+	}
+	first, second := pcm(p, "0:a:0"), pcm(p, "0:a:1")
+	if len(first) == 0 || len(second) == 0 || bytes.Equal(first, second) {
+		t.Fatal("independent audio tracks missing")
+	}
+	raw, e := os.ReadFile(p)
+	catMust(t, e)
+	var info struct{ Packets []struct{ Pos, Size string } }
+	catMust(t, json.Unmarshal(mediaTool(t, "ffprobe", "-v", "error", "-select_streams", "a:1", "-show_entries", "packet=pos,size", "-of", "json", p), &info))
+	if len(info.Packets) < 2 {
+		t.Fatal("second audio packets absent")
+	}
+	bad := bytes.Clone(raw)
+	for _, packet := range info.Packets {
+		pos, e := strconv.Atoi(packet.Pos)
+		catMust(t, e)
+		n, e := strconv.Atoi(packet.Size)
+		catMust(t, e)
+		if pos < 0 || n <= 0 || pos > len(bad) || n > len(bad)-pos {
+			t.Fatal("invalid independent packet extent")
+		}
+		clear(bad[pos : pos+n])
+	}
+	broken := filepath.Join(t.TempDir(), "broken.m4a")
+	catMust(t, os.WriteFile(broken, bad, 0600))
+	if !bytes.Equal(first, pcm(broken, "0:a:0")) {
+		t.Fatal("negative control changed first audio")
+	}
+	if exec.Command("ffmpeg", "-v", "error", "-xerror", "-i", broken, "-map", "0:a", "-f", "null", "-").Run() == nil {
+		t.Fatal("second audio negative control decoded")
+	}
+	checkDecoderNative(t, "two-audio.m4a", "audio/mp4", raw, bad)
+	// Independent muxing may put the longer presentation second. Verify
+	// the bounded structure and decoder without assuming track order.
+	reordered := filepath.Join(t.TempDir(), "reordered.m4a")
+	mediaTool(t, "ffmpeg", "-v", "error", "-i", p, "-map", "0:a:1", "-map", "0:a:0", "-c", "copy", reordered)
+	if !bytes.Equal(second, pcm(reordered, "0:a:0")) || !bytes.Equal(first, pcm(reordered, "0:a:1")) {
+		t.Fatal("reordered audio changed")
+	}
+	inspect := func(path string) error {
+		f, e := os.Open(path)
+		catMust(t, e)
+		defer f.Close()
+		st, e := f.Stat()
+		catMust(t, e)
+		_, e = inspectMP4(context.Background(), f, st.Size(), &PodcastMeta{retentionOnly: true})
+		return e
+	}
+	catMust(t, inspect(reordered))
+	dir, e := os.Open(filepath.Dir(reordered))
+	catMust(t, e)
+	defer dir.Close()
+	input, e := inspectIntentFile(dir, filepath.Base(reordered))
+	catMust(t, e)
+	if input == nil {
+		t.Fatal("reordered fixture missing")
+	}
+	defer input.close()
+	if got, e := validateDecoderFile(context.Background(), input); got != decoderQualified || e != nil {
+		t.Fatal("reordered decode", got, e)
+	}
+	// Ordinary dual-track support must not admit duplicate track identity
+	// or sample data aliased across tracks, even in protected retention.
+	for _, tc := range []struct {
+		kind   string
+		offset int
+	}{{"tkhd", 16}, {"stco", 12}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			key := []byte(tc.kind)
+			if bytes.Count(raw, key) != 2 {
+				t.Fatal("unexpected synthetic box inventory")
+			}
+			x, y := bytes.Index(raw, key), bytes.LastIndex(raw, key)
+			for _, at := range []int{x, y} {
+				if at < 4 || at+tc.offset+4 > len(raw) || int(binary.BigEndian.Uint32(raw[at-4:at])) < tc.offset+8 || raw[at+4] != 0 {
+					t.Fatal("unexpected synthetic box")
+				}
+			}
+			changed := bytes.Clone(raw)
+			copy(changed[y+tc.offset:y+tc.offset+4], raw[x+tc.offset:x+tc.offset+4])
+			path := filepath.Join(t.TempDir(), "structural.m4a")
+			catMust(t, os.WriteFile(path, changed, 0600))
+			if e := inspect(path); !errors.Is(e, errMediaHeld) {
+				t.Fatal("aliased structure admitted", e)
+			}
+		})
+	}
+}

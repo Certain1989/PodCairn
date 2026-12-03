@@ -1324,14 +1324,17 @@ func (p *mp4Inspector) timeline(t *mp4Track) bool {
 	return total == t.presentation || t.codec == "ac3" && mp4WithinTick(total, t.presentation)
 }
 func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
-	var audio, chap *mp4Track
+	var audio, secondary, chap *mp4Track
 	for i := range p.tracks {
 		t := &p.tracks[i]
 		if t.kind == "soun" {
-			if audio != nil {
+			if audio == nil {
+				audio = t
+			} else if secondary == nil && audio.id != t.id {
+				secondary = t
+			} else {
 				return errMediaHeld
 			}
-			audio = t
 		} else {
 			if chap != nil {
 				return errMediaHeld
@@ -1345,6 +1348,17 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 	if p.scale == 0 || p.duration > uint64(maxEpisodeBytes)*uint64(p.scale) {
 		return errMediaHeld
 	}
+	// The existing two-track bound also permits two independent audio
+	// presentations without chapters. Each has its own checked timeline;
+	// the longest determines movie duration. The shared span walk below
+	// proves every track's samples and forbids cross-track byte aliases.
+	presentation := audio.presentation
+	if secondary != nil {
+		if chap != nil || p.chpl || secondary.ref != 0 || !p.timeline(secondary) {
+			return errMediaHeld
+		}
+		presentation = max(presentation, secondary.presentation)
+	}
 	// Nero chapter timestamps are in 100ns units. Compare products without
 	// truncation or overflowing a 64-bit timestamp supplied by the file.
 	if p.chpl {
@@ -1354,7 +1368,7 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 			return errMediaHeld
 		}
 	}
-	if !p.timeline(audio) || !mp4WithinTick(audio.presentation, p.duration) {
+	if !p.timeline(audio) || !mp4WithinTick(presentation, p.duration) {
 		return errMediaHeld
 	}
 	if chap != nil {
