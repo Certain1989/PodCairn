@@ -11,6 +11,16 @@ import (
 	"testing"
 )
 
+// Independent fixtures for the historical backup paths used in recovery
+// tests. Do not derive expected paths using the implementation under test.
+const (
+	catalogueUpgradeBackup    = "catalogue-v2-to-v3"
+	catalogueUpgradeBackupV4  = "catalogue-v3-to-v4"
+	catalogueUpgradeBackupV5  = "catalogue-v4-to-v5"
+	catalogueUpgradeBackupV6  = "catalogue-v5-to-v6"
+	catalogueUpgradeBackupV10 = "catalogue-v9-to-v10"
+)
+
 func v2StartupFixture(t *testing.T) (Config, string, []byte, string) {
 	t.Helper()
 	ctx := context.Background()

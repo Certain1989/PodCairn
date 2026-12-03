@@ -78,6 +78,44 @@ var catalogueMigrationV18 string
 
 const catalogueVersion = 18
 
+// One ordered registry is authoritative for fresh initialization, expected
+// schema validation and backed-up upgrades. Existing version definitions
+// are immutable: changing one would change the identity of stored archives.
+var catalogueMigrations = [catalogueVersion + 1]string{
+	2:  catalogueMigration,
+	3:  catalogueMigrationV3,
+	4:  catalogueMigrationV4,
+	5:  catalogueMigrationV5,
+	6:  catalogueMigrationV6,
+	7:  catalogueMigrationV7,
+	8:  catalogueMigrationV8,
+	9:  catalogueMigrationV9,
+	10: catalogueMigrationV10,
+	11: catalogueMigrationV11,
+	12: catalogueMigrationV12,
+	13: catalogueMigrationV13,
+	14: catalogueMigrationV14,
+	15: catalogueMigrationV15,
+	16: catalogueMigrationV16,
+	17: catalogueMigrationV17,
+	18: catalogueMigrationV18,
+}
+
+func applyCatalogueSchema(ctx context.Context, exec func(context.Context, string, ...any) (sql.Result, error), version int) error {
+	if !supportedCatalogueVersion(version) {
+		return errCatalogue
+	}
+	for v := 2; v <= version; v++ {
+		if catalogueMigrations[v] == "" {
+			return errCatalogue
+		}
+		if _, err := exec(ctx, catalogueMigrations[v]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 var (
 	errCatalogue          = errors.New("catalogue unavailable or invalid")
 	errCatalogueUncertain = errors.New("catalogue recovery required; reopen and reconcile before mutation")
@@ -270,55 +308,7 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err == nil {
-		_, err = tx.ExecContext(ctx, catalogueMigration)
-		if err == nil && version >= 3 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV3)
-		}
-		if err == nil && version >= 4 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV4)
-		}
-		if err == nil && version >= 5 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV5)
-		}
-		if err == nil && version >= 6 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV6)
-		}
-		if err == nil && version >= 7 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV7)
-		}
-		if err == nil && version >= 8 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV8)
-		}
-		if err == nil && version >= 9 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV9)
-		}
-		if err == nil && version >= 10 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV10)
-		}
-		if err == nil && version >= 11 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV11)
-		}
-		if err == nil && version >= 12 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV12)
-		}
-		if err == nil && version >= 13 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV13)
-		}
-		if err == nil && version >= 14 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV14)
-		}
-		if err == nil && version >= 15 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV15)
-		}
-		if err == nil && version >= 16 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV16)
-		}
-		if err == nil && version >= 17 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV17)
-		}
-		if err == nil && version >= 18 {
-			_, err = tx.ExecContext(ctx, catalogueMigrationV18)
-		}
+		err = applyCatalogueSchema(ctx, tx.ExecContext, version)
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
 		}
@@ -691,88 +681,8 @@ func buildExpectedSchemaDigest(ctx context.Context, version int) (string, error)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if _, err = db.ExecContext(ctx, catalogueMigration); err != nil {
+	if err = applyCatalogueSchema(ctx, db.ExecContext, version); err != nil {
 		return "", errCatalogue
-	}
-	if version >= 3 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV3); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 4 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV4); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 5 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV5); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 6 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV6); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 7 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV7); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 8 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV8); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 9 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV9); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 10 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV10); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 11 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV11); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 12 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV12); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 13 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV13); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 14 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV14); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 15 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV15); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 16 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV16); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 17 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV17); err != nil {
-			return "", errCatalogue
-		}
-	}
-	if version >= 18 {
-		if _, err = db.ExecContext(ctx, catalogueMigrationV18); err != nil {
-			return "", errCatalogue
-		}
 	}
 	return schemaDigest(ctx, db)
 }

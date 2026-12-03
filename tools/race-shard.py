@@ -120,6 +120,7 @@ COST = {
     "TestRestoreNativeAcquiredMedia": 35,
     "TestV4CompanionVerificationMigration": 35,
     "TestCatalogueV4RollbackAndRetry": 30,
+    "TestCatalogueSchemaRegistry": 35,
     "TestCompactPartialWitnessRecovery": 30,
     "TestExplicitCatalogueUpgradePreservesV2": 30,
     "TestFailedRepairPreviewsReleaseReservations": 30,
