@@ -387,7 +387,15 @@ promotion. It discards decoded samples and never creates a derivative.
 The independent container and metadata inspectors still prove completeness,
 chapter relationships, and disclosure qualification; a successful decoder exit
 alone does not authorize distribution. Decoder failure or unavailability never
-qualifies an ordinary publication. Video, encryption and external media
+qualifies an ordinary publication. A normal nonzero decoder exit cannot reliably
+distinguish malformed audio, unsupported features and resource failures. Such
+an exit is recorded as indeterminate in the sanitized service log and uses the
+general media qualification hold, not a codec-specific diagnosis. Observed
+decoder deadlines or CPU-limit signals retain the inspection-limit reason;
+other signals indicate interrupted execution without asserting a cause.
+Decoder unavailability has its own log outcome. None of these outcomes
+authorize ordinary delivery, and local requalification can retry the preserved
+original. Video, encryption and external media
 references remain outside the supported archive profile. FFprobe and the full
 independent FFmpeg test installation are not runtime dependencies.
 

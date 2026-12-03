@@ -14,7 +14,7 @@
 <dt>Acquisition</dt><dd>{{.Phase}}{{if .Intent}} · {{.Intent}}{{end}}</dd>
 <dt>Integrity</dt><dd>{{.Integrity}} · last verification {{formatTime .Checked}}</dd>
 <dt>Recorded audio format and size</dt><dd>{{if .Format}}{{.Format}} · {{formatSize .Size}}{{else}}Not recorded{{end}}</dd>
-<dt>Media qualification</dt><dd>{{.Qualification}}{{if .Protection}} · Protected original ({{.Protection}}){{end}}</dd>
+<dt>Media qualification</dt><dd>{{.Qualification}}{{if .Protection}} · Protected original ({{.Protection}}){{if eq .Protection "unqualified-media"}} · Qualification could not be established; cause may be undetermined.{{end}}{{end}}</dd>
 {{if .Digest}}<dt>Recorded final SHA-256</dt><dd class="break-value">{{.Digest}}</dd><dt>Digest provenance</dt><dd>{{.HashOrigin}}</dd>{{end}}
 {{if .RawDigest}}<dt>Acquired SHA-256</dt><dd class="break-value">{{.RawDigest}}</dd>{{end}}
 <dt>Private RSS</dt><dd>{{.RSSState}}</dd>

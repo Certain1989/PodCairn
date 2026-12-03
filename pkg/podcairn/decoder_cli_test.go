@@ -237,8 +237,8 @@ func TestConfinedDecoderRawALAC(t *testing.T) {
 		want   decoderOutcome
 	}{
 		{"raw-positive", func([]byte) {}, decoderQualified},
-		{"channel-mismatch", func(b []byte) { b[i] |= 0x20 }, decoderRejected},
-		{"incomplete-terminal", func(b []byte) { b[i+n-1] = 0 }, decoderRejected},
+		{"channel-mismatch", func(b []byte) { b[i] |= 0x20 }, decoderIndeterminate},
+		{"incomplete-terminal", func(b []byte) { b[i+n-1] = 0 }, decoderIndeterminate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := bytes.Clone(raw)

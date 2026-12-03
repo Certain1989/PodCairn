@@ -405,7 +405,7 @@ func requalReason(code string) string {
 	case "media-inspection-limit":
 		return "The earlier response exceeded bounded media inspection limits."
 	case "unqualified-media":
-		return "The earlier response failed bounded audio structure or metadata qualification."
+		return "Media qualification could not be established; structure, metadata or decoder execution may be unresolved."
 	case "unsupported-content-type", "unsupported-content-encoding", "unexpected-content-range":
 		return "The earlier download returned an unsupported or incomplete media response."
 	case "name-occupied", "physical-name-alias":

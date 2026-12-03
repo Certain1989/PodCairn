@@ -55,6 +55,9 @@ COST = {
     "TestConfinedDecoderOperationalRecovery": 35,
     "TestConfinedDecoderCancelledAcquisition": 15,
     "TestConfinedDecoderMultipleAudioTracks": 30,
+    "TestConfinedDecoderInheritedAS": 15,
+    # Full long-media CPU refusal, recovery and RSS proof under race.
+    "TestConfinedDecoderInheritedCPU": 150,
     "TestAcquisitionPublicationRestarts": 150,
     "TestUpstreamPreviewInterruption": 135,
     "TestCorruptCodecConfigurationNative": 115,

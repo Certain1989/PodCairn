@@ -29,11 +29,11 @@ var decoderAdmission = make(chan struct{}, 1)
 type decoderOutcome string
 
 const (
-	decoderQualified   decoderOutcome = "qualified"
-	decoderRejected    decoderOutcome = "decoder-rejected"
-	decoderUnavailable decoderOutcome = "decoder-unavailable"
-	decoderBudget      decoderOutcome = "decoder-budget"
-	decoderInterrupted decoderOutcome = "decoder-interrupted"
+	decoderQualified     decoderOutcome = "qualified"
+	decoderIndeterminate decoderOutcome = "decoder-indeterminate"
+	decoderUnavailable   decoderOutcome = "decoder-unavailable"
+	decoderBudget        decoderOutcome = "decoder-budget"
+	decoderInterrupted   decoderOutcome = "decoder-interrupted"
 )
 
 // Decode every audio stream to the null muxer. The patched standalone CLI
@@ -126,9 +126,10 @@ func validateDecoderFileWithin(ctx context.Context, input *intentFile, wall time
 		}
 		return decoderInterrupted, nil
 	}
-	// A nonzero normal exit is not proof of corruption: unsupported media
-	// and some resource failures also exit nonzero. Never claim playability.
-	return decoderRejected, nil
+	// FFmpeg can use the same normal exit status for a codec error, an
+	// unsupported feature, or a resource failure. Without trusted evidence
+	// of the cause, decoding is indeterminate, not a codec diagnosis.
+	return decoderIndeterminate, nil
 }
 
 // Reopen the exact completed candidate through its retained directory, not
@@ -155,17 +156,18 @@ func qualifyDecodedCandidate(ctx context.Context, dir *os.File, name string, sta
 	// Keep the existing protected-original schema while the qualification
 	// model is reconciled; the log reason distinguishes the decoder outcome.
 	slog.Warn("audio decoding not qualified", "reason", string(result))
+	// The general qualification hold is truthful for an unknown exit cause
+	// and for unavailable or interrupted execution. Reserve codec-specific
+	// reasons for the independent inspectors and budget reasons for observed
+	// deadlines or SIGXCPU. Use the same mapping for repair and retention.
+	reason := errMediaHeld
+	if result == decoderBudget {
+		reason = errMediaInspectionLimit
+	}
 	if !allowProtected || q.tagStatus != "passthrough" {
-		return qualifiedMedia{}, errMediaCodec
+		return qualifiedMedia{}, reason
 	}
 	q.protected = true
-	switch result {
-	case decoderRejected:
-		q.protectedReason = "unqualified-media-codec"
-	case decoderBudget:
-		q.protectedReason = "media-inspection-limit"
-	default:
-		q.protectedReason = "unqualified-media"
-	}
+	q.protectedReason = failureReason(reason)
 	return q, nil
 }

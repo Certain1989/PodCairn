@@ -658,7 +658,7 @@ func (s *legacyScheduler) mediaStatus(id string) string {
 	case "media-inspection-limit":
 		return "Media inspection limit exceeded; held"
 	case "unqualified-media":
-		return "Media structure or metadata not qualified; held"
+		return "Media qualification not established; held (cause may be undetermined)"
 	case "unsupported-content-type":
 		return "Media content type not qualified; held"
 	case "unsupported-content-encoding":
