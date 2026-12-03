@@ -44,8 +44,42 @@ def static_elf(data, arch):
     off = struct.unpack_from("<Q", data, 32)[0]
     size, count = struct.unpack_from("<HH", data, 54)
     require(size == 56 and 0 < count <= 128 and off >= 64 and off + size * count <= len(data), "invalid ELF program headers")
-    types = {struct.unpack_from("<I", data, off + size * i)[0] for i in range(count)}
-    require(1 in types and 2 not in types and 3 not in types, "decoder is not a static executable")
+    headers = [struct.unpack_from("<IIQQQQQQ", data, off + size * i) for i in range(count)]
+    types = {header[0] for header in headers}
+    require(1 in types and 3 not in types, "decoder is not a static executable (interpreter or missing load)")
+    dynamic = [header for header in headers if header[0] == 2]
+    if not dynamic:
+        return
+    # Static PIEs have a dynamic table for self-relocation, but no interpreter
+    # or external dependency. Inspect that table rather than reject PT_DYNAMIC.
+    require(kind == 3 and len(dynamic) == 1, "unexpected ELF dynamic segment")
+    _, _, start, vaddr, _, length, memory, _ = dynamic[0]
+    require(0 < length <= memory and length % 16 == 0 and length <= 65536
+            and start + length <= len(data), "invalid ELF dynamic table extent")
+    require(any(h[0] == 1 and h[2] <= start and start + length <= h[2] + h[5]
+                and h[3] <= vaddr and vaddr + memory <= h[3] + h[6]
+                and start - h[2] == vaddr - h[3] for h in headers),
+            "ELF dynamic table outside load segment")
+    # Standard relocation, symbol, initialization and local binding metadata.
+    # Unknown tags, NEEDED, RPATH/RUNPATH, audit, filter and auxiliary entries
+    # are not permitted. A static PIE must not request external shared objects.
+    allowed = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20,
+               21, 23, 24, 25, 26, 27, 28, 30, 32, 33, 35, 36, 37,
+               0x6ffffef5, 0x6ffffff9, 0x6ffffffa, 0x6ffffffb}
+    entries = {}
+    terminated = False
+    for pos in range(start, start + length, 16):
+        tag, value = struct.unpack_from("<qQ", data, pos)
+        if tag == 0:
+            require(value == 0, "invalid ELF dynamic terminator")
+            terminated = True
+            continue
+        require(not terminated and tag in allowed and tag not in entries,
+                f"ELF dynamic dependency, unsupported or duplicate tag ({tag:#x})")
+        entries[tag] = value
+    # Permit the PIE marker and immediate binding only, not loader features.
+    require(terminated and entries.get(0x6ffffffb, 0) in (0x08000000, 0x08000001)
+            and entries.get(30, 0) & ~0xA == 0, "invalid static PIE flags or termination")
 
 
 def verify(directory, arch, source=ROOT):
@@ -75,7 +109,10 @@ def verify(directory, arch, source=ROOT):
     for name in ("podcairn-ffmpeg", "sandbox-test", "descriptor-test"):
         path = directory / name
         require(path.stat().st_mode & 0o111 != 0 and path.stat().st_mode & 0o022 == 0, "unsafe native executable mode")
-        static_elf(regular(path), arch)
+        try:
+            static_elf(regular(path), arch)
+        except ValueError as error:
+            raise ValueError(f"{name}: {error}") from None
     digest = sha(binary)
     require(regular(material / "binary-sha256") == (digest + "  podcairn-ffmpeg\n").encode(), "decoder digest mismatch")
     for name, pin in SOURCE.items():
