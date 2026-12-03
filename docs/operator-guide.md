@@ -931,15 +931,11 @@ is required until a complete snapshot can be accepted again. Stable root invento
 bounded batches, but retains owned, ambiguous and physically present names.
 Empty-only subscription removal does not delete the directory; its name remains
 reserved while present. Unrelated private scratch does not prohibit otherwise
-qualified operations. Schema upgrades preserve native journals whose recorded
-physical topology, namespace and authority can be positively verified, including
-interrupted acquisition, approved repair and deletion. The verified pre-upgrade
-backup retains every journal. A copied journal that is already held for
-unverified physical identity can also migrate without changing that hold or
-any file. Native journals without current physical proof migrate with their
-existing hold or a new reconciliation hold; only the upgraded writer may
-recheck their original authority. Unknown private scratch is reserved without granting ownership and does not
-block an otherwise safe catalogue-only migration. A restored acquisition that never created any file may be
+qualified operations. Startup preserves native journals and their recorded physical topology,
+namespace and authority, including interrupted acquisition, approved repair
+and deletion. Copied journals remain held until their original authority can
+be positively verified. Unknown private scratch is reserved without granting
+ownership and does not block unrelated qualified operations. A restored acquisition that never created any file may be
 abandoned after anchored absence checks; actual copied physical authority is
 not rebound by digest alone.
 No past observation alone authorizes a duplicate or replacement archive file.
@@ -1035,7 +1031,7 @@ catalogue if its folder is empty and it has no path claims, held state,
 acquisition or repair intents. The directory and reserved name are retained;
 no filesystem objects are deleted.
 
-On catalogue version 3 or later, either an active or an unsubscribed archive can be
+Either an active or an unsubscribed archive can be
 deleted explicitly. Direct deletion of an active subscription commits retirement
 and the deletion plan together. The confirmation binds the current generation
 and owned episode count. Before unlinking anything, PodCairn records a durable
@@ -1072,45 +1068,32 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue version 18. Normal startup automatically upgrades
-an existing, valid version 2 through 17 catalogue in sequential steps under both exclusive archive locks,
-before scheduling or opening the management listener. A consistent, byte-for-byte
-verified version 2 database backup is retained in the private config directory
-at `backups/catalogue-v2-to-v3/podcairn.sqlite` and a verified version 3
-copy at `backups/catalogue-v3-to-v4/podcairn.sqlite`, plus a verified version 4 copy at `backups/catalogue-v4-to-v5/podcairn.sqlite` and verified copies for every subsequent step (for example `backups/catalogue-v7-to-v8/podcairn.sqlite`; 0600; directories 0700).
-The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged. Version 6 separates external declarations from immutable retained versions, preserving all old asset IDs and bytes. Version 7 adds scoped companion-overflow evidence; older unscoped evidence is retained. Version 8 adds file-backed originals, their journal and independent file observations without rewriting existing BLOBs or their hashes. Version 9 adds companion exact repair evidence and journals. Version 10 adds explicit WavPack correction associations and structural evidence; the verified migration rebuilds companion tables without changing old rows, identities, or files. Version 11 adds normalized HTTP encoding evidence for immutable transcript originals and in-flight file journals. Version 12 records explicit companion clone reconciliation evidence. Version 13 preserves explicit HTTP transcript media types with or without a charset and supports additional registered character encodings without rewriting existing originals or interpretation records. Version 14 indexes publisher companion roles without changing retained original bytes or archive identities. Version 15 adds explicit, unambiguous publisher caption declarations separately from the retained transcript bytes; older observations do not imply a caption role until re-observed. Version 16 records standard RSS and iTunes show artwork declarations separately from retained original asset IDs; an ordinary full refresh re-observes the roles of older archives without guessing historical associations.
-Version 17 adds private administrative labels and assignments with foreign keys; the verified v16 backup is kept in `backups/catalogue-v16-to-v17/podcairn.sqlite`. Existing publisher metadata, archive identities and media are unchanged.
-Version 18 adds typed RSS grants and copied-restore review state, preserving existing Basic verifiers and settings. The verified v17 backup is kept in `backups/catalogue-v17-to-v18/podcairn.sqlite`.
-Each schema change runs in a transaction; all preexisting rows are compared
-by canonical row-stream digest before adding any necessary reconciliation
-holds, and the resulting catalogue is validated before service startup. No
-media, names, or deletion approvals change.
-Whole-catalogue backup and upgrade checks have no fixed ten-minute overall deadline; they are cancellable by service shutdown or interruption of the stopped-writer command. A sufficiently large catalogue can delay startup. Offline clone planning and confirmation independently verify the full backup; allow time for both scans and stop the command with SIGINT or SIGTERM if necessary. Per-object/network budgets remain in force. An exact existing backup may be reused after interruption; a conflicting or
-incomplete backup is preserved and startup refuses. Native and already
-restricted copied journals retain their records through migration. Native
-journals without current physical proof remain restricted until the upgraded
-writer can verify their original authority. Stable unknown staging entries are
-retained as scoped reservations (including newly inventoried names); neither
-migration nor recovery adopts or removes them. Foreign basenames outside the
-portable naming domain (including invalid UTF-8) are counted as opaque,
-non-openable evidence identified by their exact byte digest. They do not block
-unrelated archive work; a matching valid episode stem still prevents conflicting
-publication, and any unknown occupant prevents whole-folder deletion. A stable
-complete inventory releases obsolete reservations after external removal.
-An incomplete directory scan preserves prior reservations; exact journal checks
-remain mandatory and the affected folder cannot authorize work without a complete
-namespace check. The reserved recovery directory is left untouched. Unsafe or
-unstable archive roots still block the upgrade. Full offline tree backup requires
+Fresh archives use the canonical catalogue version 18. This baseline does not
+admit catalogues from previous schema versions or unknown future schemas.
+Startup refuses unsupported schemas rather than converting or resetting them.
+Do not use a different writer to change a refused catalogue. Retain the
+original archive and its backups. A future supported upgrade must verify an
+exact pre-upgrade database backup, preserve archive identities and retained
+state, and validate its destination schema and integrity in a transaction
+under both exclusive archive locks before scheduling or serving requests.
+A database-only migration backup is not a complete archive backup.
+
+Offline clone planning and confirmation independently verify the full backup;
+allow time for both scans and stop the command with SIGINT or SIGTERM if
+necessary. Per-object/network budgets remain in force. Stable unknown staging
+entries are retained as scoped reservations; recovery neither adopts nor
+removes them. Foreign basenames outside the portable naming domain (including
+invalid UTF-8) are counted as opaque, non-openable evidence identified by their
+exact byte digest. They do not block unrelated archive work; a matching valid
+episode stem still prevents conflicting publication, and any unknown occupant
+prevents whole-folder deletion. A stable complete inventory releases obsolete
+reservations after external removal. An incomplete directory scan preserves
+prior reservations; exact journal checks remain mandatory and the affected
+folder cannot authorize work without a complete namespace check. The reserved
+recovery directory is left untouched. Full offline tree backup requires
 representable names; a refused backup does not modify or omit foreign bytes.
-Check startup diagnostics and disk space if the upgrade fails. Do not run an
-older writer against an upgraded catalogue. Before any new writes, rollback requires
-a stopped writer and the verified pre-upgrade database with the matching media tree.
-After new writes, do not blindly restore an older database; reconcile the complete
-archive with the current writer. Retain independent verified backups
-of both roots; the automatic database-only backup is not a complete archive
-backup. The former offline `upgrade-catalogue --confirmed-backup` command
-remains available and now also creates or verifies the same database backup;
-it is not required during a normal update.
+Retain independent verified backups of both roots. Never blindly replace a
+catalogue with an older copy after new writes.
 
 Adding or refreshing a feed schedules acquisition promptly. The native
 coordinator drains eligible backlogs in fair bounded passes, continues pending

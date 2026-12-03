@@ -89,7 +89,7 @@ func startupError(phase string, cause error) error {
 	category := "operation failed; state preserved or held"
 	switch {
 	case errors.Is(cause, errUpgradeBackup):
-		category = "catalogue upgrade backup failed; check free space and restricted config/backups/catalogue-v2-to-v3 or catalogue-v3-to-v4; preserve existing backup files"
+		category = "catalogue upgrade backup failed; check free space and the restricted config/backups directory; preserve existing backup files"
 	case errors.Is(cause, errUpgradeHeld):
 		category = "catalogue upgrade blocked by unresolved acquisition/repair/deletion or staging evidence; reconcile with the compatible writer before upgrading"
 	case errors.Is(cause, errUpgradeSchema):

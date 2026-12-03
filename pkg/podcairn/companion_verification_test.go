@@ -120,25 +120,24 @@ func TestScheduledCompanionVerificationWithoutAudio(t *testing.T) {
 	}
 }
 
-func TestV4CompanionVerificationMigration(t *testing.T) {
+func TestCompanionVerificationAfterRestart(t *testing.T) {
 	ctx := context.Background()
-	r, config, media := syntheticArchiveVersion(t, 4)
+	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	body := []byte("Original synthetic note")
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		return recordCompanion(ctx, tx, newCompanionBatch(), testPodcastID, "", 0, 0, "https://example.invalid/feed", companionDeclaration{Kind: "notes", MIME: "text/plain"}, "", body)
 	}))
 	catMust(t, r.Close())
-	before, e := os.ReadFile(filepath.Join(config, catalogueName))
-	catMust(t, e)
-	r, e = acquireArchiveRoots(ctx, config, media, false)
+
+	r, e := acquireArchiveRoots(ctx, config, media, false)
 	catMust(t, e)
 	defer r.Close()
-	catMust(t, upgradeLockedCatalogue(ctx, r))
+
 	if r.catalogue.version != catalogueVersion {
-		t.Fatal("upgrade did not finish")
+		t.Fatal("wrong schema")
 	}
-	assertUpgradeBytes(t, filepath.Join(config, "backups", catalogueUpgradeBackupV5, catalogueName), before)
+
 	catalogueCount(t, r.catalogue, "companion_assets", 1)
 	catalogueCount(t, r.catalogue, "companion_verifications", 0)
 	report, e := verifyPodcast(ctx, r, testPodcastID, "")

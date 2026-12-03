@@ -16,12 +16,8 @@ import (
 // media or actual deployment data are involved.
 func missingRepairFixture(t *testing.T) (*archiveRoots, Config, string, string, []byte) {
 	t.Helper()
-	return missingRepairFixtureVersion(t, catalogueVersion)
-}
-func missingRepairFixtureVersion(t *testing.T, version int) (*archiveRoots, Config, string, string, []byte) {
-	t.Helper()
 	ctx := context.Background()
-	r, config, media := syntheticArchiveVersion(t, version)
+	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	id := seedAcquisition(t, r, media)

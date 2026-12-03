@@ -265,9 +265,9 @@ func TestWavPackCorrectionNegative(t *testing.T) {
 
 // A v9 rebuild preserves existing BLOBs, file claims and an interrupted
 // publication journal, including its original physical authority.
-func TestWavPackCorrectionSchemaUpgrade(t *testing.T) {
+func TestWavPackCompanionJournalRestart(t *testing.T) {
 	ctx := context.Background()
-	r, config, media := syntheticArchiveVersion(t, 9)
+	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
@@ -295,18 +295,16 @@ func TestWavPackCorrectionSchemaUpgrade(t *testing.T) {
 	}
 	before, e := loadCompanionFileIntent(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
-	catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV10))
-	if r.catalogue.version != 10 {
-		t.Fatal("wrong version")
-	}
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
 	after, e := loadCompanionFileIntent(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
 	if before != after {
 		t.Fatal("journal authority changed")
 	}
-	if _, e = os.Stat(filepath.Join(config, "backups", catalogueUpgradeBackupV10, catalogueName)); e != nil {
-		t.Fatal(e)
-	}
+
 	catMust(t, finishCompanionFile(ctx, r, testPodcastID, nil))
 	repairBytes(t, path, largeCompanionFixture())
 	catalogueCount(t, r.catalogue, "companion_files", 1)
@@ -316,7 +314,7 @@ func TestWavPackCorrectionSchemaUpgrade(t *testing.T) {
 		return q.QueryRowContext(ctx, `SELECT body FROM companion_assets WHERE kind='notes'`).Scan(&note)
 	}))
 	if string(note) != "Immutable note" {
-		t.Fatal("old note changed")
+		t.Fatal("retained note changed")
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 }

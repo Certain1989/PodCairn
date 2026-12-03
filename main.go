@@ -51,13 +51,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "archive initialization incomplete; state preserved")
 			os.Exit(1)
 		}
-		if len(os.Args) == 3 && os.Args[1] == "upgrade-catalogue" && os.Args[2] == "--confirmed-backup" {
-			if podcairn.UpgradeCatalogue(cfg) == nil {
-				return
-			}
-			fmt.Fprintln(os.Stderr, "catalogue upgrade incomplete; preserve archive and verify backup")
-			os.Exit(1)
-		}
+
 		if len(os.Args) == 2 && os.Args[1] == "configure" {
 			if podcairn.ConfigureArchive(cfg) == nil {
 				return

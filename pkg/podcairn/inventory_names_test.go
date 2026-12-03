@@ -22,56 +22,46 @@ func putForeignInventoryNames(t *testing.T, dir string, names []string) {
 	}
 }
 
-func TestForeignScratchInventoryMigrationAndRecovery(t *testing.T) {
+func TestForeignScratchInventoryRestartAndRecovery(t *testing.T) {
 	ctx := context.Background()
-	for _, version := range []int{2, 3, 4} {
-		t.Run(fmt.Sprint(version), func(t *testing.T) {
-			cfg, _, _, historical := v2StartupFixture(t)
-			r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
-			catMust(t, e)
-			if version >= 3 {
-				catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV3))
+	cfg, _, _, historical := currentStartupFixture(t)
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE episodes SET current_locator='https://example.invalid/audio',locator_source_generation=0`)
+		return e
+	}))
+	id, e := beginAcquisition(ctx, r.catalogue, testEpisodeID, 0, 0)
+	catMust(t, e)
+	data := syntheticPrepared(t, r, id)
+	dir := filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging)
+	names := foreignInventoryNames()
+	putForeignInventoryNames(t, dir, names)
+	catMust(t, r.Close())
+	r, _, e = openStartupArchive(ctx, cfg, false, false)
+	catMust(t, e)
+	defer r.Close()
+	catMust(t, recoverAcquisitions(ctx, r))
+	phase, hash := acquisitionState(t, r)
+	if phase != "archived" || hash != catalogueDigest(data) {
+		t.Fatal(phase, hash)
+	}
+	catalogueCount(t, r.catalogue, "intents", 0)
+	catalogueCount(t, r.catalogue, "staging_holds", 3)
+	repairBytes(t, historical, []byte("synthetic archived bytes"))
+	for i, name := range names {
+		repairBytes(t, filepath.Join(dir, name), []byte("unknown synthetic bytes"))
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			var n int
+			e := q.QueryRowContext(ctx, `SELECT count(*) FROM staging_holds WHERE basename=? AND reason='unknown-scratch'`, opaqueInventoryName(name)).Scan(&n)
+			if e == nil && n != 1 {
+				t.Fatal("opaque reservation missing")
 			}
-			if version >= 4 {
-				catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV4))
-			}
-			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-				_, e := tx.Exec(`UPDATE episodes SET current_locator='https://example.invalid/audio',locator_source_generation=0`)
-				return e
-			}))
-			id, e := beginAcquisition(ctx, r.catalogue, testEpisodeID, 0, 0)
-			catMust(t, e)
-			data := syntheticPrepared(t, r, id)
-			dir := filepath.Join(cfg.MediaDir, archivePrivate, archiveStaging)
-			names := foreignInventoryNames()
-			putForeignInventoryNames(t, dir, names)
-			catMust(t, r.Close())
-			r, _, e = openStartupArchive(ctx, cfg, false, false)
-			catMust(t, e)
-			defer r.Close()
-			catMust(t, recoverAcquisitions(ctx, r))
-			phase, hash := acquisitionState(t, r)
-			if phase != "archived" || hash != catalogueDigest(data) {
-				t.Fatal(phase, hash)
-			}
-			catalogueCount(t, r.catalogue, "intents", 0)
-			catalogueCount(t, r.catalogue, "staging_holds", 3)
-			repairBytes(t, historical, []byte("synthetic archived bytes"))
-			for i, name := range names {
-				repairBytes(t, filepath.Join(dir, name), []byte("unknown synthetic bytes"))
-				catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-					var n int
-					e := q.QueryRowContext(ctx, `SELECT count(*) FROM staging_holds WHERE basename=? AND reason='unknown-scratch'`, opaqueInventoryName(name)).Scan(&n)
-					if e == nil && n != 1 {
-						t.Fatal("opaque reservation missing")
-					}
-					return e
-				}))
-				catMust(t, os.Remove(filepath.Join(dir, name)))
-				catMust(t, inventoryStagingHolds(ctx, r))
-				catalogueCount(t, r.catalogue, "staging_holds", len(names)-i-1)
-			}
-		})
+			return e
+		}))
+		catMust(t, os.Remove(filepath.Join(dir, name)))
+		catMust(t, inventoryStagingHolds(ctx, r))
+		catalogueCount(t, r.catalogue, "staging_holds", len(names)-i-1)
 	}
 }
 

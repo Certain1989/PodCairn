@@ -18,12 +18,8 @@ import (
 // it. The only network observations are synthetic, scoped fixture responses.
 func upstreamRepairFixture(t *testing.T) (*archiveRoots, Config, string, string, []byte, []byte, RSSItem) {
 	t.Helper()
-	return upstreamRepairFixtureVersion(t, catalogueVersion)
-}
-func upstreamRepairFixtureVersion(t *testing.T, version int) (*archiveRoots, Config, string, string, []byte, []byte, RSSItem) {
-	t.Helper()
 	ctx := context.Background()
-	r, config, media := syntheticArchiveVersion(t, version)
+	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
@@ -325,47 +321,3 @@ func TestCopiedReplacementRetainsDamagedOriginal(t *testing.T) {
 
 // Older normalized archives retain exact reconstruction, while explicit
 // replacement approval records the unchanged publisher original as baseline.
-func TestLegacyNormalizedRepairOriginalReplacement(t *testing.T) {
-	ctx := context.Background()
-	r, cfg, id, path, raw, normalized, item := upstreamRepairFixtureVersion(t, 3)
-	if bytes.Equal(raw, normalized) {
-		t.Fatal("legacy fixture not normalized")
-	}
-	catMust(t, r.Close())
-	r, _, e := openStartupArchive(ctx, cfg, false, false)
-	catMust(t, e)
-	defer r.Close()
-	p, e := previewRepair(ctx, r, testPodcastID, id, "", "missing-exact", "upstream", localRepairAuthority(), repairFixtureClient(t, item.Enclosure.URL, raw), qualifiedRepairExchange, nil)
-	catMust(t, e)
-	if p.Mode != "missing-exact" || p.Candidate != catalogueDigest(normalized) {
-		t.Fatal("legacy exact reconstruction failed", p.Mode)
-	}
-	catMust(t, confirmExactRepair(ctx, r, testPodcastID, id, p.Transaction, p.Token, p.Mode, qualifiedRepairExchange, nil))
-	repairBytes(t, path, normalized)
-	catMust(t, os.Remove(path))
-	changed := append([]byte(nil), raw...)
-	changed[len(changed)-1] ^= 1
-	p, e = previewRepair(ctx, r, testPodcastID, id, "", "missing-exact", "upstream", localRepairAuthority(), repairFixtureClient(t, item.Enclosure.URL, changed), qualifiedRepairExchange, nil)
-	catMust(t, e)
-	if p.Mode != "missing-replacement" || p.Candidate != catalogueDigest(changed) {
-		t.Fatal("replacement not original", p.Mode)
-	}
-	if e = confirmExactRepair(ctx, r, testPodcastID, id, p.Transaction, p.Token, "missing-exact", qualifiedRepairExchange, nil); e == nil {
-		t.Fatal("replacement accepted as exact")
-	}
-	catMust(t, confirmExactRepair(ctx, r, testPodcastID, id, p.Transaction, p.Token, p.Mode, qualifiedRepairExchange, nil))
-	repairBytes(t, path, changed)
-	v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, id)
-	catMust(t, e)
-	if v.hash != catalogueDigest(changed) {
-		t.Fatal("new digest")
-	}
-	catMust(t, os.Remove(path))
-	p, e = previewRepair(ctx, r, testPodcastID, id, "", "missing-exact", "upstream", localRepairAuthority(), repairFixtureClient(t, item.Enclosure.URL, changed), qualifiedRepairExchange, nil)
-	catMust(t, e)
-	if p.Mode != "missing-exact" {
-		t.Fatal("new original not exact")
-	}
-	catMust(t, confirmExactRepair(ctx, r, testPodcastID, id, p.Transaction, p.Token, p.Mode, qualifiedRepairExchange, nil))
-	repairBytes(t, path, changed)
-}

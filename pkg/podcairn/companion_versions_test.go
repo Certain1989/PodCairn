@@ -244,15 +244,15 @@ func TestCompanionRefreshUnsolicited304(t *testing.T) {
 	catalogueCount(t, r.catalogue, "companion_versions", 0)
 }
 
-func TestV5CompanionVersionMigrationRestore(t *testing.T) {
+func TestCompanionVersionRestartRestore(t *testing.T) {
 	ctx := context.Background()
-	r, config, media := syntheticArchiveVersion(t, 5)
+	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
-	xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Example</title><item><title>Episode</title><guid>migration-episode</guid><pubDate>Tue, 06 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/></item></channel></rss>`
+	xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Example</title><item><title>Episode</title><guid>restart-episode</guid><pubDate>Tue, 06 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/></item></channel></rss>`
 	f, e := ParseFeed([]byte(xml))
 	catMust(t, e)
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), f))
@@ -274,15 +274,18 @@ func TestV5CompanionVersionMigrationRestore(t *testing.T) {
 		return q.QueryRowContext(ctx, `SELECT asset_id FROM companion_assets`).Scan(&oldID)
 	}))
 	catMust(t, r.Close())
-	before, e := os.ReadFile(filepath.Join(config, catalogueName))
-	catMust(t, e)
+
 	r, e = acquireArchiveRoots(ctx, config, media, false)
 	catMust(t, e)
 	defer r.Close()
-	catMust(t, upgradeLockedCatalogue(ctx, r))
-	assertUpgradeBytes(t, filepath.Join(config, "backups", catalogueUpgradeBackupV6, catalogueName), before)
+
 	catalogueCount(t, r.catalogue, "companion_versions", 1)
 	body = []byte("New synthetic transcript")
+	wantValidator = `"current"`
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE companion_declarations SET next_at=0,retry_at=0`)
+		return e
+	}))
 	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
 	catalogueCount(t, r.catalogue, "companion_assets", 2)
@@ -293,6 +296,7 @@ func TestV5CompanionVersionMigrationRestore(t *testing.T) {
 	catMust(t, e)
 	defer r.Close()
 	catMust(t, rotateCatalogueSource(ctx, r.catalogue, testPodcastID, "https://example.invalid/new-feed"))
+	wantValidator = ""
 	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
 	if !done {
@@ -314,7 +318,7 @@ func TestV5CompanionVersionMigrationRestore(t *testing.T) {
 				return e
 			}
 			if !bytes.Equal(b, original) || h != catalogueDigest(original) {
-				t.Fatal("migrated baseline changed")
+				t.Fatal("retained baseline changed")
 			}
 			if e := q.QueryRowContext(ctx, `SELECT a.body,a.sha256 FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.source_generation=1`).Scan(&b, &h); e != nil {
 				return e

@@ -451,9 +451,9 @@ func TestRSSURLCredentialLifecycle(t *testing.T) {
 	}
 }
 
-func TestRSSGrantV17UpgradeAndCapacity(t *testing.T) {
+func TestRSSGrantCapacity(t *testing.T) {
 	ctx := context.Background()
-	r, _, _ := syntheticArchiveVersion(t, 17)
+	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	id, e := rssRandom(16)
 	catMust(t, e)
@@ -465,8 +465,8 @@ func TestRSSGrantV17UpgradeAndCapacity(t *testing.T) {
 		_, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label) VALUES(?,?,?,?,?,?)`, id, testPodcastID, salt, rssVerifier(salt, secret), time.Now().UTC().Format(time.RFC3339Nano), "Synthetic Basic")
 		return e
 	}))
-	catMust(t, upgradeLockedCatalogue(ctx, r))
-	if r.catalogue.version != 18 {
+
+	if r.catalogue.version != catalogueVersion {
 		t.Fatal("wrong schema")
 	}
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -477,7 +477,7 @@ func TestRSSGrantV17UpgradeAndCapacity(t *testing.T) {
 			return e
 		}
 		if typ != rssBasic || hash != rssVerifier(salt, secret) || pending {
-			t.Fatal("migration altered Basic grant")
+			t.Fatal("Basic grant defaults or verifier changed")
 		}
 		return nil
 	}))

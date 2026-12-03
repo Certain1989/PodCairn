@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	_ "embed"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,109 +24,18 @@ import (
 	"modernc.org/sqlite"
 )
 
-//go:embed catalogue_v2.sql
-var catalogueMigration string
-
-//go:embed catalogue_v3.sql
-var catalogueMigrationV3 string
-
 const catalogueName = "podcairn.sqlite"
-
-//go:embed catalogue_v4.sql
-var catalogueMigrationV4 string
-
-//go:embed catalogue_v5.sql
-var catalogueMigrationV5 string
-
-//go:embed catalogue_v6.sql
-var catalogueMigrationV6 string
-
-//go:embed catalogue_v7.sql
-var catalogueMigrationV7 string
-
-//go:embed catalogue_v8.sql
-var catalogueMigrationV8 string
-
-//go:embed catalogue_v9.sql
-var catalogueMigrationV9 string
-
-//go:embed catalogue_v10.sql
-var catalogueMigrationV10 string
-
-//go:embed catalogue_v11.sql
-var catalogueMigrationV11 string
-
-//go:embed catalogue_v12.sql
-var catalogueMigrationV12 string
-
-//go:embed catalogue_v13.sql
-var catalogueMigrationV13 string
-
-//go:embed catalogue_v14.sql
-var catalogueMigrationV14 string
-
-//go:embed catalogue_v15.sql
-var catalogueMigrationV15 string
-
-//go:embed catalogue_v16.sql
-var catalogueMigrationV16 string
-
-//go:embed catalogue_v17.sql
-var catalogueMigrationV17 string
-
-//go:embed catalogue_v18.sql
-var catalogueBaselineV18 string
-
-// Transitional upgrade support for the historical registry.
-const catalogueMigrationV18 = `-- Separate URL capabilities from Basic credentials in the same scoped grant.
-ALTER TABLE rss_grants ADD COLUMN credential_type TEXT NOT NULL DEFAULT 'basic' CHECK(credential_type IN ('basic','url'));
--- Copied restores preserve the verifier but require individual review before use.
-ALTER TABLE rss_grants ADD COLUMN restore_pending INTEGER NOT NULL DEFAULT 0 CHECK(restore_pending IN (0,1));
-PRAGMA user_version=18;
-`
-
 const catalogueVersion = 18
 
-// Historical registry retained temporarily for backed-up upgrades and
-// validation of older catalogues. Fresh current catalogues use the canonical
-// baseline directly.
-var catalogueMigrations = [catalogueVersion + 1]string{
-	2:  catalogueMigration,
-	3:  catalogueMigrationV3,
-	4:  catalogueMigrationV4,
-	5:  catalogueMigrationV5,
-	6:  catalogueMigrationV6,
-	7:  catalogueMigrationV7,
-	8:  catalogueMigrationV8,
-	9:  catalogueMigrationV9,
-	10: catalogueMigrationV10,
-	11: catalogueMigrationV11,
-	12: catalogueMigrationV12,
-	13: catalogueMigrationV13,
-	14: catalogueMigrationV14,
-	15: catalogueMigrationV15,
-	16: catalogueMigrationV16,
-	17: catalogueMigrationV17,
-	18: catalogueMigrationV18,
-}
+//go:embed catalogue_v18.sql
+var catalogueBaseline string
 
 func applyCatalogueSchema(ctx context.Context, exec func(context.Context, string, ...any) (sql.Result, error), version int) error {
 	if !supportedCatalogueVersion(version) {
 		return errCatalogue
 	}
-	if version == catalogueVersion {
-		_, err := exec(ctx, catalogueBaselineV18)
-		return err
-	}
-	for v := 2; v <= version; v++ {
-		if catalogueMigrations[v] == "" {
-			return errCatalogue
-		}
-		if _, err := exec(ctx, catalogueMigrations[v]); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := exec(ctx, catalogueBaseline)
+	return err
 }
 
 var (
@@ -206,6 +116,17 @@ func catalogueHeaderOK(f *os.File) bool {
 	return string(header[:16]) == "SQLite format 3\x00" && header[18] == 1 && header[19] == 1
 }
 
+// Reject unsupported schemas before opening a writable SQLite connection,
+// including before SQLite can replay a journal belonging to an older writer.
+// This header is only an admission check, not a substitute for schema proof.
+func catalogueHeaderVersion(f *os.File) (int, error) {
+	var raw [4]byte
+	if _, err := f.ReadAt(raw[:], 60); err != nil {
+		return 0, errCatalogue
+	}
+	return int(binary.BigEndian.Uint32(raw[:])), nil
+}
+
 func catalogueJournalSafe(dir *os.File) bool {
 	// DELETE mode may leave a hot journal after an interrupted transaction.
 	// Allow only its restricted, single-link regular file; SQLite reconciles
@@ -270,6 +191,11 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 		_ = f.Close()
 		return nil, errCatalogue
 	}
+	version, err := catalogueHeaderVersion(f)
+	if err != nil || !supportedCatalogueVersion(version) {
+		_ = f.Close()
+		return nil, errCatalogue
+	}
 	db, err := cataloguePoolMode(filepath.Join(fdPrefix+strconv.Itoa(int(dir.Fd())), catalogueName), mode)
 	if err != nil {
 		_ = f.Close()
@@ -291,10 +217,7 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 // or an explicit native logical restore. Creation is exclusive.
 // An interrupted creation leaves a pending/invalid database for reconciliation.
 func initCatalogue(ctx context.Context, dir *os.File, archiveID string) (*catalogue, error) {
-	return initCatalogueVersion(ctx, dir, archiveID, catalogueVersion)
-}
-func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, version int) (*catalogue, error) {
-	if !supportedCatalogueVersion(version) || !validRootBinding(archiveID) || !catalogueJournalSafe(dir) {
+	if !validRootBinding(archiveID) || !catalogueJournalSafe(dir) {
 		return nil, errCatalogue
 	}
 	st, err := dir.Stat()
@@ -320,7 +243,7 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err == nil {
-		err = applyCatalogueSchema(ctx, tx.ExecContext, version)
+		err = applyCatalogueSchema(ctx, tx.ExecContext, catalogueVersion)
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
 		}
@@ -670,11 +593,11 @@ func schemaDigest(ctx context.Context, q catalogueQuery) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// Compare the actual schema with the executable migration, not a hash stored
+// Compare the actual schema with the executable baseline, not a hash stored
 // in the potentially corrupt DB. This also detects missing triggers/indexes.
-func supportedCatalogueVersion(version int) bool { return version >= 2 && version <= catalogueVersion }
+func supportedCatalogueVersion(version int) bool { return version == catalogueVersion }
 
-// Only the expected schema, built from embedded executable migrations, is
+// Only the expected schema, built from embedded canonical SQL, is
 // immutable. Cache successful results per version for the process lifetime;
 // every actual catalogue still gets a fresh schema and integrity check.
 var expectedSchemaDigests sync.Map

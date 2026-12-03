@@ -16,12 +16,8 @@ import (
 
 func deletionFixture(t *testing.T) (*archiveRoots, string, string, string, uint64) {
 	t.Helper()
-	return deletionFixtureVersion(t, catalogueVersion)
-}
-func deletionFixtureVersion(t *testing.T, version int) (*archiveRoots, string, string, string, uint64) {
-	t.Helper()
 	ctx := context.Background()
-	r, config, media := syntheticArchiveVersion(t, version)
+	r, config, media := syntheticArchive(t)
 	var count atomic.Int32
 	count.Store(2)
 	var reject atomic.Bool
@@ -180,48 +176,6 @@ func TestDeletionRestoreJournalHeld(t *testing.T) {
 		catMust(t, p.each(ctx, true, func(f deletionFile) error { _, e := os.Stat(filepath.Join(cfg.MediaDir, p.folder, f.name)); return e }))
 		p.close()
 		catMust(t, rest.Close())
-	}
-}
-func TestExplicitCatalogueUpgradePreservesV2(t *testing.T) {
-	ctx := context.Background()
-	r, config, media := syntheticArchive(t)
-	id := r.id
-	catMust(t, r.catalogue.Close())
-	r.catalogue = nil
-	catMust(t, os.Remove(filepath.Join(config, catalogueName)))
-	c, e := initCatalogueVersion(ctx, r.config, id, 2)
-	catMust(t, e)
-	r.catalogue = c
-	catMust(t, c.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`UPDATE archive SET state='active'`); return e }))
-	seedCatalogue(t, c)
-	view, e := summarizeCatalogue(ctx, c, testPodcastID, true)
-	catMust(t, e)
-	if !strings.Contains(view.deletionBlock, "Catalogue version 2") {
-		t.Fatal("missing version-specific deletion explanation")
-	}
-	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
-	path := filepath.Join(media, "Example", "retained.mp3")
-	catMust(t, os.WriteFile(path, []byte("preserve"), 0640))
-	catMust(t, r.Close())
-	r, e = acquireArchiveRoots(ctx, config, media, false)
-	catMust(t, e)
-	if r.catalogue.version != 2 {
-		t.Fatal("automatic upgrade")
-	}
-	catMust(t, r.Close())
-	cfg := Config{ConfigDir: config, MediaDir: media}
-	catMust(t, upgradeCatalogue(ctx, cfg, false))
-	r, e = acquireArchiveRoots(ctx, config, media, false)
-	catMust(t, e)
-	defer r.Close()
-	if r.catalogue.version != catalogueVersion || r.id != id {
-		t.Fatal("upgrade binding")
-	}
-	catalogueCount(t, r.catalogue, "episodes", 1)
-	b, e := os.ReadFile(path)
-	catMust(t, e)
-	if string(b) != "preserve" {
-		t.Fatal("media changed")
 	}
 }
 
