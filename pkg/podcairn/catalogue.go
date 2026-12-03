@@ -457,7 +457,18 @@ func (c *catalogue) recoveryRequired() bool {
 	}
 }
 
-func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result error) {
+func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) error {
+	return c.writeValidated(ctx, fn, checkCatalogueInvariants)
+}
+
+// Schema transitions use the same checked transaction, reservation, rollback
+// and poison-on-uncertainty mechanism as ordinary writes, but must validate
+// against the destination schema before committing. Only the stopped-writer
+// upgrade path supplies a different validator.
+func (c *catalogue) writeValidated(ctx context.Context, fn func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error) (result error) {
+	if validate == nil {
+		return errCatalogue
+	}
 	if c.readOnly {
 		return errCatalogue
 	}
@@ -513,7 +524,7 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 	}
 	defer tx.Rollback()
 	if err = fn(tx); err == nil {
-		err = checkCatalogueInvariants(ctx, tx)
+		err = validate(ctx, tx)
 	}
 	if err != nil {
 		rollbackErr := tx.Rollback()
@@ -702,17 +713,17 @@ func buildExpectedSchemaDigest(ctx context.Context, version int) (string, error)
 func (c *catalogue) validate(ctx context.Context, allowPending bool) error {
 	return c.read(ctx, func(conn *sql.Conn) error { return validateCatalogueQuery(ctx, conn, c.archiveID, allowPending, false) })
 }
-func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID string, allowPending, full bool) error {
-	var version int
+
+// Check an exact, independently defined schema and binding, including SQLite
+// consistency and foreign keys. A migration must additionally prove that its
+// destination-specific application invariants and preserved data hold.
+func validateCatalogueStructure(ctx context.Context, conn catalogueQuery, archiveID string, allowPending, full bool, version int, want string) error {
+	var actual int
 	var id, state string
-	if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || !supportedCatalogueVersion(version) {
+	if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual) != nil || actual != version || want == "" {
 		return errCatalogue
 	}
 	got, err := schemaDigest(ctx, conn)
-	if err != nil {
-		return err
-	}
-	want, err := expectedSchemaDigest(ctx, version)
 	if err != nil || got != want {
 		return errCatalogue
 	}
@@ -735,6 +746,21 @@ func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID 
 	closeErr := rows.Close()
 	if bad || rows.Err() != nil || closeErr != nil {
 		return errCatalogue
+	}
+	return nil
+}
+
+func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID string, allowPending, full bool) error {
+	var version int
+	if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || !supportedCatalogueVersion(version) {
+		return errCatalogue
+	}
+	want, err := expectedSchemaDigest(ctx, version)
+	if err != nil {
+		return err
+	}
+	if err := validateCatalogueStructure(ctx, conn, archiveID, allowPending, full, version, want); err != nil {
+		return err
 	}
 	if err := checkCatalogueInvariants(ctx, conn); err != nil {
 		return err

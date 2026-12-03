@@ -16,13 +16,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Backup names are part of the existing recovery convention. A version
-// outside the supported upgrade range must not name or create a backup.
-func catalogueUpgradeBackupName(from int) (string, error) {
-	if !supportedCatalogueVersion(from) || from >= catalogueVersion {
+// Backup names are part of the existing recovery convention. Only an
+// explicitly selected adjacent transition may name or create a backup.
+func catalogueUpgradeBackupName(from, target int) (string, error) {
+	if !supportedCatalogueVersion(from) || target <= from || target-from != 1 {
 		return "", errUpgradeSchema
 	}
-	return fmt.Sprintf("catalogue-v%d-to-v%d", from, from+1), nil
+	return fmt.Sprintf("catalogue-v%d-to-v%d", from, target), nil
 }
 
 var (
@@ -88,8 +88,12 @@ func upgradeDBDigest(ctx context.Context, f *os.File, size int64) ([32]byte, err
 // checked file identity, full integrity check and absence of a DELETE journal
 // make a stopped-writer copy consistent. Open the copy independently read-only,
 // check its exact binding/schema/integrity and compare its bytes before SQL.
-func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
+func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error {
 	c := r.catalogue
+	name, e := catalogueUpgradeBackupName(c.version, target)
+	if e != nil {
+		return e
+	}
 	if c.checkFile() != nil || pathExistsAt(r.config, catalogueName+"-journal") || c.fullIntegrity(ctx) != nil || pathExistsAt(r.config, catalogueName+"-journal") {
 		return errUpgradeBackup
 	}
@@ -107,10 +111,6 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 		return e
 	}
 	defer backups.Close()
-	name, e := catalogueUpgradeBackupName(c.version)
-	if e != nil {
-		return e
-	}
 	d, e := upgradeBackupDir(backups, name)
 	if e != nil {
 		return e
@@ -563,15 +563,7 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		}
 		return nil
 	}
-	if e := check(); e != nil {
-		return e
-	}
-	if e := verifyUpgradeBackup(ctx, r); e != nil {
-		return e
-	}
-	if e := check(); e != nil {
-		return e
-	}
+
 	// v10 and v13 rebuild companion tables and v14 adds an index; reserve the additional database growth
 	// separately from the normal transaction rollback-journal reservation.
 	if from == 9 || from == 12 || from == 13 {
@@ -589,7 +581,7 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		}
 		defer release()
 	}
-	e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
+	return commitCatalogueTransition(ctx, r, from+1, check, func(tx *sql.Tx) error {
 		before := sha256.New()
 		n, e := exportLogicalRows(ctx, tx, before, catalogueLogicalTables(from), from)
 		if e != nil {
@@ -621,8 +613,42 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		if e = restricted.apply(ctx, tx); e != nil {
 			return e
 		}
-		return validateCatalogueQuery(ctx, tx, r.id, false, true)
+		return nil
+	}, func(ctx context.Context, q catalogueQuery) error {
+		return validateCatalogueQuery(ctx, q, r.id, false, true)
 	})
+}
+
+// commitCatalogueTransition is used only while both writer roots are held,
+// before the catalogue is exposed to normal runtime users. Each registered
+// transition supplies its preservation proof and exact destination validator.
+// A future schema is not admitted simply because this mechanism can test it.
+func commitCatalogueTransition(ctx context.Context, r *archiveRoots, target int, preflight func() error, change func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error) error {
+	c := r.catalogue
+	if c == nil || c.readOnly || c.recoveryRequired() || target <= c.version || target-c.version != 1 || change == nil || validate == nil {
+		return errUpgradeSchema
+	}
+	if preflight != nil {
+		if e := preflight(); e != nil {
+			return e
+		}
+	}
+	if e := verifyUpgradeBackup(ctx, r, target); e != nil {
+		return e
+	}
+	if preflight != nil {
+		if e := preflight(); e != nil {
+			return e
+		}
+	}
+	check := func(ctx context.Context, q catalogueQuery) error {
+		var actual int
+		if q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual) != nil || actual != target {
+			return errUpgradeSchema
+		}
+		return validate(ctx, q)
+	}
+	e := c.writeValidated(ctx, change, check)
 	if e != nil {
 		if errors.Is(e, errCatalogueUncertain) {
 			return errCatalogueUncertain
@@ -632,8 +658,9 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		}
 		return errUpgradeSchema
 	}
-	r.catalogue.version = from + 1
-	if r.config.Sync() != nil || r.catalogue.fullIntegrity(ctx) != nil {
+	c.version = target
+	if r.config.Sync() != nil || c.read(ctx, func(q *sql.Conn) error { return check(ctx, q) }) != nil {
+		c.poison()
 		return errCatalogueUncertain
 	}
 	return nil

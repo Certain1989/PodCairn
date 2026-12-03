@@ -65,14 +65,14 @@ func TestCatalogueSchemaRegistry(t *testing.T) {
 		}
 	}
 	for from := 2; from < catalogueVersion; from++ {
-		name, err := catalogueUpgradeBackupName(from)
+		name, err := catalogueUpgradeBackupName(from, from+1)
 		catMust(t, err)
 		if name != fmt.Sprintf("catalogue-v%d-to-v%d", from, from+1) {
 			t.Fatalf("backup path changed for version %d", from)
 		}
 	}
-	for _, version := range []int{-1, 0, 1, catalogueVersion, catalogueVersion + 1} {
-		if _, err := catalogueUpgradeBackupName(version); !errors.Is(err, errUpgradeSchema) {
+	for _, version := range []int{-1, 0, 1, catalogueVersion + 1} {
+		if _, err := catalogueUpgradeBackupName(version, version+1); !errors.Is(err, errUpgradeSchema) {
 			t.Fatalf("invalid upgrade source %d: %v", version, err)
 		}
 	}
