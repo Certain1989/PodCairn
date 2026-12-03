@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -129,6 +131,16 @@ func TestAdditionalPublicationVariants(t *testing.T) {
 	})
 }
 
+func TestVariablePacketPublicationVariants(t *testing.T) {
+	testPublicationVariants(t, []publicationVariant{
+		{"opus.caf", "audio/x-caf", []string{"-c:a", "libopus"}, false},
+		{"stereo-opus.caf", "audio/x-caf", []string{"-ac", "2", "-c:a", "libopus"}, false},
+		{"tta.mka", "audio/x-matroska", []string{"-c:a", "tta", "-write_crc32", "0"}, false},
+		{"wavpack.mka", "audio/x-matroska", []string{"-c:a", "wavpack", "-write_crc32", "0"}, false},
+		{"stereo-wavpack.mka", "audio/x-matroska", []string{"-ac", "2", "-c:a", "wavpack", "-write_crc32", "0"}, false},
+	})
+}
+
 func testPublicationVariants(t *testing.T, cases []publicationVariant) {
 	t.Helper()
 	for _, tc := range cases {
@@ -210,12 +222,45 @@ func testPublicationVariants(t *testing.T, cases []publicationVariant) {
 			}
 			catMust(t, os.Remove(out))
 			switch tc.name {
-			case "mpeg.mka", "alac.mka", "alac-stereo.mka", "mpeg.mp4", "opus.mp4", "flac.mp4", "ima4.caf", "mpeg-layer3.wav", "gsm.wav", "g722.wav", "pcm.mov", "pcm.mp4", "long-pcm.mp4":
+			case "mpeg.mka", "alac.mka", "alac-stereo.mka", "mpeg.mp4", "opus.mp4", "flac.mp4", "ima4.caf", "mpeg-layer3.wav", "gsm.wav", "g722.wav", "pcm.mov", "pcm.mp4", "long-pcm.mp4", "opus.caf", "stereo-opus.caf", "tta.mka", "wavpack.mka", "stereo-wavpack.mka":
 				truncated := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 					return syntheticResponse(req, raw[:len(raw)/2], tc.mime), nil
 				})
 				if _, e := previewRepair(ctx, r, testPodcastID, j.id, "", "missing-replacement", "upstream", localRepairAuthority(), truncated, qualifiedRepairExchange, nil); !errors.Is(e, errMediaHeld) {
 					t.Fatalf("truncated container qualified: %v", e)
+				}
+				repairAbsent(t, out)
+				catalogueCount(t, r.catalogue, "intents", 0)
+			}
+			var invalid [][]byte
+			switch tc.name {
+			case "opus.caf":
+				// Mutate the table and actual packet separately. The extent
+				// of every chunk remains unchanged in each negative control.
+				bad := bytes.Clone(raw)
+				at := bytes.LastIndex(bad, []byte("pakt"))
+				if at < 0 || at+36 > len(bad) {
+					t.Fatal("missing packet table")
+				}
+				bad[at+19] ^= 1
+				invalid = append(invalid, bad)
+				bad = bytes.Clone(raw)
+				at = bytes.Index(bad, []byte("data"))
+				if at < 0 || at+17 > len(bad) {
+					t.Fatal("missing CAF data")
+				}
+				// Single-frame TOC declaring 2.5 ms instead of 20 ms.
+				bad[at+16] = 0x80
+				invalid = append(invalid, bad)
+			case "tta.mka", "wavpack.mka":
+				invalid = matroskaPacketNegatives(t, input, raw, tc.name == "tta.mka")
+			}
+			for _, bad := range invalid {
+				badClient := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+					return syntheticResponse(req, bad, tc.mime), nil
+				})
+				if _, e := previewRepair(ctx, r, testPodcastID, j.id, "", "missing-replacement", "upstream", localRepairAuthority(), badClient, qualifiedRepairExchange, nil); !errors.Is(e, errMediaHeld) {
+					t.Fatalf("inconsistent variable packet declaration qualified: %v", e)
 				}
 				repairAbsent(t, out)
 				catalogueCount(t, r.catalogue, "intents", 0)
@@ -243,6 +288,63 @@ func testPublicationVariants(t *testing.T, cases []publicationVariant) {
 			repairBytes(t, out, raw)
 		})
 	}
+}
+
+// These independently encoded Matroska fixtures have no outer EBML CRC,
+// allowing the inner codec checks to be exercised without changing lengths.
+func matroskaPacketNegatives(t *testing.T, path string, raw []byte, tta bool) [][]byte {
+	t.Helper()
+	f, e := os.Open(path)
+	catMust(t, e)
+	defer f.Close()
+	p := ebmlInspector{ctx: context.Background(), f: f}
+	h, e := p.element(0, int64(len(raw)))
+	catMust(t, e)
+	seg, e := p.element(h.end, int64(len(raw)))
+	catMust(t, e)
+	var duration, packet ebmlElement
+	catMust(t, p.children(seg, 100, func(c ebmlElement) error {
+		switch c.id {
+		case 0x1549a966:
+			return p.children(c, 100, func(v ebmlElement) error {
+				if v.id == 0x4489 {
+					duration = v
+				}
+				return nil
+			})
+		case 0x1f43b675:
+			return p.children(c, 100, func(v ebmlElement) error {
+				if packet.end == 0 && v.id == 0xa3 {
+					packet = v
+				}
+				return nil
+			})
+		}
+		return nil
+	}))
+	if duration.end == 0 || packet.end-packet.start < 16 {
+		t.Fatal("missing fixture duration or block")
+	}
+	clock := bytes.Clone(raw)
+	switch duration.end - duration.start {
+	case 4:
+		binary.BigEndian.PutUint32(clock[duration.start:], math.Float32bits(4000))
+	case 8:
+		binary.BigEndian.PutUint64(clock[duration.start:], math.Float64bits(4000))
+	default:
+		t.Fatal("unexpected fixture duration width")
+	}
+	bad := bytes.Clone(raw)
+	if tta {
+		bad[packet.end-1] ^= 1 // encoded TTA frame CRC
+	} else {
+		_, n, ok := ebmlVint(bad[packet.start:packet.end], false)
+		if !ok || bad[packet.start+int64(n)+2]&6 != 0 {
+			t.Fatal("expected unlaced block")
+		}
+		bad[packet.start+int64(n)+3+4] ^= 8 // illegal hybrid flag in self-contained profile
+	}
+	return [][]byte{clock, bad}
 }
 
 func TestNativeFLACCueSheet(t *testing.T) {

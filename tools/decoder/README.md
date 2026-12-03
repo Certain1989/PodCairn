@@ -21,9 +21,9 @@ all three hashes and the signature fingerprint before extraction, builds without
 network support or autodetected external libraries and checks the actual licence
 and protocol/muxer configuration. It requires a native C compiler, make, Linux
 headers, patch, xz, GnuPG and NASM on x86_64. The Go application remains CGO-free.
-The initial prototype uses a static native binary and must not be used as a
-redistribution artifact until its native toolchain and component obligations are
-qualified. The image must contain the correct executable at `/podcairn-ffmpeg`
+A standalone local build is not a redistribution artifact. The native image
+qualification and source-first release gates establish the runtime component
+and source evidence for the exact distributed binary. The image must contain the correct executable at `/podcairn-ffmpeg`
 under root ownership, not a configurable host command or unverified PATH entry.
 
 The input is a seekable read-only descriptor, not a filename or URL. The child
@@ -85,11 +85,10 @@ only the top-level index is assembled anew. Do not rebuild or substitute decoder
 bytes after native qualification. Native musl and GCC runtime components need
 actual linker-map evidence, applicable notices and source obligations, including
 assessment of the GCC runtime-library exception. This build-only export is not
-proof of compliant redistribution. Full production image integration, scanner
-inventory, release-source distribution and native confinement qualification
-remain mandatory before any decoder-bearing image is released.
+proof of compliant redistribution. The separate full native image qualification, scanner inventory and source-first
+release procedure below are mandatory for any decoder-bearing release.
 
-## Native container qualification (intermediate build)
+## Native container qualification
 
 `bash tools/decoder/qualify-native.sh /path/to/new-output` runs on a native Linux Docker/Buildx
 runner with the pinned Go SDK, verified module cache, Python and independent

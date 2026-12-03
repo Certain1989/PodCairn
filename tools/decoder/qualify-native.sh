@@ -109,7 +109,7 @@ printf 'Native %s runtime descriptor and confinement qualification passed\n' "$a
 # exercise the very same native decoder bytes; no test-only path in production.
 python3 -B tools/decoder/test-decoder.py "$work/export/podcairn-ffmpeg" pkg/podcairn/testdata/media
 PODCAIRN_TEST_DECODER="$work/export/podcairn-ffmpeg" PODCAIRN_REQUIRE_MEDIA_TOOLS=1 CGO_ENABLED=0 GOPROXY=off \
-    go test -count=1 -timeout=180s -run '^(TestConfinedDecoder.*|TestConfinedVorbisCodebookNative|TestDecoderAdmissionAndMissingExecutable)$' ./pkg/podcairn
+    go test -count=1 -timeout=180s -run '^(TestConfinedDecoder.*|TestConfinedVorbisCodebookNative|TestDecoderAdmissionAndMissingExecutable|TestVariablePacketPublicationVariants)$' ./pkg/podcairn
 # Print only hashes and locked component identities, not raw linker-map paths.
 sha256sum "$work/export/podcairn-ffmpeg" | awk '{print "decoder-sha256=" $1}'
 # Only after every qualification step succeeds, record the exact same image,

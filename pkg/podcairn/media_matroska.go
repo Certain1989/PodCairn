@@ -29,8 +29,12 @@ type ebmlInspector struct {
 	pcmAlign                 int
 	audioRate, audioChannels int
 	alacMaxBytes             uint32
+	ttaFrames                uint64
+	wavPackVersion           uint16
+	wavPackSamples           uint64
 	codec                    string
 	scale                    uint64
+	duration                 float64
 	frames                   uint64
 	lastTime                 int64
 	webm                     bool
@@ -268,16 +272,26 @@ func (p *ebmlInspector) header(e ebmlElement) error {
 	return nil
 }
 func (p *ebmlInspector) info(e ebmlElement) error {
+	var haveScale, haveDuration bool
 	return p.children(e, 128, func(c ebmlElement) error {
 		switch c.id {
 		case 0x2ad7b1:
+			if haveScale {
+				return errMediaHeld
+			}
+			haveScale = true
 			n, er := p.uint(c)
 			if er != nil || n == 0 || n > 1_000_000_000 {
 				return errMediaHeld
 			}
 			p.scale = n
 		case 0x4489:
-			_, er := p.float(c)
+			if haveDuration {
+				return errMediaHeld
+			}
+			haveDuration = true
+			v, er := p.float(c)
+			p.duration = v
 			return er
 		case 0x4d80, 0x5741, 0x7ba9:
 			_, er := p.text(c)
@@ -301,6 +315,7 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 	var ch uint64 = 1
 	var depth uint64
 	var rate float64 = 8000
+	var declaredRate, outputRate float64
 	var kind uint64
 	var config []byte
 	var codec string
@@ -347,7 +362,12 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 				}
 				config = b
 			case 0xe1:
+				audioSeen := map[uint64]bool{}
 				return p.children(c, 16, func(a ebmlElement) error {
+					if audioSeen[a.id] {
+						return errMediaHeld
+					}
+					audioSeen[a.id] = true
 					switch a.id {
 					case 0x9f:
 						n, er := p.uint(a)
@@ -361,6 +381,11 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 							return er
 						}
 						rate = n
+						if a.id == 0xb5 {
+							declaredRate = n
+						} else {
+							outputRate = n
+						}
 					case 0x6264:
 						n, er := p.uint(a)
 						if er != nil || n == 0 || n > 64 {
@@ -484,6 +509,32 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 			return e
 		}
 		p.alacMaxBytes = uint32(maxBytes)
+	case "A_WAVPACK4":
+		if p.webm || len(config) != 2 || ch > 2 || depth != 16 || rate != math.Trunc(rate) || declaredRate != rate || outputRate != 0 && outputRate != rate {
+			return errMediaCodec
+		}
+		p.wavPackVersion = binary.LittleEndian.Uint16(config)
+		if p.wavPackVersion < 0x402 || p.wavPackVersion > 0x410 {
+			return errMediaCodec
+		}
+	case "A_TTA1":
+		// See https://www.matroska.org/technical/codec_specs.html (A_TTA1).
+		// Some writers omit CodecPrivate; require the explicit track and
+		// segment clock evidence used by common demuxers to initialize TTA.
+		// No inferred duration from the number of frames alone.
+		samples := p.duration * float64(p.scale) / 1e9 * rate
+		if p.webm || rate != math.Trunc(rate) || declaredRate != rate || outputRate != 0 && outputRate != rate || depth < 8 || depth > 24 || samples < 1 || samples > math.MaxUint32 || math.Abs(samples-math.Round(samples)) > 0.0001 {
+			return errMediaCodec
+		}
+		total := uint64(math.Round(samples))
+		if len(config) != 0 {
+			le := binary.LittleEndian
+			if len(config) != 22 || string(config[:4]) != "TTA1" || le.Uint16(config[4:]) != 1 || uint64(le.Uint16(config[6:])) != ch || uint64(le.Uint16(config[8:])) != depth || float64(le.Uint32(config[10:])) != rate || uint64(le.Uint32(config[14:])) != total || le.Uint32(config[18:]) != 0 && crc32.ChecksumIEEE(config[:18]) != le.Uint32(config[18:]) {
+				return errMediaCodec
+			}
+		}
+		frameSamples := uint64(rate) * 256 / 245
+		p.ttaFrames = (total + frameSamples - 1) / frameSamples
 	case "A_FLAC":
 		if p.webm {
 			return errMediaCodec
@@ -629,6 +680,14 @@ func (p *ebmlInspector) block(e ebmlElement, clock uint64) error {
 			if _, ok := p.vorbis.packetSamples(packet); !ok {
 				return errMediaHeld
 			}
+		case "A_WAVPACK4":
+			if e := p.wavPackPacket(packet); e != nil {
+				return e
+			}
+		case "A_TTA1":
+			if len(packet) <= 4 || crc32.ChecksumIEEE(packet[:len(packet)-4]) != binary.LittleEndian.Uint32(packet[len(packet)-4:]) {
+				return errMediaCodec
+			}
 		case "A_FLAC":
 			if _, e := p.flac.frame(&p.p, packet); e != nil {
 				return e
@@ -659,6 +718,37 @@ func (p *ebmlInspector) block(e ebmlElement, clock uint64) error {
 	p.frames += uint64(len(packets))
 	return nil
 }
+
+// Matroska A_WAVPACK4 single-block framing (see the Matroska codec
+// mappings). The container stores the sample count, flags, decoded CRC and
+// metadata records. Reconstruct only the structural native header in memory
+// to reuse the existing record and disclosure checks. Never change the file.
+// Multi-block channel groups, hybrid, extended precision and encoded block
+// checksums requiring omitted original header fields remain unqualified.
+func (p *ebmlInspector) wavPackPacket(packet []byte) error {
+	if len(packet) < 14 || len(packet)%2 != 0 {
+		return errMediaCodec
+	}
+	le := binary.LittleEndian
+	samples, flags := le.Uint32(packet), le.Uint32(packet[4:])
+	rates := [...]int{6000, 8000, 9600, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000, 192000, 0}
+	// 16-bit integer, normal channel mapping, no omitted correction data.
+	if flags&3 != 1 || flags&0x1800 != 0x1800 || flags&(0x8|0x80|0x100|0x3e000|0x10000000|0x40000000|0x80000000) != 0 || (flags&4 != 0) != (p.audioChannels == 1) || rates[(flags>>23)&15] != p.audioRate {
+		return errMediaCodec
+	}
+	block := make([]byte, 20+len(packet))
+	copy(block[:4], "wvpk")
+	le.PutUint32(block[4:], uint32(len(block)-8))
+	le.PutUint16(block[8:], p.wavPackVersion)
+	le.PutUint32(block[12:], samples)
+	copy(block[20:], packet)
+	if e := inspectWavPackFramedStream(&p.p, bytes.NewReader(block), int64(len(block)), false, nil); e != nil {
+		return e
+	}
+	p.wavPackSamples += uint64(samples)
+	return nil
+}
+
 func (p *ebmlInspector) cluster(e ebmlElement) error {
 	var clock uint64
 	var have bool
@@ -813,8 +903,16 @@ func inspectMatroska(ctx context.Context, f *os.File, size int64, m *PodcastMeta
 	if er != nil {
 		return "", er
 	}
-	if !info || p.frames == 0 || p.track == 0 || !strings.HasPrefix(p.codec, "A_") || p.flac != nil && !p.flac.complete(p.flac.total) {
+	if !info || p.frames == 0 || p.track == 0 || !strings.HasPrefix(p.codec, "A_") || p.flac != nil && !p.flac.complete(p.flac.total) || p.ttaFrames != 0 && p.frames != p.ttaFrames {
 		return "", errMediaHeld
+	}
+	if p.wavPackVersion != 0 && p.duration > 0 {
+		// Duration is a segment-clock value; allow one tick of rounding.
+		want := p.duration * float64(p.scale) / 1e9 * float64(p.audioRate)
+		tick := float64(p.scale) / 1e9 * float64(p.audioRate)
+		if math.Abs(want-float64(p.wavPackSamples)) > tick {
+			return "", errMediaCodec
+		}
 	}
 	if p.webm {
 		return "webm", nil

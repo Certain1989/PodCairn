@@ -249,7 +249,8 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 	var packet, frames, channels, bits, dataBytes uint64
 	var rate float64
 	var codec string
-	var gotData, gotCookie, gotTable bool
+	var gotData, gotCookie, gotTable, gotChannels bool
+	var dataOffset, tableOffset, tableSize int64
 	var packetBytes, largestPacket, packetCount, validFrames, maxFrameBytes uint64
 	p := passthroughMetadata{ctx: ctx, meta: m}
 	for pos, count := int64(8), 0; pos < size; count++ {
@@ -304,7 +305,7 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 			frames = uint64(bigEndian.Uint32(b[20:]))
 			channels = uint64(bigEndian.Uint32(b[24:]))
 			bits = uint64(bigEndian.Uint32(b[28:]))
-			if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 1 || rate > 768000 || frames == 0 || channels == 0 || channels > 64 || bits > 64 || codec != "alac" && (packet == 0 || bits == 0) {
+			if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 1 || rate > 768000 || frames == 0 || channels == 0 || channels > 64 || bits > 64 || codec != "alac" && codec != "opus" && (packet == 0 || bits == 0) {
 				return errMediaHeld
 			}
 			switch codec {
@@ -320,6 +321,11 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 				if flags != 0 || frames != 64 || bits != 4 || packet != 34*channels || channels > 8 {
 					return errMediaCodec
 				}
+			case "opus":
+				// Self-contained mono/stereo CAF Opus with constant packet duration.
+				if flags != 0 || rate != 48000 || channels > 2 || packet != 0 || bits != 0 || frames < 120 || frames > 5760 || frames%120 != 0 {
+					return errMediaCodec
+				}
 			case "alac":
 				if flags > 4 || frames > 65536 || channels > 8 || packet != 0 {
 					return errMediaCodec
@@ -328,6 +334,9 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 				return errMediaHeld
 			}
 		case "kuki":
+			if codec == "opus" {
+				return errMediaCodec // no opaque alternate mapping/cookie
+			}
 			if codec != "alac" {
 				if !m.retentionOnly || n > maxTagBytes {
 					return errMediaHeld
@@ -350,7 +359,7 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 			}
 			gotCookie = true
 		case "pakt":
-			if codec != "alac" {
+			if codec != "alac" && codec != "opus" {
 				if !m.retentionOnly || n > maxTagBytes {
 					return errMediaHeld
 				}
@@ -362,11 +371,7 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 			if gotTable || n < 24 {
 				return errMediaCodec
 			}
-			var e error
-			packetCount, validFrames, packetBytes, largestPacket, e = cafALACPackets(ctx, f, pos, n, frames)
-			if e != nil {
-				return e
-			}
+			tableOffset, tableSize = pos, n
 			gotTable = true
 		case "data":
 			if codec == "" || gotData || n <= 4 || packet != 0 && uint64(n-4)%packet != 0 {
@@ -383,11 +388,16 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 			// decoder checks each predictor/index and decodes each packet.
 			gotData = true
 			dataBytes = uint64(n - 4)
+			dataOffset = pos + 4
 		case "chan":
 			b, e := read()
 			if e != nil {
 				return e
 			}
+			if codec == "opus" && (gotChannels || len(b) != 12 || bigEndian.Uint32(b) != uint32((99+channels)<<16|channels) || !allZero(b[4:])) {
+				return errMediaCodec
+			}
+			gotChannels = true
 			if len(b) < 12 || uint64(len(b)) != 12+20*uint64(bigEndian.Uint32(b[8:])) || bigEndian.Uint32(b[8:]) > 64 {
 				return errMediaHeld
 			}
@@ -435,8 +445,37 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 	if !gotData {
 		return errMediaHeld
 	}
-	if codec == "alac" && (!gotCookie || !gotTable || packetCount == 0 || validFrames == 0 || dataBytes != packetBytes || maxFrameBytes != 0 && largestPacket > maxFrameBytes) {
-		return errMediaCodec
+	if codec == "alac" || codec == "opus" {
+		if !gotTable || codec == "alac" && !gotCookie {
+			return errMediaCodec
+		}
+		var check func(uint64, uint64) error
+		if codec == "opus" {
+			// Reuse the Ogg/MP4 envelope proof, reading only one packet at a
+			// time from the exact declared data extent.
+			buf := make([]byte, 64<<10)
+			check = func(offset, length uint64) error {
+				if length > uint64(len(buf)) || offset > dataBytes || length > dataBytes-offset {
+					return errMediaCodec
+				}
+				if _, e := f.ReadAt(buf[:length], dataOffset+int64(offset)); e != nil {
+					return errBodyRead
+				}
+				samples, ok := opusPacketSamples(buf[:length])
+				if !ok || samples != frames {
+					return errMediaCodec
+				}
+				return nil
+			}
+		}
+		var e error
+		packetCount, validFrames, packetBytes, largestPacket, e = cafVariablePackets(ctx, f, tableOffset, tableSize, frames, check)
+		if e != nil {
+			return e
+		}
+		if packetCount == 0 || validFrames == 0 || dataBytes != packetBytes || maxFrameBytes != 0 && largestPacket > maxFrameBytes {
+			return errMediaCodec
+		}
 	}
 	return ctx.Err()
 }
@@ -464,7 +503,7 @@ func cafALACCookie(b []byte, rate float64, frames, channels, bits uint64) (uint6
 // Variable-byte packet lengths are numeric evidence, streamed rather than
 // copied into a whole-document allocation. The table must consume its
 // exact extent and account for every byte of the data chunk.
-func cafALACPackets(ctx context.Context, f *os.File, pos, n int64, frames uint64) (count, valid, total, largest uint64, result error) {
+func cafVariablePackets(ctx context.Context, f *os.File, pos, n int64, frames uint64, check func(uint64, uint64) error) (count, valid, total, largest uint64, result error) {
 	if n < 24 {
 		return 0, 0, 0, 0, errMediaCodec
 	}
@@ -503,6 +542,11 @@ func cafALACPackets(ctx context.Context, f *os.File, pos, n int64, frames uint64
 		}
 		if !complete || length == 0 || length > math.MaxUint32 || length > uint64(maxEpisodeBytes)-total {
 			return 0, 0, 0, 0, errMediaCodec
+		}
+		if check != nil {
+			if e := check(total, length); e != nil {
+				return 0, 0, 0, 0, e
+			}
 		}
 		total += length
 		largest = max(largest, length)

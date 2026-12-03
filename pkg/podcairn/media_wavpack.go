@@ -83,10 +83,17 @@ func wavPackEnvelope(ctx context.Context, f io.ReaderAt, size int64, correction 
 }
 
 func inspectWavPackStream(ctx context.Context, f io.ReaderAt, size int64, m *PodcastMeta, correction bool, envelope io.Writer) error {
+	p := passthroughMetadata{ctx: ctx, meta: m}
+	return inspectWavPackFramedStream(&p, f, size, correction, envelope)
+}
+
+// Keep a single disclosure budget across native blocks or independently
+// delimited blocks in a containing format.
+func inspectWavPackFramedStream(p *passthroughMetadata, f io.ReaderAt, size int64, correction bool, envelope io.Writer) error {
+	ctx, m := p.ctx, p.meta
 	if size < 32 || size > maxEpisodeBytes {
 		return errMediaHeld
 	}
-	p := passthroughMetadata{ctx: ctx, meta: m}
 	var pos int64
 	var total, expected, groupSamples uint64
 	var grouped bool
