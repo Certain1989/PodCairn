@@ -52,7 +52,7 @@ func clampRetryState(v retryState, now time.Time) retryState {
 func (s *legacyScheduler) retryBlocked(id, operation string, now time.Time) bool {
 	states := s.retryMap(operation)
 	state, shared := states[id], s.serverRetries[id]
-	if s.app.Roots != nil && s.app.Roots.catalogue.version >= 4 {
+	if s.app.Roots != nil {
 		durable, global, e := nativeRetryPair(s.ctx, s.app.Roots.catalogue, id, operation, now)
 		if e != nil {
 			return true
@@ -106,7 +106,7 @@ func (s *legacyScheduler) recordRetry(id, operation string, e error) {
 		return state, shared
 	}
 	state, shared := next()
-	if s.app.Roots != nil && s.app.Roots.catalogue.version >= 4 {
+	if s.app.Roots != nil {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
 		defer cancel()
 		// Persist both restrictions atomically. No crash window between the
@@ -144,7 +144,7 @@ func (s *legacyScheduler) recordRetry(id, operation string, e error) {
 
 func (s *legacyScheduler) clearRetry(id, operation string) {
 	states := s.retryMap(operation)
-	if s.app.Roots != nil && s.app.Roots.catalogue.version >= 4 {
+	if s.app.Roots != nil {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
 		defer cancel()
 		// Avoid a write transaction when no durable retry exists. Recheck the
@@ -208,9 +208,7 @@ func readNativeRetryPair(ctx context.Context, q catalogueQuery, id, operation st
 }
 
 func nativeRetryPair(ctx context.Context, c *catalogue, id, operation string, now time.Time) (state, shared retryState, err error) {
-	if c.version < 4 {
-		return
-	}
+
 	err = c.read(ctx, func(q *sql.Conn) error {
 		var e error
 		state, shared, e = readNativeRetryPair(ctx, q, id, operation)
@@ -255,9 +253,7 @@ func nativeRetryGate(ctx context.Context, c *catalogue, id, operation string, no
 // cancellation. Preserve the previous shared deadline if a different request
 // observed a rate limit before this completion.
 func nativeUpstreamOutcome(ctx context.Context, c *catalogue, id, operation string, result error, now time.Time) error {
-	if c.version < 4 {
-		return result
-	}
+
 	if result != nil && !errors.Is(result, errOutboundFetch) && !errors.Is(result, errBodyRead) && !errors.Is(result, context.DeadlineExceeded) {
 		return result
 	}

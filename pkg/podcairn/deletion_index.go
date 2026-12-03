@@ -68,14 +68,11 @@ func (p deletionPlan) each(ctx context.Context, all bool, fn func(deletionFile) 
 		after = page[len(page)-1].key
 	}
 }
-func deletionProtectedSQL(version int, episode, name, podcast string) string {
-	expr := "0"
-	if version >= 4 {
-		expr = `EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=` + episode + `)`
-	}
-	if version >= 8 {
-		expr += ` OR (` + episode + ` IS NULL AND EXISTS(SELECT 1 FROM companion_files cf JOIN companion_assets ca ON ca.asset_id=cf.asset_id WHERE ca.podcast_id=` + podcast + ` AND cf.asset_id=substr(` + name + `,11,64) AND ` + name + `='companion-'||cf.asset_id||'.asset'))`
-	}
+func deletionProtectedSQL(episode, name, podcast string) string {
+	expr := `EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=` + episode + `)`
+
+	expr += ` OR (` + episode + ` IS NULL AND EXISTS(SELECT 1 FROM companion_files cf JOIN companion_assets ca ON ca.asset_id=cf.asset_id WHERE ca.podcast_id=` + podcast + ` AND cf.asset_id=substr(` + name + `,11,64) AND ` + name + `='companion-'||cf.asset_id||'.asset'))`
+
 	return expr
 }
 

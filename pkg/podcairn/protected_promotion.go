@@ -123,9 +123,7 @@ func promotionQualified(ctx context.Context, r *archiveRoots, v protectedPromoti
 // The caller holds the podcast lock. No intent is created for a persistent
 // policy failure, a missing/damaged original, or an occupied destination.
 func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, episode string, fault acquisitionFault) error {
-	if r.catalogue.version < 4 {
-		return nil
-	}
+
 	v0, e := loadRepairTarget(ctx, r.catalogue, podcast, episode)
 	if e != nil {
 		return e
@@ -315,9 +313,7 @@ func cancelProtectedPromotion(ctx context.Context, r *archiveRoots, v protectedP
 }
 
 func recoverProtectedPromotions(ctx context.Context, r *archiveRoots) error {
-	if r.catalogue.version < 4 {
-		return nil
-	}
+
 	cursor := ""
 	for {
 		var id string
@@ -342,7 +338,7 @@ func recoverProtectedPromotions(ctx context.Context, r *archiveRoots) error {
 
 func (s *legacyScheduler) retryProtectedPromotion(ctx context.Context) {
 	r := s.app.Roots
-	if r.catalogue.version < 4 || r.catalogue.recoveryRequired() {
+	if r.catalogue.recoveryRequired() {
 		return
 	}
 	var episode, podcast string

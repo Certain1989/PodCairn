@@ -103,7 +103,7 @@ func commitExactRepair(ctx context.Context, r *archiveRoots, v repairIntent) err
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=?,final_sha256=?,final_size=?,hash_origin=?,raw_sha256=?,tag_status=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=? AND hash_origin=? AND raw_sha256=?`, time.Now().UTC().Format(time.RFC3339Nano), v.hash, v.size, newOrigin, newRaw, v.tag, v.episode, v.expected, v.expectedSize, v.origin, v.oldRaw)); e != nil {
 			return e
 		}
-		if r.catalogue.version >= 4 && repairReplacement(v.mode) && v.sourceKind == "upstream" {
+		if repairReplacement(v.mode) && v.sourceKind == "upstream" {
 			if _, e := tx.ExecContext(ctx, `DELETE FROM archived_alternate_sources WHERE episode_id=?`, v.episode); e != nil {
 				return e
 			}
@@ -171,7 +171,7 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 		return hold("repair-topology-uncertain")
 	}
 	stale := v.source != v.currentSource || v.generation != v.currentGeneration
-	abandoning := v.phase == "repair_abandon_cleanup" || (r.catalogue.version >= 4 && v.phase == "repair_approved" && state == "pre" && stale)
+	abandoning := v.phase == "repair_abandon_cleanup" || (v.phase == "repair_approved" && state == "pre" && stale)
 	if e = repairBaselineFor(ctx, r.catalogue, v, state == "post" || state == "cleaned" || abandoning); e != nil {
 		if errors.Is(e, errRepairHeld) {
 			return hold("repair-baseline-changed")
@@ -221,7 +221,7 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 			return exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='repair' AND phase='repair_abandon_cleanup' AND held_reason IS NULL`, id))
 		})
 	}
-	if damaged && (state == "pre" || r.catalogue.version < 4) && (qualify == nil || qualify(r.staging, d) != nil) {
+	if damaged && (state == "pre") && (qualify == nil || qualify(r.staging, d) != nil) {
 		return hold("repair-exchange-unqualified")
 	}
 	if v.phase == "repair_approved" {

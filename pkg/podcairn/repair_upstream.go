@@ -18,14 +18,14 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 		if e != nil {
 			return e
 		}
-		if p.held != "" || (c.version < 4 && (p.metadataUnknown || p.indexUnknown)) || !p.acceptedSource.Valid || p.acceptedSource.Int64 != p.source || !p.acceptedGeneration.Valid || p.acceptedGeneration.Int64 != p.generation || p.requested != p.locator || p.representation != feedRepresentation || p.hash == "" || p.effective == "" {
+		if p.held != "" || !p.acceptedSource.Valid || p.acceptedSource.Int64 != p.source || !p.acceptedGeneration.Valid || p.acceptedGeneration.Int64 != p.generation || p.requested != p.locator || p.representation != feedRepresentation || p.hash == "" || p.effective == "" {
 			return errRepairHeld
 		}
 		var m matchedEpisode
 		var guid, availability string
 		var count int
 		var locatorUnknown bool
-		e = conn.QueryRowContext(ctx, `SELECT e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),coalesce(e.first_published,''),coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,''),coalesce(e.guid,''),e.availability,e.ordinal,p.folder_name,p.publisher,n.exact_name,p.observed_item_count,e.locator_history_unknown FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.podcast_id=e.podcast_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=? AND e.phase='archived' AND ((SELECT user_version FROM pragma_user_version)>=4 OR e.locator_history_unknown=0) AND ((e.format='mp3' AND e.tag_status='verified') OR (e.format IS NOT NULL AND e.tag_status='passthrough' AND e.raw_sha256=e.final_sha256))`, podcast, episode).Scan(&m.id, &m.phase, &m.kind, &m.firstTitle, &m.firstLocator, &m.currentLocator, &m.firstPublished, &m.length, &m.source, &m.errorCode, &guid, &availability, &j.ordinal, &j.folder, &j.publisher, &j.reserved, &count, &locatorUnknown)
+		e = conn.QueryRowContext(ctx, `SELECT e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),coalesce(e.first_published,''),coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,''),coalesce(e.guid,''),e.availability,e.ordinal,p.folder_name,p.publisher,n.exact_name,p.observed_item_count,e.locator_history_unknown FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.podcast_id=e.podcast_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=? AND e.phase='archived' AND ((e.format='mp3' AND e.tag_status='verified') OR (e.format IS NOT NULL AND e.tag_status='passthrough' AND e.raw_sha256=e.final_sha256))`, podcast, episode).Scan(&m.id, &m.phase, &m.kind, &m.firstTitle, &m.firstLocator, &m.currentLocator, &m.firstPublished, &m.length, &m.source, &m.errorCode, &guid, &availability, &j.ordinal, &j.folder, &j.publisher, &j.reserved, &count, &locatorUnknown)
 		if e != nil {
 			return e
 		}
@@ -87,32 +87,31 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 				return errRepairHeld
 			}
 		}
-		if c.version >= 4 {
-			var allowed bool
-			if e = conn.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM feed_capacity_limits WHERE podcast_id=?) OR EXISTS(SELECT 1 FROM capacity_revalidations WHERE podcast_id=? AND episode_id=? AND source_generation=? AND generation=? AND locator=?)`, podcast, podcast, episode, p.source, p.generation, j.ep.EnclosureURL).Scan(&allowed); e != nil {
-				return e
+
+		var allowed bool
+		if e = conn.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM feed_capacity_limits WHERE podcast_id=?) OR EXISTS(SELECT 1 FROM capacity_revalidations WHERE podcast_id=? AND episode_id=? AND source_generation=? AND generation=? AND locator=?)`, podcast, podcast, episode, p.source, p.generation, j.ep.EnclosureURL).Scan(&allowed); e != nil {
+			return e
+		}
+		if !allowed {
+			return errRepairHeld
+		}
+
+		var retained string
+		e = conn.QueryRowContext(ctx, `SELECT locator FROM archived_alternate_sources WHERE episode_id=?`, episode).Scan(&retained)
+		if e != nil && e != sql.ErrNoRows {
+			return e
+		}
+		if e == nil {
+			loc, length, check := uniqueAudioAlternate(chosen, p.effective)
+			if check != nil {
+				return check
 			}
-			if !allowed {
-				return errRepairHeld
+			if loc == retained {
+				j.ep.EnclosureURL, j.ep.EnclosureLength = loc, length
+				j.selectedAlternate = loc
 			}
 		}
-		if c.version >= 4 {
-			var retained string
-			e = conn.QueryRowContext(ctx, `SELECT locator FROM archived_alternate_sources WHERE episode_id=?`, episode).Scan(&retained)
-			if e != nil && e != sql.ErrNoRows {
-				return e
-			}
-			if e == nil {
-				loc, length, check := uniqueAudioAlternate(chosen, p.effective)
-				if check != nil {
-					return check
-				}
-				if loc == retained {
-					j.ep.EnclosureURL, j.ep.EnclosureLength = loc, length
-					j.selectedAlternate = loc
-				}
-			}
-		}
+
 		j.id, j.podcast, j.source, j.generation = episode, podcast, p.source, p.generation
 		j.meta = PodcastMeta{FeedURL: p.locator, Title: p.title, Author: p.author, ImageURL: p.image, SourceGeneration: uint64(p.source)}
 		if e = classifyCatalogue(ctx, conn, podcast, &j.meta); e != nil {

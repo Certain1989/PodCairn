@@ -166,12 +166,12 @@ func reconcileJournal(ctx context.Context, r *archiveRoots, id string) error {
 			return e
 		}
 	}
-	if v.hold == "restored-identity-unverified" && r.catalogue.version >= 4 {
+	if v.hold == "restored-identity-unverified" {
 		return abandonRestoredEmptyAcquisition(ctx, r, v)
 	}
 	if v.hold != "" {
 		// Pre-v4 behavior stays compatible with the released catalogue.
-		if r.catalogue.version < 4 || !replayableJournalHold(v.kind, v.hold) {
+		if !replayableJournalHold(v.kind, v.hold) {
 			return nil
 		}
 		var code string
@@ -242,9 +242,7 @@ func reconcileJournal(ctx context.Context, r *archiveRoots, id string) error {
 	if current.hold != "" {
 		return nil
 	}
-	if r.catalogue.version < 4 {
-		return e
-	}
+
 	if current.kind == "repair" {
 		check = holdRepair(checkCtx, r, id, "reconciliation-incomplete")
 		if errors.Is(check, errRepairHeld) {
@@ -264,7 +262,7 @@ func reconcileJournal(ctx context.Context, r *archiveRoots, id string) error {
 // journals. Do not recover a live unexpired preview on each poll.
 func (s *legacyScheduler) retryHeldJournal(ctx context.Context) {
 	r := s.app.Roots
-	if r.catalogue.version < 4 || r.catalogue.recoveryRequired() {
+	if r.catalogue.recoveryRequired() {
 		return
 	}
 	var id, podcast string
@@ -289,7 +287,7 @@ func (s *legacyScheduler) retryHeldJournal(ctx context.Context) {
 // handle is healthy, persist the exact unresolved operation for a later
 // bounded recheck. Do not retry an uncertain syscall in the failing worker.
 func markOperationalJournal(ctx context.Context, r *archiveRoots, id string) bool {
-	if r.catalogue.version < 4 || r.catalogue.recoveryRequired() {
+	if r.catalogue.recoveryRequired() {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

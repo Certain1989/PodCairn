@@ -346,9 +346,7 @@ func finishArtwork(ctx context.Context, r *archiveRoots, id string, fault acquis
 }
 
 func recoverArtworkIntents(ctx context.Context, r *archiveRoots) error {
-	if r.catalogue.version < 4 {
-		return nil
-	}
+
 	cursor := ""
 	for {
 		var id string
@@ -373,7 +371,7 @@ func recoverArtworkIntents(ctx context.Context, r *archiveRoots) error {
 
 func (s *legacyScheduler) retryArtworkIntent(ctx context.Context) {
 	r := s.app.Roots
-	if r.catalogue.version < 4 || r.catalogue.recoveryRequired() {
+	if r.catalogue.recoveryRequired() {
 		return
 	}
 	var id string
