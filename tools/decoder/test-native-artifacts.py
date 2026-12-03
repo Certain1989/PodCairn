@@ -85,6 +85,12 @@ class LinkInventory(unittest.TestCase):
         self.assertEqual(out.getvalue().count("unavailable or over diagnostic limit"), 3)
 
 
+def fixture_link_map(arch, source=verify.ROOT):
+    rows = verify.native_input_rows(arch, source)
+    paths = [line.split()[-1] for line in rows.decode("ascii").splitlines()]
+    return ("\n".join("LOAD " + path for path in paths + sorted(verify.FFMPEG_ARCHIVES)) + "\n").encode()
+
+
 class NativeExport(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -100,6 +106,12 @@ class NativeExport(unittest.TestCase):
             path.chmod(0o755)
         for name in verify.NOTICES[:-1]:
             (self.root / "notices" / name).write_bytes(b"synthetic notice")
+        pins = verify.native_notice_pins()
+        for name in pins:
+            (self.root / "notices" / name).write_bytes(b"synthetic native notice")
+        p = patch.object(verify, "native_notice_pins", return_value={name: verify.sha(b"synthetic native notice") for name in pins})
+        p.start()
+        self.addCleanup(p.stop)
         with tarfile.open(self.material / "ffmpeg-9.1.tar.xz", "w:xz") as archive:
             for name in verify.NOTICES[:-1]:
                 value = b"synthetic notice"
@@ -123,6 +135,8 @@ class NativeExport(unittest.TestCase):
         (self.material / "configure-summary").write_text("License: LGPL version 2.1 or later\n")
         for name in ("configure-arguments", "ffmpeg-link.map", "elf-inventory", "compiler-version", "linker-version", "config.mak"):
             (self.material / name).write_text("synthetic build evidence\n")
+        (self.material / "native-inputs").write_bytes(verify.native_input_rows("amd64"))
+        (self.material / "ffmpeg-link.map").write_bytes(fixture_link_map("amd64"))
         rows = [line.split() for line in (verify.ROOT / "tools/decoder/apks.lock").read_text().splitlines()]
         (self.material / "installed-apks").write_text("".join(f"{name}={version}\n" for arch, _, name, version in rows if arch == "x86_64"))
 
@@ -147,6 +161,22 @@ class NativeExport(unittest.TestCase):
     def test_changed_notice(self):
         (self.root / "notices/CREDITS").write_text("wrong notice\n")
         with self.assertRaisesRegex(ValueError, "notice mismatch"):
+            verify.verify(self.root, "amd64")
+
+    def test_changed_native_notice(self):
+        (self.root / "notices/musl-COPYRIGHT").write_text("wrong notice\n")
+        with self.assertRaisesRegex(ValueError, "native runtime notice mismatch"):
+            verify.verify(self.root, "amd64")
+
+    def test_native_link_input_evidence_mismatch(self):
+        (self.material / "native-inputs").write_bytes(verify.native_input_rows("arm64"))
+        with self.assertRaisesRegex(ValueError, "linker input evidence mismatch"):
+            verify.verify(self.root, "amd64")
+
+    def test_unexpected_link_archive(self):
+        with (self.material / "ffmpeg-link.map").open("ab") as output:
+            output.write(b"LOAD libsynthetic.a\n")
+        with self.assertRaisesRegex(ValueError, "linker map differs"):
             verify.verify(self.root, "amd64")
 
     def test_extra_file(self):

@@ -44,6 +44,12 @@ NOTICE_HASHES = {
     "LICENSE.md": "e6dc72d5665a1ebd6dcc841de59278dad4ca77ecc47b03f1064a55c3e9ea8bb8",
     "CREDITS": "28ecc96d495fa5ad48c76739a8f8d2c8980548d7a171585a6eb3f27a9ac8e4a2",
 }
+# Reuse the native export ELF validator instead of a weaker duplicate.
+_decoder_spec = importlib.util.spec_from_file_location("decoder_verify", Path(__file__).with_name("decoder") / "verify-artifacts.py")
+_decoder = importlib.util.module_from_spec(_decoder_spec)
+_decoder_spec.loader.exec_module(_decoder)
+
+NOTICE_HASHES.update(_decoder.native_notice_pins())
 FILES = {
     "podcairn",
     "podcairn-ffmpeg",
@@ -55,11 +61,6 @@ FILES = {
 }
 FILES |= {"licenses/ffmpeg/" + name for name in NOTICE_HASHES}
 DIRS = {"etc", "etc/ssl", "etc/ssl/certs", "licenses", "licenses/ffmpeg"}
-
-# Reuse the native export ELF validator instead of a weaker duplicate.
-_decoder_spec = importlib.util.spec_from_file_location("decoder_verify", Path(__file__).with_name("decoder") / "verify-artifacts.py")
-_decoder = importlib.util.module_from_spec(_decoder_spec)
-_decoder_spec.loader.exec_module(_decoder)
 
 
 def require(ok, message):

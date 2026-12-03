@@ -3,6 +3,7 @@
 """Collect exact Alpine native runtime source recipes and notices without executing them."""
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -179,6 +180,22 @@ def collect(destination, download=fetch, components=COMPONENTS):
     print("Verified native source recipes, upstream archives, downstream source files and selected licence notices")
 
 
+def verify_notice_material(destination, pins=None):
+    if pins is None:
+        spec = importlib.util.spec_from_file_location("decoder_verify", Path(__file__).with_name("verify-artifacts.py"))
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        pins = verifier.native_notice_pins()
+    expected = {origin + "-" + name for origin, component in COMPONENTS.items() for name in component["notices"]}
+    require(set(pins) == expected, "native notice source inventory differs from image pins")
+    for key, digest in pins.items():
+        origin, name = key.split("-", 1)
+        value = (destination / origin / "notices" / name).read_bytes()
+        require(0 < len(value) <= NOTICE_LIMIT and hashlib.sha256(value).hexdigest() == digest,
+                "native source notice differs from image pin")
+    print("Image native notice pins match exact upstream source archives")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
@@ -186,5 +203,6 @@ if __name__ == "__main__":
     try:
         check_lock()
         collect(args.destination)
+        verify_notice_material(args.destination)
     except (OSError, ValueError, UnicodeError, tarfile.TarError):
         raise SystemExit("Native source collection failed; no source inventory admitted") from None

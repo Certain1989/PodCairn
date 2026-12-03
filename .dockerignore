@@ -32,3 +32,6 @@ tools/**
 !tools/decoder/sandbox.h
 !tools/decoder/sandbox-test.c
 !tools/decoder/descriptor-test.c
+!tools/decoder/native-notices.lock
+!tools/decoder/native-inputs.lock
+!tools/decoder/native-inputs.sh

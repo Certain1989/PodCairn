@@ -133,6 +133,20 @@ class SourceCollection(unittest.TestCase):
         component = dict(self.component, recipe_sha256=hashlib.sha256(recipe).hexdigest())
         self.assertIn('__synthetic.c', source.manifest(recipe, component))
 
+    def test_native_source_notice_must_match_image_pin(self):
+        pins = {}
+        for origin, component in source.COMPONENTS.items():
+            directory = self.root / origin / 'notices'
+            directory.mkdir(parents=True)
+            for name in component['notices']:
+                value = b'synthetic native notice'
+                (directory / name).write_bytes(value)
+                pins[origin + '-' + name] = hashlib.sha256(value).hexdigest()
+        source.verify_notice_material(self.root, pins)
+        (self.root / 'musl/notices/COPYRIGHT').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'differs from image pin'):
+            source.verify_notice_material(self.root, pins)
+
     def test_incomplete_recipe_refused(self):
         component = dict(self.component, entries=3)
         with self.assertRaisesRegex(ValueError, 'incomplete recipe'):

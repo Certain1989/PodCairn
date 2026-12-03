@@ -24,6 +24,7 @@ def load(name, path):
 
 handoff = load('native_handoff', HERE / 'native-handoff.py')
 fixtures = load('oci_fixtures', HERE.parent / 'test-inspect-oci.py')
+link_fixtures = load('native_fixtures', HERE / 'test-native-artifacts.py')
 REV, ORIGIN = fixtures.REV, fixtures.ORIGIN
 
 
@@ -40,7 +41,10 @@ class Handoff(unittest.TestCase):
         (self.source / 'pkg/podcairn/VERSION').write_text('1.2.3\n')
         (self.source / 'tools/decoder').mkdir(parents=True)
         for name in handoff.verify.RECIPE:
-            (self.source / 'tools/decoder' / name).write_bytes(b'synthetic build recipe')
+            if name in ('apks.lock', 'native-inputs.lock'):
+                shutil.copyfile(HERE / name, self.source / 'tools/decoder' / name)
+            else:
+                (self.source / 'tools/decoder' / name).write_bytes(b'synthetic build recipe')
         for key in ('CA', 'PASSWD', 'NOTICE_HASHES'):
             p = patch.object(handoff.oci, key, getattr(fixtures.oci, key))
             p.start()
@@ -80,6 +84,8 @@ class Handoff(unittest.TestCase):
                      'elf-inventory', 'compiler-version', 'linker-version', 'config.mak', 'installed-apks'):
             (material / name).write_bytes(b'synthetic build evidence')
         (material / 'binary-sha256').write_text(digest + '  podcairn-ffmpeg\n')
+        (material / 'native-inputs').write_bytes(handoff.verify.native_input_rows(directory.name, self.source))
+        (material / 'ffmpeg-link.map').write_bytes(link_fixtures.fixture_link_map(directory.name, self.source))
         handoff.source_package(export, directory / 'ffmpeg-source.tar.gz')
 
     def write_receipt(self, arch, item):

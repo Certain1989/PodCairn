@@ -87,13 +87,13 @@ def source_package(export, dest):
     require(dest.stat().st_size <= MAX_SOURCE, 'oversize decoder source package')
 
 
-def check_source(path, decoder_digest, source=ROOT):
+def check_source(path, decoder_digest, arch, source=ROOT):
     # Validate the exact pinned source and recipe inside the package and bind it
     # to the binary. Never extract paths from a downloaded archive.
     raw = file_bytes(path, MAX_SOURCE)
     expected = set(verify.SOURCE) | {'LICENSE', 'configure-arguments', 'configure-summary',
         'binary-sha256', 'config.h', 'config_components.h', 'ffmpeg-link.map', 'elf-inventory',
-        'compiler-version', 'linker-version', 'config.mak', 'installed-apks'}
+        'compiler-version', 'linker-version', 'config.mak', 'installed-apks', 'native-inputs'}
     expected |= {'tools/decoder/' + name for name in verify.RECIPE}
     files = {}
     total = 0
@@ -118,6 +118,7 @@ def check_source(path, decoder_digest, source=ROOT):
         require(files[key] == file_bytes(source / key, verify.MAX_FILE), 'decoder source recipe mismatch')
     require(files['LICENSE'] == file_bytes(source / 'LICENSE', verify.MAX_FILE), 'source licence mismatch')
     require(files['binary-sha256'] == (decoder_digest + '  podcairn-ffmpeg\n').encode(), 'decoder source binary mismatch')
+    verify.check_native_inputs(files['native-inputs'], files['ffmpeg-link.map'], arch, source)
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -132,7 +133,7 @@ def record(directory, export, arch, index, fingerprint, revision, run, attempt, 
     source_package(export, package)
     item = check_receipt({'arch': arch, 'revision': revision, 'run': run, 'attempt': attempt,
         'index': index, 'archive_sha256': hash_file(archive, oci.LIMIT), 'decoder_sha256': digest,
-        'builder_fingerprint': fingerprint, 'source_sha256': check_source(package, digest, source)}, arch, revision, run, attempt)
+        'builder_fingerprint': fingerprint, 'source_sha256': check_source(package, digest, arch, source)}, arch, revision, run, attempt)
     with (directory / 'native.json').open('xb') as f:
         f.write(canonical(item) + b'\n')
     print('Native artifact receipt binds image, decoder, source package and builder to this attempt')
@@ -164,7 +165,7 @@ def merge(directories, output, revision, run, attempt, origin, source=ROOT):
         item = receipt(directory, arch, revision, run, attempt)
         archive = directory / 'platform.oci.tar'
         require(hash_file(archive, oci.LIMIT) == item['archive_sha256'], 'native archive digest mismatch')
-        require(check_source(directory / 'ffmpeg-source.tar.gz', item['decoder_sha256'], source) == item['source_sha256'],
+        require(check_source(directory / 'ffmpeg-source.tar.gz', item['decoder_sha256'], arch, source) == item['source_sha256'],
                 'native source digest mismatch')
         evidence, layout = {}, {}
         oci.inspect(archive, item['index'], revision, source, origin=origin, native=arch, evidence=evidence, layout=layout)
