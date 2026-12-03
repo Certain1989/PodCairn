@@ -92,17 +92,18 @@ type catalogue struct {
 	mu sync.Mutex
 	// A live export retains its token. A new non-zero-sized allocation
 	// after a potentially relevant commit cannot equal a retained older token.
-	opmlEpoch       *byte // guarded by mu
-	managementEpoch *byte // all committed writes, including verification and retry observations
-	opmlCaptures    atomic.Int64
-	db              *sql.DB
-	dir             *os.File // borrowed from the writer's retained root
-	file            *os.File // retain the exact opened catalogue inode
-	archiveID       string
-	version         int
-	readOnly        bool
-	recoveryOnce    sync.Once
-	poisoned        chan struct{}
+	opmlEpoch          *byte // guarded by mu
+	managementEpoch    *byte // management-relevant committed writes
+	opmlCaptures       atomic.Int64
+	managementCaptures atomic.Int64
+	db                 *sql.DB
+	dir                *os.File // borrowed from the writer's retained root
+	file               *os.File // retain the exact opened catalogue inode
+	archiveID          string
+	version            int
+	readOnly           bool
+	recoveryOnce       sync.Once
+	poisoned           chan struct{}
 }
 
 func catalogueURI(path, mode string) string {
@@ -499,9 +500,10 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 	// Observe the actual statements prepared on this checked physical
 	// connection, including trigger/FK actions, rather than relying on each
 	// caller to correctly declare its write scope. Unknown changes invalidate.
-	var changed func() bool
-	if c.opmlCaptures.Load() != 0 {
-		changed = observeOPMLWrites(conn, c.version)
+	opmlActive, managementActive := c.opmlCaptures.Load() != 0, c.managementCaptures.Load() != 0
+	var changed func() (bool, bool)
+	if opmlActive || managementActive {
+		changed = observeCatalogueWrites(conn, c.version, opmlActive, managementActive)
 	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -527,10 +529,16 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		return errCatalogueUncertain
 	}
-	if changed == nil || changed() {
+	opmlChanged, managementChanged := true, true
+	if changed != nil {
+		opmlChanged, managementChanged = changed()
+	}
+	if opmlChanged {
 		c.opmlEpoch = new(byte)
 	}
-	c.managementEpoch = new(byte)
+	if managementChanged {
+		c.managementEpoch = new(byte)
+	}
 	return nil
 }
 

@@ -64,6 +64,9 @@ COST = {
     "TestOfflineVerifyNeverRecoversPublication": 75,
     "TestAcquisitionProcessKill": 70,
     "TestArchiveExplorerLargeCatalogue": 140,
+    "TestExplorerConcurrentRSSMaintenance": 40,
+    "TestPagedMetadataCaptureScopes": 30,
+    "TestManagementCaptureWriteObservation": 10,
     "TestFilterPreviewLargeCatalogue": 65,
     "TestStorageOverviewPaginationAndLargeHistory": 120,
     "TestActivityNativeAcquisitionAndPolling": 30,
@@ -355,6 +358,7 @@ def partition(tests, count):
 
 # These tests are deliberately exercised in separate actual qualification modes.
 DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
+        "TestExplorerConcurrentRSSMaintenance",
         "TestCollisionScansBeyondHistoricalDirectoryLimit", "TestRSSCurrentCompanionPages",
         "TestArchiveInventoryBeyondHistoricalLimits", "TestDeletionBeyondHistoricalDirectoryLimit"}
 SEPARATE = {

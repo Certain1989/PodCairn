@@ -108,7 +108,8 @@ func TestManagementCaptureRejectsAnyCommittedChange(t *testing.T) {
 	ctx := context.Background()
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
-	s := managementCapture{c: c}
+	s, releaseCapture := beginManagementCapture(c)
+	defer releaseCapture()
 	catMust(t, s.check(ctx))
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.Exec(`UPDATE episodes SET checked_at=? WHERE episode_id=?`, time.Now().UTC().Format(time.RFC3339Nano), testEpisodeID)

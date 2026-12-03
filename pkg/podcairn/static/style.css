@@ -51,8 +51,14 @@ a.card-link:hover .card {
 
 /* Keep navigation and long archive content inside narrow viewports. */
 nav[data-topnav] { flex-wrap: wrap; }
-nav[data-topnav] form { margin: 0; min-width: 0; }
-nav[data-topnav] button { max-width: 100%; white-space: normal; }
+nav[data-topnav] form { margin: 0; min-inline-size: 0; max-inline-size: 100%; }
+/* Use ordinary text layout, not Oat's anonymous inline-flex text item,
+   which can overflow a constrained navigation form on a wrapped row. */
+nav[data-topnav] button { display: block; min-inline-size: 0; max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  nav[data-topnav] form { flex: 1 1 100%; }
+  nav[data-topnav] form button { inline-size: 100%; }
+}
 .podcast-heading { overflow-wrap: anywhere; }
 .episode-table { min-width: 0; max-width: 100%; overflow-x: auto; }
 .episode-table table { min-width: 320px; }

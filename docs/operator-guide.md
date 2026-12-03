@@ -689,9 +689,19 @@ an archive-wide health certificate. A completed pass can report degraded health;
 its result distinguishes coverage from observed audio and companion outcomes.
 At a 24-hour interval, seven-day freshness permits at most 448 scheduled
 observations in seven days, often fewer because of byte and time limits or
-acquisition activity. Larger archives cannot rely on scheduled verification alone
-to keep every object fresh; use manual passes as needed and expect truthful stale
-status. Media and source locators are not exposed.
+acquisition activity. For an idle archive with similarly sized objects that fit
+within the ordinary byte budget, the theoretical ceiling is the smaller of
+64 objects and 1 GiB divided by each object's size, rounded down, per pass.
+For example, 20 MiB audio files permit at most 51 per day (357 per week);
+100 MiB files permit at most 10 per day (70 per week). A thousand 100 MiB files
+would require at least 100 passes, or roughly 100 days at the minimum interval,
+even without companions, failed reads or acquisition contention. Companions
+consume the same budgets; large isolated-file passes and deferred or missed
+turns reduce coverage further. These are capacity bounds, not freshness or
+completion promises. Longer configured intervals reduce coverage proportionally.
+Larger archives cannot rely on scheduled verification alone to keep every object
+fresh; use manual passes as needed and expect truthful stale status. Media and
+source locators are not exposed.
 
 The catalogue schema is checked against the exact embedded schema at open and
 restore. Provision only a fresh archive for this schema; earlier incompatible

@@ -138,7 +138,8 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 		return v, errSettings
 	}
 	c := app.Roots.catalogue
-	s := managementCapture{c: c}
+	s, releaseCapture := beginManagementCapture(c)
+	defer releaseCapture()
 	var e error
 	v.Labels, e = labelOptions(ctx, &s, label)
 	if e != nil {

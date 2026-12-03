@@ -263,7 +263,8 @@ func bulkPageQuery(r *http.Request) (label, after string, e error) {
 }
 func readBulkPage(ctx context.Context, c *catalogue, state bulkState, label, after string) (bulkView, error) {
 	v := bulkView{Revision: state.Revision, Action: state.Action, Label: label, After: after, First: bulkURL(label, ""), Preview: state.Preview, Running: state.Running, Count: len(state.Targets), Limit: bulkTargetLimit}
-	s := managementCapture{c: c}
+	s, releaseCapture := beginManagementCapture(c)
+	defer releaseCapture()
 	var e error
 	v.Labels, e = labelOptions(ctx, &s, label)
 	if e != nil {

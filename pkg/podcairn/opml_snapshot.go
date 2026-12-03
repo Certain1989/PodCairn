@@ -68,35 +68,66 @@ func opmlIrrelevantAction(action sqlite.AuthorizerActionCode, table, column, db 
 	return false
 }
 
-// Each catalogue.write obtains a fresh checked physical connection (no idle
-// pool). Install before BeginTx, and consult the observation only after a
-// successful commit. A rollback cannot invalidate an otherwise consistent
-// capture. If the driver cannot install the observer, conservatively treat
-// all commits as relevant; never weaken consistency for availability.
-func observeOPMLWrites(conn *sql.Conn, version int) func() bool {
-	// Schema 18 changes only credential representation; no OPML outline or
-	// disclosure query reads the new grant columns. Keep grant mutations
-	// conservatively relevant, as in the previous reviewed schemas.
-	if version != 18 && version != 17 && version != 16 {
-		return func() bool { return true }
+// Management views include verification, retries, labels, generation and
+// last activity. Do not reuse the OPML exemption list for them. The only
+// reviewed v18 write exemptions are HTTP validator maintenance and the
+// scheduler's internal verification pass cursor/start and priority toggle.
+// A read-only transaction cannot change a view. Every other mutation,
+// including a trigger side effect or an unknown action, is relevant.
+func managementIrrelevantAction(action sqlite.AuthorizerActionCode, table, column, db string) bool {
+	switch action {
+	case sqlite.AuthRead, sqlite.AuthSelect, sqlite.AuthFunction, sqlite.AuthTransaction, sqlite.AuthSavepoint, sqlite.AuthRecursive:
+		return true
+	case sqlite.AuthPragma:
+		return table == "user_version" && column == ""
+	case sqlite.AuthInsert, sqlite.AuthDelete, sqlite.AuthUpdate:
+		if db != "main" {
+			return false
+		}
+		if table == "companion_verification_schedule" {
+			return true
+		}
+		if action == sqlite.AuthUpdate {
+			switch table {
+			case "podcasts":
+				return column == "etag" || column == "last_modified"
+			case "archive":
+				return column == "verification_started" || column == "verification_cursor"
+			}
+		}
 	}
-	changed := false
+	return false
+}
+
+// Each catalogue.write obtains a fresh checked physical connection (no idle
+// pool). Observe both active scopes with the same authorizer. Inactive scopes,
+// unsupported schemas and observation failures invalidate conservatively.
+// Consult only after successful commit; rollback cannot invalidate a capture.
+func observeCatalogueWrites(conn *sql.Conn, version int, opml, management bool) func() (bool, bool) {
+	opmlChanged := !opml || version != 18 && version != 17 && version != 16
+	managementChanged := !management || version != 18
+	if opmlChanged && managementChanged {
+		return func() (bool, bool) { return true, true }
+	}
 	e := conn.Raw(func(raw any) error {
 		observer, ok := raw.(sqlite.AuthorizerRegisterer)
 		if !ok {
 			return errCatalogue
 		}
 		return observer.RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, table, column, db, _ string) sqlite.AuthorizerReturnCode {
-			if !changed && !opmlIrrelevantAction(action, table, column, db) {
-				changed = true
+			if !opmlChanged && !opmlIrrelevantAction(action, table, column, db) {
+				opmlChanged = true
+			}
+			if !managementChanged && !managementIrrelevantAction(action, table, column, db) {
+				managementChanged = true
 			}
 			return sqlite.AuthorizerOK
 		})
 	})
 	if e != nil {
-		return func() bool { return true }
+		return func() (bool, bool) { return true, true }
 	}
-	return func() bool { return changed }
+	return func() (bool, bool) { return opmlChanged, managementChanged }
 }
 
 type opmlCapture struct {

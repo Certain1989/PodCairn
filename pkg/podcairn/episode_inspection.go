@@ -55,7 +55,8 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 	defer closeMetadata()
 	v.ID, v.Observed = episode, time.Now().UTC()
 	v.AssetFiltered = asset != ""
-	capture := managementCapture{c: c}
+	capture, releaseCapture := beginManagementCapture(c)
+	defer releaseCapture()
 	m, e := capture.metadata(ctx, podcast)
 	if e != nil {
 		return v, e

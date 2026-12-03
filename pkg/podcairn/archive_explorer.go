@@ -241,7 +241,8 @@ func compareExplorer(a, b explorerRow, order string) int {
 // retry instead of mixed-generation counts or stale disclosure evidence.
 func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (explorerView, error) {
 	v := explorerView{Filters: f, Observed: time.Now().UTC(), Scope: "All archives"}
-	s := managementCapture{c: c}
+	s, releaseCapture := beginManagementCapture(c)
+	defer releaseCapture()
 	var labelErr error
 	v.Labels, labelErr = labelOptions(ctx, &s, f.Label)
 	if labelErr != nil {
@@ -251,7 +252,13 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 	first.After = ""
 	v.First = first.link()
 	var anchor explorerRow
-	var scopeID string
+	var anchorArchive, scopeID string
+	var anchorMeta, anchorPresented PodcastMeta
+	// Retain at most the anchor archive's evidence until this request ends.
+	// Its epoch is checked by every later read, and it is not cached across
+	// requests or reused for another archive.
+	anchorCtx, closeAnchor := withMetadataScope(ctx)
+	defer closeAnchor()
 	if f.Archive != "" {
 		id, e := resolveCatalogue(ctx, c, f.Archive)
 		if e != nil {
@@ -276,32 +283,27 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 		if scopeID != "" && id != scopeID {
 			return v, errSettings
 		}
-		if e := func() error {
-			ctx, closeMetadata := withMetadataScope(ctx)
-			defer closeMetadata()
-			m, e := s.metadata(ctx, id)
-			if e != nil {
-				return e
-			}
-			rows, e := readExplorerRows(ctx, &s, id, "", f.After, v.Observed, f.Query != "")
-			if e != nil {
-				return e
-			}
-			if len(rows) != 1 {
-				return errManagementChanged
-			}
-			presented := publicMeta(m)
-			if f.Query != "" {
-				presented.Description = inspectionNote(ctx, &m, []byte(m.Description))
-			}
-			anchor = projectExplorerRow(ctx, &m, presented, rows[0])
-			if !matchesExplorer(ctx, f, &m, presented, rows[0], anchor) {
-				return errManagementChanged
-			}
-			return nil
-		}(); e != nil {
+		anchorArchive = id
+		m, e := s.metadata(anchorCtx, id)
+		if e != nil {
 			return v, e
 		}
+		rows, e := readExplorerRows(anchorCtx, &s, id, "", f.After, v.Observed, f.Query != "")
+		if e != nil {
+			return v, e
+		}
+		if len(rows) != 1 {
+			return v, errManagementChanged
+		}
+		presented := publicMeta(m)
+		if f.Query != "" {
+			presented.Description = inspectionNote(anchorCtx, &m, []byte(m.Description))
+		}
+		anchor = projectExplorerRow(anchorCtx, &m, presented, rows[0])
+		if !matchesExplorer(anchorCtx, f, &m, presented, rows[0], anchor) {
+			return v, errManagementChanged
+		}
+		anchorMeta, anchorPresented = m, presented
 	}
 	scan := func(id string) error {
 		match, e := labelMatch(ctx, &s, id, f.Label)
@@ -313,13 +315,16 @@ func readArchiveExplorer(ctx context.Context, c *catalogue, f explorerFilters) (
 		}
 		ctx, closeMetadata := withMetadataScope(ctx)
 		defer closeMetadata()
-		m, e := s.metadata(ctx, id)
-		if e != nil {
-			return e
-		}
-		presented := publicMeta(m)
-		if f.Query != "" {
-			presented.Description = inspectionNote(ctx, &m, []byte(m.Description))
+		m, presented := anchorMeta, anchorPresented
+		if id != anchorArchive {
+			m, e = s.metadata(ctx, id)
+			if e != nil {
+				return e
+			}
+			presented = publicMeta(m)
+			if f.Query != "" {
+				presented.Description = inspectionNote(ctx, &m, []byte(m.Description))
+			}
 		}
 		if scopeID != "" {
 			v.Scope = presented.Title

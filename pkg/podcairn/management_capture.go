@@ -10,13 +10,20 @@ var errManagementChanged = errors.New("catalogue changed during management captu
 
 // A multi-page read must not combine an old disclosure proof or old health
 // evidence with new catalogue rows. Short connection scopes permit scheduler
-// turns between pages; every committed write invalidates this exact capture.
+// turns between pages; relevant committed writes invalidate this capture.
 // This is separate from OPML's narrower relevance observer because verification
 // and retry changes DO affect administrative health and explorer results.
 type managementCapture struct {
 	c       *catalogue
 	started bool
 	epoch   *byte
+}
+
+// Register before reading the first page. A writer that began before
+// registration invalidates conservatively; the mutex excludes partial writes.
+func beginManagementCapture(c *catalogue) (managementCapture, func()) {
+	c.managementCaptures.Add(1)
+	return managementCapture{c: c}, func() { c.managementCaptures.Add(-1) }
 }
 
 func (s *managementCapture) read(ctx context.Context, fn func(*sql.Conn) error) error {
@@ -33,17 +40,32 @@ func (s *managementCapture) check(ctx context.Context) error {
 	return s.read(ctx, func(*sql.Conn) error { return ctx.Err() })
 }
 
-// Reuse the native privacy classifier's policy, locator traversal and complete
-// evidence builder. Only bounded locator pages hold the catalogue mutex. The
-// index is private, ephemeral, and scoped to the current archive in the caller.
-func (s *managementCapture) metadata(ctx context.Context, id string) (m PodcastMeta, result error) {
+// A capture supplies its own relevance observer. Management health needs the
+// broad epoch; filter preview uses the narrower disclosure epoch. Sharing the
+// evidence traversal does not make these two observation scopes interchangeable.
+type metadataPageReader func(func(*sql.Conn) error) error
+
+func (s *managementCapture) metadata(ctx context.Context, id string) (PodcastMeta, error) {
+	return capturePagedMetadata(ctx, id, func(fn func(*sql.Conn) error) error { return s.read(ctx, fn) }, nil)
+}
+
+// Only bounded locator pages hold catalogue admission. The caller owns the
+// metadata scope and must check its observation epoch again before returning
+// any derived result. The optional initial check binds a preview to the
+// requested generation before traversing any private evidence.
+func capturePagedMetadata(ctx context.Context, id string, read metadataPageReader, validate func(PodcastMeta) error) (m PodcastMeta, result error) {
 	var version int
 	var compact bool
-	result = s.read(ctx, func(q *sql.Conn) error {
+	result = read(func(q *sql.Conn) error {
 		var e error
 		m, e = catalogueMeta(ctx, q, id)
 		if e != nil {
 			return e
+		}
+		if validate != nil {
+			if e = validate(m); e != nil {
+				return e
+			}
 		}
 		version, e = catalogueMetadataPolicy(ctx, q, id, &m)
 		if e != nil || version == 0 {
@@ -71,7 +93,7 @@ func (s *managementCapture) metadata(ctx context.Context, id string) (m PodcastM
 	cursor := ""
 	for complete {
 		var page []nativeLocatorEvidence
-		if e := s.read(ctx, func(q *sql.Conn) error {
+		if e := read(func(q *sql.Conn) error {
 			var e error
 			page, e = nativeEvidencePage(ctx, q, id, cursor, compact, 64)
 			return e

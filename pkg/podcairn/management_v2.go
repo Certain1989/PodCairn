@@ -167,7 +167,8 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid label filter", 400)
 		return
 	}
-	capture := managementCapture{c: c}
+	capture, releaseCapture := beginManagementCapture(c)
+	defer releaseCapture()
 	options, err := labelOptions(ctx, &capture, label)
 	if err != nil {
 		http.Error(w, "Labels unavailable", 409)

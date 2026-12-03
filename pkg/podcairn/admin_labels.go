@@ -250,7 +250,8 @@ func (app *App) handleLabels(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
-	s := managementCapture{c: c}
+	s, releaseCapture := beginManagementCapture(c)
+	defer releaseCapture()
 	v := labelsView{CSRF: csrfToken(r)}
 	e := s.read(ctx, func(q *sql.Conn) error { var e error; v.Labels, e = labelsQuery(ctx, q, ""); return e })
 	if e == nil && id != "" {

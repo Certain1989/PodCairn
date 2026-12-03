@@ -207,7 +207,8 @@ func storageLess(a, b storageArchive, order string) bool {
 }
 func readStorageOverview(ctx context.Context, r *archiveRoots, order string, after string, afterBytes int64) (storageView, error) {
 	v := storageView{Sort: order, First: storageURL(order, 0, ""), Observed: time.Now().UTC()}
-	s := managementCapture{c: r.catalogue}
+	s, releaseCapture := beginManagementCapture(r.catalogue)
+	defer releaseCapture()
 	cursor := ""
 	for {
 		var ids []string

@@ -210,6 +210,24 @@ type filterPreviewView struct {
 
 var errPreviewChanged = errors.New("catalogue changed during filter preview")
 
+// Keep the observer active for the whole capture, including evidence
+// projection and the final epoch check. Callers must release it on all exits.
+func beginFilterPreviewRead(ctx context.Context, c *catalogue) (metadataPageReader, func()) {
+	release := c.beginOPMLCapture()
+	var epoch *byte
+	started := false
+	read := func(fn func(*sql.Conn) error) error {
+		return c.read(context.WithValue(ctx, catalogueQueuedContext{}, true), func(conn *sql.Conn) error {
+			if started && epoch != c.opmlEpoch {
+				return errPreviewChanged
+			}
+			started, epoch = true, c.opmlEpoch
+			return fn(conn)
+		})
+	}
+	return read, release
+}
+
 // A read is divided into small cursor pages. Use the existing disclosure
 // epoch: verification/retry/timestamp-only writes do not affect the fields
 // selected here; all other writes (including trigger/FK actions) invalidate
@@ -222,78 +240,16 @@ func readFilterPreview(ctx context.Context, c *catalogue, p filterProposal, afte
 	}
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
-	release := c.beginOPMLCapture()
+	read, release := beginFilterPreviewRead(ctx, c)
 	defer release()
-	var epoch *byte
-	started := false
-	read := func(fn func(*sql.Conn) error) error {
-		return c.read(context.WithValue(ctx, catalogueQueuedContext{}, true), func(conn *sql.Conn) error {
-			if started && epoch != c.opmlEpoch {
-				return errPreviewChanged
-			}
-			started, epoch = true, c.opmlEpoch
-			return fn(conn)
-		})
-	}
-	var m PodcastMeta
-	var version int
-	var compact bool
-	if e := read(func(conn *sql.Conn) error {
-		var e error
-		m, e = catalogueMeta(ctx, conn, p.podcast)
-		if e != nil {
-			return e
-		}
+	m, e := capturePagedMetadata(ctx, p.podcast, read, func(m PodcastMeta) error {
 		if m.Generation != p.generation || m.Deleting {
 			return errPreviewChanged
 		}
-		version, e = catalogueMetadataPolicy(ctx, conn, p.podcast, &m)
-		if e != nil || version == 0 {
-			return e
-		}
-		if version < 4 {
-			return errCatalogue
-		}
-		return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=?)`, p.podcast).Scan(&compact)
-	}); e != nil {
+		return nil
+	})
+	if e != nil {
 		return v, e
-	}
-	if version >= 4 {
-		b := newMetadataBuilder(ctx, m.descriptiveMetadata)
-		defer b.close()
-		add := func(raw string, guid bool) bool {
-			return collectMetadataLocator(&m, raw, guid, b.secret, func(s string) bool { return b.add(s, true) })
-		}
-		complete := add(m.FeedURL, false) && add(m.ImageURL, false)
-		cursor := ""
-		for complete {
-			var page []nativeLocatorEvidence
-			if e := read(func(conn *sql.Conn) error {
-				var e error
-				page, e = nativeEvidencePage(ctx, conn, p.podcast, cursor, compact, 64)
-				return e
-			}); e != nil {
-				return v, e
-			}
-			for _, item := range page {
-				if !add(item.value, item.guid) {
-					complete = false
-					break
-				}
-				cursor = item.value
-			}
-			if len(page) < 64 {
-				break
-			}
-		}
-		if b.err != nil {
-			return v, b.err
-		}
-		if complete {
-			if e := b.finish(&m); e != nil {
-				return v, e
-			}
-		}
 	}
 	v.Meta = publicMeta(m)
 	v.ProposedCutoff, v.ProposedPatterns = p.cutoff, len(p.patterns)
