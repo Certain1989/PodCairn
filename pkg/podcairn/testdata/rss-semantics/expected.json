@@ -1,0 +1,36 @@
+{
+  "channel": {
+    "title": "Field Notes from an Imaginary Archive",
+    "language": "en-GB",
+    "author": "Example Editorial Team",
+    "category": "History",
+    "funding": "https://publisher.example/support",
+    "artwork_roles": ["rss", "itunes"]
+  },
+  "episodes": [
+    {
+      "publisher_guid": "publisher-survey-2",
+      "title": "Second survey",
+      "published_utc": "2026-11-10T09:00:00Z",
+      "description": "Second survey notes.",
+      "content_text": "A longer description.",
+      "duration": "00:02:30",
+      "enclosure_type": "audio/mp4",
+      "local_resources": ["enclosure", "artwork", "chapters", "chapter-image", "captions"],
+      "chapter_titles": ["Introduction", "Field observations"],
+      "caption_language": "en-GB"
+    },
+    {
+      "publisher_guid": "publisher-survey-1",
+      "title": "First survey",
+      "published_utc": "2026-11-09T09:00:00Z",
+      "description": "First survey notes.",
+      "enclosure_type": "audio/mpeg",
+      "local_resources": ["enclosure"],
+      "unavailable_resources": ["transcript"]
+    }
+  ],
+  "preserve_privately": ["preserve-only marker", "unknown episode metadata", "private synthetic challenge", "fixture-only-value"],
+  "omit_from_consumer": ["urn:example:synthetic", "preserve-only marker", "unknown episode metadata", "private synthetic challenge", "fixture-only-value", "media.example", "assets.example"],
+  "after_withdrawal": "Both retained episodes keep their local GUIDs, resource identities, original bytes and applicable metadata even if the second source snapshot omits First survey."
+}
