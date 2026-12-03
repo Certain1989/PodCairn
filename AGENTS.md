@@ -2,7 +2,7 @@
 
 ## Project
 
-PodCairn is a self-contained podcast archiver written in Go. It subscribes to RSS feeds, downloads episodes to disk, and tags MP3 files with ID3v2 metadata. Media remains in ordinary files, with a private embedded SQLite catalogue.
+PodCairn is a self-contained podcast archiver written in Go. It subscribes to RSS feeds, archives original episode bytes and associated publisher metadata on disk. Media remains in ordinary files, with a private embedded SQLite catalogue.
 
 ## Build & Development Commands
 
@@ -46,7 +46,7 @@ import or automatic reinitialization of missing state.
 
 **Key files:**
 - `archive_roots.go`, `archive_config.go` — separate mounted roots, locks, configuration and archive binding
-- `catalogue.go`, `catalogue_v2.sql` — private SQLite catalogue, schema and transactions
+- `catalogue.go`, `catalogue_v18.sql`, `catalogue_upgrade.go` — canonical SQLite schema, checked transactions and forward-transition mechanism
 - `feed_v2.go`, `runtime_v2.go` — accepted feed snapshots, stable identities, scheduler and source generations
 - `acquisition_v2.go`, `ingest_v2.go` — durable acquisition, no-replace publication and restart recovery
 - `backup_v2.go`, `logical_export.go`, `inventory.go` — coordinated native backup/restore
