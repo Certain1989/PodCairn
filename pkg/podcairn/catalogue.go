@@ -74,13 +74,21 @@ var catalogueMigrationV16 string
 var catalogueMigrationV17 string
 
 //go:embed catalogue_v18.sql
-var catalogueMigrationV18 string
+var catalogueBaselineV18 string
+
+// Transitional upgrade support for the historical registry.
+const catalogueMigrationV18 = `-- Separate URL capabilities from Basic credentials in the same scoped grant.
+ALTER TABLE rss_grants ADD COLUMN credential_type TEXT NOT NULL DEFAULT 'basic' CHECK(credential_type IN ('basic','url'));
+-- Copied restores preserve the verifier but require individual review before use.
+ALTER TABLE rss_grants ADD COLUMN restore_pending INTEGER NOT NULL DEFAULT 0 CHECK(restore_pending IN (0,1));
+PRAGMA user_version=18;
+`
 
 const catalogueVersion = 18
 
-// One ordered registry is authoritative for fresh initialization, expected
-// schema validation and backed-up upgrades. Existing version definitions
-// are immutable: changing one would change the identity of stored archives.
+// Historical registry retained temporarily for backed-up upgrades and
+// validation of older catalogues. Fresh current catalogues use the canonical
+// baseline directly.
 var catalogueMigrations = [catalogueVersion + 1]string{
 	2:  catalogueMigration,
 	3:  catalogueMigrationV3,
@@ -104,6 +112,10 @@ var catalogueMigrations = [catalogueVersion + 1]string{
 func applyCatalogueSchema(ctx context.Context, exec func(context.Context, string, ...any) (sql.Result, error), version int) error {
 	if !supportedCatalogueVersion(version) {
 		return errCatalogue
+	}
+	if version == catalogueVersion {
+		_, err := exec(ctx, catalogueBaselineV18)
+		return err
 	}
 	for v := 2; v <= version; v++ {
 		if catalogueMigrations[v] == "" {
