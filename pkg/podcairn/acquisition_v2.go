@@ -123,10 +123,8 @@ func loadAcquisitionIntent(ctx context.Context, c *catalogue, id string) (acquis
 		if e != nil {
 			return e
 		}
-		if c.version >= 4 {
-			return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=?)`, v.episode).Scan(&v.protected)
-		}
-		return nil
+
+		return conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=?)`, v.episode).Scan(&v.protected)
 	})
 	return v, err
 }
@@ -151,7 +149,7 @@ func beginAcquisitionWithFault(ctx context.Context, c *catalogue, episode string
 		return "", errCatalogue
 	}
 	err = c.write(ctx, func(tx *sql.Tx) error {
-		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='acquiring' WHERE episode_id=? AND phase='pending' AND ordinal IS NOT NULL AND current_locator IS NOT NULL AND locator_source_generation=? AND error_code IS NULL AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND `+locatorEligibilitySQL(c.version, "episodes", "p")+` AND p.source_generation=? AND p.generation=? AND p.paused=0 AND p.held_reason IS NULL AND ((SELECT user_version FROM pragma_user_version)>=4 OR (p.metadata_history_unknown=0 AND p.index_history_unknown=0)) AND NOT `+mediaProtectionIncompleteSQL+` AND ((SELECT user_version FROM pragma_user_version)>=4 OR NOT EXISTS(SELECT 1 FROM episodes u WHERE u.podcast_id=p.podcast_id AND u.locator_history_unknown=1)))`, episode, source, source, generation)); err != nil {
+		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='acquiring' WHERE episode_id=? AND phase='pending' AND ordinal IS NOT NULL AND current_locator IS NOT NULL AND locator_source_generation=? AND error_code IS NULL AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND `+locatorEligibilitySQL(c.version, "episodes", "p")+` AND p.source_generation=? AND p.generation=? AND p.paused=0 AND p.held_reason IS NULL AND NOT `+mediaProtectionIncompleteSQL+`)`, episode, source, source, generation)); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO intents(txn_id,episode_id,kind,phase,source_generation,generation,staged_basename,final_name) VALUES(?,?,'acquire','acquiring',?,?,?,(SELECT exact_name FROM path_claims WHERE episode_id=?))`, id, episode, source, generation, id+".mp3", episode)
@@ -299,9 +297,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 		return holdAcquisition(ctx, r.catalogue, v, "occupied-or-conflicting-name")
 	}
 	if q.protected {
-		if r.catalogue.version < 4 {
-			return errMediaHeld
-		}
+
 		private, e := protectedDirectory(ctx, r, v.podcast, true)
 		if e != nil {
 			return e
@@ -348,7 +344,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 	size := st2.size
 	var envelope string
 	var before, after unix.Stat_t
-	if r.catalogue.version >= 10 && q.format == "wv" {
+	if q.format == "wv" {
 		if unix.Fstat(int(st2.file.Fd()), &before) != nil {
 			return errAcquisitionHeld
 		}
@@ -361,7 +357,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 	if e != nil {
 		return e
 	}
-	if r.catalogue.version >= 10 && q.format == "wv" && (unix.Fstat(int(st2.file.Fd()), &after) != nil || !statStable(before, after)) {
+	if q.format == "wv" && (unix.Fstat(int(st2.file.Fd()), &after) != nil || !statStable(before, after)) {
 		return errAcquisitionHeld
 	}
 	if q.tagStatus == "passthrough" && hash != raw {
@@ -392,14 +388,12 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 			}
 		}
 		if q.selectedAlternate != "" {
-			if r.catalogue.version < 4 {
-				return errAcquisitionHeld
-			}
+
 			if e := exactlyOne(tx.ExecContext(ctx, `INSERT INTO archived_alternate_sources SELECT episode_id,locator,source_generation FROM audio_alternates WHERE episode_id=? AND source_generation=? AND generation=? AND locator=?`, v.episode, v.source, v.generation, q.selectedAlternate)); e != nil {
 				return e
 			}
 		}
-		if r.catalogue.version >= 10 && envelope != "" {
+		if envelope != "" {
 			if e := recordWavPackBaseProof(ctx, tx, v, q, hash, envelope); e != nil {
 				return e
 			}
@@ -442,16 +436,15 @@ func abandonAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent) 
 		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='acquire' AND phase=? AND held_reason IS NULL`, v.id, v.phase)); e != nil {
 			return e
 		}
-		if c.version >= 4 {
-			if _, e := tx.ExecContext(ctx, `DELETE FROM archived_alternate_sources WHERE episode_id=?`, v.episode); e != nil {
-				return e
-			}
+
+		if _, e := tx.ExecContext(ctx, `DELETE FROM archived_alternate_sources WHERE episode_id=?`, v.episode); e != nil {
+			return e
 		}
-		if c.version >= 10 {
-			if _, e := tx.ExecContext(ctx, `DELETE FROM wavpack_base_proofs WHERE episode_id=?`, v.episode); e != nil {
-				return e
-			}
+
+		if _, e := tx.ExecContext(ctx, `DELETE FROM wavpack_base_proofs WHERE episode_id=?`, v.episode); e != nil {
+			return e
 		}
+
 		if v.protected {
 			if _, e := tx.ExecContext(ctx, `DELETE FROM protected_originals WHERE episode_id=?`, v.episode); e != nil {
 				return e
@@ -461,9 +454,9 @@ func abandonAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent) 
 		var reason any
 		if v.source != v.currentSource || v.generation != v.currentGeneration || v.paused {
 			phase = "held"
-			if c.version >= 4 {
-				reason = "stale-generation"
-			}
+
+			reason = "stale-generation"
+
 		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase=?,error_code=? WHERE episode_id=? AND phase=?`, phase, reason, v.episode, v.phase))
 	})
@@ -554,13 +547,9 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 		return hold("archived-final-missing")
 	}
 	if v.phase == "prepared" {
-		if r.catalogue.version < 4 && (v.paused || v.source != v.currentSource || v.generation != v.currentGeneration) {
-			return hold("stale-generation")
-		}
+
 		if final == nil && (v.paused || v.source != v.currentSource || v.generation != v.currentGeneration) {
-			if r.catalogue.version < 4 {
-				return hold("stale-generation")
-			}
+
 			// No final publication occurred. The private candidate is proven
 			// by the original prepared identity and digest. Abandon it, not
 			// the immutable claim, so a fresh scope can acquire later.
@@ -620,7 +609,7 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 			return e
 		}
 		e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format=?,tag_status=?,raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='verified',error_code=NULL WHERE episode_id=? AND phase='prepared' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.held_reason IS NULL AND ( (SELECT user_version FROM pragma_user_version)>=4 OR (p.source_generation=? AND p.generation=? AND p.paused=0)))`, v.format, v.tag, v.raw, v.size, v.hash, v.episode, v.source, v.generation)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format=?,tag_status=?,raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='verified',error_code=NULL WHERE episode_id=? AND phase='prepared' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.held_reason IS NULL)`, v.format, v.tag, v.raw, v.size, v.hash, v.episode)); e != nil {
 				return e
 			}
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='published_cleanup',final_mount=?,final_device=?,final_inode=? WHERE txn_id=? AND kind='acquire' AND phase='prepared'`, v.stageID.mount, v.stageID.device, v.stageID.inode, id))
@@ -679,23 +668,23 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 	if e := recoverMediaProtection(ctx, r.catalogue); e != nil {
 		return e
 	}
-	if r.catalogue.version >= 4 {
-		if e := recoverProtectedPromotions(ctx, r); e != nil {
-			return e
-		}
-		if e := recoverArtworkIntents(ctx, r); e != nil {
-			return e
-		}
-		if e := recoverCompanionFiles(ctx, r); e != nil {
-			return e
-		}
-		if e := recoverCompanionFileRepairs(ctx, r); e != nil {
-			return e
-		}
-		if e := recoverStagingInventory(ctx, r); e != nil {
-			return e
-		}
+
+	if e := recoverProtectedPromotions(ctx, r); e != nil {
+		return e
 	}
+	if e := recoverArtworkIntents(ctx, r); e != nil {
+		return e
+	}
+	if e := recoverCompanionFiles(ctx, r); e != nil {
+		return e
+	}
+	if e := recoverCompanionFileRepairs(ctx, r); e != nil {
+		return e
+	}
+	if e := recoverStagingInventory(ctx, r); e != nil {
+		return e
+	}
+
 	cursor := ""
 	for {
 		type entry struct{ id, kind, phase, hold string }
@@ -927,41 +916,37 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) (result error) 
 			}
 			return rows.Err()
 		}
-		if r.catalogue.version >= 4 {
-			if e = load(`SELECT staged_basename,stage_mount,stage_device,stage_inode FROM artwork_intents WHERE stage_inode IS NOT NULL`); e != nil {
+
+		if e = load(`SELECT staged_basename,stage_mount,stage_device,stage_inode FROM artwork_intents WHERE stage_inode IS NOT NULL`); e != nil {
+			return e
+		}
+
+		if e = load(`SELECT stage,stage_mount,stage_device,stage_inode FROM companion_file_intents WHERE stage_inode IS NOT NULL`); e != nil {
+			return e
+		}
+
+		rs, e := q.QueryContext(ctx, `SELECT txn_id,phase,stage_mount,stage_device,stage_inode,coalesce(old_mount,''),coalesce(old_device,''),coalesce(old_inode,'') FROM companion_file_repairs WHERE stage_inode IS NOT NULL`)
+		if e != nil {
+			return e
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var id, phase string
+			var stage, old, alt intentIdentity
+			if e = rs.Scan(&id, &phase, &stage.mount, &stage.device, &stage.inode, &old.mount, &old.device, &old.inode); e != nil {
+				return e
+			}
+			if old.inode != "" && phase == "approved" {
+				alt = old
+			}
+			if old.inode != "" && phase == "cleanup" {
+				stage = old
+			}
+			if e = put(companionRepairStage(id), stage, alt); e != nil {
 				return e
 			}
 		}
-		if r.catalogue.version >= 8 {
-			if e = load(`SELECT stage,stage_mount,stage_device,stage_inode FROM companion_file_intents WHERE stage_inode IS NOT NULL`); e != nil {
-				return e
-			}
-		}
-		if r.catalogue.version >= 9 {
-			rs, e := q.QueryContext(ctx, `SELECT txn_id,phase,stage_mount,stage_device,stage_inode,coalesce(old_mount,''),coalesce(old_device,''),coalesce(old_inode,'') FROM companion_file_repairs WHERE stage_inode IS NOT NULL`)
-			if e != nil {
-				return e
-			}
-			defer rs.Close()
-			for rs.Next() {
-				var id, phase string
-				var stage, old, alt intentIdentity
-				if e = rs.Scan(&id, &phase, &stage.mount, &stage.device, &stage.inode, &old.mount, &old.device, &old.inode); e != nil {
-					return e
-				}
-				if old.inode != "" && phase == "approved" {
-					alt = old
-				}
-				if old.inode != "" && phase == "cleanup" {
-					stage = old
-				}
-				if e = put(companionRepairStage(id), stage, alt); e != nil {
-					return e
-				}
-			}
-			return rs.Err()
-		}
-		return nil
+		return rs.Err()
 	})
 	if e != nil {
 		return e

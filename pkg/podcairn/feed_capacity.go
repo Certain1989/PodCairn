@@ -13,13 +13,6 @@ import (
 var errIdentityCapacity = fmt.Errorf("identity evidence capacity exhausted: %w", errBudget)
 
 func capacityLimited(ctx context.Context, q catalogueQuery, podcast string) (bool, error) {
-	var version int
-	if e := q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
-		return false, e
-	}
-	if version < 4 {
-		return false, nil
-	}
 	var limited bool
 	e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feed_capacity_limits WHERE podcast_id=?)`, podcast).Scan(&limited)
 	return limited, e

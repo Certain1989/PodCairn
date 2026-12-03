@@ -54,7 +54,7 @@ func (s *managementCapture) metadata(ctx context.Context, id string) (PodcastMet
 // any derived result. The optional initial check binds a preview to the
 // requested generation before traversing any private evidence.
 func capturePagedMetadata(ctx context.Context, id string, read metadataPageReader, validate func(PodcastMeta) error) (m PodcastMeta, result error) {
-	var version int
+	var allowed bool
 	var compact bool
 	result = read(func(q *sql.Conn) error {
 		var e error
@@ -67,16 +67,14 @@ func capturePagedMetadata(ctx context.Context, id string, read metadataPageReade
 				return e
 			}
 		}
-		version, e = catalogueMetadataPolicy(ctx, q, id, &m)
-		if e != nil || version == 0 {
+		allowed, e = catalogueMetadataPolicy(ctx, q, id, &m)
+		if e != nil || !allowed {
 			return e
 		}
-		if version < 4 {
-			return errCatalogue
-		}
+
 		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=?)`, id).Scan(&compact)
 	})
-	if result != nil || version == 0 {
+	if result != nil || !allowed {
 		return m, result
 	}
 	defer func() {
