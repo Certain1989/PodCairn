@@ -40,10 +40,13 @@ a.card-link:hover .card {
 .repair-digest { overflow-wrap: anywhere; word-break: break-word; }
 .repair-page form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; min-width: 0; margin-block: .75rem; }
 .repair-page form > *, .repair-page dd { min-width: 0; }
-.repair-page .repair-choices { display: grid; gap: .6rem; min-inline-size: 0; margin: 0; }
-.repair-page label:has(input:where([type=checkbox],[type=radio])) { display: flex; align-items: flex-start; max-width: 100%; overflow-wrap: anywhere; }
-.repair-page label > input { flex: 0 0 1rem; margin-block-start: .2rem; }
-.repair-page label > span { min-width: 0; }
+/* Keep the fieldset's anonymous content box out of nested grid sizing. */
+.repair-page .repair-choices { display: block; inline-size: 100%; min-inline-size: 0; max-inline-size: 100%; margin: 0; padding: clamp(.5rem, 3vw, 1rem); }
+.repair-page .repair-choices legend { max-inline-size: 100%; white-space: normal; }
+.repair-page label:has(input:where([type=checkbox],[type=radio])) { display: grid; grid-template-columns: 1rem minmax(0, 1fr); align-items: start; gap: .5rem; inline-size: 100%; min-inline-size: 0; max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }
+.repair-page .repair-choices label + label { margin-block-start: .6rem; }
+.repair-page label > input { inline-size: 1rem; min-inline-size: 0; margin-block-start: .2rem; }
+.repair-page label > span { display: block; min-inline-size: 0; max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }
 .repair-page button { justify-self: start; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 
 /* Keep navigation and long archive content inside narrow viewports. */

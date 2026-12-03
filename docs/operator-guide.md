@@ -347,6 +347,7 @@ of an older normalized baseline, not ordinary acquisition.
 | WAV | RIFF, RF64/BW64 PCM, IEEE float, MPEG Layer III, G.711, GSM WAV49, 64 kbit/s G.722 and IMA/MS ADPCM; Wave64 PCM and float |
 | Raw AAC | ADTS frames, including bounded ID3 prefix and metadata; single-program/single-layer LOAS/LATM AAC with supported version-0 configuration |
 | Raw AMR / AMR-WB | Single-channel file storage frames, including ordinary speech modes |
+| AC-3 / E-AC-3 | Protected retention only: raw AC-3 and independent-substream E-AC-3 with complete frame extents and CRCs; ordinary self-contained AC-3 in MP4 and Matroska with consistent codec configuration and sample/frame structure |
 | AIFF / AIFC | Bounded PCM, float and companded audio representations |
 | CAF | Bounded constant-packet PCM, float, companded audio and IMA4 ADPCM with complete packet extents; ALAC with consistent magic cookie and complete variable-packet accounting; mono/stereo Opus with fixed packet duration and checked packet table |
 | AU | Fixed-width PCM, float and G.711 |
@@ -363,7 +364,9 @@ structure is qualified but decoding is unsuccessful or indeterminate, or
 metadata cannot be safely exposed, the original is retained once under `.podcairn-private/owned-<id>`;
 its catalogue identity, digest, verification, exact repair and approved deletion
 remain available. Management displays the initial qualification reason, without
-source values. Protected files are not advertised by private RSS and must
+source values. AC-3-family auxiliary and skip data are not yet qualified for
+consumer disclosure; even decodable originals remain protected rather than
+being discarded or transcoded. Protected files are not advertised by private RSS and must
 not be visible to read-only media consumers. Local reconciliation requalifies
 protected originals against the current metadata context, including paused and
 retired subscriptions without network requests. Eligible originals are published

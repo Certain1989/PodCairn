@@ -509,6 +509,13 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 			return e
 		}
 		p.alacMaxBytes = uint32(maxBytes)
+	case "A_AC3":
+		if p.webm || len(config) != 0 || rate != math.Trunc(rate) || declaredRate != rate || outputRate != 0 && outputRate != rate || ch > 6 {
+			return errMediaCodec
+		}
+		if !p.p.meta.retentionOnly {
+			return errMediaMetadata
+		}
 	case "A_WAVPACK4":
 		if p.webm || len(config) != 2 || ch > 2 || depth != 16 || rate != math.Trunc(rate) || declaredRate != rate || outputRate != 0 && outputRate != rate {
 			return errMediaCodec
@@ -679,6 +686,11 @@ func (p *ebmlInspector) block(e ebmlElement, clock uint64) error {
 		case "A_VORBIS":
 			if _, ok := p.vorbis.packetSamples(packet); !ok {
 				return errMediaHeld
+			}
+		case "A_AC3":
+			f, ok := checkAC3Frame(packet)
+			if !ok || f.enhanced || f.rate != p.audioRate || f.channels != p.audioChannels {
+				return errMediaCodec
 			}
 		case "A_WAVPACK4":
 			if e := p.wavPackPacket(packet); e != nil {

@@ -43,6 +43,7 @@ COST = {
     "TestOriginalPublicationVariants": 175,
     "TestAdditionalPublicationVariants": 70,
     "TestVariablePacketPublicationVariants": 50,
+    "TestConfinedDecoderAC3Retention": 50,
     "TestAcquisitionPublicationRestarts": 150,
     "TestUpstreamPreviewInterruption": 135,
     "TestCorruptCodecConfigurationNative": 115,

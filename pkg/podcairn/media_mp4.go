@@ -59,6 +59,7 @@ type mp4Track struct {
 	amrModes         uint16
 	mpegObject       byte
 	mpegChannels     int
+	ac3              ac3Frame
 }
 type mp4Map struct{ first, count uint32 }
 type mp4Time struct{ count, delta uint32 }
@@ -680,7 +681,7 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 	if a.kind == "ipcm" || a.kind == "sowt" || a.kind == "twos" {
 		return p.pcmSampleEntry(a, t)
 	}
-	if a.kind != "mp4a" && a.kind != "alac" && a.kind != "samr" && a.kind != "sawb" && a.kind != "Opus" && a.kind != "fLaC" || len(d) < 28 || !mp4Zero(d[8:16]) || binary.BigEndian.Uint16(d[16:]) == 0 || binary.BigEndian.Uint16(d[16:]) > 8 || !mp4Zero(d[20:24]) || mp4U32(d[24:]) == 0 {
+	if a.kind != "mp4a" && a.kind != "alac" && a.kind != "samr" && a.kind != "sawb" && a.kind != "Opus" && a.kind != "fLaC" && a.kind != "ac-3" || len(d) < 28 || !mp4Zero(d[8:16]) || binary.BigEndian.Uint16(d[16:]) == 0 || binary.BigEndian.Uint16(d[16:]) > 8 || !mp4Zero(d[20:24]) || mp4U32(d[24:]) == 0 {
 		return errMediaHeld
 	}
 	entryChannels := uint32(binary.BigEndian.Uint16(d[16:]))
@@ -773,6 +774,15 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 				return errMediaCodec
 			}
 			t.codec, t.frameLimit = "opus", 5760
+		case "dac3":
+			cfg, ok := parseDAC3(c.data)
+			if a.kind != "ac-3" || !ok || p.fragmented || uint32(cfg.rate) != t.scale || entryRate>>16 != t.scale || uint32(cfg.channels) != entryChannels || entryDepth != 16 {
+				return errMediaCodec
+			}
+			if !p.meta.meta.retentionOnly {
+				return errMediaMetadata
+			}
+			t.codec, t.ac3, t.frameLimit, t.frameBytes = "ac3", cfg, 1536, 3840
 		case "dfLa":
 			// Only the bounded STREAMINFO block is currently ordinary;
 			// additional FLAC metadata needs its own disclosure proof.
@@ -1308,7 +1318,10 @@ func (p *mp4Inspector) timeline(t *mp4Track) bool {
 			return false
 		}
 	}
-	return total == t.presentation
+	// AC-3 encoders can round the final edit and track presentation
+	// differently by a single movie tick; all edits and frame extents
+	// must still fit their independently checked durations.
+	return total == t.presentation || t.codec == "ac3" && mp4WithinTick(total, t.presentation)
 }
 func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 	var audio, chap *mp4Track
@@ -1381,6 +1394,11 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 			if t.frameLimit != 0 && v.delta > t.frameLimit || t.amrFrames > 0 && v.delta != t.frameLimit {
 				return errMediaHeld
 			}
+			// The muxer may trim only the final AC-3 sample's clock;
+			// the whole encoded frame must still be present and checked.
+			if t.codec == "ac3" && v.delta != 1536 && (v.count != 1 || count+1 != uint64(t.count)) {
+				return errMediaHeld
+			}
 			count += uint64(v.count)
 			if count > uint64(t.count) || uint64(v.count)*uint64(v.delta) > ^uint64(0)-duration {
 				return errMediaHeld
@@ -1431,6 +1449,11 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 				}
 				if t.amrFrames > 0 {
 					if e := t.inspectAMRAt(f, int64(end), size); e != nil {
+						return e
+					}
+				}
+				if t.codec == "ac3" {
+					if e := t.inspectAC3At(f, int64(end), size); e != nil {
 						return e
 					}
 				}

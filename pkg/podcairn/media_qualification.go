@@ -47,6 +47,8 @@ const (
 	mediaSpeex    mediaFamily = "speex"
 	mediaWAV      mediaFamily = "wav"
 	mediaAAC      mediaFamily = "aac"
+	mediaAC3      mediaFamily = "ac3"
+	mediaEAC3     mediaFamily = "eac3"
 	mediaAMR      mediaFamily = "amr"
 	mediaAMRWB    mediaFamily = "amr-wb"
 	mediaAIFF     mediaFamily = "aiff"
@@ -115,6 +117,10 @@ func declaredMediaType(h http.Header) (mediaFamily, error) {
 		return mediaWAV, nil
 	case "audio/aac", "audio/aacp", "audio/x-aac", "audio/mp4a-latm":
 		return mediaAAC, nil
+	case "audio/ac3", "audio/x-ac3":
+		return mediaAC3, nil
+	case "audio/eac3", "audio/x-eac3":
+		return mediaEAC3, nil
 	case "audio/amr", "audio/x-amr":
 		return mediaAMR, nil
 	case "audio/amr-wb", "audio/x-amr-wb":
@@ -183,6 +189,10 @@ func mediaForFormat(format string) qualifiedMedia {
 		return qualifiedMedia{family: mediaWAV, extension: "." + format, format: format, tagStatus: "passthrough"}
 	case "aac", "loas":
 		return qualifiedMedia{family: mediaAAC, extension: "." + format, format: format, tagStatus: "passthrough"}
+	case "ac3":
+		return qualifiedMedia{family: mediaAC3, extension: ".ac3", format: format, tagStatus: "passthrough"}
+	case "eac3":
+		return qualifiedMedia{family: mediaEAC3, extension: ".eac3", format: format, tagStatus: "passthrough"}
 	case "amr":
 		return qualifiedMedia{family: mediaAMR, extension: ".amr", format: format, tagStatus: "passthrough"}
 	case "awb":
@@ -261,6 +271,25 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 			return qualifiedMedia{}, errMediaType
 		}
 		if e := inspectAMR(ctx, src, size, wide); e != nil {
+			return qualifiedMedia{}, e
+		}
+	case n >= 7 && h[0] == 0x0b && h[1] == 0x77:
+		frame, ok := parseAC3Frame(h[:])
+		if !ok {
+			return q, errMediaCodec
+		}
+		format := "ac3"
+		if frame.enhanced {
+			format = "eac3"
+		}
+		q = mediaForFormat(format)
+		if !compatibleDeclaration(declared, q.family) {
+			return qualifiedMedia{}, errMediaType
+		}
+		if !j.meta.retentionOnly {
+			return qualifiedMedia{}, errMediaMetadata
+		}
+		if e := inspectRawAC3(ctx, src, size, frame.enhanced); e != nil {
 			return qualifiedMedia{}, e
 		}
 	case n >= 4 && string(h[:4]) == ".snd":
