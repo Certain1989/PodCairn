@@ -16,11 +16,23 @@ printf '%s  %s\n' 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde24
 printf '%s  %s\n' 8c0bf6017492434e11766c6cc841b30e4a6b31e896eaf813de0acd05757fd50e "$signature" | sha256sum -c -
 printf '%s  %s\n' 397b3becedcd5a98769967ff1ff8501ddc89f8368b8f766e4701377d7dbaabe5 "$key" | sha256sum -c -
 mkdir -m 700 "$out/keyring"
-trap 'rm -rf "$out/keyring"' EXIT
+cleanup_keyring() {
+    # Stop only this build's private GPG agents before removing their sockets.
+    # BusyBox rm can otherwise race an agent unlinking its own socket.
+    if [ -d "$out/keyring" ]; then
+        gpgconf --homedir "$out/keyring" --kill all >/dev/null 2>&1 || :
+        rm -rf -- "$out/keyring" 2>/dev/null || rm -rf -- "$out/keyring"
+    fi
+    test ! -e "$out/keyring"
+}
+trap 'status=$?; cleanup_keyring || status=1; exit "$status"' EXIT
 # Trust the pinned upstream fingerprint, not ambient GPG configuration.
 gpg --homedir "$out/keyring" --batch --import "$key" > /dev/null 2>&1
 gpg --homedir "$out/keyring" --batch --status-fd 1 --verify "$signature" "$source" > "$out/signature-status" 2>/dev/null
 awk -v fp="$fingerprint" '$1=="[GNUPG:]" && $2=="VALIDSIG" { if ($3==fp) good++; else bad++ } END { exit !(good==1 && !bad) }' "$out/signature-status"
+# The keyring is no longer needed; do not retain agents through compilation.
+cleanup_keyring
+trap - EXIT
 # Exact upstream archive, verified before extraction; no network during build.
 mkdir "$out/source" "$out/build" "$out/notices" "$out/corresponding-source"
 tar -xJf "$source" -C "$out/source" --no-same-owner

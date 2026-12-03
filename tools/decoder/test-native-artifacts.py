@@ -67,6 +67,24 @@ class StaticExecutable(unittest.TestCase):
             verify.static_elf(pie(62, ((0, 0), (0x6ffffffb, 0x08000000))), "amd64")
 
 
+class LinkInventory(unittest.TestCase):
+    def test_many_objects_do_not_hide_runtime_archives(self):
+        lines = [f"LOAD fftools/synthetic-{i}.o" for i in range(500)]
+        lines += ["LOAD /synthetic/path/libc.a", "LOAD /synthetic/path/crtbeginS.o",
+                  " /synthetic/path/libgcc.a(synthetic.o)"]
+        self.assertEqual(verify.link_inventory("\n".join(lines)), {
+            "loaded-archives": {"libc.a"}, "referenced-archives": {"libgcc.a"},
+            "startup-objects": {"crtbeginS.o"}})
+
+    def test_unavailable_inventory_does_not_fail_runtime_gate(self):
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            verify.report_link_inventory("\n".join(f"LOAD libsynthetic{i}.a" for i in range(100)))
+        self.assertNotIn("libsynthetic", out.getvalue())
+        self.assertEqual(out.getvalue().count("unavailable or over diagnostic limit"), 3)
+
+
 class NativeExport(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

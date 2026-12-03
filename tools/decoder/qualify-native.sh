@@ -43,32 +43,6 @@ common=(--builder "$name" --platform "linux/$arch" --progress=plain)
 build() { env -i PATH="$PATH" HOME="$HOME" BUILDX_GIT_CHECK_DIRTY=1 docker buildx build "${common[@]}" "$@"; }
 build --provenance=false --target decoder-artifacts --output "type=local,dest=$work/export" . 2>&1 | tee "$work/export-build.log"
 python3 -B tools/decoder/verify-artifacts.py "$work/export" "$arch"
-# Report bounded link evidence before the runtime gate, without publishing any
-# binaries, raw linker paths or logs. Archive extraction and LOAD entries are
-# conservative input evidence, not proof of each member's retained sections.
-python3 - "$work/export/corresponding-source/ffmpeg-link.map" <<'PYLINK'
-import re, sys
-from pathlib import Path
-lines = Path(sys.argv[1]).read_text().splitlines()
-loads = {Path(line[5:].strip()).name for line in lines if line.startswith("LOAD ")}
-selected = set()
-in_archive_list = False
-for line in lines:
-    if line == "Archive member included to satisfy reference by file (symbol)":
-        in_archive_list = True
-        continue
-    if not in_archive_list:
-        continue
-    if line.startswith(("Allocating common symbols", "As-needed library", "Discarded input sections", "Memory Configuration", "Linker script and memory map")):
-        break
-    match = re.match(r"^([^\s(]+\.a)\(", line)
-    if match:
-        selected.add(Path(match.group(1)).name)
-for label, names in (("link-input-basenames", loads), ("link-selected-archive-basenames", selected)):
-    if not names or len(names) > 256 or not all(re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", name) for name in names):
-        raise SystemExit("unexpected linker input inventory")
-    print(label + ":", " ".join(sorted(names)))
-PYLINK
 fingerprint=$(awk '$1 ~ /^#[0-9]+$/ && $3 == "PODCAIRN_BUILDER_FINGERPRINT" && NF == 5 {print $4 " " $5}' "$work/export-build.log" | sort -u)
 case "$arch" in
     amd64) [[ "$fingerprint" =~ ^x86_64\ [a-f0-9]{64}$ ]];;

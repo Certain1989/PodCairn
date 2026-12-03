@@ -128,7 +128,7 @@ jobs:
   # A slow test-only package mirror must not prevent source security evidence.
   source-security:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -177,6 +177,15 @@ jobs:
           # Exact static amd64/arm64 builds and binary scans are qualified by
           # the candidate and native image jobs; do not rebuild host copies.
           git diff --exit-code
+      - name: Verify pinned native runtime source availability
+        if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          python3 -B tools/decoder/test-native-source.py
+          work=$(mktemp -d "$RUNNER_TEMP/native-source.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          python3 -B tools/decoder/native-source.py "$work/material"
 
   # Same-run/attempt only; no persistent executable cache or privileged consumer.
   race-compile:

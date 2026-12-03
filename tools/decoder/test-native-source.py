@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Offline source acquisition controls, with synthetic archive and recipe bytes."""
+import hashlib
+import importlib.util
+import io
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+
+spec = importlib.util.spec_from_file_location('native_source', Path(__file__).with_name('native-source.py'))
+source = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(source)
+
+
+class SourceCollection(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.dest = self.root / 'verified'
+        self.data = {}
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode='w:gz') as archive:
+            value = b'synthetic copyright notice\n'
+            info = tarfile.TarInfo('synthetic-1/COPYRIGHT')
+            info.size = len(value)
+            archive.addfile(info, io.BytesIO(value))
+        self.data['synthetic.tar.gz'] = stream.getvalue()
+        self.data['change.patch'] = b'synthetic patch\n'
+        self.recipe = self.make_recipe()
+        self.data['APKBUILD'] = self.recipe
+        self.component = dict(version='1-r0', commit='a' * 40, recipe_sha256=hashlib.sha256(self.recipe).hexdigest(),
+                              archive='synthetic.tar.gz', url='https://example.invalid/synthetic.tar.gz',
+                              root='synthetic-1', notices=('COPYRIGHT',), entries=2)
+
+    def make_recipe(self):
+        return ('sha512sums="\n' + '\n'.join(hashlib.sha512(data).hexdigest() + '  ' + name
+                                            for name, data in self.data.items()) + '\n"\n').encode()
+
+    def download(self, url, dest, algorithm, expected, limit):
+        value = self.data[url.rsplit('/', 1)[-1]]
+        source.require(0 < len(value) <= limit and hashlib.new(algorithm, value).hexdigest() == expected,
+                       'synthetic hash mismatch')
+        dest.write_bytes(value)
+        return len(value)
+
+    def collect(self):
+        source.collect(self.dest, download=self.download, components={'synthetic': self.component})
+
+    def test_actual_lock_versions_and_mismatch(self):
+        source.check_lock()
+        changed = self.root / "lock"
+        changed.write_text(source.LOCK.read_text().replace("musl-dev 1.2.6-r3", "musl-dev 1.2.6-r4"))
+        with self.assertRaisesRegex(ValueError, 'version differs'):
+            source.check_lock(changed)
+
+    def test_exact_collection(self):
+        self.collect()
+        self.assertEqual((self.dest / 'synthetic/change.patch').read_bytes(), self.data['change.patch'])
+        self.assertEqual((self.dest / 'synthetic/notices/COPYRIGHT').read_bytes(), b'synthetic copyright notice\n')
+        self.assertTrue((self.dest / 'source-inventory.json').is_file())
+
+    def test_wrong_recipe_and_cleanup(self):
+        self.data['APKBUILD'] += b'changed'
+        with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+            self.collect()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_wrong_patch_and_cleanup(self):
+        self.data['change.patch'] += b'changed'
+        with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+            self.collect()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_wrong_notice_and_cleanup(self):
+        self.component['notices'] = ('ABSENT',)
+        with self.assertRaisesRegex(ValueError, 'missing upstream notice'):
+            self.collect()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_existing_destination_untouched(self):
+        self.dest.mkdir()
+        with self.assertRaisesRegex(ValueError, 'destination must be new'):
+            self.collect()
+        self.assertTrue(self.dest.is_dir())
+
+    def test_recipe_path_traversal_refused(self):
+        recipe = self.recipe.replace(b'change.patch', b'../change.patch')
+        component = dict(self.component, recipe_sha256=hashlib.sha256(recipe).hexdigest())
+        with self.assertRaisesRegex(ValueError, 'invalid recipe checksum entry'):
+            source.manifest(recipe, component)
+
+    def test_incomplete_recipe_refused(self):
+        component = dict(self.component, entries=3)
+        with self.assertRaisesRegex(ValueError, 'incomplete recipe'):
+            source.manifest(self.recipe, component)
+
+
+if __name__ == '__main__':
+    unittest.main()

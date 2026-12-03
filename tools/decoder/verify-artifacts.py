@@ -82,6 +82,30 @@ def static_elf(data, arch):
             and entries.get(30, 0) & ~0xA == 0, "invalid static PIE flags or termination")
 
 
+def link_inventory(text):
+    """Diagnostic-only conservative archive references, never raw linker paths."""
+    loaded, referenced, startup = set(), set(), set()
+    for line in text.splitlines():
+        if line.startswith("LOAD "):
+            name = Path(line[5:].strip()).name
+            if re.fullmatch(r"[A-Za-z0-9._+-]{1,120}\.a", name):
+                loaded.add(name)
+            elif re.fullmatch(r"[A-Za-z0-9._+-]*crt[A-Za-z0-9._+-]{0,80}\.o", name):
+                startup.add(name)
+        # References in GNU ld maps include archive extraction and discarded
+        # input sections. Do not equate references with retained object code.
+        referenced.update(re.findall(r"(?<![A-Za-z0-9._+-])([A-Za-z0-9._+-]{1,120}\.a)\(", line))
+    return {"loaded-archives": loaded, "referenced-archives": referenced, "startup-objects": startup}
+
+
+def report_link_inventory(text):
+    for label, names in link_inventory(text).items():
+        if not names or len(names) > 64:
+            print("link-" + label + ": unavailable or over diagnostic limit")
+        else:
+            print("link-" + label + ":", " ".join(sorted(names)))
+
+
 def verify(directory, arch, source=ROOT):
     require(arch in ARCHES and directory.is_dir() and not directory.is_symlink(), "invalid native export")
     expected = {"podcairn-ffmpeg", "sandbox-test", "descriptor-test"}
@@ -150,5 +174,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         verify(args.directory, args.architecture)
+        # Diagnostic availability is not native execution admission. The
+        # separate redistribution gate still needs complete component evidence.
+        report_link_inventory(regular(args.directory / "corresponding-source/ffmpeg-link.map").decode("utf-8", errors="replace"))
     except (OSError, ValueError, UnicodeError, struct.error) as error:
         raise SystemExit(f"native artifact verification failed: {error}") from None

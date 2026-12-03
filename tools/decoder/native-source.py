@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Collect exact Alpine native runtime source recipes and notices without executing them."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import tarfile
+import tempfile
+import urllib.request
+from urllib.parse import urlsplit
+
+# Origins and revisions from the locked, signed native APKs. Hash the recipe
+# itself before trusting its sha512sums, not the current aports branch.
+COMPONENTS = {
+    "musl": {
+        "version": "1.2.6-r3", "commit": "8f79d39391b46d6dbf1800fb68b8212a21d5ee2e",
+        "recipe_sha256": "22c5adb3f3b68ab84e5ff7d20df68447063d1ecb5c7b39afd5a04a1dfd444a35",
+        "archive": "musl-1.2.6.tar.gz", "url": "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
+        "root": "musl-1.2.6", "notices": ("COPYRIGHT",), "entries": 12,
+    },
+    "gcc": {
+        "version": "15.2.0-r5", "commit": "423a8ad043d07f2c7546c8ec3e2b0384cda360ae",
+        "recipe_sha256": "71d831dbef88c2b0ff7b36b7422e878a07751419583a44b06cda2e561cdb82d4",
+        "archive": "gcc-15.2.0.tar.xz", "url": "https://gcc.gnu.org/pub/gcc/releases/gcc-15.2.0/gcc-15.2.0.tar.xz",
+        "root": "gcc-15.2.0", "notices": ("COPYING", "COPYING3", "COPYING.LIB", "COPYING3.LIB", "COPYING.RUNTIME"),
+        "entries": 45,
+    },
+}
+RECIPE_LIMIT = 128 * 1024
+PATCH_LIMIT = 4 * 1024 * 1024
+ARCHIVE_LIMIT = 256 * 1024 * 1024
+NOTICE_LIMIT = 128 * 1024
+TOTAL_LIMIT = 320 * 1024 * 1024
+LOCK = Path(__file__).with_name("apks.lock")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def fetch(url, dest, algorithm, expected, limit):
+    # Fixed public URLs only; no tokens, shell, local paths or publisher input.
+    require(urlsplit(url).scheme == "https", "non-HTTPS source")
+    digest = hashlib.new(algorithm)
+    size = 0
+    request = urllib.request.Request(url, headers={"User-Agent": "PodCairn-source-collector/1"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        require(urlsplit(response.geturl()).scheme == "https", "non-HTTPS source redirect")
+        with dest.open("xb") as output:
+            while block := response.read(256 * 1024):
+                size += len(block)
+                require(size <= limit, "source download exceeds limit")
+                digest.update(block)
+                output.write(block)
+    require(size > 0 and digest.hexdigest() == expected, "source hash mismatch")
+    return size
+
+
+def manifest(recipe, component):
+    require(hashlib.sha256(recipe).hexdigest() == component["recipe_sha256"], "recipe hash mismatch")
+    text = recipe.decode("utf-8")
+    matches = re.findall(r'^sha512sums="\n([\s\S]*?)\n"$', text, re.M)
+    require(len(matches) == 1, "unexpected recipe checksum manifest")
+    result = {}
+    for line in matches[0].splitlines():
+        match = re.fullmatch(r"([0-9a-f]{128})[ \t]+([A-Za-z0-9][A-Za-z0-9._+-]{0,159})", line)
+        require(match is not None, "invalid recipe checksum entry")
+        digest, name = match.groups()
+        require(name not in result and name != "APKBUILD", "duplicate or reserved recipe filename")
+        result[name] = digest
+    require(len(result) == component["entries"] and component["archive"] in result,
+            "incomplete recipe checksum manifest")
+    return result
+
+
+def notices(archive_path, destination, component):
+    # Do not extract an entire upstream tar or follow any archive links.
+    wanted = {component["root"] + "/" + name: name for name in component["notices"]}
+    found = set()
+    destination.mkdir()
+    with tarfile.open(archive_path, mode="r|*") as archive:
+        for member in archive:
+            if member.name not in wanted:
+                continue
+            name = wanted[member.name]
+            require(name not in found and member.isfile() and 0 < member.size <= NOTICE_LIMIT,
+                    "invalid upstream notice")
+            value = archive.extractfile(member).read(NOTICE_LIMIT + 1)
+            require(len(value) == member.size, "truncated upstream notice")
+            (destination / name).write_bytes(value)
+            found.add(name)
+            if found == set(component["notices"]):
+                break
+    require(found == set(component["notices"]), "missing upstream notice")
+
+
+def check_lock(path=LOCK):
+    packages = {}
+    for line in path.read_text().splitlines():
+        arch, digest, name, version = line.split()
+        require((arch, name) not in packages, "duplicate locked native package")
+        packages[arch, name] = version
+    for arch in ("x86_64", "aarch64"):
+        for origin, names in (("musl", ("musl", "musl-dev")), ("gcc", ("gcc", "libgcc-static"))):
+            for name in names:
+                require(packages.get((arch, name)) == COMPONENTS[origin]["version"],
+                        "native source recipe version differs from package lock")
+
+
+def collect(destination, download=fetch, components=COMPONENTS):
+    require(not destination.exists() and not destination.is_symlink() and destination.parent.is_dir(),
+            "source destination must be new")
+    staging = Path(tempfile.mkdtemp(prefix="native-source-", dir=destination.parent))
+    receipt = {}
+    total = 0
+    try:
+        for name, component in components.items():
+            print(f"Collecting pinned {name} {component['version']}", flush=True)
+            directory = staging / name
+            directory.mkdir()
+            base = f"https://raw.githubusercontent.com/alpinelinux/aports/{component['commit']}/main/{name}/"
+            total += download(base + "APKBUILD", directory / "APKBUILD", "sha256", component["recipe_sha256"], RECIPE_LIMIT)
+            checksums = manifest((directory / "APKBUILD").read_bytes(), component)
+            for filename, digest in checksums.items():
+                print(f"Checking {name}/{filename}", flush=True)
+                upstream = filename == component["archive"]
+                total += download(component["url"] if upstream else base + filename, directory / filename,
+                                  "sha512", digest, ARCHIVE_LIMIT if upstream else PATCH_LIMIT)
+                require(total <= TOTAL_LIMIT, "combined source size exceeds limit")
+            notices(directory / component["archive"], directory / "notices", component)
+            receipt[name] = {"version": component["version"], "aports_commit": component["commit"],
+                             "recipe_sha256": component["recipe_sha256"], "source_sha512": checksums,
+                             "notice_sha256": {notice: hashlib.sha256((directory / "notices" / notice).read_bytes()).hexdigest()
+                                               for notice in component["notices"]}}
+        inventory = (json.dumps(receipt, sort_keys=True, indent=2) + "\n").encode()
+        (staging / "source-inventory.json").write_bytes(inventory)
+        staging.rename(destination)
+        print("Native source inventory sha256=" + hashlib.sha256(inventory).hexdigest())
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+    print("Verified native source recipes, upstream archives, downstream source files and selected licence notices")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("destination", type=Path)
+    args = parser.parse_args()
+    try:
+        check_lock()
+        collect(args.destination)
+    except (OSError, ValueError, UnicodeError, tarfile.TarError):
+        raise SystemExit("Native source collection failed; no source inventory admitted") from None
