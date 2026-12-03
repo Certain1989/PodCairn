@@ -26,9 +26,13 @@ LIMITS = {'native-runtime-source.tar': native.source.TOTAL_LIMIT + 1024 * 1024,
           **{f'ffmpeg-{arch}-source.tar.gz': native.handoff.MAX_SOURCE for arch in native.handoff.ARCHES}}
 
 
+class SourceVerificationError(ValueError):
+    """Fixed, nonsecret diagnostic authored by this verification script."""
+
+
 def require(ok, message):
     if not ok:
-        raise ValueError(message)
+        raise SourceVerificationError(message)
 
 
 def digest(path, cap):
@@ -62,7 +66,7 @@ def bind(work, revision, run, attempt, index, archive):
     print('Both decoder digests bound to exact corresponding-source release assets')
 
 
-class SourceArtifactPending(ValueError):
+class SourceArtifactPending(SourceVerificationError):
     """An expected upload is not yet visible in the service inventory."""
 
 
@@ -72,8 +76,13 @@ def check_ci_retention(payload, revision, run, attempt, arches, now, artifact_id
     require(artifact_id is None or len(arches) == 1 and re.fullmatch(r'[1-9][0-9]*', artifact_id),
             'invalid source upload ID')
     records = payload['artifacts']
-    require(type(records) is list and payload['total_count'] == len(records) <= 100,
-            'incomplete CI artifact inventory')
+    total = payload['total_count']
+    require(type(records) is list and type(total) is int and 0 <= total <= 100
+            and len(records) <= 100, 'invalid CI artifact inventory')
+    # Concurrent producers may finish uploads between the service's count and
+    # list queries. Admission still requires a complete, coherent snapshot.
+    # Validate any present expected records before retrying an incomplete list.
+    incomplete = total != len(records)
     names = {f'native-source-{revision}-{attempt}',
              *(f'native-ffmpeg-source-{arch}-{revision}-{attempt}' for arch in arches)}
     missing = False
@@ -95,6 +104,8 @@ def check_ci_retention(payload, revision, run, attempt, arches, now, artifact_id
         # Seven-day binary retention plus an hour for the bounded remaining
         # job. Verify actual service metadata rather than requested retention.
         require(expires >= now + dt.timedelta(days=7, hours=1), 'CI source expires before binary retention')
+    if incomplete:
+        raise SourceArtifactPending('incomplete CI artifact inventory')
     if missing:
         raise SourceArtifactPending('missing CI corresponding source')
     print('Corresponding source artifacts exist and outlive seven-day CI binaries')
@@ -102,7 +113,8 @@ def check_ci_retention(payload, revision, run, attempt, arches, now, artifact_id
 
 def await_ci_retention(fetch, revision, run, attempt, arches, artifact_id=None, sleep=time.sleep):
     # Immediately after a successful upload, the artifact inventory may lag.
-    # Retry only absence, never an identity, expiry, digest or API failure.
+    # Retry only absence or a bounded inconsistent inventory, never an
+    # identity, expiry, digest or API failure.
     for i in range(6):
         try:
             check_ci_retention(fetch(), revision, run, attempt, arches,
@@ -188,5 +200,9 @@ if __name__ == '__main__':
             public_sources(tag, Path(directory))
         else:
             raise ValueError('invalid source release operation')
+    except SourceVerificationError as error:
+        # Only messages authored by our own require()/pending checks. Do not
+        # echo third-party exceptions, HTTP bodies, environment or locators.
+        raise SystemExit('Release source verification failed: ' + str(error)) from None
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as error:
         raise SystemExit('Release source verification failed (' + type(error).__name__ + ')') from None

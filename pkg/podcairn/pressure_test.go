@@ -3,6 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"image"
 	"image/png"
@@ -22,64 +23,84 @@ import (
 	"time"
 )
 
-func seedNearCapArchive(t *testing.T, root, slug string, paused bool) []byte {
-	t.Helper()
-	dir := PodcastDir(root, slug)
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveMeta(dir, &PodcastMeta{FeedURL: "https://example.com/feed", Title: "Archive", Author: "Author", Paused: paused}); err != nil {
-		t.Fatal(err)
-	}
-	idx := &EpisodeIndex{}
-	for i := range 240 {
-		idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: fmt.Sprintf("row-%d", i), Title: "Recording", Description: strings.Repeat("d", 32<<10)})
-	}
-	data, err := encodeLegacyIndex(idx)
-	if err != nil || len(data) < maxLegacyJSON*9/10 {
-		t.Fatal("near-limit fixture invalid", err)
-	}
-	if err := SaveIndex(dir, idx); err != nil {
-		t.Fatal(err)
-	}
-	return data
-}
-
-// This exercises real decoding/rendering, polling, large image decoding and
-// both expensive password slots in one process, not just a blocked page gate.
-func TestCombinedLegacyPressure(t *testing.T) {
-	app, root := testApp(t)
-	pollBytes := seedNearCapArchive(t, root, "poll", false)
-	viewBytes := seedNearCapArchive(t, root, "view", true)
-	var picture bytes.Buffer
-	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 4000, 4000))); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(PodcastDir(root, "view"), coverFilename), picture.Bytes(), 0600); err != nil {
-		t.Fatal(err)
-	}
+// Use actual accepted publisher snapshots and retained artwork, rather than
+// the obsolete filesystem index. Large descriptions put real pressure on
+// catalogue evidence and page rendering while a checked feed request is live.
+func TestCombinedNativePressure(t *testing.T) {
+	r, _, media := syntheticArchive(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	var feed strings.Builder
+	feed.WriteString(`<rss><channel><title>Synthetic archive</title><image><url>https://example.com/art.png</url></image>`)
+	for i := range 240 {
+		fmt.Fprintf(&feed, `<item><guid>row-%d</guid><title>Recording %d</title><description>%s</description><enclosure url="https://example.com/audio/%d" type="audio/mpeg"/></item>`, i, i, strings.Repeat("d", 32<<10), i)
+	}
+	feed.WriteString(`</channel></rss>`)
+	var picture bytes.Buffer
+	catMust(t, png.Encode(&picture, image.NewGray(image.Rect(0, 0, 4000, 4000))))
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/art.png" {
+			return syntheticResponse(req, picture.Bytes(), "image/png"), nil
+		}
+		return syntheticResponse(req, []byte(feed.String()), "application/rss+xml"), nil
+	})
+	pollID, e := createCatalogueSubscription(ctx, r, client, "https://example.com/feed")
+	catMust(t, e)
+	viewID, e := createCatalogueSubscription(ctx, r, client, "https://example.com/view")
+	catMust(t, e)
+	done, e := acquireCatalogueCover(ctx, r, client, viewID, newPassBudget(media))
+	catMust(t, e)
+	if !done {
+		t.Fatal("cover not acquired")
+	}
+	folder, e := catalogueFolder(ctx, r.catalogue, viewID)
+	catMust(t, e)
+	coverPath := filepath.Join(media, folder, coverFilename)
+	cover, e := os.ReadFile(coverPath)
+	catMust(t, e)
+	catMust(t, editCatalogueMeta(ctx, r, viewID, func(m *PodcastMeta) bool { m.Paused = true; return true }))
+	snapshot := func() string {
+		t.Helper()
+		var state strings.Builder
+		catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
+			rows, e := c.QueryContext(ctx, `SELECT podcast_id,episode_id,ordinal,phase,coalesce(title,''),coalesce(description,'') FROM episodes ORDER BY podcast_id,ordinal`)
+			if e != nil {
+				return e
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id, ep, phase, title, description string
+				var ordinal int
+				if e = rows.Scan(&id, &ep, &ordinal, &phase, &title, &description); e != nil {
+					return e
+				}
+				fmt.Fprintf(&state, "%s %s %d %s %s %s\n", id, ep, ordinal, phase, title, catalogueDigest([]byte(description)))
+			}
+			return rows.Err()
+		}))
+		return state.String()
+	}
+	before := snapshot()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/feed" {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/feed" {
 			t.Error("unexpected synthetic fetch")
-			http.NotFound(w, r)
+			http.NotFound(w, req)
 			return
 		}
 		close(entered)
 		select {
 		case <-release:
-		case <-r.Context().Done():
+		case <-req.Context().Done():
 			return
 		}
-		_, _ = io.WriteString(w, `<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Archive</title><itunes:author>Author</itunes:author></channel></rss>`)
+		_, _ = io.WriteString(w, feed.String())
 	}))
 	defer srv.Close()
 	defer unblock()
-	app.Client = fixtureCheckedClient(ctx, srv)
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: fixtureCheckedClient(ctx, srv), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
@@ -87,20 +108,27 @@ func TestCombinedLegacyPressure(t *testing.T) {
 		t.Fatal("auth warmup failed")
 	}
 	pollDone := make(chan struct{})
-	go func() { defer close(pollDone); app.scheduler.poll() }()
+	go func() {
+		defer close(pollDone)
+		p := app.scheduler.startPollV2()
+		if p != nil {
+			for !app.scheduler.stepPollV2(p) {
+			}
+		}
+	}()
+	defer func() { unblock(); cancel(); <-pollDone }()
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("poll not active")
 	}
-	// Distinct rejected credentials cannot hit the positive digest cache.
 	var wg sync.WaitGroup
 	for i := range 2 {
 		wg.Go(func() {
-			r := protectedRequest("GET", "/healthz", nil)
-			r.SetBasicAuth("test", fmt.Sprintf("synthetic-wrong-password-%d", i))
-			r.Header.Set("X-Forwarded-For", fmt.Sprintf("192.0.2.%d", 10+i))
-			if w := request(h, r); w.Code != 401 {
+			req := protectedRequest("GET", "/healthz", nil)
+			req.SetBasicAuth("test", fmt.Sprintf("synthetic-wrong-password-%d", i))
+			req.Header.Set("X-Forwarded-For", fmt.Sprintf("192.0.2.%d", 10+i))
+			if w := request(h, req); w.Code != 401 {
 				t.Errorf("rejected auth status %d", w.Code)
 			}
 		})
@@ -113,33 +141,50 @@ func TestCombinedLegacyPressure(t *testing.T) {
 		t.Fatal("both hash slots were not occupied")
 	}
 	wg.Go(func() {
-		w := request(h, protectedRequest("GET", "/podcasts/"+publicID("view"), nil))
-		if w.Code != 200 || !strings.Contains(w.Body.String(), "Recording") {
-			t.Errorf("real index view failed: %d", w.Code)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			w := request(h, protectedRequest("GET", "/podcasts/"+publicID(viewID), nil))
+			if w.Code == 200 && strings.Contains(w.Body.String(), "Recording") {
+				return
+			}
+			// Catalogue admission can refuse a contended read; never accept
+			// a partial success or an indefinite retry as qualification.
+			if w.Code != 503 || time.Now().After(deadline) {
+				t.Errorf("real catalogue view failed: %d", w.Code)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 	})
 	wg.Go(func() {
-		w := request(h, protectedRequest("GET", "/podcasts/"+publicID("view")+"/cover.jpg", nil))
-		if w.Code != 200 || w.Header().Get("Content-Type") != "image/jpeg" {
-			t.Errorf("large cover decode failed: %d", w.Code)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			w := request(h, protectedRequest("GET", "/podcasts/"+publicID(viewID)+"/cover.jpg", nil))
+			if w.Code == 200 && w.Header().Get("Content-Type") == "image/jpeg" {
+				return
+			}
+			if w.Code != 503 && (w.Code != 200 || w.Header().Get("Content-Type") != "image/svg+xml") || time.Now().After(deadline) {
+				t.Errorf("owned cover decode failed: %d", w.Code)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 	})
-	unblock()
 	wg.Wait()
+	unblock()
 	select {
 	case <-pollDone:
-	case <-time.After(10 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("poll failed to finish")
 	}
-	if app.Heartbeat.Failed("poll") {
+	if _, ok := app.Heartbeat.LastPolled(pollID); !ok || app.Heartbeat.Failed(pollID) {
 		t.Fatal("poll failed under pressure")
 	}
-	for slug, expected := range map[string][]byte{"poll": pollBytes, "view": viewBytes} {
-		actual, err := os.ReadFile(filepath.Join(PodcastDir(root, slug), indexFilename))
-		if err != nil || !bytes.Equal(expected, actual) {
-			t.Fatal("quiet pressure altered archive", slug, err)
-		}
+	if snapshot() != before {
+		t.Fatal("quiet pressure altered episode identity or metadata")
 	}
+	repairBytes(t, coverPath, cover)
+	catalogueCount(t, r.catalogue, "episodes", 480)
 }
 
 func importRequest(t *testing.T, session testSession, locators ...string) *http.Request {
@@ -172,21 +217,15 @@ func importRequest(t *testing.T, session testSession, locators ...string) *http.
 }
 
 func TestConcurrentAddImportPauseDuringPoll(t *testing.T) {
-	app, root := testApp(t)
-	seedPodcast(t, root, "test")
-	dir := PodcastDir(root, "test")
-	m, err := LoadMeta(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.FeedURL = "https://example.com/feed"
-	if err := SaveMeta(dir, m); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(filepath.Join(dir, indexFilename))
-	if err != nil {
-		t.Fatal(err)
-	}
+	r, _, _ := syntheticArchive(t)
+	initial := []byte(`<rss><channel><title>Archive</title><item><guid>first</guid><title>Recording</title><enclosure url="https://example.com/media" type="audio/mpeg"/></item></channel></rss>`)
+	id, err := createCatalogueSubscription(context.Background(), r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, initial, "application/rss+xml"), nil
+	}), "https://example.com/feed")
+	catMust(t, err)
+	before, err := loadCatalogueMeta(context.Background(), r.catalogue, id)
+	catMust(t, err)
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	entered, cancelled := make(chan struct{}), make(chan struct{})
@@ -249,7 +288,7 @@ func TestConcurrentAddImportPauseDuringPoll(t *testing.T) {
 		t.Fatalf("overlapping jobs not coalesced: %d", queued)
 	}
 	start := time.Now()
-	if w := request(h, postRequest("/podcasts/"+publicID("test")+"/pause", session, nil)); w.Code != 303 || time.Since(start) > 2*time.Second {
+	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/pause", session, nil)); w.Code != 303 || time.Since(start) > 2*time.Second {
 		t.Fatalf("pause not prompt: %d", w.Code)
 	}
 	select {
@@ -270,27 +309,42 @@ func TestConcurrentAddImportPauseDuringPoll(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	list, err := ListPodcasts(root)
-	if err != nil || len(list) != 3 {
-		t.Fatal("duplicate or missing archives", err, len(list))
+	// Completed job status precedes the coordinator's remaining local
+	// maintenance turns. Join before checking the final durable snapshot.
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scheduler did not join")
+	}
+	ctx = context.Background()
+	ids, err := catalogueIDs(ctx, r.catalogue)
+	catMust(t, err)
+	if len(ids) != 3 {
+		t.Fatal("duplicate or missing archives", len(ids))
 	}
 	locators := map[string]int{}
-	for _, p := range list {
-		locators[p.FeedURL]++
-		if p.Invalid {
+	for _, current := range ids {
+		m, e := loadCatalogueMeta(ctx, r.catalogue, current)
+		catMust(t, e)
+		locators[m.FeedURL]++
+		if m.Invalid {
 			t.Fatal("new archive incomplete")
 		}
 	}
 	if locators["https://example.com/alpha"] != 1 || locators["https://example.com/beta"] != 1 {
 		t.Fatal("duplicate subscription")
 	}
-	m, err = LoadMeta(dir)
-	if err != nil || !m.Paused || m.Generation != 1 {
-		t.Fatal("pause not persisted", err)
+	m, err := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, err)
+	if !m.Paused || m.Generation != before.Generation+1 {
+		t.Fatal("pause not persisted")
 	}
-	actual, err := os.ReadFile(filepath.Join(dir, indexFilename))
-	if err != nil || !bytes.Equal(before, actual) {
-		t.Fatal("cancelled poll changed index", err)
+	catalogueCount(t, r.catalogue, "episodes", 1)
+	catalogueCount(t, r.catalogue, "intents", 0)
+	catalogueCount(t, r.catalogue, "path_claims", 0)
+	if _, ok := app.Heartbeat.LastPolled(id); ok {
+		t.Fatal("cancelled poll marked successful")
 	}
 }
 
@@ -299,8 +353,7 @@ func TestConcurrentAddImportPauseDuringPoll(t *testing.T) {
 // context and joins this scheduler; the fixture does not run its listener.
 func TestSchedulerSIGTERMDuringMedia(t *testing.T) {
 	if root := os.Getenv("PODCAIRN_TEST_SIGNAL_ROOT"); root != "" {
-		binding := os.Getenv("PODCAIRN_TEST_SIGNAL_BINDING")
-		r, err := acquireLegacyRoot(root, false, binding)
+		r, err := acquireArchiveRoots(context.Background(), filepath.Join(root, "config"), filepath.Join(root, "media"), false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -325,7 +378,7 @@ func TestSchedulerSIGTERMDuringMedia(t *testing.T) {
 			}
 		}))
 		defer srv.Close()
-		app := &App{DataDir: r.anchor(), Client: fixtureCheckedClient(ctx, srv), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2}
+		app := &App{Roots: r, DataDir: anchorDir(r.media), Client: fixtureCheckedClient(ctx, srv), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2}
 		app.scheduler = newScheduler(ctx, app)
 		app.scheduler.run(time.Hour)
 		if ctx.Err() == nil {
@@ -333,27 +386,21 @@ func TestSchedulerSIGTERMDuringMedia(t *testing.T) {
 		}
 		return
 	}
-	_, root := testApp(t)
-	dir := PodcastDir(root, "test")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveMeta(dir, &PodcastMeta{FeedURL: "https://example.com/feed", Title: "Archive"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveIndex(dir, &EpisodeIndex{}); err != nil {
-		t.Fatal(err)
-	}
-	binding, err := provisionLegacyRoot(root, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r, config, media := syntheticArchive(t)
+	root := filepath.Dir(config)
+	id, err := createCatalogueSubscription(context.Background(), r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, []byte(`<rss><channel><title>Archive</title></channel></rss>`), "application/rss+xml"), nil
+	}), "https://example.com/feed")
+	catMust(t, err)
+	folder, err := catalogueFolder(context.Background(), r.catalogue, id)
+	catMust(t, err)
+	catMust(t, r.Close())
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(exe, "-test.run=^TestSchedulerSIGTERMDuringMedia$", "-test.v")
-	cmd.Env = append(os.Environ(), "PODCAIRN_TEST_SIGNAL_ROOT="+root, "PODCAIRN_TEST_SIGNAL_BINDING="+binding)
+	cmd.Env = append(os.Environ(), "PODCAIRN_TEST_SIGNAL_ROOT="+root)
 	var logs bytes.Buffer
 	cmd.Stdout = &logs
 	cmd.Stderr = &logs
@@ -391,17 +438,24 @@ func TestSchedulerSIGTERMDuringMedia(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("scheduler failed to join after SIGTERM")
 	}
-	r, err := acquireLegacyRoot(root, false, binding)
-	if err != nil {
-		t.Fatal("writer not released", err)
-	}
+	r, err = acquireArchiveRoots(context.Background(), config, media, false)
+	catMust(t, err)
 	defer r.Close()
-	idx, err := LoadIndex(PodcastDir(r.anchor(), "test"))
-	if err != nil || len(idx.Episodes) != 1 || idx.Episodes[0].Filename != "" || idx.Episodes[0].ReservedFilename != "" {
-		t.Fatal("interrupted media was claimed", err)
+	// Shutdown must release both root locks. No interrupted file may have
+	// become an archived episode; normal restart reconciliation is safe.
+	catMust(t, recoverAcquisitions(context.Background(), r))
+	catalogueCount(t, r.catalogue, "episodes", 1)
+	n, err := nativeTestArchived(context.Background(), r)
+	catMust(t, err)
+	if n != 0 {
+		t.Fatal("interrupted media was claimed")
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "*.mp3"))
-	if err != nil || len(files) != 0 {
-		t.Fatal("interrupted final exists", err)
+	catalogueCount(t, r.catalogue, "path_claims", 0)
+	catalogueCount(t, r.catalogue, "intents", 0)
+	catalogueCount(t, r.catalogue, "protected_originals", 0)
+	entries, err := os.ReadDir(filepath.Join(media, folder))
+	catMust(t, err)
+	if len(entries) != 0 {
+		t.Fatal("interrupted final exists")
 	}
 }

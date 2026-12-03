@@ -188,16 +188,27 @@ func TestProxyAndCSRF(t *testing.T) {
 	}
 }
 func TestQueuedManagementAndRotation(t *testing.T) {
-	app, dir := testApp(t)
-	seedPodcast(t, dir, "test")
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	id, e := createCatalogueSubscription(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, []byte(`<rss><channel><title>Synthetic</title></channel></rss>`), "application/rss+xml"), nil
+	}), "https://example.invalid/feed")
+	catMust(t, e)
+	before, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		t.Fatal("stale job contacted upstream")
+		return nil, nil
+	}), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
+	app.scheduler = newScheduler(ctx, app)
 	g := testGate(t, app)
 	session := sessionFor(t, g)
 	h := g.middleware(app.routes())
-	p := "/podcasts/" + publicID("test")
+	p := "/podcasts/" + publicID(id)
 	if w := request(h, postRequest(p+"/refresh", session, nil)); w.Code != 202 {
 		t.Fatalf("refresh: %d", w.Code)
 	}
-	if _, ok := app.Heartbeat.LastPolled("test"); ok {
+	if _, ok := app.Heartbeat.LastPolled(id); ok {
 		t.Fatal("false heartbeat")
 	}
 	if w := request(h, postRequest(p+"/refresh", session, nil)); w.Code != 202 || len(app.scheduler.queue) != 1 {
@@ -206,8 +217,9 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	if w := request(h, postRequest(p+"/source", session, url.Values{"url": {"https://new.invalid/feed"}, "confirm": {"yes"}, "mode": {"rotate"}})); w.Code != 303 {
 		t.Fatalf("rotate: %d", w.Code)
 	}
-	m, _ := LoadMeta(PodcastDir(dir, "test"))
-	if m.SourceGeneration != 1 || m.Generation != 1 || m.FeedURL != "https://new.invalid/feed" {
+	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	if m.SourceGeneration != before.SourceGeneration+1 || m.Generation != before.Generation+1 || m.FeedURL != "https://new.invalid/feed" {
 		t.Fatal("rotation not durable")
 	}
 	job, _ := app.scheduler.pop()
@@ -227,12 +239,40 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	if w := request(h, postRequest(p+"/download-after", session, url.Values{"date": {"2025-01-01"}})); w.Code != 303 {
 		t.Fatal("date failed")
 	}
-	unlock := lockPodcast("test")
+	unlock := lockPodcast(id)
 	defer unlock()
 	if w := request(h, postRequest(p+"/pause", session, nil)); w.Code != 409 {
 		t.Fatal("busy edit did not return promptly")
 	}
 }
+
+// A test or accidental construction without a bound catalogue cannot create
+// a second filesystem archive or perform an upstream management operation.
+func TestUnboundSchedulerCannotMutate(t *testing.T) {
+	app, dir := testApp(t)
+	app.Client = fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		t.Fatal("unbound job contacted upstream")
+		return nil, nil
+	})
+	ids, e := app.scheduler.enqueue([]legacyJob{{kind: "add", locator: "https://example.invalid/feed"}, {kind: "refresh", slug: "synthetic"}})
+	catMust(t, e)
+	for _, id := range ids {
+		j, ok := app.scheduler.pop()
+		if !ok || j.id != id {
+			t.Fatal("missing queued job")
+		}
+		app.scheduler.runJob(j)
+		if app.scheduler.jobStatus(id) != "failed" {
+			t.Fatal("unbound job not refused")
+		}
+	}
+	entries, e := os.ReadDir(filepath.Join(dir, podcastsDir))
+	catMust(t, e)
+	if len(entries) != 0 {
+		t.Fatal("unbound scheduler created archive")
+	}
+}
+
 func TestOPMLImportQueued(t *testing.T) {
 	app, _ := testApp(t)
 	g := testGate(t, app)

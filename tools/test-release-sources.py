@@ -98,9 +98,17 @@ class SourceRelease(unittest.TestCase):
         def run(fetch):
             s.await_ci_retention(fetch, self.revision, '123', '1', ('arm64',), '2', delays.append)
 
-        results = iter([pending, pending, ready])
+        # A concurrent producer can change the total before its record is
+        # visible. Require eventual coherent inventory, even when both
+        # expected records are already present.
+        incomplete = dict(ready, total_count=3)
+        results = iter([pending, incomplete, ready])
         run(lambda: next(results))
         self.assertEqual(delays, [5, 5])
+        delays.clear()
+        with self.assertRaisesRegex(s.SourceArtifactPending, 'incomplete'):
+            run(lambda: incomplete)
+        self.assertEqual(delays, [5]*5)
         delays.clear()
         with self.assertRaises(s.SourceArtifactPending):
             run(lambda: pending)
@@ -111,6 +119,9 @@ class SourceRelease(unittest.TestCase):
                       dict(ready, artifacts=[records[0], dict(records[1], digest=None)]),
                       dict(ready, artifacts=[records[0], dict(records[1], expires_at=(now + dt.timedelta(days=7)).isoformat())]),
                       dict(total_count=1, artifacts=[dict(records[1], id=3)]),
+                      dict(incomplete, artifacts=[records[0], dict(records[1], id=3)]),
+                      dict(ready, total_count=101),
+                      dict(ready, total_count='2'),
                       dict(total_count=3, artifacts=records+[records[1]]),
                       dict(ready, artifacts=[records[0], dict(records[1], workflow_run=dict(records[1]['workflow_run'], id=124))])):
             with self.assertRaises(ValueError) as failure:
