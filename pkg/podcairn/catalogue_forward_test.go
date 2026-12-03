@@ -30,7 +30,7 @@ func TestCatalogueSyntheticForwardTransition(t *testing.T) {
 			catMust(t, err)
 			var rows bytes.Buffer
 			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-				_, err := exportLogicalRows(ctx, q, &rows, catalogueLogicalTables(catalogueVersion), catalogueVersion)
+				_, err := exportLogicalRows(ctx, q, &rows, catalogueLogicalTables())
 				return err
 			}))
 			// Independently construct the intended destination schema. Its
@@ -49,7 +49,7 @@ func TestCatalogueSyntheticForwardTransition(t *testing.T) {
 					return err
 				}
 				var got bytes.Buffer
-				if _, err := exportLogicalRows(ctx, q, &got, catalogueLogicalTables(catalogueVersion), catalogueVersion); err != nil {
+				if _, err := exportLogicalRows(ctx, q, &got, catalogueLogicalTables()); err != nil {
 					return err
 				}
 				if !bytes.Equal(rows.Bytes(), got.Bytes()) {

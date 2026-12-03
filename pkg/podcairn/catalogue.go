@@ -500,69 +500,44 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 	if q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || !supportedCatalogueVersion(version) {
 		return errCatalogue
 	}
-	if version >= 3 {
-		checks = append(checks,
-			`SELECT EXISTS(SELECT 1 FROM artwork_evidence a JOIN path_claims p ON p.podcast_id=a.podcast_id AND p.claim_key=a.claim_key WHERE p.reason!='sidecar' OR p.exact_name!='cover.jpg')`,
-			`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE p.held_reason='deletion-in-progress' AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id))`,
-			`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE p.generation!=d.generation OR p.paused!=1 OR coalesce(json_extract(p.filters,'$.retired'),0)!=1 OR p.held_reason IS NOT 'deletion-in-progress' OR EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id))`,
-			deletionClaimInvariant(version),
-			`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN path_claims p ON p.podcast_id=d.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.claim_key=p.claim_key))`,
-			`SELECT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.phase='catalogue' AND EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.phase!='removed'))`,
-		)
-	}
-	if version >= 4 {
-		checks = append(checks,
-			`SELECT EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id WHERE e.phase='archived' AND (substr(n.exact_name,-length(e.format)-1)!='.'||e.format OR NOT ((e.format='mp3' AND e.tag_status='verified') OR (e.format IS NOT NULL AND e.tag_status='passthrough' AND e.raw_sha256=e.final_sha256))))`,
-			`SELECT EXISTS(SELECT 1 FROM companion_assets a JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id!=e.podcast_id) OR EXISTS(SELECT 1 FROM companion_assets a JOIN companion_assets p ON p.asset_id=a.parent_id WHERE a.podcast_id!=p.podcast_id OR a.episode_id IS NOT p.episode_id OR p.kind!='chapters' OR a.kind!='chapter-art') OR EXISTS(SELECT 1 FROM companion_assets WHERE (kind='chapter-art')!=(parent_id IS NOT NULL))`,
-			`SELECT EXISTS(SELECT 1 FROM repair_alternate_sources a JOIN intents i ON i.txn_id=a.txn_id WHERE i.kind<>'repair' OR i.repair_source_kind<>'upstream')`,
-			`SELECT EXISTS(SELECT 1 FROM archived_alternate_sources a JOIN episodes e ON e.episode_id=a.episode_id WHERE e.phase NOT IN ('prepared','archived','held'))`,
-			`SELECT EXISTS(SELECT 1 FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.phase!='archived' OR e.final_size IS NOT i.size OR e.final_sha256 IS NOT i.sha256 OR EXISTS(SELECT 1 FROM intents a WHERE a.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id))`,
-			`SELECT EXISTS(SELECT 1 FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN path_claims n ON n.episode_id=e.episode_id WHERE n.reason IS NOT 'owned' OR e.phase NOT IN ('prepared','archived') OR (e.phase='archived' AND e.tag_status!='passthrough') OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id AND NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id)))`,
-			`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.prepared_format IS NOT NULL AND (i.prepared_format IS NOT e.format OR (i.prepared_tag_status IS NOT e.tag_status AND NOT (e.format='mp3' AND e.tag_status='verified' AND i.prepared_tag_status='passthrough' AND i.repair_mode IN ('missing-replacement','damaged-replacement') AND i.phase!='published_cleanup'))))`,
-			`SELECT EXISTS(SELECT 1 FROM artwork_intents i JOIN path_claims p ON p.podcast_id=i.podcast_id AND p.claim_key=i.claim_key LEFT JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE p.reason!='sidecar' OR p.exact_name!='cover.jpg' OR (i.phase='published_cleanup' AND (a.sha256 IS NOT i.sha256 OR a.size IS NOT i.size)) OR (i.phase!='published_cleanup' AND a.sha256 IS NOT NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=i.podcast_id))`,
-			`SELECT EXISTS(SELECT 1 FROM rss_grants GROUP BY podcast_id HAVING count(*)>8)`,
-			`SELECT EXISTS(SELECT 1 FROM capacity_revalidations v JOIN episodes e ON e.episode_id=v.episode_id WHERE e.podcast_id!=v.podcast_id)`,
-			`SELECT EXISTS(SELECT 1 FROM capacity_revalidations GROUP BY podcast_id HAVING count(*)>10000)`,
-		)
-	}
-	if version >= 4 && version < 18 {
-		checks = append(checks, `SELECT (SELECT count(*) FROM rss_grants)>128`)
-	}
-	if version >= 5 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_verifications v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.state!='retained' OR a.sha256 IS NOT v.baseline_sha256 OR julianday(v.checked_at) IS NULL)`)
-	}
-	if version >= 6 {
-		checks = append(checks,
-			`SELECT EXISTS(SELECT 1 FROM companion_declarations d LEFT JOIN episodes e ON e.episode_id=d.episode_id LEFT JOIN companion_assets p ON p.asset_id=d.parent_id WHERE (d.episode_id IS NOT NULL AND e.podcast_id IS NOT d.podcast_id) OR (d.parent_id IS NOT NULL AND (p.podcast_id IS NOT d.podcast_id OR p.episode_id IS NOT d.episode_id OR p.kind!='chapters')) OR (d.current_id IS NULL AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=d.declaration_id AND a.state='pending')) OR (d.current_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=d.current_id)))`,
-			`SELECT EXISTS(SELECT 1 FROM companion_versions v JOIN companion_declarations d ON d.declaration_id=v.declaration_id JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.state!='retained' OR a.podcast_id!=d.podcast_id OR a.episode_id IS NOT d.episode_id OR a.kind!=d.kind OR a.mime!=d.mime OR a.language!=d.language OR a.parent_id IS NOT d.parent_id)`,
-		)
-	}
-	if version >= 7 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_overflow o JOIN episodes e ON e.episode_id=o.episode_id JOIN podcasts p ON p.podcast_id=o.podcast_id WHERE e.podcast_id!=o.podcast_id OR o.source_generation>p.source_generation)`)
-	}
-	if version >= 8 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN deletion_intents d ON d.podcast_id=a.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files df WHERE df.podcast_id=d.podcast_id AND df.exact_name='companion-'||a.asset_id||'.asset') OR NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.state!='retained' OR length(a.body)!=0 OR EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=f.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE a.state='retained' AND length(a.body)=0 AND a.sha256!='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.podcast_id!=i.podcast_id OR EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=i.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_observations v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE julianday(v.checked_at) IS NULL OR (v.status='verified' AND v.observed_sha256 IS NOT a.sha256))`)
-	}
-	if version >= 9 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_blob_repair_previews v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR julianday(v.expires_at) IS NULL OR EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_blob_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR a.state!='retained' OR julianday(h.repaired_at) IS NULL)`)
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_file_repairs v JOIN companion_assets a ON a.asset_id=v.asset_id JOIN companion_files f ON f.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR f.size!=v.size OR (v.phase!='receiving' AND julianday(v.expires_at) IS NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=v.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id JOIN companion_files f ON f.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR f.size!=h.size OR julianday(h.repaired_at) IS NULL)`)
+	checks = append(checks,
+		`SELECT EXISTS(SELECT 1 FROM artwork_evidence a JOIN path_claims p ON p.podcast_id=a.podcast_id AND p.claim_key=a.claim_key WHERE p.reason!='sidecar' OR p.exact_name!='cover.jpg')`,
+		`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE p.held_reason='deletion-in-progress' AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id))`,
+		`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE p.generation!=d.generation OR p.paused!=1 OR coalesce(json_extract(p.filters,'$.retired'),0)!=1 OR p.held_reason IS NOT 'deletion-in-progress' OR EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id))`,
+		deletionClaimInvariant(),
+		`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN path_claims p ON p.podcast_id=d.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.claim_key=p.claim_key))`,
+		`SELECT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.phase='catalogue' AND EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.phase!='removed'))`,
+	)
+	checks = append(checks,
+		`SELECT EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id WHERE e.phase='archived' AND (substr(n.exact_name,-length(e.format)-1)!='.'||e.format OR NOT ((e.format='mp3' AND e.tag_status='verified') OR (e.format IS NOT NULL AND e.tag_status='passthrough' AND e.raw_sha256=e.final_sha256))))`,
+		`SELECT EXISTS(SELECT 1 FROM companion_assets a JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id!=e.podcast_id) OR EXISTS(SELECT 1 FROM companion_assets a JOIN companion_assets p ON p.asset_id=a.parent_id WHERE a.podcast_id!=p.podcast_id OR a.episode_id IS NOT p.episode_id OR p.kind!='chapters' OR a.kind!='chapter-art') OR EXISTS(SELECT 1 FROM companion_assets WHERE (kind='chapter-art')!=(parent_id IS NOT NULL))`,
+		`SELECT EXISTS(SELECT 1 FROM repair_alternate_sources a JOIN intents i ON i.txn_id=a.txn_id WHERE i.kind<>'repair' OR i.repair_source_kind<>'upstream')`,
+		`SELECT EXISTS(SELECT 1 FROM archived_alternate_sources a JOIN episodes e ON e.episode_id=a.episode_id WHERE e.phase NOT IN ('prepared','archived','held'))`,
+		`SELECT EXISTS(SELECT 1 FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.phase!='archived' OR e.final_size IS NOT i.size OR e.final_sha256 IS NOT i.sha256 OR EXISTS(SELECT 1 FROM intents a WHERE a.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id))`,
+		`SELECT EXISTS(SELECT 1 FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN path_claims n ON n.episode_id=e.episode_id WHERE n.reason IS NOT 'owned' OR e.phase NOT IN ('prepared','archived') OR (e.phase='archived' AND e.tag_status!='passthrough') OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id AND NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id)))`,
+		`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.prepared_format IS NOT NULL AND (i.prepared_format IS NOT e.format OR (i.prepared_tag_status IS NOT e.tag_status AND NOT (e.format='mp3' AND e.tag_status='verified' AND i.prepared_tag_status='passthrough' AND i.repair_mode IN ('missing-replacement','damaged-replacement') AND i.phase!='published_cleanup'))))`,
+		`SELECT EXISTS(SELECT 1 FROM artwork_intents i JOIN path_claims p ON p.podcast_id=i.podcast_id AND p.claim_key=i.claim_key LEFT JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE p.reason!='sidecar' OR p.exact_name!='cover.jpg' OR (i.phase='published_cleanup' AND (a.sha256 IS NOT i.sha256 OR a.size IS NOT i.size)) OR (i.phase!='published_cleanup' AND a.sha256 IS NOT NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=i.podcast_id))`,
+		`SELECT EXISTS(SELECT 1 FROM rss_grants GROUP BY podcast_id HAVING count(*)>8)`,
+		`SELECT EXISTS(SELECT 1 FROM capacity_revalidations v JOIN episodes e ON e.episode_id=v.episode_id WHERE e.podcast_id!=v.podcast_id)`,
+		`SELECT EXISTS(SELECT 1 FROM capacity_revalidations GROUP BY podcast_id HAVING count(*)>10000)`,
+	)
+	checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_verifications v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.state!='retained' OR a.sha256 IS NOT v.baseline_sha256 OR julianday(v.checked_at) IS NULL)`)
+	checks = append(checks,
+		`SELECT EXISTS(SELECT 1 FROM companion_declarations d LEFT JOIN episodes e ON e.episode_id=d.episode_id LEFT JOIN companion_assets p ON p.asset_id=d.parent_id WHERE (d.episode_id IS NOT NULL AND e.podcast_id IS NOT d.podcast_id) OR (d.parent_id IS NOT NULL AND (p.podcast_id IS NOT d.podcast_id OR p.episode_id IS NOT d.episode_id OR p.kind!='chapters')) OR (d.current_id IS NULL AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=d.declaration_id AND a.state='pending')) OR (d.current_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=d.current_id)))`,
+		`SELECT EXISTS(SELECT 1 FROM companion_versions v JOIN companion_declarations d ON d.declaration_id=v.declaration_id JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.state!='retained' OR a.podcast_id!=d.podcast_id OR a.episode_id IS NOT d.episode_id OR a.kind!=d.kind OR a.mime!=d.mime OR a.language!=d.language OR a.parent_id IS NOT d.parent_id)`,
+	)
+	checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_overflow o JOIN episodes e ON e.episode_id=o.episode_id JOIN podcasts p ON p.podcast_id=o.podcast_id WHERE e.podcast_id!=o.podcast_id OR o.source_generation>p.source_generation)`)
+	checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN deletion_intents d ON d.podcast_id=a.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files df WHERE df.podcast_id=d.podcast_id AND df.exact_name='companion-'||a.asset_id||'.asset') OR NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.state!='retained' OR length(a.body)!=0 OR EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=f.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE a.state='retained' AND length(a.body)=0 AND a.sha256!='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.podcast_id!=i.podcast_id OR EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=i.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_observations v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE julianday(v.checked_at) IS NULL OR (v.status='verified' AND v.observed_sha256 IS NOT a.sha256))`)
+	checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_blob_repair_previews v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR julianday(v.expires_at) IS NULL OR EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_blob_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR a.state!='retained' OR julianday(h.repaired_at) IS NULL)`)
+	checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_file_repairs v JOIN companion_assets a ON a.asset_id=v.asset_id JOIN companion_files f ON f.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR f.size!=v.size OR (v.phase!='receiving' AND julianday(v.expires_at) IS NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=v.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id JOIN companion_files f ON f.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR f.size!=h.size OR julianday(h.repaired_at) IS NULL)`)
 
-	}
-	if version >= 10 {
-		checks = append(checks,
-			`SELECT EXISTS(SELECT 1 FROM wavpack_correction_bindings b JOIN companion_declarations d ON d.declaration_id=b.declaration_id WHERE d.kind!='wavpack-correction' OR d.episode_id IS NULL OR b.source_generation>d.source_generation OR b.base_locator=d.locator)`,
-			`SELECT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.kind='wavpack-correction' AND (d.episode_id IS NULL OR d.mime!='audio/x-wavpack-correction' OR NOT EXISTS(SELECT 1 FROM wavpack_correction_bindings b WHERE b.declaration_id=d.declaration_id AND b.source_generation=d.source_generation)))`,
-			`SELECT EXISTS(SELECT 1 FROM wavpack_correction_proofs w JOIN companion_assets a ON a.asset_id=w.asset_id WHERE a.kind!='wavpack-correction' OR a.state!='retained') OR EXISTS(SELECT 1 FROM companion_assets a WHERE a.kind='wavpack-correction' AND a.state='retained' AND NOT EXISTS(SELECT 1 FROM wavpack_correction_proofs w WHERE w.asset_id=a.asset_id))`)
-	}
-	if version >= 11 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_representation_mimes m JOIN companion_assets a ON a.asset_id=m.asset_id WHERE a.kind!='transcript' OR a.state!='retained')`, `SELECT EXISTS(SELECT 1 FROM companion_intent_mimes m JOIN companion_file_intents i ON i.podcast_id=m.podcast_id JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.kind!='transcript')`)
-	}
-	if version >= 15 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_caption_declarations c JOIN companion_declarations d ON d.declaration_id=c.declaration_id WHERE d.kind!='transcript')`)
-	}
-	if version >= 16 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM show_artwork_roles r JOIN podcasts p ON p.podcast_id=r.podcast_id LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id WHERE r.source_generation>p.source_generation OR r.last_generation>p.generation OR (r.declaration_id IS NOT NULL AND (d.podcast_id!=r.podcast_id OR d.kind!='artwork' OR d.episode_id IS NOT NULL OR d.parent_id IS NOT NULL)))`, `SELECT EXISTS(SELECT 1 FROM show_artwork_roles GROUP BY podcast_id HAVING count(DISTINCT role)!=2 OR max(CASE WHEN role='rss' THEN last_generation END)!=max(CASE WHEN role='itunes' THEN last_generation END))`)
-	}
+	checks = append(checks,
+		`SELECT EXISTS(SELECT 1 FROM wavpack_correction_bindings b JOIN companion_declarations d ON d.declaration_id=b.declaration_id WHERE d.kind!='wavpack-correction' OR d.episode_id IS NULL OR b.source_generation>d.source_generation OR b.base_locator=d.locator)`,
+		`SELECT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.kind='wavpack-correction' AND (d.episode_id IS NULL OR d.mime!='audio/x-wavpack-correction' OR NOT EXISTS(SELECT 1 FROM wavpack_correction_bindings b WHERE b.declaration_id=d.declaration_id AND b.source_generation=d.source_generation)))`,
+		`SELECT EXISTS(SELECT 1 FROM wavpack_correction_proofs w JOIN companion_assets a ON a.asset_id=w.asset_id WHERE a.kind!='wavpack-correction' OR a.state!='retained') OR EXISTS(SELECT 1 FROM companion_assets a WHERE a.kind='wavpack-correction' AND a.state='retained' AND NOT EXISTS(SELECT 1 FROM wavpack_correction_proofs w WHERE w.asset_id=a.asset_id))`)
+	checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_representation_mimes m JOIN companion_assets a ON a.asset_id=m.asset_id WHERE a.kind!='transcript' OR a.state!='retained')`, `SELECT EXISTS(SELECT 1 FROM companion_intent_mimes m JOIN companion_file_intents i ON i.podcast_id=m.podcast_id JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.kind!='transcript')`)
+	checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_caption_declarations c JOIN companion_declarations d ON d.declaration_id=c.declaration_id WHERE d.kind!='transcript')`)
+	checks = append(checks, `SELECT EXISTS(SELECT 1 FROM show_artwork_roles r JOIN podcasts p ON p.podcast_id=r.podcast_id LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id WHERE r.source_generation>p.source_generation OR r.last_generation>p.generation OR (r.declaration_id IS NOT NULL AND (d.podcast_id!=r.podcast_id OR d.kind!='artwork' OR d.episode_id IS NOT NULL OR d.parent_id IS NOT NULL)))`, `SELECT EXISTS(SELECT 1 FROM show_artwork_roles GROUP BY podcast_id HAVING count(DISTINCT role)!=2 OR max(CASE WHEN role='rss' THEN last_generation END)!=max(CASE WHEN role='itunes' THEN last_generation END))`)
 	for _, query := range checks {
 		var bad bool
 		if err := q.QueryRowContext(ctx, query).Scan(&bad); err != nil || bad {
@@ -688,32 +663,24 @@ func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID 
 	if err := checkCatalogueInvariants(ctx, conn); err != nil {
 		return err
 	}
-	if version >= 17 {
-		if e := validateAdminLabels(ctx, conn); e != nil {
-			return e
-		}
+	if e := validateAdminLabels(ctx, conn); e != nil {
+		return e
 	}
-	if version >= 13 {
-		rows, e := conn.QueryContext(ctx, `SELECT mime FROM companion_representation_mimes UNION SELECT mime FROM companion_intent_mimes`)
-		if e != nil {
-			return errCatalogue
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var typ string
-			if e = rows.Scan(&typ); e != nil || !validTranscriptRepresentation(typ) {
-				return errCatalogue
-			}
-		}
-		if rows.Err() != nil || rows.Close() != nil {
+	rows, e := conn.QueryContext(ctx, `SELECT mime FROM companion_representation_mimes UNION SELECT mime FROM companion_intent_mimes`)
+	if e != nil {
+		return errCatalogue
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var typ string
+		if e = rows.Scan(&typ); e != nil || !validTranscriptRepresentation(typ) {
 			return errCatalogue
 		}
 	}
-	if full && version >= 4 {
-		query := `SELECT body,sha256 FROM companion_assets WHERE state='retained'`
-		if version >= 8 {
-			query += ` AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=companion_assets.asset_id)`
-		}
+	if rows.Err() != nil || rows.Close() != nil {
+		return errCatalogue
+	}
+	if full {
 		checkBodies := func(query string) error {
 			rows, e := conn.QueryContext(ctx, query)
 			if e != nil {
@@ -729,12 +696,10 @@ func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID 
 			}
 			return rows.Err()
 		}
-		if e := checkBodies(query); e != nil {
+		if e := checkBodies(`SELECT body,sha256 FROM companion_assets WHERE state='retained' AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=companion_assets.asset_id)`); e != nil {
 			return e
 		}
-		if version >= 9 {
-			return checkBodies(`SELECT candidate,expected_sha256 FROM companion_blob_repair_previews`)
-		}
+		return checkBodies(`SELECT candidate,expected_sha256 FROM companion_blob_repair_previews`)
 	}
 	return nil
 }
@@ -762,11 +727,8 @@ func (c *catalogue) fullIntegrity(ctx context.Context) error {
 	return c.read(ctx, func(conn *sql.Conn) error { return validateCatalogueQuery(ctx, conn, c.archiveID, false, true) })
 }
 
-func deletionClaimInvariant(version int) string {
+func deletionClaimInvariant() string {
 	query := `SELECT EXISTS(SELECT 1 FROM deletion_files f LEFT JOIN path_claims p ON p.podcast_id=f.podcast_id AND p.claim_key=f.claim_key LEFT JOIN episodes e ON e.episode_id=f.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=f.podcast_id AND a.claim_key=f.claim_key WHERE p.claim_key IS NULL OR p.exact_name!=f.exact_name OR p.episode_id IS NOT f.episode_id OR (f.episode_id IS NOT NULL AND (p.reason!='owned' OR e.phase!='archived' OR e.final_sha256 IS NOT f.sha256 OR e.final_size IS NOT f.size)) OR (f.episode_id IS NULL AND (p.reason!='sidecar' OR a.sha256 IS NOT f.sha256 OR a.size IS NOT f.size)))`
-	if version < 8 {
-		return query
-	}
 	query = strings.Replace(query, " WHERE p.claim_key IS NULL OR", " WHERE NOT EXISTS(SELECT 1 FROM companion_files cf JOIN companion_assets ca ON ca.asset_id=cf.asset_id WHERE ca.podcast_id=f.podcast_id AND f.exact_name='companion-'||ca.asset_id||'.asset' AND f.claim_key=f.exact_name AND f.episode_id IS NULL AND f.sha256=ca.sha256 AND f.size=cf.size) AND (p.claim_key IS NULL OR", 1)
 	return query + ")"
 }

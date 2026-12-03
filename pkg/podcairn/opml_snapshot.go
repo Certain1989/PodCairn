@@ -104,8 +104,8 @@ func managementIrrelevantAction(action sqlite.AuthorizerActionCode, table, colum
 // unsupported schemas and observation failures invalidate conservatively.
 // Consult only after successful commit; rollback cannot invalidate a capture.
 func observeCatalogueWrites(conn *sql.Conn, version int, opml, management bool) func() (bool, bool) {
-	opmlChanged := !opml || version != 18 && version != 17 && version != 16
-	managementChanged := !management || version != 18
+	opmlChanged := !opml || version != catalogueVersion
+	managementChanged := !management || version != catalogueVersion
 	if opmlChanged && managementChanged {
 		return func() (bool, bool) { return true, true }
 	}
