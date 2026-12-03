@@ -10,6 +10,7 @@ import shutil
 import tarfile
 import tempfile
 import urllib.request
+import urllib.error
 from urllib.parse import urlsplit
 
 # Origins and revisions from the locked, signed native APKs. Hash the recipe
@@ -58,6 +59,34 @@ def fetch(url, dest, algorithm, expected, limit):
                 output.write(block)
     require(size > 0 and digest.hexdigest() == expected, "source hash mismatch")
     return size
+
+
+def failure_kind(error):
+    # Never print a network error body, redirect URL, local path or server text.
+    if isinstance(error, urllib.error.HTTPError):
+        return f"HTTP {error.code}" if 100 <= error.code <= 599 else "HTTP failure"
+    if isinstance(error, urllib.error.URLError):
+        return "network failure"
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    if isinstance(error, OSError):
+        return "I/O failure"
+    if isinstance(error, ValueError):
+        return "content or checksum refused"
+    return "source retrieval failed"
+
+
+def retrieve(urls, dest, algorithm, expected, limit, download):
+    # Each endpoint is pinned to the same immutable bytes; a failed fetch
+    # cannot authorize different source or bypass the checksum.
+    require(not dest.exists() and not dest.is_symlink(), "source file already exists")
+    for number, url in enumerate(urls, 1):
+        try:
+            return download(url, dest, algorithm, expected, limit)
+        except (OSError, ValueError) as error:
+            dest.unlink(missing_ok=True)
+            print(f"Source {dest.parent.name}/{dest.name}, endpoint {number}: {failure_kind(error)}", flush=True)
+    raise ValueError("all pinned source endpoints failed")
 
 
 def manifest(recipe, component):
@@ -122,14 +151,18 @@ def collect(destination, download=fetch, components=COMPONENTS):
             print(f"Collecting pinned {name} {component['version']}", flush=True)
             directory = staging / name
             directory.mkdir()
-            base = f"https://raw.githubusercontent.com/alpinelinux/aports/{component['commit']}/main/{name}/"
-            total += download(base + "APKBUILD", directory / "APKBUILD", "sha256", component["recipe_sha256"], RECIPE_LIMIT)
+            suffix = f"{component['commit']}/main/{name}/"
+            bases = ("https://raw.githubusercontent.com/alpinelinux/aports/" + suffix,
+                     "https://gitlab.alpinelinux.org/alpine/aports/-/raw/" + suffix)
+            total += retrieve(tuple(base + "APKBUILD" for base in bases), directory / "APKBUILD",
+                              "sha256", component["recipe_sha256"], RECIPE_LIMIT, download)
             checksums = manifest((directory / "APKBUILD").read_bytes(), component)
             for filename, digest in checksums.items():
                 print(f"Checking {name}/{filename}", flush=True)
                 upstream = filename == component["archive"]
-                total += download(component["url"] if upstream else base + filename, directory / filename,
-                                  "sha512", digest, ARCHIVE_LIMIT if upstream else PATCH_LIMIT)
+                urls = (component["url"],) if upstream else tuple(base + filename for base in bases)
+                total += retrieve(urls, directory / filename, "sha512", digest,
+                                  ARCHIVE_LIMIT if upstream else PATCH_LIMIT, download)
                 require(total <= TOTAL_LIMIT, "combined source size exceeds limit")
             notices(directory / component["archive"], directory / "notices", component)
             receipt[name] = {"version": component["version"], "aports_commit": component["commit"],

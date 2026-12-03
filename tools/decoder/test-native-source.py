@@ -8,6 +8,8 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+import urllib.error
+from contextlib import redirect_stdout
 
 spec = importlib.util.spec_from_file_location('native_source', Path(__file__).with_name('native-source.py'))
 source = importlib.util.module_from_spec(spec)
@@ -64,15 +66,48 @@ class SourceCollection(unittest.TestCase):
 
     def test_wrong_recipe_and_cleanup(self):
         self.data['APKBUILD'] += b'changed'
-        with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+        with self.assertRaisesRegex(ValueError, 'all pinned source endpoints failed'):
             self.collect()
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_wrong_patch_and_cleanup(self):
         self.data['change.patch'] += b'changed'
-        with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+        with self.assertRaisesRegex(ValueError, 'all pinned source endpoints failed'):
             self.collect()
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_pinned_mirror_and_partial_cleanup(self):
+        path = self.root / "file"
+        data = b"verified synthetic source"
+        calls = []
+
+        def download(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            self.assertFalse(dest.exists())
+            if len(calls) == 1:
+                dest.write_bytes(b"partial")
+                raise urllib.error.HTTPError(url, 404, "synthetic private diagnostic", {}, None)
+            self.assertEqual(hashlib.new(algorithm, data).hexdigest(), expected)
+            dest.write_bytes(data)
+            return len(data)
+
+        out = io.StringIO()
+        urls = ("https://example.invalid/first", "https://example.invalid/second")
+        with redirect_stdout(out):
+            self.assertEqual(source.retrieve(urls, path, "sha256", hashlib.sha256(data).hexdigest(),
+                                             100, download), len(data))
+        self.assertEqual(calls, list(urls))
+        self.assertEqual(path.read_bytes(), data)
+        self.assertIn("HTTP 404", out.getvalue())
+        self.assertNotIn("synthetic private diagnostic", out.getvalue())
+        self.assertNotIn("example.invalid", out.getvalue())
+
+    def test_existing_file_not_removed_by_retry(self):
+        path = self.root / "existing"
+        path.write_bytes(b"keep")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            source.retrieve(("https://example.invalid/source",), path, "sha256", "0" * 64, 10, self.download)
+        self.assertEqual(path.read_bytes(), b"keep")
 
     def test_wrong_notice_and_cleanup(self):
         self.component['notices'] = ('ABSENT',)

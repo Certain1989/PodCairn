@@ -49,7 +49,9 @@ case "$arch" in
     arm64) [[ "$fingerprint" =~ ^aarch64\ [a-f0-9]{64}$ ]];;
 esac
 mkdir "$work/native"
-build --provenance=mode=min --target runtime --tag "$tag" \
+# The final Dockerfile stage is runtime. Use the same implicit target as
+# release builds, so provenance does not acquire an extra target argument.
+build --provenance=mode=min --tag "$tag" \
     --label "org.opencontainers.image.revision=$revision" --label "org.opencontainers.image.version=$version" \
     --output "type=oci,dest=$work/native/platform.oci.tar,compression=gzip" \
     --metadata-file "$work/build-metadata.json" .
