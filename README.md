@@ -1,4 +1,4 @@
-# PodCairn
+# PodCairn - Do not use yet, still in Beta
 
 **Autonomous podcast archiving.**
 
