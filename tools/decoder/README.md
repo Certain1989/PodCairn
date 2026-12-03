@@ -112,10 +112,24 @@ its revision, workflow run, attempt and architecture. Test jobs receive the
 same qualified amd64 decoder, and release inspection requires the correct
 static native decoder and upstream notices in both platform images.
 
-The native producer currently has an explicit fail-closed admission hold before
-artifact upload. The FFmpeg corresponding-source bundle alone does not establish
-complete native component redistribution compliance. Actual amd64 and arm64
-container results, verified native component source/notices, native vulnerability
-coverage, SBOM and durable release source binding are still required before
-allowing decoder-bearing distribution. Do not remove the hold based on passing
-synthetic tooling tests or Go-only vulnerability results.
+The native producer admits temporary binary artifacts only after verifying the
+shared native runtime source bundle, fresh advisory evidence, per-platform
+FFmpeg source package and native SBOM against the exact image and decoder.
+Matching source-only artifacts are named `native-source-REVISION-ATTEMPT` and
+`native-ffmpeg-source-ARCH-REVISION-ATTEMPT` in that same workflow run.
+Source artifacts request ten-day retention and actual expiry must outlive the
+seven-day binary artifacts. The combined candidate repeats the retention check.
+These are CI test artifacts, not durable release distribution.
+
+For released images, the matching `ffmpeg-amd64-source.tar.gz`,
+`ffmpeg-arm64-source.tar.gz`, `native-runtime-source.tar`, source/advisory
+receipts and `native-source-binding.json` are versioned assets at
+https://github.com/Certain1989/PodCairn/releases. The exact build scripts and
+Dockerfile are also available at the source revision named in the binding.
+The owner-controlled source-first release procedure verifies anonymous access
+and exact asset bytes before any registry publication. See
+[Maintenance and release procedure](../../docs/maintenance.md). Retain the
+corresponding source while distributing the image. The GCC runtime inputs are
+built using the ordinary eligible GCC compilation process; their applicable
+licence texts and Runtime Library Exception are included. The musl notices are
+included separately. The Go application remains independently MIT licensed.

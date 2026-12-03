@@ -3,6 +3,12 @@ name: Publish qualified release
 on:
   workflow_dispatch:
     inputs:
+      phase:
+        description: 'Stage corresponding source draft, or publish after owner makes exact source public'
+        type: choice
+        required: true
+        default: stage-source
+        options: [stage-source, publish]
       tag:
         description: 'Owner-created version tag (vX.Y.Z) at exact main'
         required: true
@@ -48,7 +54,7 @@ jobs:
   verify:
     if: github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,14 +67,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/publish-release-ci.sh verify "$RELEASE_TAG" "$REVISION" "$VALIDATION_RUN" "$VALIDATION_ATTEMPT" "$INDEX" "$ARCHIVE_SHA256"
 
-  publish:
+  stage-source:
     needs: verify
-    if: github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1
+    if: inputs.phase == 'stage-source' && github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     environment: release
     permissions:
       contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install verified distribution registry transport
+        run: bash tools/install-skopeo.sh
+      - name: Reverify and stage corresponding source draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/publish-release-ci.sh stage-source "$RELEASE_TAG" "$REVISION" "$VALIDATION_RUN" "$VALIDATION_ATTEMPT" "$INDEX" "$ARCHIVE_SHA256"
+
+  publish:
+    needs: verify
+    if: inputs.phase == 'publish' && github.repository == 'Certain1989/PodCairn' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
       actions: read
       packages: write
     steps:
@@ -78,7 +105,7 @@ jobs:
           persist-credentials: false
       - name: Install verified distribution registry transport
         run: bash tools/install-skopeo.sh
-      - name: Reverify and publish approved bytes, then create draft release
+      - name: Reverify public source and publish approved bytes
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/publish-release-ci.sh publish "$RELEASE_TAG" "$REVISION" "$VALIDATION_RUN" "$VALIDATION_ATTEMPT" "$INDEX" "$ARCHIVE_SHA256"

@@ -76,6 +76,7 @@ printf 'Only proceed with explicit release approval for %s, %s, %s.\n' "$revisio
 read -r -p "Type publish $tag $index: " confirm
 [[ $confirm == "publish $tag $index" ]] || fail "publication not confirmed"
 check_scans
+python3 -B tools/release-sources.py public "$tag" "$work/approved"
 check_refs
 require_tag_absent "$target" "$auth" "$work"
 # The final source is the private, already verified local layout.

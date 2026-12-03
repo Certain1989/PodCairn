@@ -197,7 +197,7 @@ jobs:
           name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-source-evidence/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 10
           compression-level: 0
 
   # Same-run/attempt only; no persistent executable cache or privileged consumer.
@@ -450,6 +450,9 @@ jobs:
 
   candidate:
     needs: qualification
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -475,6 +478,11 @@ jobs:
           name: native-oci-arm64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native/arm64
           digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-material/sources/runtime
+          digest-mismatch: error
       - name: Assemble verified native OCI candidates without rebuilding
         id: build
         run: |
@@ -495,6 +503,7 @@ jobs:
           python3 -B tools/test-trivy-report.py
           python3 -B tools/test-trivy-evidence.py
           python3 -B tools/test-release-sbom.py
+          python3 -B tools/test-release-sources.py
           test -z "$(git status --porcelain --untracked-files=all --ignored)"
           # A clean context must include the embedded version, not ignored local files.
           grep -Fx "!pkg/podcairn/VERSION" .dockerignore
@@ -507,9 +516,21 @@ jobs:
           origin=$(git remote get-url origin)
           python3 -B tools/inspect-oci.py "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$index" "$revision" --origin "${origin%.git}"
           archive=$(sha256sum "$RUNNER_TEMP/candidate/podcairn.oci.tar" | cut -d ' ' -f1)
+          # Exercise real corresponding-source binding before candidate upload.
+          material="$RUNNER_TEMP/release-material"
+          mkdir "$material/sboms"
+          for arch in amd64 arm64; do
+            cp "$RUNNER_TEMP/native/$arch/ffmpeg-source.tar.gz" "$material/sources/ffmpeg-$arch-source.tar.gz"
+            python3 -B tools/decoder/native-evidence.py record-platform "$material/sources/runtime" --native "$RUNNER_TEMP/native/$arch" --arch "$arch" --output "$material/sboms/$arch-native-evidence.json"
+          done
+          python3 -B tools/release-sources.py bind "$material" "$revision" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$index" "$archive"
           bash tools/publish-oci.sh verify "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$archive" "$index" "$revision"
           printf 'revision=%s\narchive-sha256=%s\n' "$revision" "$archive" >> "$GITHUB_OUTPUT"
           printf '### OCI candidate\n\n```text\nrevision=%s\nindex=%s\narchive-sha256=%s\nrun=%s\nattempt=%s\n```\n' "$revision" "$index" "$archive" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+      - name: Require CI source retention before candidate distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/release-sources.py ci-retention both
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
@@ -896,6 +917,9 @@ jobs:
 
   qualification:
     needs: source-security
+    permissions:
+      contents: read
+      actions: read
     # Keep native runtime diagnostics independent of a failed source feed.
     if: ${{ !cancelled() }}
     strategy:
@@ -1006,13 +1030,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # Native artifacts include a redistributed statically linked executable.
-      # Do not publish even short-lived workflow artifacts until the actual
-      # runtime-component licensing and vulnerability admission is implemented.
+      # Source-only artifacts precede executable artifacts, share the same
+      # access boundary, and outlive their seven-day binary recipients.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-ffmpeg-source-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-qualified/native/ffmpeg-source.tar.gz
+          if-no-files-found: error
+          retention-days: 10
+          compression-level: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-ffmpeg-source-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-ffmpeg-source-readback
+          digest-mismatch: error
       - name: Require native redistribution and scan admission
+        env:
+          ARCH: ${{ matrix.arch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          echo 'Native component licence/source and scan admission is not yet qualified' >&2
-          exit 1
+          set -euo pipefail
+          cmp "$RUNNER_TEMP/native-ffmpeg-source-readback/ffmpeg-source.tar.gz" "$RUNNER_TEMP/native-qualified/native/ffmpeg-source.tar.gz"
+          # Recheck source, advisory evidence, exact image and decoder before
+          # admitting transient binary artifacts. No registry publication.
+          python3 -B tools/decoder/native-evidence.py record-platform "$RUNNER_TEMP/native-source-evidence" --native "$RUNNER_TEMP/native-qualified/native" --arch "$ARCH" --output "$RUNNER_TEMP/native-admission.json"
+          cmp "$RUNNER_TEMP/native-admission.json" "$RUNNER_TEMP/$ARCH-native-evidence.json"
+          python3 -B tools/release-sources.py ci-retention "$ARCH"
+          if [[ "$ARCH" == amd64 ]]; then
+            python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/native-qualified/test-decoder" "$RUNNER_TEMP/native-admitted-test-decoder"
+          fi
+          revision=$(git rev-parse HEAD)
+          printf '### Corresponding source for %s CI artifacts\n\nAvailable in this run/attempt (source retention 10 days, binary retention 7 days):\n\n- `native-source-%s-%s` (native runtime sources and advisories)\n- `native-ffmpeg-source-%s-%s-%s` (FFmpeg source, patches and build material)\n' "$ARCH" "$revision" "$GITHUB_RUN_ATTEMPT" "$ARCH" "$revision" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-oci-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
@@ -1021,6 +1069,7 @@ jobs:
           retention-days: 7
           compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.arch == 'amd64'
         with:
           name: test-decoder-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-qualified/test-decoder/

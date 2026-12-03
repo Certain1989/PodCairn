@@ -2530,6 +2530,13 @@ notices. See https://ffmpeg.org/legal.html. Upstream files and modifications
 retain their applicable upstream licensing. Distribution of a decoder-bearing
 image requires the completed native-component notices, corresponding-source
 and scanner qualification; a build-only output is not a qualified release.
+The exact corresponding source packages, downstream patches and build material
+for FFmpeg and native musl/GCC runtime inputs are available with each decoder-bearing
+released version at https://github.com/Certain1989/PodCairn/releases, identified by
+`native-source-binding.json` and the image source revision. The musl copyright
+and GCC licence texts including the Runtime Library Exception are under
+`/licenses/ffmpeg/` in the runtime image. The separate CLI is distributed under
+its applicable LGPL terms, not under PodCairn's MIT licence.
 
 ## Reference research and external media test tooling
 

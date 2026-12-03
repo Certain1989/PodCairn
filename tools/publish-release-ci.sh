@@ -7,7 +7,7 @@ fail(){ echo "$*" >&2; exit 1; }
 source "$(dirname "${BASH_SOURCE[0]}")/oci-transport.sh"
 [[ $# == 7 ]] || fail 'Invalid publication arguments'
 mode=$1; shift
-[[ $mode == verify || $mode == publish ]] || fail 'Invalid publication mode'
+[[ $mode == verify || $mode == stage-source || $mode == publish ]] || fail 'Invalid publication mode'
 tag=$1; revision=$2; run=$3; attempt=$4; index=$5; archive=$6
 work=$(mktemp -d "${RUNNER_TEMP:?}/podcairn-release.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -19,20 +19,27 @@ verify_local_transfer "$image" "$index" "$work"
 if [[ $mode == verify ]]; then exit 0; fi
 # Owner dispatch and exact main/tag/run checked again before using write access.
 python3 -B tools/prepare-release.py recheck "$@" "$work/candidate"
+version=${tag#v}
+if [[ $mode == stage-source ]]; then
+    # No registry writes. Owner reviews and explicitly publishes the draft
+    # before a separate dispatch is authorized to publish the container.
+    cp "docs/releases/$tag.md" "$work/notes.md"
+    printf '\n## Corresponding source and qualified container\n\nThe source assets accompany the separately invoked LGPL-2.1-or-later FFmpeg CLI and native runtime inputs. See `native-source-binding.json` for exact hashes. Container publication requires a separate owner-approved operation.\n\n`ghcr.io/certain1989/podcairn:%s@%s`\n\nSource revision: `%s`\n\nOCI archive SHA-256: `%s`\n\nQualification run: %s (attempt %s).\n' "$version" "$index" "$revision" "$archive" "$run" "$attempt" >> "$work/notes.md"
+    gh release create "$tag" --repo Certain1989/PodCairn --verify-tag --draft --latest=false --title "PodCairn $version" --notes-file "$work/notes.md" "$work/candidate/scans/amd64.json" "$work/candidate/scans/arm64.json" "$work/candidate/sboms/"*.json "$work/candidate/sources/"*.json "$work/candidate/sources/"*.tar.gz "$work/candidate/sources/runtime/"*
+    printf 'Draft source release staged for %s; no registry write.\n' "$tag"
+    exit 0
+fi
 : "${GH_TOKEN:?missing ephemeral GitHub token}"
 auth=$work/auth.json
 printf '%s' "$GH_TOKEN" | skopeo login --authfile "$auth" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
 chmod 600 "$auth"
-version=${tag#v}
 target="docker://ghcr.io/certain1989/podcairn:$version"
 require_tag_absent "$target" "$auth" "$work"
 python3 -B tools/release-scan-evidence.py check "$work/candidate/scans" "$work/candidate/inspection.txt" "$revision" "$index" "$archive"
+# Check anonymous downloads, not merely authenticated metadata or a draft.
+python3 -B tools/release-sources.py public "$tag" "$work/candidate"
 python3 -B tools/prepare-release.py recheck "$@" "$work/candidate"
 require_tag_absent "$target" "$auth" "$work"
 skopeo copy --all --preserve-digests --dest-authfile "$auth" "oci:$work/layout:verified" "$target"
 verify_anonymous_transfer "$image" "$index" "$target" "$work"
-# Do not publish the GitHub release automatically; retain a draft for owner review.
-cp "docs/releases/$tag.md" "$work/notes.md"
-printf '\n## Verified container image\n\n`ghcr.io/certain1989/podcairn:%s@%s`\n\nSource revision: `%s`\n\nOCI archive SHA-256: `%s`\n\nQualification run: %s (attempt %s).\n' "$version" "$index" "$revision" "$archive" "$run" "$attempt" >> "$work/notes.md"
-gh release create "$tag" --repo Certain1989/PodCairn --verify-tag --draft --latest=false --title "PodCairn $version" --notes-file "$work/notes.md" "$work/candidate/scans/amd64.json" "$work/candidate/scans/arm64.json" "$work/candidate/sboms/"*.json
-printf 'Verified version %s at %s; draft release created.\n' "$tag" "$index"
+printf 'Verified version %s at %s; corresponding source is public.\n' "$tag" "$index"

@@ -53,6 +53,11 @@ if tool == "python3":
     elif args[0:2] == ["-B", "tools/release-scan-evidence.py"]:
         import subprocess
         sys.exit(subprocess.run([sys.executable, "-B", os.environ["MOCK_CHECKER"], *args[2:]]).returncode)
+    elif args[0:2] == ["-B", "tools/release-sources.py"]:
+        assert args[2] == "public"
+        if scenario == "source-unavailable":
+            print("public source unavailable", file=sys.stderr); sys.exit(1)
+        (root / "source-verified").touch()
     elif args[0:2] in (["-B", "tools/compare-layout.py"], ["-B", "tools/release-sbom.py"]):
         pass
     else:
@@ -104,6 +109,7 @@ elif tool == "skopeo":
         if dst.startswith("docker://"):
             assert dst == "docker://ghcr.io/certain1989/podcairn:1.0.0"
             assert src.startswith("oci:") and src.endswith("/layout:verified")
+            assert (root / "source-verified").exists()
             assert Path(src.removeprefix("oci:").removesuffix(":verified")).is_dir()
             (root / "published").write_text(src)
         elif src.startswith("docker://"):
@@ -221,7 +227,7 @@ class Publisher(unittest.TestCase):
                           "cancel": "publication not confirmed", "stale": "stale or future-dated release scan evidence",
                           "receipt": "scan evidence does not identify exact candidate bytes",
                           "mixed": "scan receipts are from different runs or attempts",
-                          "version": "version tag does not match application version", "transport": "Skopeo below qualified feature floor", "private": "Anonymous registry inspection failed", "preflight": "unqualified validation run", "wrong-archive": "local archive differs from approved canonical artifact"}[scenario]
+                          "version": "version tag does not match application version", "transport": "Skopeo below qualified feature floor", "private": "Anonymous registry inspection failed", "preflight": "unqualified validation run", "wrong-archive": "local archive differs from approved canonical artifact", "source-unavailable": "public source unavailable"}[scenario]
                 self.assertIn(reason, result.stdout + result.stderr)
             if scenario == "read-only":
                 self.assertEqual((root / "published").read_text(), "previous synthetic publication")
@@ -233,6 +239,9 @@ class Publisher(unittest.TestCase):
 
     def test_replaced_original_not_reopened(self):
         self.run_case("replace", True)
+
+    def test_missing_public_source(self):
+        self.run_case("source-unavailable", False)
 
     def test_wrong_transport(self):
         self.run_case("transport", False)

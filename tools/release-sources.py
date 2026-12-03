@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Bind corresponding source to a qualified release and check public availability."""
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import subprocess
+import urllib.request
+import tarfile
+import zlib
+
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location('native_evidence', HERE / 'decoder/native-evidence.py')
+native = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(native)
+REPO = 'Certain1989/PodCairn'
+BINDING = 'native-source-binding.json'
+LIMITS = {'native-runtime-source.tar': native.source.TOTAL_LIMIT + 1024 * 1024,
+          'native-advisories.json': native.JSON_LIMIT, 'native-source-record.json': native.JSON_LIMIT,
+          **{f'ffmpeg-{arch}-source.tar.gz': native.handoff.MAX_SOURCE for arch in native.handoff.ARCHES}}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def digest(path, cap):
+    require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= cap,
+            'invalid release source asset')
+    with path.open('rb') as raw:
+        return {'size': path.stat().st_size, 'sha256': hashlib.file_digest(raw, 'sha256').hexdigest()}
+
+
+def bind(work, revision, run, attempt, index, archive):
+    native.handoff.context(revision, run, attempt)
+    require(re.fullmatch(r'sha256:[a-f0-9]{64}', index) and re.fullmatch(r'[a-f0-9]{64}', archive),
+            'invalid release source candidate identity')
+    sources = work / 'sources'
+    common = native.check_source(sources / 'runtime', revision, run, attempt)
+    assets = {name: digest(sources / 'runtime' / name, LIMITS[name]) for name in native.SOURCE_FILES}
+    decoders = {}
+    for arch in native.handoff.ARCHES:
+        record = native.read_json(work / 'sboms' / f'{arch}-native-evidence.json')
+        item = native.handoff.check_receipt(record['producer'], arch, revision, run, attempt)
+        require(record['runtime_source'] == common, 'release source does not match native platform evidence')
+        name = f'ffmpeg-{arch}-source.tar.gz'
+        path = sources / name
+        require(native.handoff.check_source(path, item['decoder_sha256'], arch) == item['source_sha256'],
+                'FFmpeg release source differs from native producer receipt')
+        assets[name] = digest(path, LIMITS[name])
+        decoders[arch] = item['decoder_sha256']
+    result = dict(revision=revision, run=run, attempt=attempt, index=index, archive_sha256=archive,
+                  decoder_sha256=decoders, assets=assets)
+    native.write_json(sources / BINDING, result)
+    print('Both decoder digests bound to exact corresponding-source release assets')
+
+
+def check_ci_retention(payload, revision, run, attempt, arches, now):
+    native.handoff.context(revision, run, attempt)
+    require(arches and set(arches) <= set(native.handoff.ARCHES), 'invalid native source architecture')
+    records = payload['artifacts']
+    require(type(records) is list and payload['total_count'] == len(records) <= 100,
+            'incomplete CI artifact inventory')
+    names = {f'native-source-{revision}-{attempt}',
+             *(f'native-ffmpeg-source-{arch}-{revision}-{attempt}' for arch in arches)}
+    for name in names:
+        matches = [a for a in records if a['name'] == name]
+        require(len(matches) == 1, 'missing or ambiguous CI corresponding source')
+        item = matches[0]
+        origin = item['workflow_run']
+        require(origin['id'] == int(run) and origin['repository_id'] == 1476064868
+                and origin['head_sha'] == revision and item['expired'] is False
+                and re.fullmatch(r'sha256:[a-f0-9]{64}', item['digest']), 'incorrect CI source artifact identity')
+        expires = dt.datetime.fromisoformat(item['expires_at'])
+        # Seven-day binary retention plus an hour for the bounded remaining
+        # job. Verify actual service metadata rather than requested retention.
+        require(expires >= now + dt.timedelta(days=7, hours=1), 'CI source expires before binary retention')
+    print('Corresponding source artifacts exist and outlive seven-day CI binaries')
+
+
+def ci_retention(arch):
+    require(os.environ['GITHUB_REPOSITORY'] == REPO and os.environ['GITHUB_REPOSITORY_ID'] == '1476064868',
+            'incorrect CI repository')
+    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+    run, attempt = os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT']
+    native.handoff.context(revision, run, attempt)
+    payload = json.loads(subprocess.check_output(['gh', 'api', '--hostname', 'github.com',
+        f'repos/{REPO}/actions/runs/{run}/artifacts?per_page=100'], timeout=30))
+    check_ci_retention(payload, revision, run, attempt, native.handoff.ARCHES if arch == 'both' else (arch,),
+                       dt.datetime.now(dt.timezone.utc))
+
+
+class HTTPSOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        require(newurl.startswith('https://'), 'non-HTTPS source redirect')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def anonymous_open(url):
+    # No gh credentials, cookies, Authorization header or signed URL logging.
+    require(url.startswith('https://'), 'invalid source URL')
+    return urllib.request.build_opener(HTTPSOnly()).open(
+        urllib.request.Request(url, headers={'User-Agent': 'PodCairn-source-verifier/1'}), timeout=60)
+
+
+def public_sources(tag, work, open_url=anonymous_open):
+    require(re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', tag), 'invalid release tag')
+    sources = work / 'sources'
+    manifest = native.read_json(sources / BINDING)
+    require(set(manifest['assets']) == set(LIMITS), 'invalid source binding inventory')
+    expected = dict(manifest['assets'], **{BINDING: digest(sources / BINDING, native.JSON_LIMIT)})
+    with open_url(f'https://api.github.com/repos/{REPO}/releases/tags/{tag}') as response:
+        raw = response.read(2 * 1024 * 1024 + 1)
+    require(len(raw) <= 2 * 1024 * 1024, 'oversize release metadata')
+    release = native.handoff.oci.decode(raw)
+    require(release['tag_name'] == tag and release['draft'] is False and release['prerelease'] is False
+            and release['published_at'], 'source release is not public and stable')
+    assets = release['assets']
+    require(type(assets) is list and len(assets) <= 100 and len({a['name'] for a in assets}) == len(assets),
+            'invalid public release asset inventory')
+    for name, item in expected.items():
+        cap = LIMITS.get(name, native.JSON_LIMIT)
+        require(set(item) == {'size', 'sha256'} and type(item['size']) is int and 0 < item['size'] <= cap
+                and re.fullmatch(r'[a-f0-9]{64}', item['sha256']), 'invalid bound source digest')
+        path = sources / ('runtime' if name in native.SOURCE_FILES else '') / name
+        require(digest(path, cap) == item, 'local bound source asset changed')
+        matches = [a for a in assets if a['name'] == name]
+        url = f'https://github.com/{REPO}/releases/download/{tag}/{name}'
+        require(len(matches) == 1 and matches[0]['state'] == 'uploaded' and matches[0]['size'] == item['size']
+                and matches[0]['browser_download_url'] == url, 'missing or incorrect public source asset')
+        h = hashlib.sha256()
+        size = 0
+        with open_url(url) as response:
+            while block := response.read(256 * 1024):
+                size += len(block)
+                require(size <= item['size'], 'oversize public source asset')
+                h.update(block)
+        require(size == item['size'] and h.hexdigest() == item['sha256'], 'public source asset checksum mismatch')
+    print('All exact corresponding-source assets are anonymously retrievable before binary publication')
+
+
+if __name__ == '__main__':
+    try:
+        mode, *args = sys.argv[1:]
+        if mode == 'bind':
+            bind(Path(args[0]), *args[1:])
+        elif mode == 'ci-retention':
+            ci_retention(*args)
+        elif mode == 'public':
+            tag, directory = args
+            public_sources(tag, Path(directory))
+        else:
+            raise ValueError('invalid source release operation')
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as error:
+        raise SystemExit('Release source verification failed (' + type(error).__name__ + ')') from None

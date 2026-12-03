@@ -132,7 +132,10 @@ bash tools/publish-oci.sh verify /path/to/podcairn.oci.tar ARCHIVE_SHA256 INDEX_
 ```
 
 Only the owner may then create the approved version tag and use the
-interactive `publish` mode with the same arguments plus that tag.
+interactive `publish` mode with the same arguments plus that tag. First stage
+and explicitly publish the matching source-bearing GitHub release using the
+source-first procedure in Maintenance. The manual publisher refuses a registry
+write unless the exact corresponding-source assets are anonymously retrievable.
 The tag must match `pkg/podcairn/VERSION`; the registry tag omits the leading `v`.
 Provision a restricted, owner-readable-only registry auth file outside
 the checkout (package-write scope only; never in source or logs), and set
