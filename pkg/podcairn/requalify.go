@@ -148,7 +148,7 @@ func corroborateRetainedRotations(ctx context.Context, c *sql.Conn, podcast stri
 			return errAcquisitionHeld
 		}
 		ep, e := observe(item)
-		if e != nil || ep.Title != t.m.firstTitle || !ep.PubDate.Equal(firstDate) || ep.EnclosureLength > maxEpisodeBytes || !corroborateCatalogue(t.m, ep, source) {
+		if e != nil || ep.Title != t.m.firstTitle || !ep.PubDate.Equal(firstDate) || !corroborateCatalogue(t.m, ep, source) {
 			return errAcquisitionHeld
 		}
 	}
@@ -241,7 +241,7 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job legacyJo
 		if t.m.kind == "guid" && v.GUID != t.guid || t.m.kind == "guidless" && (v.GUID != "" || v.EnclosureURL != t.m.firstLocator) {
 			continue
 		}
-		if seen || len(variants) != 1 || v.EnclosureURL != t.m.currentLocator || !independentlyCorroborated(t.m, v, scope.source) || v.EnclosureLength > maxEpisodeBytes {
+		if seen || len(variants) != 1 || v.EnclosureURL != t.m.currentLocator || !independentlyCorroborated(t.m, v, scope.source) {
 			return errAcquisitionHeld
 		}
 		ep, seen = v, true
@@ -280,7 +280,7 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job legacyJo
 			return e
 		}
 		date, _ := time.Parse(time.RFC3339Nano, published)
-		if MatchesSkipPattern(CompileSkipPatterns(f.SkipPatterns), title, description) || f.DownloadAfter != nil && !date.IsZero() && date.Before(*f.DownloadAfter) {
+		if excludedByAcquisitionFilters(CompileSkipPatterns(f.SkipPatterns), f.DownloadAfter, title, description, date) {
 			return errAcquisitionHeld
 		}
 		meta := PodcastMeta{FeedURL: cur.locator, Title: cur.title, Author: cur.author, ImageURL: cur.image}
@@ -346,7 +346,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job legacyJob, scop
 				continue
 			}
 			v, e := observe(item)
-			if e != nil || !validNewLocator(v.EnclosureURL) || v.EnclosureLength > maxEpisodeBytes || !corroborateCatalogue(m, v, cur.source) || t.locatorUnknown && !independentlyCorroborated(m, v, cur.source) || seen && chosen != item {
+			if e != nil || !validNewLocator(v.EnclosureURL) || !corroborateCatalogue(m, v, cur.source) || t.locatorUnknown && !independentlyCorroborated(m, v, cur.source) || seen && chosen != item {
 				return errAcquisitionHeld
 			}
 			chosen, ep, seen = item, v, true
@@ -365,7 +365,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job legacyJob, scop
 			return errAcquisitionHeld
 		}
 		f, e := decodeCatalogueFilters(cur.filters)
-		if e != nil || f.Retired || MatchesSkipPattern(CompileSkipPatterns(f.SkipPatterns), ep.Title, ep.Description) || f.DownloadAfter != nil && !ep.PubDate.IsZero() && ep.PubDate.Before(*f.DownloadAfter) {
+		if e != nil || f.Retired || excludedByAcquisitionFilters(CompileSkipPatterns(f.SkipPatterns), f.DownloadAfter, ep.Title, ep.Description, ep.PubDate) {
 			return errAcquisitionHeld
 		}
 		meta := PodcastMeta{FeedURL: cur.locator, Title: cur.title, Author: cur.author, ImageURL: cur.image}
@@ -405,7 +405,7 @@ func requalReason(code string) string {
 	case "media-inspection-limit":
 		return "The earlier response exceeded bounded media inspection limits."
 	case "unqualified-media":
-		return "The earlier response failed bounded audio structure or metadata qualification."
+		return "Media qualification could not be established; structure, metadata or decoder execution may be unresolved."
 	case "unsupported-content-type", "unsupported-content-encoding", "unexpected-content-range":
 		return "The earlier download returned an unsupported or incomplete media response."
 	case "name-occupied", "physical-name-alias":

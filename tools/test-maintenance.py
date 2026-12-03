@@ -99,6 +99,30 @@ class Maintenance(unittest.TestCase):
                 report.builder_pins.parse(bad)
 
 
+    def test_decoder_release_and_advisory_monitoring(self):
+        html = b'<a href="ffmpeg-9.1.tar.xz">old</a><a href="ffmpeg-9.1.2.tar.xz">new</a><a href="ffmpeg-10.0-rc1.tar.xz">rc</a>'
+        self.assertEqual(report.ffmpeg_releases(html), "9.1.2")
+        self.assertEqual(report.ffmpeg_version("9.1"), report.ffmpeg_version("9.1.0"))
+        with self.assertRaises(ValueError):
+            report.ffmpeg_releases(b"no releases")
+        self.assertIsNone(report.combine_advisories([], None))
+        self.assertEqual(report.combine_advisories(None, ["CVE-2099-1234"]), ["CVE-2099-1234"])
+        self.assertEqual(report.combine_advisories([], []), [])
+
+    def test_decoder_builder_drift(self):
+        lock = Path("tools/decoder/apks.lock").read_text()
+        provision = Path("tools/decoder/provision.sh").read_text()
+        unavailable = []
+        def versions(data, packages):
+            return dict(packages, gcc="99.0-r0")
+        with patch.object(report, "fetch_bytes", return_value=b"synthetic"), patch.object(report, "apk_versions", side_effect=versions):
+            changes = report.decoder_drift(lock, provision, unavailable)
+        self.assertEqual(len(changes), 2)
+        self.assertEqual(unavailable, [])
+        with patch.object(report, "fetch_bytes", side_effect=OSError()):
+            self.assertEqual(report.decoder_drift(lock, provision, unavailable), [])
+        self.assertEqual(len(unavailable), 2)
+
     def test_inventory_classification(self):
         unavailable = []
         self.assertEqual(report.collect("synthetic success", lambda: [], unavailable), [])

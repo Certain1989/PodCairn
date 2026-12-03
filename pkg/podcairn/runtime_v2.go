@@ -483,7 +483,13 @@ func (s *legacyScheduler) refreshV2(id string, budget *passBudget, expected *leg
 	}
 	ctx, done := s.begin(id)
 	defer done()
+	ctx, activity := s.app.activity.begin(ctx, "Feed refresh", id, "")
 	e := refreshCatalogue(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), id, expected)
+	if e == nil && ctx.Err() != nil {
+		activity.finish(activityOutcome(ctx.Err(), ""))
+	} else {
+		activity.finish(activityOutcome(e, "Feed refresh complete (not media acquisition)"))
+	}
 	if e != nil {
 		s.app.Heartbeat.Fail(id)
 		s.recordRetry(id, "feed", e)
@@ -652,7 +658,7 @@ func (s *legacyScheduler) mediaStatus(id string) string {
 	case "media-inspection-limit":
 		return "Media inspection limit exceeded; held"
 	case "unqualified-media":
-		return "Media structure or metadata not qualified; held"
+		return "Media qualification not established; held (cause may be undetermined)"
 	case "unsupported-content-type":
 		return "Media content type not qualified; held"
 	case "unsupported-content-encoding":
@@ -744,7 +750,13 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 			}
 		}
 		if !p.companionDone[id] {
-			done, err := acquireCompanion(s.ctx, r, scopedClient(s.ctx, s.app.Client, p.budget), id, p.budget)
+			ctx, activity := s.app.activity.begin(s.ctx, "Companion acquisition", id, "")
+			done, err := acquireCompanion(ctx, r, scopedClient(ctx, s.app.Client, p.budget), id, p.budget)
+			state := "Companion work advanced"
+			if done {
+				state = "Companion pass complete"
+			}
+			activity.finish(activityOutcome(err, state))
 			if err != nil {
 				slog.Warn("companion acquisition incomplete", "reason", failureReason(err), "podcast", publicID(id))
 			}
@@ -804,7 +816,9 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 			}
 		}
 		if e == nil {
-			e = ingestCatalogueEpisode(ctx, r, scopedClient(ctx, s.app.Client, p.budget), j)
+			activityCtx, activity := s.app.activity.begin(ctx, "Audio acquisition", id, j.id)
+			e = ingestCatalogueEpisode(activityCtx, r, scopedClient(activityCtx, s.app.Client, p.budget), j)
+			activity.finish(activityOutcome(e, "Episode archived"))
 		}
 		done()
 		unlock()

@@ -472,7 +472,7 @@ func companionEpisodeEligibilitySQL() string {
 // last accepted descriptive fields (also retained across withdrawal).
 func companionSelected(f catalogueFilters, title, description, published string) bool {
 	date, _ := time.Parse(time.RFC3339Nano, published)
-	return !MatchesSkipPattern(CompileSkipPatterns(f.SkipPatterns), title, description) && (f.DownloadAfter == nil || date.IsZero() || !date.Before(*f.DownloadAfter))
+	return !excludedByAcquisitionFilters(CompileSkipPatterns(f.SkipPatterns), f.DownloadAfter, title, description, date)
 }
 
 // The private catalogue owns inline and file-backed ancillary originals.
@@ -604,6 +604,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	if r.catalogue.version >= 8 {
 		timeout, limit = largeCompanionTimeout, maxLargeCompanionBytes
 	}
+	activityResource(ctx, a.kind, a.episode)
 	resp, e := fetchAncillaryScoped(ctx, r.catalogue, client, podcast, a.locator, timeout, a.validators)
 	if e != nil {
 		return fail(safeFetchFailure(e))
@@ -871,7 +872,7 @@ func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, bas
 	}
 	return nil, "", errMediaHeld
 }
-func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, r *http.Request, podcast, id string, unlock func(), authorized func() bool) {
+func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, r *http.Request, podcast, id, base string, unlock func(), authorized func() bool) {
 	if d.roots.catalogue.version >= 8 {
 		_, e := companionClaim(ctx, d.roots.catalogue, podcast, id)
 		if e == nil {
@@ -891,7 +892,7 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 				defer spool.close()
 				output = io.MultiWriter(spool, hash)
 			}
-			data, typ, e := d.qualifyCompanionFile(proofCtx, v, output)
+			data, typ, e := d.qualifyCompanionFile(proofCtx, v, output, base)
 			stop()
 			if e != nil {
 				if errors.Is(e, errMediaHeld) || errors.Is(e, errRSSDigestMismatch) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, errCover) {
@@ -933,7 +934,7 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 			return
 		}
 	}
-	b, m, e := companionContent(ctx, d.roots, podcast, id, d.origin+"/archive/"+podcast)
+	b, m, e := companionContent(ctx, d.roots, podcast, id, base)
 	unlock()
 	if e != nil {
 		http.NotFound(w, r)
@@ -944,6 +945,9 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 	}
 	w.Header().Set("Content-Type", m)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// Match file-backed delivery: the validator identifies the qualified
+	// representation, not the private original or another grant's projection.
+	w.Header().Set("ETag", `"`+catalogueDigest(b)+`"`)
 	sw := &rssStreamWriter{ResponseWriter: w, controller: http.NewResponseController(w), ctx: ctx}
 	if sw.deadline() != nil {
 		return

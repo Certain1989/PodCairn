@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/x509"
+	"database/sql"
 	"errors"
 	"fmt"
 	"image"
@@ -227,7 +228,7 @@ func TestGzipValidPrefixOverCap(t *testing.T) {
 	}
 }
 func TestLegacyMissingIndexAndUnsolicited304(t *testing.T) {
-	app, dir := testApp(t)
+	_, dir := testApp(t)
 	seedPodcast(t, dir, "test")
 	pd := PodcastDir(dir, "test")
 	m, _ := LoadMeta(pd)
@@ -251,11 +252,37 @@ func TestLegacyMissingIndexAndUnsolicited304(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(pd, indexFilename)); !os.IsNotExist(err) {
 		t.Fatal("index recreated")
 	}
-	app.Client = c
-	budget := newPassBudget(dir)
-	if app.scheduler.refresh("test", budget, nil) || !app.Heartbeat.Failed("test") {
+}
+
+// A rejected response cannot manufacture a successful scheduler heartbeat.
+// Exercise the real scoped validator and native catalogue path after rotation.
+func TestNativeUnsolicited304Heartbeat(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	id, e := createCatalogueSubscription(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, []byte(`<rss><channel><title>Synthetic</title><item><guid>synthetic-first</guid><title>Recording</title><enclosure url="https://example.invalid/audio" type="audio/mpeg"/></item></channel></rss>`), "application/rss+xml"), nil
+	}), "https://example.invalid/feed")
+	catMust(t, e)
+	catMust(t, rotateCatalogueSource(ctx, r.catalogue, id, "https://example.invalid/rotated"))
+	calls := 0
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.Header.Get("If-None-Match") != "" || req.Header.Get("If-Modified-Since") != "" {
+			t.Fatal("stale validator reused")
+		}
+		return &http.Response{StatusCode: 304, Request: req, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()}
+	app.scheduler = newScheduler(ctx, app)
+	if app.scheduler.refreshV2(id, newPassBudget(media), nil) || !app.Heartbeat.Failed(id) || calls != 1 {
 		t.Fatal("failed refresh reported successful")
 	}
+	if _, ok := app.Heartbeat.LastPolled(id); ok {
+		t.Fatal("unsolicited 304 created successful heartbeat")
+	}
+	catalogueCount(t, r.catalogue, "episodes", 1)
+	catalogueCount(t, r.catalogue, "accepted_items", 0)
+	catalogueCount(t, r.catalogue, "path_claims", 0)
 }
 func TestStalePreparedEpisodeCannotPublish(t *testing.T) {
 	app, dir := testApp(t)
@@ -333,7 +360,7 @@ func TestParallelResourceReservations(t *testing.T) {
 	}
 }
 func TestAuthBoundedBurst(t *testing.T) {
-	app, _ := testApp(t)
+	app, _ := nativeManagementApp(t, nativeManagementFeed)
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	for i := 0; i < 20; i++ {
@@ -528,29 +555,52 @@ func TestTruncatedAndUnqualifiedMediaNeverPublished(t *testing.T) {
 	}
 }
 func TestExplicitNewSubscriptionNeverAdopts(t *testing.T) {
-	dir := t.TempDir()
-	os.Mkdir(filepath.Join(dir, podcastsDir), 0700)
-	foreign := PodcastDir(dir, "synthetic")
-	os.Mkdir(foreign, 0700)
-	os.WriteFile(filepath.Join(foreign, "foreign.mp3"), []byte("preserve"), 0600)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, "<rss><channel><title>Synthetic</title></channel></rss>")
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	foreign := filepath.Join(media, "synthetic")
+	catMust(t, os.Mkdir(foreign, 0750))
+	path := filepath.Join(foreign, "foreign.mp3")
+	catMust(t, os.WriteFile(path, []byte("preserve"), 0600))
+	before, e := os.Stat(path)
+	catMust(t, e)
+	id, e := createCatalogueSubscription(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, []byte(`<rss><channel><title>Synthetic</title></channel></rss>`), "application/rss+xml"), nil
+	}), "https://example.invalid/feed")
+	catMust(t, e)
+	folder, e := catalogueFolder(ctx, r.catalogue, id)
+	catMust(t, e)
+	if folder == "synthetic" {
+		t.Fatal("foreign directory adopted")
+	}
+	entries, e := os.ReadDir(filepath.Join(media, folder))
+	catMust(t, e)
+	if len(entries) != 0 {
+		t.Fatal("new directory not empty")
+	}
+	entries, e = os.ReadDir(foreign)
+	catMust(t, e)
+	if len(entries) != 1 || entries[0].Name() != "foreign.mp3" {
+		t.Fatal("foreign directory changed")
+	}
+	repairBytes(t, path, []byte("preserve"))
+	after, e := os.Stat(path)
+	catMust(t, e)
+	if !os.SameFile(before, after) {
+		t.Fatal("foreign file replaced")
+	}
+	catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
+		var reason string
+		var owner sql.NullString
+		if e := c.QueryRowContext(ctx, `SELECT reason,podcast_id FROM folder_claims WHERE exact_name='synthetic'`).Scan(&reason, &owner); e != nil {
+			return e
+		}
+		if reason != "unknown" || owner.Valid {
+			t.Fatal("foreign name acquired an owner")
+		}
+		return nil
 	}))
-	defer srv.Close()
-	slug, err := createSubscription(context.Background(), srv.Client(), dir, srv.URL)
-	if err != nil || slug == "synthetic" {
-		t.Fatalf("new subscription: %v", err)
-	}
-	if _, err := LoadIndex(PodcastDir(dir, slug)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadIndex(foreign); err == nil {
-		t.Fatal("foreign archive initialized")
-	}
-	data, _ := os.ReadFile(filepath.Join(foreign, "foreign.mp3"))
-	if string(data) != "preserve" {
-		t.Fatal("foreign media changed")
-	}
+	catalogueCount(t, r.catalogue, "podcasts", 1)
+	catalogueCount(t, r.catalogue, "path_claims", 0)
 }
 func TestArchiveIndexFailureLeavesUnclaimedFinal(t *testing.T) {
 	_, root := testApp(t)

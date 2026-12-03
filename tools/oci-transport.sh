@@ -15,8 +15,11 @@ require_skopeo() {
 }
 
 verify_local_transfer() {
-    local image=$1 index=$2 work=$3 src
-    src="oci-archive:$image"
+    local image=$1 index=$2 work=$3 revision=$4 origin=$5 src
+    # Preserve the strictly inspected archive and all blobs; do not ask
+    # Skopeo to unpack a root-owned archive as an unprivileged user.
+    python3 -B tools/inspect-oci.py "$image" "$index" "$revision" --layout-directory "$work/source-layout" --origin "$origin"
+    src="oci:$work/source-layout:candidate"
     skopeo inspect --raw "$src" > "$work/index.json"
     [[ sha256:$(sha256sum "$work/index.json" | cut -d ' ' -f1) == "$index" ]] || fail 'Transfer index mismatch'
     skopeo copy --all --preserve-digests "$src" "oci:$work/layout:verified"

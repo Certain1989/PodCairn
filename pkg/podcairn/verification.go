@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -293,20 +294,73 @@ func verificationRows(ctx context.Context, c *catalogue, podcast, cursor string)
 }
 
 type verificationReport struct {
-	Observed           int    `json:"observed"`
-	CompanionsObserved int    `json:"companions_observed,omitempty"`
-	CompanionsDamaged  int    `json:"companions_damaged,omitempty"`
-	Bytes              int64  `json:"bytes_read_budget"`
-	Status             string `json:"status"`
+	Observed           int            `json:"observed"`
+	CompanionsObserved int            `json:"companions_observed,omitempty"`
+	CompanionsDamaged  int            `json:"companions_damaged,omitempty"`
+	Bytes              int64          `json:"bytes_read_budget"`
+	Status             string         `json:"status"`
+	Coverage           string         `json:"coverage"`
+	AudioOutcomes      map[string]int `json:"audio_outcomes,omitempty"`
+	CompanionOutcomes  map[string]int `json:"companion_outcomes,omitempty"`
 }
 
-func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string) (verificationReport, error) {
+// Observed outcomes and completeness are independent: a complete pass can find damage.
+func (r *verificationReport) recordAudio(status string) {
+	if r.AudioOutcomes == nil {
+		r.AudioOutcomes = make(map[string]int)
+	}
+	r.AudioOutcomes[status]++
+	r.Observed++
+}
+func (r *verificationReport) recordCompanion(status string) {
+	if r.CompanionOutcomes == nil {
+		r.CompanionOutcomes = make(map[string]int)
+	}
+	r.CompanionOutcomes[status]++
+	r.CompanionsObserved++
+	if status != "verified" {
+		r.CompanionsDamaged++
+	}
+}
+func (r verificationReport) summary() string {
+	parts := []string{fmt.Sprintf("coverage: %s; audio checked: %d; companions checked: %d", r.Coverage, r.Observed, r.CompanionsObserved)}
+	for _, group := range []struct {
+		label  string
+		counts map[string]int
+	}{{"audio", r.AudioOutcomes}, {"companions", r.CompanionOutcomes}} {
+		for _, status := range []string{"verified", "missing", "mismatch", "unreadable", "ambiguous", "unstable", "unsupported", "held"} {
+			if n := group.counts[status]; n > 0 {
+				parts = append(parts, fmt.Sprintf("%s %s: %d", group.label, status, n))
+			}
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string) (report verificationReport, err error) {
+	defer func() {
+		switch {
+		case errors.Is(err, context.Canceled):
+			report.Status = "cancelled"
+			report.Coverage = "cancelled"
+		case err != nil:
+			report.Status = "incomplete"
+			report.Coverage = "incomplete"
+		case report.Status == "partial":
+			report.Coverage = "partial"
+		default:
+			report.Coverage = "complete"
+		}
+	}()
 	ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
 	defer cancel()
+	if err = ctx.Err(); err != nil {
+		return report, err
+	}
 	if r.catalogue.version >= 5 {
 		return verifyArchiveMaterial(ctx, r, podcast, episode)
 	}
-	report := verificationReport{Status: "complete"}
+	report = verificationReport{Status: "complete"}
 	if episode != "" {
 		if !validRootBinding(episode) {
 			return report, errSettings
@@ -315,7 +369,9 @@ func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string
 		if e != nil {
 			return verificationReport{Status: "incomplete", Bytes: n}, e
 		}
-		return verificationReport{Observed: 1, Bytes: n, Status: status}, nil
+		report.recordAudio(status)
+		report.Bytes, report.Status = n, status
+		return report, nil
 	}
 	rows, e := verificationRows(ctx, r.catalogue, podcast, "")
 	if e != nil {
@@ -326,12 +382,12 @@ func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string
 	}
 	for _, row := range rows[:min(len(rows), maxVerificationRows)] {
 		remaining := verificationPassBytes - report.Bytes
-		_, n, e := verifyCatalogueEpisode(ctx, r, row.podcast, row.episode, remaining)
+		status, n, e := verifyCatalogueEpisode(ctx, r, row.podcast, row.episode, remaining)
 		// An otherwise empty pass may verify one larger supported object.
 		// Do not split a digest across unstable reads or exceed the per-file
 		// bound. Retain oldest-first order instead of starving large files.
 		if errors.Is(e, errVerificationDeferred) && report.Bytes == 0 {
-			_, n, e = verifyCatalogueEpisode(ctx, r, row.podcast, row.episode, maxEpisodeBytes)
+			status, n, e = verifyCatalogueEpisode(ctx, r, row.podcast, row.episode, maxEpisodeBytes)
 		}
 		report.Bytes += n
 		if errors.Is(e, errVerificationDeferred) {
@@ -342,13 +398,16 @@ func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string
 			report.Status = "incomplete"
 			return report, e
 		}
-		report.Observed++
+		report.recordAudio(status)
 		if report.Bytes >= verificationPassBytes {
 			if report.Observed < len(rows) {
 				report.Status = "partial"
 			}
 			break
 		}
+	}
+	if report.Status == "complete" && report.AudioOutcomes["verified"] != report.Observed {
+		report.Status = "degraded"
 	}
 	return report, nil
 }

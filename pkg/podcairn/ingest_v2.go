@@ -422,6 +422,10 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 	if e != nil {
 		return e
 	}
+	qualified, e = qualifyDecodedCandidate(ctx, r.staging, id+".mp3", stage, qualified, j.allowProtected)
+	if e != nil {
+		return e
+	}
 	if e = tripAcquisition(fault, "after-tag-readback"); e != nil {
 		return e
 	}
@@ -723,7 +727,7 @@ func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient
 	if e != nil {
 		return nil, 0, "", mediaGeneric, e
 	}
-	if resp.ContentLength > maxEpisodeBytes || j.ep.EnclosureLength > maxEpisodeBytes {
+	if resp.ContentLength > maxEpisodeBytes {
 		return nil, 0, "", mediaGeneric, errBodyLimit
 	}
 	raw, e := createAcquisitionRawWithFault(ctx, r, id, fault)

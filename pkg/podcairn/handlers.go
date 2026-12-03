@@ -11,9 +11,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
-	"math"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,6 +30,9 @@ type App struct {
 	scheduler       *legacyScheduler
 	coverSlots      chan struct{}
 	pageBusy        atomic.Bool
+	filterPreviews  filterPreviewStore
+	activity        acquisitionActivity
+	bulk            bulkSessions
 }
 type PodcastView struct {
 	Meta                              PodcastMeta
@@ -41,9 +42,11 @@ type PodcastView struct {
 	Integrity                         *archiveStatus
 	Deletion                          string
 	Acquisition                       string
+	Labels                            []adminLabel
 }
 type EpisodeView struct {
 	Title, State    string
+	InspectionID    string `json:",omitempty"`
 	PubDate         time.Time
 	FileSize        int64
 	ID              string `json:",omitempty"`
@@ -73,10 +76,13 @@ type HomeData struct {
 	Podcasts        []PodcastView
 	Retired         []PodcastView
 	Next, FirstPage string
+	NextURL         string
+	Labels          []labelOption
+	Label           string
 }
 type JobData struct {
-	CSRF, State, Back, ID, Kind string
-	Cancellable                 bool
+	CSRF, State, Back, ID, Kind, Summary string
+	Cancellable                          bool
 }
 type AcceptedData struct {
 	CSRF, Back, Kind string
@@ -93,33 +99,11 @@ func publicID(slug string) string {
 	sum := sha256.Sum256([]byte(slug))
 	return "p-" + hex.EncodeToString(sum[:16])
 }
-func resolveArchive(dataDir, id string) (string, error) {
-	names, err := archiveNames(dataDir)
-	if err != nil {
-		return "", err
-	}
-	var slug string
-	for _, n := range names {
-		if publicID(n.slug) == id {
-			if n.ambiguous || slug != "" {
-				return "", errOccupied
-			}
-			slug = n.slug
-		}
-	}
-	if slug == "" {
-		return "", errArchiveNotFound
-	}
-	return slug, nil
-}
 func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
-	var slug string
-	var err error
-	if app.Roots != nil {
-		slug, err = resolveCatalogue(r.Context(), app.Roots.catalogue, r.PathValue("slug"))
-	} else {
-		slug, err = resolveArchive(app.DataDir, r.PathValue("slug"))
+	if !app.requireBoundCatalogue(w) {
+		return "", false
 	}
+	slug, err := resolveCatalogue(r.Context(), app.Roots.catalogue, r.PathValue("slug"))
 	switch err {
 	case nil:
 		// An authenticated, CSRF-checked management mutation has priority
@@ -158,10 +142,10 @@ func (app *App) expensivePage(next http.HandlerFunc) http.HandlerFunc {
 // existing single expensive-operation slot, but let actual progress and
 // request/service cancellation bound assembly instead of the page deadline.
 func (app *App) expensiveExport(next http.HandlerFunc) http.HandlerFunc {
-	if app.Roots == nil {
-		return app.expensivePage(next)
-	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !app.requireBoundCatalogue(w) {
+			return
+		}
 		if !app.pageBusy.CompareAndSwap(false, true) {
 			http.Error(w, "archive view busy; retry", 429)
 			return
@@ -204,125 +188,13 @@ func publicMeta(m PodcastMeta) PodcastMeta {
 	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns))}
 }
 
-// Read an internally consistent pair for redaction. A concurrent generation
-// change cannot remove a locator from only half of the display snapshot.
-func readViewSnapshot(dataDir, slug string) (*PodcastMeta, *EpisodeIndex, error) {
-	unlock, ok := tryLockPodcast(slug)
-	if !ok {
-		return nil, nil, errWriterBusy
-	}
-	defer unlock()
-	dir := PodcastDir(dataDir, slug)
-	m, err := LoadMeta(dir)
-	if err != nil {
-		return nil, nil, err
-	}
-	idx, err := LoadIndex(dir)
-	if err != nil {
-		return nil, nil, err
-	}
-	return m, idx, nil
-}
-func heldState(ep EpisodeEntry) string {
-	if ep.ReservedFilename != "" || ep.HeldReason == "publication-uncertain" {
-		return "Held — unresolved publication"
-	}
-	if ep.HeldReason == "identity-conflict" || ep.HeldReason == "legacy-guid-provenance-uncertain" {
-		return "Held — ambiguous identity"
-	}
-	return "Held"
-}
-func (app *App) handleHome(w http.ResponseWriter, r *http.Request) {
-	if app.Roots != nil {
-		app.catalogueHome(w, r)
-		return
-	}
-	list, err := ListPodcasts(app.DataDir)
-	if err != nil {
-		http.Error(w, "archive unavailable", 503)
-		return
-	}
-	app.Heartbeat.RetainPodcasts(list)
-	var views []PodcastView
-	for _, p := range list {
-		if r.Context().Err() != nil {
-			http.Error(w, "archive view incomplete", 503)
-			return
-		}
-		v := PodcastView{Failed: app.Heartbeat.Failed(p.Slug), Held: p.Invalid}
-		v.LastActivity, v.Polled = app.Heartbeat.LastPolled(p.Slug)
-		if !v.Polled {
-			v.LastActivity = p.LastChangedAt
-		}
-		var idx *EpisodeIndex
-		var e error
-		if p.Invalid {
-			e = errLegacyState
-		} else {
-			var snapshot *PodcastMeta
-			snapshot, idx, e = readViewSnapshot(app.DataDir, p.Slug)
-			if e == nil {
-				p = *snapshot
-			}
-		}
-		if e != nil {
-			v.Held = true
-		} else {
-			classifyMetadata(&p, idx)
-			v.TotalEpisodes = len(idx.Episodes)
-			for _, ep := range idx.Episodes {
-				if ep.HeldReason != "" || ep.ReservedFilename != "" {
-					v.Held = true
-				}
-				if ep.Filename != "" {
-					v.DownloadedEpisodes++
-				}
-			}
-		}
-		v.Meta = publicMeta(p)
-		views = append(views, v)
-	}
-	app.render(w, r, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views})
-}
-func (app *App) handlePodcast(w http.ResponseWriter, r *http.Request) {
-	if app.Roots != nil {
-		app.catalogueDetail(w, r)
-		return
-	}
-	slug, ok := app.resolve(w, r)
-	if !ok {
-		return
-	}
-	m, idx, err := readViewSnapshot(app.DataDir, slug)
-	if err != nil {
-		http.Error(w, "archive index missing or invalid; held", 409)
-		return
-	}
-	classifyMetadata(m, idx)
-	v := PodcastDetailView{CSRF: csrfToken(r), Meta: publicMeta(*m), TotalEpisodes: len(idx.Episodes)}
-	slices.SortFunc(idx.Episodes, func(a, b EpisodeEntry) int { return b.PubDate.Compare(a.PubDate) })
-	for _, ep := range idx.Episodes {
-		state := "Pending"
-		switch {
-		case ep.Filename != "":
-			state = "Recorded (unverified)"
-			v.DownloadedEpisodes++
-		case ep.HeldReason != "" || ep.ConfirmedGeneration == nil || *ep.ConfirmedGeneration != m.SourceGeneration:
-			state = heldState(ep)
-		case ep.Skipped:
-			state = "Skipped"
-			v.SkippedEpisodes++
-		}
-		if len(v.Episodes) < 500 {
-			v.Episodes = append(v.Episodes, EpisodeView{Title: episodeLabel(m, &ep), State: state, PubDate: ep.PubDate, FileSize: ep.FileSize})
-		}
-	}
-	app.render(w, r, "podcast.html", v)
-}
 func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {
 	app.render(w, r, "add.html", AddData{CSRF: csrfToken(r)})
 }
 func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob) {
+	if !app.requireBoundManagement(w) {
+		return
+	}
 	ids, err := app.scheduler.enqueue(jobs)
 	if err != nil {
 		message := "queue busy"
@@ -399,19 +271,37 @@ func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 	}
 	app.enqueue(w, r, []legacyJob{{kind: "verify", slug: id, episode: episode}})
 }
+
+// Catalogue routes require the bound archive authority. An accidentally
+// unbound App cannot read or write a separate filesystem archive.
+func (app *App) requireBoundCatalogue(w http.ResponseWriter) bool {
+	if app.Roots == nil || app.Roots.catalogue == nil {
+		http.Error(w, "archive unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	return true
+}
+
+func (app *App) requireBoundManagement(w http.ResponseWriter) bool {
+	if !app.requireBoundCatalogue(w) {
+		return false
+	}
+	if app.scheduler == nil {
+		http.Error(w, "archive unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	return true
+}
+
 func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
+	if !app.requireBoundManagement(w) {
+		return
+	}
 	slug, ok := app.resolve(w, r)
 	if !ok {
 		return
 	}
-	var m *PodcastMeta
-	var err error
-	if app.Roots != nil {
-		v, e := loadCatalogueMeta(r.Context(), app.Roots.catalogue, slug)
-		m, err = &v, e
-	} else {
-		m, err = LoadMeta(PodcastDir(app.DataDir, slug))
-	}
+	m, err := loadCatalogueMeta(r.Context(), app.Roots.catalogue, slug)
 	if err != nil || m.Paused {
 		http.Error(w, "archive held or paused", 409)
 		return
@@ -419,16 +309,14 @@ func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
 	app.enqueue(w, r, []legacyJob{{kind: "refresh", slug: slug, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 }
 func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*PodcastMeta) bool) {
+	if !app.requireBoundManagement(w) {
+		return
+	}
 	slug, ok := app.resolve(w, r)
 	if !ok {
 		return
 	}
-	var err error
-	if app.Roots != nil {
-		err = editCatalogueMeta(r.Context(), app.Roots, slug, change)
-	} else {
-		err = editLegacyMeta(app.DataDir, slug, change)
-	}
+	err := editCatalogueMeta(r.Context(), app.Roots, slug, change)
 	if err != nil {
 		if errors.Is(err, errMetadataUncertain) {
 			app.scheduler.cancelSlug(slug)
@@ -499,6 +387,9 @@ func (app *App) handleDeleteSkipPattern(w http.ResponseWriter, r *http.Request) 
 	})
 }
 func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
+	if !app.requireBoundManagement(w) {
+		return
+	}
 	locator := field(r, "url")
 	if field(r, "confirm") != "yes" || !validNewLocator(locator) {
 		http.Error(w, "explicit confirmation and valid HTTPS locator required", 400)
@@ -516,37 +407,14 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if app.Roots != nil {
-		if e := editCatalogueMeta(r.Context(), app.Roots, slug, func(m *PodcastMeta) bool {
-			if m.FeedURL == locator {
-				return false
-			}
-			m.Paused = true
-			return true
-		}); e != nil {
-			http.Error(w, "archive held or busy", 409)
-			return
+	if e := editCatalogueMeta(r.Context(), app.Roots, slug, func(m *PodcastMeta) bool {
+		if m.FeedURL == locator {
+			return false
 		}
-		app.scheduler.cancelSlug(slug)
-		app.enqueue(w, r, []legacyJob{{kind: "add", locator: locator}})
-		return
-	}
-	unlock, ok := tryLockPodcast(slug)
-	if !ok {
-		http.Error(w, "archive busy", 409)
-		return
-	}
-	defer unlock()
-	dir := PodcastDir(app.DataDir, slug)
-	m, err := LoadMeta(dir)
-	if err != nil || m.Generation == math.MaxUint64 || m.FeedURL == locator {
-		http.Error(w, "archive held or source unchanged", 409)
-		return
-	}
-	m.Paused = true
-	m.Generation++
-	if SaveMeta(dir, m) != nil {
-		http.Error(w, "pause not confirmed", 500)
+		m.Paused = true
+		return true
+	}); e != nil {
+		http.Error(w, "archive held or busy", 409)
 		return
 	}
 	app.scheduler.cancelSlug(slug)
@@ -578,51 +446,17 @@ func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
 	}
 	app.enqueue(w, r, jobs)
 }
-func buildOPMLExport(ctx context.Context, dataDir string) ([]byte, error) {
-	list, err := ListPodcasts(dataDir)
-	if err != nil {
-		return nil, err
-	}
-	for i := range list {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if list[i].Invalid {
-			return nil, errLegacyState
-		}
-		snapshot, idx, err := readViewSnapshot(dataDir, list[i].Slug)
-		if err != nil {
-			return nil, errLegacyState
-		}
-		list[i] = *snapshot
-		classifyMetadata(&list[i], idx)
-		list[i].Title = podcastLabel(&list[i])
-		list[i].privateMetadata = nil
-		list[i].Description = ""
-		list[i].SkipPatterns = nil
-	}
-	return ExportOPML(list)
-}
 func (app *App) handleOPMLExport(w http.ResponseWriter, r *http.Request) {
-	if app.Roots != nil {
-		spool, err := stageCatalogueOPML(r.Context(), app.Roots.catalogue, "")
-		if err != nil {
-			http.Error(w, "complete OPML unavailable", 409)
-			return
-		}
-		defer spool.close()
-		serveOPML(w, spool, "podcairn-subscriptions.opml")
+	if !app.requireBoundCatalogue(w) {
 		return
 	}
-	data, err := buildOPMLExport(r.Context(), app.DataDir)
+	spool, err := stageCatalogueOPML(r.Context(), app.Roots.catalogue, "")
 	if err != nil {
 		http.Error(w, "complete OPML unavailable", 409)
 		return
 	}
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="podcairn-subscriptions.opml"`)
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(data)
+	defer spool.close()
+	serveOPML(w, spool, "podcairn-subscriptions.opml")
 }
 
 func serveOPML(w http.ResponseWriter, spool *rssSpool, filename string) {
@@ -677,6 +511,10 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info := app.scheduler.jobInfo(id)
+	summary := ""
+	if s != "queued" && s != "running" {
+		summary = info.verificationSummary
+	}
 	status := http.StatusOK
 	// A deletion job can finish its first bounded pass before the durable
 	// journal finishes. Report progress until the archive actually vanishes.
@@ -690,51 +528,45 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if inlineAction(r) {
-		writeManagementJSON(w, status, managementReply{State: s, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
+		writeManagementJSON(w, status, managementReply{State: s, Summary: summary, Back: info.back, Kind: info.kind, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Add("Vary", "Accept")
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
-		app.renderStatus(w, r, status, "job.html", JobData{CSRF: csrfToken(r), State: s, Back: info.back, Kind: info.kind, ID: id, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
+		app.renderStatus(w, r, status, "job.html", JobData{CSRF: csrfToken(r), State: s, Summary: summary, Back: info.back, Kind: info.kind, ID: id, Cancellable: info.kind == "Verification" && (s == "queued" || s == "running")})
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(status)
+	if summary != "" {
+		s += "; " + summary
+	}
 	_, _ = w.Write([]byte(s + "\n"))
 }
 func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	if app.Roots != nil {
-		var holds int
-		if e := app.Roots.catalogue.read(r.Context(), func(conn *sql.Conn) error {
-			return conn.QueryRowContext(r.Context(), `SELECT (SELECT count(*) FROM staging_holds) FROM archive WHERE state='active'`).Scan(&holds)
-		}); e != nil {
-			if errors.Is(e, errCatalogueUncertain) {
-				http.Error(w, "recovery required", 503)
-			} else {
-				http.Error(w, "unavailable", 503)
-			}
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		rootIncomplete, stagingIncomplete := app.Roots.rootInventoryIncomplete.Load(), app.Roots.stagingInventoryIncomplete.Load()
-		if rootIncomplete || stagingIncomplete {
-			fmt.Fprintf(w, "{\"status\":\"degraded\",\"unknown_staging\":%d,\"root_inventory_incomplete\":%t,\"staging_inventory_incomplete\":%t}\n", holds, rootIncomplete, stagingIncomplete)
-		} else if holds > 0 {
-			fmt.Fprintf(w, "{\"status\":\"degraded\",\"unknown_staging\":%d}\n", holds)
+	if !app.requireBoundCatalogue(w) {
+		return
+	}
+	var holds int
+	if e := app.Roots.catalogue.read(r.Context(), func(conn *sql.Conn) error {
+		return conn.QueryRowContext(r.Context(), `SELECT (SELECT count(*) FROM staging_holds) FROM archive WHERE state='active'`).Scan(&holds)
+	}); e != nil {
+		if errors.Is(e, errCatalogueUncertain) {
+			http.Error(w, "recovery required", 503)
 		} else {
-			_, _ = w.Write([]byte("{\"status\":\"ok\"}\n"))
+			http.Error(w, "unavailable", 503)
 		}
 		return
 	}
-
-	d, err := openArchiveDir(filepath.Join(app.DataDir, podcastsDir))
-	if err != nil {
-		http.Error(w, "unavailable", 503)
-		return
-	}
-	d.Close()
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte("{\"status\":\"ok\"}\n"))
+	rootIncomplete, stagingIncomplete := app.Roots.rootInventoryIncomplete.Load(), app.Roots.stagingInventoryIncomplete.Load()
+	if rootIncomplete || stagingIncomplete {
+		fmt.Fprintf(w, "{\"status\":\"degraded\",\"unknown_staging\":%d,\"root_inventory_incomplete\":%t,\"staging_inventory_incomplete\":%t}\n", holds, rootIncomplete, stagingIncomplete)
+	} else if holds > 0 {
+		fmt.Fprintf(w, "{\"status\":\"degraded\",\"unknown_staging\":%d}\n", holds)
+	} else {
+		_, _ = w.Write([]byte("{\"status\":\"ok\"}\n"))
+	}
 }
 func (app *App) handleServeCover(w http.ResponseWriter, r *http.Request) {
 	slug, ok := app.resolve(w, r)
@@ -748,22 +580,10 @@ func (app *App) handleServeCover(w http.ResponseWriter, r *http.Request) {
 		app.fallbackCover(w)
 		return
 	}
-	if app.Roots != nil {
-		if data, e := catalogueCover(r.Context(), app.Roots, slug); e == nil {
-			w.Header().Set("Content-Type", "image/jpeg")
-			_, _ = w.Write(data)
-			return
-		}
-		app.fallbackCover(w)
+	if data, e := catalogueCover(r.Context(), app.Roots, slug); e == nil {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(data)
 		return
-	}
-	raw, err := readArchiveFile(filepath.Join(PodcastDir(app.DataDir, slug), coverFilename), maxCoverBytes)
-	if err == nil {
-		if data, e := safeCover(raw); e == nil {
-			w.Header().Set("Content-Type", "image/jpeg")
-			_, _ = w.Write(data)
-			return
-		}
 	}
 	app.fallbackCover(w)
 }
@@ -806,6 +626,7 @@ type managementReply struct {
 	Kind        string   `json:"kind,omitempty"`
 	Back        string   `json:"back,omitempty"`
 	State       string   `json:"state,omitempty"`
+	Summary     string   `json:"summary,omitempty"`
 	Cancellable bool     `json:"cancellable,omitempty"`
 }
 

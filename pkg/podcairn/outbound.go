@@ -221,6 +221,7 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 		return nil, safeFetchFailure(err)
 	}
 	resp.Body = &boundedBody{ReadCloser: resp.Body, ctx: ctx, cancel: cancel, remaining: wireMax, release: release, idle: 30 * time.Second}
+	observeAcquisitionResponse(c.ctx, resp)
 	return resp, nil
 }
 
@@ -286,14 +287,22 @@ type testableContextClient struct {
 }
 
 func (c *testableContextClient) Do(req *http.Request) (*http.Response, error) {
-	return c.base.Do(req.Clone(c.ctx))
+	resp, e := c.base.Do(req.Clone(c.ctx))
+	if e == nil {
+		observeAcquisitionResponse(c.ctx, resp)
+	}
+	return resp, e
 }
 func (c *testableContextClient) Get(raw string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(c.ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, errOutboundPolicy
 	}
-	return c.base.Do(req)
+	resp, e := c.base.Do(req)
+	if e == nil {
+		observeAcquisitionResponse(c.ctx, resp)
+	}
+	return resp, e
 }
 
 func fetchURL(client HTTPClient, raw string, total time.Duration) (*http.Response, error) {

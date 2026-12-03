@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -15,20 +16,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const catalogueUpgradeBackup = "catalogue-v2-to-v3"
-const catalogueUpgradeBackupV4 = "catalogue-v3-to-v4"
-const catalogueUpgradeBackupV5 = "catalogue-v4-to-v5"
-const catalogueUpgradeBackupV6 = "catalogue-v5-to-v6"
-const catalogueUpgradeBackupV7 = "catalogue-v6-to-v7"
-const catalogueUpgradeBackupV8 = "catalogue-v7-to-v8"
-const catalogueUpgradeBackupV9 = "catalogue-v8-to-v9"
-const catalogueUpgradeBackupV10 = "catalogue-v9-to-v10"
-const catalogueUpgradeBackupV11 = "catalogue-v10-to-v11"
-const catalogueUpgradeBackupV12 = "catalogue-v11-to-v12"
-const catalogueUpgradeBackupV13 = "catalogue-v12-to-v13"
-const catalogueUpgradeBackupV14 = "catalogue-v13-to-v14"
-const catalogueUpgradeBackupV15 = "catalogue-v14-to-v15"
-const catalogueUpgradeBackupV16 = "catalogue-v15-to-v16"
+// Backup names are part of the existing recovery convention. A version
+// outside the supported upgrade range must not name or create a backup.
+func catalogueUpgradeBackupName(from int) (string, error) {
+	if !supportedCatalogueVersion(from) || from >= catalogueVersion {
+		return "", errUpgradeSchema
+	}
+	return fmt.Sprintf("catalogue-v%d-to-v%d", from, from+1), nil
+}
 
 var (
 	errUpgradeBackup = errors.New("catalogue upgrade backup unavailable or unverified")
@@ -112,33 +107,9 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 		return e
 	}
 	defer backups.Close()
-	name := catalogueUpgradeBackup
-	if c.version == 3 {
-		name = catalogueUpgradeBackupV4
-	} else if c.version == 4 {
-		name = catalogueUpgradeBackupV5
-	} else if c.version == 5 {
-		name = catalogueUpgradeBackupV6
-	} else if c.version == 6 {
-		name = catalogueUpgradeBackupV7
-	} else if c.version == 7 {
-		name = catalogueUpgradeBackupV8
-	} else if c.version == 8 {
-		name = catalogueUpgradeBackupV9
-	} else if c.version == 9 {
-		name = catalogueUpgradeBackupV10
-	} else if c.version == 10 {
-		name = catalogueUpgradeBackupV11
-	} else if c.version == 11 {
-		name = catalogueUpgradeBackupV12
-	} else if c.version == 12 {
-		name = catalogueUpgradeBackupV13
-	} else if c.version == 13 {
-		name = catalogueUpgradeBackupV14
-	} else if c.version == 14 {
-		name = catalogueUpgradeBackupV15
-	} else if c.version == 15 {
-		name = catalogueUpgradeBackupV16
+	name, e := catalogueUpgradeBackupName(c.version)
+	if e != nil {
+		return e
 	}
 	d, e := upgradeBackupDir(backups, name)
 	if e != nil {
@@ -194,33 +165,9 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 	// individually timed network acquisitions. Honor the caller cancellation.
 	for r.catalogue.version < catalogueVersion {
 		from := r.catalogue.version
-		migration := catalogueMigrationV3
-		if from == 3 {
-			migration = catalogueMigrationV4
-		} else if from == 4 {
-			migration = catalogueMigrationV5
-		} else if from == 5 {
-			migration = catalogueMigrationV6
-		} else if from == 6 {
-			migration = catalogueMigrationV7
-		} else if from == 7 {
-			migration = catalogueMigrationV8
-		} else if from == 8 {
-			migration = catalogueMigrationV9
-		} else if from == 9 {
-			migration = catalogueMigrationV10
-		} else if from == 10 {
-			migration = catalogueMigrationV11
-		} else if from == 11 {
-			migration = catalogueMigrationV12
-		} else if from == 12 {
-			migration = catalogueMigrationV13
-		} else if from == 13 {
-			migration = catalogueMigrationV14
-		} else if from == 14 {
-			migration = catalogueMigrationV15
-		} else if from == 15 {
-			migration = catalogueMigrationV16
+		migration := catalogueMigrations[from+1]
+		if migration == "" {
+			return errUpgradeSchema
 		}
 		if e := upgradeCatalogueStep(ctx, r, migration); e != nil {
 			return e
@@ -644,7 +591,7 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 	}
 	e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		before := sha256.New()
-		n, e := exportLogicalRows(ctx, tx, before, catalogueLogicalTables(from))
+		n, e := exportLogicalRows(ctx, tx, before, catalogueLogicalTables(from), from)
 		if e != nil {
 			return e
 		}
@@ -656,9 +603,15 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 			return errUpgradeSchema
 		}
 		after := sha256.New()
-		m, e := exportLogicalRows(ctx, tx, after, catalogueLogicalTables(from))
+		m, e := exportLogicalRows(ctx, tx, after, catalogueLogicalTables(from), from)
 		if e != nil || n != m || !bytes.Equal(before.Sum(nil), after.Sum(nil)) {
 			return errUpgradeSchema
+		}
+		if from == 17 {
+			var bad bool
+			if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rss_grants WHERE credential_type!='basic' OR restore_pending!=0)`).Scan(&bad); e != nil || bad {
+				return errUpgradeSchema
+			}
 		}
 		// First prove preservation of every old row above. Then restrict only
 		// previously unheld journals whose current physical proof failed.

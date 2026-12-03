@@ -11,13 +11,17 @@ import (
 	"unicode/utf8"
 )
 
-type rssGrantView struct{ ID, Label, Created string }
+type rssGrantView struct {
+	ID, Label, Created, Kind string
+	RestorePending           bool
+}
 type rssManagementView struct {
 	CSRF, Action, FeedURL, Title, PodcastPath, ArchiveID                  string
 	Global, Enabled, PerPodcast, ContextRestricted, Restricted            bool
 	Grants                                                                []rssGrantView
-	CreatedUser, CreatedPassword, CreatedLabel                            string
+	CreatedUser, CreatedPassword, CreatedLabel, CreatedURL                string
 	ConfirmAction, ConfirmGrant, ConfirmLabel, ConfirmEpoch, Confirmation string
+	ConfirmKind                                                           string
 }
 
 // Labels are optional nonsecret operator text, not an identity or authorization
@@ -57,25 +61,33 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		action := r.PostForm.Get("action")
-		if len(r.PostForm["action"]) != 1 || len(r.PostForm["grant"]) > 1 || len(r.PostForm["confirmation"]) > 1 || len(r.PostForm["label"]) > 1 || len(r.PostForm["activation"]) > 1 {
+		if len(r.PostForm["action"]) != 1 || len(r.PostForm["grant"]) > 1 || len(r.PostForm["confirmation"]) > 1 || len(r.PostForm["label"]) > 1 || len(r.PostForm["activation"]) > 1 || len(r.PostForm["credential_type"]) > 1 {
 			http.Error(w, "invalid action", 400)
 			return
 		}
 		grant := r.PostForm.Get("grant")
 		epoch := r.PostForm.Get("activation")
+		kind := r.PostForm.Get("credential_type")
+		if (action != "create" && kind != "") || (kind != "" && kind != rssBasic && kind != rssURL) {
+			http.Error(w, "invalid credential type", 400)
+			return
+		}
+		if kind == "" {
+			kind = rssBasic
+		}
 		if strings.HasPrefix(action, "prepare-") {
 			action = strings.TrimPrefix(action, "prepare-")
-			if (action != "rotate" && action != "revoke" && action != "disable") || (action == "disable" && grant != "") || (action != "disable" && (id == "" || !rssID(grant))) {
+			if (action != "rotate" && action != "revoke" && action != "reactivate" && action != "disable") || (action == "disable" && grant != "") || (action != "disable" && (id == "" || !rssID(grant))) {
 				http.Error(w, "invalid confirmation target", 400)
 				return
 			}
 			v.ConfirmAction, v.ConfirmGrant = action, grant
 		} else {
-			if (action == "rotate" || action == "revoke" || action == "disable") && !validConfirmation(r, r.PostForm.Get("confirmation"), "rss", id, action, grant, epoch) {
+			if (action == "rotate" || action == "revoke" || action == "reactivate" || action == "disable") && !validConfirmation(r, r.PostForm.Get("confirmation"), "rss", id, action, grant, epoch) {
 				http.Error(w, "confirmation missing or expired; return to settings", 409)
 				return
 			}
-			if (action == "rotate" || action == "revoke") && (id == "" || !rssID(grant)) || (action != "rotate" && action != "revoke" && grant != "") {
+			if (action == "rotate" || action == "revoke" || action == "reactivate") && (id == "" || !rssID(grant)) || (action != "rotate" && action != "revoke" && action != "reactivate" && grant != "") {
 				http.Error(w, "invalid confirmation target", 400)
 				return
 			}
@@ -144,9 +156,11 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 					}
 					_, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO rss_podcasts(podcast_id,activation_id) VALUES(?,?)`, id, nonce)
 					return e
+				case "reactivate":
+					return exactlyOne(tx.ExecContext(ctx, `UPDATE rss_grants SET restore_pending=0 WHERE podcast_id=? AND grant_id=? AND restore_pending=1`, id, grant))
 				case "create", "rotate":
 					if action == "rotate" {
-						if e := tx.QueryRowContext(ctx, `SELECT client_label FROM rss_grants WHERE podcast_id=? AND grant_id=?`, id, grant).Scan(&label); e != nil {
+						if e := tx.QueryRowContext(ctx, `SELECT client_label,credential_type FROM rss_grants WHERE podcast_id=? AND grant_id=?`, id, grant).Scan(&label, &kind); e != nil {
 							return e
 						}
 						if !validClientLabel(label) {
@@ -156,11 +170,11 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 							return e
 						}
 					}
-					var all, per int
-					if e := tx.QueryRowContext(ctx, `SELECT count(*),count(CASE WHEN podcast_id=? THEN 1 END) FROM rss_grants`, id).Scan(&all, &per); e != nil {
+					var per int
+					if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM rss_grants WHERE podcast_id=?`, id).Scan(&per); e != nil {
 						return e
 					}
-					if all >= 128 || per >= 8 {
+					if per >= 8 {
 						return errBudget
 					}
 					salt, e := rssRandom(32)
@@ -168,7 +182,11 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 						return e
 					}
 					v.CreatedLabel = label
-					_, e = tx.ExecContext(ctx, `INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label) VALUES(?,?,?,?,?,?)`, v.CreatedUser, id, salt, rssVerifier(salt, v.CreatedPassword), time.Now().UTC().Format(time.RFC3339Nano), label)
+					cred := rssCredential{kind, v.CreatedUser, v.CreatedPassword}
+					if kind == rssURL {
+						v.CreatedURL = cred.base(app.rss.origin, id) + "/feed.xml"
+					}
+					_, e = tx.ExecContext(ctx, `INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label,credential_type) VALUES(?,?,?,?,?,?,?)`, v.CreatedUser, id, salt, cred.verifier(salt), time.Now().UTC().Format(time.RFC3339Nano), label, kind)
 					if e != nil {
 						return e
 					}
@@ -245,7 +263,7 @@ func loadRSSManagementView(ctx context.Context, q catalogueQuery, id string, v *
 		return e
 	}
 	v.Restricted = !available
-	rows, e := q.QueryContext(ctx, `SELECT grant_id,client_label,created_at FROM rss_grants WHERE podcast_id=? ORDER BY created_at,grant_id LIMIT 9`, id)
+	rows, e := q.QueryContext(ctx, `SELECT grant_id,client_label,created_at,credential_type,restore_pending FROM rss_grants WHERE podcast_id=? ORDER BY created_at,grant_id LIMIT 9`, id)
 	if e != nil {
 		return e
 	}
@@ -253,7 +271,7 @@ func loadRSSManagementView(ctx context.Context, q catalogueQuery, id string, v *
 	for rows.Next() {
 		var g rssGrantView
 		var created string
-		if e = rows.Scan(&g.ID, &g.Label, &created); e != nil {
+		if e = rows.Scan(&g.ID, &g.Label, &created, &g.Kind, &g.RestorePending); e != nil {
 			return e
 		}
 		if t, e := time.Parse(time.RFC3339Nano, created); e == nil {
@@ -279,7 +297,10 @@ func loadRSSManagementView(ctx context.Context, q catalogueQuery, id string, v *
 	if v.ConfirmGrant != "" {
 		for _, g := range v.Grants {
 			if g.ID == v.ConfirmGrant {
-				v.ConfirmLabel = g.Label
+				if v.ConfirmAction == "reactivate" && !g.RestorePending {
+					return errAcquisitionHeld
+				}
+				v.ConfirmLabel, v.ConfirmKind = g.Label, g.Kind
 				return nil
 			}
 		}

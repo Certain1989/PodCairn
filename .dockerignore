@@ -22,3 +22,16 @@ tools/**
 !tools/patch-builder.sh
 !tools/builder-apks.lock
 !tools/builder-fingerprint.sh
+!tools/decoder/
+!tools/decoder/apks.lock
+!tools/decoder/lock.awk
+!tools/decoder/provision.sh
+!tools/decoder/fetch-source.sh
+!tools/decoder/build.sh
+!tools/decoder/ffmpeg.patch
+!tools/decoder/sandbox.h
+!tools/decoder/sandbox-test.c
+!tools/decoder/descriptor-test.c
+!tools/decoder/native-notices.lock
+!tools/decoder/native-inputs.lock
+!tools/decoder/native-inputs.sh

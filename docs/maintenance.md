@@ -84,8 +84,8 @@ Use immutable version tags and digest-pinned deployments. Never republish or
 replace an existing release tag. Keep the validated original OCI archive and
 scan receipts, runtime and builder CycloneDX SBOMs and their binding records, and preserve the index through any registry transfer. Verify
 both platform manifests and the public pull by digest before considering the
-release complete. Publish the GitHub release only after reviewing the draft notes
-and recorded digest. No mutable `latest` alias is assumed.
+release complete. Review and publish the source-bearing GitHub release before any registry transfer.
+Keep its corresponding-source assets available for as long as its image is distributed. No mutable `latest` alias is assumed.
 
 The existing interactive `tools/publish-oci.sh` remains available for explicit
 owner-controlled recovery and manual release, as described in Development.
@@ -108,17 +108,33 @@ Before using the workflow, configure the `release` environment to allow only
 Confirm repository write access is limited to trusted maintainers, and that the
 GHCR package grants the repository Actions token write access and is public.
 Do not create a long-lived package-write token for Actions. The owner creates
-the version tag and dispatches **Publish qualified release** on `main`, entering
-the exact current revision, successful main Validate run/attempt, OCI index
-and archive checksum (shown in the candidate job summary). A distinct read-only job checks the run, jobs, artifacts,
-provenance and freshness. The privileged job repeats checks, stages an exact
-local transfer, refuses existing tags, publishes with the ephemeral token and
-checks the remote image anonymously before creating a draft GitHub release.
-The draft retains both platform runtime and builder SBOMs, their exact binding
-records, and scan receipts; builder SBOMs describe separately scanned builders.
-The AMD64 builder fingerprint from the actual candidate solve is compared against
-the separately scanned native AMD64 toolchain/OS inputs (installed package
-inventory, executable and library bytes, compiler tree, symlinks, CA and account
-files). ARM64 independently qualifies the alternate native build environment,
-not the actual AMD64 cross-build. The release is not automatically made public. If any step after upload fails,
-inspect the existing tag and recover manually; do not rerun the dispatch blindly.
+the version tag and dispatches **Publish qualified release** on `main`, choosing
+`stage-source` and entering the exact current revision, successful main Validate
+run/attempt, OCI index and archive checksum (shown in the candidate summary).
+The read-only job verifies the run, jobs, artifacts, provenance, source bundles
+and freshness. The source-stage job repeats those checks and creates only a
+draft GitHub release with the exact source assets, native source binding,
+SBOMs and scan receipts. It has no package-write permission. Review the draft
+and explicitly publish it without changing the source assets. Then separately
+authorize and dispatch `publish` with the same exact candidate inputs. The
+registry job has no release-write permission. Both the automated and manual
+publishers verify every source asset's actual anonymous download and checksum
+before any registry transfer. Neither publishes a GitHub release automatically.
+The draft notes identify the approved image digest and explain that registry
+publication is separately authorized. Preserve the release and its source assets
+while distributing the image. Never substitute short-lived workflow artifacts
+for durable release source access.
+
+Each platform builder fingerprint from the actual native candidate solve is
+compared against the separately scanned native toolchain/OS inputs (installed
+package inventory, executable and library bytes, compiler tree, symlinks, CA and
+account files). The candidate merges exact verified native OCI outputs without
+rebuilding the executables. Native source and advisory receipts and per-platform
+FFmpeg source packages are bound to the exact decoder and OCI identity alongside
+the existing runtime and builder SBOMs. Temporary CI binary artifacts are
+admitted only after same-attempt source transfer and verification, with actual
+source expiry checked to outlive the binary retention. Scheduled maintenance
+monitors FFmpeg releases, advisories and decoder builder package version drift;
+these are triage signals rather than proof of reachability or absence of defects.
+If registry publication partially succeeds, inspect the existing tag and recover
+manually; do not rerun the dispatch blindly.

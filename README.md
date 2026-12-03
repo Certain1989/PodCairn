@@ -72,7 +72,8 @@ incompatible state; it never creates a replacement archive silently.
 ### Browser management
 
 For interactive installations, use Basic Auth behind an existing HTTPS reverse
-proxy. Replace the headless `environment` block with the following and attach
+proxy, or [native OpenID Connect](docs/operator-guide.md#native-openid-connect-oidc)
+with a trusted identity provider. Replace the headless `environment` block with the following and attach
 the service to a dedicated network shared only with the trusted proxy:
 
 ```yaml

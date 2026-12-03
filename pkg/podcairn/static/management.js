@@ -174,6 +174,7 @@
     let message = `${item.label}: ${result.state}`;
     if (item.kind === 'refresh' && result.state === 'complete') message = `${item.label}: feed refreshed; media acquisition is separate.`;
     if (item.kind === 'verify' && result.state === 'complete') message = `${item.label}: verification pass finished. See recorded integrity results.`;
+    if (item.kind === 'verify' && typeof result.summary === 'string' && result.summary) message += ` ${result.summary}`;
     if (item.kind === 'add' && result.state === 'complete' && /^\/podcasts\/p-[a-f0-9]{32}$/.test(result.back || '')) {
       item.note.actions.append(link('Open subscription', result.back));
     }
@@ -261,6 +262,32 @@
     setTimeout(repairTick, 3000);
   }
   if (document.querySelector('[data-repair-result]')) setTimeout(repairTick, 3000);
+  // Activity polling is bounded, read-only and independent of catalogue scans.
+  const activityDeadline = Date.now() + maxWatchMs;
+  async function activityTick() {
+    const region = document.querySelector('[data-activity-live]');
+    const status = document.getElementById('activity-poll-status');
+    if (!region || !status) return;
+    if (Date.now() > activityDeadline) {
+      status.textContent = 'Automatic monitoring ended; reload to continue.'; return;
+    }
+    if (!document.hidden && !region.contains(document.activeElement)) {
+      try {
+        const fresh = await send('/activity/live', {headers: html});
+        const next = fresh.querySelector('[data-activity-live]');
+        if (!next) throw Error('Activity observation unavailable');
+        if (!region.contains(document.activeElement)) {
+          region.replaceWith(document.importNode(next, true));
+          status.textContent = 'Live scheduler observation refreshed; catalogue counts require reload.';
+        }
+      } catch {
+        status.textContent = 'Live observation unavailable; displaying the previous observation.';
+      }
+    }
+    setTimeout(activityTick, 5000);
+  }
+  if (document.querySelector('[data-activity-live]')) setTimeout(activityTick, 5000);
+
   if (location.hash === '#delete-confirmation') {
     const details = document.getElementById('delete-confirmation');
     if (details) details.open = true;

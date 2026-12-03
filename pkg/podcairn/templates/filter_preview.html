@@ -1,0 +1,42 @@
+{{define "title"}}Acquisition filter preview — PodCairn{{end}}
+{{define "content"}}
+<div class="management-page">
+<h1>Acquisition filter preview</h1>
+<p><a href="/podcasts/{{.Meta.Slug}}#filters">Back to subscription filters</a></p>
+<p>Preview changes against known episode observations only. This does not fetch a feed, queue work or change files. Existing retained episodes are never removed by a filter. Future observations may differ.</p>
+{{if .Proposal}}
+<section class="card management-panel" aria-labelledby="preview-results">
+<h2 id="preview-results">Combined filter effect</h2>
+<p>{{.PatternSummary}} · {{.DateSummary}} · settings generation {{.Meta.Generation}}</p>
+<p>Observed {{formatTime .Observed}} UTC · proposed cutoff {{if .ProposedCutoff}}{{formatDateValue .ProposedCutoff}}{{else}}none{{end}} · {{.ProposedPatterns}} private patterns</p>
+<dl>
+<dt>Known episodes</dt><dd>{{.Counts.Total}}</dd>
+<dt>Excluded by existing rules</dt><dd>{{.Counts.Before}} ({{.Counts.BeforeUnknown}} undetermined)</dd>
+<dt>Excluded by proposed rules</dt><dd>{{.Counts.After}} ({{.Counts.AfterUnknown}} undetermined)</dd>
+<dt>Newly excluded / newly allowed</dt><dd>{{.Counts.NewlyExcluded}} / {{.Counts.NewlyAllowed}} known changes</dd>
+<dt>Retained episodes</dt><dd>{{.Counts.Retained}} ({{.Counts.RetainedExcluded}} match proposed exclusions; remain retained)</dd>
+<dt>Not yet retained, matching proposed exclusions</dt><dd>{{.Counts.NotRetainedExcluded}}</dd>
+<dt>Undated / not currently observed upstream</dt><dd>{{.Counts.Undated}} / {{.Counts.Unavailable}}</dd>
+</dl>
+<p>Protected or unqualified text is not tested for preview results; such matches may be undetermined. Acquisition uses the full available observation. Counts reflect this read, not a live upstream prediction or eligibility guarantee.</p>
+<div class="archive-actions"><form method="POST" action="/podcasts/{{.Meta.Slug}}/filters/apply"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="proposal" value="{{.Proposal}}"><button type="submit">Apply proposed filters</button></form><a class="action-link" href="/podcasts/{{.Meta.Slug}}/filters">Start a new preview</a></div>
+</section>
+<h2>Excluded or undetermined examples</h2>
+{{if .Rows}}<div class="table episode-table" role="region" aria-label="Filter preview examples" tabindex="0"><table><thead><tr><th>Episode</th><th>Published</th><th>Recorded phase</th><th>Existing rules</th><th>Proposed rules</th></tr></thead><tbody>{{range .Rows}}<tr><td><a href="/podcasts/{{$.Meta.Slug}}/episode/{{.ID}}">{{.Title}}</a></td><td>{{formatDate .Date}}</td><td>{{.Phase}} · {{.Availability}}</td><td>{{.Before}}</td><td>{{.After}}</td></tr>{{end}}</tbody></table></div>{{else}}<p>No excluded or undetermined examples on this page.</p>{{end}}
+{{if .Next}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/filters"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="proposal" value="{{.Proposal}}"><input type="hidden" name="after" value="{{.Next}}"><button type="submit" data-variant="secondary">Next examples</button></form>{{end}}
+{{else}}
+<section class="card management-panel">
+<h2>Propose changes</h2>
+{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
+<p>Current cutoff: {{if .Meta.DownloadAfter}}{{formatDateValue .Meta.DownloadAfter}}{{else}}none{{end}} · {{len .Meta.SkipPatterns}} private patterns. Existing expressions are not displayed.</p>
+<form method="POST" action="/podcasts/{{.Meta.Slug}}/filters" class="source-change-form">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}">
+<div class="source-change-field"><label for="date-mode">Date cutoff</label><select id="date-mode" name="date_mode"><option value="keep">Keep current</option><option value="set">Set inclusive cutoff</option><option value="clear">Remove cutoff</option></select><label for="preview-date">Proposed cutoff date (when setting)</label><input id="preview-date" type="date" name="date" value="{{formatDateValue .Meta.DownloadAfter}}"></div>
+<div class="source-change-field"><label for="pattern-mode">Regular expression</label><select id="pattern-mode" name="pattern_mode"><option value="keep">Keep all patterns</option><option value="add">Add pattern</option>{{if .Indices}}<option value="remove">Remove pattern</option><option value="replace">Replace pattern</option>{{end}}</select><label for="pattern-index">Existing pattern (when removing or replacing)</label><select id="pattern-index" name="index"><option value="">Select pattern</option>{{range .Indices}}<option value="{{.}}">Private pattern {{.}}</option>{{end}}</select><label for="preview-pattern">New expression (when adding or replacing)</label><input id="preview-pattern" name="pattern" type="text" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="(?i)best\s+of"></div>
+<p>Patterns match the observed title or description using Go regular expressions. The date cutoff is inclusive; missing dates are not excluded by date alone.</p>
+<button type="submit">Preview without saving</button>
+</form>
+</section>
+{{end}}
+</div>
+{{end}}

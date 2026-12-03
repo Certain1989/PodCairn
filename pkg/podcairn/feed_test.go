@@ -892,3 +892,21 @@ func TestFetchFeedConditionalKeepsUnparseableLastModified(t *testing.T) {
 		t.Errorf("Last-Modified = %q, want %q kept", validators.LastModified, odd)
 	}
 }
+
+func TestRSSChannelStructureAndEncoding(t *testing.T) {
+	for _, raw := range []string{`<rss/>`, `<rss><channel/><channel/></rss>`, `<rss><other><channel/></other></rss>`, `<rss><channel><channel/></channel></rss>`, `<rss xmlns:x="urn:synthetic"><x:channel/></rss>`, `<rss xmlns:x="urn:synthetic"><channel/><x:channel/></rss>`, `<?xml version="1.0" encoding="unknown"?><rss><channel/></rss>`, `<?xml version="1.0" encoding="UTF-8"?><rss><channel><title>` + "\xff" + `</title></channel></rss>`} {
+		if _, e := ParseFeed([]byte(raw)); e == nil {
+			t.Errorf("invalid RSS accepted: %q", raw)
+		}
+	}
+	for _, raw := range []string{`<rss><channel/></rss>`, `<?xml version="1.0" encoding="ISO-8859-1"?><rss><channel><title>Caf` + "\xe9" + `</title><item><guid>one</guid><enclosure url="https://example.invalid/audio.mp3"/></item></channel></rss>`} {
+		feed, e := ParseFeed([]byte(raw))
+		if e != nil {
+			t.Errorf("valid RSS rejected: %v", e)
+			continue
+		}
+		if strings.Contains(raw, "ISO-8859-1") && (feed.Channel.Title != "Café" || len(feed.Channel.Items) != 1 || feed.Channel.Items[0].Enclosure.URL != "https://example.invalid/audio.mp3") {
+			t.Errorf("legacy encoding lost content: %+v", feed.Channel)
+		}
+	}
+}

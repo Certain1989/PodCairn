@@ -14,10 +14,23 @@ import (
 	"testing"
 )
 
+// Separate costly independent fixture families so the exhaustive race
+// scheduler can distribute them without increasing the package deadline.
+type replacementRecoveryFormat struct{ name, mime string }
+
 func TestPassthroughReplacementRecovery(t *testing.T) {
-	for _, tc := range []struct{ name, mime string }{
-		{"aac.m4a", "audio/mp4"}, {"alac.m4a", "audio/mp4"}, {"audio.m4b", "audio/mp4"}, {"chapters.m4b", "audio/mp4"}, {"audio.mp4", "video/mp4"}, {"audio.flac", "audio/flac"}, {"vorbis.ogg", "audio/ogg"}, {"audio.opus", "audio/opus"},
-	} {
+	testPassthroughReplacementRecovery(t, []replacementRecoveryFormat{
+		{"aac.m4a", "audio/mp4"}, {"alac.m4a", "audio/mp4"}, {"audio.m4b", "audio/mp4"}, {"chapters.m4b", "audio/mp4"},
+	})
+}
+func TestPassthroughReplacementRecoveryRemaining(t *testing.T) {
+	testPassthroughReplacementRecovery(t, []replacementRecoveryFormat{
+		{"audio.mp4", "video/mp4"}, {"audio.flac", "audio/flac"}, {"vorbis.ogg", "audio/ogg"}, {"audio.opus", "audio/opus"},
+	})
+}
+func testPassthroughReplacementRecovery(t *testing.T, formats []replacementRecoveryFormat) {
+	t.Helper()
+	for _, tc := range formats {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, e := os.ReadFile("testdata/media/" + tc.name)
 			catMust(t, e)

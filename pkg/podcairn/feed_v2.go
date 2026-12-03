@@ -294,10 +294,17 @@ func lookupFeedIdentity(ctx context.Context, tx *sql.Tx, podcast string, ep Epis
 }
 func corroborateCatalogue(m matchedEpisode, ep EpisodeEntry, source int64) bool {
 	date, _ := time.Parse(time.RFC3339Nano, m.firstPublished)
-	if !date.IsZero() && !ep.PubDate.IsZero() && !date.Equal(ep.PubDate) || m.length > 0 && ep.EnclosureLength > 0 && m.length != ep.EnclosureLength {
+	if !date.IsZero() && !ep.PubDate.IsZero() && !date.Equal(ep.PubDate) {
 		return false
 	}
 	independent := !date.IsZero() && date.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title
+	// A publisher can correct advisory length without changing the episode.
+	// Waive a positive length contradiction only with exact accepted locator,
+	// source and independent first title/date evidence. Changed locators and
+	// incomplete evidence retain the conservative conflict behavior.
+	if m.length > 0 && ep.EnclosureLength > 0 && m.length != ep.EnclosureLength && !stableAdvisoryIdentity(m, ep, source) {
+		return false
+	}
 	if m.kind == "guidless" {
 		return independent && m.firstLocator == ep.EnclosureURL && m.source.Valid && m.source.Int64 == source
 	}
@@ -306,6 +313,11 @@ func corroborateCatalogue(m matchedEpisode, ep EpisodeEntry, source int64) bool 
 	}
 	return independent
 }
+func stableAdvisoryIdentity(m matchedEpisode, ep EpisodeEntry, source int64) bool {
+	date, e := time.Parse(time.RFC3339Nano, m.firstPublished)
+	return e == nil && !date.IsZero() && date.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title && m.currentLocator == ep.EnclosureURL && ep.EnclosureURL != "" && m.source.Valid && m.source.Int64 == source
+}
+
 func holdMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, source int64, found []matchedEpisode, variants []catalogueObservation, reason string, budget *observationBudget) error {
 	for _, m := range found {
 		if _, e := tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN phase IN ('archived','skipped') THEN phase ELSE 'held' END,error_code=coalesce(error_code,?),availability='present' WHERE episode_id=? AND phase NOT IN ('acquiring','prepared')`, reason, m.id); e != nil {
@@ -424,7 +436,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		}
 		filters := CompileSkipPatterns(f.SkipPatterns)
 		skipped := func(ep EpisodeEntry) bool {
-			return MatchesSkipPattern(filters, ep.Title, ep.Description) || (f.DownloadAfter != nil && !ep.PubDate.IsZero() && ep.PubDate.Before(*f.DownloadAfter))
+			return excludedByAcquisitionFilters(filters, f.DownloadAfter, ep.Title, ep.Description, ep.PubDate)
 		}
 		if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='absent' WHERE podcast_id=? AND availability='present'`, podcast); e != nil {
 			return e
@@ -470,6 +482,13 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 						return e
 					}
 					continue
+				}
+				// Update the advisory observation, never the acquired byte identity,
+				// only when the exact accepted identity is independently corroborated.
+				if stableAdvisoryIdentity(m, ep, p.source) {
+					if _, e = tx.ExecContext(ctx, `UPDATE episodes SET advisory_length=? WHERE episode_id=? AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id)`, dbPositive(ep.EnclosureLength), m.id); e != nil {
+						return e
+					}
 				}
 				if c.version >= 4 {
 					if e = recordAudioAlternate(ctx, tx, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {

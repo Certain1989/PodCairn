@@ -154,10 +154,10 @@ func TestLargeHTMLTranscriptNative(t *testing.T) {
 	for range count {
 		fmt.Fprintf(&text, `<p>%s&amp; <a href="https://example.invalid/private">meaningful label</a></p>`, line)
 	}
-	text.WriteString(`<script>hidden script</script></body></html>`)
+	text.WriteString(`<span hidden>Hidden marker A<b>Hidden child</b></span><div style="display:none">Hidden marker B</div><x:span xmlns:x="urn:synthetic">Hidden marker C</x:span><script>hidden script</script></body></html>`)
 	original := []byte(text.String())
 	got, typ := fetchLargeStructuredTranscript(t, "text/html", "text/html; charset=utf-8", original)
-	if typ != "text/plain; charset=utf-8" || bytes.ContainsAny(got, "<>") || bytes.Contains(got, []byte("hidden script")) || bytes.Contains(got, []byte("https:")) || bytes.Count(got, []byte(line+"& meaningful label")) != count {
+	if typ != "text/plain; charset=utf-8" || bytes.ContainsAny(got, "<>") || bytes.Contains(got, []byte("hidden script")) || bytes.Contains(got, []byte("Hidden marker")) || bytes.Contains(got, []byte("Hidden child")) || bytes.Contains(got, []byte("https:")) || bytes.Count(got, []byte(line+"& meaningful label")) != count {
 		t.Fatal("incomplete or unsafe HTML projection", typ, len(got))
 	}
 }
@@ -291,4 +291,54 @@ func TestTranscriptTokenWindowParity(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Cancellation must be respected even when the small-text parser can take
+// its no-markup fast path. For large encoded HTML, cancellation after output
+// starts must terminate and join the private projection worker.
+func TestHTMLProjectionCancellation(t *testing.T) {
+	meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, body := range []string{"ordinary plain text", "<p>ordinary markup</p>"} {
+		if out, e := publisherPlainText(ctx, []byte(body), 1024, 1024); out != "" || !errors.Is(e, context.Canceled) {
+			t.Fatal("cancelled plaintext projection", e)
+		}
+		if out, e := publisherNoteHTML(&passthroughMetadata{ctx: ctx, meta: &meta}, []byte(body)); out != "" || !errors.Is(e, context.Canceled) {
+			t.Fatal("cancelled rich projection", e)
+		}
+	}
+	body := strings.Repeat("<p>Ordinary synthetic transcript.</p>", 10000)
+	for _, encoding := range []string{"utf-8", "utf-16le"} {
+		t.Run(encoding, func(t *testing.T) {
+			raw := []byte(body)
+			if encoding != "utf-8" {
+				raw = encodedTranscriptFixture(t, body, "UTF-16LE")
+			}
+			path := filepath.Join(t.TempDir(), "original")
+			catMust(t, os.WriteFile(path, raw, 0600))
+			f, e := os.Open(path)
+			catMust(t, e)
+			defer f.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			dst := &cancelProjectionWriter{cancel: cancel}
+			v := companionFilePresentation{f: &intentFile{file: f, size: int64(len(raw))}, typ: "text/html", encoding: encoding, meta: meta}
+			if e = projectLargeHTML(ctx, v, dst); !errors.Is(e, context.Canceled) || dst.written == 0 {
+				t.Fatal("large projection did not cancel after writing", e, dst.written)
+			}
+			repairBytes(t, path, raw)
+		})
+	}
+}
+
+type cancelProjectionWriter struct {
+	cancel  context.CancelFunc
+	written int
+}
+
+func (w *cancelProjectionWriter) Write(b []byte) (int, error) {
+	w.written += len(b)
+	w.cancel()
+	return len(b), nil
 }

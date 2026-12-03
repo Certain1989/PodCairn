@@ -32,7 +32,7 @@ type mp4Inspector struct {
 	chapterRef                        uint32
 	tracks                            []mp4Track
 	spans                             []mp4Span
-	fragmented, indexed               bool
+	fragmented, indexed, quicktime    bool
 	defaults                          fragmentDefaults
 	fragments                         []fragmentPoint
 	fragmentDuration, fragmentSamples uint64
@@ -44,6 +44,7 @@ type mp4Track struct {
 	edits            []mp4Edit
 	frameLimit       uint32
 	frameBytes       uint32
+	pcmBytes         uint32
 	kind             string
 	sampleSizes      []uint32
 	fixedSize, count uint32
@@ -58,6 +59,7 @@ type mp4Track struct {
 	amrModes         uint16
 	mpegObject       byte
 	mpegChannels     int
+	ac3              ac3Frame
 }
 type mp4Map struct{ first, count uint32 }
 type mp4Time struct{ count, delta uint32 }
@@ -163,6 +165,7 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					return "", errMediaHeld
 				}
 				brand = string(data[:4])
+				p.quicktime = brand == "qt  "
 				for i := 0; i < len(data); i += 4 {
 					if i == 4 {
 						continue
@@ -229,6 +232,13 @@ func inspectMP4(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	}
 	if brand[:3] == "3g2" {
 		return ".3g2", nil
+	}
+	if p.quicktime {
+		for _, t := range p.tracks {
+			if t.pcmBytes != 0 {
+				return ".mov", nil
+			}
+		}
 	}
 	if brand == "M4B " {
 		return ".m4b", nil
@@ -388,7 +398,13 @@ func (p *mp4Inspector) edits(b []byte, t *mp4Track) error {
 	}
 	return nil
 }
+func (p *mp4Inspector) quickTimeHandler(b []byte, component, kind string) bool {
+	return len(b) >= 25 && mp4Full(b, 0) && string(b[4:8]) == component && string(b[8:12]) == kind && mp4Zero(b[12:24]) && int(b[24]) == len(b)-25 && p.meta.text(string(b[25:]))
+}
 func (p *mp4Inspector) handler(b []byte, metadata bool) (string, error) {
+	if p.quicktime && !metadata && p.quickTimeHandler(b, "mhlr", "soun") {
+		return "soun", nil
+	}
 	if len(b) < 24 || !mp4Full(b, 0) || !mp4Zero(b[4:8]) {
 		return "", errMediaHeld
 	}
@@ -462,6 +478,10 @@ func (p *mp4Inspector) mediaInfo(b []byte, t *mp4Track) error {
 			}
 			v, e := p.boxes(a.data)
 			if e != nil || len(v) != 2 || v[0].kind != "gmin" || len(v[0].data) != 16 || v[1].kind != "text" || len(v[1].data) != 36 {
+				return errMediaHeld
+			}
+		case "hdlr":
+			if !p.quicktime || t.kind != "soun" || !p.quickTimeHandler(a.data, "dhlr", "url ") {
 				return errMediaHeld
 			}
 		case "dinf":
@@ -560,7 +580,7 @@ func (p *mp4Inspector) sampleTable(b []byte, t *mp4Track) error {
 			if t.count == 0 && p.fragmented && t.fixedSize == 0 && len(d) == 12 {
 				continue
 			}
-			if t.count == 0 || t.count > maxMP4Samples {
+			if t.count == 0 || t.fixedSize == 0 && t.count > maxMP4Samples {
 				return errMediaHeld
 			}
 			if t.fixedSize == 0 {
@@ -624,6 +644,16 @@ func (p *mp4Inspector) sampleTable(b []byte, t *mp4Track) error {
 			return errMediaHeld
 		}
 	}
+	// PCM stores each sample frame as a fixed-size entry. A normal podcast
+	// can contain hundreds of millions of frames without a large table.
+	// Bound the actual extent, not the number of constant-size frames.
+	if t.pcmBytes != 0 {
+		if p.fragmented || t.fixedSize != t.pcmBytes || uint64(t.count)*uint64(t.pcmBytes) > uint64(maxEpisodeBytes) {
+			return errMediaHeld
+		}
+	} else if t.count > maxMP4Samples {
+		return errMediaHeld
+	}
 	if !seen["stsd"] || !seen["stts"] || !seen["stsc"] || !seen["stsz"] || !seen["stco"] && !seen["co64"] || len(t.chunks) == 0 && !p.fragmented || t.roll != seen["sbgp"] || t.roll && t.groupCount != uint64(t.count) {
 		return errMediaHeld
 	}
@@ -648,7 +678,10 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 		t.codec = "text"
 		return nil
 	}
-	if a.kind != "mp4a" && a.kind != "alac" && a.kind != "samr" && a.kind != "sawb" || len(d) < 28 || !mp4Zero(d[8:16]) || binary.BigEndian.Uint16(d[16:]) == 0 || binary.BigEndian.Uint16(d[16:]) > 8 || !mp4Zero(d[20:24]) || mp4U32(d[24:]) == 0 {
+	if a.kind == "ipcm" || a.kind == "sowt" || a.kind == "twos" {
+		return p.pcmSampleEntry(a, t)
+	}
+	if a.kind != "mp4a" && a.kind != "alac" && a.kind != "samr" && a.kind != "sawb" && a.kind != "Opus" && a.kind != "fLaC" && a.kind != "ac-3" || len(d) < 28 || !mp4Zero(d[8:16]) || binary.BigEndian.Uint16(d[16:]) == 0 || binary.BigEndian.Uint16(d[16:]) > 8 || !mp4Zero(d[20:24]) || mp4U32(d[24:]) == 0 {
 		return errMediaHeld
 	}
 	entryChannels := uint32(binary.BigEndian.Uint16(d[16:]))
@@ -730,6 +763,37 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 				return errMediaHeld
 			}
 			t.codec, t.frameLimit, t.frameBytes = "alac", frames, mp4U32(c.data[16:])
+		case "dOps":
+			// ISO Opus configuration consists solely of technical fields;
+			// the shared mapping parser rejects surplus opaque bytes. The
+			// confined decoder validates the actual compressed packets.
+			if a.kind != "Opus" || len(c.data) < 11 || c.data[0] != 0 || uint32(c.data[1]) != entryChannels || entryDepth != 16 || entryRate>>16 != 48000 || t.scale != 48000 {
+				return errMediaCodec
+			}
+			if _, ok := opusMapping(int(entryChannels), c.data[10:]); !ok {
+				return errMediaCodec
+			}
+			t.codec, t.frameLimit = "opus", 5760
+		case "dac3":
+			cfg, ok := parseDAC3(c.data)
+			if a.kind != "ac-3" || !ok || p.fragmented || uint32(cfg.rate) != t.scale || entryRate>>16 != t.scale || uint32(cfg.channels) != entryChannels || entryDepth != 16 {
+				return errMediaCodec
+			}
+			if !p.meta.meta.retentionOnly {
+				return errMediaMetadata
+			}
+			t.codec, t.ac3, t.frameLimit, t.frameBytes = "ac3", cfg, 1536, 3840
+		case "dfLa":
+			// Only the bounded STREAMINFO block is currently ordinary;
+			// additional FLAC metadata needs its own disclosure proof.
+			if a.kind != "fLaC" || len(c.data) != 42 || !mp4Full(c.data, 0) || !bytes.Equal(c.data[4:8], []byte{0x80, 0, 0, 34}) {
+				return errMediaCodec
+			}
+			stream, err := parseFLACStreamInfo(c.data[8:])
+			if err != nil || uint32(stream.channels) != entryChannels || uint32(stream.rate) != t.scale || entryRate>>16 != t.scale || uint32(stream.bits) != entryDepth {
+				return errMediaCodec
+			}
+			t.codec, t.frameLimit, t.frameBytes = "flac", uint32(stream.maxBlock), uint32(stream.maxFrame)
 		case "btrt":
 			if len(c.data) != 12 {
 				return errMediaHeld
@@ -741,6 +805,63 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 	if t.codec == "" {
 		return errMediaHeld
 	}
+	return nil
+}
+
+// Self-contained ISO PCM and version-zero QuickTime 16-bit PCM. The
+// independent extent proof treats one sample as one channel-interleaved
+// frame; the decoder validates the complete bounded audio payload.
+func (p *mp4Inspector) pcmSampleEntry(a mp4Box, t *mp4Track) error {
+	d := a.data
+	if len(d) < 28 || !mp4Zero(d[8:16]) || !mp4Zero(d[20:24]) || p.fragmented {
+		return errMediaCodec
+	}
+	channels, depth := uint32(binary.BigEndian.Uint16(d[16:])), uint32(binary.BigEndian.Uint16(d[18:]))
+	rate := mp4U32(d[24:])
+	if channels == 0 || channels > 8 || rate&65535 != 0 || rate>>16 == 0 || rate>>16 != t.scale {
+		return errMediaCodec
+	}
+	qt := a.kind == "sowt" || a.kind == "twos"
+	if qt {
+		if !p.quicktime || channels > 2 || depth != 16 {
+			return errMediaCodec
+		}
+	} else if p.quicktime || depth != 16 {
+		return errMediaCodec
+	}
+	children, e := p.boxes(d[28:])
+	if e != nil {
+		return e
+	}
+	seen := map[string]bool{}
+	for _, c := range children {
+		if seen[c.kind] {
+			return errMediaHeld
+		}
+		seen[c.kind] = true
+		switch c.kind {
+		case "pcmC":
+			if qt || len(c.data) != 6 || !mp4Full(c.data, 0) || c.data[4] > 1 || uint32(c.data[5]) != depth {
+				return errMediaCodec
+			}
+		case "chan":
+			// Version-zero mono/stereo layout, without arbitrary channel
+			// labels, descriptions, or unused payload bytes.
+			if !qt || len(c.data) != 16 || !mp4Full(c.data, 0) || mp4U32(c.data[4:]) != (99+channels)<<16|channels || !mp4Zero(c.data[8:]) {
+				return errMediaCodec
+			}
+		case "btrt":
+			if len(c.data) != 12 {
+				return errMediaHeld
+			}
+		default:
+			return errMediaHeld
+		}
+	}
+	if !qt && !seen["pcmC"] {
+		return errMediaCodec
+	}
+	t.codec, t.pcmBytes, t.frameLimit = "pcm", channels*depth/8, 1
 	return nil
 }
 
@@ -941,6 +1062,27 @@ func (p *mp4Inspector) userData(b []byte) error {
 		case "meta":
 			if e := p.metadata(a.data); e != nil {
 				return e
+			}
+		case "\xa9swr":
+			// QuickTime software name: exact length, language code and
+			// bounded text subject to the same disclosure policy as tags.
+			if !p.quicktime {
+				if !p.meta.meta.retentionOnly {
+					return errMediaMetadata
+				}
+				if e := p.meta.budget(len(a.data)); e != nil {
+					return e
+				}
+				continue
+			}
+			if len(a.data) < 4 || int(binary.BigEndian.Uint16(a.data)) != len(a.data)-4 {
+				return errMediaHeld
+			}
+			if e := p.meta.budget(len(a.data)); e != nil {
+				return e
+			}
+			if !p.meta.text(string(a.data[4:])) {
+				return errMediaMetadata
 			}
 		case "chpl":
 			if e := p.chapterList(a.data); e != nil {
@@ -1176,17 +1318,23 @@ func (p *mp4Inspector) timeline(t *mp4Track) bool {
 			return false
 		}
 	}
-	return total == t.presentation
+	// AC-3 encoders can round the final edit and track presentation
+	// differently by a single movie tick; all edits and frame extents
+	// must still fit their independently checked durations.
+	return total == t.presentation || t.codec == "ac3" && mp4WithinTick(total, t.presentation)
 }
 func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
-	var audio, chap *mp4Track
+	var audio, secondary, chap *mp4Track
 	for i := range p.tracks {
 		t := &p.tracks[i]
 		if t.kind == "soun" {
-			if audio != nil {
+			if audio == nil {
+				audio = t
+			} else if secondary == nil && audio.id != t.id {
+				secondary = t
+			} else {
 				return errMediaHeld
 			}
-			audio = t
 		} else {
 			if chap != nil {
 				return errMediaHeld
@@ -1200,6 +1348,17 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 	if p.scale == 0 || p.duration > uint64(maxEpisodeBytes)*uint64(p.scale) {
 		return errMediaHeld
 	}
+	// The existing two-track bound also permits two independent audio
+	// presentations without chapters. Each has its own checked timeline;
+	// the longest determines movie duration. The shared span walk below
+	// proves every track's samples and forbids cross-track byte aliases.
+	presentation := audio.presentation
+	if secondary != nil {
+		if chap != nil || p.chpl || secondary.ref != 0 || !p.timeline(secondary) {
+			return errMediaHeld
+		}
+		presentation = max(presentation, secondary.presentation)
+	}
 	// Nero chapter timestamps are in 100ns units. Compare products without
 	// truncation or overflowing a 64-bit timestamp supplied by the file.
 	if p.chpl {
@@ -1209,7 +1368,7 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 			return errMediaHeld
 		}
 	}
-	if !p.timeline(audio) || !mp4WithinTick(audio.presentation, p.duration) {
+	if !p.timeline(audio) || !mp4WithinTick(presentation, p.duration) {
 		return errMediaHeld
 	}
 	if chap != nil {
@@ -1249,6 +1408,11 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 			if t.frameLimit != 0 && v.delta > t.frameLimit || t.amrFrames > 0 && v.delta != t.frameLimit {
 				return errMediaHeld
 			}
+			// The muxer may trim only the final AC-3 sample's clock;
+			// the whole encoded frame must still be present and checked.
+			if t.codec == "ac3" && v.delta != 1536 && (v.count != 1 || count+1 != uint64(t.count)) {
+				return errMediaHeld
+			}
 			count += uint64(v.count)
 			if count > uint64(t.count) || uint64(v.count)*uint64(v.delta) > ^uint64(0)-duration {
 				return errMediaHeld
@@ -1277,6 +1441,18 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 				return errMediaHeld
 			}
 			end := offset
+			if t.pcmBytes != 0 {
+				// Validated constant-size sample frames need no per-sample
+				// iteration or allocation. Still account for every byte.
+				length := uint64(n) * uint64(t.pcmBytes)
+				if length == 0 || length > uint64(maxEpisodeBytes)-end {
+					return errMediaHeld
+				}
+				end += length
+				index += n
+				p.spans = append(p.spans, mp4Span{int64(offset), int64(end), false})
+				continue
+			}
 			for range n {
 				size := t.fixedSize
 				if size == 0 {
@@ -1287,6 +1463,11 @@ func (p *mp4Inspector) validateTracks(f *os.File, mdats []mp4Span) error {
 				}
 				if t.amrFrames > 0 {
 					if e := t.inspectAMRAt(f, int64(end), size); e != nil {
+						return e
+					}
+				}
+				if t.codec == "ac3" {
+					if e := t.inspectAC3At(f, int64(end), size); e != nil {
 						return e
 					}
 				}

@@ -54,6 +54,9 @@ func catalogueLogicalTables(version int) []string {
 	if version >= 16 {
 		tables = append(tables, "show_artwork_roles")
 	}
+	if version >= 17 {
+		tables = append(tables, "admin_labels", "admin_label_assignments")
+	}
 	return tables
 }
 
@@ -108,7 +111,7 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 	if e = enc.Encode(logicalRecord{Kind: "header", Version: version, Schema: schema}); e != nil {
 		return e
 	}
-	count, e := exportLogicalRows(ctx, conn, w, logicalTables)
+	count, e := exportLogicalRows(ctx, conn, w, logicalTables, version)
 	if e != nil {
 		return e
 	}
@@ -116,12 +119,28 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 }
 
 // The row stream is also used to prove migration preserves every preexisting row.
-func exportLogicalRows(ctx context.Context, conn catalogueQuery, w io.Writer, tables []string) (int64, error) {
+func exportLogicalRows(ctx context.Context, conn catalogueQuery, w io.Writer, tables []string, version int) (int64, error) {
 	var count int64
 	for _, table := range tables {
 		cols, e := logicalColumns(ctx, conn, table)
 		if e != nil {
 			return 0, e
+		}
+		if table == "rss_grants" && version < 18 {
+			// Compare only preexisting columns when upgrading to typed grants.
+			oldNames := []string{"grant_id", "podcast_id", "salt", "verifier", "created_at", "client_label"}
+			if len(cols) != len(oldNames) && len(cols) != len(oldNames)+2 {
+				return 0, errCatalogue
+			}
+			for i, name := range oldNames {
+				if cols[i].name != name {
+					return 0, errCatalogue
+				}
+			}
+			if len(cols) > len(oldNames) && (cols[6].name != "credential_type" || cols[7].name != "restore_pending") {
+				return 0, errCatalogue
+			}
+			cols = cols[:len(oldNames)]
 		}
 		names := make([]string, len(cols))
 		for i, col := range cols {
@@ -316,6 +335,9 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 		var id string
 		if tx.QueryRowContext(ctx, "SELECT archive_id FROM archive WHERE singleton=1").Scan(&id) != nil || id != c.archiveID {
 			return errCatalogue
+		}
+		if c.version >= 17 {
+			return validateAdminLabels(ctx, tx)
 		}
 		return nil
 	})

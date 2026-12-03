@@ -2,38 +2,17 @@ package podcairn
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"os"
 	"os/signal"
-	"slices"
 	"syscall"
 	"time"
 )
 
 var errSettings = errors.New("invalid archive settings")
 
-// Mutate only after acquiring the short podcast control lock, with exactly the
-// same durable generation and uncertainty rules for local and HTTP controls.
-func editLegacyMeta(dataDir, slug string, change func(*PodcastMeta) bool) error {
-	unlock, ok := tryLockPodcast(slug)
-	if !ok {
-		return errWriterBusy
-	}
-	defer unlock()
-	dir := PodcastDir(dataDir, slug)
-	m, err := LoadMeta(dir)
-	if err != nil || m.Generation == math.MaxUint64 {
-		return errLegacyState
-	}
-	if !change(m) {
-		return errSettings
-	}
-	m.Generation++
-	return SaveMeta(dir, m)
-}
 func rotateSource(m *PodcastMeta, locator string) bool {
 	if m.SourceGeneration == math.MaxUint64 || locator == m.FeedURL || !validNewLocator(locator) {
 		return false
@@ -81,41 +60,6 @@ type localSummary struct {
 	Episodes      []EpisodeView  `json:"episodes,omitempty"`
 	Next          string         `json:"next,omitempty"`
 	Integrity     *archiveStatus `json:"integrity,omitempty"`
-}
-
-func summarizeLocal(dataDir string, p PodcastMeta, detail bool) localSummary {
-	v := localSummary{ID: publicID(p.Slug), Title: "Held archive", Paused: p.Paused, Held: p.Invalid, FilterCount: len(p.SkipPatterns), DownloadAfter: p.DownloadAfter}
-	if p.Invalid {
-		return v
-	}
-	idx, err := LoadIndex(PodcastDir(dataDir, p.Slug))
-	if err != nil {
-		v.Held = true
-		return v
-	}
-	classifyMetadata(&p, idx)
-	v.Title = podcastLabel(&p)
-	for _, ep := range idx.Episodes {
-		state := "Pending"
-		switch {
-		case ep.Filename != "":
-			v.Recorded++
-			state = "Recorded (unverified)"
-		case ep.HeldReason != "" || ep.ReservedFilename != "" || ep.ConfirmedGeneration == nil || *ep.ConfirmedGeneration != p.SourceGeneration:
-			v.HeldRows++
-			v.Held = true
-			state = heldState(ep)
-		case ep.Skipped:
-			v.Skipped++
-			state = "Skipped"
-		default:
-			v.Pending++
-		}
-		if detail && len(v.Episodes) < 500 {
-			v.Episodes = append(v.Episodes, EpisodeView{Title: episodeLabel(&p, &ep), State: state, PubDate: ep.PubDate, FileSize: ep.FileSize})
-		}
-	}
-	return v
 }
 
 // RunLocal accepts a bounded private JSON command, or an explicit OPML import
@@ -170,137 +114,4 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 		return err
 	}
 	return runCatalogueLocal(ctx, root, newCheckedClient(ctx), req, locators, out)
-}
-func runLocalCommand(ctx context.Context, dataDir string, client HTTPClient, req localRequest, locators []string, out io.Writer) error {
-	encode := func(v any) error { return json.NewEncoder(out).Encode(v) }
-	add := func(locator string) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if !validNewLocator(locator) {
-			return errSettings
-		}
-		_, err := createSubscription(ctx, scopedClient(ctx, client, newPassBudget(dataDir)), dataDir, locator)
-		return err
-	}
-	if len(locators) > 0 {
-		if len(locators) > maxOPMLFeeds {
-			return errSettings
-		}
-		for _, u := range locators {
-			if !validNewLocator(u) {
-				return errSettings
-			}
-		}
-		completed := 0
-		for _, u := range locators {
-			if err := add(u); err != nil {
-				_ = encode(map[string]any{"completed": completed, "requested": len(locators), "status": "partial"})
-				return err
-			}
-			completed++
-		}
-		return encode(map[string]any{"completed": completed, "status": "complete"})
-	}
-	switch req.Action {
-	case "list":
-		list, err := ListPodcasts(dataDir)
-		if err != nil {
-			return err
-		}
-		rows := make([]localSummary, 0, len(list))
-		for _, p := range list {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			rows = append(rows, summarizeLocal(dataDir, p, false))
-		}
-		return encode(rows)
-	case "export":
-		if !req.Confirm {
-			return errSettings
-		}
-		data, err := buildOPMLExport(ctx, dataDir)
-		if err != nil {
-			return err
-		}
-		n, err := out.Write(data)
-		if err != nil || n != len(data) {
-			return io.ErrShortWrite
-		}
-		return nil
-	case "add":
-		if err := add(req.Locator); err != nil {
-			return err
-		}
-		return encode(map[string]string{"status": "complete"})
-	}
-	slug, err := resolveArchive(dataDir, req.Archive)
-	if err != nil {
-		return err
-	}
-	switch req.Action {
-	case "show":
-		m, err := LoadMeta(PodcastDir(dataDir, slug))
-		if err != nil {
-			return err
-		}
-		return encode(summarizeLocal(dataDir, *m, true))
-	case "refresh":
-		_, err := refreshPodcast(ctx, scopedClient(ctx, client, newPassBudget(dataDir)), dataDir, slug)
-		if err != nil {
-			return err
-		}
-	case "pause", "resume", "date", "filter-add", "filter-remove", "rotate", "new":
-		change := func(m *PodcastMeta) bool {
-			switch req.Action {
-			case "pause", "resume":
-				m.Paused = req.Action == "pause"
-				return true
-			case "date":
-				if req.Date == "" {
-					m.DownloadAfter = nil
-					return true
-				}
-				t, e := time.Parse("2006-01-02", req.Date)
-				if e != nil {
-					return false
-				}
-				m.DownloadAfter = &t
-				return true
-			case "filter-add":
-				if req.Pattern == "" {
-					return false
-				}
-				m.SkipPatterns = append(m.SkipPatterns, req.Pattern)
-				return validFilters(m.SkipPatterns)
-			case "filter-remove":
-				if req.Index == nil || *req.Index < 0 || *req.Index >= len(m.SkipPatterns) {
-					return false
-				}
-				m.SkipPatterns = slices.Delete(m.SkipPatterns, *req.Index, *req.Index+1)
-				return true
-			case "rotate":
-				return req.Confirm && rotateSource(m, req.Locator)
-			case "new":
-				if !req.Confirm || !validNewLocator(req.Locator) || req.Locator == m.FeedURL {
-					return false
-				}
-				m.Paused = true
-				return true
-			}
-			return false
-		}
-		if err := editLegacyMeta(dataDir, slug, change); err != nil {
-			return err
-		}
-		if req.Action == "new" {
-			if err := add(req.Locator); err != nil {
-				return err
-			}
-		}
-	default:
-		return errSettings
-	}
-	return encode(map[string]string{"status": "complete"})
 }

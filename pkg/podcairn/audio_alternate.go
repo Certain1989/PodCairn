@@ -33,7 +33,7 @@ func uniqueAudioAlternate(item RSSItem, base string) (string, int64, error) {
 			continue
 		}
 		ep, e := observe(RSSItem{Enclosure: v})
-		if e != nil || ep.EnclosureLength > maxEpisodeBytes {
+		if e != nil {
 			continue
 		}
 		if loc != "" && (loc != candidate || size != ep.EnclosureLength) {

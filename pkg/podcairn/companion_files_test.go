@@ -149,6 +149,21 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	if res.StatusCode != 200 || !bytes.Equal(body, original) {
 		t.Fatal("large asset delivery", res.StatusCode, len(body))
 	}
+	urlGrant := issueURLGrant(t, g, testPodcastID, "")
+	urlRoute := rssURLPath(urlGrant, testPodcastID, "/asset/"+id)
+	urlCode, urlHeader, urlRange := fetchURLResource(t, g, urlRoute, http.Header{"Range": {"bytes=101-300"}})
+	if urlCode != 206 || !bytes.Equal(urlRange, original[101:301]) {
+		t.Fatal("private URL large asset range", urlCode)
+	}
+	requireURLPrivate(t, urlHeader)
+	urlCode, urlHeader, urlBody := fetchLargeURLResource(t, g, urlRoute, int64(len(original))+1)
+	if urlCode != 200 || !bytes.Equal(urlBody, original) {
+		t.Fatal("private URL large asset delivery", urlCode)
+	}
+	requireURLPrivate(t, urlHeader)
+	if denied, _, _ := fetchURLResource(t, g, route, nil); denied != 401 {
+		t.Fatal("unauthenticated large transcript", denied)
+	}
 	// A mutation invalidates both cached feed qualification and direct serving
 	// before a scheduled verification has recorded damage.
 	f, e := os.OpenFile(name, os.O_WRONLY, 0)
@@ -165,6 +180,9 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	code, _, _ = g.exchange(t, "GET", route, cred, nil, nil)
 	if code != 404 {
 		t.Fatal("damaged asset served", code)
+	}
+	if code, _, _ := fetchURLResource(t, g, urlRoute, nil); code != 404 {
+		t.Fatal("damaged asset served via private URL", code)
 	}
 	catMust(t, os.WriteFile(name, original, 0640))
 	st, _, e = verifyCompanion(ctx, r, testPodcastID, id, verificationPassBytes)
@@ -498,6 +516,34 @@ func TestLargeCompanionArtworkAndChapters(t *testing.T) {
 	}
 	if doc.Chapters[2699].Image != g.server.URL+"/archive/"+testPodcastID+"/asset/"+imageID {
 		t.Fatal("missing local chapter image")
+	}
+	urlGrant := issueURLGrant(t, g, testPodcastID, "")
+	urlRoute := rssURLPath(urlGrant, testPodcastID, "/asset/"+chaptersID)
+	urlCode, urlHeader, urlProjection := fetchLargeURLResource(t, g, urlRoute, int64(chapter.Len())+1<<20)
+	basicBase := g.server.URL + "/archive/" + testPodcastID
+	urlBase := urlGrant.base(g.server.URL, testPodcastID)
+	if urlCode != 200 || !bytes.Equal(bytes.ReplaceAll(urlProjection, []byte(urlBase), []byte(basicBase)), projected) || urlHeader.Get("ETag") != `"`+catalogueDigest(urlProjection)+`"` || urlHeader.Get("ETag") == res.Header.Get("ETag") {
+		t.Fatal("private URL file-backed chapter projection", urlCode)
+	}
+	requireURLPrivate(t, urlHeader)
+	for _, resource := range []string{route, "/archive/" + testPodcastID + "/asset/" + imageID} {
+		if denied, _, _ := fetchURLResource(t, g, resource, nil); denied != 401 {
+			t.Fatal("unauthenticated large chapter resource", denied)
+		}
+	}
+	catMust(t, json.Unmarshal(urlProjection, &doc))
+	if doc.Chapters[2699].Image != urlBase+"/asset/"+imageID {
+		t.Fatal("private URL child image not rewritten")
+	}
+	urlCode, urlHeader, urlImage := fetchURLResource(t, g, rssURLPath(urlGrant, testPodcastID, "/asset/"+imageID), nil)
+	basicCode, _, basicImage := rssProofExchange(t, g, "GET", "/archive/"+testPodcastID+"/asset/"+imageID, cred, nil)
+	if urlCode != 200 || basicCode != 200 || !bytes.Equal(urlImage, basicImage) {
+		t.Fatal("private URL chapter child image", urlCode, basicCode)
+	}
+	requireURLPrivate(t, urlHeader)
+	urlCode, _, urlFeed := fetchURLResource(t, g, rssURLPath(urlGrant, testPodcastID, "/feed.xml"), nil)
+	if urlCode != 200 || !bytes.Contains(urlFeed, []byte(urlBase+"/asset/"+chaptersID)) {
+		t.Fatal("private URL large chapter feed", urlCode)
 	}
 	repairBytes(t, filepath.Join(folder, companionFilename(chaptersID)), chapter.Bytes())
 	repairBytes(t, filepath.Join(folder, companionFilename(imageID)), pngData.Bytes())

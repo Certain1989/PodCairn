@@ -85,6 +85,8 @@ func TestSimpleChaptersNative(t *testing.T) {
 		t.Fatal("unauthenticated chapter artwork")
 	}
 
+	urlGrant := issueURLGrant(t, g, testPodcastID, "")
+	assertURLFeedResources(t, g, testPodcastID, cred, urlGrant, 3)
 	// An invalid timeline must not hide a private link from the classifier
 	// or discard its explicitly declared artwork.
 	malformed := strings.Replace(xml, "00:00:01.500", "invalid", 1)

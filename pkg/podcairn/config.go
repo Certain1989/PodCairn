@@ -19,6 +19,10 @@ type Config struct {
 	ManagementMode, ListenAddr, PublicOrigin                 string
 	AuthUser, AuthHashFile, TrustedProxyIP, TrustedProxyHost string
 	TLSCertFile, TLSKeyFile                                  string
+	// OIDC deployment-only settings: never serialized into archive settings.
+	OIDCIssuer, OIDCClientID, OIDCClientSecretFile        string
+	OIDCAllowedSubject, OIDCGroupClaim, OIDCRequiredGroup string
+	OIDCScopes, OIDCProviderName, OIDCAutoLogin           string
 	// Runtime-only verifier; never serialized in archive settings or backups.
 	authPasswordHash *passwordHash
 	// Presence, not zero values, distinguishes deployment overrides from defaults.
@@ -41,6 +45,10 @@ func LoadConfig() Config {
 		TrustedProxyHost: os.Getenv("TRUSTED_PROXY_HOST"),
 		TLSCertFile:      os.Getenv("TLS_CERT_FILE"),
 		TLSKeyFile:       os.Getenv("TLS_KEY_FILE"),
+		OIDCIssuer:       os.Getenv("OIDC_ISSUER"), OIDCClientID: os.Getenv("OIDC_CLIENT_ID"),
+		OIDCClientSecretFile: os.Getenv("OIDC_CLIENT_SECRET_FILE"), OIDCAllowedSubject: os.Getenv("OIDC_ALLOWED_SUBJECT"),
+		OIDCGroupClaim: os.Getenv("OIDC_GROUP_CLAIM"), OIDCRequiredGroup: os.Getenv("OIDC_REQUIRED_GROUP"),
+		OIDCScopes: os.Getenv("OIDC_SCOPES"), OIDCProviderName: os.Getenv("OIDC_PROVIDER_NAME"), OIDCAutoLogin: os.Getenv("OIDC_AUTO_LOGIN"),
 	}
 
 	cfg.deploymentOverrides = make(map[string]bool)

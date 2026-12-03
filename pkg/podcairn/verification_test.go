@@ -1,9 +1,11 @@
 package podcairn
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -70,6 +72,20 @@ func TestNativeVerificationObservations(t *testing.T) {
 				catMust(t, e)
 				if got != want {
 					t.Fatal(got)
+				}
+				report, e := verifyPodcast(ctx, r, testPodcastID, "")
+				catMust(t, e)
+				state := "degraded"
+				if want == "verified" {
+					state = "complete"
+				}
+				if report.Status != state || report.Coverage != "complete" || report.Observed != 1 || report.AudioOutcomes[want] != 1 {
+					t.Fatalf("incorrect archive-wide result: %+v", report)
+				}
+				report, e = verifyPodcast(ctx, r, testPodcastID, testEpisodeID)
+				catMust(t, e)
+				if report.Status != want || report.Coverage != "complete" || report.AudioOutcomes[want] != 1 {
+					t.Fatalf("incorrect episode result: %+v", report)
 				}
 				catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
 					var hash, origin, obs, checked string
@@ -218,6 +234,17 @@ func TestVerificationManagementAndStatus(t *testing.T) {
 	_, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, testEpisodeID, maxEpisodeBytes)
 	catMust(t, e)
 	check("Missing")
+	if w := request(h, postRequest(p+"/verify", session, nil)); w.Code != 202 {
+		t.Fatal(w.Code)
+	}
+	job, ok = app.scheduler.pop()
+	if !ok {
+		t.Fatal("no archive verification job")
+	}
+	app.scheduler.runJob(job)
+	if w := request(h, protectedRequest("GET", "/jobs/"+job.id, nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "degraded; coverage: complete; audio checked: 1") || !strings.Contains(w.Body.String(), "audio missing: 1") {
+		t.Fatal(w.Code, w.Body.String())
+	}
 	if w := request(h, protectedRequest("GET", "/", nil)); w.Code != 200 || !strings.Contains(w.Body.String(), "Degraded") || !strings.Contains(w.Body.String(), "Missing") {
 		t.Fatalf("card %d %s", w.Code, w.Body.String())
 	}
@@ -239,4 +266,92 @@ func TestVerificationManagementAndStatus(t *testing.T) {
 		t.Fatal("running job not cancelled")
 	}
 	check("Missing")
+}
+
+// A completed examination and a successful integrity result are distinct.
+// Exercise actual stored objects across the row budget, then a second pass.
+// A refused or cancelled observation must never report status complete.
+func TestArchiveVerificationCoverageAndOutcomes(t *testing.T) {
+	ctx := context.Background()
+	r, media := rssScaleArchive(t, 35, 1)
+	c := r.catalogue
+	folder := filepath.Join(media, "Example")
+	name := func(i int) string { return filepath.Join(folder, fmt.Sprintf("synthetic-%d.mp3", i)) }
+	original, e := os.ReadFile(name(1))
+	catMust(t, e)
+	catMust(t, os.Remove(name(1)))
+	damaged := bytes.Clone(original)
+	damaged[0] ^= 1
+	catMust(t, os.WriteFile(name(2), damaged, 0640))
+	catMust(t, os.Link(name(3), name(3)+".alias"))
+	// Verify the permission-denied path on the ordinary non-root test runner.
+	// UID 0 can read mode-000 files, so do not claim that observation there.
+	unreadable := 0
+	if os.Geteuid() != 0 {
+		catMust(t, os.Chmod(name(4), 0))
+		t.Cleanup(func() { _ = os.Chmod(name(4), 0640) })
+		unreadable = 1
+	} else {
+		t.Log("permission-denied file control requires non-root execution")
+	}
+	baseline := catalogueDigest(original)
+	check := func(observed int) {
+		t.Helper()
+		catMust(t, c.read(ctx, func(q *sql.Conn) error {
+			var n, changed int
+			if e := q.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE checked_at IS NOT NULL`).Scan(&n); e != nil {
+				return e
+			}
+			if e := q.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE final_sha256<>? OR raw_sha256<>?`, baseline, baseline).Scan(&changed); e != nil {
+				return e
+			}
+			if n != observed || changed != 0 {
+				t.Fatal("incorrect verification coverage or changed baseline", n, changed)
+			}
+			return nil
+		}))
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	report, e := verifyPodcast(cancelled, r, testPodcastID, "")
+	if !errors.Is(e, context.Canceled) || report.Status != "cancelled" || report.Coverage != "cancelled" || report.Observed != 0 || report.CompanionsObserved != 0 {
+		t.Fatalf("cancelled report: %+v %v", report, e)
+	}
+	check(0)
+	// A failed request before a single observation is not a complete pass.
+	report, e = verifyPodcast(ctx, r, testPodcastID, "invalid-id")
+	if e == nil || report.Status != "incomplete" || report.Coverage != "incomplete" {
+		t.Fatalf("refused report: %+v %v", report, e)
+	}
+	check(0)
+	report, e = verifyPodcast(ctx, r, testPodcastID, "")
+	catMust(t, e)
+	if report.Status != "partial" || report.Coverage != "partial" || report.Observed+report.CompanionsObserved != maxVerificationRows {
+		t.Fatalf("bounded report: %+v", report)
+	}
+	check(report.Observed)
+	// Oldest-first continuation reaches every previously unchecked object.
+	report, e = verifyPodcast(ctx, r, testPodcastID, "")
+	catMust(t, e)
+	if report.Status != "partial" || report.Coverage != "partial" || report.Observed+report.CompanionsObserved != maxVerificationRows {
+		t.Fatalf("second bounded report: %+v", report)
+	}
+	check(35)
+	// Episode-level reports agree with the durable observations, including
+	// the associated retained transcript. No successful check replaces bytes.
+	for i, want := range []string{"missing", "mismatch", "ambiguous", "verified", "verified"} {
+		if i == 3 && unreadable != 0 {
+			want = "unreadable"
+		}
+		report, e := verifyPodcast(ctx, r, testPodcastID, fmt.Sprintf("%032x", i+1))
+		catMust(t, e)
+		if report.Status != want || report.Coverage != "complete" || report.AudioOutcomes[want] != 1 || report.CompanionOutcomes["verified"] != 1 {
+			t.Fatalf("episode %d: %+v", i+1, report)
+		}
+	}
+	repairAbsent(t, name(1))
+	repairBytes(t, name(2), damaged)
+	repairBytes(t, name(3), original)
+	repairBytes(t, name(3)+".alias", original)
+	check(35)
 }

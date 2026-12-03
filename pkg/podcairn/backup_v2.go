@@ -710,7 +710,16 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			e = restrictRestoredV3Deletions(ctx, tx, r.id)
 		}
 		if e == nil && r.catalogue.version >= 4 {
-			_, e = tx.ExecContext(ctx, `UPDATE artwork_intents SET restored=1;UPDATE protected_promotions SET restored=1;DELETE FROM rss_grants;DELETE FROM rss_podcasts;DELETE FROM rss_global`)
+			_, e = tx.ExecContext(ctx, `UPDATE artwork_intents SET restored=1;UPDATE protected_promotions SET restored=1;DELETE FROM rss_podcasts;DELETE FROM rss_global`)
+			if e == nil {
+				if r.catalogue.version >= 18 {
+					// A copied snapshot may predate a later revocation. Keep only the
+					// verifier and require explicit individual review after restore.
+					_, e = tx.ExecContext(ctx, `UPDATE rss_grants SET restore_pending=1`)
+				} else {
+					_, e = tx.ExecContext(ctx, `DELETE FROM rss_grants`)
+				}
+			}
 		}
 		if e == nil && r.catalogue.version >= 8 {
 			_, e = tx.ExecContext(ctx, `UPDATE companion_file_intents SET restored=1`)

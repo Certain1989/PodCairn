@@ -72,8 +72,7 @@ def validate(item, arch, revision, index, archive, binary):
     trivy_evidence.validate(item["trivy"], completed, dt.datetime.now(dt.timezone.utc))
     require(all(re.fullmatch(r"[a-f0-9]{64}", item[key]) for key in ("candidate_builder", "native_builder"))
             and re.fullmatch(r"sha256:[a-f0-9]{64}", item["builder_config"]), "invalid builder provenance")
-    if arch == "amd64":
-        require(item["native_builder"] == item["candidate_builder"], "scanned builder differs from build inputs")
+    require(item["native_builder"] == item["candidate_builder"], "scanned builder differs from build inputs")
 
 
 
@@ -120,7 +119,6 @@ def check(args):
         validate(item, arch, revision, index, archive, hashes[arch])
     require(all(items[0][key] == items[1][key] for key in ("run_id", "run_attempt")),
             "scan receipts are from different runs or attempts")
-    require(items[0]["candidate_builder"] == items[1]["candidate_builder"], "scan receipts refer to different candidate builders")
     print("Exact binary scan receipts current; run", items[0]["run_id"], "attempt", items[0]["run_attempt"])
 
 

@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"image"
+	"math/bits"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -14,12 +16,13 @@ import (
 // Passthrough cannot remove metadata. Admit only explicitly inspected text and
 // pictures, and fail closed when strict metadata policy would require rewriting.
 type passthroughMetadata struct {
-	ctx      context.Context
-	meta     *PodcastMeta
-	bytes    int64
-	pixels   int64
-	pictures int
-	chapters map[int]chapterComment
+	ctx          context.Context
+	meta         *PodcastMeta
+	bytes        int64
+	pixels       int64
+	pictures     int
+	chapters     map[int]chapterComment
+	flacChannels int
 }
 
 func (p *passthroughMetadata) budget(n int) error {
@@ -47,6 +50,16 @@ func (p *passthroughMetadata) comment(key, value string) error {
 		return p.chapterComment(upper, value)
 	}
 	switch upper {
+	case "WAVEFORMATEXTENSIBLE_CHANNEL_MASK":
+		// FLAC's standardized WAVE speaker layout is technical metadata, not
+		// arbitrary descriptive text. Require a known, channel-consistent mask.
+		if p.flacChannels == 0 || !strings.HasPrefix(value, "0x") || len(value) < 3 || len(value) > 10 || strings.Trim(value[2:], "0123456789abcdefABCDEF") != "" {
+			return errMediaMetadata
+		}
+		mask, e := strconv.ParseUint(value[2:], 16, 32)
+		if e != nil || mask & ^uint64(0x3ffff) != 0 || bits.OnesCount64(mask) != p.flacChannels {
+			return errMediaMetadata
+		}
 	case "METADATA_BLOCK_PICTURE":
 		if len(value) > base64.StdEncoding.EncodedLen(maxTagBytes) {
 			return errMediaMetadata

@@ -24,7 +24,7 @@ cp -- "$archive" "$work/input.tar"
 [[ $(sha256sum "$work/input.tar" | cut -d ' ' -f1) == "$checksum" ]] || fail "archive checksum mismatch"
 python3 -B tools/inspect-oci.py "$work/input.tar" "$index" "$revision" --origin "$origin" | tee "$work/inspection.txt"
 require_skopeo
-verify_local_transfer "$work/input.tar" "$index" "$work"
+verify_local_transfer "$work/input.tar" "$index" "$work" "$revision" "$origin"
 if [[ $mode == verify ]]; then
     [[ $# == 5 ]] || fail "verify does not take a tag"
     echo "Local transfer verified; no registry write"
@@ -76,6 +76,7 @@ printf 'Only proceed with explicit release approval for %s, %s, %s.\n' "$revisio
 read -r -p "Type publish $tag $index: " confirm
 [[ $confirm == "publish $tag $index" ]] || fail "publication not confirmed"
 check_scans
+python3 -B tools/release-sources.py public "$tag" "$work/approved"
 check_refs
 require_tag_absent "$target" "$auth" "$work"
 # The final source is the private, already verified local layout.

@@ -386,7 +386,7 @@ func TestMediaProtectionInterruptedBackupRestore(t *testing.T) {
 					}
 					catalogueCount(t, rest.catalogue, "intents", wantIntents)
 					assertMediaProtectionState(t, rest, 1, 0, 0)
-					catalogueCount(t, rest.catalogue, "rss_grants", 0)
+					catalogueCount(t, rest.catalogue, "rss_grants", 1)
 					g := newRSSNativeTLS(t, rest)
 					g.action(t, "/distribution", "enable", "", 303)
 					code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)

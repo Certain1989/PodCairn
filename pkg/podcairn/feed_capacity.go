@@ -102,7 +102,7 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 				return e
 			}
 			date, _ := time.Parse(time.RFC3339Nano, published)
-			skip := m.phase == "skipped" || MatchesSkipPattern(filters, title, description) || (f.DownloadAfter != nil && !date.IsZero() && date.Before(*f.DownloadAfter))
+			skip := m.phase == "skipped" || excludedByAcquisitionFilters(filters, f.DownloadAfter, title, description, date)
 			if e = clearMatchedObservationState(ctx, tx, podcast, m, ep, p.source, skip, false); e != nil {
 				return e
 			}

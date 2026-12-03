@@ -20,6 +20,9 @@ func publisherNoteText(ctx context.Context, b []byte) (string, error) {
 }
 
 func publisherPlainText(ctx context.Context, b []byte, limit, tokenLimit int) (string, error) {
+	if e := ctx.Err(); e != nil {
+		return "", e
+	}
 	if len(b) > limit || !utf8.Valid(b) {
 		return "", errMediaHeld
 	}
@@ -55,7 +58,7 @@ func publisherPlainText(ctx context.Context, b []byte, limit, tokenLimit int) (s
 				return "", errMediaHeld
 			}
 			tag := strings.ToLower(t.Name.Local)
-			if hidden == 0 && publisherExcludedElement(tag) {
+			if hidden == 0 && publisherHiddenElement(t) {
 				hidden = depth
 			}
 			if hidden == 0 && publisherBlockElement(tag) {
@@ -91,6 +94,22 @@ func publisherPlainText(ctx context.Context, b []byte, limit, tokenLimit int) (s
 		return "", errMediaHeld
 	}
 	return strings.TrimSpace(out.String()), nil
+}
+
+// Use the same conservative visibility rules for all publisher HTML projections.
+// Styling is not interpreted: the entire styled or explicitly hidden subtree
+// remains in the private original, including unknown namespaces.
+func publisherHiddenElement(t xml.StartElement) bool {
+	if t.Name.Space != "" || publisherExcludedElement(strings.ToLower(t.Name.Local)) {
+		return true
+	}
+	for _, a := range t.Attr {
+		switch strings.ToLower(a.Name.Local) {
+		case "hidden", "style":
+			return true
+		}
+	}
+	return false
 }
 
 func publisherExcludedElement(s string) bool {
@@ -148,6 +167,9 @@ func validTranscriptSegment(p *passthroughMetadata, s transcriptSegment, previou
 // Only emit inert, balanced markup. All other attributes, active elements,
 // remote embeds, and unqualified links stay in the private original.
 func publisherNoteHTML(p *passthroughMetadata, b []byte) (string, error) {
+	if e := p.ctx.Err(); e != nil {
+		return "", e
+	}
 	if len(b) > maxMediaNoteBytes || !utf8.Valid(b) {
 		return "", errMediaHeld
 	}
@@ -185,7 +207,7 @@ func publisherNoteHTML(p *passthroughMetadata, b []byte) (string, error) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			tag := strings.ToLower(t.Name.Local)
-			f := frame{hidden: publisherExcludedElement(tag) || t.Name.Space != ""}
+			f := frame{hidden: publisherHiddenElement(t)}
 			if len(stack) > 0 && stack[len(stack)-1].hidden {
 				f.hidden = true
 			}
@@ -195,8 +217,6 @@ func publisherNoteHTML(p *passthroughMetadata, b []byte) (string, error) {
 					continue
 				}
 				switch strings.ToLower(a.Name.Local) {
-				case "hidden", "style":
-					f.hidden = true
 				case "href":
 					href = a.Value
 				}

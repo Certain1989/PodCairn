@@ -207,7 +207,7 @@ func TestRSSFeedDescriptorExhaustion(t *testing.T) {
 	defer dir.Close()
 	run := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		d.feed(w, httptest.NewRequest("GET", g.server.URL+"/archive/"+testPodcastID+"/feed.xml", nil), testPodcastID, cred.user, cred.secret)
+		d.feed(w, httptest.NewRequest("GET", g.server.URL+"/archive/"+testPodcastID+"/feed.xml", nil), testPodcastID, rssCredential{rssBasic, cred.user, cred.secret})
 		return w
 	}
 	before := run()

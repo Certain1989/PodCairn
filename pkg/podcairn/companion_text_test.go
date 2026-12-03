@@ -410,7 +410,7 @@ func TestLargeStructuredProjectionRejectsIncomplete(t *testing.T) {
 			defer f.Close()
 			v := companionFilePresentation{f: &intentFile{file: f, size: int64(len(tc.raw))}, kind: tc.kind, meta: meta}
 			d := &rssDelivery{}
-			if e = d.projectLargeJSON(context.Background(), v, io.Discard); !errors.Is(e, errMediaHeld) {
+			if e = d.projectLargeJSON(context.Background(), v, io.Discard, d.origin+"/archive/"+v.podcast); !errors.Is(e, errMediaHeld) {
 				t.Fatal("incomplete document qualified", e)
 			}
 		})

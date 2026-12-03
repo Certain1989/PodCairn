@@ -47,6 +47,8 @@ const (
 	mediaSpeex    mediaFamily = "speex"
 	mediaWAV      mediaFamily = "wav"
 	mediaAAC      mediaFamily = "aac"
+	mediaAC3      mediaFamily = "ac3"
+	mediaEAC3     mediaFamily = "eac3"
 	mediaAMR      mediaFamily = "amr"
 	mediaAMRWB    mediaFamily = "amr-wb"
 	mediaAIFF     mediaFamily = "aiff"
@@ -99,7 +101,7 @@ func declaredMediaType(h http.Header) (mediaFamily, error) {
 		return mediaAU, nil
 	case "audio/mp3", "audio/x-mp3", "audio/mpeg3", "audio/x-mpeg-3":
 		return mediaMP3, nil
-	case "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/m4b", "audio/x-m4b", "application/mp4", "video/mp4", "audio/3gpp", "audio/3gpp2", "video/3gpp", "video/3gpp2":
+	case "audio/mp4", "audio/quicktime", "video/quicktime", "audio/m4a", "audio/x-m4a", "audio/m4b", "audio/x-m4b", "application/mp4", "video/mp4", "audio/3gpp", "audio/3gpp2", "video/3gpp", "video/3gpp2":
 		return mediaMP4, nil
 	case "audio/flac", "audio/x-flac":
 		return mediaFLAC, nil
@@ -115,6 +117,10 @@ func declaredMediaType(h http.Header) (mediaFamily, error) {
 		return mediaWAV, nil
 	case "audio/aac", "audio/aacp", "audio/x-aac", "audio/mp4a-latm":
 		return mediaAAC, nil
+	case "audio/ac3", "audio/x-ac3":
+		return mediaAC3, nil
+	case "audio/eac3", "audio/x-eac3":
+		return mediaEAC3, nil
 	case "audio/amr", "audio/x-amr":
 		return mediaAMR, nil
 	case "audio/amr-wb", "audio/x-amr-wb":
@@ -167,7 +173,7 @@ func mediaForFormat(format string) qualifiedMedia {
 		return qualifiedMedia{family: mediaMP2, extension: ".mp2", format: format, tagStatus: "passthrough"}
 	case "mp3":
 		return qualifiedMedia{family: mediaMP3, extension: ".mp3", format: "mp3", tagStatus: "passthrough"}
-	case "m4a", "m4b", "mp4", "3gp", "3g2":
+	case "m4a", "m4b", "mp4", "mov", "3gp", "3g2":
 		return qualifiedMedia{family: mediaMP4, extension: "." + format, format: format, tagStatus: "passthrough"}
 	case "flac":
 		return qualifiedMedia{family: mediaFLAC, extension: ".flac", format: "flac", tagStatus: "passthrough"}
@@ -183,6 +189,10 @@ func mediaForFormat(format string) qualifiedMedia {
 		return qualifiedMedia{family: mediaWAV, extension: "." + format, format: format, tagStatus: "passthrough"}
 	case "aac", "loas":
 		return qualifiedMedia{family: mediaAAC, extension: "." + format, format: format, tagStatus: "passthrough"}
+	case "ac3":
+		return qualifiedMedia{family: mediaAC3, extension: ".ac3", format: format, tagStatus: "passthrough"}
+	case "eac3":
+		return qualifiedMedia{family: mediaEAC3, extension: ".eac3", format: format, tagStatus: "passthrough"}
 	case "amr":
 		return qualifiedMedia{family: mediaAMR, extension: ".amr", format: format, tagStatus: "passthrough"}
 	case "awb":
@@ -263,6 +273,25 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 		if e := inspectAMR(ctx, src, size, wide); e != nil {
 			return qualifiedMedia{}, e
 		}
+	case n >= 7 && h[0] == 0x0b && h[1] == 0x77:
+		frame, ok := parseAC3Frame(h[:])
+		if !ok {
+			return q, errMediaCodec
+		}
+		format := "ac3"
+		if frame.enhanced {
+			format = "eac3"
+		}
+		q = mediaForFormat(format)
+		if !compatibleDeclaration(declared, q.family) {
+			return qualifiedMedia{}, errMediaType
+		}
+		if !j.meta.retentionOnly {
+			return qualifiedMedia{}, errMediaMetadata
+		}
+		if e := inspectRawAC3(ctx, src, size, frame.enhanced); e != nil {
+			return qualifiedMedia{}, e
+		}
 	case n >= 4 && string(h[:4]) == ".snd":
 		if !compatibleDeclaration(declared, mediaAU) {
 			return q, errMediaType
@@ -315,7 +344,7 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 		} else if u, e := url.Parse(j.ep.EnclosureURL); e == nil {
 			hint = strings.ToLower(path.Ext(u.Path))
 		}
-		if ext != ".3gp" && ext != ".3g2" && (hint == ".m4b" || hint == ".mp4" || hint == ".m4a") {
+		if ext != ".3gp" && ext != ".3g2" && ext != ".mov" && (hint == ".m4b" || hint == ".mp4" || hint == ".m4a") {
 			ext = hint
 		}
 		q = mediaForFormat(strings.TrimPrefix(ext, "."))

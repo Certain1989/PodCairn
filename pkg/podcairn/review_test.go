@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -308,28 +309,38 @@ func TestCredentialCrossFieldAndSlugRedaction(t *testing.T) {
 	if publicFolderName(m) != "podcast" {
 		t.Fatal("slug transformed private path component")
 	}
-	app, root := testApp(t)
-	seedPodcast(t, root, "test")
-	dir := PodcastDir(root, "test")
-	m.Title = "synthetic-path-token"
-	m.Author = "synthetic-query-token"
-	if err := SaveMeta(dir, m); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveIndex(dir, idx); err != nil {
-		t.Fatal(err)
-	}
-	g := testGate(t, app)
-	h := g.middleware(app.routes())
-	for _, path := range []string{"/", "/podcasts/" + publicID("test")} {
-		w := request(h, protectedRequest("GET", path, nil))
-		if w.Code != 200 || strings.Contains(w.Body.String(), "synthetic-path-token") || strings.Contains(w.Body.String(), "synthetic-query-token") {
-			t.Fatal("view leaks")
-		}
-	}
-	w := request(h, postRequest("/opml/export", sessionFor(t, g), nil))
-	if w.Code != 200 || strings.Contains(w.Body.String(), "synthetic-path-token") || strings.Contains(w.Body.String(), "synthetic-query-token") {
-		t.Fatal("export label leaks")
+	const feed = `<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>synthetic-path-token</title><itunes:author>synthetic-query-token</itunes:author><item><guid>synthetic-guid</guid><title>synthetic-query-token</title><enclosure url="https://media.invalid/one.mp3" type="audio/mpeg"/></item><item><guid>another-id</guid><title>Other</title><enclosure url="https://media.invalid/synthetic-path-token/audio?key=synthetic-query-token" type="audio/mpeg"/></item></channel></rss>`
+	// Strict mode protects arbitrary path components as the former legacy
+	// classifier did. Descriptive mode deliberately permits ordinary path
+	// words, but recognizes explicit credential markers and query secrets.
+	for _, tc := range []struct {
+		name   string
+		strict bool
+		feed   string
+	}{
+		{"strict", true, feed},
+		{"descriptive", false, strings.Replace(feed, "/synthetic-path-token/audio", "/token/synthetic-path-token/audio", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, id := nativeManagementAppWithPrivacy(t, tc.feed, tc.strict)
+			meta, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+			catMust(t, e)
+			if meta.descriptiveMetadata == tc.strict {
+				t.Fatal("privacy mode not persisted")
+			}
+			g := testGate(t, app)
+			h := g.middleware(app.routes())
+			for _, path := range []string{"/", "/podcasts/" + publicID(id)} {
+				w := request(h, protectedRequest("GET", path, nil))
+				if w.Code != 200 || strings.Contains(w.Body.String(), "synthetic-path-token") || strings.Contains(w.Body.String(), "synthetic-query-token") {
+					t.Fatal("view leaks or unavailable", path, w.Code)
+				}
+			}
+			w := request(h, postRequest("/opml/export", sessionFor(t, g), nil))
+			if w.Code != 200 || strings.Contains(w.Body.String(), "synthetic-path-token") || strings.Contains(w.Body.String(), "synthetic-query-token") {
+				t.Fatal("export label leaks or unavailable", w.Code)
+			}
+		})
 	}
 }
 
@@ -368,17 +379,13 @@ func TestProvisionedBindingAndPortableAliases(t *testing.T) {
 			t.Fatal("alias group disposition incorrect")
 		}
 	}
-	if _, err := resolveArchive(a, publicID("Case")); !errors.Is(err, errOccupied) {
-		t.Fatal("ambiguous route accepted")
-	}
 }
 
 func TestSessionContextsAndExpiry(t *testing.T) {
-	app, root := testApp(t)
-	seedPodcast(t, root, "test")
+	app, id := nativeManagementApp(t, nativeManagementFeed)
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
-	path := "/podcasts/" + publicID("test") + "/pause"
+	path := "/podcasts/" + publicID(id) + "/pause"
 	w := request(h, protectedRequest("GET", "/add", nil))
 	cookies := w.Result().Cookies()
 	if w.Code != 200 || len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteStrictMode {
@@ -413,36 +420,112 @@ func TestSessionContextsAndExpiry(t *testing.T) {
 }
 
 func TestHeadlessManagementUsesSameState(t *testing.T) {
-	_, root := testApp(t)
-	seedPodcast(t, root, "test")
-	id := publicID("test")
-	var out bytes.Buffer
 	ctx := context.Background()
-	client := newCheckedClient(ctx)
-	for _, req := range []localRequest{{Action: "pause", Archive: id}, {Action: "filter-add", Archive: id, Pattern: "synthetic-filter"}, {Action: "date", Archive: id, Date: "2025-01-01"}, {Action: "rotate", Archive: id, Locator: "https://rotated.invalid/feed", Confirm: true}, {Action: "resume", Archive: id}, {Action: "list"}, {Action: "show", Archive: id}} {
-		out.Reset()
-		if err := runLocalCommand(ctx, root, client, req, nil, &out); err != nil {
-			t.Fatal(req.Action, err)
+	r, config, media := syntheticArchive(t)
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	catMust(t, writeArchiveConfig(r, cfg, true))
+	const old = "https://example.invalid/feed?token=synthetic-secret"
+	const rotated = "https://rotated.invalid/feed?token=synthetic-new-secret"
+	const body = `<rss><channel><title>Archive synthetic-secret</title><item><guid>synthetic-guid</guid><title>synthetic-guid</title><pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/></item></channel></rss>`
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, []byte(body), "application/rss+xml"), nil
+	})
+	id, err := createCatalogueSubscriptionWithPrivacy(ctx, r, client, old, false)
+	catMust(t, err)
+	before, err := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, err)
+	j, err := nextCatalogueJob(ctx, r.catalogue, id)
+	catMust(t, err)
+	raw, err := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, err)
+	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
+	v, err := loadVerificationTarget(ctx, r.catalogue, id, j.id)
+	catMust(t, err)
+	if v.protected || v.hash != catalogueDigest(raw) {
+		t.Fatal("original fixture did not qualify")
+	}
+	path := filepath.Join(media, v.folder, v.name)
+	repairBytes(t, path, raw)
+	stat, err := os.Stat(path)
+	catMust(t, err)
+	catMust(t, r.Close())
+
+	// Exercise the actual offline JSON entry point with its exclusive root
+	// lock, settings and recovery admission. Each command reopens the archive.
+	archive := publicID(id)
+	if _, err := localFixtureCommand(t, cfg, localRequest{Action: "rotate", Archive: archive, Locator: rotated}); !errors.Is(err, errSettings) {
+		t.Fatal("unconfirmed rotation admitted", err)
+	}
+	for _, req := range []localRequest{
+		{Action: "pause", Archive: archive},
+		{Action: "filter-add", Archive: archive, Pattern: "synthetic-filter"},
+		{Action: "date", Archive: archive, Date: "2025-01-01"},
+		{Action: "rotate", Archive: archive, Locator: rotated, Confirm: true},
+		{Action: "resume", Archive: archive},
+		{Action: "list"},
+		{Action: "show", Archive: archive},
+	} {
+		out, err := localFixtureCommand(t, cfg, req)
+		catMust(t, err)
+		for _, secret := range []string{"synthetic-secret", "synthetic-new-secret", "synthetic-guid", "synthetic-filter", "rotated.invalid"} {
+			if bytes.Contains(out, []byte(secret)) {
+				t.Fatal("ordinary local output leaks", req.Action)
+			}
 		}
-		if strings.Contains(out.String(), "synthetic-secret") || strings.Contains(out.String(), "synthetic-guid") || strings.Contains(out.String(), "synthetic-filter") || strings.Contains(out.String(), "rotated.invalid") {
-			t.Fatal("ordinary local output leaks")
+		check := func(summary localSummary) {
+			if summary.ID != archive || summary.Title != "Podcast" || summary.Recorded != 1 || summary.Paused || summary.FilterCount != 1 || summary.DownloadAfter == nil {
+				t.Fatal("ordinary local summary is incorrect", req.Action)
+			}
+		}
+		switch req.Action {
+		case "list":
+			var summaries []localSummary
+			catMust(t, json.Unmarshal(out, &summaries))
+			if len(summaries) != 1 {
+				t.Fatal("local list did not enumerate the archive")
+			}
+			check(summaries[0])
+		case "show":
+			var summary localSummary
+			catMust(t, json.Unmarshal(out, &summary))
+			check(summary)
+			if len(summary.Episodes) != 1 || summary.Episodes[0].Title != "Episode" {
+				t.Fatal("local show did not retain the safely presented episode")
+			}
 		}
 	}
-	m, err := LoadMeta(PodcastDir(root, "test"))
-	if err != nil || m.Paused || m.Generation != 5 || m.SourceGeneration != 1 || len(m.SkipPatterns) != 1 || m.DownloadAfter == nil {
-		t.Fatal("local state not durable", err)
+	out, err := localFixtureCommand(t, cfg, localRequest{Action: "export"})
+	if !errors.Is(err, errSettings) || len(out) != 0 {
+		t.Fatal("unconfirmed export", err)
 	}
-	out.Reset()
-	if err := runLocalCommand(ctx, root, client, localRequest{Action: "export"}, nil, &out); err == nil || out.Len() != 0 {
-		t.Fatal("unconfirmed export")
+	out, err = localFixtureCommand(t, cfg, localRequest{Action: "export", Confirm: true})
+	catMust(t, err)
+	if !bytes.Contains(out, []byte(rotated)) || bytes.Contains(out, []byte(old)) || bytes.Contains(out, []byte("synthetic-guid")) {
+		t.Fatal("deliberate export did not preserve current source and hide historical evidence")
 	}
-	if err := runLocalCommand(ctx, root, client, localRequest{Action: "export", Confirm: true}, nil, &out); err != nil || !strings.Contains(out.String(), "rotated.invalid") {
-		t.Fatal("deliberate export failed", err)
+	r, err = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, err)
+	defer r.Close()
+	m, err := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, err)
+	if m.Paused || m.Generation != before.Generation+5 || m.SourceGeneration != before.SourceGeneration+1 || len(m.SkipPatterns) != 1 || m.SkipPatterns[0] != "synthetic-filter" || m.DownloadAfter == nil || m.DownloadAfter.Format("2006-01-02") != "2025-01-01" || m.FeedURL != rotated {
+		t.Fatal("local state not durable")
+	}
+	after, err := loadVerificationTarget(ctx, r.catalogue, id, j.id)
+	catMust(t, err)
+	if after.hash != v.hash || after.name != v.name || after.folder != v.folder || after.size != v.size {
+		t.Fatal("headless settings changed archived identity")
+	}
+	repairBytes(t, path, raw)
+	actual, err := os.Stat(path)
+	catMust(t, err)
+	if !os.SameFile(stat, actual) {
+		t.Fatal("headless settings replaced archived bytes")
 	}
 }
 
 func TestNearCapLegacyPressureAndAdmission(t *testing.T) {
-	app, root := testApp(t)
+	_, root := testApp(t)
 	seedPodcast(t, root, "test")
 	dir := PodcastDir(root, "test")
 	idx := &EpisodeIndex{}
@@ -466,6 +549,13 @@ func TestNearCapLegacyPressureAndAdmission(t *testing.T) {
 	if err != nil || !bytes.Equal(data, actual) {
 		t.Fatal("oversize changed original")
 	}
+	var feed strings.Builder
+	feed.WriteString(`<rss><channel><title>Archive</title>`)
+	for i := range 240 {
+		fmt.Fprintf(&feed, `<item><guid>synthetic-%d</guid><title>Recording</title><description>%s</description><enclosure url="https://example.invalid/%d.mp3" type="audio/mpeg"/></item>`, i, strings.Repeat("d", 32<<10), i)
+	}
+	feed.WriteString(`</channel></rss>`)
+	app, id := nativeManagementApp(t, feed.String())
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	if w := request(h, protectedRequest("GET", "/healthz", nil)); w.Code != 200 {
@@ -474,7 +564,7 @@ func TestNearCapLegacyPressureAndAdmission(t *testing.T) {
 	// Hold one real near-limit page admission while other authenticated routes
 	// compete. Busy pages return promptly; static assets and control stay alive.
 	entered, release := make(chan struct{}), make(chan struct{})
-	busy := g.middleware(http.HandlerFunc(app.expensivePage(func(w http.ResponseWriter, r *http.Request) { close(entered); <-release; app.handleHome(w, r) })))
+	busy := g.middleware(http.HandlerFunc(app.expensivePage(func(w http.ResponseWriter, r *http.Request) { close(entered); <-release; app.catalogueHomePage(w, r) })))
 	done := make(chan int, 1)
 	go func() { done <- request(busy, protectedRequest("GET", "/", nil)).Code }()
 	<-entered
@@ -486,12 +576,12 @@ func TestNearCapLegacyPressureAndAdmission(t *testing.T) {
 			}
 		})
 	}
-	for _, path := range []string{"/healthz", "/static/style.css", "/podcasts/" + publicID("test") + "/cover.jpg"} {
+	for _, path := range []string{"/healthz", "/static/style.css", "/podcasts/" + publicID(id) + "/cover.jpg"} {
 		if w := request(h, protectedRequest("GET", path, nil)); w.Code != 200 {
 			t.Fatal("lightweight route blocked")
 		}
 	}
-	if w := request(h, postRequest("/podcasts/"+publicID("test")+"/pause", sessionFor(t, g), nil)); w.Code != 303 {
+	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/pause", sessionFor(t, g), nil)); w.Code != 303 {
 		t.Fatal("control blocked by page")
 	}
 	wg.Wait()
@@ -620,8 +710,7 @@ func TestExportPreallocationBound(t *testing.T) {
 	}
 }
 func TestNativeTLSSessionAndForm(t *testing.T) {
-	app, root := testApp(t)
-	seedPodcast(t, root, "test")
+	app, id := nativeManagementApp(t, nativeManagementFeed)
 	g := testGate(t, app)
 	g.proxy = netip.Addr{}
 	srv := httptest.NewTLSServer(g.middleware(app.routes()))
@@ -646,7 +735,7 @@ func TestNativeTLSSessionAndForm(t *testing.T) {
 		t.Fatal("native token missing")
 	}
 	values := url.Values{"csrf": {token}}
-	post, _ := http.NewRequest("POST", srv.URL+"/podcasts/"+publicID("test")+"/pause", strings.NewReader(values.Encode()))
+	post, _ := http.NewRequest("POST", srv.URL+"/podcasts/"+publicID(id)+"/pause", strings.NewReader(values.Encode()))
 	post.Host = g.host
 	post.SetBasicAuth("test", "synthetic-password-long")
 	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")

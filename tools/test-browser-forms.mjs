@@ -6,8 +6,9 @@ import {readFile, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const [browser, origin, scratch, opml, detail, episode, deletionPath, mode] = process.argv.slice(2);
+const [browser, origin, scratch, opml, detail, episode, deletionPath, mode, provider] = process.argv.slice(2);
 assert.match(origin, /^https:\/\/127\.0\.0\.1:\d+$/);
+if (mode === 'oidc') assert.match(provider, /^https:\/\/localhost:\d+$/);
 const downloads = join(scratch, 'downloads');
 await mkdir(downloads);
 const profile = join(scratch, 'browser');
@@ -107,7 +108,8 @@ try {
   // navigation requests can interfere with a native download. Pace user
   // actions instead, after the document and its local assets have settled.
   listeners.set('Fetch.requestPaused', async (event, sid) => {
-    const method = new URL(event.request.url).origin === origin ? 'Fetch.continueRequest' : 'Fetch.failRequest';
+    const requestOrigin = new URL(event.request.url).origin;
+    const method = requestOrigin === origin || mode === 'oidc' && requestOrigin === provider ? 'Fetch.continueRequest' : 'Fetch.failRequest';
     await send(method, {requestId: event.requestId, ...(method === 'Fetch.failRequest' ? {errorReason: 'BlockedByClient'} : {})}, sid);
   });
   // Record only bounded status codes and fixed resource classes, never
@@ -121,7 +123,7 @@ try {
   listeners.set('Fetch.authRequired', async (event, sid) => {
     const attempts = (authAttempts.get(event.requestId) || 0) + 1;
     authAttempts.set(event.requestId, attempts);
-    const allowed = new URL(event.request.url).origin === origin && event.authChallenge.source === 'Server' && attempts === 1;
+    const allowed = mode !== 'oidc' && new URL(event.request.url).origin === origin && event.authChallenge.source === 'Server' && attempts === 1;
     await send('Fetch.continueWithAuth', {requestId: event.requestId, authChallengeResponse: allowed ? {response: 'ProvideCredentials', username: 'test', password: 'synthetic-password-long'} : {response: 'CancelAuth'}}, sid);
   });
   await page('Page.enable');
@@ -170,17 +172,40 @@ try {
     await page('Emulation.setDeviceMetricsOverride', {width, height: 900, deviceScaleFactor: 1, mobile: false});
   }
   await viewport(1440);
+  if (mode === 'oidc') {
+    // Native links/forms only. Browser owns the cross-site flow and cookies.
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    await navigate('/', 'PodCairn');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) {
+        await viewport(width);
+        assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1 && !!document.querySelector('a[href="/auth/oidc/login"]')`),'OIDC sign-in layout');
+      }
+    }
+    await settle();
+    await evaluate(`document.querySelector('a[href="/auth/oidc/login"]').click(); true`);
+    await waitFor(`location.origin===${JSON.stringify(origin)} && location.pathname==='/' && document.readyState==='complete' && document.querySelector('h1')?.textContent.trim()==='Podcasts'`, 'OIDC authenticated landing');
+    await navigate('/labels','Local labels');
+    await evaluate(`document.querySelector('input[name=name]').value='Synthetic OIDC browser'; document.querySelector('input[name=action][value=create]').form.requestSubmit(); true`);
+    await waitFor(`document.body.innerText.includes('Synthetic OIDC browser')`, 'OIDC authorized native form');
+    await settle();
+    await evaluate(`document.querySelector('form[action="/auth/oidc/logout"]').requestSubmit(); true`);
+    await waitFor(`location.pathname==='/auth/oidc/sign-in' && !!document.querySelector('a[href="/auth/oidc/login"]')`, 'OIDC signed out');
+    await navigate('/', 'PodCairn');
+    console.log('Real browser: cross-site OIDC sign-in, native authenticated form, responsive login, and logout passed.');
+  } else {
   await navigate('/', 'Podcasts');
   const family = await evaluate('getComputedStyle(document.body).fontFamily');
   assert(!family.toLowerCase().includes('times new roman'), 'landing styles absent');
   async function typography(label) {
-    const result = await evaluate(`(() => {const controls=[...document.querySelectorAll('button,input:not([type=hidden]),textarea,select')]; const file=document.querySelector('input[type=file]'); return {font:getComputedStyle(document.body).fontFamily,controls:controls.filter(e=>e.getClientRects().length).map(e=>getComputedStyle(e).fontFamily),exportFont:getComputedStyle(document.querySelector('form[action="/opml/export"] button')).fontFamily,fileFont:file?getComputedStyle(file,'::file-selector-button').fontFamily:null,overflow:document.documentElement.scrollWidth>innerWidth+1,icon:document.querySelector('link[rel=icon]')?.getAttribute('href')}})()`);
+    const result = await evaluate(`(() => {const controls=[...document.querySelectorAll('button,input:not([type=hidden]),textarea,select')]; const file=document.querySelector('input[type=file]'); const overflow=document.documentElement.scrollWidth>innerWidth+1; const innerOverflow=[]; const textOverflow=[]; if(overflow){ for(const e of document.querySelectorAll('body *')) {if(e.clientWidth>0 && e.scrollWidth>e.clientWidth+1 && innerOverflow.length<12) innerOverflow.push([e.tagName,e.clientWidth,e.scrollWidth,getComputedStyle(e).overflowX]);} const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT); const range=document.createRange(); for(let n; (n=walker.nextNode())&&textOverflow.length<12;){if(!n.parentElement || ['STYLE','SCRIPT'].includes(n.parentElement.tagName))continue; range.selectNodeContents(n); for(const r of range.getClientRects()){if(r.width>0 && (r.right>innerWidth+1 || r.left< -1)){textOverflow.push([n.parentElement.tagName,Math.round(r.left),Math.round(r.right)]);break;}}}} return {font:getComputedStyle(document.body).fontFamily,controls:controls.filter(e=>e.getClientRects().length).map(e=>getComputedStyle(e).fontFamily),exportFont:getComputedStyle(document.querySelector('form[action="/opml/export"] button')).fontFamily,fileFont:file?getComputedStyle(file,'::file-selector-button').fontFamily:null,overflow,innerOverflow,textOverflow,viewport:[innerWidth,document.documentElement.scrollWidth],offenders:[...document.querySelectorAll("body *")].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&(r.right>innerWidth+1||r.left< -1)}).slice(0,12).map(e=>{const r=e.getBoundingClientRect();return [e.tagName,Math.round(r.left),Math.round(r.right)]}),icon:document.querySelector('link[rel=icon]')?.getAttribute('href')}})()`);
     assert.equal(result.font, family, `${label}: inconsistent document font`);
     assert.equal(result.exportFont, family, `${label}: export font differs`);
     assert(result.controls.every(f => f === family), `${label}: inconsistent control font`);
     if (result.fileFont) assert.equal(result.fileFont, family, `${label}: file selector font differs`);
     assert.equal(result.icon, '/static/favicon.svg');
-    assert(!result.overflow, `${label}: horizontal overflow`);
+    assert(!result.overflow, `${label}: horizontal overflow ${JSON.stringify({viewport:result.viewport,offenders:result.offenders,innerOverflow:result.innerOverflow,textOverflow:result.textOverflow})}`);
   }
   if (mode === 'rss') {
     const dist = detail + '/distribution';
@@ -245,6 +270,24 @@ try {
     await navigate(dist,'Example');
     await click(action('prepare-revoke'),text('Confirm revoke'),'revoke confirmation');
     await click(action('revoke'),rows(1),'revoke credential');
+    await evaluate(`document.querySelector('#client-label').value='URL client';document.querySelector('#credential-type').value='url';true`);
+    await click(action('create'),text('Save this private URL now'),'one-time private URL');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,390]) {await viewport(width);await typography(`private URL ${scheme} ${width}`);}
+    }
+    await pressCopy('.credential-result [data-copy-value]');
+    await waitFor(text('Copied.'),'private URL copy');
+    const urlCopy=await page('Runtime.evaluate',{expression:`navigator.clipboard.readText().then(s=>s===document.querySelector('.credential-result code').textContent && s.includes('/url/'))`,awaitPromise:true,returnByValue:true});
+    assert(urlCopy.result.value===true,'private URL clipboard mismatch');
+    await navigate(dist,'Example');
+    assert(await evaluate(rows(2)),'mixed grant types absent');
+    assert(!await evaluate(`!!document.querySelector('.credential-result')`),'private URL redisplayed');
+    await click('.credential-row[data-kind="url"] '+action('prepare-rotate'),text('Confirm rotate'),'private URL rotation confirmation');
+    await click(action('rotate'),text('Save this private URL now'),'private URL rotation');
+    await navigate(dist,'Example');
+    await click('.credential-row[data-kind="url"] '+action('prepare-revoke'),text('Confirm revoke'),'private URL revocation confirmation');
+    await click(action('revoke'),rows(1),'private URL revoked');
     const unsupported=await page('Page.addScriptToEvaluateOnNewDocument',{source:`Object.defineProperty(navigator,'clipboard',{value:undefined});`});
     await navigate(dist,'Example');
     assert(await evaluate(`document.querySelector('[data-copy-value]').hidden && !!document.querySelector('#archive-feed-url').textContent`),'unsupported clipboard fallback missing');
@@ -298,7 +341,20 @@ try {
   }
   await viewport(1440);
   await navigate(detail+'/repair/'+episode, 'Controlled repair');
-  for (const width of [1440,390]) { await viewport(width); await typography(`repair at ${width}`); }
+  for (const scheme of ['dark','light']) {
+    await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+    for (const width of [1440,390]) {
+      await viewport(width); await typography(`repair ${scheme} at ${width}`);
+      assert(await evaluate(`(() => {const form=document.querySelector('.repair-page form[action$="/plan"]'); const fields=[...form.querySelectorAll('fieldset')]; const choices=[...form.querySelectorAll('input[type=radio]')]; const data=new FormData(form); return fields.length===2 && choices.length===4 && data.get('mode')==='missing-exact' && data.get('source')==='backup' && choices.every(e=>{const label=e.closest('label'); const text=label.querySelector('span'); const r=label.getBoundingClientRect(); const t=text.getBoundingClientRect(); return r.width>0 && r.left>=0 && r.right<=innerWidth+1 && t.width>0 && t.right<=innerWidth+1 && text.scrollWidth<=text.clientWidth+1 && !e.disabled;});})()`), 'repair choices must be visible, wrapped and preserve defaults');
+    }
+  }
+  await evaluate(`document.querySelector('.repair-page input[name=mode]:checked').focus(); true`);
+  const arrow = {key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40,nativeVirtualKeyCode:40};
+  await page('Input.dispatchKeyEvent',{type:'keyDown',...arrow});
+  await page('Input.dispatchKeyEvent',{type:'keyUp',...arrow});
+  assert(await evaluate(`new FormData(document.querySelector('.repair-page form[action$="/plan"]')).get('mode')==='damaged-exact'`), 'repair choice keyboard selection');
+  await evaluate(`document.querySelector('.repair-page form[action$="/plan"]').reset(); true`);
+  await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
   await viewport(1440);
   await settle();
   await evaluate(`document.querySelector('nav a[href="/add"]').click()`);
@@ -426,8 +482,81 @@ try {
   await evaluate(`document.querySelector('form[action="/podcasts"] input[name=csrf]').value='wrong'; document.querySelector('#url').value='https://denied.invalid/feed'; true`);
   await inline('/podcasts');
   await waitFor(`location.pathname==='/add' && ${feedbackText('CSRF denied')}`, 'inline protected denial');
+  // The preview is a real server-rendered form, not a second acquisition path.
+  await navigate(detail + '/filters', 'Acquisition filter preview');
+  await evaluate(`document.querySelector('#pattern-mode').value='add'; document.querySelector('#preview-pattern').value='synthetic-preview-pattern'; document.querySelector('form[action$="/filters"]').requestSubmit(); true`);
+  await waitFor(`document.body.innerText.includes('Combined filter effect') && document.body.innerText.includes('Apply proposed filters')`, 'native acquisition preview');
+  assert(!await evaluate(`document.body.innerText.includes('synthetic-preview-pattern')`), 'private proposed pattern reflected');
+  await evaluate(`document.querySelector('form[action$="/filters/apply"]').requestSubmit(); true`);
+  await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('#filters')!==null`, 'native filter preview apply');
+  // Explorer and inspection use ordinary GET navigation and server-rendered results.
+  await navigate('/explorer', 'Archive explorer');
+  await evaluate(`document.querySelector('input[name=q]').value='Synthetic episode'; document.querySelector('form[action="/explorer"]').requestSubmit(); true`);
+  await waitFor(`location.pathname==='/explorer' && location.search.includes('q=') && !!document.querySelector('a[href^="${detail}/episode/${episode}"]')`, 'explorer search results');
+  await evaluate(`document.querySelector('a[href^="${detail}/episode/${episode}"]').click(); true`);
+  await waitFor(`location.pathname===${JSON.stringify(detail+'/episode/'+episode)} && document.body.innerText.includes('Associated material')`, 'episode inspection');
+  await viewport(375);
+  assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow inspection overflows document');
+  await evaluate(`Array.from(document.links).find(a=>a.textContent.includes('Back to explorer results')).click(); true`);
+  await waitFor(`location.pathname==='/explorer' && document.querySelector('input[name=q]').value==='Synthetic episode'`, 'restored explorer filters');
+  assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow explorer overflows document');
+  await navigate('/problems', 'Current problems');
+  assert(await evaluate(`document.querySelector('[aria-label="Current problem counts"]')!==null && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow problems layout');
+  await navigate('/activity', 'Acquisition activity');
+  assert(await evaluate(`!!document.querySelector('[data-activity-live]') && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow activity layout');
+  await waitFor(`document.querySelector('#activity-poll-status').textContent.includes('refreshed')`, 'read-only activity observation poll');
+  for (const scheme of ['dark','light']) {
+    await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+    for (const width of [1440,375]) { await viewport(width); await typography(`activity ${scheme} ${width}`); }
+  }
+  await page('Emulation.setScriptExecutionDisabled',{value:true});
+  await navigate('/activity', 'Acquisition activity');
+  assert(await evaluate(`!!document.querySelector('[data-activity-live]') && !!document.querySelector('a[href="/activity"]')`), 'activity manual reload unavailable');
+  await navigate('/storage', 'Archive storage');
+  assert(await evaluate(`!!document.querySelector('[aria-label="Filesystem capacity"]') && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow storage layout');
+  await evaluate(`document.querySelector('#storage-sort').value='companions'; document.querySelector('form[action="/storage"]').requestSubmit(); true`);
+  await waitFor(`location.search.includes('sort=companions') && document.querySelector('#storage-sort').value==='companions'`, 'native storage sorting');
+  await page('Emulation.setScriptExecutionDisabled',{value:false});
+  for (const scheme of ['dark','light']) {
+    await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+    for (const width of [1440,375]) { await viewport(width); await typography(`storage ${scheme} ${width}`); }
+  }
+  // Private grouping and confirmed bulk pause work without script assistance.
+  await page('Emulation.setScriptExecutionDisabled',{value:true});
+  await navigate('/labels', 'Local labels');
+  await evaluate(`document.querySelector('input[name=name]').value='Synthetic group'; document.querySelector('input[name=action][value=create]').form.requestSubmit(); true`);
+  await waitFor(`!!document.querySelector('a[href^="/?label="]')`, 'label created');
+  const labelID = await evaluate(`new URL(document.querySelector('a[href^="/?label="]').href).searchParams.get('label')`);
+  await settle();
+  await page('Page.navigate',{url:origin+detail+'/labels'});
+  await waitFor(`location.pathname===${JSON.stringify(detail+'/labels')} && !!document.querySelector('input[name=label][type=checkbox]')`, 'label assignments');
+  await evaluate(`document.querySelector('input[name=label][type=checkbox]').checked=true; document.querySelector('input[name=action][value=assign]').form.requestSubmit(); true`);
+  await waitFor(`!!document.querySelector('input[name=old]') && document.querySelector('input[name=label][type=checkbox]').checked`, 'label assignment saved');
+  for (const [path,heading] of [['/','Podcasts'],['/explorer','Archive explorer'],['/problems','Current problems'],['/bulk','Bulk non-destructive actions']]) {
+    await settle();
+    const next = await page('Page.navigate',{url:origin+path+'?label='+labelID});
+    if(next.errorText)throw new Error(`navigation failed: ${next.errorText}`);
+    await waitFor(`location.pathname===${JSON.stringify(path)} && document.querySelector('h1')?.textContent.trim()===${JSON.stringify(heading)} && document.querySelector('select[name=label]')?.value===${JSON.stringify(labelID)}`, 'label filter '+path);
+    assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow label filter overflows '+path);
+  }
+  await evaluate(`document.querySelector('input[name=target]').checked=true; document.querySelector('input[name=operation][value=add]').form.requestSubmit(); true`);
+  await waitFor(`document.body.innerText.includes('Selected (1)')`, 'bulk selection');
+  await evaluate(`document.querySelector('select[name=action]').value='pause'; document.querySelector('input[name=operation][value=preview]').form.requestSubmit(); true`);
+  await waitFor(`document.body.innerText.includes('Confirm pause') && document.body.innerText.includes('Eligible')`, 'bulk preview');
+  await evaluate(`document.querySelector('input[name=operation][value=apply]').form.requestSubmit(); true`);
+  await waitFor(`document.body.innerText.includes('Settings saved') && document.body.innerText.includes('Results for pause')`, 'bulk pause outcome');
+  await page('Emulation.setScriptExecutionDisabled',{value:false});
+  for (const scheme of ['dark','light']) {
+    await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+    for (const width of [1440,375]) { await viewport(width); await typography(`bulk ${scheme} ${width}`); }
+    await navigate('/labels', 'Local labels');
+    for (const width of [1440,375]) { await viewport(width); await typography(`labels ${scheme} ${width}`); }
+    await navigate('/bulk', 'Bulk non-destructive actions');
+  }
+  await viewport(1440);
   console.log('Real browser: native fallback plus in-place pause, settings, verification, cancellation, subscription and import, with preserved drafts and authentication denials.');
   console.log('Real browser: responsive typography, native RSS and OPML forms, authenticated download, and session/origin/CSRF denials passed.');
+  }
   }
 } catch (err) {
   console.error(`Browser diagnostic: exited=${exited}, status=${exitCode ?? 'running'}, stderrBytes=${stderrBytes}, commands=${sequence}, export download=${exportDownloadState}, recent HTTP statuses=${responseStatuses.join(',')}`);

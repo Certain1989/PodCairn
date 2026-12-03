@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -159,6 +160,7 @@ type clientLimit struct {
 }
 type authGate struct {
 	rss                           *rssDelivery
+	oidc                          *oidcManagement
 	mode, user, origin, host      string
 	proxy                         netip.Addr
 	proxyHost                     *proxyHostTrust
@@ -182,7 +184,10 @@ func managementGate(cfg Config) (*authGate, error) {
 	if cfg.ManagementMode == "headless" {
 		return nil, nil
 	}
-	if cfg.ManagementMode != "basic" && cfg.ManagementMode != "external" || len(cfg.AuthUser) == 0 || len(cfg.AuthUser) > 128 || strings.ContainsAny(cfg.AuthUser, ":\r\n\x00") {
+	if cfg.ManagementMode != "basic" && cfg.ManagementMode != "external" && cfg.ManagementMode != "oidc" {
+		return nil, errManagementConfig
+	}
+	if cfg.ManagementMode != "oidc" && (len(cfg.AuthUser) == 0 || len(cfg.AuthUser) > 128 || strings.ContainsAny(cfg.AuthUser, ":\r\n\x00")) {
 		return nil, errManagementConfig
 	}
 	u, err := url.Parse(cfg.PublicOrigin)
@@ -229,6 +234,15 @@ func managementGate(cfg Config) (*authGate, error) {
 			if err != nil {
 				return nil, err
 			}
+		}
+	}
+	if cfg.ManagementMode == "oidc" {
+		if cfg.AuthHashFile != "" {
+			return nil, errManagementConfig
+		}
+		g.oidc, err = newOIDCManagement(cfg)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if _, err := rand.Read(g.cacheKey[:]); err != nil {
@@ -348,6 +362,12 @@ func (g *authGate) remember(key [32]byte) {
 }
 
 func (g *authGate) authorize(r *http.Request, ip netip.Addr) int {
+	if g.mode == "oidc" {
+		if g.oidc.authorized(r, g, ip) {
+			return http.StatusOK
+		}
+		return http.StatusUnauthorized
+	}
 	if g.mode == "external" {
 		identity, ok := singleHeader(r.Header, "X-PodCairn-User")
 		if ok && subtle.ConstantTimeCompare([]byte(identity), []byte(g.user)) == 1 {
@@ -432,9 +452,9 @@ func csrfToken(r *http.Request) string {
 	return token
 }
 
-// Stateless, bounded session authentication. The session cookie is not an
-// authorization credential; Basic or external auth is checked on every route.
-// Its MAC binds nonce and expiry to the configured identity and trusted client.
+// Signed, bounded form session. Basic or external auth is checked on every
+// route. OIDC additionally requires an admitted server-side session. The MAC
+// binds nonce and expiry to the configured identity and trusted client.
 func (g *authGate) sessionMAC(purpose, payload string, ip netip.Addr) string {
 	mac := hmac.New(sha256.New, g.cacheKey[:])
 	for _, v := range []string{purpose, g.mode, g.user, g.origin, ip.String(), payload} {
@@ -477,12 +497,37 @@ func (g *authGate) sessionToken(r *http.Request, ip netip.Addr, now time.Time) s
 // The successful HTML renderer, not the path, decides whether to issue it.
 // Asset/cover requests must not replace the cookie for a rendered form.
 func managementDocument(path string) bool {
-	return path == "/" || path == "/add" || path == "/distribution" || strings.HasPrefix(path, "/jobs/") ||
+	return path == "/" || path == "/add" || path == "/distribution" || path == "/explorer" || path == "/problems" || path == "/storage" || path == "/activity" || path == "/bulk" || path == "/labels" || strings.HasPrefix(path, "/jobs/") || strings.HasPrefix(path, "/subscriptions/after/") ||
 		(strings.HasPrefix(path, "/podcasts/") && !strings.HasSuffix(path, "/cover.jpg"))
+}
+
+// Permit only bounded query strings for explicitly read-only document routes.
+// Each handler validates its own complete field vocabulary and duplicates.
+func managementReadQuery(r *http.Request) bool {
+	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || len(r.URL.RawQuery) > 8192 {
+		return false
+	}
+	if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/subscriptions/after/") || r.URL.Path == "/bulk" || r.URL.Path == "/explorer" || r.URL.Path == "/problems" || r.URL.Path == "/storage" || r.URL.Path == "/activity" {
+		return true
+	}
+	parts := strings.Split(r.URL.Path, "/")
+	return len(parts) == 5 && parts[1] == "podcasts" && strings.HasPrefix(parts[2], "p-") && validRootBinding(strings.TrimPrefix(parts[2], "p-")) && parts[3] == "episode" && validRootBinding(parts[4])
 }
 
 func (g *authGate) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		// The reserved capability segment must never enter management routing,
+		// even in a malformed path that ServeMux might otherwise redirect.
+		archive := rssPath(r.URL.Path) || rssPath(path.Clean(r.URL.Path)) || strings.Contains(r.URL.Path, "/url/")
+		if archive {
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
+		}
 		g.lifecycle.Lock()
 		if g.stopping {
 			g.lifecycle.Unlock()
@@ -492,12 +537,6 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		g.requestsDone.Add(1)
 		g.lifecycle.Unlock()
 		defer g.requestsDone.Done()
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		archive := g.rss != nil && rssPath(r.URL.Path)
 		if !archive {
 			select {
 			case g.inflight <- struct{}{}:
@@ -525,6 +564,10 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		}
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		if archive {
+			if g.rss == nil {
+				http.NotFound(w, r)
+				return
+			}
 			g.rss.serve(w, r, ip)
 			return
 		}
@@ -532,7 +575,14 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			http.Error(w, "busy", http.StatusTooManyRequests)
 			return
 		}
+		if g.oidc != nil && g.oidc.earlyRoute(w, r, g, ip) {
+			return
+		}
 		if status := g.authorize(r, ip); status != http.StatusOK {
+			if g.oidc != nil && status == http.StatusUnauthorized && r.Method == http.MethodGet && managementDocument(r.URL.Path) && r.URL.RawPath == "" {
+				g.oidc.signIn(w, r, true, g, ip)
+				return
+			}
 			if status == http.StatusUnauthorized && g.mode == "basic" {
 				w.Header().Set("WWW-Authenticate", `Basic realm="podcairn", charset="UTF-8"`)
 			}
@@ -542,6 +592,10 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		// Validate a POST's authenticated session and origin before reading
 		// the bounded form body; the hidden token is checked after parsing.
 		token := g.sessionToken(r, ip, time.Now())
+		if g.oidc != nil && token == "" {
+			http.Error(w, "session expired", http.StatusUnauthorized)
+			return
+		}
 		if r.Method == http.MethodPost {
 			if token == "" {
 				http.Error(w, "session missing or expired; reload the management page", http.StatusForbidden)
@@ -573,7 +627,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 				r.Header.Del(name)
 			}
 		}
-		if r.URL.RawQuery != "" {
+		if r.URL.RawQuery != "" && !managementReadQuery(r) {
 			http.Error(w, "unexpected query", http.StatusBadRequest)
 			return
 		}
@@ -617,6 +671,14 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			}
 		} else if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if g.oidc != nil && r.URL.Path == oidcLogoutPath {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			g.oidc.logout(w, token)
 			return
 		}
 		next.ServeHTTP(w, r)

@@ -44,7 +44,7 @@ func (j legacyJob) key() string {
 	return fmt.Sprintf("refresh:%s:%d:%d", j.slug, j.generation, j.sourceGeneration)
 }
 
-type jobNavigation struct{ back, kind, deletionID string }
+type jobNavigation struct{ back, kind, deletionID, verificationSummary string }
 
 type legacyScheduler struct {
 	retryClock                         func() time.Time // optional deterministic scheduler clock
@@ -61,7 +61,6 @@ type legacyScheduler struct {
 	runningRepairCancel                context.CancelFunc
 	active                             map[string]context.CancelFunc
 	wake                               chan struct{}
-	cursor                             int
 	verifyInterval, pollInterval       time.Duration
 	runningVerifyID, runningVerifySlug string
 	runningVerifyCancel                context.CancelFunc
@@ -264,119 +263,25 @@ func validNewLocator(raw string) bool {
 	return err == nil && validateLocator(u) == nil
 }
 
-// New archives never share a legacy folder or overwrite an occupied path.
-// Create the empty index before the metadata; an interrupted creation leaves
-// an unknown directory, not an auto-initialized existing subscription.
-func createSubscription(ctx context.Context, client HTTPClient, dataDir, locator string) (string, error) {
-	if _, checked := client.(*checkedClient); checked && !validNewLocator(locator) {
-		return "", errOutboundPolicy
-	}
-	feed, err := FetchFeed(client, locator)
-	if err != nil {
-		return "", err
-	}
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	meta := &PodcastMeta{FeedURL: locator, Title: feed.Channel.Title, Author: feed.Channel.Author(), Description: feed.Channel.Description, ImageURL: feed.Channel.ImageURL(), AddedAt: time.Now().UTC()}
-	idx := &EpisodeIndex{}
-	if _, err := mergeLegacyFeed(meta, idx, feed); err != nil {
-		return "", err
-	}
-	// The coordinator is the sole creator, including OPML and manual add.
-	// Exact duplicate subscriptions are not silently created a second time.
-	list, err := ListPodcasts(dataDir)
-	if err != nil {
-		return "", err
-	}
-	for _, p := range list {
-		if p.FeedURL == locator {
-			return "", errOccupied
-		}
-	}
-	classifyMetadata(meta, idx)
-	base := publicFolderName(meta)
-	slug := base
-	for i := 0; i < 3; i++ {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		err = mkdirArchivePodcast(dataDir, slug)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, errOccupied) {
-			return "", err
-		}
-		suffix, e := randomName("")
-		if e != nil {
-			return "", errLegacyState
-		}
-		slug = base + "-" + suffix[:12]
-	}
-	if err != nil {
-		return "", err
-	}
-	dir := PodcastDir(dataDir, slug)
-	if err := SaveIndex(dir, idx); err != nil {
-		return "", errLegacyState
-	}
-	if err := SaveMeta(dir, meta); err != nil {
-		return "", errLegacyState
-	}
-	return slug, nil
-}
-
-func (s *legacyScheduler) refresh(slug string, budget *passBudget, expected *legacyJob) bool {
-	if s.app.Roots != nil {
-		return s.refreshV2(slug, budget, expected)
-	}
-	if !budget.attempt() {
-		return false
-	}
-	ctx, done := s.begin(slug)
-	defer done()
-	if expected != nil {
-		unlock := lockPodcast(slug)
-		meta, err := LoadMeta(PodcastDir(s.app.DataDir, slug))
-		unlock()
-		if err != nil || meta.Generation != expected.generation || meta.SourceGeneration != expected.sourceGeneration || meta.Paused {
-			return false
-		}
-	}
-	_, err := refreshPodcast(ctx, scopedClient(ctx, s.app.Client, budget), s.app.DataDir, slug)
-	if err != nil {
-		s.app.Heartbeat.Fail(slug)
-		slog.Warn("feed refresh incomplete")
-		return false
-	}
-	if ctx.Err() != nil {
-		return false
-	}
-	s.app.Heartbeat.Mark(slug, time.Now().UTC())
-	return true
-}
-
 func (s *legacyScheduler) runJob(job legacyJob) {
+	// Only the bound catalogue is a supported archive authority. Fail closed
+	// if a management job is invoked without it; never create a second archive.
+	if s.app.Roots == nil {
+		s.finish(job, "failed")
+		return
+	}
 	if job.isRepair() {
 		s.runRepairJob(job)
 		return
 	}
-	budget := newPassBudget(s.app.DataDir)
+	budget := newPassBudget(anchorDir(s.app.Roots.media))
 	success := false
 	var readyID string
 	switch job.kind {
 	case "delete":
-		if s.app.Roots == nil {
-			s.finish(job, "failed")
-			return
-		}
 		s.dispatchDeletion(job.slug, &job, false)
 		return
 	case "verify":
-		if s.app.Roots == nil {
-			break
-		}
 		ctx := job.verifyCtx
 		if ctx == nil {
 			ctx = s.ctx
@@ -389,38 +294,44 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 				state = "cancelled"
 			}
 		}
-		s.finish(job, state)
+		s.mu.Lock()
+		info := s.navigation[job.id]
+		info.verificationSummary = report.summary()
+		s.navigation[job.id] = info
+		s.finishLocked(job, state)
+		s.mu.Unlock()
 		return
 	case "requalify":
-		if s.app.Roots != nil {
-			ctx, cancel := context.WithTimeout(s.ctx, 5*time.Minute)
-			defer cancel()
-			if s.retryBlocked(job.slug, "feed", s.retryNow()) {
-				s.finish(job, "upstream retry deferred")
-				return
-			}
-			e := requalifyEpisode(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job)
-			if errors.Is(e, errUpstreamDeferred) {
-				s.finish(job, "upstream retry deferred")
-				return
-			}
-			success = e == nil
-			if success {
-				readyID = job.slug
-			}
+		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Minute)
+		defer cancel()
+		if s.retryBlocked(job.slug, "feed", s.retryNow()) {
+			s.finish(job, "upstream retry deferred")
+			return
+		}
+		ctx, activity := s.app.activity.begin(ctx, "Episode requalification", job.slug, job.episode)
+		e := requalifyEpisode(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job)
+		activity.finish(activityOutcome(e, "Requalification complete"))
+		if errors.Is(e, errUpstreamDeferred) {
+			s.finish(job, "upstream retry deferred")
+			return
+		}
+		success = e == nil
+		if success {
+			readyID = job.slug
 		}
 	case "refresh":
-		success = s.refresh(job.slug, budget, &job)
+		success = s.refreshV2(job.slug, budget, &job)
 		if success {
 			readyID = job.slug
 		}
 	case "add":
 		var err error
-		if s.app.Roots != nil {
-			readyID, err = createCatalogueSubscriptionWithPrivacy(s.ctx, s.app.Roots, scopedClient(s.ctx, s.app.Client, budget), job.locator, job.strictMetadata)
-		} else {
-			_, err = createSubscription(s.ctx, scopedClient(s.ctx, s.app.Client, budget), s.app.DataDir, job.locator)
+		ctx, activity := s.app.activity.begin(s.ctx, "Subscription feed", "", "")
+		readyID, err = createCatalogueSubscriptionWithPrivacy(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job.locator, job.strictMetadata)
+		if validRootBinding(readyID) {
+			activity.update(func(v *acquisitionObservation) { v.Archive = publicID(readyID) })
 		}
+		activity.finish(activityOutcome(err, "Subscription created (not media acquisition)"))
 		success = err == nil
 	}
 	state := "failed"
@@ -435,178 +346,14 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 		s.mu.Unlock()
 	}
 	s.finish(job, state)
-	if s.app.Roots != nil && success && readyID != "" {
+	if success && readyID != "" {
 		s.mediaReady[readyID] = true
 		s.mediaDue = true
 	}
 }
 
-func (s *legacyScheduler) poll() {
-	if s.app.Roots != nil {
-		started := time.Now()
-		// Only expired unapproved previews are cleaned here. No publication.
-		ctx, cancel := context.WithTimeout(s.ctx, min(max(s.pollInterval, time.Second), verificationTimeout))
-		if e := expireRepairPreviews(ctx, s.app.Roots, started); e != nil {
-			slog.Warn("repair preview cleanup incomplete")
-		}
-		cancel()
-		if s.app.Roots.catalogue.recoveryRequired() {
-			return
-		}
-		s.pollV2()
-		s.nativeScheduledVerification(started)
-		return
-	}
-	list, err := ListPodcasts(s.app.DataDir)
-	if err != nil {
-		slog.Warn("archive enumeration incomplete")
-		return
-	}
-	s.app.Heartbeat.RetainPodcasts(list)
-	if len(list) == 0 {
-		return
-	}
-	// Rotate the starting point so a bounded pass does not starve later feeds.
-	i := s.cursor % len(list)
-	list = append(append([]PodcastMeta(nil), list[i:]...), list[:i]...)
-	s.cursor = (s.cursor + max(1, min(len(list), 25))) % len(list)
-	budget := newPassBudget(s.app.DataDir)
-	var ready []PodcastMeta
-	live := make(map[string]bool, len(list))
-	for _, p := range list {
-		live[p.Slug] = true
-	}
-	for k := range s.retries {
-		if !live[k] {
-			delete(s.retries, k)
-		}
-	}
-	attempted := 0
-	for _, p := range list {
-		if s.ctx.Err() != nil {
-			return
-		}
-		if p.Paused || p.Invalid || time.Now().Before(s.retries[p.Slug].next) {
-			continue
-		}
-		attempted++
-		if s.refresh(p.Slug, budget, nil) {
-			delete(s.retries, p.Slug)
-			ready = append(ready, p)
-		} else {
-			old := s.retries[p.Slug]
-			old.failures = min(old.failures+1, 7)
-			old.next = time.Now().Add(min(time.Hour, time.Minute*time.Duration(1<<(old.failures-1))))
-			s.retries[p.Slug] = old
-		}
-		// Feed work is finite independently of media attempts and transfer budget.
-		if attempted >= 25 {
-			break
-		}
-	}
-	for k := range s.mediaRetries {
-		if !live[k] {
-			delete(s.mediaRetries, k)
-		}
-	}
-	// Cover work is separate from media, but shares the pass byte/disk budget.
-	for _, p := range ready {
-		if s.ctx.Err() != nil {
-			return
-		}
-		s.cover(p.Slug, budget)
-	}
-	eligible := ready[:0]
-	for _, p := range ready {
-		if !time.Now().Before(s.mediaRetries[p.Slug].next) {
-			eligible = append(eligible, p)
-		}
-	}
-	for slug, ok := range downloadPassControlled(s.ctx, s.app.Client, s.app.DataDir, s.app.DownloadWorkers, budget, eligible, s.begin) {
-		if ok {
-			delete(s.mediaRetries, slug)
-		} else {
-			old := s.mediaRetries[slug]
-			old.failures = min(old.failures+1, 7)
-			old.next = time.Now().Add(min(time.Hour, time.Minute*time.Duration(1<<(old.failures-1))))
-			s.mediaRetries[slug] = old
-		}
-	}
-}
-
-func (s *legacyScheduler) cover(slug string, budget *passBudget) {
-	release, err := budget.reserveDisk(3 * maxCoverBytes)
-	if err != nil {
-		return
-	}
-	defer release()
-	ctx, done := s.begin(slug)
-	defer done()
-	dir := PodcastDir(s.app.DataDir, slug)
-	unlock := lockPodcast(slug)
-	meta, err := LoadMeta(dir)
-	unlock()
-	if err != nil || meta.Paused || meta.ImageURL == "" {
-		return
-	}
-	// Existing artwork is read-only. Unknown/invalid files are never replaced.
-	if d, err := openArchiveDir(dir); err == nil {
-		var occupied bool
-		occupied = pathExistsAt(d, coverFilename)
-		d.Close()
-		if occupied {
-			return
-		}
-	}
-	if !budget.attempt() {
-		return
-	}
-	stage, err := prepareCover(scopedClient(ctx, s.app.Client, budget), dir, meta.ImageURL)
-	if err != nil {
-		slog.Warn("cover acquisition incomplete")
-		return
-	}
-	defer stage.closeOwned("cover")
-	defer lockPodcast(slug)()
-	current, err := LoadMeta(dir)
-	if err != nil || ctx.Err() != nil || current.Paused || current.Generation != meta.Generation || current.SourceGeneration != meta.SourceGeneration || current.ImageURL != meta.ImageURL {
-		return
-	}
-	if err := stage.publishContext(ctx, "cover", coverFilename); err != nil {
-		slog.Warn("cover publication incomplete")
-	}
-}
-
 func (s *legacyScheduler) run(interval time.Duration) {
-	s.pollInterval = interval
-	if s.app.Roots != nil {
-		s.runNative(interval, time.Minute)
-		return
-	}
-	s.poll()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for s.ctx.Err() == nil {
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-ticker.C:
-			s.poll()
-			continue
-		default:
-		}
-		if job, ok := s.pop(); ok {
-			s.runJob(job)
-			continue
-		}
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-ticker.C:
-			s.poll()
-		case <-s.wake:
-		}
-	}
+	s.runNative(interval, time.Minute)
 }
 
 // Native work uses one coordinator for acquisition, polling and management.
@@ -629,6 +376,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 	}()
 	s.deletionPass()
 	pollTicker := time.NewTicker(interval)
+	s.app.activity.tick(time.Now().Add(interval))
 	defer pollTicker.Stop()
 	continuationTicker := time.NewTicker(continuationInterval)
 	defer continuationTicker.Stop()
@@ -673,7 +421,8 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 			servicedDeletion = true
 		}
 		select {
-		case <-pollTicker.C:
+		case tick := <-pollTicker.C:
+			s.app.activity.tick(tick.Add(interval))
 			pollDue = true
 		default:
 		}
@@ -693,6 +442,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 		}
 		if poll == nil && pollDue {
 			pollDue = false
+			s.app.activity.pass(true)
 			started := time.Now()
 			ctx, cancel := context.WithTimeout(s.ctx, min(max(interval, time.Second), verificationTimeout))
 			if e := expireRepairPreviews(ctx, s.app.Roots, started); e != nil {
@@ -705,6 +455,9 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 					poll.started = started
 				}
 			}
+			if poll == nil {
+				s.app.activity.pass(false)
+			}
 			worked = true
 		}
 		if poll != nil {
@@ -714,6 +467,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 				invalidateMedia(poll.last)
 			}
 			if done {
+				s.app.activity.pass(false)
 				pendingBudget = poll.budget
 				pendingVerification = poll.started
 				s.mediaDue = true
@@ -788,7 +542,8 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-pollTicker.C:
+		case tick := <-pollTicker.C:
+			s.app.activity.tick(tick.Add(interval))
 			pollDue = true
 		case <-continuationTicker.C:
 			continuationDue = true

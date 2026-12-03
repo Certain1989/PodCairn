@@ -111,3 +111,15 @@ func (h *PollHeartbeat) Failed(slug string) bool {
 	defer h.mu.RUnlock()
 	return h.failed[slug]
 }
+
+// Read both process-local observations under one lock. Neither a missing
+// heartbeat nor a process restart constitutes proof of source health.
+func (h *PollHeartbeat) observation(id string) (time.Time, bool, bool) {
+	if h == nil {
+		return time.Time{}, false, false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	at, ok := h.times[id]
+	return at, ok, h.failed[id]
+}

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import zipfile
 import runpy
+import shutil
 
 REPO = "Certain1989/PodCairn"
 REPO_ID = 1476064868
@@ -22,7 +23,10 @@ RACE_JOBS = {f"race ({i})" for i in range(SHARD_COUNT)}
 JOBS = {"source-check", "source-security", "check", "candidate", "deep", "race-compile", *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
         *(f"{kind} ({runner}, {arch})" for kind in ("qualification", "image-smoke")
           for runner, arch in (("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")))}
-LIMIT = 64 * 1024 * 1024
+LIMIT = 128 * 1024 * 1024
+SOURCE_LIMIT = 321 * 1024 * 1024
+SOURCE_MEMBERS = {"native-runtime-source.tar": SOURCE_LIMIT, "native-advisories.json": 128 * 1024,
+                  "native-source-record.json": 128 * 1024}
 
 
 class PreflightError(ValueError):
@@ -115,7 +119,7 @@ def validate_jobs(payload, revision, run, attempt):
                 for j in jobs if j["name"] in JOBS), "required qualification job not successful")
 
 
-def select_artifacts(payload, revision, run, attempt):
+def select_artifacts(payload, revision, run, attempt, sources=False):
     records = payload["artifacts"]
     require(payload["total_count"] == len(records) and len(records) <= 1000, "incomplete artifact inventory")
     require(all(type(a.get("id")) is int and a["id"] > 0 for a in records)
@@ -125,6 +129,10 @@ def select_artifacts(payload, revision, run, attempt):
                 for arch in ("amd64", "arm64")},
              **{f"sbom-evidence-{arch}-{revision}-{attempt}": (f"{arch}-sboms.json", 12 * 1024 * 1024)
                 for arch in ("amd64", "arm64")}}
+    if sources:
+        names = {f"native-source-{revision}-{attempt}": (None, SOURCE_LIMIT + 256 * 1024),
+                 **{f"native-ffmpeg-source-{arch}-{revision}-{attempt}": (f"ffmpeg-{arch}-source.tar.gz", 32 * 1024 * 1024)
+                    for arch in ("amd64", "arm64")}}
     result = []
     for name, (member, cap) in names.items():
         matches = [a for a in records if a["name"] == name]
@@ -142,17 +150,21 @@ def select_artifacts(payload, revision, run, attempt):
     return result
 
 
-def extract(zpath, metadata, member, cap, target):
+def extract_members(zpath, metadata, members):
     require(zpath.stat().st_size == metadata["size_in_bytes"], "artifact ZIP size mismatch")
-    data = zpath.read_bytes()
-    require(len(data) == metadata["size_in_bytes"] and
-            "sha256:" + hashlib.sha256(data).hexdigest() == metadata["digest"], "artifact ZIP checksum mismatch")
+    with zpath.open("rb") as f:
+        require("sha256:" + hashlib.file_digest(f, "sha256").hexdigest() == metadata["digest"], "artifact ZIP checksum mismatch")
     with zipfile.ZipFile(zpath) as z:
         entries = z.infolist()
-        require(len(entries) == 1 and entries[0].filename == member and
-                0 < entries[0].file_size <= cap and not entries[0].is_dir(), "unexpected artifact ZIP contents")
-        with target.open("xb") as f:
-            f.write(z.read(entries[0]))  # CRC checked, exact name, never extract path
+        require(len(entries) == len(members) and {e.filename for e in entries} == set(members), "unexpected artifact ZIP contents")
+        require(all(0 < e.file_size <= members[e.filename][0] and not e.is_dir() for e in entries), "invalid artifact member size")
+        for entry in entries:
+            with z.open(entry) as src, members[entry.filename][1].open("xb") as dst:
+                shutil.copyfileobj(src, dst, length=256 * 1024)  # CRC checked; no path extraction
+
+
+def extract(zpath, metadata, member, cap, target):
+    extract_members(zpath, metadata, {member: (cap, target)})
 
 
 def main(args):
@@ -182,7 +194,8 @@ def main(args):
     work.mkdir(mode=0o700)
     scans = work / "scans"
     scans.mkdir(mode=0o700)
-    for a, member, cap in select_artifacts(paginated(f"actions/runs/{run}/artifacts?per_page=100", "artifacts"), revision, run, attempt):
+    artifacts = paginated(f"actions/runs/{run}/artifacts?per_page=100", "artifacts")
+    for a, member, cap in select_artifacts(artifacts, revision, run, attempt):
         zpath = work / (member + ".zip")
         with zpath.open("xb") as f:
             subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/actions/artifacts/{a['id']}/zip"], stdout=f, check=True, timeout=180)
@@ -201,7 +214,20 @@ def main(args):
         require((receipt["run_id"], receipt["run_attempt"]) == (run, attempt), "receipt does not match approved run attempt")
     subprocess.run([sys.executable, "-B", "tools/release-sbom.py", "check", str(scans),
                     str(work / "inspection.txt"), str(work / "sboms")], check=True)
-    print("Exact approved validation artifact, scan receipts and SBOMs verified")
+    sources = work / "sources"
+    runtime = sources / "runtime"
+    runtime.mkdir(parents=True, mode=0o700)
+    for a, member, cap in select_artifacts(artifacts, revision, run, attempt, sources=True):
+        zpath = work / "source-artifact.zip"
+        with zpath.open("xb") as f:
+            subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/actions/artifacts/{a['id']}/zip"], stdout=f, check=True, timeout=300)
+        if member is None:
+            extract_members(zpath, a, {name: (limit, runtime / name) for name, limit in SOURCE_MEMBERS.items()})
+        else:
+            extract(zpath, a, "ffmpeg-source.tar.gz", cap, sources / member)
+        zpath.unlink()
+    subprocess.run([sys.executable, "-B", "tools/release-sources.py", "bind", str(work), revision, run, attempt, index, archive], check=True)
+    print("Exact approved validation artifact, scan receipts, SBOMs and corresponding sources verified")
 
 
 if __name__ == "__main__":

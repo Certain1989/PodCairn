@@ -214,7 +214,7 @@ func (v companionFilePresentation) transformed() bool {
 	return v.kind == "chapters" || (v.kind == "transcript" && (v.typ != "text/plain" || v.encoding != "utf-8" || v.skip != 0))
 }
 
-func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer) ([]byte, string, error) {
+func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) ([]byte, string, error) {
 	if e := d.verify(ctx, v.f, v.hash); e != nil {
 		return nil, "", e
 	}
@@ -230,7 +230,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 		} else {
 			mime = "application/json"
 		}
-		e = d.projectLargeJSON(ctx, v, dst)
+		e = d.projectLargeJSON(ctx, v, dst, base)
 	} else if subtitleMIME(v.typ) {
 		mime = "application/x-subrip"
 		if v.typ == "text/vtt" {
@@ -263,7 +263,7 @@ func companionFileFlag(version int, alias string) string {
 // Stream the typed consumer representation to private staging (or discard
 // during feed proof). Keep unknown fields only in the immutable original;
 // do not accumulate a document-sized slice or advertise a partial projection.
-func (d *rssDelivery) projectLargeJSON(ctx context.Context, v companionFilePresentation, dst io.Writer) error {
+func (d *rssDelivery) projectLargeJSON(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) error {
 	if v.meta.retentionOnly || !v.meta.metadataClassified || !v.meta.descriptiveMetadata {
 		return errMediaHeld
 	}
@@ -295,7 +295,7 @@ func (d *rssDelivery) projectLargeJSON(ctx context.Context, v companionFilePrese
 				return e
 			}
 			previous = ch.Start
-			if e := projectChapter(ctx, d.roots, &p, v.podcast, v.episode, v.id, v.effective, d.origin+"/archive/"+v.podcast, &ch); e != nil {
+			if e := projectChapter(ctx, d.roots, &p, v.podcast, v.episode, v.id, v.effective, base, &ch); e != nil {
 				return e
 			}
 			projected, e := encodeChapterProjection(&p, ch, extensions)

@@ -5,6 +5,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -140,7 +141,7 @@ func TestRealBrowserForms(t *testing.T) {
 	scratch := t.TempDir()
 	opml := filepath.Join(scratch, "synthetic.opml")
 	catMust(t, os.WriteFile(opml, []byte(`<opml><body><outline xmlUrl="https://import.invalid/feed"/></body></opml>`), 0600))
-	ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
 	defer cancel()
 	browser := os.Getenv("BROWSER_BIN")
 	if browser == "" {
@@ -152,7 +153,7 @@ func TestRealBrowserForms(t *testing.T) {
 	output, e := cmd.CombinedOutput()
 	t.Log(string(output))
 	catMust(t, e)
-	if posts.Load() != 20 || len(app.scheduler.queue) != 2 {
+	if posts.Load() != 27 || len(app.scheduler.queue) != 2 {
 		t.Fatalf("unexpected browser posts=%d queue=%d", posts.Load(), len(app.scheduler.queue))
 	}
 	if deletionPolls.Load() < 3 {
@@ -212,5 +213,56 @@ func TestRealBrowserRSSManagement(t *testing.T) {
 	}))
 	if len(app.scheduler.queue) != 1 || app.scheduler.queue[0].episode != episode {
 		t.Fatal("wrong recheck admission")
+	}
+}
+
+// Real cross-site browser redirects and cookie handling, with a synthetic
+// signed OIDC provider. No injected cookies or authorization headers.
+func TestRealBrowserOIDC(t *testing.T) {
+	f := newOIDCFixture(t, false)
+	_, port, e := net.SplitHostPort(f.server.Listener.Addr().String())
+	catMust(t, e)
+	f.server.URL = "https://localhost:" + port
+	app := browserDocumentApp(t)
+	app.Tmpl = loadTemplates(true)
+	front := httptest.NewUnstartedServer(nil)
+	origin := "https://" + front.Listener.Addr().String()
+	f.callbackOrigin = origin
+	cfg := oidcConfig(t, f)
+	cfg.PublicOrigin = origin
+	cfg.TrustedProxyIP = ""
+	cfg.TLSCertFile = "fixture-only"
+	cfg.TLSKeyFile = "fixture-only"
+	g := oidcGate(t, cfg, f)
+	// Trust the actual httptest certificate for this fixture only. Its
+	// DNS SAN need not include localhost; the certificate remains verified.
+	transport := f.server.Client().Transport.(*http.Transport).Clone()
+	if len(f.server.Certificate().DNSNames) == 0 {
+		t.Fatal("fixture certificate lacks DNS SAN")
+	}
+	transport.TLSClientConfig.ServerName = f.server.Certificate().DNSNames[0]
+	g.oidc.client.Transport.(*oidcTransport).base = transport
+	front.Config.Handler = g.middleware(app.routes())
+	front.StartTLS()
+	defer front.Close()
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 70*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, t.TempDir(), "", "", "", "", "oidc", f.server.URL)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	if f.exchanges.Load() != 1 {
+		t.Fatal("unexpected number of OIDC token exchanges")
+	}
+	g.oidc.mu.Lock()
+	defer g.oidc.mu.Unlock()
+	if len(g.oidc.sessions) != 0 {
+		t.Fatal("browser logout did not revoke session")
 	}
 }

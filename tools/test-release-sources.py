@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Synthetic source admission and anonymous-download controls."""
+import datetime as dt
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location('release_sources', HERE / 'release-sources.py')
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+
+
+class SourceRelease(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.sources = self.work / 'sources'
+        self.runtime = self.sources / 'runtime'
+        self.runtime.mkdir(parents=True)
+        self.tag = 'v1.2.3'
+        self.revision = '1' * 40
+        self.common = dict(revision=self.revision, run='123', attempt='1', runtime_source_sha256='a'*64, advisories_sha256='b'*64)
+        (self.work / 'sboms').mkdir()
+        for name in s.LIMITS:
+            path = (self.runtime if name in s.native.SOURCE_FILES else self.sources) / name
+            path.write_bytes(('synthetic source for ' + name).encode())
+        for arch in s.native.handoff.ARCHES:
+            package = self.sources / f'ffmpeg-{arch}-source.tar.gz'
+            producer = dict(arch=arch, revision=self.revision, run='123', attempt='1', index='sha256:'+'1'*64,
+                            archive_sha256='2'*64, decoder_sha256='3'*64, builder_fingerprint='4'*64,
+                            source_sha256=s.digest(package, s.native.handoff.MAX_SOURCE)['sha256'])
+            s.native.write_json(self.work / 'sboms' / f'{arch}-native-evidence.json', dict(producer=producer, runtime_source=self.common))
+        self.bind()
+        self.assets = {}
+        self.release = dict(tag_name=self.tag, draft=False, prerelease=False, published_at='2026-01-01T00:00:00Z', assets=[])
+        for name in (*s.LIMITS, s.BINDING):
+            path = (self.runtime if name in s.native.SOURCE_FILES else self.sources) / name
+            self.assets[name] = path.read_bytes()
+            self.release['assets'].append(dict(name=name, state='uploaded', size=len(self.assets[name]),
+                browser_download_url=f'https://github.com/{s.REPO}/releases/download/{self.tag}/{name}'))
+
+    def bind(self):
+        # Exact source archive verification is exercised by native source and
+        # handoff suites. Here isolate source receipt / public transport binding.
+        with patch.object(s.native, 'check_source', return_value=self.common), patch.object(s.native.handoff, 'check_source', side_effect=lambda path, digest, arch: s.digest(path, s.native.handoff.MAX_SOURCE)['sha256']):
+            s.bind(self.work, self.revision, '123', '1', 'sha256:'+'5'*64, '6'*64)
+
+    def open(self, url):
+        if url == f'https://api.github.com/repos/{s.REPO}/releases/tags/{self.tag}':
+            return io.BytesIO(json.dumps(self.release).encode())
+        self.assertTrue(url.startswith(f'https://github.com/{s.REPO}/releases/download/{self.tag}/'))
+        return io.BytesIO(self.assets[url.rsplit('/', 1)[-1]])
+
+    def test_source_retention_and_origin(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        records = [dict(name=name, expired=False, digest='sha256:'+'1'*64,
+                        expires_at=(now + dt.timedelta(days=10)).isoformat(),
+                        workflow_run=dict(id=123, repository_id=1476064868, head_sha=self.revision))
+                   for name in (f'native-source-{self.revision}-1', f'native-ffmpeg-source-amd64-{self.revision}-1',
+                                f'native-ffmpeg-source-arm64-{self.revision}-1')]
+        payload = dict(total_count=len(records), artifacts=records)
+        def check():
+            s.check_ci_retention(payload, self.revision, '123', '1', ('amd64', 'arm64'), now)
+        check()
+        records[0]['expires_at'] = (now + dt.timedelta(days=7)).isoformat()
+        with self.assertRaisesRegex(ValueError, 'expires before'):
+            check()
+        records[0]['expires_at'] = (now + dt.timedelta(days=10)).isoformat()
+        records[1]['workflow_run']['id'] = 124
+        with self.assertRaisesRegex(ValueError, 'identity'):
+            check()
+        records[1]['workflow_run']['id'] = 123
+        records.pop()
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            check()
+        payload['total_count'] = len(records)
+        with self.assertRaisesRegex(ValueError, 'missing'):
+            check()
+
+    def test_source_visibility_retry_and_exact_upload(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        records = [dict(name=name, id=i+1, expired=False, digest='sha256:'+'1'*64,
+                        expires_at=(now + dt.timedelta(days=10)).isoformat(),
+                        workflow_run=dict(id=123, repository_id=1476064868, head_sha=self.revision))
+                   for i, name in enumerate((f'native-source-{self.revision}-1',
+                                             f'native-ffmpeg-source-arm64-{self.revision}-1'))]
+        ready = dict(total_count=2, artifacts=records)
+        pending = dict(total_count=1, artifacts=records[:1])
+        delays = []
+
+        def run(fetch):
+            s.await_ci_retention(fetch, self.revision, '123', '1', ('arm64',), '2', delays.append)
+
+        # A concurrent producer can change the total before its record is
+        # visible. Require eventual coherent inventory, even when both
+        # expected records are already present.
+        incomplete = dict(ready, total_count=3)
+        results = iter([pending, incomplete, ready])
+        run(lambda: next(results))
+        self.assertEqual(delays, [5, 5])
+        delays.clear()
+        with self.assertRaisesRegex(s.SourceArtifactPending, 'incomplete'):
+            run(lambda: incomplete)
+        self.assertEqual(delays, [5]*5)
+        delays.clear()
+        with self.assertRaises(s.SourceArtifactPending):
+            run(lambda: pending)
+        self.assertEqual(delays, [5]*5)
+        delays.clear()
+        for value in (dict(ready, artifacts=[records[0], dict(records[1], id=3)]),
+                      dict(ready, artifacts=[records[0], dict(records[1], expired=True)]),
+                      dict(ready, artifacts=[records[0], dict(records[1], digest=None)]),
+                      dict(ready, artifacts=[records[0], dict(records[1], expires_at=(now + dt.timedelta(days=7)).isoformat())]),
+                      dict(total_count=1, artifacts=[dict(records[1], id=3)]),
+                      dict(incomplete, artifacts=[records[0], dict(records[1], id=3)]),
+                      dict(ready, total_count=101),
+                      dict(ready, total_count='2'),
+                      dict(total_count=3, artifacts=records+[records[1]]),
+                      dict(ready, artifacts=[records[0], dict(records[1], workflow_run=dict(records[1]['workflow_run'], id=124))])):
+            with self.assertRaises(ValueError) as failure:
+                run(lambda: value)
+            self.assertNotIsInstance(failure.exception, s.SourceArtifactPending)
+            self.assertEqual(delays, [])
+
+    def test_exact_public_source(self):
+        s.public_sources(self.tag, self.work, self.open)
+
+    def test_draft_or_prerelease_not_admitted(self):
+        for key in ('draft', 'prerelease'):
+            self.release[key] = True
+            with self.assertRaisesRegex(ValueError, 'not public'):
+                s.public_sources(self.tag, self.work, self.open)
+            self.release[key] = False
+
+    def test_wrong_public_asset_bytes(self):
+        name = 'ffmpeg-amd64-source.tar.gz'
+        self.assets[name] = b'X' * len(self.assets[name])
+        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+            s.public_sources(self.tag, self.work, self.open)
+
+    def test_missing_or_unexpected_url(self):
+        first = self.release['assets'][0]
+        first['browser_download_url'] = 'https://example.invalid/synthetic'
+        with self.assertRaisesRegex(ValueError, 'incorrect public source'):
+            s.public_sources(self.tag, self.work, self.open)
+        self.release['assets'].pop(0)
+        with self.assertRaisesRegex(ValueError, 'incorrect public source'):
+            s.public_sources(self.tag, self.work, self.open)
+
+    def test_local_source_substitution(self):
+        (self.runtime / 'native-runtime-source.tar').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'local bound source asset changed'):
+            s.public_sources(self.tag, self.work, self.open)
+
+    def test_ffmpeg_source_receipt_substitution(self):
+        (self.sources / s.BINDING).unlink()
+        (self.sources / 'ffmpeg-arm64-source.tar.gz').write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'differs from native producer'):
+            self.bind()
+
+    def test_inconsistent_runtime_source_binding(self):
+        path = self.work / 'sboms/arm64-native-evidence.json'
+        record = s.native.read_json(path)
+        record['runtime_source']['attempt'] = '2'
+        path.write_text(json.dumps(record))
+        (self.sources / s.BINDING).unlink()
+        with self.assertRaisesRegex(ValueError, 'does not match native platform'):
+            self.bind()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -241,6 +241,11 @@ if name == 'sudo' and os.environ.get('FAIL_COMMAND') in args:
                       "workflow_run": {"id": 123, "repository_id": p.REPO_ID, "head_repository_id": p.REPO_ID,
                                        "head_branch": "main", "head_sha": REV}} for i, name in enumerate(names)]
         p.select_artifacts({"artifacts": artifacts, "total_count": 5}, REV, "123", "1")
+        source_names = [f"native-source-{REV}-1", *(f"native-ffmpeg-source-{arch}-{REV}-1" for arch in ("amd64", "arm64"))]
+        source_artifacts = [dict(artifacts[0], name=name, id=i+10) for i, name in enumerate(source_names)]
+        p.select_artifacts({"artifacts": source_artifacts, "total_count": 3}, REV, "123", "1", sources=True)
+        with self.assertRaises(p.PreflightError):
+            p.select_artifacts({"artifacts": source_artifacts[:-1], "total_count": 2}, REV, "123", "1", sources=True)
         for entries in (artifacts[:-1], artifacts + artifacts[:1],
                         [dict(artifacts[0], expired=True)] + artifacts[1:],
                         [dict(artifacts[0], digest=None)] + artifacts[1:],
@@ -285,11 +290,26 @@ if tool == 'python3':
         if args[2] == 'prepare':
             if scenario == 'preflight': sys.exit(1)
             d = Path(args[-1]); d.mkdir(); (d/'scans').mkdir(); (d/'podcairn.oci.tar').write_text('synthetic'); (d/'sboms').mkdir()
+            (d/'sources/runtime').mkdir(parents=True)
+            for name in ('native-source-binding.json','ffmpeg-amd64-source.tar.gz','ffmpeg-arm64-source.tar.gz'):
+                (d/'sources'/name).write_text('synthetic source')
+            for name in ('native-runtime-source.tar','native-advisories.json','native-source-record.json'):
+                (d/'sources/runtime'/name).write_text('synthetic source')
             for arch in ('amd64','arm64'):
                 for kind in ('runtime.cdx','builder.cdx','sbom-binding'):
                     (d/'sboms'/f'{arch}-{kind}.json').write_text('{}')
         elif scenario == 'changed-ref': sys.exit(1)
+    elif args[1] == 'tools/inspect-oci.py':
+        assert args[4] == '1'*40 and args[-2:] == ['--origin', 'https://github.com/Certain1989/PodCairn']
+        assert '--layout-directory' in args
+        d = Path(args[args.index('--layout-directory')+1])
+        d.mkdir()
+        (d/'synthetic').write_bytes(Path(args[2]).read_bytes())
     elif args[1] == 'tools/release-scan-evidence.py' and scenario == 'stale': sys.exit(1)
+    elif args[1] == 'tools/release-sources.py':
+        assert args[2] == 'public'
+        if scenario == 'source-unavailable': sys.exit(1)
+        (root/'source-verified').touch()
     elif args[1] == 'tools/compare-layout.py' and (scenario == 'local-copy' or (scenario == 'roundtrip-copy' and 'roundtrip' in args[3])): sys.exit(1)
 elif tool == 'git': print(root/'checkout')
 elif tool == 'skopeo':
@@ -309,15 +329,21 @@ elif tool == 'skopeo':
         sys.stdout.write('synthetic index')
     elif args[0] == 'copy' and args[-1].startswith('docker://'):
         assert '--preserve-digests' in args
+        assert (root/'source-verified').exists()
         assert args[-1] == 'docker://ghcr.io/certain1989/podcairn:1.2.3'
         (root/'push').touch()
         if scenario == 'partial': sys.exit(1)
     elif args[0] == 'copy' and args[-2].startswith('docker://'):
         assert '--src-no-creds' in args
         (root/'roundtrip').touch()
+    elif args[0] == 'copy':
+        assert args[-2].startswith('oci:') and args[-2].endswith('/source-layout:candidate')
+        assert (Path(args[-2].removeprefix('oci:').removesuffix(':candidate'))/'synthetic').read_text() == 'synthetic'
 elif tool == 'gh':
     assert args[:2] == ['release', 'create'] and '--draft' in args and '--verify-tag' in args
-    assert (root/'roundtrip').exists()
+    assert not (root/'push').exists()
+    assert any(x.endswith('native-source-binding.json') for x in args)
+    assert any(x.endswith('native-runtime-source.tar') for x in args)
     for arch in ('amd64','arm64'):
         for kind in ('runtime.cdx','builder.cdx','sbom-binding'):
             assert any(x.endswith(f'{arch}-{kind}.json') for x in args)
@@ -352,10 +378,13 @@ class Orchestration(unittest.TestCase):
         self.run_case("normal", "verify", True, False, False)
 
     def test_publish(self):
-        self.run_case("normal", "publish", True, True, True)
+        self.run_case("normal", "publish", True, True, False)
+
+    def test_stage_source_only(self):
+        self.run_case("normal", "stage-source", True, False, True)
 
     def test_refusals(self):
-        for scenario in ("transport", "preflight", "existing", "late-existing", "uncertain", "changed-ref", "local-copy", "stale"):
+        for scenario in ("transport", "preflight", "existing", "late-existing", "uncertain", "changed-ref", "local-copy", "stale", "source-unavailable"):
             with self.subTest(scenario=scenario):
                 self.run_case(scenario, "publish", False, False, False)
         for scenario in ("partial", "private", "roundtrip-copy"):

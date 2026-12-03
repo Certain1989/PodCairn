@@ -77,13 +77,25 @@ func TestPrepublicationKillHelper(t *testing.T) {
 	t.Fatalf("kill point was not reached: %v", e)
 }
 func TestAcquisitionPrepublicationFault(t *testing.T) {
-	testAcquisitionPrepublicationBoundary(t, false)
+	testAcquisitionPrepublicationBoundary(t, false, prepublicationBoundaries)
 }
-func TestAcquisitionPrepublicationKill(t *testing.T) { testAcquisitionPrepublicationBoundary(t, true) }
 
-func testAcquisitionPrepublicationBoundary(t *testing.T, kill bool) {
+// Each boundary has a fresh archive and child process. Split the complete
+// kill matrix into independent top-level tests so the race scheduler can
+// distribute its measured cost without weakening the recovery assertions.
+func TestAcquisitionPrepublicationKillRaw(t *testing.T) {
+	testAcquisitionPrepublicationBoundary(t, true, prepublicationBoundaries[:9])
+}
+func TestAcquisitionPrepublicationKillStage(t *testing.T) {
+	testAcquisitionPrepublicationBoundary(t, true, prepublicationBoundaries[9:20])
+}
+func TestAcquisitionPrepublicationKillFinalize(t *testing.T) {
+	testAcquisitionPrepublicationBoundary(t, true, prepublicationBoundaries[20:])
+}
+
+func testAcquisitionPrepublicationBoundary(t *testing.T, kill bool, boundaries []string) {
 	t.Helper()
-	for _, step := range prepublicationBoundaries {
+	for _, step := range boundaries {
 		t.Run(fmt.Sprintf("%s/kill=%t", step, kill), func(t *testing.T) {
 			ctx := context.Background()
 			r, config, media := syntheticArchive(t)

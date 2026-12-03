@@ -37,7 +37,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 	catMust(t, gif.Encode(&gifImage, image.NewPaletted(image.Rect(0, 0, 8, 8), color.Palette{color.Black, color.White}), nil))
 	chapters := []byte(`{"version":"1.2.0","author":"Publisher","chapters":[{"startTime":0,"title":"Introduction","notes":"Opening notes","description":"Opening description","group":"Part One","speaker":"Presenter","skip":false,"tags":["History","Introduction"],"privateExtension":"https://tracking.example/resource","img":"https://assets.invalid/chapter.png"},{"startTime":1,"title":"Conclusion"}]}`)
 	transcript := []byte(`{"version":"1.0.0","segments":[{"startTime":0,"endTime":1,"body":"Ordinary synthetic transcript","speaker":"Narrator"}],"opaque":"private unused field"}`)
-	htmlTranscript := []byte("<!DOCTYPE html><html><head><title>Non-content title</title></head><body>" + strings.Repeat("<p>Ordinary transcript paragraph.</p>", 2000) + "<script>hidden script</script></body></html>")
+	htmlTranscript := []byte("<!DOCTYPE html><html><head><title>Non-content title</title></head><body>" + strings.Repeat("<p>Ordinary transcript paragraph.</p>", 2000) + `<span hidden>Hidden marker A<b>Hidden child</b></span><div style="display:none">Hidden marker B</div><x:span xmlns:x="urn:synthetic">Hidden marker C</x:span><script>hidden script</script></body></html>`)
 	fail := true
 	seen := map[string]int{}
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -171,6 +171,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 	if len(links) != 4 {
 		t.Fatalf("asset references=%d: %s", len(links), body)
 	}
+	var htmlPath string
 	for _, link := range links {
 		u, e := url.Parse(link)
 		catMust(t, e)
@@ -208,13 +209,53 @@ func TestCompanionAssetsNative(t *testing.T) {
 				t.Fatal("transcript changed")
 			}
 		case "text/plain; charset=utf-8":
-			if bytes.Count(b, []byte("Ordinary transcript paragraph.")) != 2000 || bytes.Contains(b, []byte("hidden script")) || bytes.Contains(b, []byte("Non-content title")) || bytes.Contains(b, []byte("<p>")) {
+			htmlPath = u.Path
+			etag := h.Get("ETag")
+			if etag != `"`+catalogueDigest(b)+`"` {
+				t.Fatal("small HTML projection digest")
+			}
+			code, hdr, part := g.exchange(t, "GET", u.Path, cred, http.Header{"Range": {"bytes=10-40"}}, nil)
+			if code != 206 || hdr.Get("ETag") != etag || !bytes.Equal(part, b[10:41]) {
+				t.Fatal("small HTML projection range", code)
+			}
+			if code, _, empty := g.exchange(t, "GET", u.Path, cred, http.Header{"If-None-Match": {etag}}, nil); code != 304 || len(empty) != 0 {
+				t.Fatal("small HTML conditional request", code)
+			}
+			if bytes.Count(b, []byte("Ordinary transcript paragraph.")) != 2000 || bytes.Contains(b, []byte("hidden script")) || bytes.Contains(b, []byte("Hidden marker")) || bytes.Contains(b, []byte("Hidden child")) || bytes.Contains(b, []byte("Non-content title")) || bytes.Contains(b, []byte("<p>")) {
 				t.Fatal("HTML transcript lost or exposed unsafe markup")
 			}
 		case "image/jpeg":
 		default:
 			t.Fatal(h.Get("Content-Type"))
 		}
+	}
+	urlGrant := issueURLGrant(t, g, testPodcastID, "")
+	assertURLFeedResources(t, g, testPodcastID, cred, urlGrant, 5)
+	if htmlPath == "" {
+		t.Fatal("small HTML asset missing")
+	}
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var original []byte
+		var hash string
+		if e := q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=?`, filepath.Base(htmlPath)).Scan(&original, &hash); e != nil {
+			return e
+		}
+		if !bytes.Equal(original, htmlTranscript) || hash != catalogueDigest(htmlTranscript) {
+			t.Fatal("small HTML original changed")
+		}
+		return nil
+	}))
+	g.action(t, path, "revoke", cred.user, 303)
+	if code, _, _ := g.exchange(t, "GET", htmlPath, cred, nil, nil); code != 401 {
+		t.Fatal("revoked Basic grant admitted small HTML", code)
+	}
+	urlPath := rssURLPath(urlGrant, testPodcastID, "/asset/"+filepath.Base(htmlPath))
+	if code, _, _ := fetchURLResource(t, g, urlPath, nil); code != 200 {
+		t.Fatal("independent URL grant lost small HTML", code)
+	}
+	g.action(t, path, "revoke", urlGrant.id, 303)
+	if code, _, _ := fetchURLResource(t, g, urlPath, nil); code != 401 {
+		t.Fatal("revoked URL grant admitted small HTML", code)
 	}
 	for loc := range seen {
 		if strings.Contains(loc, "example.org/article") {
