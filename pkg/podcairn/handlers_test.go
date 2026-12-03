@@ -28,6 +28,31 @@ func testApp(t *testing.T) (*App, string) {
 	app.scheduler = newScheduler(ctx, app)
 	return app, dir
 }
+
+// A real bound archive for management HTTP tests. The publisher snapshot is
+// deliberately synthetic and no upstream network request is performed.
+func nativeManagementApp(t *testing.T, feed string) (*App, string) {
+	t.Helper()
+	return nativeManagementAppWithPrivacy(t, feed, false)
+}
+
+func nativeManagementAppWithPrivacy(t *testing.T, feed string, strict bool) (*App, string) {
+	t.Helper()
+	r, _, _ := syntheticArchive(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, []byte(feed), "application/rss+xml"), nil
+	})
+	id, e := createCatalogueSubscriptionWithPrivacy(ctx, r, client, "https://example.invalid/feed?token=synthetic-secret", strict)
+	catMust(t, e)
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2, coverSlots: make(chan struct{}, 2)}
+	app.scheduler = newScheduler(ctx, app)
+	return app, id
+}
+
+const nativeManagementFeed = `<rss><channel><title>Archive synthetic-secret</title><item><guid>synthetic-guid</guid><title>Recording</title><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/></item></channel></rss>`
+
 func seedPodcast(t *testing.T, dir, slug string) {
 	t.Helper()
 	dir = PodcastDir(dir, slug)
@@ -103,12 +128,11 @@ func TestManagementFailsClosed(t *testing.T) {
 	}
 }
 func TestProtectedRouteInventory(t *testing.T) {
-	app, dir := testApp(t)
-	seedPodcast(t, dir, "test")
+	app, id := nativeManagementApp(t, nativeManagementFeed)
 	g := testGate(t, app)
 	session := sessionFor(t, g)
 	h := g.middleware(app.routes())
-	p := "/podcasts/" + publicID("test")
+	p := "/podcasts/" + publicID(id)
 	for _, path := range []string{"/", "/add", p, p + "/cover.jpg", "/healthz", "/static/style.css", "/jobs/" + strings.Repeat("0", 32), "/opml/export", p + "/feed.xml", p + "/episodes/first.mp3"} {
 		r := protectedRequest("GET", path, nil)
 		r.Header.Del("Authorization")
@@ -138,11 +162,12 @@ func TestProtectedRouteInventory(t *testing.T) {
 			t.Fatal("media route enabled")
 		}
 	}
-	if w := request(h, postRequest(p+"/delete", session, nil)); w.Code != 409 {
-		t.Fatal("deletion must refuse unsupported catalogue")
+	if w := request(h, postRequest(p+"/delete", session, nil)); w.Code != 400 {
+		t.Fatal("deletion must refuse missing confirmation")
 	}
-	if _, err := LoadIndex(PodcastDir(dir, "test")); err != nil {
-		t.Fatal("archive lost")
+	catalogueCount(t, app.Roots.catalogue, "episodes", 1)
+	if w := request(h, protectedRequest("GET", "/podcasts/"+publicID("test"), nil)); w.Code != 404 {
+		t.Fatal("legacy folder identity resolved as a native subscription")
 	}
 	if w := request(h, protectedRequest("GET", "/opml/export", nil)); w.Code != 405 {
 		t.Fatal("export GET enabled")
@@ -152,12 +177,13 @@ func TestProtectedRouteInventory(t *testing.T) {
 	}
 }
 func TestProxyAndCSRF(t *testing.T) {
-	app, dir := testApp(t)
-	seedPodcast(t, dir, "test")
+	app, id := nativeManagementApp(t, nativeManagementFeed)
+	before, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	catMust(t, e)
 	g := testGate(t, app)
 	session := sessionFor(t, g)
 	h := g.middleware(app.routes())
-	p := "/podcasts/" + publicID("test") + "/pause"
+	p := "/podcasts/" + publicID(id) + "/pause"
 	for _, modify := range []func(*http.Request){func(r *http.Request) { r.RemoteAddr = "192.0.2.2:1234" }, func(r *http.Request) { r.Host = "other.invalid" }, func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "http") }, func(r *http.Request) { r.Header.Set("Origin", "https://other.invalid") }, func(r *http.Request) { r.Header.Add("X-Forwarded-For", "192.0.2.2") }} {
 		r := postRequest(p, session, nil)
 		modify(r)
@@ -171,8 +197,9 @@ func TestProxyAndCSRF(t *testing.T) {
 	if w := request(h, postRequest(p, session, nil)); w.Code != 303 {
 		t.Fatalf("pause: %d", w.Code)
 	}
-	m, _ := LoadMeta(PodcastDir(dir, "test"))
-	if !m.Paused || m.Generation != 1 {
+	m, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	catMust(t, e)
+	if !m.Paused || m.Generation != before.Generation+1 {
 		t.Fatal("pause not durable")
 	}
 	r := protectedRequest("POST", p, strings.NewReader(strings.Repeat("x", maxFormBytes+1)))
@@ -273,8 +300,70 @@ func TestUnboundSchedulerCannotMutate(t *testing.T) {
 	}
 }
 
+func TestUnboundHTTPManagementCannotMutate(t *testing.T) {
+	app, dir := testApp(t)
+	seedPodcast(t, dir, "test")
+	pd := PodcastDir(dir, "test")
+	before, e := os.ReadFile(filepath.Join(pd, metaFilename))
+	catMust(t, e)
+	index, e := os.ReadFile(filepath.Join(pd, indexFilename))
+	catMust(t, e)
+	app.Client = fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		t.Fatal("unbound HTTP management contacted upstream")
+		return nil, nil
+	})
+	g := testGate(t, app)
+	h := g.middleware(app.routes())
+	session := sessionFor(t, g)
+	p := "/podcasts/" + publicID("test")
+	for _, tc := range []struct {
+		path   string
+		values url.Values
+	}{
+		{p + "/pause", nil},
+		{p + "/refresh", nil},
+		{p + "/download-after", url.Values{"date": {"2025-01-01"}}},
+		{p + "/skip", url.Values{"pattern": {"trailer"}}},
+		{p + "/skip/delete", url.Values{"index": {"0"}}},
+		{p + "/source", url.Values{"url": {"https://example.invalid/rotated"}, "confirm": {"yes"}, "mode": {"rotate"}}},
+		{p + "/source", url.Values{"url": {"https://example.invalid/new"}, "confirm": {"yes"}, "mode": {"new"}}},
+		{"/podcasts", url.Values{"url": {"https://example.invalid/new"}}},
+	} {
+		if w := request(h, postRequest(tc.path, session, tc.values)); w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("unbound mutation %s: %d", tc.path, w.Code)
+		}
+	}
+	var b bytes.Buffer
+	m := multipart.NewWriter(&b)
+	catMust(t, m.WriteField("csrf", session.token))
+	f, e := m.CreateFormFile("opml", "synthetic.opml")
+	catMust(t, e)
+	_, e = io.WriteString(f, `<opml><body><outline xmlUrl="https://example.invalid/feed"/></body></opml>`)
+	catMust(t, e)
+	catMust(t, m.Close())
+	req := protectedRequest("POST", "/opml/import", &b)
+	req.Header.Set("Content-Type", m.FormDataContentType())
+	req.AddCookie(session.cookie)
+	if w := request(h, req); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unbound import: %d", w.Code)
+	}
+	for _, path := range []string{"/", p, p + "/cover.jpg", "/healthz"} {
+		if w := request(h, protectedRequest("GET", path, nil)); w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("unbound catalogue read %s: %d", path, w.Code)
+		}
+	}
+	if w := request(h, postRequest("/opml/export", session, nil)); w.Code != http.StatusServiceUnavailable || w.Header().Get("Content-Disposition") != "" {
+		t.Fatal("unbound catalogue export not refused")
+	}
+	repairBytes(t, filepath.Join(pd, metaFilename), before)
+	repairBytes(t, filepath.Join(pd, indexFilename), index)
+	if len(app.scheduler.queue) != 0 {
+		t.Fatal("unbound mutation queued work")
+	}
+}
+
 func TestOPMLImportQueued(t *testing.T) {
-	app, _ := testApp(t)
+	app, _ := nativeManagementApp(t, nativeManagementFeed)
 	g := testGate(t, app)
 	session := sessionFor(t, g)
 	h := g.middleware(app.routes())
@@ -292,7 +381,7 @@ func TestOPMLImportQueued(t *testing.T) {
 	}
 }
 func TestExternalIdentity(t *testing.T) {
-	app, _ := testApp(t)
+	app, _ := nativeManagementApp(t, nativeManagementFeed)
 	g, err := managementGate(Config{ManagementMode: "external", AuthUser: "test", PublicOrigin: "https://podcairn.invalid", TrustedProxyIP: "127.0.0.1", ListenAddr: "127.0.0.1:8080"})
 	if err != nil {
 		t.Fatal(err)

@@ -13,25 +13,6 @@ import (
 
 var errSettings = errors.New("invalid archive settings")
 
-// Mutate only after acquiring the short podcast control lock, with exactly the
-// same durable generation and uncertainty rules for local and HTTP controls.
-func editLegacyMeta(dataDir, slug string, change func(*PodcastMeta) bool) error {
-	unlock, ok := tryLockPodcast(slug)
-	if !ok {
-		return errWriterBusy
-	}
-	defer unlock()
-	dir := PodcastDir(dataDir, slug)
-	m, err := LoadMeta(dir)
-	if err != nil || m.Generation == math.MaxUint64 {
-		return errLegacyState
-	}
-	if !change(m) {
-		return errSettings
-	}
-	m.Generation++
-	return SaveMeta(dir, m)
-}
 func rotateSource(m *PodcastMeta, locator string) bool {
 	if m.SourceGeneration == math.MaxUint64 || locator == m.FeedURL || !validNewLocator(locator) {
 		return false

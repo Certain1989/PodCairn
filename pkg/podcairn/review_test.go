@@ -309,28 +309,38 @@ func TestCredentialCrossFieldAndSlugRedaction(t *testing.T) {
 	if publicFolderName(m) != "podcast" {
 		t.Fatal("slug transformed private path component")
 	}
-	app, root := testApp(t)
-	seedPodcast(t, root, "test")
-	dir := PodcastDir(root, "test")
-	m.Title = "synthetic-path-token"
-	m.Author = "synthetic-query-token"
-	if err := SaveMeta(dir, m); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveIndex(dir, idx); err != nil {
-		t.Fatal(err)
-	}
-	g := testGate(t, app)
-	h := g.middleware(app.routes())
-	for _, path := range []string{"/", "/podcasts/" + publicID("test")} {
-		w := request(h, protectedRequest("GET", path, nil))
-		if w.Code != 200 || strings.Contains(w.Body.String(), "synthetic-path-token") || strings.Contains(w.Body.String(), "synthetic-query-token") {
-			t.Fatal("view leaks")
-		}
-	}
-	w := request(h, postRequest("/opml/export", sessionFor(t, g), nil))
-	if w.Code != 200 || strings.Contains(w.Body.String(), "synthetic-path-token") || strings.Contains(w.Body.String(), "synthetic-query-token") {
-		t.Fatal("export label leaks")
+	const feed = `<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>synthetic-path-token</title><itunes:author>synthetic-query-token</itunes:author><item><guid>synthetic-guid</guid><title>synthetic-query-token</title><enclosure url="https://media.invalid/one.mp3" type="audio/mpeg"/></item><item><guid>another-id</guid><title>Other</title><enclosure url="https://media.invalid/synthetic-path-token/audio?key=synthetic-query-token" type="audio/mpeg"/></item></channel></rss>`
+	// Strict mode protects arbitrary path components as the former legacy
+	// classifier did. Descriptive mode deliberately permits ordinary path
+	// words, but recognizes explicit credential markers and query secrets.
+	for _, tc := range []struct {
+		name   string
+		strict bool
+		feed   string
+	}{
+		{"strict", true, feed},
+		{"descriptive", false, strings.Replace(feed, "/synthetic-path-token/audio", "/token/synthetic-path-token/audio", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, id := nativeManagementAppWithPrivacy(t, tc.feed, tc.strict)
+			meta, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+			catMust(t, e)
+			if meta.descriptiveMetadata == tc.strict {
+				t.Fatal("privacy mode not persisted")
+			}
+			g := testGate(t, app)
+			h := g.middleware(app.routes())
+			for _, path := range []string{"/", "/podcasts/" + publicID(id)} {
+				w := request(h, protectedRequest("GET", path, nil))
+				if w.Code != 200 || strings.Contains(w.Body.String(), "synthetic-path-token") || strings.Contains(w.Body.String(), "synthetic-query-token") {
+					t.Fatal("view leaks or unavailable", path, w.Code)
+				}
+			}
+			w := request(h, postRequest("/opml/export", sessionFor(t, g), nil))
+			if w.Code != 200 || strings.Contains(w.Body.String(), "synthetic-path-token") || strings.Contains(w.Body.String(), "synthetic-query-token") {
+				t.Fatal("export label leaks or unavailable", w.Code)
+			}
+		})
 	}
 }
 
@@ -369,17 +379,13 @@ func TestProvisionedBindingAndPortableAliases(t *testing.T) {
 			t.Fatal("alias group disposition incorrect")
 		}
 	}
-	if _, err := resolveArchive(a, publicID("Case")); !errors.Is(err, errOccupied) {
-		t.Fatal("ambiguous route accepted")
-	}
 }
 
 func TestSessionContextsAndExpiry(t *testing.T) {
-	app, root := testApp(t)
-	seedPodcast(t, root, "test")
+	app, id := nativeManagementApp(t, nativeManagementFeed)
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
-	path := "/podcasts/" + publicID("test") + "/pause"
+	path := "/podcasts/" + publicID(id) + "/pause"
 	w := request(h, protectedRequest("GET", "/add", nil))
 	cookies := w.Result().Cookies()
 	if w.Code != 200 || len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteStrictMode {
@@ -519,7 +525,7 @@ func TestHeadlessManagementUsesSameState(t *testing.T) {
 }
 
 func TestNearCapLegacyPressureAndAdmission(t *testing.T) {
-	app, root := testApp(t)
+	_, root := testApp(t)
 	seedPodcast(t, root, "test")
 	dir := PodcastDir(root, "test")
 	idx := &EpisodeIndex{}
@@ -543,6 +549,13 @@ func TestNearCapLegacyPressureAndAdmission(t *testing.T) {
 	if err != nil || !bytes.Equal(data, actual) {
 		t.Fatal("oversize changed original")
 	}
+	var feed strings.Builder
+	feed.WriteString(`<rss><channel><title>Archive</title>`)
+	for i := range 240 {
+		fmt.Fprintf(&feed, `<item><guid>synthetic-%d</guid><title>Recording</title><description>%s</description><enclosure url="https://example.invalid/%d.mp3" type="audio/mpeg"/></item>`, i, strings.Repeat("d", 32<<10), i)
+	}
+	feed.WriteString(`</channel></rss>`)
+	app, id := nativeManagementApp(t, feed.String())
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	if w := request(h, protectedRequest("GET", "/healthz", nil)); w.Code != 200 {
@@ -551,7 +564,7 @@ func TestNearCapLegacyPressureAndAdmission(t *testing.T) {
 	// Hold one real near-limit page admission while other authenticated routes
 	// compete. Busy pages return promptly; static assets and control stay alive.
 	entered, release := make(chan struct{}), make(chan struct{})
-	busy := g.middleware(http.HandlerFunc(app.expensivePage(func(w http.ResponseWriter, r *http.Request) { close(entered); <-release; app.handleHome(w, r) })))
+	busy := g.middleware(http.HandlerFunc(app.expensivePage(func(w http.ResponseWriter, r *http.Request) { close(entered); <-release; app.catalogueHomePage(w, r) })))
 	done := make(chan int, 1)
 	go func() { done <- request(busy, protectedRequest("GET", "/", nil)).Code }()
 	<-entered
@@ -563,12 +576,12 @@ func TestNearCapLegacyPressureAndAdmission(t *testing.T) {
 			}
 		})
 	}
-	for _, path := range []string{"/healthz", "/static/style.css", "/podcasts/" + publicID("test") + "/cover.jpg"} {
+	for _, path := range []string{"/healthz", "/static/style.css", "/podcasts/" + publicID(id) + "/cover.jpg"} {
 		if w := request(h, protectedRequest("GET", path, nil)); w.Code != 200 {
 			t.Fatal("lightweight route blocked")
 		}
 	}
-	if w := request(h, postRequest("/podcasts/"+publicID("test")+"/pause", sessionFor(t, g), nil)); w.Code != 303 {
+	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/pause", sessionFor(t, g), nil)); w.Code != 303 {
 		t.Fatal("control blocked by page")
 	}
 	wg.Wait()
@@ -697,8 +710,7 @@ func TestExportPreallocationBound(t *testing.T) {
 	}
 }
 func TestNativeTLSSessionAndForm(t *testing.T) {
-	app, root := testApp(t)
-	seedPodcast(t, root, "test")
+	app, id := nativeManagementApp(t, nativeManagementFeed)
 	g := testGate(t, app)
 	g.proxy = netip.Addr{}
 	srv := httptest.NewTLSServer(g.middleware(app.routes()))
@@ -723,7 +735,7 @@ func TestNativeTLSSessionAndForm(t *testing.T) {
 		t.Fatal("native token missing")
 	}
 	values := url.Values{"csrf": {token}}
-	post, _ := http.NewRequest("POST", srv.URL+"/podcasts/"+publicID("test")+"/pause", strings.NewReader(values.Encode()))
+	post, _ := http.NewRequest("POST", srv.URL+"/podcasts/"+publicID(id)+"/pause", strings.NewReader(values.Encode()))
 	post.Host = g.host
 	post.SetBasicAuth("test", "synthetic-password-long")
 	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")

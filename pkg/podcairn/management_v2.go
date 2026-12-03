@@ -154,8 +154,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 	return s, e
 }
 func (app *App) catalogueHomePage(w http.ResponseWriter, r *http.Request) {
-	if app.Roots == nil {
-		http.NotFound(w, r)
+	if !app.requireBoundCatalogue(w) {
 		return
 	}
 	app.catalogueHome(w, r)
@@ -262,8 +261,7 @@ func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
 	app.render(w, r, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views, Retired: retired, Next: next, FirstPage: first, NextURL: labelURL("/subscriptions/after/"+next, label), Labels: options, Label: label})
 }
 func (app *App) catalogueDetailPage(w http.ResponseWriter, r *http.Request) {
-	if app.Roots == nil {
-		http.NotFound(w, r)
+	if !app.requireBoundCatalogue(w) {
 		return
 	}
 	app.catalogueDetail(w, r)

@@ -33,7 +33,7 @@ func TestSplitRefreshRedactionSurvivesRestart(t *testing.T) {
 		_, _ = fmt.Fprint(w, response.Load().(string))
 	}))
 	defer srv.Close()
-	app, root := testApp(t)
+	_, root := testApp(t)
 	dir := PodcastDir(root, "test")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -67,8 +67,6 @@ func TestSplitRefreshRedactionSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := testGate(t, app)
-	h := g.middleware(app.routes())
 	for pass := range 2 {
 		// Reacquire the actual writer lock and use the new root anchor.
 		r, err := acquireLegacyRoot(root, false, binding)
@@ -77,23 +75,11 @@ func TestSplitRefreshRedactionSurvivesRestart(t *testing.T) {
 		}
 		func() {
 			defer r.Close()
-			app.DataDir = r.anchor()
-			for _, path := range []string{"/", "/podcasts/" + publicID("test")} {
-				w := request(h, protectedRequest("GET", path, nil))
-				if w.Code != 200 || strings.Contains(w.Body.String(), token) {
-					t.Fatalf("view leaks after restart %d: %d", pass, w.Code)
-				}
-			}
-			w := request(h, postRequest("/opml/export", sessionFor(t, g), nil))
-			if w.Code != 200 || strings.Contains(w.Body.String(), token) {
-				t.Fatal("export label leaks")
-			}
-			meta, ep, err := pendingSnapshot(app.DataDir, "test")
+			meta, ep, err := pendingSnapshot(r.anchor(), "test")
 			if err != nil || ep == nil || podcastLabel(meta) != "Podcast" || episodeLabel(meta, ep) != "Episode" {
 				t.Fatal("pending labels not guarded", err)
 			}
 		}()
-		app.DataDir = root
 		if pass == 0 {
 			// The next successful feed no longer includes the new artwork
 			// locator. Even a successful refresh cannot prove old context.
@@ -180,6 +166,20 @@ func TestCatalogueRefreshRedactionSurvivesRestart(t *testing.T) {
 		catMust(t, e)
 		defer reopened.Close()
 		catalogueCount(t, reopened.catalogue, "episodes", wantEpisodes)
+		app := &App{Roots: reopened, Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
+		app.scheduler = newScheduler(ctx, app)
+		g := testGate(t, app)
+		h := g.middleware(app.routes())
+		for _, path := range []string{"/", "/podcasts/" + publicID(id)} {
+			w := request(h, protectedRequest("GET", path, nil))
+			if w.Code != 200 || strings.Contains(w.Body.String(), token) || strings.Contains(w.Body.String(), newArt) {
+				t.Fatal("native view leaks after restart", path, w.Code)
+			}
+		}
+		w := request(h, postRequest("/opml/export", sessionFor(t, g), nil))
+		if w.Code != 200 || strings.Contains(w.Body.String(), token) || strings.Contains(w.Body.String(), newArt) {
+			t.Fatal("native export leaks after restart", w.Code)
+		}
 	}
 	checkOffline(0)
 	r, err = acquireArchiveRoots(ctx, config, media, false)

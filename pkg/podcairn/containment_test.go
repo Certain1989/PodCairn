@@ -360,7 +360,7 @@ func TestParallelResourceReservations(t *testing.T) {
 	}
 }
 func TestAuthBoundedBurst(t *testing.T) {
-	app, _ := testApp(t)
+	app, _ := nativeManagementApp(t, nativeManagementFeed)
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	for i := 0; i < 20; i++ {
