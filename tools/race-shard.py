@@ -29,6 +29,9 @@ COST = {
     "TestCompanionMissingRepairCloneReconciliation": 30,
     "TestLargeSubtitleTranscriptsNative": 100,
     "TestLargeHTMLTranscriptNative": 55,
+    "TestArchiveVerificationCoverageAndOutcomes": 40,
+    "TestHTMLProjectionCancellation": 10,
+    "TestCompanionAssetsNative": 30,
     "TestLargeEncodedJSONTranscriptNative": 40,
     "TestArtworkIntentRecovery": 300,
     # The 33 kill boundaries took 326s in native race CI. Independent

@@ -20,6 +20,9 @@ func publisherNoteText(ctx context.Context, b []byte) (string, error) {
 }
 
 func publisherPlainText(ctx context.Context, b []byte, limit, tokenLimit int) (string, error) {
+	if e := ctx.Err(); e != nil {
+		return "", e
+	}
 	if len(b) > limit || !utf8.Valid(b) {
 		return "", errMediaHeld
 	}
@@ -164,6 +167,9 @@ func validTranscriptSegment(p *passthroughMetadata, s transcriptSegment, previou
 // Only emit inert, balanced markup. All other attributes, active elements,
 // remote embeds, and unqualified links stay in the private original.
 func publisherNoteHTML(p *passthroughMetadata, b []byte) (string, error) {
+	if e := p.ctx.Err(); e != nil {
+		return "", e
+	}
 	if len(b) > maxMediaNoteBytes || !utf8.Valid(b) {
 		return "", errMediaHeld
 	}

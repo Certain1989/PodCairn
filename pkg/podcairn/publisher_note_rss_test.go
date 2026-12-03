@@ -11,7 +11,7 @@ import (
 
 func TestRSSPublisherNoteRolesAndFormatting(t *testing.T) {
 	ctx := context.Background()
-	rich := `<p>Publisher <strong>formatted</strong> notes and <a href="https://public.example/article">a reference</a>.</p><ul><li>First point</li><li>Second point</li></ul><script>hidden secret</script><img src="https://tracking.example/pixel"/><a href="https://public.example/account?token=secret">unsafe link</a>`
+	rich := `<p>Publisher <strong>formatted</strong> notes and <a href="https://public.example/article">a reference</a>.</p><ul><li>First point</li><li>Second point</li></ul><script>hidden secret</script><span hidden>Hidden marker A<b>Hidden child</b></span><div style="display:none">Hidden marker B</div><x:span xmlns:x="urn:synthetic">Hidden marker C</x:span><img src="https://tracking.example/pixel"/><a href="https://public.example/account?token=secret">unsafe link</a>`
 	r, _ := companionPendingFixture(t, `<description>Same publisher text</description><itunes:summary xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">Same publisher text</itunes:summary><content:encoded xmlns:content="http://purl.org/rss/1.0/modules/content/"><![CDATA[`+rich+`]]></content:encoded>`)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
@@ -43,7 +43,7 @@ func TestRSSPublisherNoteRolesAndFormatting(t *testing.T) {
 			t.Fatalf("safe formatting missing: %q", item.Encoded)
 		}
 	}
-	for _, bad := range []string{"hidden secret", "tracking.example", "token=secret", "<script", "<img"} {
+	for _, bad := range []string{"hidden secret", "Hidden marker", "Hidden child", "tracking.example", "token=secret", "<script", "<img"} {
 		if strings.Contains(item.Encoded, bad) {
 			t.Fatal("unsafe output")
 		}

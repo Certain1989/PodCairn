@@ -945,6 +945,9 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 	}
 	w.Header().Set("Content-Type", m)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// Match file-backed delivery: the validator identifies the qualified
+	// representation, not the private original or another grant's projection.
+	w.Header().Set("ETag", `"`+catalogueDigest(b)+`"`)
 	sw := &rssStreamWriter{ResponseWriter: w, controller: http.NewResponseController(w), ctx: ctx}
 	if sw.deadline() != nil {
 		return

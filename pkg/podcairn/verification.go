@@ -341,8 +341,10 @@ func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string
 	defer func() {
 		switch {
 		case errors.Is(err, context.Canceled):
+			report.Status = "cancelled"
 			report.Coverage = "cancelled"
 		case err != nil:
+			report.Status = "incomplete"
 			report.Coverage = "incomplete"
 		case report.Status == "partial":
 			report.Coverage = "partial"
@@ -352,6 +354,9 @@ func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string
 	}()
 	ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
 	defer cancel()
+	if err = ctx.Err(); err != nil {
+		return report, err
+	}
 	if r.catalogue.version >= 5 {
 		return verifyArchiveMaterial(ctx, r, podcast, episode)
 	}

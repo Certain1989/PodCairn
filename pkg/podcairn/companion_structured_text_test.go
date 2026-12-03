@@ -292,3 +292,53 @@ func TestTranscriptTokenWindowParity(t *testing.T) {
 		})
 	}
 }
+
+// Cancellation must be respected even when the small-text parser can take
+// its no-markup fast path. For large encoded HTML, cancellation after output
+// starts must terminate and join the private projection worker.
+func TestHTMLProjectionCancellation(t *testing.T) {
+	meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, body := range []string{"ordinary plain text", "<p>ordinary markup</p>"} {
+		if out, e := publisherPlainText(ctx, []byte(body), 1024, 1024); out != "" || !errors.Is(e, context.Canceled) {
+			t.Fatal("cancelled plaintext projection", e)
+		}
+		if out, e := publisherNoteHTML(&passthroughMetadata{ctx: ctx, meta: &meta}, []byte(body)); out != "" || !errors.Is(e, context.Canceled) {
+			t.Fatal("cancelled rich projection", e)
+		}
+	}
+	body := strings.Repeat("<p>Ordinary synthetic transcript.</p>", 10000)
+	for _, encoding := range []string{"utf-8", "utf-16le"} {
+		t.Run(encoding, func(t *testing.T) {
+			raw := []byte(body)
+			if encoding != "utf-8" {
+				raw = encodedTranscriptFixture(t, body, "UTF-16LE")
+			}
+			path := filepath.Join(t.TempDir(), "original")
+			catMust(t, os.WriteFile(path, raw, 0600))
+			f, e := os.Open(path)
+			catMust(t, e)
+			defer f.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			dst := &cancelProjectionWriter{cancel: cancel}
+			v := companionFilePresentation{f: &intentFile{file: f, size: int64(len(raw))}, typ: "text/html", encoding: encoding, meta: meta}
+			if e = projectLargeHTML(ctx, v, dst); !errors.Is(e, context.Canceled) || dst.written == 0 {
+				t.Fatal("large projection did not cancel after writing", e, dst.written)
+			}
+			repairBytes(t, path, raw)
+		})
+	}
+}
+
+type cancelProjectionWriter struct {
+	cancel  context.CancelFunc
+	written int
+}
+
+func (w *cancelProjectionWriter) Write(b []byte) (int, error) {
+	w.written += len(b)
+	w.cancel()
+	return len(b), nil
+}

@@ -171,6 +171,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 	if len(links) != 4 {
 		t.Fatalf("asset references=%d: %s", len(links), body)
 	}
+	var htmlPath string
 	for _, link := range links {
 		u, e := url.Parse(link)
 		catMust(t, e)
@@ -208,6 +209,18 @@ func TestCompanionAssetsNative(t *testing.T) {
 				t.Fatal("transcript changed")
 			}
 		case "text/plain; charset=utf-8":
+			htmlPath = u.Path
+			etag := h.Get("ETag")
+			if etag != `"`+catalogueDigest(b)+`"` {
+				t.Fatal("small HTML projection digest")
+			}
+			code, hdr, part := g.exchange(t, "GET", u.Path, cred, http.Header{"Range": {"bytes=10-40"}}, nil)
+			if code != 206 || hdr.Get("ETag") != etag || !bytes.Equal(part, b[10:41]) {
+				t.Fatal("small HTML projection range", code)
+			}
+			if code, _, empty := g.exchange(t, "GET", u.Path, cred, http.Header{"If-None-Match": {etag}}, nil); code != 304 || len(empty) != 0 {
+				t.Fatal("small HTML conditional request", code)
+			}
 			if bytes.Count(b, []byte("Ordinary transcript paragraph.")) != 2000 || bytes.Contains(b, []byte("hidden script")) || bytes.Contains(b, []byte("Hidden marker")) || bytes.Contains(b, []byte("Hidden child")) || bytes.Contains(b, []byte("Non-content title")) || bytes.Contains(b, []byte("<p>")) {
 				t.Fatal("HTML transcript lost or exposed unsafe markup")
 			}
@@ -218,6 +231,32 @@ func TestCompanionAssetsNative(t *testing.T) {
 	}
 	urlGrant := issueURLGrant(t, g, testPodcastID, "")
 	assertURLFeedResources(t, g, testPodcastID, cred, urlGrant, 5)
+	if htmlPath == "" {
+		t.Fatal("small HTML asset missing")
+	}
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var original []byte
+		var hash string
+		if e := q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=?`, filepath.Base(htmlPath)).Scan(&original, &hash); e != nil {
+			return e
+		}
+		if !bytes.Equal(original, htmlTranscript) || hash != catalogueDigest(htmlTranscript) {
+			t.Fatal("small HTML original changed")
+		}
+		return nil
+	}))
+	g.action(t, path, "revoke", cred.user, 303)
+	if code, _, _ := g.exchange(t, "GET", htmlPath, cred, nil, nil); code != 401 {
+		t.Fatal("revoked Basic grant admitted small HTML", code)
+	}
+	urlPath := rssURLPath(urlGrant, testPodcastID, "/asset/"+filepath.Base(htmlPath))
+	if code, _, _ := fetchURLResource(t, g, urlPath, nil); code != 200 {
+		t.Fatal("independent URL grant lost small HTML", code)
+	}
+	g.action(t, path, "revoke", urlGrant.id, 303)
+	if code, _, _ := fetchURLResource(t, g, urlPath, nil); code != 401 {
+		t.Fatal("revoked URL grant admitted small HTML", code)
+	}
 	for loc := range seen {
 		if strings.Contains(loc, "example.org/article") {
 			t.Fatal("description link crawled")

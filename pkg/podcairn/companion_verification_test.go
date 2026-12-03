@@ -72,11 +72,24 @@ func TestCompanionVerificationAndRecovery(t *testing.T) {
 	if code != 404 {
 		t.Fatal("damaged asset served", code)
 	}
+	v, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, j.id)
+	catMust(t, e)
+	mediaPath := filepath.Join(anchorDir(r.media), v.folder, v.name)
+	repairBytes(t, mediaPath, raw)
+	catMust(t, os.Remove(mediaPath))
+	report, e = verifyPodcast(ctx, r, testPodcastID, "")
+	catMust(t, e)
+	if report.Status != "degraded" || report.Coverage != "complete" || report.AudioOutcomes["missing"] != 1 || report.CompanionOutcomes["mismatch"] != 1 || report.Observed != 1 || report.CompanionsObserved != 1 {
+		t.Fatalf("mixed defect report: %+v", report)
+	}
+	repairAbsent(t, mediaPath)
+	// Restore only the disposable fixture, never as part of verification.
+	catMust(t, os.WriteFile(mediaPath, raw, 0640))
 	change(original)
 	report, e = verifyPodcast(ctx, r, testPodcastID, "")
 	catMust(t, e)
 	a = status()
-	if report.CompanionsDamaged != 0 || a.CompanionVerified != 1 || a.CompanionIncomplete != 0 {
+	if report.Status != "complete" || report.Coverage != "complete" || report.AudioOutcomes["verified"] != 1 || report.CompanionOutcomes["verified"] != 1 || report.CompanionsDamaged != 0 || a.CompanionVerified != 1 || a.CompanionIncomplete != 0 {
 		t.Fatal(report, a)
 	}
 	var retained string
