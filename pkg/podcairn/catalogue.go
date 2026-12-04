@@ -213,7 +213,13 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 // or an explicit native logical restore. Creation is exclusive.
 // An interrupted creation leaves a pending/invalid database for reconciliation.
 func initCatalogue(ctx context.Context, dir *os.File, archiveID string, permissions archivePermissions) (*catalogue, error) {
-	if !permissions.valid() || !validRootBinding(archiveID) || !catalogueJournalSafe(dir) {
+	return initCatalogueVersion(ctx, dir, archiveID, permissions, catalogueVersion)
+}
+
+// Restore reconstructs the admitted source schema first, before any forward
+// transition. No version or DDL supplied by a bundle is executable authority.
+func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, permissions archivePermissions, version int) (*catalogue, error) {
+	if !supportedCatalogueVersion(version) || !permissions.valid() || !validRootBinding(archiveID) || !catalogueJournalSafe(dir) {
 		return nil, errCatalogue
 	}
 	if !ownedPrivateDir(dir) {
@@ -238,7 +244,7 @@ func initCatalogue(ctx context.Context, dir *os.File, archiveID string, permissi
 	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err == nil {
-		err = applyCatalogueSchema(ctx, tx.ExecContext, catalogueVersion)
+		err = applyCatalogueSchema(ctx, tx.ExecContext, version)
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state,permission_profile,owner_uid,owner_gid) VALUES(1,?,'pending',?,?,?)", archiveID, permissions.profile, permissions.uid, permissions.gid)
 		}

@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-// Keep the v1 backup representation. Only an individual entry or a bounded
+// Only an individual entry or a bounded
 // header field is decoded at once; the entries array has no lifetime cap.
 type manifestDecoder struct {
 	d     *json.Decoder
@@ -194,7 +194,7 @@ func readBackupManifest(ctx context.Context, d *os.File) (m backupManifest, dige
 			return errCatalogue
 		}
 	})
-	if e != nil || m.Version != 1 || m.Kind != "v2" || !validRootBinding(m.ArchiveID) || !filepath.IsAbs(m.ConfigRoot) || filepath.Clean(m.ConfigRoot) != m.ConfigRoot || len(m.Trees) != 2 {
+	if e != nil || m.Version != backupBundleVersion || m.Kind != "v2" || !validRootBinding(m.ArchiveID) || !filepath.IsAbs(m.ConfigRoot) || filepath.Clean(m.ConfigRoot) != m.ConfigRoot || len(m.Trees) != 2 {
 		return m, "", errCatalogue
 	}
 	if _, e = r.token(); e != io.EOF {

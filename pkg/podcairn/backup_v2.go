@@ -19,6 +19,7 @@ import (
 	"strings"
 )
 
+const backupBundleVersion = 2
 const backupManifestName = "manifest.json"
 const logicalExportName = "catalogue.jsonl"
 const restoreMarker = ".restore-pending"
@@ -430,7 +431,7 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	if !emptyDir(d) {
 		return errOccupied
 	}
-	m := backupManifest{Version: 1, Kind: "v2", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
+	m := backupManifest{Version: backupBundleVersion, Kind: "v2", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
 	defer m.close()
 	if _, e = readArchiveConfig(r, cfg); e != nil {
 		return e
@@ -695,7 +696,7 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		}
 		header, he := bufio.NewReaderSize(f, 4096).ReadSlice('\n')
 		var rec logicalRecord
-		if he != nil || strictLegacyJSON(header, &rec) != nil || rec.Kind != "header" || !supportedCatalogueVersion(rec.Version) {
+		if he != nil || strictLegacyJSON(header, &rec) != nil || validateLogicalHeader(ctx, rec) != nil {
 			f.Close()
 			return errCatalogue
 		}
@@ -703,7 +704,7 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			f.Close()
 			return e
 		}
-		r.catalogue, e = initCatalogue(ctx, r.config, id, r.permissions)
+		r.catalogue, e = initCatalogueVersion(ctx, r.config, id, r.permissions, rec.SchemaVersion)
 		if e != nil {
 			f.Close()
 			return e
@@ -739,6 +740,12 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	verifiedSize, e := verifyLogicalEvidence(ctx, d, m.LogicalSHA256)
 	if e != nil || verifiedSize != logicalBytes {
 		return errCatalogue
+	}
+
+	// Only after proving exact source reconstruction may a registered forward
+	// transition run, under the same retained locks as normal startup.
+	if e = upgradeLockedCatalogue(ctx, r); e != nil {
+		return e
 	}
 
 	// Physical identities cannot survive a copied restore. Keep all original

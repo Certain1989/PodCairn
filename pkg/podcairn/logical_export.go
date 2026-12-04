@@ -12,10 +12,12 @@ import (
 	"strings"
 )
 
-// Versioned streaming JSON records. Column order comes from the verified
-// schema, never SQL from the input. INTEGER is lossless and BLOB is base64.
-// Keep the canonical table order stable for logical backup/restore and
-// preservation proofs. Version admission is checked at the archive boundary.
+// The portable encoding has its own version, independent of the source
+// schema and outer bundle. The schema identity selects executable-owned DDL
+// and column order, never SQL supplied by a backup. INTEGER is lossless and
+// BLOB is base64. Future schema transitions can retain this encoding.
+const logicalFormatVersion = 1
+
 func catalogueLogicalTables() []string {
 	return []string{
 		"archive",
@@ -82,14 +84,26 @@ func catalogueLogicalTables() []string {
 }
 
 type logicalRecord struct {
-	Kind    string            `json:"kind"`
-	Version int               `json:"version,omitempty"`
-	Schema  string            `json:"schema,omitempty"`
-	Table   string            `json:"table,omitempty"`
-	Values  []json.RawMessage `json:"values,omitempty"`
-	Count   int64             `json:"count,omitempty"`
+	Kind          string            `json:"kind"`
+	Version       int               `json:"version,omitempty"`
+	SchemaVersion int               `json:"schema_version,omitempty"`
+	Schema        string            `json:"schema,omitempty"`
+	Table         string            `json:"table,omitempty"`
+	Values        []json.RawMessage `json:"values,omitempty"`
+	Count         int64             `json:"count,omitempty"`
 }
 type logicalColumn struct{ name, typ string }
+
+func validateLogicalHeader(ctx context.Context, header logicalRecord) error {
+	if header.Kind != "header" || header.Version != logicalFormatVersion || !supportedCatalogueVersion(header.SchemaVersion) || header.Table != "" || len(header.Values) != 0 || header.Count != 0 {
+		return errCatalogue
+	}
+	want, e := expectedSchemaDigest(ctx, header.SchemaVersion)
+	if e != nil || want != header.Schema {
+		return errCatalogue
+	}
+	return nil
+}
 
 func logicalColumns(ctx context.Context, q catalogueQuery, table string) ([]logicalColumn, error) {
 	rows, e := q.QueryContext(ctx, "PRAGMA table_info("+table+")")
@@ -129,7 +143,11 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 	}
 	logicalTables := catalogueLogicalTables()
 	enc := json.NewEncoder(w)
-	if e = enc.Encode(logicalRecord{Kind: "header", Version: version, Schema: schema}); e != nil {
+	header := logicalRecord{Kind: "header", Version: logicalFormatVersion, SchemaVersion: version, Schema: schema}
+	if e = validateLogicalHeader(ctx, header); e != nil {
+		return e
+	}
+	if e = enc.Encode(header); e != nil {
 		return e
 	}
 	count, e := exportLogicalRows(ctx, conn, w, logicalTables)
@@ -223,14 +241,10 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 		return rec, nil
 	}
 	header, e := read()
-	if e != nil || header.Kind != "header" || header.Version != c.version {
+	if e != nil || header.SchemaVersion != c.version || validateLogicalHeader(ctx, header) != nil {
 		return errCatalogue
 	}
 	logicalTables := catalogueLogicalTables()
-	schema, e := expectedSchemaDigest(ctx, c.version)
-	if e != nil || schema != header.Schema {
-		return errCatalogue
-	}
 	return c.writeValidated(ctx, func(tx *sql.Tx) error {
 		var pageSize, pages int64
 		if e := tx.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); e != nil || pageSize <= 0 || maxDatabaseBytes < pageSize {
@@ -263,13 +277,16 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 			if e != nil {
 				return e
 			}
+			if rec.Version != 0 || rec.SchemaVersion != 0 || rec.Schema != "" {
+				return errCatalogue
+			}
 			if rec.Kind == "end" {
-				if rec.Count != count || s.Scan() || s.Err() != nil {
+				if rec.Count != count || rec.Table != "" || len(rec.Values) != 0 || s.Scan() || s.Err() != nil {
 					return errCatalogue
 				}
 				break
 			}
-			if rec.Kind != "row" || count == math.MaxInt64 || ctx.Err() != nil {
+			if rec.Kind != "row" || rec.Count != 0 || count == math.MaxInt64 || ctx.Err() != nil {
 				return errCatalogue
 			}
 			count++

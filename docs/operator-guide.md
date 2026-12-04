@@ -618,8 +618,14 @@ for the latter. A requeue is not a promise of acquisition success.
 
 With the writer stopped, use `podcairn backup /backup` into an empty private
 external directory. It contains both trees, a content/alias manifest, and
-`catalogue.jsonl` (versioned schema-bound JSON header, typed row records and
-end count; integers lossless, BLOBs base64). Keep this entire bundle private.
+`catalogue.jsonl` (portable encoding version 1, separate source schema version
+and exact schema fingerprint, typed row records and end count; integers
+lossless, BLOBs base64). The first supported bundle manifest is version 2,
+kind `v2`, and the first supported source schema is v19. These three identities
+are independent. Earlier provisional bundles and unknown/newer versions are
+not supported. Restore reconstructs the verified source schema using embedded
+DDL before any supported forward transition; no backup-supplied SQL runs.
+Keep this entire bundle private.
 `podcairn restore /backup` targets distinct empty config/media mounts and
 preflights the manifest, logical export, full SQLite integrity and reference
 files before copying. Inventory and manifest records are traversed incrementally;
