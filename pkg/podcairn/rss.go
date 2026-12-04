@@ -192,10 +192,9 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		return
 	}
 	feed := len(p) == 4 && p[3] == "feed.xml"
-	cover := len(p) == 4 && p[3] == "cover.jpg"
 	media := len(p) == 5 && p[3] == "media" && rssID(p[4])
 	asset := len(p) == 5 && p[3] == "asset" && len(p[4]) == 64 && strings.Trim(p[4], "0123456789abcdef") == ""
-	if !feed && !cover && !media && !asset {
+	if !feed && !media && !asset {
 		http.NotFound(w, r)
 		return
 	}
@@ -262,13 +261,7 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		serveCompanion(ctx, d, w, r, p[2], p[4], cred.base(d.origin, p[2]), unlock, func() bool { return d.authorize(w, ctx, p[2], cred) })
 		return
 	}
-	var item rssFile
-	var e error
-	if cover {
-		item, e = d.cover(ctx, p[2])
-	} else {
-		item, e = d.episode(ctx, p[2], p[4])
-	}
+	item, e := d.episode(ctx, p[2], p[4])
 	var f *intentFile
 	if e == nil {
 		f, e = d.open(ctx, item)
@@ -438,30 +431,6 @@ func (d *rssDelivery) episode(ctx context.Context, podcast, id string) (rssFile,
 	f.mime = rssMIME(format)
 	f.tag = tag
 	return f, nil
-}
-func (d *rssDelivery) cover(ctx context.Context, podcast string, classified ...*PodcastMeta) (rssFile, error) {
-	var f rssFile
-	f.mime = "image/jpeg"
-	e := d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
-		var meta PodcastMeta
-		if len(classified) == 1 {
-			meta = *classified[0]
-		} else {
-			var e error
-			meta, e = catalogueMeta(ctx, c, podcast)
-			if e != nil {
-				return e
-			}
-			if e := classifyCatalogue(ctx, c, podcast, &meta); e != nil {
-				return e
-			}
-		}
-		if meta.MetadataContextRestricted {
-			return sql.ErrNoRows
-		}
-		return c.QueryRowContext(ctx, `SELECT p.folder_name,n.exact_name,a.sha256,a.size FROM podcasts p JOIN path_claims n ON n.podcast_id=p.podcast_id AND n.reason='sidecar' JOIN artwork_evidence a ON a.podcast_id=n.podcast_id AND a.claim_key=n.claim_key WHERE p.podcast_id=? AND n.exact_name=? AND `+rssScopeSQL+` AND NOT EXISTS(SELECT 1 FROM artwork_intents i WHERE i.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=n.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key))`, podcast, coverFilename).Scan(&f.folder, &f.name, &f.hash, &f.size)
-	})
-	return f, e
 }
 func (d *rssDelivery) open(ctx context.Context, item rssFile) (*intentFile, error) {
 	if e := checkFolderName(ctx, d.roots.media, item.folder); e != nil {
@@ -821,50 +790,18 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 		http.Error(w, "archive artwork qualification incomplete", 503)
 		return
 	}
-	if knownRoles {
-		if roles["rss"] != "" {
-			doc.Channel.Image = &rssImage{URL: roles["rss"], Title: title, Link: base + "/feed.xml"}
-		}
-		if roles["itunes"] != "" {
-			doc.Channel.ITunesImage = &rssAssetImage{Href: roles["itunes"]}
-		}
-	} else {
-		cover, coverErr := d.cover(ctx, podcast, &meta)
-		if coverErr != nil && !errors.Is(coverErr, sql.ErrNoRows) {
-			http.Error(w, "archive feed unavailable", 503)
-			return
-		}
-		coverUnique := false
-		if coverErr == nil {
-			n, e := snap.stemCount(ctx, claimStem(cover.name))
-			if e != nil {
-				http.Error(w, "archive feed unavailable", 503)
-				return
-			}
-			coverUnique = n == 1
-		}
-		if coverUnique {
-			f, e := rssOpenAt(dir, cover, d.roots.permissions.fileMode(false))
-			if errors.Is(e, errInspectionUncertain) {
-				http.Error(w, "archive feed unavailable", 503)
-				return
-			}
-			if e == nil {
-				e = d.verify(ctx, f, cover.hash)
-				f.close()
-				if e == nil {
-					doc.Channel.Image = &rssImage{URL: base + "/cover.jpg", Title: title, Link: base + "/feed.xml"}
-				} else if !errors.Is(e, errRSSDigestMismatch) {
-					http.Error(w, "archive feed verification incomplete", 503)
-					return
-				}
-			}
-		}
+	// Only explicitly observed roles can name show artwork. The management
+	// JPEG sidecar has no publisher-role provenance and is not an RSS resource.
+	if roles["rss"] != "" {
+		doc.Channel.Image = &rssImage{URL: roles["rss"], Title: title, Link: base + "/feed.xml"}
+	}
+	if roles["itunes"] != "" {
+		doc.Channel.ITunesImage = &rssAssetImage{Href: roles["itunes"]}
 	}
 	var showState companionRSSState
 	e = visitCompanionRSSRefs(ctx, d.roots.catalogue, podcast, []string{""}, func(page []companionRSSRow) error {
 		for _, row := range page {
-			if row.ref.kind != "notes" && (row.ref.kind != "artwork" || knownRoles) {
+			if row.ref.kind != "notes" {
 				continue
 			}
 			if e := d.emitCompanionRSS(ctx, podcast, base, "", row.ref, &showState, &meta, companionContext, func(a companionRSSRef, p companionProof) error {
@@ -882,9 +819,6 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 					default:
 						doc.Channel.Description = p.excerpt
 					}
-				}
-				if a.kind == "artwork" && doc.Channel.Image == nil {
-					doc.Channel.Image = &rssImage{URL: base + "/asset/" + a.id, Title: title, Link: base + "/feed.xml"}
 				}
 				return nil
 			}); e != nil {

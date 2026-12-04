@@ -159,7 +159,7 @@ func assertMediaProtectionOutputsHeld(t *testing.T, r *archiveRoots, cred rssTes
 	catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
 		return c.QueryRowContext(ctx, `SELECT episode_id FROM episodes WHERE podcast_id=? AND phase='archived' ORDER BY ordinal LIMIT 1`, testPodcastID).Scan(&archived)
 	}))
-	for _, path := range []string{base + "/feed.xml", base + "/media/" + archived, base + "/cover.jpg"} {
+	for _, path := range []string{base + "/feed.xml", base + "/media/" + archived, base + "/asset/" + strings.Repeat("a", 64)} {
 		code, _, b := g.exchange(t, "GET", path, cred, nil, nil)
 		if code != status || bytes.Contains(b, []byte(protectionSentinel)) {
 			t.Fatal("incomplete context admitted", code)

@@ -1602,8 +1602,8 @@ credential rotation; private URL resource addresses necessarily change. Feeds
 include eligible archived history. Explicitly observed standard RSS and iTunes
 show-cover roles are delivered separately when their current retained originals
 qualify. Identical originals can share one asset identity. Absent or unqualified
-roles are omitted; legacy archives without role evidence can advertise a local
-cover without inventing an iTunes declaration. Physical namespace scans use bounded pages
+roles are omitted, including when role evidence is unavailable. The management
+JPEG sidecar is not an RSS resource. Physical namespace scans use bounded pages
 without a fixed lifetime directory-entry limit. The upstream input-window
 limits do not limit the accumulated history. XML is assembled in bounded
 episode batches and companion-reference pages, with no separate lifetime companion-reference

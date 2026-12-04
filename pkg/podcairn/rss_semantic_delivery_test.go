@@ -372,7 +372,7 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 		fetch := func(link, typ string, expected []byte) []byte {
 			t.Helper()
 			suffix, ok := strings.CutPrefix(link, base)
-			if !ok || (!strings.HasPrefix(suffix, "/asset/") && !strings.HasPrefix(suffix, "/media/") && suffix != "/cover.jpg") || paths[suffix] {
+			if !ok || (!strings.HasPrefix(suffix, "/asset/") && !strings.HasPrefix(suffix, "/media/")) || paths[suffix] {
 				t.Fatalf("wrong or duplicated local resource role: type=%s local=%t duplicate=%t empty=%t", typ, ok, paths[suffix], link == "")
 			}
 			paths[suffix] = true
