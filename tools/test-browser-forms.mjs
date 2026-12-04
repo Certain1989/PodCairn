@@ -232,6 +232,15 @@ try {
     if (result.fileFont) assert.equal(result.fileFont, family, `${label}: file selector font differs`);
     assert.equal(result.icon, '/static/favicon.svg');
     assert(!result.overflow, `${label}: horizontal overflow ${JSON.stringify({viewport:result.viewport,offenders:result.offenders,innerOverflow:result.innerOverflow,textOverflow:result.textOverflow})}`);
+    assert(await evaluate(`(() => {
+      const button = document.querySelector('form[action="/opml/export"] button');
+      const warning = document.getElementById(button.getAttribute('aria-describedby'));
+      if (!warning || button.hasAttribute('data-tooltip') || button.hasAttribute('title')) return false;
+      const box = warning.getBoundingClientRect();
+      return warning.textContent.includes('private subscription URLs') &&
+        getComputedStyle(warning).visibility === 'visible' && box.width > 0 && box.height > 0 &&
+        box.left >= 0 && box.right <= innerWidth && warning.scrollWidth <= warning.clientWidth + 1;
+    })()`), `${label}: sensitive export warning must remain visible and within the viewport`);
     await capture(label);
   }
   if (mode === 'theme') {

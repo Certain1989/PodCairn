@@ -184,6 +184,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .header-tools { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; min-width: 0; max-width: 100%; }
 .header-tools form { margin: 0; min-width: 0; max-width: 100%; }
 .header-tools button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+/* Keep the sensitive export warning in normal flow, not an overflowing tooltip. */
+.export-form { display: grid; gap: .25rem; }
+.export-form small { max-width: 18rem; color: var(--muted-foreground); overflow-wrap: anywhere; }
 .theme-form { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
 .theme-form select { width: auto; margin: 0; }
 nav[data-topnav] { position: static; box-shadow: none; border: 0; background: var(--card); gap: .3rem; padding: 0 .75rem .45rem; }
