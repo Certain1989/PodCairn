@@ -32,7 +32,7 @@ func TestCompanionAcquisitionCloneReconciliation(t *testing.T) {
 			r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 			config, e := os.Readlink(anchorDir(r.config))
 			catMust(t, e)
-			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 			catMust(t, writeArchiveConfig(r, cfg, true))
 			e = runCompanionBoundary(t, r, func(s string) error {
 				if s == step {

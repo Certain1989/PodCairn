@@ -282,7 +282,7 @@ func TestCompanionRefreshUnsolicited304(t *testing.T) {
 func TestCompanionVersionRestartRestore(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))

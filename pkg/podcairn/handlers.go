@@ -17,21 +17,20 @@ import (
 )
 
 type App struct {
-	rss             *rssDelivery
-	Roots           *archiveRoots
-	DataDir         string
-	Client          HTTPClient
-	Tmpl            map[string]*template.Template
-	DownloadWorkers int
-	Heartbeat       *PollHeartbeat
-	scheduler       *archiveScheduler
-	backup          *snapshotScheduler
-	directory       *directoryLookup
-	coverSlots      chan struct{}
-	pageBusy        atomic.Bool
-	filterPreviews  filterPreviewStore
-	activity        acquisitionActivity
-	bulk            bulkSessions
+	rss            *rssDelivery
+	Roots          *archiveRoots
+	DataDir        string
+	Client         HTTPClient
+	Tmpl           map[string]*template.Template
+	Heartbeat      *PollHeartbeat
+	scheduler      *archiveScheduler
+	backup         *snapshotScheduler
+	directory      *directoryLookup
+	coverSlots     chan struct{}
+	pageBusy       atomic.Bool
+	filterPreviews filterPreviewStore
+	activity       acquisitionActivity
+	bulk           bulkSessions
 }
 type PodcastView struct {
 	Meta                              PodcastMeta

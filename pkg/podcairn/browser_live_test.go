@@ -40,7 +40,7 @@ func TestRealBrowserForms(t *testing.T) {
 	deletionFolder, e := catalogueFolder(appCtx, roots.catalogue, deletionID)
 	catMust(t, e)
 	deletionPath := "/podcasts/" + publicID(deletionID)
-	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2, coverSlots: make(chan struct{}, 2)}
+	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(appCtx, app)
 	g := testGate(t, app)
 	routes := app.routes()

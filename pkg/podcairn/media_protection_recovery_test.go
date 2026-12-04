@@ -30,7 +30,7 @@ func protectionRecoveryFixture(t *testing.T, repair bool) (*archiveRoots, Config
 	t.Helper()
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.createMediaDirectory("Example"))

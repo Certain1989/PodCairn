@@ -20,7 +20,7 @@ func browserDocumentApp(t *testing.T) *App {
 	seedCatalogue(t, roots.catalogue)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2, coverSlots: make(chan struct{}, 2)}
+	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	return app
 }

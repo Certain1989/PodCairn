@@ -148,7 +148,7 @@ func (g *rssTestGateway) feed(t *testing.T, id string, cred rssTestCredential, c
 func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	fixtures := []struct {
 		name, mime, format string
@@ -214,7 +214,7 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	}
 	sctx, cancel := context.WithCancel(ctx)
 	client := &checkedClient{ctx: sctx, http: &http.Client{Transport: transport, CheckRedirect: checkedRedirect}}
-	app := &App{Roots: r, DataDir: media, Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 1}
+	app := &App{Roots: r, DataDir: media, Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 	s := newScheduler(sctx, app)
 	app.scheduler = s
 	finished := make(chan struct{})

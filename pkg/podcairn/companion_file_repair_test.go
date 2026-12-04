@@ -29,7 +29,7 @@ func companionRepairFixtureBody(t *testing.T, original []byte) (Config, string, 
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	catMust(t, runCompanionBoundaryBody(t, r, original, nil))
 	var asset string

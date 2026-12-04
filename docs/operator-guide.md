@@ -174,7 +174,6 @@ without any management listener.
 | `DISK_RESERVE_PERCENT` | Deployment-only; default 5, integer 0–99 |
 | `POLL_INTERVAL` | `60m`, minimum `1m` |
 | `VERIFY_INTERVAL` | `off`; optional interval of at least `24h` |
-| `DOWNLOAD_WORKERS` | Legacy configuration field; accepted range 1–2, default 2. Does not change native scheduler concurrency. |
 | `LOG_FORMAT` | `text` or `json` |
 
 ### Optional public directory lookup
@@ -697,7 +696,10 @@ external directory. It contains both trees, a content/alias manifest, and
 and exact schema fingerprint, typed row records and end count; integers
 lossless, BLOBs base64). The first supported bundle manifest is version 2,
 kind `v2`, and the first supported source schema is v19. These three identities
-are independent. Earlier provisional bundles and unknown/newer versions are
+are independent. The separately versioned saved deployment configuration is
+version 2; the former ineffective `DOWNLOAD_WORKERS` environment variable
+is refused. Acquisition scheduling is native.
+Earlier provisional bundles and unknown/newer versions are
 not supported. Restore reconstructs the verified source schema using embedded
 DDL before any supported forward transition; no backup-supplied SQL runs.
 Future releases must retain each admitted source schema and its complete table
@@ -1284,7 +1286,7 @@ with different bytes nor arbitrary paths/URLs are permitted.
 
 For catalogue BLOBs the backup database must match its unique manifest entry,
 archive binding and retained original digest. The candidate size comes from
-the verified backup because legacy BLOB claims have no separate original
+the verified backup because inline BLOB claims have no separate original
 length column. Preview bytes are private and bounded by the BLOB limit;
 restoration, verification, repair history and token consumption commit in one
 SQLite transaction. Copied restores invalidate pending BLOB approval tokens.

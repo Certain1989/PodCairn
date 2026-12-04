@@ -221,7 +221,7 @@ func TestRSSURLCredentialLifecycle(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(previousLog) })
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	nativeIngestFixture(t, r, media, 1)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)

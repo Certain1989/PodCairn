@@ -28,11 +28,10 @@ func TestExplicitDeploymentOverridesAreTransientAndFailClosed(t *testing.T) {
 	changed.PollInterval = 3 * time.Minute
 	changed.VerifyInterval = 24 * time.Hour
 	changed.LogFormat = "json"
-	changed.DownloadWorkers = 1
-	changed.deploymentOverrides = map[string]bool{"PUBLIC_ORIGIN": true, "TRUSTED_PROXY_HOST": true, "POLL_INTERVAL": true, "VERIFY_INTERVAL": true, "LOG_FORMAT": true, "DOWNLOAD_WORKERS": true}
+	changed.deploymentOverrides = map[string]bool{"PUBLIC_ORIGIN": true, "TRUSTED_PROXY_HOST": true, "POLL_INTERVAL": true, "VERIFY_INTERVAL": true, "LOG_FORMAT": true}
 	r, saved, e := openStartupArchive(ctx, changed, false, false)
 	catMust(t, e)
-	if r.id != id || saved.PublicOrigin != changed.PublicOrigin || saved.TrustedProxyHost != changed.TrustedProxyHost || saved.TrustedProxyIP != "" || saved.PollInterval != 3*time.Minute || saved.VerifyInterval != 24*time.Hour || saved.LogFormat != "json" || saved.DownloadWorkers != 1 {
+	if r.id != id || saved.PublicOrigin != changed.PublicOrigin || saved.TrustedProxyHost != changed.TrustedProxyHost || saved.TrustedProxyIP != "" || saved.PollInterval != 3*time.Minute || saved.VerifyInterval != 24*time.Hour || saved.LogFormat != "json" {
 		t.Fatal("explicit overrides not applied")
 	}
 	catalogueCount(t, r.catalogue, "episodes", 1)
@@ -53,7 +52,7 @@ func TestExplicitDeploymentOverridesAreTransientAndFailClosed(t *testing.T) {
 	fallback.deploymentOverrides = nil
 	r, saved, e = openStartupArchive(ctx, fallback, false, false)
 	catMust(t, e)
-	if saved.PublicOrigin != cfg.PublicOrigin || saved.TrustedProxyIP != cfg.TrustedProxyIP || saved.TrustedProxyHost != cfg.TrustedProxyHost || saved.PollInterval != cfg.PollInterval || saved.VerifyInterval != cfg.VerifyInterval || saved.LogFormat != cfg.LogFormat || saved.DownloadWorkers != cfg.DownloadWorkers {
+	if saved.PublicOrigin != cfg.PublicOrigin || saved.TrustedProxyIP != cfg.TrustedProxyIP || saved.TrustedProxyHost != cfg.TrustedProxyHost || saved.PollInterval != cfg.PollInterval || saved.VerifyInterval != cfg.VerifyInterval || saved.LogFormat != cfg.LogFormat {
 		t.Fatal("omitted values did not restore explicit saved fallback")
 	}
 	catMust(t, r.Close())
@@ -248,5 +247,33 @@ func TestDeploymentOverlayRestoresSavedCredentialReference(t *testing.T) {
 		catMust(t, r.Close())
 		expectEnvironmentBasic(t, effective, envPasswordFixture, 200)
 		expectEnvironmentBasic(t, effective, envPasswordReplacement, 401)
+	}
+}
+
+func TestSupportedDeploymentConfigurationIdentity(t *testing.T) {
+	ctx := context.Background()
+	cfg := environmentBasicConfig(t)
+	r, _, e := openStartupArchive(ctx, cfg, false, true)
+	catMust(t, e)
+	id := r.id
+	catMust(t, r.Close())
+	path := filepath.Join(cfg.ConfigDir, archiveConfigName)
+	data, e := os.ReadFile(path)
+	catMust(t, e)
+	if bytes.Contains(data, []byte("download_workers")) {
+		t.Fatal("obsolete worker setting persisted")
+	}
+	var settings archiveConfigFile
+	catMust(t, strictLegacyJSON(data, &settings))
+	if settings.Version != archiveConfigVersion {
+		t.Fatal("wrong configuration identity")
+	}
+	settings.Version = 1
+	if _, e = checkedSettings(settings, cfg, id); e == nil {
+		t.Fatal("provisional configuration accepted")
+	}
+	old := bytes.Replace(data, []byte(`"version": 2`), []byte(`"version": 1, "download_workers": 1`), 1)
+	if bytes.Equal(old, data) || strictLegacyJSON(old, &settings) == nil {
+		t.Fatal("obsolete configuration field accepted")
 	}
 }

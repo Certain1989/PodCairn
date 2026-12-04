@@ -15,7 +15,7 @@ import (
 )
 
 func remapConfig(config, media, profile string) Config {
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour, MediaPermissionProfile: profile}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour, MediaPermissionProfile: profile}
 	if profile == "shared" {
 		cfg.MediaReaderGID = strconv.Itoa(os.Getegid())
 	}

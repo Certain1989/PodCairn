@@ -361,7 +361,7 @@ func TestIndependentShowArtworkRoles(t *testing.T) {
 	// credentials are newly granted and the original asset IDs stay stable.
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	wantA, wantB := strings.TrimPrefix(standard, g.server.URL), strings.TrimPrefix(itunes, g.server.URL)
 	g.server.Close()

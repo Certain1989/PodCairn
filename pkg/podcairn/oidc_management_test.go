@@ -183,7 +183,7 @@ func oidcConfig(t *testing.T, f *oidcFixture) Config {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "oidc-secret")
 	catMust(t, os.WriteFile(p, []byte(syntheticOIDCSecret+"\n"), 0600))
-	return Config{ManagementMode: "oidc", PublicOrigin: "https://podcairn.invalid", TrustedProxyIP: "127.0.0.1", ListenAddr: "127.0.0.1:8080", OIDCIssuer: f.issuer(), OIDCClientID: syntheticOIDCClient, OIDCClientSecretFile: p, OIDCAllowedSubject: "synthetic-subject", OIDCRequiredGroup: "archive-admins", OIDCProviderName: "Synthetic <provider>", PollInterval: time.Hour, DownloadWorkers: 1, LogFormat: "text"}
+	return Config{ManagementMode: "oidc", PublicOrigin: "https://podcairn.invalid", TrustedProxyIP: "127.0.0.1", ListenAddr: "127.0.0.1:8080", OIDCIssuer: f.issuer(), OIDCClientID: syntheticOIDCClient, OIDCClientSecretFile: p, OIDCAllowedSubject: "synthetic-subject", OIDCRequiredGroup: "archive-admins", OIDCProviderName: "Synthetic <provider>", PollInterval: time.Hour, LogFormat: "text"}
 }
 func oidcGate(t *testing.T, cfg Config, f *oidcFixture) *authGate {
 	t.Helper()

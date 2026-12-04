@@ -191,7 +191,7 @@ func TestRSSCaptionDeclarationFidelity(t *testing.T) {
 	// publisher roles and stable asset identity while revoking credentials.
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	g.server.Close()
 	g.delivery.stopAndWait()

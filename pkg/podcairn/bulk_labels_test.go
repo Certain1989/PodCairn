@@ -174,7 +174,7 @@ func TestAdminLabelsBackupAndBounds(t *testing.T) {
 	r, config, media := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	// Real constraints: use one transaction to populate the complete allowed set.

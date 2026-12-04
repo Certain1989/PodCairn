@@ -25,7 +25,7 @@ func testApp(t *testing.T) (*App, string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	app := &App{DataDir: dir, Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2, coverSlots: make(chan struct{}, 2)}
+	app := &App{DataDir: dir, Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	return app, dir
 }
@@ -47,7 +47,7 @@ func nativeManagementAppWithPrivacy(t *testing.T, feed string, strict bool) (*Ap
 	})
 	id, e := createCatalogueSubscriptionWithPrivacy(ctx, r, client, "https://example.invalid/feed?token=synthetic-secret", strict)
 	catMust(t, e)
-	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2, coverSlots: make(chan struct{}, 2)}
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	return app, id
 }

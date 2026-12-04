@@ -15,7 +15,6 @@ type Config struct {
 	Port, LogFormat                                          string
 	ConfigDir, MediaDir                                      string
 	PollInterval, VerifyInterval                             time.Duration
-	DownloadWorkers                                          int
 	ManagementMode, ListenAddr, PublicOrigin                 string
 	AuthUser, AuthHashFile, TrustedProxyIP, TrustedProxyHost string
 	TLSCertFile, TLSKeyFile                                  string
@@ -54,7 +53,6 @@ func LoadConfig() Config {
 		Port:                   cmp.Or(os.Getenv("PORT"), "8080"),
 		PollInterval:           60 * time.Minute,
 		LogFormat:              cmp.Or(os.Getenv("LOG_FORMAT"), "text"),
-		DownloadWorkers:        2,
 		ManagementMode:         cmp.Or(os.Getenv("MANAGEMENT_MODE"), "basic"),
 		PublicOrigin:           os.Getenv("PUBLIC_ORIGIN"),
 		AuthUser:               os.Getenv("AUTH_USER"),
@@ -73,10 +71,10 @@ func LoadConfig() Config {
 	}
 
 	cfg.deploymentOverrides = make(map[string]bool)
-	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "AUTH_HASH_FILE", "AUTH_PASSWORD", "TRUSTED_PROXY_IP", "TRUSTED_PROXY_HOST", "TLS_CERT_FILE", "TLS_KEY_FILE", "LISTEN_ADDR", "PORT", "POLL_INTERVAL", "VERIFY_INTERVAL", "DOWNLOAD_WORKERS", "LOG_FORMAT", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"} {
+	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "AUTH_HASH_FILE", "AUTH_PASSWORD", "TRUSTED_PROXY_IP", "TRUSTED_PROXY_HOST", "TLS_CERT_FILE", "TLS_KEY_FILE", "LISTEN_ADDR", "PORT", "POLL_INTERVAL", "VERIFY_INTERVAL", "LOG_FORMAT", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"} {
 		_, cfg.deploymentOverrides[key] = os.LookupEnv(key)
 	}
-	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "LISTEN_ADDR", "PORT", "POLL_INTERVAL", "VERIFY_INTERVAL", "DOWNLOAD_WORKERS", "LOG_FORMAT", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"} {
+	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "LISTEN_ADDR", "PORT", "POLL_INTERVAL", "VERIFY_INTERVAL", "LOG_FORMAT", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"} {
 		if cfg.deploymentOverrides[key] && os.Getenv(key) == "" {
 			fmt.Fprintf(os.Stderr, "empty %s\n", key)
 			os.Exit(1)
@@ -108,8 +106,9 @@ func LoadConfig() Config {
 			os.Exit(1)
 		}
 	}
-	if s := os.Getenv("DOWNLOAD_WORKERS"); s != "" {
-		cfg.DownloadWorkers = parseInt("DOWNLOAD_WORKERS", s)
+	if _, present := os.LookupEnv("DOWNLOAD_WORKERS"); present {
+		fmt.Fprintln(os.Stderr, "DOWNLOAD_WORKERS is retired; acquisition scheduling is native")
+		os.Exit(1)
 	}
 	if os.Getenv("HTTP_TIMEOUT") != "" {
 		fmt.Fprintln(os.Stderr, "HTTP_TIMEOUT is retired; use fixed purpose-specific deadlines")
@@ -126,19 +125,6 @@ func parseDuration(name, s string) time.Duration {
 		os.Exit(1)
 	}
 	return d
-}
-
-func parseInt(name, s string) int {
-	v, err := strconv.Atoi(s)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "invalid %s\n", name)
-		os.Exit(1)
-	}
-	if v < 1 {
-		fmt.Fprintf(os.Stderr, "invalid %s\n", name)
-		os.Exit(1)
-	}
-	return v
 }
 
 // InitLogger sets up slog with the configured format.

@@ -10,13 +10,13 @@ import (
 )
 
 const archiveConfigName = "config.json"
+const archiveConfigVersion = 2
 
 type archiveConfigFile struct {
 	Version          int    `json:"version"`
 	ArchiveID        string `json:"archive_id"`
 	PollInterval     string `json:"poll_interval"`
 	VerifyInterval   string `json:"verify_interval,omitempty"`
-	DownloadWorkers  int    `json:"download_workers"`
 	LogFormat        string `json:"log_format"`
 	ManagementMode   string `json:"management_mode"`
 	ListenAddr       string `json:"listen_addr"`
@@ -34,14 +34,14 @@ func settingsFile(cfg Config, id string) archiveConfigFile {
 	if cfg.VerifyInterval != 0 {
 		verify = cfg.VerifyInterval.String()
 	}
-	return archiveConfigFile{VerifyInterval: verify, Version: 1, ArchiveID: id, PollInterval: cfg.PollInterval.String(), DownloadWorkers: cfg.DownloadWorkers, LogFormat: cfg.LogFormat, ManagementMode: cfg.ManagementMode, ListenAddr: cfg.ListenAddr, PublicOrigin: cfg.PublicOrigin, AuthUser: cfg.AuthUser, AuthHashFile: cfg.AuthHashFile, TrustedProxyIP: cfg.TrustedProxyIP, TrustedProxyHost: cfg.TrustedProxyHost, TLSCertFile: cfg.TLSCertFile, TLSKeyFile: cfg.TLSKeyFile}
+	return archiveConfigFile{VerifyInterval: verify, Version: archiveConfigVersion, ArchiveID: id, PollInterval: cfg.PollInterval.String(), LogFormat: cfg.LogFormat, ManagementMode: cfg.ManagementMode, ListenAddr: cfg.ListenAddr, PublicOrigin: cfg.PublicOrigin, AuthUser: cfg.AuthUser, AuthHashFile: cfg.AuthHashFile, TrustedProxyIP: cfg.TrustedProxyIP, TrustedProxyHost: cfg.TrustedProxyHost, TLSCertFile: cfg.TLSCertFile, TLSKeyFile: cfg.TLSKeyFile}
 }
 func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error) {
-	if s.Version != 1 || s.ArchiveID != id || !validRootBinding(id) {
+	if s.Version != archiveConfigVersion || s.ArchiveID != id || !validRootBinding(id) {
 		return cfg, errManagementConfig
 	}
 	d, e := time.ParseDuration(s.PollInterval)
-	if e != nil || d < time.Minute || s.DownloadWorkers < 1 || s.DownloadWorkers > 2 || s.LogFormat != "text" && s.LogFormat != "json" {
+	if e != nil || d < time.Minute || s.LogFormat != "text" && s.LogFormat != "json" {
 		return cfg, errManagementConfig
 	}
 	cfg.PollInterval = d
@@ -53,7 +53,6 @@ func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error)
 		}
 		cfg.VerifyInterval = interval
 	}
-	cfg.DownloadWorkers = s.DownloadWorkers
 	cfg.LogFormat = s.LogFormat
 	cfg.ManagementMode = s.ManagementMode
 	cfg.ListenAddr = s.ListenAddr
@@ -165,9 +164,6 @@ func effectiveDeploymentSettings(s archiveConfigFile, cfg Config, id string) (Co
 			s.VerifyInterval = cfg.VerifyInterval.String()
 		}
 	}
-	if o["DOWNLOAD_WORKERS"] {
-		s.DownloadWorkers = cfg.DownloadWorkers
-	}
 	if o["LOG_FORMAT"] {
 		s.LogFormat = cfg.LogFormat
 	}
@@ -206,7 +202,7 @@ func writeArchiveConfig(r *archiveRoots, cfg Config, initial bool) error {
 // Restoration may remap the saved file references without persisting the
 // effective deployment configuration used for validation.
 func writeArchiveSettings(r *archiveRoots, s archiveConfigFile, initial bool) error {
-	if s.Version != 1 || s.ArchiveID != r.id || !validRootBinding(r.id) {
+	if s.Version != archiveConfigVersion || s.ArchiveID != r.id || !validRootBinding(r.id) {
 		return errManagementConfig
 	}
 	raw, e := json.MarshalIndent(s, "", "  ")

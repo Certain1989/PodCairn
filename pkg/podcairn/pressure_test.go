@@ -378,7 +378,7 @@ func TestSchedulerSIGTERMDuringMedia(t *testing.T) {
 			}
 		}))
 		defer srv.Close()
-		app := &App{Roots: r, DataDir: anchorDir(r.media), Client: fixtureCheckedClient(ctx, srv), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2}
+		app := &App{Roots: r, DataDir: anchorDir(r.media), Client: fixtureCheckedClient(ctx, srv), Heartbeat: NewPollHeartbeat()}
 		app.scheduler = newScheduler(ctx, app)
 		app.scheduler.run(time.Hour)
 		if ctx.Err() == nil {
