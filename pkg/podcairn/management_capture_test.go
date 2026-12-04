@@ -88,8 +88,10 @@ func TestPagedMetadataCaptureScopes(t *testing.T) {
 				return
 			}
 			catMust(t, read(func(*sql.Conn) error { return ctx.Err() }))
-			if pages < 4 || podcastLabel(&m) != "Podcast" {
-				t.Fatal("late evidence not reflected in safe title")
+			// The initial metadata and first 64 locators share one read;
+			// more than two pages of evidence must still yield twice.
+			if pages != 3 || podcastLabel(&m) != "Podcast" {
+				t.Fatalf("late evidence not reflected in safe title or wrong read count: %d", pages)
 			}
 			if m.metadataClassified == tc.malformed {
 				t.Fatal("incomplete evidence classification mismatch")

@@ -56,6 +56,7 @@ func (s *managementCapture) metadata(ctx context.Context, id string) (PodcastMet
 func capturePagedMetadata(ctx context.Context, id string, read metadataPageReader, validate func(PodcastMeta) error) (m PodcastMeta, result error) {
 	var allowed bool
 	var compact bool
+	var page []nativeLocatorEvidence
 	result = read(func(q *sql.Conn) error {
 		var e error
 		m, e = catalogueMeta(ctx, q, id)
@@ -72,7 +73,14 @@ func capturePagedMetadata(ctx context.Context, id string, read metadataPageReade
 			return e
 		}
 
-		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=?)`, id).Scan(&compact)
+		if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_overflow WHERE podcast_id=?)`, id).Scan(&compact); e != nil {
+			return e
+		}
+		// The initial metadata and first bounded evidence page share one
+		// checked connection and epoch. Process evidence outside admission;
+		// subsequent pages still yield to other catalogue work.
+		page, e = nativeEvidencePage(ctx, q, id, "", compact, 64)
+		return e
 	})
 	if result != nil || !allowed {
 		return m, result
@@ -90,14 +98,6 @@ func capturePagedMetadata(ctx context.Context, id string, read metadataPageReade
 	complete := add(m.FeedURL, false) && add(m.ImageURL, false)
 	cursor := ""
 	for complete {
-		var page []nativeLocatorEvidence
-		if e := read(func(q *sql.Conn) error {
-			var e error
-			page, e = nativeEvidencePage(ctx, q, id, cursor, compact, 64)
-			return e
-		}); e != nil {
-			return m, e
-		}
 		for _, item := range page {
 			if !add(item.value, item.guid) {
 				complete = false
@@ -105,8 +105,15 @@ func capturePagedMetadata(ctx context.Context, id string, read metadataPageReade
 			}
 			cursor = item.value
 		}
-		if len(page) < 64 {
+		if !complete || len(page) < 64 {
 			break
+		}
+		if e := read(func(q *sql.Conn) error {
+			var e error
+			page, e = nativeEvidencePage(ctx, q, id, cursor, compact, 64)
+			return e
+		}); e != nil {
+			return m, e
 		}
 	}
 	if b.err != nil {
