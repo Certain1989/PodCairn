@@ -82,7 +82,7 @@ func checkConstrainedRetention(t *testing.T, original string, raw []byte, name, 
 	defer func() { decoderExecutable = limited }()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
-	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	catMust(t, r.createMediaDirectory("Example"))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
 	item := sampleItem("synthetic-resource-control", "Recording", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/"+name)
 	item.Enclosure.Type = mime

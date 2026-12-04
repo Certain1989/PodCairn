@@ -148,7 +148,7 @@ func testPublicationVariants(t *testing.T, cases []publicationVariant) {
 			ctx := context.Background()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
-			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+			catMust(t, r.createMediaDirectory("Example"))
 			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
 			dir := t.TempDir()
 			input := filepath.Join(dir, tc.name)
@@ -359,7 +359,7 @@ func TestNativeFLACCueSheet(t *testing.T) {
 	ctx := context.Background()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
-	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	catMust(t, r.createMediaDirectory("Example"))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
 	item := sampleItem("cue", "Episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/audio.flac")
 	item.Enclosure.Type = "audio/flac"
@@ -417,7 +417,7 @@ func TestNativeHEAACPublication(t *testing.T) {
 			ctx := context.Background()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
-			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+			catMust(t, r.createMediaDirectory("Example"))
 			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
 			item := sampleItem(tc.name, "Synthetic AAC", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/audio.m4a")
 			item.Enclosure.Type = "audio/mp4"
@@ -487,7 +487,7 @@ func TestFLACChannelMaskQualification(t *testing.T) {
 			ctx := context.Background()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
-			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+			catMust(t, r.createMediaDirectory("Example"))
 			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
 			item := sampleItem("surround", "Synthetic surround", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/surround.flac")
 			item.Enclosure.Type = "audio/flac"
