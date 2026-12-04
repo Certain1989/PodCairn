@@ -626,39 +626,46 @@ func verifyCompanionFile(ctx context.Context, r *archiveRoots, v companionFileCl
 // bytes happen to occupy the names. A deletion in progress explicitly records
 // which files have already been removed, so it remains backup-portable.
 func verifyCompanionInventory(ctx context.Context, c *catalogue, inv treeInventory) error {
-
 	return c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,a.sha256,f.size,coalesce(d.phase,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id LEFT JOIN deletion_files d ON d.podcast_id=a.podcast_id AND d.exact_name='companion-'||a.asset_id||'.asset' ORDER BY a.asset_id`)
+		p, e := readArchivePermissions(ctx, q)
 		if e != nil {
 			return e
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var v companionFileClaim
-			var phase string
-			if e = rows.Scan(&v.podcast, &v.id, &v.hash, &v.size, &phase); e != nil {
-				return e
+		return verifyCompanionInventoryQuery(ctx, q, inv, p)
+	})
+}
+
+func verifyCompanionInventoryQuery(ctx context.Context, q catalogueQuery, inv treeInventory, p archivePermissions) error {
+	rows, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,a.sha256,f.size,coalesce(d.phase,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id LEFT JOIN deletion_files d ON d.podcast_id=a.podcast_id AND d.exact_name='companion-'||a.asset_id||'.asset' ORDER BY a.asset_id`)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v companionFileClaim
+		var phase string
+		if e = rows.Scan(&v.podcast, &v.id, &v.hash, &v.size, &phase); e != nil {
+			return e
+		}
+		path := archivePrivate + "/" + protectedFolder(v.podcast) + "/" + companionFilename(v.id)
+		entry, exists, e := inv.entry(ctx, path)
+		if e != nil {
+			return e
+		}
+		if phase == "removed" || phase == "unlinking" && !exists {
+			if exists {
+				return errCatalogue
 			}
-			p := archivePrivate + "/" + protectedFolder(v.podcast) + "/" + companionFilename(v.id)
-			entry, exists, e := inv.entry(ctx, p)
-			if e != nil {
-				return e
-			}
-			if phase == "removed" || phase == "unlinking" && !exists {
-				if exists {
-					return errCatalogue
-				}
-				continue
-			}
-			if !exists || entry.Kind != "file" || entry.Size != v.size || entry.SHA256 != v.hash || entry.Mode != privateFileMode || entry.UID != uint32(os.Geteuid()) || entry.GID != uint32(os.Getegid()) || entry.Links != 1 {
-				// A verified in-flight exact repair may still have the original
-				// damaged inode (or an absent final name). Preserve this state
-				// losslessly in backup; never change the expected baseline.
-				if !verifyCompanionRepairBackup(ctx, q, inv, v) {
-					return errCatalogue
-				}
+			continue
+		}
+		if !exists || entry.Kind != "file" || entry.Size != v.size || entry.SHA256 != v.hash || entry.Mode != privateFileMode || entry.UID != p.uid || entry.GID != p.gid || entry.Links != 1 {
+			// A verified in-flight exact repair may still have the original
+			// damaged inode (or an absent final name). Preserve this state
+			// losslessly in backup; never change the expected baseline.
+			if !verifyCompanionRepairBackup(ctx, q, inv, v, p) {
+				return errCatalogue
 			}
 		}
-		return rows.Err()
-	})
+	}
+	return rows.Err()
 }

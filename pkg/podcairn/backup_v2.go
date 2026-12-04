@@ -129,7 +129,11 @@ func mountPhysicalPath(id uint64, path string) (string, error) {
 	}
 	return "", errUnsafePath
 }
-func readBackup(ctx context.Context, d *os.File) (m backupManifest, result error) {
+func readBackup(ctx context.Context, d *os.File) (backupManifest, error) {
+	return readBackupMode(ctx, d, nil)
+}
+
+func readBackupMode(ctx context.Context, d *os.File, remap *restoreRemap) (m backupManifest, result error) {
 	m, digest, e := readBackupManifest(ctx, d)
 	if e != nil {
 		return m, e
@@ -139,17 +143,29 @@ func readBackup(ctx context.Context, d *os.File) (m backupManifest, result error
 			m.close()
 		}
 	}()
+	var transport inventoryMapping
+	if remap != nil {
+		remap.source, e = manifestSourcePermissions(m)
+		if e != nil {
+			return m, e
+		}
+		transport = remap.transport
+	}
 	for _, name := range []string{"config", "media"} {
 		child, e := openChildDir(d, name)
 		if e != nil {
 			return m, e
+		}
+		if remap != nil && !ownedPrivateDir(child) {
+			child.Close()
+			return m, errUnsafePath
 		}
 		got, e := inventoryTree(ctx, child)
 		child.Close()
 		if e != nil {
 			return m, e
 		}
-		same := samePortableInventory(ctx, m.Trees[name], got)
+		same := samePortableInventoryMapped(ctx, m.Trees[name], got, transport)
 		got.close()
 		if !same {
 			return m, errCatalogue
@@ -346,6 +362,10 @@ func readBackupSettings(d *os.File) (archiveConfigFile, error) {
 	return s, nil
 }
 func preflightBackupConfig(ctx context.Context, d *os.File, cfg Config, m backupManifest) (archiveConfigFile, int64, archivePermissions, error) {
+	return preflightBackupConfigMode(ctx, d, cfg, m, nil)
+}
+
+func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m backupManifest, remap *restoreRemap) (archiveConfigFile, int64, archivePermissions, error) {
 	var s archiveConfigFile
 	var permissions archivePermissions
 	n, e := verifyLogicalEvidence(ctx, d, m.LogicalSHA256)
@@ -380,9 +400,22 @@ func preflightBackupConfig(ctx context.Context, d *os.File, cfg Config, m backup
 	if e = validateCatalogueQuery(ctx, db, m.ArchiveID, false, true); e != nil {
 		return s, 0, permissions, e
 	}
-	permissions, e = readArchivePermissions(ctx, db)
-	if e != nil || permissions.checkRequested(cfg) != nil {
-		return s, 0, permissions, errUnsafePath
+	permissions, e = readArchivePermissionRecord(ctx, db)
+	if e != nil {
+		return s, 0, permissions, e
+	}
+	if remap == nil {
+		if permissions.checkRequested(cfg) != nil {
+			return s, 0, permissions, errUnsafePath
+		}
+	} else {
+		if permissions != remap.source {
+			return s, 0, permissions, errUnsafePath
+		}
+		if e = verifyCompanionInventoryQuery(ctx, db, m.Trees["media"], permissions); e != nil {
+			return s, 0, permissions, e
+		}
+		permissions = remap.target
 	}
 	h := sha256.New()
 	counter := &boundedCounter{limit: n}
@@ -414,6 +447,9 @@ func preflightBackupConfig(ctx context.Context, d *os.File, cfg Config, m backup
 		return s, 0, permissions, e
 	}
 	_, e = mapBackupSettings(s, cfg, m, root, true)
+	if e == nil && remap != nil {
+		e = remap.plan(ctx, db, m)
+	}
 	return s, n, permissions, e
 }
 
@@ -573,6 +609,22 @@ func restoreArchiveMode(ctx context.Context, cfg Config, dir string, requireMoun
 	return restoreArchiveWithFault(ctx, cfg, dir, requireMount, logical, nil)
 }
 func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requireMount, logical bool, fault acquisitionFault) error {
+	return restoreArchiveRemapMode(ctx, cfg, dir, requireMount, logical, false, fault)
+}
+
+func restoreArchiveRemapMode(ctx context.Context, cfg Config, dir string, requireMount, logical, remapping bool, fault acquisitionFault) error {
+	var remap *restoreRemap
+	if remapping {
+		if cfg.MediaPermissionProfile == "" {
+			return errManagementConfig
+		}
+		p, e := requestedArchivePermissions(cfg)
+		if e != nil {
+			return e
+		}
+		remap = &restoreRemap{target: p}
+		defer remap.close()
+	}
 	r, e := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
 	if e != nil {
 		return e
@@ -583,7 +635,7 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		return e
 	}
 	defer d.Close()
-	m, e := readBackup(ctx, d)
+	m, e := readBackupMode(ctx, d, remap)
 	if e != nil {
 		return e
 	}
@@ -591,7 +643,7 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	if !emptyDir(r.config) || !emptyDir(r.media) {
 		return errOccupied
 	}
-	settings, logicalBytes, permissions, e := preflightBackupConfig(ctx, d, cfg, m)
+	settings, logicalBytes, permissions, e := preflightBackupConfigMode(ctx, d, cfg, m, remap)
 	if e != nil {
 		return e
 	}
@@ -639,14 +691,27 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			return e
 		}
 		inv, e := inventoryTree(ctx, src)
-		if e == nil && !samePortableInventory(ctx, m.Trees[name], inv) {
+		want := m.Trees[name]
+		var transport, destination inventoryMapping
+		if remap != nil {
+			transport = remap.transport
+			want = remap.trees[name]
+			destination = func(v inventoryEntry) (inventoryEntry, error) {
+				mapped, ok, e := want.entry(ctx, v.Path)
+				if e != nil || !ok {
+					return v, errCatalogue
+				}
+				return mapped, nil
+			}
+		}
+		if e == nil && !samePortableInventoryMapped(ctx, m.Trees[name], inv, transport) {
 			e = errCatalogue
 		}
 		if logical && name == "config" {
 			inv = inv.without(catalogueName)
 		}
 		if e == nil {
-			e = copyInventoryTree(ctx, src, root, inv, map[string]bool{archiveLock: true, archivePrivate: true, archivePrivate + "/" + archiveLock: true})
+			e = copyInventoryTreeMapped(ctx, src, root, inv, map[string]bool{archiveLock: true, archivePrivate: true, archivePrivate + "/" + archiveLock: true}, destination)
 		}
 		inv.close()
 		src.Close()
@@ -660,7 +725,6 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		if name == "config" {
 			got = got.without(restoreMarker)
 		}
-		want := m.Trees[name]
 		if logical && name == "config" {
 			want = want.without(catalogueName)
 		}
@@ -721,17 +785,16 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			return e
 		}
 	}
-	if e = r.loadPermissions(ctx); e != nil {
-		return e
-	}
 	if e = r.catalogue.validate(ctx, false); e != nil {
 		return e
 	}
 	if e = r.catalogue.fullIntegrity(ctx); e != nil {
 		return e
 	}
-	if e = verifyCompanionInventory(ctx, r.catalogue, m.Trees["media"]); e != nil {
-		return e
+	if remap == nil {
+		if e = verifyCompanionInventory(ctx, r.catalogue, m.Trees["media"]); e != nil {
+			return e
+		}
 	}
 	h := sha256.New()
 	if e = exportLogical(ctx, r.catalogue, h); e != nil || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
@@ -742,6 +805,14 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		return errCatalogue
 	}
 
+	if remap != nil {
+		if e = remap.bindDestination(ctx, r); e != nil {
+			return e
+		}
+	}
+	if e = r.loadPermissions(ctx); e != nil {
+		return e
+	}
 	// Only after proving exact source reconstruction may a registered forward
 	// transition run, under the same retained locks as normal startup.
 	if e = upgradeLockedCatalogue(ctx, r); e != nil {

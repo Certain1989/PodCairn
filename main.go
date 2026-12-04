@@ -31,6 +31,8 @@ func main() {
 			offlineErr = podcairn.RestoreArchive(cfg, os.Args[2])
 		case len(os.Args) == 3 && os.Args[1] == "restore-logical":
 			offlineErr = podcairn.RestoreLogicalArchive(cfg, os.Args[2])
+		case len(os.Args) == 4 && (os.Args[1] == "restore" || os.Args[1] == "restore-logical") && os.Args[2] == "--remap":
+			offlineErr = podcairn.RestoreArchiveRemapped(cfg, os.Args[3], os.Args[1] == "restore-logical")
 		default:
 			offline = false
 		}

@@ -401,7 +401,7 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 
 // Validate the narrowly permitted prepublication topology in a backup's
 // original inventory. A copied, unverified journal is not proof of ownership.
-func verifyCompanionRepairBackup(ctx context.Context, q catalogueQuery, inv treeInventory, claim companionFileClaim) bool {
+func verifyCompanionRepairBackup(ctx context.Context, q catalogueQuery, inv treeInventory, claim companionFileClaim, p archivePermissions) bool {
 	var v companionFileRepair
 	v.companionFileClaim = claim
 	var restored bool
@@ -420,7 +420,7 @@ func verifyCompanionRepairBackup(ctx context.Context, q catalogueQuery, inv tree
 		return false
 	}
 	if exists {
-		if !proof.owns(&stage, v.stage) || stage.Kind != "file" || stage.Alias != "" || stage.Links != 1 || stage.Size < 0 || stage.Size > v.size || stage.Mode != privateFileMode || stage.UID != uint32(os.Geteuid()) || stage.GID != uint32(os.Getegid()) {
+		if !proof.owns(&stage, v.stage) || stage.Kind != "file" || stage.Alias != "" || stage.Links != 1 || stage.Size < 0 || stage.Size > v.size || stage.Mode != privateFileMode || stage.UID != p.uid || stage.GID != p.gid {
 			return false
 		}
 		if v.phase != "receiving" && !cloneExact(&stage, v.size, v.hash) {

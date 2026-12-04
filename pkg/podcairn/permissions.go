@@ -71,9 +71,19 @@ func (p archivePermissions) directory(f *os.File) bool {
 	return unix.Fstat(int(f.Fd()), &st) == nil && st.Mode&07777 == p.dirMode()
 }
 
-func readArchivePermissions(ctx context.Context, q catalogueQuery) (archivePermissions, error) {
+// Source descriptors in verified backup catalogues describe the original
+// deployment, not necessarily the effective identity of the restoring service.
+func readArchivePermissionRecord(ctx context.Context, q catalogueQuery) (archivePermissions, error) {
 	var p archivePermissions
 	e := q.QueryRowContext(ctx, `SELECT permission_profile,owner_uid,owner_gid FROM archive WHERE singleton=1`).Scan(&p.profile, &p.uid, &p.gid)
+	if e != nil || (p.profile != "private" && p.profile != "shared") || p.uid == ^uint32(0) || p.gid == ^uint32(0) {
+		return p, errUnsafePath
+	}
+	return p, nil
+}
+
+func readArchivePermissions(ctx context.Context, q catalogueQuery) (archivePermissions, error) {
+	p, e := readArchivePermissionRecord(ctx, q)
 	if e != nil || !p.valid() {
 		return p, errUnsafePath
 	}

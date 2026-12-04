@@ -59,9 +59,10 @@ filesystem sharing is unnecessary.
 The selected profile and numeric owner are bound in the catalogue at
 initialization, not mutable management settings. Omitted profile/group
 settings on restart use that binding; explicit conflicting settings fail.
-The writer never recursively chmods/chowns existing archive files. At present,
-restore requires the bound owner and profile and pre-provisioned empty roots
-with the correct modes. Changing owner/profile in place is not supported.
+The writer never recursively chmods/chowns existing archive files. Ordinary
+restore requires the bound owner and profile; explicit remapping during restore
+into separate empty roots is described below. Changing owner/profile in place
+is not supported.
 
 Configuration is persisted in private `/config/config.json`; set environment
 settings for explicit `init-archive` and `configure` operations. On normal
@@ -637,7 +638,7 @@ alias topology, then checks the restored catalogue and settings before clearing 
 backup and rebuilds the initial schema from its bounded JSONL export on empty
 clone mounts instead of copying the database file. It is not a salvage command
 for a damaged or incomplete bundle. In-flight intent identities remain held
-on either restore path; no automatic rebinding. References inside config are
+on either restore path; no automatic intent rebinding. References inside config are
 mapped to the verified copied private files; external files must be securely
 provisioned separately with the exact backed-up content. Both operations
 reserve disk space on the destination devices before writing, including
@@ -647,6 +648,38 @@ catalogue transaction or acquisition whose intent cannot be resolved stops
 the service; restart only to reopen and reconcile with the archive's writer
 locks held. Unknown staging files remain untouched
 and are reported as degraded health without exposing their names.
+
+### Restore to a different service identity or permission profile
+
+Use `podcairn restore --remap /backup` or `podcairn restore-logical --remap /backup`
+only for a deliberate new destination. Stop the destination writer and prepare
+separate empty config and media mounts for the new non-root service UID/GID.
+Explicitly select `MEDIA_PERMISSION_PROFILE=private` (both roots 0700) or
+`shared` (config 0700, media 0750); for shared specify `MEDIA_READER_GID`
+equal to the new service primary GID. Run the restore as that service, never
+as root. The command does not change ownership of existing files or mounts.
+
+Keep the original complete backup unchanged. Provision a separate private
+transport copy, owned by the new service UID/GID, preserving every relative
+path, byte, timestamp, file mode and in-tree hardlink relationship. The bundle
+root and its `config` and `media` directories must remain 0700. Do not edit the
+manifest or database, follow symlinks, or use a copy containing mixed original
+owners, ACLs or out-of-tree aliases. The trusted administrator may assign the
+new UID/GID to this disposable transport copy, not to the existing archive.
+External secrets still need separately provisioned exact content.
+
+The manifest and catalogue must agree on original ownership and profile; the
+transport copy must match their inventory after only the numeric owner mapping.
+New destination objects use the selected identity. If the binding changes,
+private files, protected originals, staging, recovery and in-flight hardlinks
+remain private; only exact qualified, owned published media and artwork are
+made readable by the shared reader group. Unknown or damaged bytes are retained
+privately. A symlink outside the private media namespace is refused when
+remapping to a shared profile rather than exposing its target text. Inspect
+recorded unresolved evidence before any further operation. Copied intent
+identities remain held and copied RSS grants require individual review, as in
+ordinary restore. Keep consumers disconnected until restore has completed and
+its private masks and read-only mounts are independently established.
 
 ## Operational monitoring
 
