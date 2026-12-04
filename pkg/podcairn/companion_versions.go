@@ -93,7 +93,7 @@ func retainCompanionVersion(ctx context.Context, tx *sql.Tx, a companionAsset, b
 	hash := catalogueDigest(body)
 	var id string
 	var previous []byte
-	e := tx.QueryRowContext(ctx, `SELECT asset_id,body FROM companion_assets a WHERE podcast_id=? AND episode_id IS ? AND kind=? AND mime=? AND language=? AND parent_id IS ? AND sha256=? AND state='retained' AND (kind!='chapters' OR effective=?)`+companionRepresentationMatch("a")+` ORDER BY asset_id LIMIT 1`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent), hash, effective, a.representation).Scan(&id, &previous)
+	e := tx.QueryRowContext(ctx, `SELECT asset_id,body FROM companion_assets a WHERE podcast_id=? AND episode_id IS ? AND kind=? AND mime=? AND language=? AND parent_id IS ? AND sha256=? AND state='retained' AND storage_kind='inline' AND (kind!='chapters' OR effective=?)`+companionRepresentationMatch("a")+` ORDER BY asset_id LIMIT 1`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent), hash, effective, a.representation).Scan(&id, &previous)
 	if e == nil && !bytes.Equal(body, previous) {
 		return "", errMediaHeld
 	}
@@ -105,7 +105,7 @@ func retainCompanionVersion(ctx context.Context, tx *sql.Tx, a companionAsset, b
 		if e != nil {
 			return "", e
 		}
-		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective) VALUES(?,?,?,?,?,?,?,?,?,?,'retained',?,?,?)`, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, body, hash, effective); e != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective,storage_kind) VALUES(?,?,?,?,?,?,?,?,?,?,'retained',?,?,?,'inline')`, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, body, hash, effective); e != nil {
 			return "", e
 		}
 		if a.representation != "" {
@@ -214,11 +214,11 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 		}
 		// A 304 acknowledges only a verified retained baseline, not a new body.
 		var body []byte
-		var hash string
-		if e = tx.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=? AND state='retained'`, a.current).Scan(&body, &hash); e != nil {
+		var hash, storage string
+		if e = tx.QueryRowContext(ctx, `SELECT body,sha256,storage_kind FROM companion_assets WHERE asset_id=? AND state='retained'`, a.current).Scan(&body, &hash, &storage); e != nil {
 			return e
 		}
-		if fileBacked && (hash != baseline.hash || len(body) != 0) || !fileBacked && catalogueDigest(body) != hash {
+		if fileBacked && (storage != "file" || hash != baseline.hash || body != nil) || !fileBacked && (storage != "inline" || catalogueDigest(body) != hash) {
 			return errAcquisitionHeld
 		}
 		if _, e = tx.ExecContext(ctx, `UPDATE companion_assets SET generation=? WHERE asset_id=? AND generation<?`, a.generation, a.current, a.generation); e != nil {
@@ -239,7 +239,7 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 	var previous string
 	for {
 		var body []byte
-		var hash string
+		var hash, storage string
 		e := r.catalogue.read(ctx, func(q *sql.Conn) error {
 
 			// Select metadata first to avoid sorting large image BLOBs.
@@ -256,12 +256,12 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 					return e
 				}
 			}
-			return q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND parent_id=? AND state='retained' AND `+companionIntegritySQL("a"), id, podcast, parent).Scan(&body, &hash)
+			return q.QueryRowContext(ctx, `SELECT body,sha256,storage_kind FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND parent_id=? AND state='retained' AND `+companionIntegritySQL("a"), id, podcast, parent).Scan(&body, &hash, &storage)
 		})
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return "", e
 		}
-		if e == nil && len(body) == 0 {
+		if e == nil && storage == "file" {
 			v, ce := companionClaim(ctx, r.catalogue, podcast, id)
 			if ce == nil {
 				d, ce := protectedDirectory(ctx, r, podcast, false)
@@ -285,7 +285,7 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 				return "", ce
 			}
 		}
-		if e == nil && catalogueDigest(body) == hash {
+		if e == nil && storage == "inline" && catalogueDigest(body) == hash {
 			if _, e = safeCoverBounded(body, maxCompanionBytes); e == nil {
 				return id, nil
 			} else if !errors.Is(e, errCover) {

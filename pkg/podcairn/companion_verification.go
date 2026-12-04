@@ -30,7 +30,7 @@ func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string
 	var hash string
 	var size int64
 	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT CASE WHEN length(body)<=? THEN body END,sha256,length(body) FROM companion_assets WHERE asset_id=? AND podcast_id=? AND state='retained'`, remaining, asset, podcast).Scan(&body, &hash, &size)
+		return q.QueryRowContext(ctx, `SELECT CASE WHEN length(body)<=? THEN body END,sha256,length(body) FROM companion_assets WHERE asset_id=? AND podcast_id=? AND state='retained' AND storage_kind='inline'`, remaining, asset, podcast).Scan(&body, &hash, &size)
 	})
 	if e != nil {
 		return "", 0, e
@@ -52,7 +52,7 @@ func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		// The WHERE clause also guards against an unexpected concurrent change
 		// between the copied BLOB and the result transaction.
-		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verifications(asset_id,baseline_sha256,observed_sha256,status,checked_at) SELECT asset_id,sha256,?,?,? FROM companion_assets WHERE asset_id=? AND podcast_id=? AND state='retained' AND sha256=? AND body=? ON CONFLICT(asset_id) DO UPDATE SET baseline_sha256=excluded.baseline_sha256,observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, observed, status, time.Now().UnixMilli(), asset, podcast, hash, body))
+		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verifications(asset_id,baseline_sha256,observed_sha256,status,checked_at) SELECT asset_id,sha256,?,?,? FROM companion_assets WHERE asset_id=? AND podcast_id=? AND state='retained' AND storage_kind='inline' AND sha256=? AND body=? ON CONFLICT(asset_id) DO UPDATE SET baseline_sha256=excluded.baseline_sha256,observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, observed, status, time.Now().UnixMilli(), asset, podcast, hash, body))
 	})
 	return status, size, e
 }

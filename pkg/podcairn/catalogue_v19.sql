@@ -545,18 +545,22 @@ CREATE TABLE companion_assets (
  retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
  state TEXT NOT NULL CHECK(state IN ('pending','retained','unavailable')),
  body BLOB, sha256 TEXT, effective TEXT,
+ storage_kind TEXT NOT NULL DEFAULT 'none' CHECK(storage_kind IN ('none','inline','file')),
+ file_asset_id TEXT GENERATED ALWAYS AS (CASE WHEN storage_kind='file' THEN asset_id END) VIRTUAL,
  -- Normalize nullable show scope and parent scope for foreign keys. A
  -- chapter image must reference a retained chapter in the same episode.
  role_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':'||kind||':'||coalesce(parent_id,'')) VIRTUAL,
  parent_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':chapters:') VIRTUAL,
  retained_state TEXT GENERATED ALWAYS AS ('retained') VIRTUAL,
+ UNIQUE(asset_id,storage_kind),
  UNIQUE(podcast_id,asset_id),
  UNIQUE(podcast_id,asset_id,role_scope,state),
  UNIQUE(podcast_id,asset_id,role_scope,mime,language,state),
  FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
  FOREIGN KEY(podcast_id,parent_id,parent_scope,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
  CHECK((kind='chapter-art')=(parent_id IS NOT NULL)),
- CHECK((state='retained' AND body IS NOT NULL AND length(body)<=10485760 AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*') OR (state!='retained' AND body IS NULL AND sha256 IS NULL))
+ FOREIGN KEY(file_asset_id) REFERENCES companion_files(asset_id) DEFERRABLE INITIALLY DEFERRED,
+ CHECK((state='retained' AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND ((storage_kind='inline' AND body IS NOT NULL AND length(body)<=10485760) OR (storage_kind='file' AND body IS NULL))) OR (state!='retained' AND storage_kind='none' AND body IS NULL AND sha256 IS NULL))
 ) STRICT;
 
 CREATE TABLE companion_verifications (
@@ -617,8 +621,10 @@ CREATE TABLE companion_versions (
 ) STRICT;
 
 CREATE TABLE companion_files (
- asset_id TEXT PRIMARY KEY REFERENCES companion_assets(asset_id) ON DELETE CASCADE,
- size INTEGER NOT NULL CHECK(size>10485760 AND size<=268435456)
+ asset_id TEXT PRIMARY KEY,
+ size INTEGER NOT NULL CHECK(size>10485760 AND size<=268435456),
+ storage_kind TEXT GENERATED ALWAYS AS ('file') VIRTUAL,
+ FOREIGN KEY(asset_id,storage_kind) REFERENCES companion_assets(asset_id,storage_kind) ON DELETE CASCADE
 ) STRICT;
 
 CREATE TABLE companion_file_intents (

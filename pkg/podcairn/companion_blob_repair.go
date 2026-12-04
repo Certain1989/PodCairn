@@ -51,7 +51,7 @@ func readCompanionRepairTarget(ctx context.Context, q catalogueQuery, podcast, a
 	var t companionRepairTarget
 	// Keep file-backed originals out of this operation, and refuse a deletion
 	// or a held archive. Never follow a locator or interpret the original.
-	e := q.QueryRowContext(ctx, `SELECT a.sha256,a.body,p.generation,p.source_generation FROM companion_assets a JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=a.podcast_id)`, asset, podcast).Scan(&t.hash, &t.body, &t.generation, &t.sourceGeneration)
+	e := q.QueryRowContext(ctx, `SELECT a.sha256,a.body,p.generation,p.source_generation FROM companion_assets a JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND p.held_reason IS NULL AND a.storage_kind='inline' AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=a.podcast_id)`, asset, podcast).Scan(&t.hash, &t.body, &t.generation, &t.sourceGeneration)
 	if e != nil || !validCompanionID(t.hash) || int64(len(t.body)) > maxCompanionBytes {
 		return t, errRepairHeld
 	}
@@ -106,7 +106,7 @@ func backupCompanionBlob(ctx context.Context, r *archiveRoots, podcast, asset, b
 	e = c.read(ctx, func(q *sql.Conn) error {
 		filter := ""
 
-		filter = " AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id)"
+		filter = " AND a.storage_kind='inline'"
 
 		return q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND state='retained'`+filter, asset, podcast).Scan(&body, &hash)
 	})

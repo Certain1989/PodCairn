@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "de2580232c6bf0c754f7ab441e068804a75f593af6d5c31df77c5c8507c1e791"
+	const want = "624bb3e5085d478bfc1369daa751eea572e882232250f14a8cef971f588285b8"
 	ctx := context.Background()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -84,7 +84,7 @@ func TestScopedArchiveRelationships(t *testing.T) {
 	seedCatalogue(t, r.catalogue)
 	labelFixtureArchives(t, r.catalogue, 3, 3)
 	other := fmt.Sprintf("%032x", 3)
-	const asset = `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256) VALUES(?,?,?,?,'https://example.invalid/art','image/png','',?,0,0,?,?,?)`
+	const asset = `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,storage_kind) VALUES(?1,?2,?3,?4,'https://example.invalid/art','image/png','',?5,0,0,?6,?7,?8,CASE WHEN ?6='retained' THEN 'inline' ELSE 'none' END)`
 	const declaration = `INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,current_id) VALUES(?1,'f'||substr(?1,2),?,?,?,'https://example.invalid/art','image/png','',?,0,0,?)`
 	id := func(n int) string { return fmt.Sprintf("%064x", n) }
 	hash := catalogueDigest([]byte("synthetic"))
@@ -140,6 +140,13 @@ func TestScopedArchiveRelationships(t *testing.T) {
 		foreignKeys(1)
 		catMust(t, recordCompanionObservation(ctx, tx, testPodcastID, id(5), id(26), "https://example.invalid/new", 0, 0))
 		foreignKeys(0)
+		// File-backed bytes are absent from the catalogue, not an empty BLOB.
+		_, e = tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,sha256) VALUES(?,?,'artwork','https://example.invalid/file','image/png','',0,0,'retained','file',?)`, id(27), testPodcastID, hash)
+		catMust(t, e)
+		foreignKeys(1)
+		_, e = tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,?)`, id(27), 10485761)
+		catMust(t, e)
+		foreignKeys(0)
 		_, e = tx.Exec(`UPDATE companion_declarations SET current_id=? WHERE declaration_id=?`, id(2), id(5))
 		catMust(t, e)
 		_, e = tx.Exec(`UPDATE companion_assets SET mime='image/jpeg' WHERE asset_id=?`, id(26))
@@ -150,6 +157,10 @@ func TestScopedArchiveRelationships(t *testing.T) {
 			name, sql string
 			args      []any
 		}{
+			{"file with empty BLOB sentinel", `UPDATE companion_assets SET body=x'' WHERE asset_id=?`, []any{id(27)}},
+			{"inline with absent bytes", `UPDATE companion_assets SET body=NULL WHERE asset_id=?`, []any{id(26)}},
+			{"file claim on inline asset", `INSERT INTO companion_files(asset_id,size) VALUES(?,10485761)`, []any{id(26)}},
+			{"unretained storage kind", `UPDATE companion_assets SET storage_kind='inline' WHERE asset_id=?`, []any{id(4)}},
 			{"wrong retained membership scope", `INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,?,podcast_id,role_scope,mime,language FROM companion_declarations WHERE declaration_id=?`, []any{id(1), id(5)}},
 			{"pending membership", `INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,?,podcast_id,role_scope,mime,language FROM companion_declarations WHERE declaration_id=?`, []any{id(4), id(13)}},
 			{"observation without membership", `INSERT INTO companion_versions VALUES(?,?,?,0,'https://example.invalid/art',0,0)`, []any{id(13), id(15), testPodcastID}},
@@ -171,7 +182,7 @@ func TestScopedArchiveRelationships(t *testing.T) {
 			{"wrong current parent", declaration, []any{id(25), testPodcastID, testEpisodeID, "chapter-art", id(1), id(15)}},
 			{"reverse parent kind mutation", `UPDATE companion_assets SET kind='artwork' WHERE asset_id=?`, []any{id(1)}},
 			{"reverse parent scope mutation", `UPDATE companion_assets SET episode_id=NULL WHERE asset_id=?`, []any{id(1)}},
-			{"reverse retained state mutation", `UPDATE companion_assets SET state='pending',body=NULL,sha256=NULL WHERE asset_id=?`, []any{id(1)}},
+			{"reverse retained state mutation", `UPDATE companion_assets SET state='pending',body=NULL,sha256=NULL,storage_kind='none' WHERE asset_id=?`, []any{id(1)}},
 			{"reverse current scope mutation", `UPDATE companion_assets SET episode_id=? WHERE asset_id=?`, []any{testEpisodeID, id(2)}},
 			{"null retained digest", asset, []any{id(8), testPodcastID, testEpisodeID, "artwork", nil, "retained", []byte("synthetic"), nil}},
 			{"nonhex retained digest", asset, []any{id(9), testPodcastID, testEpisodeID, "artwork", nil, "retained", []byte("synthetic"), fmt.Sprintf("%064s", "g")}},

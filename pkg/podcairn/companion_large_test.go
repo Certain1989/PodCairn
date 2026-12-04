@@ -83,7 +83,7 @@ func TestCompanionRetentionBeyondRSSWorkingSet(t *testing.T) {
 	body := []byte("Synthetic historical note")
 	latest := []byte("New show notes")
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?) INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,body,sha256) SELECT printf('%064x',n),?,?,'notes',printf('inline:synthetic-%d',n),'text/plain','',0,0,'retained',?,? FROM seq`, maxRSSCompanionRefs, testPodcastID, testEpisodeID, body, catalogueDigest(body))
+		_, e := tx.ExecContext(ctx, `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?) INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) SELECT printf('%064x',n),?,?,'notes',printf('inline:synthetic-%d',n),'text/plain','',0,0,'retained','inline',?,? FROM seq`, maxRSSCompanionRefs, testPodcastID, testEpisodeID, body, catalogueDigest(body))
 		if e != nil {
 			return e
 		}

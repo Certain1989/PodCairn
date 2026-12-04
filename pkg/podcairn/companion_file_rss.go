@@ -255,7 +255,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 }
 func companionFileFlag(alias string) string {
 
-	return "EXISTS(SELECT 1 FROM companion_files cf WHERE cf.asset_id=" + alias + ".asset_id)"
+	return "coalesce(" + alias + ".storage_kind='file',0)"
 }
 
 // Stream the typed consumer representation to private staging (or discard

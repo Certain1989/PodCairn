@@ -70,11 +70,13 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	catalogueCount(t, r.catalogue, "companion_files", 1)
 	catalogueCount(t, r.catalogue, "companion_file_intents", 0)
 	var id, hash string
-	var size, blobSize int64
+	var size int64
+	var storage string
+	var bodyAbsent bool
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT a.asset_id,a.sha256,f.size,length(a.body) FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id`).Scan(&id, &hash, &size, &blobSize)
+		return q.QueryRowContext(ctx, `SELECT a.asset_id,a.sha256,f.size,a.storage_kind,a.body IS NULL FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id`).Scan(&id, &hash, &size, &storage, &bodyAbsent)
 	}))
-	if hash != catalogueDigest(original) || size != int64(len(original)) || blobSize != 0 {
+	if hash != catalogueDigest(original) || size != int64(len(original)) || storage != "file" || !bodyAbsent {
 		t.Fatal("incorrect baseline or BLOB allocation")
 	}
 	name := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), companionFilename(id))

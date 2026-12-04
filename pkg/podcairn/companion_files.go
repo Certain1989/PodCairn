@@ -399,7 +399,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		if !owned {
-			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective) SELECT ?,podcast_id,episode_id,kind,locator,mime,language,parent_id,?,?,'retained',x'',?,? FROM companion_declarations WHERE declaration_id=?`, v.asset, v.source, v.generation, v.hash, v.effective, v.declaration); e != nil {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective,storage_kind) SELECT ?,podcast_id,episode_id,kind,locator,mime,language,parent_id,?,?,'retained',NULL,?,?,'file' FROM companion_declarations WHERE declaration_id=?`, v.asset, v.source, v.generation, v.hash, v.effective, v.declaration); e != nil {
 				return e
 			}
 			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_files VALUES(?,?)`, v.asset, v.size); e != nil {

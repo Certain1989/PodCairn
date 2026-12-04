@@ -149,6 +149,7 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 	}
 	locator := companionURL(base, d.URL)
 	state := "pending"
+	storage := "none"
 	var body any
 	var digest any
 	var effective string
@@ -157,6 +158,7 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 			return nil
 		}
 		state = "retained"
+		storage = "inline"
 		body = inline
 		digest = catalogueDigest(inline)
 		locator = "inline:" + digest.(string)
@@ -189,7 +191,7 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 		if e != nil {
 			return e
 		}
-		_, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, key, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent), source, generation, state, body, digest, dbText(effective))
+		_, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective,storage_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, key, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent), source, generation, state, body, digest, dbText(effective), storage)
 	} else if e == nil {
 		// Match the exact tuple as well as its key; never adopt a colliding row.
 		e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET source_generation=?,generation=? WHERE asset_id=? AND podcast_id=? AND episode_id IS ? AND kind=? AND locator=? AND mime=? AND language=? AND parent_id IS ? AND state=? AND sha256 IS ? AND effective IS ?`, source, generation, id, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent), state, digest, dbText(effective)))
@@ -800,7 +802,7 @@ func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, bas
 				return e
 			}
 		}
-		return q.QueryRowContext(ctx, `SELECT a.kind,a.body,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),`+companionRepresentationSQL("a")+`,a.locator FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime, &a.locator)
+		return q.QueryRowContext(ctx, `SELECT a.kind,a.body,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),`+companionRepresentationSQL("a")+`,a.locator FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND a.storage_kind='inline' AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime, &a.locator)
 	})
 	if e != nil {
 		return nil, "", e

@@ -102,7 +102,7 @@ func TestEpisodeInspectionMaterialEvidenceAndPrivacy(t *testing.T) {
 			if i == 2 {
 				body = private
 			}
-			if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,body,sha256) VALUES(?,?,?,'notes',?,'text/html','',0,0,'retained',?,?)`, fmt.Sprintf("%064x", i), testPodcastID, testEpisodeID, fmt.Sprintf("inline:notes:description:%d", i), body, catalogueDigest(body)); e != nil {
+			if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) VALUES(?,?,?,'notes',?,'text/html','',0,0,'retained','inline',?,?)`, fmt.Sprintf("%064x", i), testPodcastID, testEpisodeID, fmt.Sprintf("inline:notes:description:%d", i), body, catalogueDigest(body)); e != nil {
 				return e
 			}
 		}
@@ -169,7 +169,7 @@ func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
 				podcast, episode = otherPodcast, otherEpisode
 			}
 			body := []byte("Synthetic transcript")
-			if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,body,sha256) VALUES(?,?,?,'transcript',?,'text/plain','',0,0,'retained',?,?)`, asset(i), podcast, episode, locator, body, catalogueDigest(body)); e != nil {
+			if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) VALUES(?,?,?,'transcript',?,'text/plain','',0,0,'retained','inline',?,?)`, asset(i), podcast, episode, locator, body, catalogueDigest(body)); e != nil {
 				return e
 			}
 			if i <= 3 || i == 26 {
