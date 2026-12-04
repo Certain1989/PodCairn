@@ -59,7 +59,7 @@ func TestInlineManagementResponses(t *testing.T) {
 		}
 	}
 	for _, a := range []string{"pause", "pause", "resume", "resume", "unsubscribe", "resubscribe"} {
-		if q := inlineReply(t, inlinePost(h, base+"/"+a, s, url.Values{"from": {"home"}}), 200); q.State != "saved" || q.Back != "/" {
+		if q := inlineReply(t, inlinePost(h, base+"/"+a, s, currentPauseForm(t, app.Roots.catalogue, testPodcastID, url.Values{"from": {"home"}})), 200); q.State != "saved" || q.Back != "/" {
 			t.Fatal(q)
 		}
 	}
@@ -90,7 +90,7 @@ func TestInlineManagementResponses(t *testing.T) {
 		t.Fatalf("unexpected queue length %d", len(app.scheduler.queue))
 	}
 	// Native non-JavaScript form stays on the landing page for pause.
-	w = request(h, postRequest(base+"/pause", s, url.Values{"from": {"home"}}))
+	w = request(h, postRequest(base+"/pause", s, currentPauseForm(t, app.Roots.catalogue, testPodcastID, url.Values{"from": {"home"}})))
 	if w.Code != 303 || w.Header().Get("Location") != "/" {
 		t.Fatal("home pause navigated away")
 	}

@@ -358,3 +358,76 @@ func TestRealBrowserDirectory(t *testing.T) {
 	}
 	catalogueCount(t, r.catalogue, "podcasts", 1)
 }
+
+// Exercise the real filtered management view, the browser-owned theme cookie,
+// and a resolved missing-file problem using the native verification worker.
+func TestRealBrowserThemeAndScope(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, episode, path, _, original, _ := upstreamRepairFixture(t)
+	status, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, episode, 1<<30)
+	catMust(t, e)
+	if status != "missing" {
+		t.Fatal("fixture did not record missing file")
+	}
+	catMust(t, os.WriteFile(path, original, os.FileMode(r.permissions.fileMode(false))))
+	labelFixtureArchives(t, r.catalogue, 3, 3)
+	var app *App
+	var verifications atomic.Int32
+	detail := "/podcasts/" + publicID(testPodcastID)
+	g := newRSSNativeTLSConfigured(t, r, func(s *httptest.Server, a *App) {
+		app = a
+		a.scheduler = newScheduler(ctx, a)
+		next := s.Config.Handler
+		s.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			next.ServeHTTP(w, req)
+			if req.Method == http.MethodPost && req.URL.Path == detail+"/verify" && req.Header.Get("Accept") == "application/json" {
+				job, ok := a.scheduler.pop()
+				if !ok || job.kind != "verify" || job.slug != testPodcastID {
+					t.Error("unexpected verification job")
+					return
+				}
+				a.scheduler.runJob(job)
+				verifications.Add(1)
+			}
+		})
+	})
+	code, _, _ := g.exchange(t, "POST", "/labels", rssTestCredential{}, nil, url.Values{"action": {"create"}, "name": {"Synthetic scope"}})
+	if code != 303 {
+		t.Fatal("label creation failed", code)
+	}
+	labels := testAdminLabels(t, r.catalogue, "")
+	if len(labels) != 1 {
+		t.Fatal("unexpected labels")
+	}
+	label := labels[0].ID
+	code, _, _ = g.exchange(t, "POST", detail+"/labels", rssTestCredential{}, nil, url.Values{"action": {"assign"}, "label": {label}})
+	if code != 303 {
+		t.Fatal("label assignment failed", code)
+	}
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	timeout, stop := context.WithTimeout(ctx, 75*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", detail, episode, "", "theme", label)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	if verifications.Load() != 1 {
+		t.Fatal("verification not performed exactly once")
+	}
+	m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	if m.Paused {
+		t.Fatal("resume not persisted")
+	}
+	view, e := readProblemOverview(ctx, app, "missing", "", label)
+	catMust(t, e)
+	if view.Matching != 0 {
+		t.Fatal("problem remained after verification")
+	}
+}

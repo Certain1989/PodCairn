@@ -116,7 +116,7 @@ jobs:
           go tool cover -func="$RUNNER_TEMP/coverage.out"
       - name: Real browser management forms
         if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
-        timeout-minutes: 9
+        timeout-minutes: 11
         run: |
           set -euo pipefail
           export BROWSER_BIN="$(command -v google-chrome || command -v chromium)"
@@ -125,11 +125,12 @@ jobs:
           # Run every required browser family even if another fails; insist
           # on actual test start and terminal success, not an empty selector.
           failed=0
-          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC TestRealBrowserBackup TestRealBrowserDirectory; do
+          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC TestRealBrowserBackup TestRealBrowserDirectory TestRealBrowserThemeAndScope; do
             limit=120s
             if [[ "$name" == TestRealBrowserOIDC ]]; then limit=90s; fi
             if [[ "$name" == TestRealBrowserBackup ]]; then limit=65s; fi
             if [[ "$name" == TestRealBrowserDirectory ]]; then limit=55s; fi
+            if [[ "$name" == TestRealBrowserThemeAndScope ]]; then limit=90s; fi
             log="$RUNNER_TEMP/browser-$name.jsonl"
             if GOPROXY=off go test -json -tags=browser -run "^$name$" -count=1 -timeout="$limit" ./pkg/podcairn | tee "$log"; then
               if ! python3 -B - "$name" "$log" <<'PY'

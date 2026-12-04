@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -186,7 +187,7 @@ func (w *opmlStreamWriter) WriteHeader(code int) {
 
 func publicMeta(m PodcastMeta) PodcastMeta {
 	author := publicText(&m, m.Author, "")
-	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns)), RuleIDs: append([]string(nil), m.RuleIDs...)}
+	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, SourceGeneration: m.SourceGeneration, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns)), RuleIDs: append([]string(nil), m.RuleIDs...)}
 }
 
 func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {
@@ -336,6 +337,8 @@ func (app *App) applySettings(w http.ResponseWriter, r *http.Request, change fun
 		switch {
 		case errors.Is(err, errWriterBusy), errors.Is(err, errLegacyState), errors.Is(err, errAcquisitionHeld):
 			http.Error(w, "archive busy or held", 409)
+		case errors.Is(err, errStaleSettings):
+			http.Error(w, "archive settings changed; reload before retrying", 409)
 		case errors.Is(err, errSettings):
 			http.Error(w, "invalid settings", 400)
 		default:
@@ -356,15 +359,24 @@ func (app *App) applySettings(w http.ResponseWriter, r *http.Request, change fun
 	}
 	actionSaved(w, r, back)
 }
-func (app *App) handlePausePodcast(w http.ResponseWriter, r *http.Request) {
+
+var errStaleSettings = errors.New("archive settings changed")
+
+func (app *App) handleAcquisitionState(w http.ResponseWriter, r *http.Request, paused bool) {
 	app.applySettings(w, r, func(id string) (bool, error) {
-		return setCataloguePause(r.Context(), app.Roots, id, true, nil)
+		g, e := strconv.ParseUint(field(r, "generation"), 10, 64)
+		source, se := strconv.ParseUint(field(r, "source-generation"), 10, 64)
+		if e != nil || se != nil || len(r.PostForm["generation"]) != 1 || len(r.PostForm["source-generation"]) != 1 {
+			return false, errSettings
+		}
+		return setCataloguePauseExpected(r.Context(), app.Roots, id, paused, &bulkTarget{id, g, source}, true)
 	})
 }
+func (app *App) handlePausePodcast(w http.ResponseWriter, r *http.Request) {
+	app.handleAcquisitionState(w, r, true)
+}
 func (app *App) handleResumePodcast(w http.ResponseWriter, r *http.Request) {
-	app.applySettings(w, r, func(id string) (bool, error) {
-		return setCataloguePause(r.Context(), app.Roots, id, false, nil)
-	})
+	app.handleAcquisitionState(w, r, false)
 }
 func (app *App) handleSetDownloadAfter(w http.ResponseWriter, r *http.Request) {
 	app.edit(w, r, func(m *PodcastMeta) bool {
@@ -606,7 +618,7 @@ func (app *App) render(w http.ResponseWriter, r *http.Request, name string, data
 }
 func (app *App) renderStatus(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
 	var buf bytes.Buffer
-	if err := app.Tmpl[name].ExecuteTemplate(&buf, "layout.html", data); err != nil {
+	if err := app.Tmpl[name].ExecuteTemplate(&buf, "layout.html", documentView{documentTheme(r), data}); err != nil {
 		http.Error(w, "page unavailable", 500)
 		return
 	}

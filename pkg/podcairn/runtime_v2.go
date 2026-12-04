@@ -443,9 +443,19 @@ func editCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change f
 // A desired state that is already recorded is successful without invalidating
 // the accepted snapshot, advancing its generation or interrupting acquisition.
 func setCataloguePause(ctx context.Context, r *archiveRoots, id string, paused bool, expected *bulkTarget) (bool, error) {
+	return setCataloguePauseExpected(ctx, r, id, paused, expected, false)
+}
+
+func setCataloguePauseExpected(ctx context.Context, r *archiveRoots, id string, paused bool, expected *bulkTarget, replay bool) (bool, error) {
 	return changeCatalogueMeta(ctx, r, id, func(m *PodcastMeta) (bool, error) {
-		if m.Retired || expected != nil && (m.Generation != expected.Generation || m.SourceGeneration != expected.Source) {
+		if m.Retired {
 			return false, errSettings
+		}
+		if replay && m.Paused == paused {
+			return false, nil
+		}
+		if expected != nil && (m.Generation != expected.Generation || m.SourceGeneration != expected.Source) {
+			return false, errStaleSettings
 		}
 		if m.Paused == paused {
 			return false, nil

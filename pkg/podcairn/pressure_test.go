@@ -288,7 +288,7 @@ func TestConcurrentAddImportPauseDuringPoll(t *testing.T) {
 		t.Fatalf("overlapping jobs not coalesced: %d", queued)
 	}
 	start := time.Now()
-	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/pause", session, nil)); w.Code != 303 || time.Since(start) > 2*time.Second {
+	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/pause", session, currentPauseForm(t, app.Roots.catalogue, id, nil))); w.Code != 303 || time.Since(start) > 2*time.Second {
 		t.Fatalf("pause not prompt: %d", w.Code)
 	}
 	select {

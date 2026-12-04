@@ -2,6 +2,7 @@
 {{define "content"}}
 <h1>Current problems</h1>
 {{if .Labels}}<form method="GET" action="/problems"><input type="hidden" name="issue" value="{{.Issue}}"><label>Local label<select name="label">{{range .Labels}}<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label><button type="submit">Filter archives</button></form>{{end}}
+<div data-view-region="problems">
 <p>{{.Affected}} of {{.Total}} archives have recorded problems or verification work outstanding. Catalogue observations as of {{formatTime .Observed}} UTC; process-local refresh observations are taken during the same read. This is not a live filesystem scan. Categories overlap and must not be added together.</p>
 {{if or .UnknownStaging .RootIncomplete .StagingIncomplete}}<section class="card management-panel"><h2>Root or staging observations</h2>{{if .UnknownStaging}}<p>{{.UnknownStaging}} unknown staging records; these are not attributed to an episode.</p>{{end}}{{if .RootIncomplete}}<p>Root inventory incomplete.</p>{{end}}{{if .StagingIncomplete}}<p>Staging inventory incomplete.</p>{{end}}<p>Inspect storage and service diagnostics; no automatic deletion is performed.</p></section>{{end}}
 <section class="card management-panel"><h2>Selected archives — problem counts</h2><p>Choose a category to list affected archives. Missing and damaged audio counts use the same episode integrity classification as the explorer.</p>
@@ -17,4 +18,5 @@
 <p>Last verification: {{formatTime .Integrity.LastVerification}} · last successful refresh in this process: {{if .Polled}}{{formatTime .LastPoll}}{{else}}not observed{{end}}.{{if .Failed}} A refresh has failed in this process.{{end}}{{if or .FeedRetry .OtherRetry}} Recorded retry state; latest recorded deadline {{formatTime .RetryUntil}}.{{end}}</p>
 </section>{{else}}<p>No affected archives in this view. This does not certify unobserved files or sources as healthy.</p>{{end}}
 <div class="archive-actions" role="navigation" aria-label="Problem archive pages"><a href="{{.First}}">First page</a>{{if .Next}}<a href="{{.Next}}">Next affected archives →</a>{{end}}</div>
+</div>
 {{end}}

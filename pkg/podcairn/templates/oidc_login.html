@@ -1,15 +1,16 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="{{.Theme}}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
   <title>Sign in — PodCairn</title>
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/static/favicon.svg">
   <style>{{pageStyles}}</style>
 </head>
 <body>
   <main class="container mt-6">
-    <h1>PodCairn</h1>
+    <h1 class="brand">PodCairn</h1>
     <p>Administrator sign-in</p>
     {{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
     <p><a href="/auth/oidc/login" role="button">Sign in with {{.Provider}}</a></p>

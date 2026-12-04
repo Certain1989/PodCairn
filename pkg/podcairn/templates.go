@@ -55,8 +55,13 @@ var templateFuncs = template.FuncMap{
 	},
 }
 
-// loadTemplates parses page templates, each combined with the layout.
-// Returns a map of page name to template.
+// documentView carries only presentation metadata alongside the existing
+// page data. Templates are immutable and shared across all browser themes.
+type documentView struct {
+	Theme string
+	Data  any
+}
+
 func embeddedPageStyles() template.CSS {
 	// Both stylesheets are trusted, compile-time embedded application assets.
 	// Render them in every page so styles do not depend on extra authenticated
@@ -79,7 +84,8 @@ func loadTemplates(oidcMode ...bool) map[string]*template.Template {
 	templates := make(map[string]*template.Template)
 
 	for _, page := range pages {
-		t := template.New("").Funcs(templateFuncs).Funcs(template.FuncMap{"pageStyles": func() template.CSS { return css }, "oidcEnabled": func() bool { return oidcEnabled }})
+		nav := map[string]string{"home.html": "podcasts", "podcast.html": "podcasts", "repair.html": "podcasts", "requalify.html": "podcasts", "filter_preview.html": "podcasts", "episode.html": "explorer", "explorer.html": "explorer", "problems.html": "problems", "problem_detail.html": "problems", "activity.html": "activity", "storage.html": "storage", "backup.html": "storage", "bulk.html": "bulk", "labels.html": "labels", "add.html": "add", "distribution.html": "distribution"}[page]
+		t := template.New("").Funcs(templateFuncs).Funcs(template.FuncMap{"pageStyles": func() template.CSS { return css }, "oidcEnabled": func() bool { return oidcEnabled }, "activeNav": func() string { return nav }})
 		t = template.Must(t.ParseFS(templateFiles, "templates/layout.html", "templates/integrity.html", "templates/"+page))
 		templates[page] = t
 	}

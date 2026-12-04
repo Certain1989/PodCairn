@@ -30,10 +30,10 @@
 <div class="archive-actions mt-4 mb-2">
   <a class="action-link" href="/podcasts/{{.Meta.Slug}}/distribution">Private RSS</a>
   {{if not .Meta.Retired}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <button type="submit" data-variant="secondary">Refresh Feed</button>
+    <button type="submit" data-variant="secondary">Refresh feed</button>
   </form>
   {{end}}{{if .Integrity}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify podcast</button></form>{{end}}
-  {{if not .Meta.Retired}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/{{if .Meta.Paused}}resume{{else}}pause{{end}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  {{if not .Meta.Retired}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/{{if .Meta.Paused}}resume{{else}}pause{{end}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button id="acquisition-{{.Meta.Slug}}" type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button>
   </form>{{end}}
 </div>

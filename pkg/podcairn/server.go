@@ -242,6 +242,7 @@ func (app *App) routes() http.Handler {
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
 	mux.HandleFunc("GET /{$}", app.expensivePage(app.catalogueHomePage))
 	mux.HandleFunc("GET /subscriptions/after/{after}", app.expensivePage(app.catalogueHomePage))
+	mux.HandleFunc("POST /theme", app.handleTheme)
 	mux.HandleFunc("GET /add", app.handleAddPage)
 	mux.HandleFunc("POST /add/search", app.handleDirectorySearch)
 	mux.HandleFunc("POST /add/preview", app.handleDirectoryPreview)

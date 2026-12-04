@@ -35,9 +35,9 @@
     {{if .Integrity}}{{template "integrity" .Integrity}}
     {{if .Acquisition}}<p role="status">Last acquisition: {{.Acquisition}}</p>{{end}}
     <div class="archive-actions">
-      <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Refresh</button></form>
+      <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Refresh feed</button></form>
       <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify</button></form>
-      <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/{{if .Meta.Paused}}resume{{else}}pause{{end}}"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button id="acquisition-{{.Meta.Slug}}" type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button></form>
+      <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/{{if .Meta.Paused}}resume{{else}}pause{{end}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button id="acquisition-{{.Meta.Slug}}" type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button></form>
       <a class="action-link" href="/podcasts/{{.Meta.Slug}}#episodes">Repair</a>
       <a class="action-link" href="/podcasts/{{.Meta.Slug}}#settings">Settings</a>
       <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/unsubscribe"><input type="hidden" name="from" value="home"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Unsubscribe — keep media</button></form>

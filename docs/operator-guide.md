@@ -20,6 +20,28 @@ A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store 
 - OPML export for portability
 - Structured logging via `log/slog`
 
+## Management appearance and feedback
+
+Use the **Theme** control in the management header to select System, Light or
+Dark and apply the preference. System follows the browser's OS color scheme.
+The preference is a validated, browser-local HTTPS cookie, not archive or
+account data; it is retained across navigation and sign-out. The form works
+without JavaScript. Theme changes return to a validated local document; a
+transient directory search or confirmation is not replayed. Browser cookie
+removal restores System.
+
+Pause and Resume express a specific desired acquisition state. Repeating the
+same state is harmless; a stale form that would reverse a newer acquisition
+decision is refused. Reload the archive before changing the state again.
+Skip rules retain stable identities rather than list positions. Script-enhanced
+saved actions and completed jobs refresh the currently selected read-only
+view, including its query filters. A draft section is kept intact with an
+explicit stale-view notice; reload after saving or discarding it. Without
+JavaScript, use ordinary form submissions and the returned job details.
+Recorded problem counts are not a live filesystem scan or a certificate of
+unobserved files. The Storage page links to authenticated operational status
+and the catalogue-backup policy.
+
 ## Running the archive writer
 
 Use Linux with `openat2`, `statx` mount IDs, local ext4 or XFS, and working
@@ -1671,3 +1693,16 @@ problem overview and bulk selection, including an unlabelled filter. They are
 included in private physical and logical backups and removed from assignments
 when an archive is deleted. They never alter publisher metadata, acquisition
 policy, archive paths or consumer RSS/OPML. Do not put credentials in labels.
+
+### Private visual verification for maintainers
+
+The existing browser-tagged tests use synthetic local archives and actual
+Chromium, including ordinary and script-enhanced forms. To save captioned
+browser captures for private review, create a new service-owned local directory
+with mode 0700 and set `PODCAIRN_PRIVATE_SCREENSHOTS` to its absolute path for
+an authorized local run of the browser tests. Each test family creates a new
+subdirectory with PNG files and a `captions.json` manifest; an existing family
+directory is refused. Use `BROWSER_BIN` to identify the authorized Chromium
+binary. Do not enable captures in public CI or use a production archive, real
+subscription locators, real credentials or shared storage. Captures are not
+uploaded by the test harness and are not a substitute for the browser checks.

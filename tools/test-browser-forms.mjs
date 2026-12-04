@@ -2,8 +2,8 @@
 // package installation or network dependency; test credentials/data only.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {readFile, mkdir} from 'node:fs/promises';
-import {join} from 'node:path';
+import {readFile, mkdir, lstat, writeFile} from 'node:fs/promises';
+import {join, isAbsolute} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
 const [browser, origin, scratch, opml, detail, episode, deletionPath, mode, provider] = process.argv.slice(2);
@@ -166,10 +166,32 @@ try {
     await settle();
     const result = await page('Page.navigate', {url: origin + path});
     if (result.errorText) throw new Error(`navigation failed: ${result.errorText}`);
-    await waitFor(`location.pathname === ${JSON.stringify(path)} && document.readyState === 'complete' && document.querySelector('h1')?.textContent.trim() === ${JSON.stringify(title)}`, title);
+    await waitFor(`location.pathname+location.search === ${JSON.stringify(path)} && document.readyState === 'complete' && document.querySelector('h1')?.textContent.trim() === ${JSON.stringify(title)}`, title);
   }
   async function viewport(width) {
     await page('Emulation.setDeviceMetricsOverride', {width, height: 900, deviceScaleFactor: 1, mobile: false});
+  }
+  // Opt-in captures are local files only, from this synthetic fixture. Never
+  // enable them in a public CI workflow or point them at a shared directory.
+  const captureRoot = process.env.PODCAIRN_PRIVATE_SCREENSHOTS;
+  let captureDir, captureIndex = 0;
+  const captions = [];
+  if (captureRoot) {
+    assert(!process.env.CI && isAbsolute(captureRoot), 'private capture requires a local absolute directory');
+    const info = await lstat(captureRoot);
+    assert(info.isDirectory() && info.uid === process.getuid() && (info.mode & 0o777) === 0o700, 'private capture directory must be owned and mode 0700');
+    captureDir = join(captureRoot, mode || 'forms');
+    await mkdir(captureDir, {mode:0o700});
+  }
+  async function capture(label) {
+    if (!captureDir) return;
+    await waitFor(`location.origin===${JSON.stringify(origin)} && document.readyState==='complete' && [...document.images].every(img=>img.complete)`, 'private fixture capture ready');
+    const view = await evaluate(`({theme:document.documentElement.dataset.theme||'system',scheme:matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light',width:innerWidth,height:innerHeight})`);
+    const name=String(++captureIndex).padStart(3,'0')+'.png';
+    const screenshot=await page('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+    await writeFile(join(captureDir,name),Buffer.from(screenshot.data,'base64'),{flag:'wx',mode:0o600});
+    captions.push({file:name,caption:label,...view});
+    await writeFile(join(captureDir,'captions.json'),JSON.stringify(captions,null,2)+'\n',{mode:0o600});
   }
   await viewport(1440);
   if (mode === 'oidc') {
@@ -181,6 +203,7 @@ try {
       for (const width of [1440,375]) {
         await viewport(width);
         assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1 && !!document.querySelector('a[href="/auth/oidc/login"]')`),'OIDC sign-in layout');
+        await capture(`OIDC sign-in ${scheme} ${width}`);
       }
     }
     await settle();
@@ -190,8 +213,11 @@ try {
     await evaluate(`document.querySelector('input[name=name]').value='Synthetic OIDC browser'; document.querySelector('input[name=action][value=create]').form.requestSubmit(); true`);
     await waitFor(`document.body.innerText.includes('Synthetic OIDC browser')`, 'OIDC authorized native form');
     await settle();
+    await evaluate(`document.querySelector('#theme-preference').value='dark'; document.querySelector('form[action="/theme"]').requestSubmit(); true`);
+    await waitFor(`location.pathname==='/labels' && document.documentElement.dataset.theme==='dark' && document.readyState==='complete'`, 'OIDC theme selection');
+    await settle();
     await evaluate(`document.querySelector('form[action="/auth/oidc/logout"]').requestSubmit(); true`);
-    await waitFor(`location.pathname==='/auth/oidc/sign-in' && !!document.querySelector('a[href="/auth/oidc/login"]')`, 'OIDC signed out');
+    await waitFor(`location.pathname==='/auth/oidc/sign-in' && document.documentElement.dataset.theme==='dark' && !!document.querySelector('a[href="/auth/oidc/login"]')`, 'OIDC signed out with theme retained');
     await navigate('/', 'PodCairn');
     console.log('Real browser: cross-site OIDC sign-in, native authenticated form, responsive login, and logout passed.');
   } else {
@@ -206,8 +232,74 @@ try {
     if (result.fileFont) assert.equal(result.fileFont, family, `${label}: file selector font differs`);
     assert.equal(result.icon, '/static/favicon.svg');
     assert(!result.overflow, `${label}: horizontal overflow ${JSON.stringify({viewport:result.viewport,offenders:result.offenders,innerOverflow:result.innerOverflow,textOverflow:result.textOverflow})}`);
+    await capture(label);
   }
-  if (mode === 'backup') {
+  if (mode === 'theme') {
+    assert.match(provider, /^[a-f0-9]{32}$/);
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    const choose = async (choice, path) => {
+      await settle();
+      await evaluate(`document.querySelector('#theme-preference').value=${JSON.stringify(choice)}; document.querySelector('form[action="/theme"]').requestSubmit(); true`);
+      await waitFor(`document.readyState==='complete' && document.documentElement.dataset.theme===${JSON.stringify(choice)} && location.pathname+location.search===${JSON.stringify(path)}`, `theme ${choice}`);
+    };
+    const background = () => evaluate('getComputedStyle(document.body).backgroundColor');
+    const storage = '/storage?sort=audio';
+    await navigate(storage, 'Archive storage');
+    assert.equal(await evaluate('document.documentElement.dataset.theme'), 'system');
+    const dark = await background();
+    await choose('light', storage);
+    const light = await background();
+    assert.notEqual(light,dark,'explicit light must override dark OS');
+    await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
+    await choose('dark',storage);
+    assert.equal(await background(),dark,'explicit dark must override light OS');
+    await navigate(storage,'Archive storage');
+    assert.equal(await evaluate('document.documentElement.dataset.theme'),'dark','preference not persisted after navigation');
+    await choose('system',storage);
+    assert.equal(await background(),light,'system must follow light OS');
+    await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
+    assert.equal(await background(),dark,'system must follow dark OS');
+    // Resolve real CSS tokens in the browser, including their light-dark()
+    // branches. Use actual opaque foreground/background pairs.
+    const contrast = async () => {
+      const pairs = await evaluate(`(() => {const e=document.createElement('span');document.body.append(e);const result=[];for(const [fg,bg] of [['foreground','background'],['foreground','card'],['primary','card'],['primary','accent'],['primary-foreground','primary'],['secondary-foreground','secondary'],['muted-foreground','muted'],['danger','card'],['success','card'],['warning','card'],['danger-foreground','danger'],['success-foreground','success'],['warning-foreground','warning']]){e.style.color='var(--'+fg+')';e.style.backgroundColor='var(--'+bg+')';const style=getComputedStyle(e);result.push([fg,bg,style.color,style.backgroundColor]);}e.remove();for(const kind of ['success','warning','danger']){const badge=document.createElement('span');badge.className='badge '+kind;document.body.append(badge);const style=getComputedStyle(badge);result.push([kind,'badge',style.color,style.backgroundColor]);badge.remove();}const button=document.createElement('button');document.body.append(button);const style=getComputedStyle(button);const probe=document.createElement('span');probe.style.backgroundColor='var(--_hov)';button.append(probe);result.push(['primary-foreground','button hover',style.color,getComputedStyle(probe).backgroundColor]);button.remove();return result})()`);
+      const luminance = color => {
+        const m = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+        assert(m,'non-opaque palette color');
+        const c = m.slice(1).map(v=>Number(v)/255).map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4);
+        return c[0]*0.2126+c[1]*0.7152+c[2]*0.0722;
+      };
+      for(const [fg,bg,a,b] of pairs){const x=luminance(a),y=luminance(b);assert((Math.max(x,y)+0.05)/(Math.min(x,y)+0.05)>=4.5,`contrast: ${fg} on ${bg}`);}
+    };
+    const home = '/?label='+provider;
+    await navigate(home,'Podcasts');
+    for (const scheme of ['light','dark']) {
+      await choose(scheme,home);
+      await contrast();
+      for(const width of [1440,375]) {await viewport(width);await typography(`filtered home ${scheme} ${width}`);}
+      await page('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+      await page('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+      assert(await evaluate(`document.activeElement!==document.body && document.activeElement.matches(':focus-visible') && parseFloat(getComputedStyle(document.activeElement).outlineWidth)>=2`),'keyboard focus outline missing');
+    }
+    await page('Emulation.setScriptExecutionDisabled',{value:false});
+    await navigate(home,'Podcasts');
+    const exactScope = `location.search===${JSON.stringify('?label='+provider)} && document.querySelectorAll('[data-podcast]').length===1 && document.querySelector('[data-podcast]')?.dataset.podcast===${JSON.stringify(detail.split('/').pop())}`;
+    const action = suffix => `document.querySelector('form[action="'+${JSON.stringify(detail)}+${JSON.stringify(suffix)}+'"]')`;
+    assert(await evaluate(exactScope),'initial scope not filtered');
+    await settle();
+    await evaluate(`${action('/pause')}.requestSubmit(); true`);
+    await waitFor(`${exactScope} && !!${action('/resume')}`,'filtered inline pause');
+    await settle();
+    await evaluate(`${action('/resume')}.requestSubmit(); true`);
+    await waitFor(`${exactScope} && !!${action('/pause')}`,'filtered inline resume');
+    const problems='/problems?issue=missing&label='+provider;
+    await navigate(problems,'Current problems');
+    assert(await evaluate(`!!${action('/verify')}`),'missing-audio problem not listed');
+    await settle();
+    await evaluate(`${action('/verify')}.requestSubmit(); true`);
+    await waitFor(`location.pathname+location.search===${JSON.stringify(problems)} && document.querySelector('[data-view-region=problems]')?.innerText.includes('No affected archives in this view.')`,'resolved problem refreshed in scope');
+    console.log('Real browser: explicit and system themes, palette contrast, no-script preference, filtered pause/resume and resolved problem refresh passed.');
+  } else if (mode === 'backup') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     await navigate('/backup', 'Catalogue backups');
     for (const scheme of ['dark','light']) {

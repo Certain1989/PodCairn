@@ -8,6 +8,7 @@
   const jobs = new Map(), dirty = new WeakSet();
   let submitting = false, polling = false, timer = 0, refreshNeeded = false, revision = 0;
   const pagePath = location.pathname;
+  const pageView = pagePath + location.search;
   const idPattern = /^[a-f0-9]{32}$/;
   const active = state => state === 'queued' || state === 'running' || state.startsWith('Deletion in progress');
   const good = state => state === 'complete' || state === 'verified';
@@ -42,13 +43,18 @@
   function link(label, path) {
     const a = element('a', label); a.href = path; return a;
   }
-  async function send(path, options = {}) {
+  async function send(path, options = {}, view = false) {
     const url = new URL(path, location.origin);
-    if (url.origin !== location.origin || url.search || url.hash) throw Error('Invalid management address');
+    if (url.origin !== location.origin || url.hash || url.username || url.password) throw Error('Invalid management address');
+    if (view) {
+      // Only refresh the exact currently displayed read-only management URL.
+      // The server independently validates its route and query vocabulary.
+      if (options.method || options.headers?.Accept !== 'text/html' || url.pathname !== location.pathname || url.search !== location.search || url.search.length > 8193) throw Error('Invalid management view');
+    } else if (url.search) throw Error('Invalid management address');
     const controller = new AbortController();
     const deadline = setTimeout(() => controller.abort(), 12000);
     try {
-      const response = await fetch(url.pathname, {
+      const response = await fetch(url.pathname + (view ? url.search : ''), {
         credentials: 'same-origin', cache: 'no-store', redirect: 'error',
         signal: controller.signal, ...options,
       });
@@ -83,7 +89,7 @@
     if (!regions.length) return;
     try {
       const viewRevision = revision;
-      const fresh = await send(pagePath, {headers: html});
+      const fresh = await send(pageView, {headers: html}, true);
       if (submitting || viewRevision !== revision) { refreshNeeded = true; return; }
       let draftRetained = false;
       for (const old of regions) {
@@ -253,7 +259,7 @@
     }
     if (!document.hidden) {
       try {
-        const fresh = await send(pagePath, {headers: html});
+        const fresh = await send(pageView, {headers: html}, true);
         const next = fresh.querySelector('[data-repair-result]');
         if (!next) throw Error('Repair report unavailable');
         if (next.dataset.state !== result.dataset.state) result.replaceWith(document.importNode(next, true));

@@ -228,9 +228,9 @@ func (o *oidcManagement) logout(w http.ResponseWriter, token string) {
 	w.Header().Set("Location", oidcSignInPath)
 	w.WriteHeader(http.StatusSeeOther)
 }
-func (o *oidcManagement) show(w http.ResponseWriter, status int, message string) {
+func (o *oidcManagement) show(w http.ResponseWriter, r *http.Request, status int, message string) {
 	var buf bytes.Buffer
-	if o.page.Execute(&buf, struct{ Provider, Message string }{o.name, message}) != nil {
+	if o.page.Execute(&buf, struct{ Provider, Message, Theme string }{o.name, message, browserTheme(r)}) != nil {
 		http.Error(w, "sign-in unavailable", 503)
 		return
 	}
@@ -348,7 +348,7 @@ func setOIDCFlowCookie(w http.ResponseWriter, handle string) {
 func (o *oidcManagement) signIn(w http.ResponseWriter, r *http.Request, auto bool, g *authGate, ip netip.Addr) {
 	destination := oidcDestination(r.URL)
 	if destination != "/" && !g.admit(ip, true) {
-		o.show(w, 429, "Too many pending sign-ins. Try again shortly.")
+		o.show(w, r, 429, "Too many pending sign-ins. Try again shortly.")
 		return
 	}
 	previous := oidcPriorFlow(r)
@@ -375,7 +375,7 @@ func (o *oidcManagement) signIn(w http.ResponseWriter, r *http.Request, auto boo
 		w.WriteHeader(http.StatusSeeOther)
 		return
 	}
-	o.show(w, http.StatusUnauthorized, "")
+	o.show(w, r, http.StatusUnauthorized, "")
 }
 func (o *oidcManagement) earlyRoute(w http.ResponseWriter, r *http.Request, g *authGate, ip netip.Addr) bool {
 	p := r.URL.Path
@@ -436,12 +436,12 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request) {
 	full := len(o.flows) >= oidcFlowLimit && !replacing
 	o.mu.Unlock()
 	if full {
-		o.show(w, 429, "Too many pending sign-ins. Try again shortly.")
+		o.show(w, r, 429, "Too many pending sign-ins. Try again shortly.")
 		return
 	}
 	provider, err := oidc.NewProvider(r.Context(), o.issuer)
 	if err != nil {
-		o.show(w, 503, "Identity provider unavailable. Archiving and private RSS are unaffected.")
+		o.show(w, r, 503, "Identity provider unavailable. Archiving and private RSS are unaffected.")
 		return
 	}
 	var meta struct {
@@ -451,13 +451,13 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request) {
 	}
 	endpoint := provider.Endpoint()
 	if provider.Claims(&meta) != nil || !oidcHTTPS(meta.JWKS) || !oidcHTTPS(endpoint.AuthURL) || !oidcHTTPS(endpoint.TokenURL) || len(meta.Challenges) > 0 && !slices.Contains(meta.Challenges, "S256") {
-		o.show(w, 503, "Identity provider configuration is incompatible.")
+		o.show(w, r, 503, "Identity provider configuration is incompatible.")
 		return
 	}
 	endpoint.AuthStyle = oauth2.AuthStyleInHeader
 	if len(meta.AuthMethods) > 0 && !slices.Contains(meta.AuthMethods, "client_secret_basic") {
 		if !slices.Contains(meta.AuthMethods, "client_secret_post") {
-			o.show(w, 503, "Identity provider configuration is incompatible.")
+			o.show(w, r, 503, "Identity provider configuration is incompatible.")
 			return
 		}
 		endpoint.AuthStyle = oauth2.AuthStyleInParams
@@ -467,7 +467,7 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request) {
 	nonce, e3 := oidcRandom()
 	verifier, e4 := oidcRandom()
 	if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
-		o.show(w, 503, "Sign-in unavailable.")
+		o.show(w, r, 503, "Sign-in unavailable.")
 		return
 	}
 	f := oidcFlow{state: state, nonce: nonce, verifier: verifier, deadline: time.Now().Add(oidcTransactionTTL), oauth: oauth2.Config{ClientID: o.clientID, ClientSecret: o.secret, Endpoint: endpoint, RedirectURL: o.origin + oidcCallbackPath, Scopes: o.scopes}, verify: provider.Verifier(&oidc.Config{ClientID: o.clientID})}
@@ -476,7 +476,7 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request) {
 	prior, replacing := o.flows[previous]
 	if len(o.flows) >= oidcFlowLimit && !replacing {
 		o.mu.Unlock()
-		o.show(w, 429, "Too many pending sign-ins. Try again shortly.")
+		o.show(w, r, 429, "Too many pending sign-ins. Try again shortly.")
 		return
 	}
 	// Replace only this browser's prior transaction.
@@ -492,7 +492,7 @@ func (o *oidcManagement) begin(w http.ResponseWriter, r *http.Request) {
 }
 func (o *oidcManagement) callback(w http.ResponseWriter, r *http.Request, g *authGate, ip netip.Addr) {
 	// Validate the entire query before any exchange; no query values are echoed.
-	deny := func() { o.show(w, 401, "Sign-in refused or expired. Start a new sign-in.") }
+	deny := func() { o.show(w, r, 401, "Sign-in refused or expired. Start a new sign-in.") }
 	if len(r.URL.RawQuery) > 8192 {
 		deny()
 		return
@@ -559,7 +559,7 @@ func (o *oidcManagement) callback(w http.ResponseWriter, r *http.Request, g *aut
 	}
 	cookie, form, err := g.newSession(ip, now)
 	if err != nil {
-		o.show(w, 503, "Sign-in unavailable.")
+		o.show(w, r, 503, "Sign-in unavailable.")
 		return
 	}
 	// Existing form token is bound to the exact browser cookie, IP, mode,
@@ -572,7 +572,7 @@ func (o *oidcManagement) callback(w http.ResponseWriter, r *http.Request, g *aut
 	}
 	if len(o.sessions) >= oidcSessionLimit {
 		o.mu.Unlock()
-		o.show(w, 429, "Too many active sessions. Try again shortly.")
+		o.show(w, r, 429, "Too many active sessions. Try again shortly.")
 		return
 	}
 	o.sessions[sha256.Sum256([]byte(form))] = until

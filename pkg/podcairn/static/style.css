@@ -2,12 +2,6 @@
 
 .app-version { color: var(--muted-foreground); padding-block: 2rem 1rem; text-align: center; }
 
-/* Brand styling in nav */
-nav[data-topnav] .brand {
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
 /* Clickable card links */
 a.card-link {
   color: inherit;
@@ -51,14 +45,6 @@ a.card-link:hover .card {
 
 /* Keep navigation and long archive content inside narrow viewports. */
 nav[data-topnav] { flex-wrap: wrap; }
-nav[data-topnav] form { margin: 0; min-inline-size: 0; max-inline-size: 100%; }
-/* Use ordinary text layout, not Oat's anonymous inline-flex text item,
-   which can overflow a constrained navigation form on a wrapped row. */
-nav[data-topnav] button { display: block; min-inline-size: 0; max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }
-@media (max-width: 480px) {
-  nav[data-topnav] form { flex: 1 1 100%; }
-  nav[data-topnav] form button { inline-size: 100%; }
-}
 .podcast-heading { overflow-wrap: anywhere; }
 .episode-table { min-width: 0; max-width: 100%; overflow-x: auto; }
 .episode-table table { min-width: 320px; }
@@ -161,3 +147,61 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .bulk-identity { overflow-wrap: anywhere; }
 .local-label, .management-panel fieldset label, .management-panel h2 { overflow-wrap: anywhere; min-width: 0; }
 .local-label { white-space: normal; max-width: 100%; }
+
+/* Copper and cream from the existing favicon, on warm and slate-green surfaces.
+   Oat's light-dark() tokens follow the resolved native color scheme. */
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#faf6ef, #192321);
+  --foreground: light-dark(#25322e, #f6eee1);
+  --card: light-dark(#fffdf8, #25322e);
+  --card-foreground: var(--foreground);
+  --primary: light-dark(#854522, #f2ad80);
+  --primary-foreground: light-dark(#fffdf8, #302016);
+  --secondary: light-dark(#e9e9df, #34443f);
+  --secondary-foreground: var(--foreground);
+  --muted: light-dark(#efede4, #2d3b36);
+  --muted-foreground: light-dark(#53645d, #bbcbc3);
+  --faint: light-dark(#f1ede5, #2d3b36);
+  --faint-foreground: var(--muted-foreground);
+  --accent: light-dark(#eee1d4, #3c463e);
+  --danger: light-dark(#a2262d, #ffaaa7);
+  --danger-foreground: light-dark(#fffdf8, #351e1c);
+  --success: light-dark(#27613d, #b2e4b7);
+  --success-foreground: light-dark(#fffdf8, #16331f);
+  --warning: light-dark(#815019, #ffd08b);
+  --warning-foreground: light-dark(#fffdf8, #352414);
+  --border: light-dark(#a1aba0, #63756e);
+  --input: light-dark(#75877f, #94a69e);
+  --ring: light-dark(#854522, #f2ad80);
+}
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+.app-header { background: var(--card); border-bottom: 1px solid var(--border); }
+.app-header-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .8rem 1rem; }
+.brand { display: inline-flex; gap: .65rem; align-items: center; font-weight: 700; color: var(--foreground); font-size: 1.3rem; text-decoration: none; letter-spacing: -.025em; }
+.brand img { flex: 0 0 32px; }
+.header-tools { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; min-width: 0; max-width: 100%; }
+.header-tools form { margin: 0; min-width: 0; max-width: 100%; }
+.header-tools button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.theme-form { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.theme-form select { width: auto; margin: 0; }
+nav[data-topnav] { position: static; box-shadow: none; border: 0; background: var(--card); gap: .3rem; padding: 0 .75rem .45rem; }
+nav[data-topnav] a { color: var(--foreground); border-radius: .35rem; padding: .45rem .65rem; }
+nav[data-topnav] a[aria-current=page] { background: var(--accent); color: var(--primary); font-weight: 650; box-shadow: inset 0 -2px var(--primary); }
+nav[data-topnav] a:hover { background: var(--muted); }
+:where(button,input,select,textarea,a,summary):focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+@media (max-width: 480px) {
+ .header-tools { width: 100%; }
+ .header-tools > form { flex: 1 1 auto; }
+ .header-tools > form:not(.theme-form) button { width: 100%; }
+ nav[data-topnav] a { padding: .45rem .55rem; }
+}
+/* Keep the inherited Oat hover/badge geometry, but use accessible colors
+   in both schemes. Opaque badge fills also avoid dependence on the parent. */
+button:not([data-variant]), button[data-variant=primary] {
+  --_hov: light-dark(#6f381b, #ffbe96);
+}
+.badge.success { background-color: light-dark(#e4eee2, #354b3c); }
+.badge.warning { background-color: light-dark(#f4e8d5, #493f2d); }
+.badge.danger { background-color: light-dark(#f6e2e0, #4a3534); }

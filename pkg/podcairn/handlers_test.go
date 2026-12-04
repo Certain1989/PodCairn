@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -184,8 +185,19 @@ func TestProxyAndCSRF(t *testing.T) {
 	session := sessionFor(t, g)
 	h := g.middleware(app.routes())
 	p := "/podcasts/" + publicID(id) + "/pause"
+	// Both server-rendered forms must carry the actual source generation,
+	// including after source rotation; testing only constructed POSTs can miss
+	// a lost generation in the presentation projection.
+	for _, route := range []string{"/", "/podcasts/" + publicID(id)} {
+		doc := testDocument(t, h, session, route)
+		for name, value := range pauseForm(before, nil) {
+			if doc.Code != 200 || !strings.Contains(doc.Body.String(), `name="`+name+`" value="`+value[0]+`"`) {
+				t.Fatalf("rendered form omitted generation %s", name)
+			}
+		}
+	}
 	for _, modify := range []func(*http.Request){func(r *http.Request) { r.RemoteAddr = "192.0.2.2:1234" }, func(r *http.Request) { r.Host = "other.invalid" }, func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "http") }, func(r *http.Request) { r.Header.Set("Origin", "https://other.invalid") }, func(r *http.Request) { r.Header.Add("X-Forwarded-For", "192.0.2.2") }} {
-		r := postRequest(p, session, nil)
+		r := postRequest(p, session, pauseForm(before, nil))
 		modify(r)
 		if w := request(h, r); w.Code != 403 {
 			t.Fatalf("bad boundary accepted: %d", w.Code)
@@ -194,7 +206,7 @@ func TestProxyAndCSRF(t *testing.T) {
 	if w := request(h, postRequest(p, testSession{session.cookie, "wrong"}, nil)); w.Code != 403 {
 		t.Fatal("CSRF accepted")
 	}
-	if w := request(h, postRequest(p, session, nil)); w.Code != 303 {
+	if w := request(h, postRequest(p, session, pauseForm(before, nil))); w.Code != 303 {
 		t.Fatalf("pause: %d", w.Code)
 	}
 	m, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
@@ -204,7 +216,7 @@ func TestProxyAndCSRF(t *testing.T) {
 	}
 	// Replaying a submitted desired-state form must not reverse the state or
 	// invalidate its generation. Resume is a separate authenticated action.
-	if w := request(h, postRequest(p, session, nil)); w.Code != 303 {
+	if w := request(h, postRequest(p, session, pauseForm(before, nil))); w.Code != 303 {
 		t.Fatalf("repeated pause: %d", w.Code)
 	}
 	paused, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
@@ -217,7 +229,7 @@ func TestProxyAndCSRF(t *testing.T) {
 		t.Fatal("resume accepted wrong CSRF")
 	}
 	for range 2 {
-		if w := request(h, postRequest(resume, session, nil)); w.Code != 303 {
+		if w := request(h, postRequest(resume, session, pauseForm(paused, nil))); w.Code != 303 {
 			t.Fatalf("resume: %d", w.Code)
 		}
 	}
@@ -225,6 +237,12 @@ func TestProxyAndCSRF(t *testing.T) {
 	catMust(t, e)
 	if resumed.Paused || resumed.Generation != m.Generation+1 {
 		t.Fatal("resume not idempotent")
+	}
+	if w := request(h, postRequest(p, session, pauseForm(before, nil))); w.Code != 409 {
+		t.Fatal("stale conflicting pause accepted", w.Code)
+	}
+	if w := request(h, postRequest(p, session, nil)); w.Code != 400 {
+		t.Fatal("unbound pause accepted", w.Code)
 	}
 	r := protectedRequest("POST", p, strings.NewReader(strings.Repeat("x", maxFormBytes+1)))
 	r.AddCookie(session.cookie)
@@ -333,7 +351,7 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	}
 	unlock := lockPodcast(id)
 	defer unlock()
-	if w := request(h, postRequest(p+"/pause", session, nil)); w.Code != 409 {
+	if w := request(h, postRequest(p+"/pause", session, currentPauseForm(t, app.Roots.catalogue, id, nil))); w.Code != 409 {
 		t.Fatal("busy edit did not return promptly")
 	}
 }
@@ -465,4 +483,19 @@ func TestExternalIdentity(t *testing.T) {
 	if w := request(h, r); w.Code != 403 {
 		t.Fatal("untrusted external identity accepted")
 	}
+}
+
+func pauseForm(m PodcastMeta, v url.Values) url.Values {
+	if v == nil {
+		v = url.Values{}
+	}
+	v.Set("generation", strconv.FormatUint(m.Generation, 10))
+	v.Set("source-generation", strconv.FormatUint(m.SourceGeneration, 10))
+	return v
+}
+func currentPauseForm(t *testing.T, c *catalogue, id string, v url.Values) url.Values {
+	t.Helper()
+	m, e := loadCatalogueMeta(context.Background(), c, id)
+	catMust(t, e)
+	return pauseForm(m, v)
 }
