@@ -32,6 +32,7 @@ type acquisitionActivity struct {
 	recent                           []acquisitionObservation
 	omitted                          int
 	nextTick, lastPass, finishedPass time.Time
+	coordinator                      schedulerObservation
 }
 type activityOperation struct {
 	owner   *acquisitionActivity
@@ -68,7 +69,11 @@ func (op *activityOperation) update(fn func(*acquisitionObservation)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if v, ok := a.active[op]; ok {
+		before := v
 		fn(&v)
+		if v.Bytes != before.Bytes || v.State != before.State || v.Attempt != before.Attempt {
+			a.coordinator.advance(time.Now())
+		}
 		a.active[op] = v
 	}
 }

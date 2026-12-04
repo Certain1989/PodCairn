@@ -298,10 +298,22 @@ exposed.
     writer.lock
     staging/
     recovery/
+    owned-<podcast-id>/      # protected originals and retained companion assets
   example-podcast/
     2026-01-01-episode-title.mp3
     2026-01-01-episode-title-2.mp3
+    cover.jpg
 ```
+
+The embedded catalogue is the sole authority for subscription metadata,
+identities, assigned relative paths, claims, digests and durable operation
+intents. No per-podcast metadata or episode index files are maintained. The
+media filesystem contains original publication bytes, retained external
+companion bytes, qualified cover artwork and private operation files. The
+archive ID sentinel binds the media root to its catalogue; neither the
+sentinel nor the lock files are disposable caches. Saved deployment settings
+are independent of catalogue metadata. Poll progress, reusable disclosure
+indexes and management sessions are transient, not alternate archive stores.
 
 New episodes use the UTC publication date (or `undated`), a sanitized title,
 and the qualified extension. A numeric suffix starting at `-2` is added only
@@ -362,9 +374,9 @@ Keep complete stopped backups of both mounts.
 ### Media qualification
 
 Native acquisitions preserve the qualified original byte-for-byte. MP3 tags
-are not synthesized or canonicalized. Previously owned media are unchanged;
-the historical MP3 normalization algorithm remains available for exact repair
-of an older normalized baseline, not ordinary acquisition.
+are not synthesized or canonicalized. The initial supported archive format
+does not include historical normalized MP3 baselines. Exact repair restores verified original bytes, not a
+reconstruction of an older tagging algorithm.
 
 | Format | Inspected variants |
 | --- | --- |
@@ -539,6 +551,39 @@ the service; restart only to reopen and reconcile with the archive's writer
 locks held. Unknown staging files remain untouched
 and are reported as degraded health without exposing their names.
 
+## Operational monitoring
+
+Headless mode opens no HTTP listener: use the container/process state for
+liveness. With browser management enabled, the configured HTTPS origin offers
+minimal GET/HEAD probes `/livez` and `/readyz`. They still require the configured
+host and TLS/trusted-proxy transport, and are subject to request admission.
+They do not require a management credential and expose only a fixed status:
+`live`, `ready`, or `unavailable` (HTTP 503 for readiness failure). No archive
+identifiers, paths, credentials, or management session are returned. The
+readiness check validates the retained root objects, binding and active
+catalogue access, not all media bytes. Temporary catalogue contention can
+make readiness unavailable. Do not use readiness as a restart trigger.
+
+Authenticated GET `/status.json` supplies a bounded operational observation:
+coordinator state and last progress, scheduled verification configuration,
+per-device capacity and reservation observations, recorded incomplete work
+and faults, and catalogue backup configuration. `recorded: null` means the
+catalogue evidence could not be read, not an empty or healthy archive. The
+recorded flags are indexed existence observations; they do not prove absence
+of unobserved damage. Verification freshness uses the existing seven-day
+window. Missing measurements are unknown, not zero. Root roles sharing one
+underlying device are reported together. The scheduler reports paused when
+all non-retired subscriptions are paused and the coordinator is idle. A
+stalled observation means the coordinator has missed its expected progress
+window (including a generous 90-minute active-work window); byte and state
+progress extend that window. It is advisory, never a request to restart.
+Verification can be disabled. Catalogue backup is not configured in the
+absence of an enabled snapshot task. Existing authenticated `/healthz`
+retains its compact staging and catalogue-recovery indication. None of these
+reads downloads media, contacts an identity provider as part of the status
+operation, starts work or inventories the archive. Authentication itself
+continues to use the configured management trust boundary.
+
 ## Docker
 
 Build from the selected source checkout. Use the supplied non-root UID,
@@ -598,6 +643,57 @@ two empty directories exist on a fallback host filesystem. Check actual host
 mounts before first start and remove `command: ["--init-if-empty"]` after
 successful provisioning to retain strict startup on future restarts. Never
 point this option at an existing archive from an older format.
+
+#### Shared filesystem consumer example
+
+For an explicitly provisioned **new** shared archive, choose dedicated non-root
+numeric identities. For example, give the service UID/GID `12345:23456`, create
+its empty config directory at 0700 and media directory at 0750 with that
+owner, and add these settings to the PodCairn service above:
+
+```yaml
+user: "12345:23456"
+environment:
+  MANAGEMENT_MODE: headless
+  MEDIA_PERMISSION_PROFILE: shared
+  MEDIA_READER_GID: "23456"
+```
+
+Merge these keys into the existing environment block; do not create duplicate
+YAML mappings. For a separate unprivileged consumer with a different primary
+UID/GID, use the following fragment in its service definition (adapt the
+container target to the consumer's actual media path):
+
+```yaml
+user: "34567:45678"
+group_add: ["23456"]
+read_only: true
+cap_drop: [ALL]
+security_opt: [no-new-privileges:true]
+volumes:
+  - type: bind
+    source: ./media
+    target: /media
+    read_only: true
+    bind:
+      create_host_path: false
+  - type: bind
+    source: ./consumer-private-mask
+    target: /media/.podcairn-private
+    read_only: true
+    bind:
+      create_host_path: false
+```
+
+Before starting the consumer, finish archive initialization and separately
+provision the mask as an empty root-owned directory at 0700, outside both
+archive roots. Ensure both bind mounts are present in the consumer's actual
+mount namespace. Do not mount the mask into PodCairn itself. Check that the
+consumer can read eligible files, cannot write media, and cannot traverse the
+masked private namespace. Do not run consumers with host root privileges or
+mount-management capabilities. No private configuration mount or supplementary
+writer authority is needed. The private permission profile is for RSS-only or
+owner-only access and does not permit designated group traversal.
 
 For browser management, supply a complete valid management configuration at
 initialization (proxy authentication requires a trusted proxy IP or hostname,

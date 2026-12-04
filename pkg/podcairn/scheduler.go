@@ -364,6 +364,8 @@ func (s *legacyScheduler) run(interval time.Duration) {
 // never displace other classes or restart a partly completed bounded pass.
 func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration) {
 	s.pollInterval = interval
+	s.app.activity.markCoordinator("busy", time.Now(), schedulerBusyWindow, s.verifyInterval != 0)
+	defer s.app.activity.markCoordinatorStopped()
 	s.deletionResults = make(chan deletionWorkResult, 1)
 	defer func() {
 		// The service owns archive roots until this coordinator returns.
@@ -398,6 +400,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 		}
 	}
 	for s.ctx.Err() == nil {
+		s.app.activity.markCoordinator("busy", time.Now(), schedulerBusyWindow, s.verifyInterval != 0)
 		if s.deletionActive {
 			select {
 			case result := <-s.deletionResults:
@@ -539,6 +542,11 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 		if worked {
 			continue
 		}
+		state := "idle"
+		if s.deletionActive {
+			state = "busy"
+		}
+		s.app.activity.markCoordinator(state, time.Now(), min(interval, continuationInterval)+30*time.Second, s.verifyInterval != 0)
 		select {
 		case <-s.ctx.Done():
 			return

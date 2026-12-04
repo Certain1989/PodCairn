@@ -546,9 +546,11 @@ func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if !app.requireBoundCatalogue(w) {
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+	defer cancel()
 	var holds int
-	if e := app.Roots.catalogue.read(r.Context(), func(conn *sql.Conn) error {
-		return conn.QueryRowContext(r.Context(), `SELECT (SELECT count(*) FROM staging_holds) FROM archive WHERE state='active'`).Scan(&holds)
+	if e := app.Roots.catalogue.read(ctx, func(conn *sql.Conn) error {
+		return conn.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM staging_holds) FROM archive WHERE state='active'`).Scan(&holds)
 	}); e != nil {
 		if errors.Is(e, errCatalogueUncertain) {
 			http.Error(w, "recovery required", 503)

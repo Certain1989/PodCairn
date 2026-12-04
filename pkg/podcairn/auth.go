@@ -575,6 +575,10 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			http.Error(w, "busy", http.StatusTooManyRequests)
 			return
 		}
+		if minimalProbe(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if g.oidc != nil && g.oidc.earlyRoute(w, r, g, ip) {
 			return
 		}

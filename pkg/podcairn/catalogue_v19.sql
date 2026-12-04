@@ -850,3 +850,14 @@ CREATE TRIGGER admin_label_limit BEFORE INSERT ON admin_labels WHEN (SELECT coun
 CREATE TRIGGER admin_label_assignment_limit BEFORE INSERT ON admin_label_assignments WHEN (SELECT count(*) FROM admin_label_assignments WHERE podcast_id=NEW.podcast_id)>=32 BEGIN SELECT RAISE(ABORT,'assignment limit'); END;
 
 PRAGMA user_version=19;
+
+-- Existence probes for operational status never enumerate a complete archive.
+CREATE INDEX podcast_operational_active ON podcasts(podcast_id) WHERE paused=0 AND retired=0;
+CREATE INDEX podcast_operational_paused ON podcasts(podcast_id) WHERE paused=1 AND retired=0;
+CREATE INDEX episode_operational_pending ON episodes(episode_id) WHERE phase IN ('pending','acquiring','prepared');
+CREATE INDEX episode_operational_fault ON episodes(episode_id) WHERE phase='held' OR error_code IS NOT NULL OR verification_status IN ('missing','mismatch','unreadable','unstable','ambiguous','unsupported','unbaselined','observed_baseline');
+CREATE INDEX companion_operational_unretained ON companion_assets(asset_id) WHERE state!='retained';
+CREATE INDEX companion_operational_fault ON companion_verifications(asset_id) WHERE status!='verified';
+CREATE INDEX episode_operational_unchecked ON episodes(episode_id) WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL);
+CREATE INDEX episode_operational_checked ON episodes(checked_at) WHERE phase='archived' AND verification_status='verified';
+CREATE INDEX podcast_operational_restricted ON podcasts(podcast_id) WHERE held_reason IS NOT NULL OR metadata_history_unknown=1 OR index_history_unknown=1;

@@ -8,11 +8,10 @@ import (
 
 // PollHeartbeat records when each podcast was last polled.
 //
-// This is deliberately in memory and never persisted. Writing a timestamp on
-// every poll rewrites the podcast's meta file even when the feed has not
-// changed, which on a spinning disk forces a journal commit and blocks
-// spindown (issue #8). Losing the times on restart costs nothing: the poller
-// runs immediately at startup, so every entry is repopulated within seconds.
+// This is deliberately in memory and never persisted. Persisting a timestamp
+// for every poll would create needless catalogue writes even when the feed
+// has not changed. The next eligible poll repopulates the observation; a
+// missing heartbeat after restart is unknown.
 type PollHeartbeat struct {
 	mu     sync.RWMutex
 	times  map[string]time.Time
