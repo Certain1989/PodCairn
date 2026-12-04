@@ -688,11 +688,15 @@ jobs:
           cid=$(docker run -d "${auto[@]}" -e MANAGEMENT_MODE=headless -e POLL_INTERVAL=120m podcairn:candidate --init-if-empty)
           wait_worker
           test "$(sudo cat "$root/auto-media/.podcairn-private/archive-id")" = "$auto_id"
-          test "$(sudo jq -r .poll_interval "$root/auto-config/config.json")" = 2h0m0s
+          test "$(sudo sha256sum "$root/auto-config/config.json")" = "$settings"
           docker stop --time 15 "$cid" >/dev/null
           test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
           docker rm "$cid" >/dev/null
           cid=""
+          # Explicit stopped configuration, unlike a startup override, persists.
+          docker run --rm "${auto[@]}" -e MANAGEMENT_MODE=headless -e POLL_INTERVAL=120m podcairn:candidate configure
+          test "$(sudo jq -r .poll_interval "$root/auto-config/config.json")" = 2h0m0s
+          test "$(sudo cat "$root/auto-media/.podcairn-private/archive-id")" = "$auto_id"
           if docker run --rm "${base[@]}" --mount "type=bind,src=$root/auto-config,dst=/config" --mount "type=bind,src=$root/other,dst=/media" -e MANAGEMENT_MODE=headless podcairn:candidate --init-if-empty; then exit 1; fi
           sudo test -z "$(sudo ls -A "$root/other")"
           test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${auto[@]}" podcairn:candidate manage)" = '[]'
