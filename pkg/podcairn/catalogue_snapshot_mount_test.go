@@ -78,7 +78,11 @@ func TestCatalogueSnapshotMountQualification(t *testing.T) {
 	}
 	base, e := os.MkdirTemp(root, "snapshot-qualification-")
 	catMust(t, e)
-	catMust(t, os.Chmod(base, 0711))
+	// Mount qualification opens the immediate parent with a checked read-only
+	// directory descriptor. Give the disposable service its own private parent,
+	// not a root-owned traversal-only directory.
+	catMust(t, os.Chown(base, readerWriterUID, readerWriterGID))
+	catMust(t, os.Chmod(base, privateDirMode))
 	var mounts []string
 	defer func() {
 		clean := true
@@ -92,11 +96,11 @@ func TestCatalogueSnapshotMountQualification(t *testing.T) {
 			catMust(t, os.RemoveAll(base))
 		}
 	}()
-	for _, name := range []string{"config", "media", "backup", "unmounted"} {
+	for _, name := range []string{"config", "media", "backup", "unmounted", "scratch"} {
 		source := filepath.Join(base, name+"-source")
 		catMust(t, os.Mkdir(source, 0700))
 		catMust(t, os.Chown(source, readerWriterUID, readerWriterGID))
-		if name == "unmounted" {
+		if name == "unmounted" || name == "scratch" {
 			catMust(t, os.Rename(source, filepath.Join(base, name)))
 			continue
 		}
@@ -109,7 +113,7 @@ func TestCatalogueSnapshotMountQualification(t *testing.T) {
 	catMust(t, e)
 	cmd := exec.Command(exe, "-test.run=^TestCatalogueSnapshotMountHelper$", "-test.v", "-test.timeout=90s")
 	cmd.Dir = base
-	cmd.Env = []string{"PODCAIRN_SNAPSHOT_TEST_ROOT=" + base, "TMPDIR=" + filepath.Join(base, "config"), "SQLITE_TMPDIR=" + filepath.Join(base, "config")}
+	cmd.Env = []string{"PODCAIRN_SNAPSHOT_TEST_ROOT=" + base, "TMPDIR=" + filepath.Join(base, "scratch"), "GOTMPDIR=" + filepath.Join(base, "scratch"), "SQLITE_TMPDIR=" + filepath.Join(base, "scratch")}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: readerWriterUID, Gid: readerWriterGID, Groups: []uint32{}}}
 	out, e := cmd.CombinedOutput()
 	if e != nil {
