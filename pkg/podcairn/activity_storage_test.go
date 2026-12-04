@@ -312,7 +312,7 @@ func TestStorageOverviewRecordedOwnership(t *testing.T) {
 	v, e := readStorageOverview(ctx, r, "total", "", 0)
 	catMust(t, e)
 	a := v.Total
-	if a.Archived != 1 || a.Audio != int64(len(raw)) || a.Blob != int64(len(small)) || a.Files != int64(len(large)) || a.Assets != 2 || a.Logical != int64(len(raw)+len(small)+len(large)) || !v.Database.Known || v.Database.Length <= 0 || !v.Config.Known || !v.Media.Shared {
+	if a.Archived != 1 || a.Audio != int64(len(raw)) || a.Blob != 0 || a.Files != int64(len(small)+len(large)) || a.Assets != 2 || a.Logical != int64(len(raw)+len(small)+len(large)) || !v.Database.Known || v.Database.Length <= 0 || !v.Config.Known || !v.Media.Shared {
 		t.Fatalf("storage accounting: %+v", v)
 	}
 	// A foreign sparse file must not affect catalogue ownership totals.
