@@ -42,7 +42,7 @@ func loadCompanionFileRepair(ctx context.Context, c *catalogue, txn string) (com
 func loadCompanionRepairClaim(ctx context.Context, q catalogueQuery, podcast, asset string) (companionFileRepair, error) {
 	v := companionFileRepair{companionFileClaim: companionFileClaim{podcast: podcast, id: asset}}
 	e := q.QueryRowContext(ctx, `SELECT a.sha256,f.size,p.generation,p.source_generation FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE a.podcast_id=? AND a.asset_id=? AND a.state='retained' AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id)`, podcast, asset).Scan(&v.hash, &v.size, &v.generation, &v.source)
-	if e != nil || !validCompanionID(v.hash) || v.size <= maxCompanionBytes || v.size > maxLargeCompanionBytes {
+	if e != nil || !validCompanionID(v.hash) || v.size <= 0 || v.size > maxLargeCompanionBytes {
 		return v, errRepairHeld
 	}
 	return v, nil

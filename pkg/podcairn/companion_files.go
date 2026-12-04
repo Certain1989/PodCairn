@@ -45,10 +45,30 @@ func loadCompanionFileIntent(ctx context.Context, c *catalogue, podcast string) 
 	return v, e
 }
 
+// Preserve the bounded small-document parser independently of storage.
+// Large documents use the bounded streaming parser.
+func companionFileChapterReferences(ctx context.Context, f *intentFile) ([]chapterReferences, bool, error) {
+	if f.size <= 0 {
+		return nil, false, errMediaHeld
+	}
+	if f.size > maxCompanionBytes {
+		return largeChapterReferences(ctx, f)
+	}
+	b, e := io.ReadAll(backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)})
+	if e != nil {
+		return nil, false, e
+	}
+	if int64(len(b)) != f.size {
+		return nil, false, errBodyRead
+	}
+	refs, e := declaredChapterReferences(b)
+	return refs, false, e
+}
+
 // Qualification of an original is separate from consumer presentation. This
 // path accepts qualified encoded transcript material and bounded raster
 // images and chapter JSON, not arbitrary opaque payloads.
-func qualifyLargeCompanion(ctx context.Context, f *intentFile, kind, mime string) error {
+func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime string) error {
 	switch kind {
 	case wavPackCorrectionKind:
 		_, e := wavPackEnvelope(ctx, f.file, f.size, true)
@@ -56,7 +76,7 @@ func qualifyLargeCompanion(ctx context.Context, f *intentFile, kind, mime string
 	case "transcript":
 		return validateLargeTranscript(ctx, f, mime)
 	case "chapters":
-		_, _, e := largeChapterReferences(ctx, f)
+		_, _, e := companionFileChapterReferences(ctx, f)
 		return e
 	case "artwork", "chapter-art":
 		_, e := largeArtwork(ctx, f, false)
@@ -102,7 +122,7 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 
 // Caller holds the podcast lock. Reserve an intent before creating scratch;
 // an uncertain commit or a crash cannot authorize adopting unknown bytes.
-func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, closeBody func() error, validators FeedValidators, fault acquisitionFault) error {
+func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, closeBody func() error, validators FeedValidators, fault acquisitionFault) error {
 	if a.kind != "transcript" && a.kind != "artwork" && a.kind != "chapter-art" && a.kind != "chapters" && a.kind != wavPackCorrectionKind {
 		return errMediaHeld
 	}
@@ -174,7 +194,7 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 	if closeBody != nil {
 		we = errors.Join(we, closeBody())
 	}
-	if we != nil || n <= maxCompanionBytes || n > maxLargeCompanionBytes || length >= 0 && n != length {
+	if we != nil || n <= 0 || n > maxLargeCompanionBytes || length >= 0 && n != length {
 		stage.Close()
 		return errBodyRead
 	}
@@ -188,7 +208,7 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 		return errAcquisitionHeld
 	}
 	defer f.close()
-	if e = qualifyLargeCompanion(ctx, f, a.kind, a.representationMIME()); e != nil {
+	if e = qualifyCompanionFileOriginal(ctx, f, a.kind, a.representationMIME()); e != nil {
 		return e
 	}
 	if actual, e := digestIntentFileBounded(ctx, f, maxLargeCompanionBytes); e != nil || actual != hash {
@@ -376,7 +396,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	var refs []chapterReferences
 	var oversize bool
 	if kind == "chapters" {
-		refs, oversize, e = largeChapterReferences(ctx, published)
+		refs, oversize, e = companionFileChapterReferences(ctx, published)
 		if e != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
 			return errAcquisitionHeld
 		}

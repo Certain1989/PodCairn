@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "624bb3e5085d478bfc1369daa751eea572e882232250f14a8cef971f588285b8"
+	const want = "d70ce221dcabf0619e027d8e085bdd1d4d367e180125704a5c73b8feae733aaa"
 	ctx := context.Background()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -144,7 +144,7 @@ func TestScopedArchiveRelationships(t *testing.T) {
 		_, e = tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,sha256) VALUES(?,?,'artwork','https://example.invalid/file','image/png','',0,0,'retained','file',?)`, id(27), testPodcastID, hash)
 		catMust(t, e)
 		foreignKeys(1)
-		_, e = tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,?)`, id(27), 10485761)
+		_, e = tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,?)`, id(27), len("synthetic"))
 		catMust(t, e)
 		foreignKeys(0)
 		_, e = tx.Exec(`UPDATE companion_declarations SET current_id=? WHERE declaration_id=?`, id(2), id(5))
@@ -157,6 +157,8 @@ func TestScopedArchiveRelationships(t *testing.T) {
 			name, sql string
 			args      []any
 		}{
+			{"zero file size", `UPDATE companion_files SET size=0 WHERE asset_id=?`, []any{id(27)}},
+			{"oversize file", `UPDATE companion_files SET size=268435457 WHERE asset_id=?`, []any{id(27)}},
 			{"file with empty BLOB sentinel", `UPDATE companion_assets SET body=x'' WHERE asset_id=?`, []any{id(27)}},
 			{"inline with absent bytes", `UPDATE companion_assets SET body=NULL WHERE asset_id=?`, []any{id(26)}},
 			{"file claim on inline asset", `INSERT INTO companion_files(asset_id,size) VALUES(?,10485761)`, []any{id(26)}},

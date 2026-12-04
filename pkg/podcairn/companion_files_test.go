@@ -240,6 +240,11 @@ func largeCompanionFixture() []byte {
 
 func runCompanionBoundary(t *testing.T, r *archiveRoots, fault acquisitionFault) error {
 	t.Helper()
+	return runCompanionBoundaryBody(t, r, largeCompanionFixture(), fault)
+}
+
+func runCompanionBoundaryBody(t *testing.T, r *archiveRoots, b []byte, fault acquisitionFault) error {
+	t.Helper()
 	ctx := context.Background()
 	var a companionAsset
 	a.podcast = testPodcastID
@@ -252,8 +257,7 @@ func runCompanionBoundary(t *testing.T, r *archiveRoots, fault acquisitionFault)
 		}
 		return q.QueryRowContext(ctx, `SELECT declaration_id,coalesce(episode_id,''),kind,locator,mime,language,coalesce(parent_id,''),source_generation,generation,coalesce(current_id,'') FROM companion_declarations WHERE podcast_id=? LIMIT 1`, a.podcast).Scan(&a.id, &a.episode, &a.kind, &a.locator, &a.mime, &a.language, &a.parent, &a.source, &a.generation, &a.current)
 	}))
-	b := largeCompanionFixture()
-	return retainLargeCompanion(ctx, r, a, p, a.locator, bytes.NewReader(b), int64(len(b)), nil, FeedValidators{}, fault)
+	return retainCompanionFile(ctx, r, a, p, a.locator, bytes.NewReader(b), int64(len(b)), nil, FeedValidators{}, fault)
 }
 
 func TestCompanionFileKillHelper(t *testing.T) {
@@ -324,10 +328,15 @@ func TestCompanionFileIntentRecovery(t *testing.T) {
 }
 
 func TestCompanionFileNoClobber(t *testing.T) {
+	t.Run("large", func(t *testing.T) { testCompanionFileNoClobber(t, largeCompanionFixture()) })
+	t.Run("small", func(t *testing.T) { testCompanionFileNoClobber(t, []byte("Small synthetic transcript.")) })
+}
+
+func testCompanionFileNoClobber(t *testing.T, original []byte) {
 	ctx := context.Background()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	interrupted := errors.New("synthetic interruption")
-	e := runCompanionBoundary(t, r, func(s string) error {
+	e := runCompanionBoundaryBody(t, r, original, func(s string) error {
 		if s == "companion-prepared" {
 			return interrupted
 		}
@@ -338,7 +347,6 @@ func TestCompanionFileNoClobber(t *testing.T) {
 	}
 	v, e := loadCompanionFileIntent(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
-	original := largeCompanionFixture()
 	path := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), companionFilename(v.asset))
 	// Same bytes alone do not authorize adopting an unknown destination.
 	catMust(t, os.WriteFile(path, original, 0640))
@@ -361,7 +369,7 @@ func TestCompanionFileNoClobber(t *testing.T) {
 	catalogueCount(t, r.catalogue, "companion_files", 1)
 	// A second exact transfer may remove its own scratch only while the
 	// previously owned original is still present and verified.
-	e = runCompanionBoundary(t, r, func(s string) error {
+	e = runCompanionBoundaryBody(t, r, original, func(s string) error {
 		if s == "companion-committed" {
 			return interrupted
 		}

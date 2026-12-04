@@ -685,7 +685,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		}
 	}
 	if large != nil {
-		e = retainLargeCompanion(ctx, r, a, p, effective, large, resp.ContentLength, resp.Body.Close, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil)
+		e = retainCompanionFile(ctx, r, a, p, effective, large, resp.ContentLength, resp.Body.Close, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil)
 		if e != nil {
 			// Never reinterpret a prepared or uncertain publication as a
 			// failed HTTP refresh. Reconciliation owns that outcome.

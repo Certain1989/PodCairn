@@ -602,7 +602,7 @@ func TestHTTPOnlyCompanionFileJournalRecovery(t *testing.T) {
 			a.representation, e = transcriptResponseMIME(a.mime, "text/plain; charset=iso-8859-1")
 			catMust(t, e)
 			interrupted := errors.New("synthetic interruption")
-			e = retainLargeCompanion(ctx, r, a, p, a.locator, bytes.NewReader(original), int64(len(original)), nil, FeedValidators{}, func(s string) error {
+			e = retainCompanionFile(ctx, r, a, p, a.locator, bytes.NewReader(original), int64(len(original)), nil, FeedValidators{}, func(s string) error {
 				if s == step {
 					return interrupted
 				}

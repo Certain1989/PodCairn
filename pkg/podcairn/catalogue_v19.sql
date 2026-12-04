@@ -622,7 +622,7 @@ CREATE TABLE companion_versions (
 
 CREATE TABLE companion_files (
  asset_id TEXT PRIMARY KEY,
- size INTEGER NOT NULL CHECK(size>10485760 AND size<=268435456),
+ size INTEGER NOT NULL CHECK(size>0 AND size<=268435456),
  storage_kind TEXT GENERATED ALWAYS AS ('file') VIRTUAL,
  FOREIGN KEY(asset_id,storage_kind) REFERENCES companion_assets(asset_id,storage_kind) ON DELETE CASCADE
 ) STRICT;
@@ -640,7 +640,7 @@ CREATE TABLE companion_file_intents (
  restored INTEGER NOT NULL DEFAULT 0 CHECK(restored IN (0,1)),
  CHECK((stage_inode IS NULL AND stage_mount IS NULL AND stage_device IS NULL) OR (stage_inode IS NOT NULL AND stage_mount IS NOT NULL AND stage_device IS NOT NULL)),
  FOREIGN KEY(podcast_id,declaration_id) REFERENCES companion_declarations(podcast_id,declaration_id),
- CHECK((phase='receiving' AND asset_id IS NULL AND sha256 IS NULL AND size IS NULL) OR (phase!='receiving' AND stage_inode IS NOT NULL AND asset_id IS NOT NULL AND sha256 IS NOT NULL AND size IS NOT NULL AND length(asset_id)=64 AND asset_id NOT GLOB '*[^0-9a-f]*' AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND size>10485760 AND size<=268435456))
+ CHECK((phase='receiving' AND asset_id IS NULL AND sha256 IS NULL AND size IS NULL) OR (phase!='receiving' AND stage_inode IS NOT NULL AND asset_id IS NOT NULL AND sha256 IS NOT NULL AND size IS NOT NULL AND length(asset_id)=64 AND asset_id NOT GLOB '*[^0-9a-f]*' AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND size>0 AND size<=268435456))
 ) STRICT;
 
 CREATE UNIQUE INDEX companion_file_intent_asset ON companion_file_intents(asset_id) WHERE asset_id IS NOT NULL;
@@ -684,7 +684,7 @@ CREATE TABLE companion_file_repairs (
  podcast_id TEXT NOT NULL UNIQUE REFERENCES podcasts(podcast_id),
  generation INTEGER NOT NULL CHECK(generation>=0), source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  expected_sha256 TEXT NOT NULL CHECK(length(expected_sha256)=64 AND expected_sha256 NOT GLOB '*[^0-9a-f]*'),
- size INTEGER NOT NULL CHECK(size>10485760 AND size<=268435456),
+ size INTEGER NOT NULL CHECK(size>0 AND size<=268435456),
  mode TEXT NOT NULL CHECK(mode IN ('missing-exact','damaged-exact')),
  dir_mount TEXT NOT NULL, dir_device TEXT NOT NULL, dir_inode TEXT NOT NULL,
  old_mount TEXT, old_device TEXT, old_inode TEXT, old_sha256 TEXT, old_size INTEGER,
@@ -703,7 +703,7 @@ CREATE TABLE companion_file_repair_history (
  txn_id TEXT PRIMARY KEY CHECK(length(txn_id)=32 AND txn_id NOT GLOB '*[^0-9a-f]*'),
  asset_id TEXT NOT NULL REFERENCES companion_files(asset_id) ON DELETE CASCADE,
  expected_sha256 TEXT NOT NULL CHECK(length(expected_sha256)=64 AND expected_sha256 NOT GLOB '*[^0-9a-f]*'),
- size INTEGER NOT NULL CHECK(size>10485760 AND size<=268435456),
+ size INTEGER NOT NULL CHECK(size>0 AND size<=268435456),
  mode TEXT NOT NULL CHECK(mode IN ('missing-exact','damaged-exact')),
  observed_sha256 TEXT, observed_size INTEGER,
  backup_manifest_sha256 TEXT NOT NULL CHECK(length(backup_manifest_sha256)=64 AND backup_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
