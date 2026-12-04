@@ -810,6 +810,13 @@ func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, bas
 	if int64(len(a.body)) > maxCompanionBytes || catalogueDigest(a.body) != a.hash {
 		return nil, "", errAcquisitionHeld
 	}
+	return projectSmallCompanion(ctx, r, podcast, id, base, formatted, a, meta)
+}
+
+// Storage is independent of the bounded consumer projection. Inline source
+// metadata and small owned originals share the same disclosure policy.
+func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, base string, formatted bool, a companionAsset, meta PodcastMeta) ([]byte, string, error) {
+	var e error
 	p := passthroughMetadata{ctx: ctx, meta: &meta}
 	switch a.kind {
 	case "artwork", "chapter-art":

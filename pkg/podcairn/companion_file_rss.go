@@ -150,7 +150,7 @@ type companionFilePresentation struct {
 	meta                                 PodcastMeta
 	stat                                 unix.Stat_t
 	key                                  string
-	encoding                             string
+	encoding, representation             string
 	skip                                 int
 	podcast, id, episode, effective, typ string
 }
@@ -178,8 +178,8 @@ func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast
 		return v, e
 	}
 	mt, _, e := mime.ParseMediaType(typ)
-	v.typ = mt
-	if kind != "artwork" && kind != "chapter-art" && kind != "chapters" && (e != nil || kind != "transcript" || (mt != "text/plain" && mt != "application/json" && mt != "application/json+transcript" && !subtitleMIME(mt) && !htmlTranscriptMIME(mt))) {
+	v.typ, v.representation = mt, typ
+	if kind != "artwork" && kind != "chapter-art" && kind != "chapters" && (kind != "transcript" || size > maxCompanionBytes && (e != nil || (mt != "text/plain" && mt != "application/json" && mt != "application/json+transcript" && !subtitleMIME(mt) && !htmlTranscriptMIME(mt)))) {
 		return v, errMediaHeld
 	}
 	d, e := protectedDirectory(ctx, r, podcast, false)
@@ -211,7 +211,7 @@ func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast
 	return v, nil
 }
 func (v companionFilePresentation) transformed() bool {
-	return v.kind == "chapters" || (v.kind == "transcript" && (v.typ != "text/plain" || v.encoding != "utf-8" || v.skip != 0))
+	return v.f.size > maxCompanionBytes && (v.kind == "chapters" || (v.kind == "transcript" && (v.typ != "text/plain" || v.encoding != "utf-8" || v.skip != 0)))
 }
 
 func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) ([]byte, string, error) {
@@ -224,6 +224,17 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	if v.kind == "artwork" || v.kind == "chapter-art" {
 		data, e = largeArtwork(ctx, v.f, true)
 		mime = "image/jpeg"
+	} else if v.f.size <= maxCompanionBytes {
+		var original []byte
+		original, e = io.ReadAll(backupContextReader{ctx, io.NewSectionReader(v.f.file, 0, v.f.size)})
+		if e == nil {
+			if int64(len(original)) != v.f.size || catalogueDigest(original) != v.hash {
+				return nil, "", errAcquisitionHeld
+			}
+			ctx, closeMetadata := withMetadataScope(ctx)
+			defer closeMetadata()
+			data, mime, e = projectSmallCompanion(ctx, d.roots, v.podcast, v.id, base, false, companionAsset{kind: v.kind, mime: v.representation, episode: v.episode, effective: v.effective, body: original}, v.meta)
+		}
 	} else if v.kind == "chapters" || v.typ == "application/json" || v.typ == "application/json+transcript" {
 		if v.kind == "chapters" {
 			mime = "application/json+chapters"

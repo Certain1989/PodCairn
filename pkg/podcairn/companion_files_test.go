@@ -616,3 +616,64 @@ func TestCompanionCancellationDuringScratchOwnership(t *testing.T) {
 	catalogueCount(t, rest.catalogue, "companion_files", 0)
 	catalogueCount(t, rest.catalogue, "staging_holds", 0)
 }
+
+// A small original should have the same disclosure policy as an inline
+// original, irrespective of how its bytes are retained.
+func TestSmallCompanionFilePresentation(t *testing.T) {
+	for _, tc := range []struct {
+		name, declaration, original, mime, want, absent string
+		denied                                          bool
+	}{
+		{"encoded", `<podcast:transcript url="https://example.invalid/transcript" type="text/plain; charset=iso-8859-1"/>`, "Caf\xe9 and ordinary speech.", "text/plain; charset=utf-8", "Café and ordinary speech.", "", false},
+		{"generic", `<podcast:transcript url="https://example.invalid/transcript" type="application/octet-stream"/>`, "Ordinary synthetic speech.", "text/plain; charset=utf-8", "Ordinary synthetic speech.", "", false},
+		{"html", `<podcast:transcript url="https://example.invalid/transcript" type="text/html"/>`, `<p>Ordinary speech.</p>`, "text/plain; charset=utf-8", "Ordinary speech.", "<p>", false},
+		{"subtitle", `<podcast:transcript url="https://example.invalid/transcript" type="text/vtt"/>`, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nOrdinary speech.\n", "text/vtt", "Ordinary speech.", "", false},
+		{"json", `<podcast:transcript url="https://example.invalid/transcript" type="application/json"/>`, `{"version":"1.0.0","segments":[{"startTime":0,"endTime":1,"body":"Ordinary speech.","extension":"private unused field"}]}`, "application/json", "Ordinary speech.", "private unused field", false},
+		{"chapters", `<podcast:chapters url="https://example.invalid/chapters" type="application/json+chapters"/>`, `{"version":"1.2.0","chapters":[{"startTime":0,"title":"Introduction","privateExtension":"https://tracking.example/resource"}]}`, "application/json+chapters", "Introduction", "tracking.example", false},
+		{"private", `<podcast:transcript url="https://example.invalid/transcript" type="text/plain"/>`, "Private https://example.invalid/transcript", "", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			r, media := companionPendingFixture(t, tc.declaration)
+			catMust(t, runCompanionBoundaryBody(t, r, []byte(tc.original), nil))
+			var id string
+			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, `SELECT asset_id FROM companion_files`).Scan(&id)
+			}))
+			name := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), companionFilename(id))
+			repairBytes(t, name, []byte(tc.original))
+			audio, e := os.ReadFile("testdata/media/plain.mp3")
+			catMust(t, e)
+			client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+				return syntheticResponse(req, audio, "audio/mpeg"), nil
+			})
+			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+			g := newRSSNativeTLS(t, r)
+			g.action(t, "/distribution", "enable", "", 303)
+			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+			g.action(t, path, "enable", "", 303)
+			cred := g.action(t, path, "create", "", 200)
+			route := "/archive/" + testPodcastID + "/asset/" + id
+			code, header, body := g.exchange(t, "GET", route, cred, nil, nil)
+			if tc.denied {
+				if code != 404 {
+					t.Fatal("private original disclosed", code)
+				}
+				return
+			}
+			if code != 200 || header.Get("Content-Type") != tc.mime || !bytes.Contains(body, []byte(tc.want)) || tc.absent != "" && bytes.Contains(body, []byte(tc.absent)) {
+				t.Fatalf("presentation %d %q %q", code, header.Get("Content-Type"), body)
+			}
+			if header.Get("ETag") != `"`+catalogueDigest(body)+`"` {
+				t.Fatal("invalid projection ETag")
+			}
+			code, _, ranged := g.exchange(t, "GET", route, cred, http.Header{"Range": {"bytes=0-3"}}, nil)
+			if code != 206 || !bytes.Equal(ranged, body[:4]) {
+				t.Fatal("projection range", code)
+			}
+			repairBytes(t, name, []byte(tc.original))
+		})
+	}
+}
