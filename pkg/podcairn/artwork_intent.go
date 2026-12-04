@@ -369,7 +369,7 @@ func recoverArtworkIntents(ctx context.Context, r *archiveRoots) error {
 	}
 }
 
-func (s *legacyScheduler) retryArtworkIntent(ctx context.Context) {
+func (s *archiveScheduler) retryArtworkIntent(ctx context.Context) {
 	r := s.app.Roots
 	if r.catalogue.recoveryRequired() {
 		return

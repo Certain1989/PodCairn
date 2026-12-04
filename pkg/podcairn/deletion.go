@@ -1102,12 +1102,12 @@ func nextDeletionAfter(ctx context.Context, c *catalogue, after string) (string,
 // Direct offline/test coordinator calls remain synchronous.
 type deletionWorkResult struct {
 	id                   string
-	job                  *legacyJob
+	job                  *schedulerJob
 	held, approved, done bool
 	err                  error
 }
 
-func (s *legacyScheduler) executeDeletion(ctx context.Context, id string, job *legacyJob, held bool) deletionWorkResult {
+func (s *archiveScheduler) executeDeletion(ctx context.Context, id string, job *schedulerJob, held bool) deletionWorkResult {
 	result := deletionWorkResult{id: id, job: job, held: held}
 	if job != nil {
 		result.err = beginConfirmedDeletion(ctx, s.app.Roots, id, job.generation, job.deleteOwned, job.deleteRetire, job.deleteCompanionFiles)
@@ -1120,7 +1120,7 @@ func (s *legacyScheduler) executeDeletion(ctx context.Context, id string, job *l
 	return result
 }
 
-func (s *legacyScheduler) dispatchDeletion(id string, job *legacyJob, held bool) {
+func (s *archiveScheduler) dispatchDeletion(id string, job *schedulerJob, held bool) {
 	if s.deletionResults == nil {
 		s.applyDeletionResult(s.executeDeletion(s.ctx, id, job, held))
 		return
@@ -1138,7 +1138,7 @@ func (s *legacyScheduler) dispatchDeletion(id string, job *legacyJob, held bool)
 	}()
 }
 
-func (s *legacyScheduler) applyDeletionResult(result deletionWorkResult) {
+func (s *archiveScheduler) applyDeletionResult(result deletionWorkResult) {
 	if result.job != nil {
 		if !result.approved {
 			slog.Warn("deletion refused", "reason", failureReason(result.err), "podcast", publicID(result.id))
@@ -1187,7 +1187,7 @@ func deletionFitsInline(ctx context.Context, c *catalogue, id string) bool {
 	return e == nil && count <= deletionPassFiles && size <= inlineDigestBytes
 }
 
-func (s *legacyScheduler) deletionPass() {
+func (s *archiveScheduler) deletionPass() {
 	if s.deletionActive {
 		s.deletionDue = true
 		return
@@ -1211,7 +1211,7 @@ func (s *legacyScheduler) deletionPass() {
 // Reinspect at most one held approval per ordinary poll, round-robin. The
 // fast continuation tick still handles only unheld work, so a persistent
 // contradiction cannot starve other approved deletions or spin the writer.
-func (s *legacyScheduler) retryHeldDeletion(ctx context.Context) {
+func (s *archiveScheduler) retryHeldDeletion(ctx context.Context) {
 	r := s.app.Roots
 	if s.deletionActive {
 		s.deletionHeldDue = true

@@ -543,7 +543,7 @@ func recoverCompanionFiles(ctx context.Context, r *archiveRoots) error {
 	}
 }
 
-func (s *legacyScheduler) retryCompanionFileIntent(ctx context.Context) {
+func (s *archiveScheduler) retryCompanionFileIntent(ctx context.Context) {
 	r := s.app.Roots
 	if r.catalogue.recoveryRequired() {
 		return

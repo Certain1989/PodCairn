@@ -220,7 +220,7 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	finished := make(chan struct{})
 	go func() { defer close(finished); s.run(time.Hour) }()
 	defer func() { cancel(); <-finished }()
-	_, e := s.enqueue([]legacyJob{{kind: "add", locator: "https://example.com/feed"}})
+	_, e := s.enqueue([]schedulerJob{{kind: "add", locator: "https://example.com/feed"}})
 	catMust(t, e)
 	wait := func(want int) {
 		t.Helper()
@@ -252,7 +252,7 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	available.Store(int32(len(fixtures)))
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	catMust(t, e)
-	_, e = s.enqueue([]legacyJob{{kind: "refresh", slug: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
+	_, e = s.enqueue([]schedulerJob{{kind: "refresh", slug: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 	catMust(t, e)
 	wait(len(fixtures))
 	cancel()

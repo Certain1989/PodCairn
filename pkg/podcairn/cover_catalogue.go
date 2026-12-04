@@ -12,7 +12,7 @@ import (
 // reencoded JPEG is staged under the masked private tree, never in the
 // consumer directory. Until the sidecar claim commits, a crash may leave
 // an unknown stage/final name; inventory holds it, never adopts/unlinks it.
-func (s *legacyScheduler) acquireCoverV2(id string, budget *passBudget) (bool, error) {
+func (s *archiveScheduler) acquireCover(id string, budget *passBudget) (bool, error) {
 	r := s.app.Roots
 	m, e := loadCatalogueMeta(s.ctx, r.catalogue, id)
 	if e != nil {

@@ -149,7 +149,7 @@ func TestProtectedPromotionPausedCollisionAndRestrictedContext(t *testing.T) {
 	catMust(t, os.Remove(public))
 	var calls int
 	s := newScheduler(ctx, &App{Roots: r, Client: fixtureHTTP(func(req *http.Request) (*http.Response, error) { calls++; return nil, errors.New("unexpected fetch") }), Heartbeat: NewPollHeartbeat()})
-	s.pollV2()
+	s.pollArchive()
 	if calls != 0 {
 		t.Fatal("paused upstream request")
 	}

@@ -316,9 +316,9 @@ func TestBulkManagementSelectionAndOutcomes(t *testing.T) {
 		t.Fatal("stale preview applied")
 	}
 	// Saturate all but one of the real queue slots with distinct synthetic jobs.
-	jobs := make([]legacyJob, maxQueuedJobs-1)
+	jobs := make([]schedulerJob, maxQueuedJobs-1)
 	for i := range jobs {
-		jobs[i] = legacyJob{kind: "add", locator: fmt.Sprintf("https://example.invalid/queued-%d", i)}
+		jobs[i] = schedulerJob{kind: "add", locator: fmt.Sprintf("https://example.invalid/queued-%d", i)}
 	}
 	_, e = app.scheduler.enqueue(jobs)
 	catMust(t, e)

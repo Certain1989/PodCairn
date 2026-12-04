@@ -110,9 +110,9 @@ func TestCombinedNativePressure(t *testing.T) {
 	pollDone := make(chan struct{})
 	go func() {
 		defer close(pollDone)
-		p := app.scheduler.startPollV2()
+		p := app.scheduler.startPoll()
 		if p != nil {
-			for !app.scheduler.stepPollV2(p) {
+			for !app.scheduler.stepPoll(p) {
 			}
 		}
 	}()

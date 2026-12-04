@@ -188,5 +188,5 @@ func (app *App) handleDeleteSubscription(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Subscription state changed or archive held; reload before confirming deletion", 409)
 		return
 	}
-	app.enqueue(w, r, []legacyJob{{kind: "delete", slug: id, generation: gen, deleteOwned: count, deleteRetire: retire, deleteCompanionFiles: companionCount}})
+	app.enqueue(w, r, []schedulerJob{{kind: "delete", slug: id, generation: gen, deleteOwned: count, deleteRetire: retire, deleteCompanionFiles: companionCount}})
 }

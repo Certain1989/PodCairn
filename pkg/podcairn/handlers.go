@@ -24,7 +24,7 @@ type App struct {
 	Tmpl            map[string]*template.Template
 	DownloadWorkers int
 	Heartbeat       *PollHeartbeat
-	scheduler       *legacyScheduler
+	scheduler       *archiveScheduler
 	backup          *snapshotScheduler
 	directory       *directoryLookup
 	coverSlots      chan struct{}
@@ -193,7 +193,7 @@ func publicMeta(m PodcastMeta) PodcastMeta {
 func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {
 	app.render(w, r, "add.html", app.directoryAddData(r))
 }
-func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob) {
+func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []schedulerJob) {
 	if !app.requireBoundManagement(w) {
 		return
 	}
@@ -252,7 +252,7 @@ func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid metadata privacy selection", http.StatusBadRequest)
 		return
 	}
-	app.enqueue(w, r, []legacyJob{{kind: "add", locator: u, strictMetadata: strictMetadata}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: u, strictMetadata: strictMetadata}})
 }
 func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil || app.scheduler == nil {
@@ -274,7 +274,7 @@ func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	app.enqueue(w, r, []legacyJob{{kind: "verify", slug: id, episode: episode}})
+	app.enqueue(w, r, []schedulerJob{{kind: "verify", slug: id, episode: episode}})
 }
 
 // Catalogue routes require the bound archive authority. An accidentally
@@ -311,7 +311,7 @@ func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive held or paused", 409)
 		return
 	}
-	app.enqueue(w, r, []legacyJob{{kind: "refresh", slug: slug, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
+	app.enqueue(w, r, []schedulerJob{{kind: "refresh", slug: slug, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 }
 func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*PodcastMeta) bool) {
 	app.applySettings(w, r, func(id string) (bool, error) {
@@ -438,7 +438,7 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app.scheduler.cancelSlug(slug)
-	app.enqueue(w, r, []legacyJob{{kind: "add", locator: locator}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: locator}})
 }
 func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
 	if r.MultipartForm == nil || len(r.MultipartForm.File["opml"]) != 1 {
@@ -456,13 +456,13 @@ func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid OPML", 400)
 		return
 	}
-	jobs := make([]legacyJob, 0, len(urls))
+	jobs := make([]schedulerJob, 0, len(urls))
 	for _, u := range urls {
 		if !validNewLocator(u) {
 			http.Error(w, "invalid HTTPS locator in OPML", 400)
 			return
 		}
-		jobs = append(jobs, legacyJob{kind: "add", locator: u})
+		jobs = append(jobs, schedulerJob{kind: "add", locator: u})
 	}
 	app.enqueue(w, r, jobs)
 }

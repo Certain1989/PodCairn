@@ -234,5 +234,5 @@ func (app *App) handleDirectoryConfirm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "feed already subscribed or archive unavailable", 409)
 		return
 	}
-	app.enqueue(w, r, []legacyJob{{kind: "add", locator: choice.locator}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: choice.locator}})
 }

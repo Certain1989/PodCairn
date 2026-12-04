@@ -281,18 +281,18 @@ func TestRecoveryRetryStateRestart(t *testing.T) {
 		}
 		return &http.Response{StatusCode: status, Request: req, ContentLength: int64(len(body)), Header: http.Header{"Retry-After": {"600"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	makeScheduler := func() *legacyScheduler {
+	makeScheduler := func() *archiveScheduler {
 		s := newScheduler(ctx, &App{Roots: r, Client: client, Heartbeat: NewPollHeartbeat()})
 		s.retryClock = func() time.Time { return now }
 		return s
 	}
 	s := makeScheduler()
 	for i := 0; i < 20; i++ {
-		if s.refreshV2(testPodcastID, newPassBudget(media), nil) {
+		if s.refreshArchive(testPodcastID, newPassBudget(media), nil) {
 			t.Fatal("unexpected success")
 		}
 		for range 3 {
-			s.refreshV2(testPodcastID, newPassBudget(media), nil)
+			s.refreshArchive(testPodcastID, newPassBudget(media), nil)
 		}
 		if requests != i+1 {
 			t.Fatal("backoff requests", requests, i)
@@ -315,13 +315,13 @@ func TestRecoveryRetryStateRestart(t *testing.T) {
 	if !s.retryBlocked(testPodcastID, "feed", now) {
 		t.Fatal("retry deadline lost")
 	}
-	s.refreshV2(testPodcastID, newPassBudget(media), nil)
+	s.refreshArchive(testPodcastID, newPassBudget(media), nil)
 	if requests != 20 {
 		t.Fatal("restart storm")
 	}
 	now = now.Add(61 * time.Minute)
 	status = 200
-	if !s.refreshV2(testPodcastID, newPassBudget(media), nil) {
+	if !s.refreshArchive(testPodcastID, newPassBudget(media), nil) {
 		t.Fatal("corrected server not recovered")
 	}
 	if requests != 21 {

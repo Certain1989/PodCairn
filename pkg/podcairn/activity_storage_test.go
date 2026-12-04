@@ -151,12 +151,12 @@ func TestActivityNativeAcquisitionAndPolling(t *testing.T) {
 			s := newScheduler(ctx, app)
 			app.scheduler = s
 			s.mediaReady[testPodcastID] = true
-			p := s.startMediaV2(newPassBudget(media))
+			p := s.startMedia(newPassBudget(media))
 			if p == nil {
 				t.Fatal("no native media pass")
 			}
 			stopped := make(chan struct{})
-			go func() { defer close(stopped); s.stepMediaV2(p) }()
+			go func() { defer close(stopped); s.stepMedia(p) }()
 			defer func() {
 				cancel()
 				unblock()
@@ -233,7 +233,7 @@ func TestActivityOverviewJobScopeAndRetry(t *testing.T) {
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	one, two := sessionFor(t, g), sessionFor(t, g)
-	ids, e := app.scheduler.enqueue([]legacyJob{{kind: "verify", slug: testPodcastID}, {kind: "repair-plan", slug: testPodcastID, episode: testEpisodeID, repair: repairJobSpec{authority: browserRepairAuthority(one.token)}}})
+	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "verify", slug: testPodcastID}, {kind: "repair-plan", slug: testPodcastID, episode: testEpisodeID, repair: repairJobSpec{authority: browserRepairAuthority(one.token)}}})
 	catMust(t, e)
 	app.Heartbeat.Mark(testPodcastID, time.Now().UTC())
 	app.activity.tick(time.Now().Add(time.Hour))

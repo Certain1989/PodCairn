@@ -372,7 +372,7 @@ func recoverProtectedPromotions(ctx context.Context, r *archiveRoots) error {
 	}
 }
 
-func (s *legacyScheduler) retryProtectedPromotion(ctx context.Context) {
+func (s *archiveScheduler) retryProtectedPromotion(ctx context.Context) {
 	r := s.app.Roots
 	if r.catalogue.recoveryRequired() {
 		return

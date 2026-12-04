@@ -221,9 +221,9 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 	// scheduling can finish it after the first feed is released.
 	unlock()
 	unlock = nil
-	jobs := make([]legacyJob, len(ids))
+	jobs := make([]schedulerJob, len(ids))
 	for i, id := range ids {
-		jobs[i] = legacyJob{kind: "verify", slug: id}
+		jobs[i] = schedulerJob{kind: "verify", slug: id}
 	}
 	jobIDs, e := s.enqueue(jobs)
 	catMust(t, e)
@@ -271,15 +271,15 @@ func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 	catMust(t, editCatalogueMeta(ctx, r, ids[0], func(m *PodcastMeta) bool { m.Paused = true; return true }))
 	fetched = nil
 	s := newScheduler(ctx, &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()})
-	p := s.startPollV2()
+	p := s.startPoll()
 	budget := p.budget
 	// The paused entry has a bounded local reconciliation turn, but may
 	// consume neither an upstream request nor the active-feed budget.
-	if done := s.stepPollV2(p); done || len(fetched) != 0 || p.budget != budget || budget.attempts != 0 || s.nativePollAfter != ids[0] {
+	if done := s.stepPoll(p); done || len(fetched) != 0 || p.budget != budget || budget.attempts != 0 || s.nativePollAfter != ids[0] {
 		t.Fatal("paused entry consumed the feed budget or skipped its cursor")
 	}
 	for i := 1; i <= 25; i++ {
-		done := s.stepPollV2(p)
+		done := s.stepPoll(p)
 		if len(fetched) != i || p.budget != budget || budget.attempts != i || done != (i == 25) {
 			t.Fatal("poll slice lost budget, work limit or cursor")
 		}
@@ -289,8 +289,8 @@ func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 	}
 	m, e := loadCatalogueMeta(ctx, r.catalogue, ids[26])
 	catMust(t, e)
-	next := s.startPollV2()
-	s.stepPollV2(next)
+	next := s.startPoll()
+	s.stepPoll(next)
 	if len(fetched) != 26 || fetched[25] != m.FeedURL {
 		t.Fatal("next poll did not resume at first unvisited entry")
 	}
@@ -323,13 +323,13 @@ func TestPausedAndRetiredNamespaceRecovery(t *testing.T) {
 			s := newScheduler(ctx, &App{Roots: r, Client: client, Heartbeat: NewPollHeartbeat()})
 			alias := filepath.Join(media, "EXAMPLE")
 			catMust(t, os.Mkdir(alias, 0750))
-			s.pollV2()
+			s.pollArchive()
 			code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
 			if code != 401 {
 				t.Fatalf("ambiguous namespace admitted: %d", code)
 			}
 			catMust(t, os.Remove(alias))
-			s.pollV2()
+			s.pollArchive()
 			g.feed(t, testPodcastID, cred, 1)
 			m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
 			catMust(t, e)

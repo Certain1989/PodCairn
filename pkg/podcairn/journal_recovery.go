@@ -260,7 +260,7 @@ func reconcileJournal(ctx context.Context, r *archiveRoots, id string) error {
 // Recheck at most one unresolved journal per ordinary poll, independently of
 // feed eligibility and pauses. A persistent obstruction cannot block later
 // journals. Do not recover a live unexpired preview on each poll.
-func (s *legacyScheduler) retryHeldJournal(ctx context.Context) {
+func (s *archiveScheduler) retryHeldJournal(ctx context.Context) {
 	r := s.app.Roots
 	if r.catalogue.recoveryRequired() {
 		return

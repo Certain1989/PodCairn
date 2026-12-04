@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"maps"
 	"sync"
 	"time"
 )
@@ -43,41 +42,6 @@ func (h *PollHeartbeat) LastPolled(slug string) (time.Time, bool) {
 	defer h.mu.RUnlock()
 	t, ok := h.times[slug]
 	return t, ok
-}
-
-// RetainPodcasts drops every entry that does not correspond to one of the given
-// podcasts. Callers already hold a ListPodcasts result; this saves them building
-// the slug set themselves.
-func (h *PollHeartbeat) RetainPodcasts(podcasts []PodcastMeta) {
-	if h == nil {
-		return
-	}
-	live := make(map[string]struct{}, len(podcasts))
-	for _, p := range podcasts {
-		live[p.Slug] = struct{}{}
-	}
-	h.Retain(live)
-}
-
-// Retain drops every entry whose slug is not in keep.
-//
-// Marks and deletes race by nature: the poller and the refresh handler both
-// mark after releasing the per-podcast lock, so a delete landing in that gap is
-// followed by a Mark that resurrects the slug. Rather than widening locks
-// across those paths, the map is reconciled against the authoritative podcast
-// list on read. That also stops a re-added podcast inheriting a poll time from
-// its predecessor.
-func (h *PollHeartbeat) Retain(keep map[string]struct{}) {
-	if h == nil {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	maps.DeleteFunc(h.failed, func(slug string, _ bool) bool { _, ok := keep[slug]; return !ok })
-	maps.DeleteFunc(h.times, func(slug string, _ time.Time) bool {
-		_, ok := keep[slug]
-		return !ok
-	})
 }
 
 // Forget drops a podcast's entry, for when the podcast is deleted.

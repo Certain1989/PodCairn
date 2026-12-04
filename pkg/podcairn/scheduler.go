@@ -14,7 +14,7 @@ const maxQueuedJobs = 200
 
 var errQueueBusy = errors.New("management job queue busy")
 
-type legacyJob struct {
+type schedulerJob struct {
 	id, kind, slug, locator, episode string
 	generation, sourceGeneration     uint64
 	deleteOwned                      int
@@ -25,7 +25,7 @@ type legacyJob struct {
 	repair                           repairJobSpec
 }
 
-func (j legacyJob) key() string {
+func (j schedulerJob) key() string {
 	if j.isRepair() {
 		return j.repairKey()
 	}
@@ -46,12 +46,12 @@ func (j legacyJob) key() string {
 
 type jobNavigation struct{ back, kind, deletionID, verificationSummary string }
 
-type legacyScheduler struct {
+type archiveScheduler struct {
 	retryClock                         func() time.Time // optional deterministic scheduler clock
 	app                                *App
 	ctx                                context.Context
 	mu                                 sync.Mutex
-	queue                              []legacyJob
+	queue                              []schedulerJob
 	keys                               map[string]string
 	status                             map[string]string
 	navigation                         map[string]jobNavigation
@@ -91,13 +91,13 @@ type retryState struct {
 	next     time.Time
 }
 
-func newScheduler(ctx context.Context, app *App) *legacyScheduler {
-	return &legacyScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), serverRetries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string)}
+func newScheduler(ctx context.Context, app *App) *archiveScheduler {
+	return &archiveScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), serverRetries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string)}
 }
 
 // Admit an entire bounded batch or none. Coalesce matching queued/active
 // refreshes and adds. Completed job IDs are bounded, process-local status only.
-func (s *legacyScheduler) enqueue(jobs []legacyJob) ([]string, error) {
+func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
 	if len(jobs) == 0 || len(jobs) > maxQueuedJobs || s.ctx.Err() != nil {
 		return nil, errQueueBusy
 	}
@@ -110,7 +110,7 @@ func (s *legacyScheduler) enqueue(jobs []legacyJob) ([]string, error) {
 			repairCount++
 		}
 	}
-	var fresh []legacyJob
+	var fresh []schedulerJob
 	var ids []string
 	for _, job := range jobs {
 		key := job.key()
@@ -169,11 +169,11 @@ func (s *legacyScheduler) enqueue(jobs []legacyJob) ([]string, error) {
 	}
 	return ids, nil
 }
-func (s *legacyScheduler) pop() (legacyJob, bool) {
+func (s *archiveScheduler) pop() (schedulerJob, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.queue) == 0 {
-		return legacyJob{}, false
+		return schedulerJob{}, false
 	}
 	// A queued deletion must wait for the single scoped worker, not
 	// prevent unrelated management jobs from progressing.
@@ -182,11 +182,11 @@ func (s *legacyScheduler) pop() (legacyJob, bool) {
 		index++
 	}
 	if index == len(s.queue) {
-		return legacyJob{}, false
+		return schedulerJob{}, false
 	}
 	job := s.queue[index]
 	copy(s.queue[index:], s.queue[index+1:])
-	s.queue[len(s.queue)-1] = legacyJob{}
+	s.queue[len(s.queue)-1] = schedulerJob{}
 	s.queue = s.queue[:len(s.queue)-1]
 	s.status[job.id] = "running"
 	if job.isRepair() {
@@ -198,12 +198,12 @@ func (s *legacyScheduler) pop() (legacyJob, bool) {
 	}
 	return job, true
 }
-func (s *legacyScheduler) finish(job legacyJob, state string) {
+func (s *archiveScheduler) finish(job schedulerJob, state string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.finishLocked(job, state)
 }
-func (s *legacyScheduler) finishLocked(job legacyJob, state string) {
+func (s *archiveScheduler) finishLocked(job schedulerJob, state string) {
 	if job.id == s.runningRepairID && s.runningRepairCancel != nil {
 		s.runningRepairCancel()
 		s.runningRepairCancel = nil
@@ -225,12 +225,12 @@ func (s *legacyScheduler) finishLocked(job legacyJob, state string) {
 		s.completed = s.completed[1:]
 	}
 }
-func (s *legacyScheduler) jobStatus(id string) string {
+func (s *archiveScheduler) jobStatus(id string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.status[id]
 }
-func (s *legacyScheduler) jobInfo(id string) jobNavigation {
+func (s *archiveScheduler) jobInfo(id string) jobNavigation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	info := s.navigation[id]
@@ -239,7 +239,7 @@ func (s *legacyScheduler) jobInfo(id string) jobNavigation {
 	}
 	return info
 }
-func (s *legacyScheduler) cancelSlug(slug string) {
+func (s *archiveScheduler) cancelSlug(slug string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.runningVerifySlug == slug && s.runningVerifyCancel != nil {
@@ -249,7 +249,7 @@ func (s *legacyScheduler) cancelSlug(slug string) {
 		cancel()
 	}
 }
-func (s *legacyScheduler) begin(slug string) (context.Context, func()) {
+func (s *archiveScheduler) begin(slug string) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.mu.Lock()
 	s.active[slug] = cancel
@@ -263,7 +263,7 @@ func validNewLocator(raw string) bool {
 	return err == nil && validateLocator(u) == nil
 }
 
-func (s *legacyScheduler) runJob(job legacyJob) {
+func (s *archiveScheduler) runJob(job schedulerJob) {
 	// Only the bound catalogue is a supported archive authority. Fail closed
 	// if a management job is invoked without it; never create a second archive.
 	if s.app.Roots == nil {
@@ -320,7 +320,7 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 			readyID = job.slug
 		}
 	case "refresh":
-		success = s.refreshV2(job.slug, budget, &job)
+		success = s.refreshArchive(job.slug, budget, &job)
 		if success {
 			readyID = job.slug
 		}
@@ -352,7 +352,7 @@ func (s *legacyScheduler) runJob(job legacyJob) {
 	}
 }
 
-func (s *legacyScheduler) run(interval time.Duration) {
+func (s *archiveScheduler) run(interval time.Duration) {
 	s.runNative(interval, time.Minute)
 }
 
@@ -362,7 +362,7 @@ func (s *legacyScheduler) run(interval time.Duration) {
 // at most one queued job, one feed request,
 // one due recovery pass and one ready podcast. Overdue ticks coalesce; they
 // never displace other classes or restart a partly completed bounded pass.
-func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration) {
+func (s *archiveScheduler) runNative(interval, continuationInterval time.Duration) {
 	s.pollInterval = interval
 	s.app.activity.markCoordinator("busy", time.Now(), schedulerBusyWindow, s.verifyInterval != 0)
 	defer s.app.activity.markCoordinatorStopped()
@@ -453,7 +453,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 			}
 			cancel()
 			if !s.app.Roots.catalogue.recoveryRequired() {
-				poll = s.startPollV2()
+				poll = s.startPoll()
 				if poll != nil {
 					poll.started = started
 				}
@@ -465,7 +465,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 		}
 		if poll != nil {
 			before := poll.attempted
-			done := s.stepPollV2(poll)
+			done := s.stepPoll(poll)
 			if poll.attempted != before {
 				invalidateMedia(poll.last)
 			}
@@ -520,7 +520,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 			if pendingBudget == nil {
 				pendingBudget = newPassBudget(anchorDir(s.app.Roots.media))
 			}
-			media = s.startMediaV2(pendingBudget)
+			media = s.startMedia(pendingBudget)
 			pendingBudget = nil
 			mediaVerification, pendingVerification = pendingVerification, time.Time{}
 			if media == nil && !mediaVerification.IsZero() {
@@ -530,7 +530,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 			worked = true
 		}
 		if media != nil {
-			if s.stepMediaV2(media) {
+			if s.stepMedia(media) {
 				media = nil
 				if !mediaVerification.IsZero() {
 					s.nativeScheduledVerification(mediaVerification)
@@ -562,7 +562,7 @@ func (s *legacyScheduler) runNative(interval, continuationInterval time.Duration
 
 // Scheduled verification remains an idle, interval- and byte-bounded pass.
 // Explicit queued verification is serviced regardless of poll overrun.
-func (s *legacyScheduler) nativeScheduledVerification(started time.Time) {
+func (s *archiveScheduler) nativeScheduledVerification(started time.Time) {
 	remaining := s.pollInterval - time.Since(started)
 	if s.ctx.Err() != nil || s.app.Roots.catalogue.recoveryRequired() || s.verifyInterval == 0 || remaining <= 0 || s.hasQueued() {
 		return
@@ -575,7 +575,7 @@ func (s *legacyScheduler) nativeScheduledVerification(started time.Time) {
 }
 
 // Cancellation applies only to verification jobs, never acquisition/repair.
-func (s *legacyScheduler) cancelVerify(id string) bool {
+func (s *archiveScheduler) cancelVerify(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id == s.runningVerifyID && s.runningVerifyCancel != nil {
@@ -587,7 +587,7 @@ func (s *legacyScheduler) cancelVerify(id string) bool {
 			continue
 		}
 		copy(s.queue[i:], s.queue[i+1:])
-		s.queue[len(s.queue)-1] = legacyJob{}
+		s.queue[len(s.queue)-1] = schedulerJob{}
 		s.queue = s.queue[:len(s.queue)-1]
 		s.finishLocked(job, "cancelled")
 		return true
@@ -597,7 +597,7 @@ func (s *legacyScheduler) cancelVerify(id string) bool {
 
 // Never cancel an approved or confirmation job. A cancelled preparation may
 // leave partial private evidence held for restart, not publication authority.
-func (s *legacyScheduler) cancelRepairJob(id, authority string) bool {
+func (s *archiveScheduler) cancelRepairJob(id, authority string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, ok := s.repairViews[id]
@@ -611,7 +611,7 @@ func (s *legacyScheduler) cancelRepairJob(id, authority string) bool {
 	for i, job := range s.queue {
 		if job.id == id && job.isRepair() {
 			copy(s.queue[i:], s.queue[i+1:])
-			s.queue[len(s.queue)-1] = legacyJob{}
+			s.queue[len(s.queue)-1] = schedulerJob{}
 			s.queue = s.queue[:len(s.queue)-1]
 			s.finishLocked(job, "cancelled")
 			return true

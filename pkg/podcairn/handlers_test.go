@@ -364,7 +364,7 @@ func TestUnboundSchedulerCannotMutate(t *testing.T) {
 		t.Fatal("unbound job contacted upstream")
 		return nil, nil
 	})
-	ids, e := app.scheduler.enqueue([]legacyJob{{kind: "add", locator: "https://example.invalid/feed"}, {kind: "refresh", slug: "synthetic"}})
+	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "add", locator: "https://example.invalid/feed"}, {kind: "refresh", slug: "synthetic"}})
 	catMust(t, e)
 	for _, id := range ids {
 		j, ok := app.scheduler.pop()

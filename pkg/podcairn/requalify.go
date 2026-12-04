@@ -166,7 +166,7 @@ func planRequalification(ctx context.Context, r *archiveRoots, podcast, episode 
 	report.Status = "fresh-source-check-required"
 	return report, nil
 }
-func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, job legacyJob) error {
+func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, job schedulerJob) error {
 	unlock, ok := tryLockPodcast(job.slug)
 	if !ok {
 		return errWriterBusy
@@ -212,7 +212,7 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 // requalification and independently corroborate the current response. Do not
 // admit a rotated locator, new metadata or a new accepted generation.
 // The caller holds the podcast lock after a fresh 200 and capacity rejection.
-func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job legacyJob, scope feedScope, feed *RSSFeed) error {
+func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job schedulerJob, scope feedScope, feed *RSSFeed) error {
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
 
@@ -292,7 +292,7 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job legacyJo
 }
 
 // The caller holds the podcast lock and has accepted a fresh 200 response.
-func requalifyAccepted(ctx context.Context, r *archiveRoots, job legacyJob, scope feedScope, feed *RSSFeed) error {
+func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, scope feedScope, feed *RSSFeed) error {
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
 	_, _, hash, e := validatedFeedObservations(feed)
@@ -448,7 +448,7 @@ func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "archive settings changed", 409)
 			return
 		}
-		app.enqueue(w, r, []legacyJob{{kind: "requalify", slug: id, episode: episode, generation: v.Generation, sourceGeneration: v.Source}})
+		app.enqueue(w, r, []schedulerJob{{kind: "requalify", slug: id, episode: episode, generation: v.Generation, sourceGeneration: v.Source}})
 		return
 	}
 	e = app.Roots.catalogue.read(r.Context(), func(q *sql.Conn) error {

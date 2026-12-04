@@ -254,7 +254,7 @@ func (app *App) activityLive(authority string) activityLive {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Active/queued jobs and the scheduler's bounded completion window.
-	// Never copy legacyJob objects (private locators) or repair reports.
+	// Never copy schedulerJob objects (private locators) or repair reports.
 	// Repair details and job IDs remain scoped to their original session.
 	job := func(id, state string) (activityJob, bool) {
 		info := s.navigation[id]

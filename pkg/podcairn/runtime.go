@@ -210,19 +210,7 @@ func visitCatalogueIDs(ctx context.Context, c *catalogue, fn func(string) error)
 	}
 }
 
-// Complete ID collection for callers that explicitly need the full list.
-// Native scheduler traversal uses bounded keyset pages instead.
-func catalogueIDs(ctx context.Context, c *catalogue) ([]string, error) {
-	var ids []string
-	e := c.read(ctx, func(conn *sql.Conn) error {
-		return eachCatalogueID(ctx, conn, false, func(id string) error {
-			ids = append(ids, id)
-			return nil
-		})
-	})
-	return ids, e
-}
-
+// Resolve the stable opaque public ID through the catalogue primary key.
 func resolveCatalogue(ctx context.Context, c *catalogue, id string) (string, error) {
 	key, ok := strings.CutPrefix(id, "p-")
 	if !ok || !validRootBinding(key) {
@@ -241,7 +229,7 @@ func resolveCatalogue(ctx context.Context, c *catalogue, id string) (string, err
 	return found, nil
 }
 
-func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *legacyJob) error {
+func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) error {
 	p, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil || p.Paused || p.Deleting {
 		return errAcquisitionHeld
@@ -313,7 +301,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 	}
 	if e = mergeCatalogueFeed(ctx, r.catalogue, id, scope, feed); e != nil {
 		if episode != "" && errors.Is(e, errIdentityCapacity) {
-			re := requalifyCapacityLimited(ctx, r, legacyJob{slug: id, episode: episode}, scope, feed)
+			re := requalifyCapacityLimited(ctx, r, schedulerJob{slug: id, episode: episode}, scope, feed)
 			if re != nil && !errors.Is(re, errAcquisitionHeld) && !errors.Is(re, sql.ErrNoRows) && !errors.Is(re, errOccupied) {
 				return re
 			}
@@ -321,7 +309,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 		return e
 	}
 	if episode != "" {
-		e = requalifyAccepted(ctx, r, legacyJob{slug: id, episode: episode}, scope, feed)
+		e = requalifyAccepted(ctx, r, schedulerJob{slug: id, episode: episode}, scope, feed)
 		if e != nil && !errors.Is(e, errAcquisitionHeld) && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errOccupied) {
 			return e
 		}
@@ -522,7 +510,7 @@ func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change
 	return e == nil, e
 }
 
-func (s *legacyScheduler) refreshV2(id string, budget *passBudget, expected *legacyJob) bool {
+func (s *archiveScheduler) refreshArchive(id string, budget *passBudget, expected *schedulerJob) bool {
 	if s.retryBlocked(id, "feed", s.retryNow()) || !budget.attempt() {
 		return false
 	}
@@ -567,7 +555,7 @@ type nativePollPass struct {
 	started   time.Time
 }
 
-func (s *legacyScheduler) startPollV2() *nativePollPass {
+func (s *archiveScheduler) startPoll() *nativePollPass {
 	r := s.app.Roots
 	ctx, cancel := context.WithTimeout(s.ctx, min(max(s.pollInterval, time.Second), verificationTimeout))
 	s.retryHeldDeletion(ctx)
@@ -608,7 +596,7 @@ func (s *legacyScheduler) startPollV2() *nativePollPass {
 // A turn visits at most one catalogue entry, including local reconciliation
 // of paused and backed-off entries. The key cursor is the actual last visited
 // subscription, independent of additions and removals elsewhere in the registry.
-func (s *legacyScheduler) stepPollV2(p *nativePollPass) bool {
+func (s *archiveScheduler) stepPoll(p *nativePollPass) bool {
 	r := s.app.Roots
 	if p.attempted >= 25 || s.ctx.Err() != nil || r.catalogue.recoveryRequired() {
 		return true
@@ -641,17 +629,17 @@ func (s *legacyScheduler) stepPollV2(p *nativePollPass) bool {
 		return p.walk.exhausted()
 	}
 	p.attempted++
-	if s.refreshV2(id, p.budget, nil) {
+	if s.refreshArchive(id, p.budget, nil) {
 		s.mediaReady[id] = true
 	}
 	return p.walk.exhausted() || p.attempted == 25
 }
 
-func (s *legacyScheduler) pollV2() {
-	if p := s.startPollV2(); p != nil {
-		for !s.stepPollV2(p) {
+func (s *archiveScheduler) pollArchive() {
+	if p := s.startPoll(); p != nil {
+		for !s.stepPoll(p) {
 		}
-		s.acquireReadyV2(p.budget)
+		s.acquireReady(p.budget)
 	}
 }
 
@@ -667,12 +655,12 @@ func advanceRetryAt(old retryState, e error, now time.Time) retryState {
 }
 func advanceRetry(old retryState) retryState { return advanceRetryAt(old, nil, time.Now()) }
 
-func (s *legacyScheduler) setMediaState(id, state string) {
+func (s *archiveScheduler) setMediaState(id, state string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mediaState[id] = state
 }
-func (s *legacyScheduler) mediaStatus(id string) string {
+func (s *archiveScheduler) mediaStatus(id string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch s.mediaState[id] {
@@ -718,7 +706,7 @@ func (s *legacyScheduler) mediaStatus(id string) string {
 		return "Acquisition incomplete; see sanitized service logs"
 	}
 }
-func (s *legacyScheduler) hasQueued() bool {
+func (s *archiveScheduler) hasQueued() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.queue) != 0
@@ -736,7 +724,7 @@ type nativeMediaPass struct {
 	budget                                         *passBudget
 }
 
-func (s *legacyScheduler) startMediaV2(budget *passBudget) *nativeMediaPass {
+func (s *archiveScheduler) startMedia(budget *passBudget) *nativeMediaPass {
 	r := s.app.Roots
 	if r == nil || r.catalogue.recoveryRequired() || len(s.mediaReady) == 0 {
 		return nil
@@ -750,7 +738,7 @@ func (s *legacyScheduler) startMediaV2(budget *passBudget) *nativeMediaPass {
 
 // One ready podcast per turn, keeping the same pass budget and round state
 // across intervening queued jobs and feed polls. No locks survive a turn.
-func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
+func (s *archiveScheduler) stepMedia(p *nativeMediaPass) bool {
 	r := s.app.Roots
 	for {
 		if s.ctx.Err() != nil || r.catalogue.recoveryRequired() || len(s.mediaReady) == 0 {
@@ -785,7 +773,7 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 			return false
 		}
 		if !p.coverDone[id] && !s.retryBlocked(id, "cover", s.retryNow()) {
-			done, err := s.acquireCoverV2(id, p.budget)
+			done, err := s.acquireCover(id, p.budget)
 			p.coverDone[id] = done
 			if err != nil {
 				s.recordRetry(id, "cover", err)
@@ -903,9 +891,9 @@ func (s *legacyScheduler) stepMediaV2(p *nativeMediaPass) bool {
 	}
 }
 
-func (s *legacyScheduler) acquireReadyV2(budget *passBudget) {
-	if p := s.startMediaV2(budget); p != nil {
-		for !s.hasQueued() && !s.stepMediaV2(p) {
+func (s *archiveScheduler) acquireReady(budget *passBudget) {
+	if p := s.startMedia(budget); p != nil {
+		for !s.hasQueued() && !s.stepMedia(p) {
 		}
 	}
 }

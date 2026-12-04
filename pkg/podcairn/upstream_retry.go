@@ -9,14 +9,14 @@ import (
 	"time"
 )
 
-func (s *legacyScheduler) retryNow() time.Time {
+func (s *archiveScheduler) retryNow() time.Time {
 	if s.retryClock != nil {
 		return s.retryClock()
 	}
 	return time.Now()
 }
 
-func (s *legacyScheduler) retryMap(operation string) map[string]retryState {
+func (s *archiveScheduler) retryMap(operation string) map[string]retryState {
 	switch operation {
 	case "feed":
 		return s.retries
@@ -49,7 +49,7 @@ func clampRetryState(v retryState, now time.Time) retryState {
 	return v
 }
 
-func (s *legacyScheduler) retryBlocked(id, operation string, now time.Time) bool {
+func (s *archiveScheduler) retryBlocked(id, operation string, now time.Time) bool {
 	states := s.retryMap(operation)
 	state, shared := states[id], s.serverRetries[id]
 	if s.app.Roots != nil {
@@ -82,7 +82,7 @@ func writeRetry(ctx context.Context, tx *sql.Tx, id, operation string, state ret
 	_, e := tx.ExecContext(ctx, `INSERT INTO upstream_retry VALUES(?,?,?,?) ON CONFLICT(podcast_id,operation) DO UPDATE SET failures=excluded.failures,retry_at=excluded.retry_at`, id, operation, state.failures, at)
 	return e
 }
-func (s *legacyScheduler) recordRetry(id, operation string, e error) {
+func (s *archiveScheduler) recordRetry(id, operation string, e error) {
 	states := s.retryMap(operation)
 	now := s.retryNow()
 	var failure *mediaHTTPFailure
@@ -139,7 +139,7 @@ func (s *legacyScheduler) recordRetry(id, operation string, e error) {
 	}
 }
 
-func (s *legacyScheduler) clearRetry(id, operation string) {
+func (s *archiveScheduler) clearRetry(id, operation string) {
 	states := s.retryMap(operation)
 	if s.app.Roots != nil {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)

@@ -183,7 +183,7 @@ func (app *App) applyBulk(ctx context.Context, state bulkState) []bulkResult {
 			// Refresh rechecks both generations in the scheduler. Verification deliberately
 			// retains the existing identity-scoped, current-evidence semantics (including
 			// coalescing with single-target requests); generation is checked at admission.
-			ids, e := app.scheduler.enqueue([]legacyJob{{kind: state.Action, slug: t.ID, generation: t.Generation, sourceGeneration: t.Source}})
+			ids, e := app.scheduler.enqueue([]schedulerJob{{kind: state.Action, slug: t.ID, generation: t.Generation, sourceGeneration: t.Source}})
 			if e != nil {
 				r.Outcome = "Not admitted: scheduler capacity or service unavailable"
 			} else {

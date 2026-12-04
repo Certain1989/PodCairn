@@ -658,7 +658,7 @@ func recoverCompanionFileRepairs(ctx context.Context, r *archiveRoots) error {
 		}
 	}
 }
-func (s *legacyScheduler) retryCompanionFileRepair(ctx context.Context) {
+func (s *archiveScheduler) retryCompanionFileRepair(ctx context.Context) {
 	r := s.app.Roots
 	if r.catalogue.recoveryRequired() {
 		return

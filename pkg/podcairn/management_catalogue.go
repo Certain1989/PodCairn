@@ -289,19 +289,6 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 	app.render(w, r, "podcast.html", v)
 }
 
-func buildCatalogueOPML(ctx context.Context, c *catalogue) ([]byte, error) {
-	spool, e := stageCatalogueOPML(ctx, c, "")
-	if e != nil {
-		return nil, e
-	}
-	defer spool.close()
-	r, e := spool.reader()
-	if e != nil {
-		return nil, e
-	}
-	return io.ReadAll(r)
-}
-
 func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, req localRequest, locators []string, out io.Writer) error {
 	encode := func(v any) error { return json.NewEncoder(out).Encode(v) }
 	budget := newPassBudget(anchorDir(r.media))
@@ -406,7 +393,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		if e != nil {
 			return e
 		}
-		if e = requalifyEpisode(ctx, r, scopedClient(ctx, client, budget), legacyJob{slug: id, episode: req.Episode, generation: m.Generation, sourceGeneration: m.SourceGeneration}); e != nil {
+		if e = requalifyEpisode(ctx, r, scopedClient(ctx, client, budget), schedulerJob{slug: id, episode: req.Episode, generation: m.Generation, sourceGeneration: m.SourceGeneration}); e != nil {
 			return e
 		}
 		return encode(map[string]string{"status": "pending"})
