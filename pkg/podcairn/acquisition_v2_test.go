@@ -36,7 +36,7 @@ func syntheticPrepared(t *testing.T, r *archiveRoots, id string) []byte {
 	_, err = f.Write(data)
 	catMust(t, err)
 	catMust(t, f.Close())
-	catMust(t, prepareAcquisition(context.Background(), r, id, testFinalName, catalogueDigest(data)))
+	catMust(t, prepareQualifiedAcquisition(context.Background(), r, id, testFinalName, catalogueDigest(data), mediaForFormat("mp3"), nil))
 	return data
 }
 

@@ -297,18 +297,16 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
-	if item.restricted || item.tag == "passthrough" {
-		proofCtx, stop := context.WithTimeout(ctx, 25*time.Second)
-		allowed, proofErr := d.archiveProof(proofCtx, f, item)
-		stop()
-		if proofErr != nil {
-			http.Error(w, "archive unavailable", 503)
-			return
-		}
-		if !allowed {
-			http.NotFound(w, r)
-			return
-		}
+	proofCtx, cancelProof := context.WithTimeout(ctx, 25*time.Second)
+	allowed, proofErr := d.archiveProof(proofCtx, f, item)
+	cancelProof()
+	if proofErr != nil {
+		http.Error(w, "archive unavailable", 503)
+		return
+	}
+	if !allowed {
+		http.NotFound(w, r)
+		return
 	}
 	w.Header().Set("Content-Type", item.mime)
 	w.Header().Set("ETag", `"`+item.hash+`"`)
@@ -952,7 +950,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 				continue
 			}
 			e = d.verify(ctx, f, item.hash)
-			if e == nil && (item.restricted || item.tag == "passthrough") {
+			if e == nil {
 				allowed, proofErr := d.archiveProof(ctx, f, item)
 				if proofErr != nil {
 					if errors.Is(proofErr, errRSSProofIncomplete) {

@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "301164be0b2a3844d4cc0dd53950cf6004b572a079ff844cb83104b00bf1776b"
+	const want = "4683cc13a3da479dbf26dbebea7868cea52d06e10240e0feb2b122e5c5201850"
 	ctx := context.Background()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -145,4 +145,30 @@ func TestPublicationDateSQLConstraints(t *testing.T) {
 		}
 		return nil
 	}))
+}
+
+func TestOriginalOnlyMediaSQL(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	hash := catalogueDigest([]byte("synthetic original"))
+	other := catalogueDigest([]byte("synthetic transformed"))
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		tx, e := q.BeginTx(ctx, nil)
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback()
+		const archive = `UPDATE episodes SET phase='archived',format='mp3',ordinal=1,tag_status=?,raw_sha256=?,final_size=18,final_sha256=?,hash_origin='acquired_final' WHERE episode_id=?`
+		for _, probe := range [][]any{{"verified", hash, hash, testEpisodeID}, {"passthrough", hash, other, testEpisodeID}, {"passthrough", nil, hash, testEpisodeID}} {
+			if _, e = tx.Exec(archive, probe...); e == nil {
+				t.Fatal("SQL admitted a non-original archived baseline")
+			}
+		}
+		_, e = tx.Exec(archive, "passthrough", hash, hash, testEpisodeID)
+		return e
+	}))
+	if validQualifiedMedia("mp3", "verified", "example.mp3") || !validQualifiedMedia("mp3", "passthrough", "example.mp3") {
+		t.Fatal("runtime accepted an obsolete qualification")
+	}
 }

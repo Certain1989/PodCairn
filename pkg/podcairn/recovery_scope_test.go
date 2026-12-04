@@ -232,7 +232,7 @@ func TestUnreadableOwnedStageScopedRecovery(t *testing.T) {
 	_, e = f.Write(otherData)
 	catMust(t, e)
 	catMust(t, f.Close())
-	catMust(t, prepareAcquisition(ctx, r, otherID, "other.mp3", catalogueDigest(otherData)))
+	catMust(t, prepareQualifiedAcquisition(ctx, r, otherID, "other.mp3", catalogueDigest(otherData), mediaForFormat("mp3"), nil))
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	catMust(t, e)
 	stage := filepath.Join(media, archivePrivate, archiveStaging, v.stage)
@@ -279,7 +279,7 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 	}
 	hash := fmt.Sprintf("%x", h.Sum(nil))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if _, e := tx.Exec(`UPDATE episodes SET phase='archived',format='mp3',tag_status='verified',raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='unknown' WHERE episode_id=?`, hash, size, hash, testEpisodeID); e != nil {
+		if _, e := tx.Exec(`UPDATE episodes SET phase='archived',format='mp3',tag_status='passthrough',raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='unknown' WHERE episode_id=?`, hash, size, hash, testEpisodeID); e != nil {
 			return e
 		}
 		_, e := tx.Exec(`INSERT INTO path_claims VALUES(?,?,?,?,?,'owned')`, testPodcastID, name, foldName(name), claimStem(name), testEpisodeID)

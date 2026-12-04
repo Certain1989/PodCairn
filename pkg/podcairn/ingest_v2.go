@@ -20,7 +20,7 @@ type catalogueJob struct {
 	ordinal                                  uint32
 	meta                                     PodcastMeta
 	ep                                       EpisodeEntry
-	legacyMP3, allowProtected                bool
+	allowProtected                           bool
 	alternate, selectedAlternate             string
 	alternateLength                          int64
 }

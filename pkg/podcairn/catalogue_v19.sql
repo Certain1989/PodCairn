@@ -159,7 +159,7 @@ CREATE TABLE episodes (
     ordinal INTEGER CHECK(ordinal BETWEEN 1 AND 4294967295),
     backfill INTEGER NOT NULL DEFAULT 0 CHECK(backfill IN (0,1)),
     format TEXT CHECK(length(format) BETWEEN 1 AND 12 AND format NOT GLOB '*[^a-z0-9]*'),
-    tag_status TEXT NOT NULL DEFAULT 'pending' CHECK(tag_status IN ('pending','verified','passthrough','failed')),
+    tag_status TEXT NOT NULL DEFAULT 'pending' CHECK(tag_status IN ('pending','passthrough','failed')),
     raw_sha256 TEXT CHECK(length(raw_sha256)=64 AND raw_sha256 NOT GLOB '*[^0-9a-f]*'),
     final_size INTEGER CHECK(final_size>=0),
     final_sha256 TEXT CHECK(length(final_sha256)=64 AND final_sha256 NOT GLOB '*[^0-9a-f]*'),
@@ -175,7 +175,7 @@ CREATE TABLE episodes (
     CHECK((final_sha256 IS NULL)=(hash_origin IS NULL)),
     CHECK(final_sha256 IS NULL OR (final_size IS NOT NULL AND final_size>0)),
     CHECK(verification_status NOT IN ('verified','observed_baseline') OR final_sha256 IS NOT NULL),
-    CHECK(phase!='archived' OR (final_size IS NOT NULL AND final_sha256 IS NOT NULL AND raw_sha256 IS NOT NULL AND format IS NOT NULL AND ordinal IS NOT NULL AND tag_status IN ('verified','passthrough')))
+    CHECK(phase!='archived' OR (final_size IS NOT NULL AND final_sha256 IS NOT NULL AND raw_sha256 IS NOT NULL AND format IS NOT NULL AND ordinal IS NOT NULL AND tag_status='passthrough' AND raw_sha256=final_sha256))
 ) STRICT;
 
 CREATE INDEX episode_detail ON episodes(podcast_id,coalesce(published,-62167219200001) DESC,episode_id);
@@ -304,7 +304,7 @@ CREATE TABLE "intents" (
     prepared_size INTEGER CHECK(prepared_size>=0),
     prepared_sha256 TEXT CHECK(length(prepared_sha256)=64 AND prepared_sha256 NOT GLOB '*[^0-9a-f]*'),
     prepared_format TEXT CHECK(length(prepared_format) BETWEEN 1 AND 12 AND prepared_format NOT GLOB '*[^a-z0-9]*'),
-    prepared_tag_status TEXT CHECK(prepared_tag_status IN ('verified','passthrough')),
+    prepared_tag_status TEXT CHECK(prepared_tag_status='passthrough'),
     raw_sha256 TEXT CHECK(length(raw_sha256)=64 AND raw_sha256 NOT GLOB '*[^0-9a-f]*'),
     final_mount TEXT,
     final_device TEXT,
@@ -357,8 +357,8 @@ CREATE TABLE "intents" (
     CHECK(kind!='repair' OR (prepared_sha256 IS NULL OR (prepared_size BETWEEN 1 AND reserved_bytes AND ((repair_mode IN ('missing-exact','damaged-exact') AND prepared_sha256=expected_old_sha256 AND prepared_size=expected_old_size) OR (repair_mode IN ('missing-replacement','damaged-replacement') AND repair_source_kind='upstream' AND raw_sha256 IS NOT NULL AND (prepared_sha256!=expected_old_sha256 OR prepared_size!=expected_old_size))))) AND (approved_sha256 IS NULL OR approved_sha256=prepared_sha256)),
     CHECK((prepared_sha256 IS NULL)=(prepared_size IS NULL)),
     CHECK(prepared_size IS NULL OR prepared_size>0),
-    CHECK(kind!='repair' OR prepared_sha256 IS NULL OR (stage_inode IS NOT NULL AND preview_token_sha256 IS NOT NULL AND preview_expires_at IS NOT NULL AND ((prepared_format IS 'mp3' AND prepared_tag_status IS 'verified') OR (prepared_format IS NOT NULL AND prepared_tag_status IS 'passthrough')))),
-    CHECK(prepared_format IS NULL AND prepared_tag_status IS NULL OR ((prepared_format IS 'mp3' AND prepared_tag_status IS 'verified') OR (prepared_format IS NOT NULL AND prepared_tag_status IS 'passthrough'))),
+    CHECK(kind!='repair' OR prepared_sha256 IS NULL OR (stage_inode IS NOT NULL AND preview_token_sha256 IS NOT NULL AND preview_expires_at IS NOT NULL AND (prepared_format IS NOT NULL AND prepared_tag_status IS 'passthrough'))),
+    CHECK(prepared_format IS NULL AND prepared_tag_status IS NULL OR (prepared_format IS NOT NULL AND prepared_tag_status IS 'passthrough')),
     CHECK(prepared_tag_status IS NOT 'passthrough' OR repair_source_kind IS 'backup' OR raw_sha256 IS prepared_sha256),
     CHECK(kind!='repair' OR phase IN ('repair_preview','repair_cancel_cleanup') OR raw_inode IS NULL),
     CHECK(kind!='repair' OR repair_source_kind!='upstream' OR prepared_sha256 IS NULL OR (raw_sha256 IS NOT NULL AND raw_inode IS NULL)),

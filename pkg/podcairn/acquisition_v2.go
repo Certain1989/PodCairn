@@ -262,18 +262,9 @@ func holdAcquisition(ctx context.Context, c *catalogue, v acquisitionIntent, rea
 	return errAcquisitionHeld
 }
 
-// The tagger owns this stage inode (no path replacement). This function is
-// called only after successful bounded stream, raw digest and tag readback.
-// Reserve an immutable name before preparation; no alternate name after a
-// reservation. The prepared digest is of the synced final bytes, not the raw.
-func prepareAcquisition(ctx context.Context, r *archiveRoots, id, name, raw string) error {
-	return prepareAcquisitionWithFault(ctx, r, id, name, raw, nil)
-}
-func prepareAcquisitionWithFault(ctx context.Context, r *archiveRoots, id, name, raw string, fault acquisitionFault) error {
-	q := mediaForFormat("mp3")
-	q.tagStatus = "verified"
-	return prepareQualifiedAcquisition(ctx, r, id, name, raw, q, fault)
-}
+// The publication writer owns this stage inode (no path replacement).
+// Require the original digest and qualified, byte-identical stage before
+// reserving the immutable final name. No alternate name after reservation.
 func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name, raw string, q qualifiedMedia, fault acquisitionFault) error {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || v.kind != "acquire" || v.phase != "acquiring" || v.hold != "" || v.podcastHold != "" || v.paused || v.source != v.currentSource || v.generation != v.currentGeneration || v.final != "" && v.final != name {

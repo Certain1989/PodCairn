@@ -485,37 +485,8 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		}
 	} else {
 		tagCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		job.legacyMP3 = v.tag == "verified"
 		job.allowProtected = v.protected
-		// A historical MP3 normalizer can reconstruct an old exact digest, but
-		// its output must never become a newly approved replacement baseline.
 		qualified, qualErr := qualifyCatalogueMedia(tagCtx, f, raw, rawSize, declared, job, fault)
-		if job.legacyMP3 && (qualErr == nil || (fault == nil && tagCtx.Err() == nil && errors.Is(qualErr, errMediaHeld))) {
-			candidate, check := inspectIntentFile(r.staging, name)
-			if check != nil || !candidate.matches(st.id) {
-				candidate.close()
-				cancel()
-				return report, errRepairHeld
-			}
-			digest, check := digestIntentFile(tagCtx, candidate)
-			exact := qualErr == nil && check == nil && digest == v.hash && candidate.size == v.size
-			candidate.close()
-			if check != nil {
-				cancel()
-				return report, check
-			}
-			if !exact {
-				if e = f.Truncate(0); e == nil {
-					_, e = f.Seek(0, 0)
-				}
-				if e != nil {
-					cancel()
-					return report, e
-				}
-				job.legacyMP3 = false
-				qualified, qualErr = qualifyCatalogueMedia(tagCtx, f, raw, rawSize, declared, job, fault)
-			}
-		}
 		e = qualErr
 		cancel()
 		if e != nil {
@@ -525,7 +496,7 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		if e != nil {
 			return report, e
 		}
-		if qualified.protected && !v.protected || qualified.format != v.format || qualified.tagStatus != v.tag && !(v.format == "mp3" && v.tag == "verified" && qualified.tagStatus == "passthrough") {
+		if qualified.protected && !v.protected || qualified.format != v.format || qualified.tagStatus != v.tag {
 			return report, errMediaHeld
 		}
 		candidateTag = qualified.tagStatus
@@ -554,9 +525,6 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		return report, e
 	}
 	equal := h == v.hash && candidateSize == v.size
-	if sourceKind == "upstream" && v.tag == "verified" && !equal && candidateTag != "passthrough" {
-		return report, errMediaHeld
-	}
 	if equal {
 		candidateTag = v.tag
 	}
@@ -774,7 +742,7 @@ func repairBaselineFor(ctx context.Context, c *catalogue, v repairIntent, alread
 	}
 	return c.read(ctx, func(conn *sql.Conn) error {
 		var valid bool
-		e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.podcast_id=e.podcast_id AND n.reason='owned' WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived' AND e.final_sha256=? AND e.final_size=? AND e.hash_origin=? AND e.raw_sha256=? AND e.format=? AND (e.tag_status=? OR (? AND e.format='mp3' AND e.tag_status='verified')) AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND p.held_reason IS NULL AND (? OR (p.source_generation=? AND p.generation=?)) AND n.exact_name=? AND NOT EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, v.episode, v.podcast, hash, size, origin, raw, v.format, v.tag, repairReplacement(v.mode) && v.phase != "published_cleanup" && v.tag == "passthrough", alreadyPublished, v.source, v.generation, v.final).Scan(&valid)
+		e := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.episode_id=e.episode_id AND n.podcast_id=e.podcast_id AND n.reason='owned' WHERE e.episode_id=? AND e.podcast_id=? AND e.phase='archived' AND e.final_sha256=? AND e.final_size=? AND e.hash_origin=? AND e.raw_sha256=? AND e.format=? AND e.tag_status=? AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND p.held_reason IS NULL AND (? OR (p.source_generation=? AND p.generation=?)) AND n.exact_name=? AND NOT EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, v.episode, v.podcast, hash, size, origin, raw, v.format, v.tag, alreadyPublished, v.source, v.generation, v.final).Scan(&valid)
 		if e != nil {
 			return e
 		}
