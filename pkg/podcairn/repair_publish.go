@@ -53,9 +53,9 @@ func inspectRepairTopology(ctx context.Context, r *archiveRoots, d *os.File, v r
 		return state, s, f, nil
 	}
 	candidate := func(a *intentFile, links uint64) bool {
-		return validRepairFile(ctx, a, v.stageID, v.hash, v.size, links)
+		return validRepairFile(ctx, a, v.stageID, v.hash, v.size, links, v.protected)
 	}
-	damaged := func(a *intentFile) bool { return validRepairFile(ctx, a, v.old, v.oldHash, v.oldSize, 1) }
+	damaged := func(a *intentFile) bool { return validRepairFile(ctx, a, v.old, v.oldHash, v.oldSize, 1, v.protected) }
 	if !repairDamaged(v.mode) {
 		if f == nil && candidate(s, 1) {
 			return proved("pre")

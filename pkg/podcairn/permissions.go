@@ -31,6 +31,15 @@ func noExtendedACL(fd int, directory bool) bool {
 	return true
 }
 
+// Retained protected audio and companion originals are never reader-group
+// accessible, regardless of the published-media policy.
+func retainedAudioMode(protected bool) uint32 {
+	if protected {
+		return privateFileMode
+	}
+	return sharedFileMode
+}
+
 func serviceOwned(st unix.Stat_t) bool {
 	return st.Uid == uint32(os.Geteuid()) && st.Gid == uint32(os.Getegid())
 }

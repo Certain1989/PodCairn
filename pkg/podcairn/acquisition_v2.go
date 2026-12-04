@@ -324,7 +324,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 	if e = tripAcquisition(fault, "before-final-chmod"); e != nil {
 		return e
 	}
-	if st.file.Chmod(0640) != nil {
+	if st.file.Chmod(os.FileMode(retainedAudioMode(q.protected))) != nil {
 		return errAcquisitionHeld
 	}
 	if e = tripAcquisition(fault, "after-final-chmod"); e != nil {
@@ -344,7 +344,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 	}
 	// Reopen after chmod/sync, including identity and expected final mode.
 	st2, e := inspectIntentFile(r.staging, v.stage)
-	if e != nil || !st2.matches(v.stageID) || st2.links != 1 || st2.mode != 0640 {
+	if e != nil || !st2.matches(v.stageID) || st2.links != 1 || st2.mode != retainedAudioMode(q.protected) {
 		st2.close()
 		return errAcquisitionHeld
 	}
@@ -538,7 +538,7 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 	// exact link topology. Final-only recovery does not accept equal bytes from
 	// a different inode. Unknown extra hardlinks are not ours to unlink.
 	valid := func(f *intentFile, links uint64) bool {
-		if !f.matches(v.stageID) || f.links != links || f.mode != 0640 || f.size != v.size {
+		if !f.matches(v.stageID) || f.links != links || f.mode != retainedAudioMode(v.protected) || f.size != v.size {
 			return false
 		}
 		h, e := digestIntentFile(ctx, f)

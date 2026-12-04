@@ -89,7 +89,7 @@ func observeVerification(ctx context.Context, root *os.File, v verificationTarge
 	}
 	defer d.Close()
 	var dirBefore unix.Stat_t
-	if unix.Fstat(int(d.Fd()), &dirBefore) != nil || !ownedMediaDirectory(root) || !ownedMediaDirectory(d) {
+	if unix.Fstat(int(d.Fd()), &dirBefore) != nil || !ownedMediaDirectory(root) || !ownedMediaDirectory(d) || v.protected && (!ownedPrivateDir(root) || !ownedPrivateDir(d)) {
 		return "unreadable", 0, nil
 	}
 	if e = checkFinalNames(ctx, d, v.name, true); e != nil {
@@ -137,7 +137,7 @@ func observeVerification(ctx context.Context, root *os.File, v verificationTarge
 	if before.Mode&unix.S_IFMT != unix.S_IFREG || before.Nlink != 1 || !serviceOwned(before) {
 		return "ambiguous", 0, nil
 	}
-	if before.Mode&07777 != sharedFileMode || !noExtendedACL(int(f.Fd()), false) {
+	if before.Mode&07777 != retainedAudioMode(v.protected) || !noExtendedACL(int(f.Fd()), false) {
 		return "unreadable", 0, nil
 	}
 	if before.Size < 0 || before.Size > maxEpisodeBytes {

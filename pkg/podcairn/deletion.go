@@ -30,14 +30,12 @@ type deletionFile struct {
 	protected                       bool
 }
 
-// A protected claim without an episode is a catalogue-owned companion.
-// Protected audio and published media retain their existing policy until
-// the complete media permission profile is applied.
+// All protected claims (audio and companions) remain private.
 func (f deletionFile) validPermissions(v *intentFile) bool {
-	if f.protected && f.episode == "" {
+	if f.protected {
 		return privateRegular(v.file)
 	}
-	return v.mode == 0640
+	return v.mode == sharedFileMode
 }
 
 type deletionPlan struct {

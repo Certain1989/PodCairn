@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func promotionFixture(t *testing.T) (*archiveRoots, string, string, verificationTarget, []byte) {
@@ -53,7 +54,7 @@ func TestProtectedPromotionKillHelper(t *testing.T) {
 	t.Fatal("kill boundary not reached", e)
 }
 func TestProtectedPromotionRecovery(t *testing.T) {
-	for _, step := range []string{"promotion-prepared", "promotion-before-rename", "promotion-renamed", "promotion-public-synced", "promotion-private-synced", "promotion-before-commit"} {
+	for _, step := range []string{"promotion-prepared", "promotion-before-rename", "promotion-renamed", "promotion-before-chmod", "promotion-chmod", "promotion-file-synced", "promotion-public-synced", "promotion-private-synced", "promotion-before-commit"} {
 		t.Run(step, func(t *testing.T) {
 			ctx := context.Background()
 			r, config, media, v, raw := promotionFixture(t)
@@ -61,6 +62,9 @@ func TestProtectedPromotionRecovery(t *testing.T) {
 			public := filepath.Join(media, v.folder, v.name)
 			before, e := os.Stat(private)
 			catMust(t, e)
+			if before.Mode().Perm() != privateFileMode {
+				t.Fatal("protected original readable by group")
+			}
 			catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, v.episode, nil))
 			catalogueCount(t, r.catalogue, "protected_promotions", 0)
 			if _, e = os.Stat(public); !os.IsNotExist(e) {
@@ -87,7 +91,7 @@ func TestProtectedPromotionRecovery(t *testing.T) {
 				repairBytes(t, public, raw)
 				after, e := os.Stat(public)
 				catMust(t, e)
-				if !os.SameFile(before, after) {
+				if !os.SameFile(before, after) || after.Mode().Perm() != sharedFileMode {
 					t.Fatal("original inode replaced")
 				}
 				current, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, v.episode)
@@ -144,4 +148,86 @@ func TestProtectedPromotionPausedCollisionAndRestrictedContext(t *testing.T) {
 	catalogueCount(t, r.catalogue, "protected_originals", 1)
 	catalogueCount(t, r.catalogue, "protected_promotions", 0)
 	repairBytes(t, filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), v.name), raw)
+}
+
+// Backup repair and cancellation evidence must follow the protected claim,
+// not the representation format or the public directory's permission mode.
+func TestProtectedAudioPermissionRepair(t *testing.T) {
+	ctx := context.Background()
+	r, config, media, v, raw := promotionFixture(t)
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	catMust(t, writeArchiveConfig(r, cfg, true))
+	path := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), v.name)
+	assertPrivate := func(path string) {
+		t.Helper()
+		f, e := os.Open(path)
+		catMust(t, e)
+		defer f.Close()
+		if !privateRegular(f) {
+			t.Fatal("protected audio permissions")
+		}
+		repairBytes(t, path, raw)
+	}
+	assertPrivate(path)
+	catMust(t, os.Chmod(path, sharedFileMode))
+	status, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, v.episode, maxEpisodeBytes)
+	catMust(t, e)
+	if status != "unreadable" {
+		t.Fatal("unsafe protected mode admitted", status)
+	}
+	catMust(t, os.Chmod(path, privateFileMode))
+	status, _, e = verifyCatalogueEpisode(ctx, r, testPodcastID, v.episode, maxEpisodeBytes)
+	catMust(t, e)
+	if status != "verified" {
+		t.Fatal(status)
+	}
+	catMust(t, r.Close())
+	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	catMust(t, backupArchive(ctx, cfg, backup, false))
+	assertPrivate(filepath.Join(backup, "media", archivePrivate, protectedFolder(testPodcastID), v.name))
+	for _, logical := range []bool{false, true} {
+		dest := emptyRestoreTargets(t, cfg)
+		catMust(t, restoreArchiveMode(ctx, dest, backup, false, logical))
+		assertPrivate(filepath.Join(dest.MediaDir, archivePrivate, protectedFolder(testPodcastID), v.name))
+	}
+	catMust(t, os.Remove(path))
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
+	preview, e := previewExactRepair(ctx, r, testPodcastID, v.episode, backup, "missing-exact", qualifiedRepairExchange, nil)
+	catMust(t, e)
+	catMust(t, confirmExactRepair(ctx, r, testPodcastID, v.episode, preview.Transaction, preview.Token, preview.Mode, qualifiedRepairExchange, nil))
+	assertPrivate(path)
+	catMust(t, os.Remove(path))
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) { return syntheticResponse(req, raw, "audio/flac"), nil })
+	interrupted := errors.New("synthetic interruption")
+	_, e = previewRepair(ctx, r, testPodcastID, v.episode, "", "missing-exact", "upstream", localRepairAuthority(), client, qualifiedRepairExchange, func(step string) error {
+		if step == "after-repair-raw-removal-decision" {
+			return interrupted
+		}
+		return nil
+	})
+	if !errors.Is(e, interrupted) {
+		t.Fatal(e)
+	}
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
+	var mode int
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, "SELECT cancel_stage_mode FROM intents WHERE episode_id=?", v.episode).Scan(&mode)
+	}))
+	if mode != privateFileMode {
+		t.Fatal("protected scratch evidence mode", mode)
+	}
+	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec("UPDATE intents SET cancel_stage_mode=? WHERE episode_id=?", sharedFileMode, v.episode)
+		return e
+	}); e == nil {
+		t.Fatal("incorrect protected cancellation proof accepted")
+	}
+	catMust(t, recoverAcquisitions(ctx, r))
+	catalogueCount(t, r.catalogue, "intents", 0)
+	repairAbsent(t, path)
 }

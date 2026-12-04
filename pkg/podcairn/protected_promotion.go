@@ -62,8 +62,8 @@ func promotionDirs(ctx context.Context, r *archiveRoots, v protectedPromotion) (
 	return private, public, nil
 }
 
-func promotionMatches(ctx context.Context, f *intentFile, v protectedPromotion) error {
-	if !f.matches(v.fileID) || f.links != 1 || f.mode != 0640 || f.size != v.size {
+func promotionMatches(ctx context.Context, f *intentFile, v protectedPromotion, mode uint32) error {
+	if !f.matches(v.fileID) || f.links != 1 || f.mode != mode || f.size != v.size {
 		return errAcquisitionHeld
 	}
 	h, e := digestIntentFile(ctx, f)
@@ -153,7 +153,7 @@ func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, epis
 		return errAcquisitionHeld
 	}
 	v.fileID = f.id
-	if e = promotionMatches(ctx, f, v); e != nil {
+	if e = promotionMatches(ctx, f, v, privateFileMode); e != nil {
 		return e
 	}
 	ok, e := promotionQualified(ctx, r, v, f)
@@ -220,7 +220,7 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 	}
 	defer b.close()
 	if a != nil {
-		if e = promotionMatches(ctx, a, v); e != nil {
+		if e = promotionMatches(ctx, a, v, privateFileMode); e != nil {
 			return e
 		}
 		if e = checkFinalNames(ctx, private, v.name, true); e != nil {
@@ -266,7 +266,13 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 	} else if b == nil {
 		return errAcquisitionHeld
 	}
-	if e = promotionMatches(ctx, b, v); e != nil {
+	// The durable intent binds the inode and both namespaces. Before the
+	// move only 0600 is admissible; after the move recovery may observe
+	// either the private mode or the completed reader-mode transition.
+	if b == nil || (b.mode != privateFileMode && b.mode != sharedFileMode) {
+		return errAcquisitionHeld
+	}
+	if e = promotionMatches(ctx, b, v, b.mode); e != nil {
 		return e
 	}
 	if e = checkFinalNames(ctx, private, v.name, false); e != nil {
@@ -281,6 +287,36 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 	}
 	ap.Close()
 	bp.Close()
+	if b.mode == privateFileMode {
+		ok, e := promotionQualified(ctx, r, v, b)
+		if e != nil {
+			return e
+		}
+		if !ok {
+			return errAcquisitionHeld
+		}
+		if e = tripAcquisition(fault, "promotion-before-chmod"); e != nil {
+			return e
+		}
+		if b.file.Chmod(sharedFileMode) != nil {
+			return errAcquisitionHeld
+		}
+		if e = tripAcquisition(fault, "promotion-chmod"); e != nil {
+			return e
+		}
+	}
+	if e = b.file.Sync(); e != nil {
+		return e
+	}
+	if e = tripAcquisition(fault, "promotion-file-synced"); e != nil {
+		return e
+	}
+	current, e := inspectIntentFile(public, v.name)
+	if e != nil || promotionMatches(ctx, current, v, sharedFileMode) != nil {
+		current.close()
+		return errAcquisitionHeld
+	}
+	current.close()
 	if e = public.Sync(); e != nil {
 		return e
 	}
