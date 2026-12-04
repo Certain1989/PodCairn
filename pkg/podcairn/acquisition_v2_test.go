@@ -223,3 +223,54 @@ func TestAcquisitionProcessKill(t *testing.T) {
 		})
 	}
 }
+
+// Cooperative cancellation is not a process crash. A live writer must finish
+// recording the checked inode before honoring cancellation; it must not write
+// or publish bytes. Existing kill tests still require unrecorded inodes to hold.
+func TestAcquisitionCancellationDuringScratchOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		create func(context.Context, *archiveRoots, string, acquisitionFault) (*os.File, error)
+		raw    bool
+	}{{"raw", createAcquisitionRawWithFault, true}, {"stage", createAcquisitionStageWithFault, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, config, media := syntheticArchive(t)
+			id := seedAcquisition(t, r, media)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f, e := tc.create(ctx, r, id, func(step string) error {
+				if step == "after-"+tc.name+"-create" {
+					cancel()
+				}
+				return nil
+			})
+			if f != nil || !errors.Is(e, context.Canceled) {
+				t.Fatalf("cancelled creation returned %v %v", f, e)
+			}
+			v, e := loadAcquisitionIntent(context.Background(), r.catalogue, id)
+			catMust(t, e)
+			name, owner := v.stage, v.stageID
+			if tc.raw {
+				name, owner = id+".raw", v.rawID
+			}
+			actual, e := inspectIntentFile(r.staging, name)
+			catMust(t, e)
+			if !actual.matches(owner) || actual.size != 0 {
+				actual.close()
+				t.Fatal("cancelled creation lost ownership or wrote bytes")
+			}
+			actual.close()
+			catMust(t, r.Close())
+			rest, e := acquireArchiveRoots(context.Background(), config, media, false)
+			catMust(t, e)
+			defer rest.Close()
+			catMust(t, recoverAcquisitions(context.Background(), rest))
+			catalogueCount(t, rest.catalogue, "intents", 0)
+			catalogueCount(t, rest.catalogue, "staging_holds", 0)
+			phase, hash := acquisitionState(t, rest)
+			if phase != "pending" || hash != "" {
+				t.Fatal(phase, hash)
+			}
+		})
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -167,6 +168,16 @@ func beginAcquisitionWithFault(ctx context.Context, c *catalogue, episode string
 	return id, nil
 }
 
+// Finish recording ownership of a scratch inode already created by this
+// live writer, even if its transfer was cancelled. This short transaction
+// does not authorize further I/O or publication. A real crash or uncertain
+// commit still leaves recovery to the durable intent and physical evidence.
+func recordScratchIdentity(ctx context.Context, c *catalogue, record func(context.Context, *sql.Tx) error) error {
+	durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return c.write(durable, func(tx *sql.Tx) error { return record(durable, tx) })
+}
+
 // Record physical ownership immediately after exclusive create, before writes.
 // A crash in the gap intentionally leaves an unknown file, not a cleanup target.
 func createAcquisitionStage(ctx context.Context, r *archiveRoots, id string) (*os.File, error) {
@@ -178,6 +189,9 @@ func createAcquisitionStageWithFault(ctx context.Context, r *archiveRoots, id st
 		return nil, errAcquisitionHeld
 	}
 	if e = tripAcquisition(fault, "before-stage-create"); e != nil {
+		return nil, e
+	}
+	if e = ctx.Err(); e != nil {
 		return nil, e
 	}
 	f, e := openRegularAt(r.staging, v.stage, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0600)
@@ -198,7 +212,7 @@ func createAcquisitionStageWithFault(ctx context.Context, r *archiveRoots, id st
 	if e != nil || eb != nil || !os.SameFile(a, b) || st.links != 1 || st.mode != 0600 {
 		return fail(errAcquisitionHeld)
 	}
-	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+	e = recordScratchIdentity(ctx, r.catalogue, func(ctx context.Context, tx *sql.Tx) error {
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET stage_mount=?,stage_device=?,stage_inode=? WHERE txn_id=? AND kind='acquire' AND phase='acquiring' AND stage_inode IS NULL AND held_reason IS NULL`, st.id.mount, st.id.device, st.id.inode, id)); e != nil {
 			return e
 		}
@@ -208,6 +222,9 @@ func createAcquisitionStageWithFault(ctx context.Context, r *archiveRoots, id st
 		return fail(e)
 	}
 	if e = tripAcquisition(fault, "after-stage-record-commit"); e != nil {
+		return fail(e)
+	}
+	if e = ctx.Err(); e != nil {
 		return fail(e)
 	}
 	return f, nil
@@ -732,6 +749,9 @@ func createAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id stri
 	if e = tripAcquisition(fault, "before-raw-create"); e != nil {
 		return nil, e
 	}
+	if e = ctx.Err(); e != nil {
+		return nil, e
+	}
 	f, e := openRegularAt(r.staging, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0600)
 	if e != nil {
 		return nil, errAcquisitionHeld
@@ -750,7 +770,7 @@ func createAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id stri
 	if e != nil || eb != nil || !os.SameFile(a, b) || st.links != 1 || st.mode != 0600 {
 		return fail(errAcquisitionHeld)
 	}
-	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+	if e = recordScratchIdentity(ctx, r.catalogue, func(ctx context.Context, tx *sql.Tx) error {
 		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET raw_mount=?,raw_device=?,raw_inode=? WHERE txn_id=? AND ((kind='acquire' AND phase='acquiring') OR (kind='repair' AND phase='repair_preview' AND repair_source_kind='upstream')) AND raw_inode IS NULL AND held_reason IS NULL`, st.id.mount, st.id.device, st.id.inode, id)); e != nil {
 			return e
 		}
@@ -759,6 +779,9 @@ func createAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id stri
 		return fail(e)
 	}
 	if e = tripAcquisition(fault, "after-raw-record-commit"); e != nil {
+		return fail(e)
+	}
+	if e = ctx.Err(); e != nil {
 		return fail(e)
 	}
 	return f, nil

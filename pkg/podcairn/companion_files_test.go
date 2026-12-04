@@ -245,7 +245,11 @@ func runCompanionBoundary(t *testing.T, r *archiveRoots, fault acquisitionFault)
 
 func runCompanionBoundaryBody(t *testing.T, r *archiveRoots, b []byte, fault acquisitionFault) error {
 	t.Helper()
-	ctx := context.Background()
+	return runCompanionBoundaryBodyContext(context.Background(), t, r, b, fault)
+}
+
+func runCompanionBoundaryBodyContext(ctx context.Context, t *testing.T, r *archiveRoots, b []byte, fault acquisitionFault) error {
+	t.Helper()
 	var a companionAsset
 	a.podcast = testPodcastID
 	var p feedControl
@@ -577,4 +581,38 @@ func TestLargeCompanionPrivacyWindow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompanionCancellationDuringScratchOwnership(t *testing.T) {
+	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	config, e := os.Readlink(anchorDir(r.config))
+	catMust(t, e)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e = runCompanionBoundaryBodyContext(ctx, t, r, []byte("Small synthetic transcript."), func(step string) error {
+		if step == "companion-created" {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(e, context.Canceled) {
+		t.Fatal(e)
+	}
+	v, e := loadCompanionFileIntent(context.Background(), r.catalogue, testPodcastID)
+	catMust(t, e)
+	f, e := inspectIntentFile(r.staging, v.stage)
+	catMust(t, e)
+	if !f.matches(v.stageID) || f.size != 0 {
+		f.close()
+		t.Fatal("cancelled creation lost ownership or wrote bytes")
+	}
+	f.close()
+	catMust(t, r.Close())
+	rest, e := acquireArchiveRoots(context.Background(), config, media, false)
+	catMust(t, e)
+	defer rest.Close()
+	catMust(t, recoverAcquisitions(context.Background(), rest))
+	catalogueCount(t, rest.catalogue, "companion_file_intents", 0)
+	catalogueCount(t, rest.catalogue, "companion_files", 0)
+	catalogueCount(t, rest.catalogue, "staging_holds", 0)
 }

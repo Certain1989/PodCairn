@@ -159,6 +159,9 @@ func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset,
 	if e = tripAcquisition(fault, "companion-intent"); e != nil {
 		return e
 	}
+	if e = ctx.Err(); e != nil {
+		return e
+	}
 	stage, e := openRegularAt(r.staging, stageName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
 	if e != nil {
 		return e
@@ -180,13 +183,16 @@ func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset,
 	if !valid {
 		return errAcquisitionHeld
 	}
-	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+	e = recordScratchIdentity(ctx, r.catalogue, func(ctx context.Context, tx *sql.Tx) error {
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_file_intents SET stage_mount=?,stage_device=?,stage_inode=? WHERE podcast_id=? AND phase='receiving' AND stage_inode IS NULL`, identity.mount, identity.device, identity.inode, a.podcast))
 	})
 	if e != nil {
 		return e
 	}
 	if e = tripAcquisition(fault, "companion-identified"); e != nil {
+		return e
+	}
+	if e = ctx.Err(); e != nil {
 		return e
 	}
 	h := sha256.New()
