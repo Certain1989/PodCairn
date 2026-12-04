@@ -1247,10 +1247,11 @@ provenance. An upstream preview whose final bytes differ returns
 `missing-replacement` or `damaged-replacement` instead. These modes require
 separate explicit approval; they establish a new verified baseline while
 retaining the previous and candidate digests and provenance in repair history.
-New qualified tags are written deterministically; an older archived file may
-have different final bytes even if the upstream audio is unchanged. No existing
-media is retagged in place. The superseded damaged inode stays private until
-final bytes and durable repair history are proved.
+Qualified originals are retained byte for byte. The same decoded audio does not
+establish that an upstream candidate is byte-identical to the archived original;
+any different final bytes require separate replacement approval. PodCairn does
+not synthesize new tags or retag existing media in place. The superseded damaged
+inode stays private until final bytes and durable repair history are proved.
 
 Keep the same service UID and physical mount identities from preview through
 confirmation and recovery (including the container mount namespace). A

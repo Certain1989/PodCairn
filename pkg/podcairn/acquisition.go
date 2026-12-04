@@ -730,16 +730,13 @@ func recoverAcquisitions(ctx context.Context, r *archiveRoots) error {
 	}
 }
 
-// Raw scratch has its own durable physical identity. A crash between the
-// exclusive creation and the recording transaction leaves an unknown file,
-// which is deliberately held rather than unlinked.
-func createAcquisitionRaw(ctx context.Context, r *archiveRoots, id string) (*os.File, error) {
-	return createAcquisitionRawWithFault(ctx, r, id, nil)
-}
 func scratchPhase(v acquisitionIntent) bool {
 	return v.kind == "acquire" && v.phase == "acquiring" || v.kind == "repair" && v.phase == "repair_preview"
 }
 
+// Raw scratch has its own durable physical identity. A crash between the
+// exclusive creation and the recording transaction leaves an unknown file,
+// which is deliberately held rather than unlinked.
 func createAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) (*os.File, error) {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	if e != nil || !scratchPhase(v) || v.hold != "" || v.rawID.inode != "" {
@@ -814,9 +811,6 @@ func removeAcquisitionRawWithFault(r *archiveRoots, v acquisitionIntent, fault a
 		return errAcquisitionHeld
 	}
 	return tripAcquisition(fault, "after-raw-dir-sync")
-}
-func clearAcquisitionRaw(ctx context.Context, r *archiveRoots, id string) error {
-	return clearAcquisitionRawWithFault(ctx, r, id, nil)
 }
 func clearAcquisitionRawWithFault(ctx context.Context, r *archiveRoots, id string, fault acquisitionFault) error {
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)

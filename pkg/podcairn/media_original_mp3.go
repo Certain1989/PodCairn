@@ -11,9 +11,6 @@ import (
 // Inspect the original MP3 rather than synthesize a replacement tag. Unknown
 // frame payloads are not suitable for public delivery merely because an ID3
 // reader can skip them. A protected retention pass can keep the intact tag.
-func inspectOriginalMP3(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) error {
-	return inspectOriginalMPEG(ctx, f, size, meta, 3)
-}
 
 func inspectOriginalMPEG(ctx context.Context, f *os.File, size int64, meta *PodcastMeta, layer int) error {
 	return inspectID3WrappedAudio(ctx, f, size, meta, func(ctx context.Context, f *os.File, start, end int64, offsets map[uint32]bool) (uint64, error) {

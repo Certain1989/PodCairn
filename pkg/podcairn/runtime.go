@@ -11,7 +11,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -643,7 +642,6 @@ func (s *archiveScheduler) pollArchive() {
 	}
 }
 
-func advanceRetryFor(old retryState, e error) retryState { return advanceRetryAt(old, e, time.Now()) }
 func advanceRetryAt(old retryState, e error, now time.Time) retryState {
 	old.failures = min(old.failures+1, 7)
 	old.next = now.Add(min(time.Hour, time.Minute*time.Duration(1<<(old.failures-1))))
@@ -653,7 +651,6 @@ func advanceRetryAt(old retryState, e error, now time.Time) retryState {
 	}
 	return old
 }
-func advanceRetry(old retryState) retryState { return advanceRetryAt(old, nil, time.Now()) }
 
 func (s *archiveScheduler) setMediaState(id, state string) {
 	s.mu.Lock()
@@ -1087,10 +1084,6 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
 		}
 		return nil
 	})
-}
-
-func catalogueMediaPath(r *archiveRoots, folder string) string {
-	return filepath.Join(anchorDir(r.media), folder)
 }
 
 // Inventory physical names without interpreting an unknown file as an owned

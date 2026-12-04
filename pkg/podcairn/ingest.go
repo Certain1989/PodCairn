@@ -357,9 +357,6 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 	}
 	return err
 }
-func streamCatalogueEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, id string) error {
-	return streamCatalogueEpisodeWithFault(ctx, r, client, j, id, nil)
-}
 func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, id string, fault acquisitionFault) error {
 	raw, n, rawHash, declared, e := receiveCatalogueRaw(ctx, r, client, &j, id, fault)
 	if e != nil {

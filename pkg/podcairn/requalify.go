@@ -115,41 +115,6 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 	return t, nil
 }
 
-// A historic locator record is not authority to fetch it. Check every such
-// record against the immutable first identity; the caller must still accept a
-// fresh, unambiguous source snapshot and recheck eligibility before requeueing.
-func corroborateRetainedRotations(ctx context.Context, c *sql.Conn, podcast string, t requalTarget) error {
-	rows, e := c.QueryContext(ctx, `SELECT source_generation,coalesce(identity_locator,''),private_data FROM observations WHERE podcast_id=? AND episode_id=? AND identity_guid=? AND kind='unresolved' AND reason='retained-historic-locator' LIMIT ?`, podcast, t.m.id, t.guid, maxFeedItems+1)
-	if e != nil {
-		return e
-	}
-	defer rows.Close()
-	firstDate := t.m.firstPublished.Time()
-	var n, total int
-	for rows.Next() {
-		var source int64
-		var locator string
-		var raw []byte
-		if e = rows.Scan(&source, &locator, &raw); e != nil {
-			return e
-		}
-		n++
-		total += len(raw)
-		if n > maxFeedItems || len(raw) > maxPrivateObservation || total > 4*maxFeedSize {
-			return errBudget
-		}
-		var item RSSItem
-		if source != t.control.source || t.guid == "" || firstDate.IsZero() || t.m.firstTitle == "" || json.Unmarshal(raw, &item) != nil || item.GUID != t.guid || item.Enclosure.URL != locator || !validNewLocator(locator) {
-			return errAcquisitionHeld
-		}
-		ep, e := observe(item)
-		if e != nil || ep.Title != t.m.firstTitle || !ep.PubDate.Equal(firstDate) || !corroborateCatalogue(t.m, ep, source) {
-			return errAcquisitionHeld
-		}
-	}
-	return rows.Err()
-}
-
 func planRequalification(ctx context.Context, r *archiveRoots, podcast, episode string) (requalification, error) {
 	report := requalification{Episode: episode, Status: "held"}
 	unlock, ok := tryLockPodcast(podcast)
