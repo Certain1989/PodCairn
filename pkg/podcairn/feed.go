@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"encoding/xml"
@@ -15,13 +16,21 @@ import (
 	"time"
 )
 
-// xmlDeclRe matches XML declarations with version > 1.0.
-// Go's encoding/xml only supports version="1.0".
-var xmlDeclRe = regexp.MustCompile(`<\?xml\s+version="1\.[1-9]"`)
+// encoding/xml implements XML 1.0. Normalize only the version digit in a
+// leading declaration; a literal XML example in publisher metadata is data.
+var xmlDeclRe = regexp.MustCompile(`^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.([1-9])"|'1\.([1-9])')(?:[ \t\r\n]|\?>)`)
 
-// sanitizeXML rewrites XML 1.1+ declarations to 1.0 so encoding/xml can parse them.
 func sanitizeXML(data []byte) []byte {
-	return xmlDeclRe.ReplaceAll(data, []byte(`<?xml version="1.0"`))
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	if match := xmlDeclRe.FindSubmatchIndex(data); match != nil {
+		digit := match[2]
+		if digit < 0 {
+			digit = match[4]
+		}
+		data = bytes.Clone(data)
+		data[digit] = '0'
+	}
+	return data
 }
 
 // HTTPClient abstracts HTTP fetching for testability. Do is needed alongside
@@ -611,27 +620,92 @@ func (ch *RSSChannel) ImageURL() string {
 	return ""
 }
 
-// ParsePubDate tries multiple date formats used in RSS feeds.
+// RFC 822/5322 named zones have defined numeric offsets. Other abbreviations
+// (including ambiguous obsolete military zones) cannot establish an instant.
+// Never let time.Parse fabricate a zero-offset location or use the host zone.
+func publicationZone(zone string) string {
+	switch strings.ToUpper(zone) {
+	case "UT", "UTC", "GMT", "Z":
+		return "+0000"
+	case "EST":
+		return "-0500"
+	case "EDT":
+		return "-0400"
+	case "CST":
+		return "-0600"
+	case "CDT":
+		return "-0500"
+	case "MST":
+		return "-0700"
+	case "MDT":
+		return "-0600"
+	case "PST":
+		return "-0800"
+	case "PDT":
+		return "-0700"
+	}
+	if len(zone) != 5 || zone[0] != '+' && zone[0] != '-' {
+		return ""
+	}
+	for _, c := range zone[1:] {
+		if c < '0' || c > '9' {
+			return ""
+		}
+	}
+	if zone[1:3] > "23" || zone[3:5] > "59" {
+		return ""
+	}
+	return zone
+}
+
+// ParsePubDate preserves an unambiguous publisher instant. Keep the existing
+// explicit UTC convention for the legacy ISO-like layout without a zone;
+// malformed or unknown RFC-style zones instead remain undated.
 func ParsePubDate(s string) time.Time {
 	s = strings.TrimSpace(s)
-	if s == "" {
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		if !strings.HasSuffix(s, "Z") {
+			if len(s) < 6 || s[len(s)-3] != ':' || publicationZone(s[len(s)-6:len(s)-3]+s[len(s)-2:]) == "" {
+				return time.Time{}
+			}
+		}
+		if t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
+			return t.UTC()
+		}
 		return time.Time{}
 	}
-
-	formats := []string{
-		time.RFC1123Z,                           // Mon, 02 Jan 2006 15:04:05 -0700
-		time.RFC1123,                            // Mon, 02 Jan 2006 15:04:05 MST
-		"Mon, 2 Jan 2006 15:04:05 -0700",        // single-digit day
-		"Mon, 2 Jan 2006 15:04:05 MST",          // single-digit day, named tz
-		time.RFC3339,                            // 2006-01-02T15:04:05Z07:00
-		"2006-01-02T15:04:05Z",                  // RFC3339 without offset
-		"2006-01-02 15:04:05",                   // common alternative
-		"Mon, 02 Jan 2006 15:04:05 +0000 (UTC)", // some feeds append timezone name
+	if t, err := time.Parse("2006-01-02 15:04:05", s); err == nil {
+		return t.UTC()
 	}
-
-	for _, f := range formats {
-		t, err := time.Parse(f, s)
-		if err == nil && t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
+	// The previously accepted explicit UTC comment is redundant, not a zone
+	// authority. RFC-style dates may omit the weekday or seconds.
+	if strings.HasSuffix(s, " +0000 (UTC)") {
+		s = strings.TrimSuffix(s, " (UTC)")
+	}
+	parts := strings.Fields(s)
+	if len(parts) != 5 && len(parts) != 6 {
+		return time.Time{}
+	}
+	zone := publicationZone(parts[len(parts)-1])
+	if zone == "" {
+		return time.Time{}
+	}
+	parts[len(parts)-1] = zone
+	// RFC 5322 obsolete two-digit years use 1950–2049, not Go's pivot.
+	i := len(parts) - 3
+	if len(parts[i]) == 2 && parts[i][0] >= '0' && parts[i][0] <= '9' && parts[i][1] >= '0' && parts[i][1] <= '9' {
+		if parts[i] >= "50" {
+			parts[i] = "19" + parts[i]
+		} else {
+			parts[i] = "20" + parts[i]
+		}
+	}
+	prefix := ""
+	if len(parts) == 6 {
+		prefix = "Mon, "
+	}
+	for _, layout := range []string{"2 Jan 2006 15:04:05 -0700", "2 Jan 2006 15:04 -0700"} {
+		if t, err := time.Parse(prefix+layout, strings.Join(parts, " ")); err == nil && t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
 			return t.UTC()
 		}
 	}
