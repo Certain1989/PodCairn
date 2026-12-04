@@ -343,7 +343,7 @@ func readActivityOverview(ctx context.Context, app *App, after, authority string
 			if e := q.QueryRowContext(ctx, `SELECT coalesce(sum(bucket='Pending'),0),coalesce(sum(bucket='Held'),0) FROM (SELECT `+integrityBucket()+` AS bucket`+integrityFrom+`)`, cutoff, until, id).Scan(&row.Pending, &row.Held); e != nil {
 				return e
 			}
-			if e := q.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE a.state='pending'),count(*) FILTER(WHERE a.state='pending' AND a.retry_at>?1)+(SELECT count(*) FROM companion_declarations d WHERE d.podcast_id=?2 AND d.current_id IS NOT NULL AND d.retry_at>?1 AND d.source_generation=p.source_generation AND d.generation=p.generation) FROM podcasts p LEFT JOIN companion_assets a ON a.podcast_id=p.podcast_id AND a.source_generation=p.source_generation WHERE p.podcast_id=?2`, v.Observed.Unix(), id).Scan(&row.CompanionPending, &row.CompanionRetry); e != nil {
+			if e := q.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE a.state='pending'),count(*) FILTER(WHERE a.state='pending' AND a.retry_at>?1)+(SELECT count(*) FROM companion_declarations d WHERE d.podcast_id=?2 AND d.current_id IS NOT NULL AND d.retry_at>?1 AND d.source_generation=p.source_generation AND d.generation=p.generation) FROM podcasts p LEFT JOIN companion_assets a ON a.podcast_id=p.podcast_id AND a.source_generation=p.source_generation WHERE p.podcast_id=?2`, v.Observed.UnixMilli(), id).Scan(&row.CompanionPending, &row.CompanionRetry); e != nil {
 				return e
 			}
 			rows, e := q.QueryContext(ctx, `SELECT operation,retry_at,failures FROM upstream_retry WHERE podcast_id=? ORDER BY operation`, id)
@@ -357,7 +357,7 @@ func readActivityOverview(ctx context.Context, app *App, after, authority string
 				if e = rows.Scan(&r.Operation, &at, &r.Failures); e != nil {
 					return e
 				}
-				r.At = time.Unix(at, 0).UTC()
+				r.At = time.UnixMilli(at).UTC()
 				row.Retries = append(row.Retries, r)
 			}
 			return rows.Err()

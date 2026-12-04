@@ -496,7 +496,7 @@ func TestUpstreamRepairPreviewSharesRetryState(t *testing.T) {
 	catalogueCount(t, r.catalogue, "intents", 0)
 	catalogueCount(t, r.catalogue, "upstream_retry", 2)
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE upstream_retry SET retry_at=?`, time.Now().Add(-time.Minute).Unix())
+		_, e := tx.Exec(`UPDATE upstream_retry SET retry_at=?`, time.Now().Add(-time.Minute).UnixMilli())
 		return e
 	}))
 	p, e := preview(repairFixtureClient(t, item.Enclosure.URL, raw))

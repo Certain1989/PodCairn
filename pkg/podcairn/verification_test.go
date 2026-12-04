@@ -147,7 +147,7 @@ func TestScheduledVerificationRestartAndRestore(t *testing.T) {
 	if count(r) != 1 {
 		t.Fatal("cap failed")
 	}
-	if ts, cursor := state(r); ts != now.Unix() || cursor != rows[0].episode {
+	if ts, cursor := state(r); ts != now.UnixMilli() || cursor != rows[0].episode {
 		t.Fatal("cursor not recorded")
 	}
 	catMust(t, r.Close())

@@ -3,7 +3,7 @@ CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
     state TEXT NOT NULL CHECK(state IN ('pending','active')),
-    verification_started INTEGER CHECK(verification_started>=0),
+    verification_started INTEGER CHECK(verification_started BETWEEN 0 AND 253402300799999),
     verification_cursor TEXT NOT NULL DEFAULT '' CHECK(verification_cursor='' OR (length(verification_cursor)=32 AND verification_cursor NOT GLOB '*[^0-9a-f]*'))
 ) STRICT;
 
@@ -402,7 +402,7 @@ CREATE TABLE media_context_restrictions (
 
 CREATE TABLE requalification_retry (
  podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
- retry_at INTEGER NOT NULL CHECK(retry_at>=0),
+ retry_at INTEGER NOT NULL CHECK(retry_at BETWEEN 0 AND 253402300799999),
  last_ordinal INTEGER NOT NULL CHECK(last_ordinal BETWEEN 1 AND 4294967295)
 ) STRICT;
 
@@ -410,7 +410,7 @@ CREATE TABLE upstream_retry (
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
  operation TEXT NOT NULL CHECK(operation IN ('feed','media','cover','server')),
  failures INTEGER NOT NULL CHECK(failures BETWEEN 1 AND 7),
- retry_at INTEGER NOT NULL CHECK(retry_at>=0),
+ retry_at INTEGER NOT NULL CHECK(retry_at BETWEEN 0 AND 253402300799999),
  PRIMARY KEY(podcast_id,operation)
 ) STRICT;
 
@@ -539,7 +539,7 @@ CREATE TABLE companion_assets (
  kind TEXT NOT NULL CHECK(kind IN ('artwork','chapters','transcript','notes','chapter-art','wavpack-correction')),
  locator TEXT NOT NULL, mime TEXT NOT NULL, language TEXT NOT NULL, parent_id TEXT,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0), generation INTEGER NOT NULL CHECK(generation>=0),
- retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at>=0),
+ retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
  state TEXT NOT NULL CHECK(state IN ('pending','retained','unavailable')),
  body BLOB, sha256 TEXT, effective TEXT,
  UNIQUE(podcast_id,asset_id),
@@ -567,7 +567,7 @@ CREATE TABLE companion_declarations (
  parent_id TEXT,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0), generation INTEGER NOT NULL CHECK(generation>=0),
  hint TEXT NOT NULL DEFAULT '', current_id TEXT,
- next_at INTEGER NOT NULL DEFAULT 0 CHECK(next_at>=0), retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at>=0),
+ next_at INTEGER NOT NULL DEFAULT 0 CHECK(next_at BETWEEN 0 AND 253402300799999), retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
  etag TEXT NOT NULL DEFAULT '', last_modified TEXT NOT NULL DEFAULT '',
  UNIQUE(podcast_id,declaration_id),
  FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,

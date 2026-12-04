@@ -227,7 +227,7 @@ func TestActivityOverviewJobScopeAndRetry(t *testing.T) {
 		if _, e := tx.Exec(`UPDATE podcasts SET title='Example Publisher',paused=1,source_url='https://example.invalid/feed?key=synthetic-secret' WHERE podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
-		_, e := tx.Exec(`INSERT INTO upstream_retry VALUES(?,'media',2,?)`, testPodcastID, time.Now().Add(time.Hour).Unix())
+		_, e := tx.Exec(`INSERT INTO upstream_retry VALUES(?,'media',2,?)`, testPodcastID, time.Now().Add(time.Hour).UnixMilli())
 		return e
 	}))
 	g := testGate(t, app)

@@ -501,7 +501,7 @@ func scheduledRequalification(ctx context.Context, c *catalogue, id string, now 
 	var episode string
 	var ordinal uint32
 	e := c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT e.episode_id,e.ordinal FROM episodes e LEFT JOIN requalification_retry r ON r.podcast_id=e.podcast_id WHERE e.podcast_id=? AND e.phase='held' AND e.final_sha256 IS NULL AND e.raw_sha256 IS NULL AND e.ordinal IS NOT NULL AND e.error_code IN ('media-or-name-unqualified','unqualified-media','unqualified-media-metadata','unqualified-embedded-artwork','unqualified-media-codec','unqualified-media-disclosure','media-inspection-limit','unrecognized-audio-format','unsupported-content-type','unsupported-content-encoding','unexpected-content-range','name-occupied','physical-name-alias','stale-generation') AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND coalesce(r.retry_at,0)<=? ORDER BY e.ordinal<=coalesce(r.last_ordinal,0),e.ordinal LIMIT 1`, id, now.Unix()).Scan(&episode, &ordinal)
+		return q.QueryRowContext(ctx, `SELECT e.episode_id,e.ordinal FROM episodes e LEFT JOIN requalification_retry r ON r.podcast_id=e.podcast_id WHERE e.podcast_id=? AND e.phase='held' AND e.final_sha256 IS NULL AND e.raw_sha256 IS NULL AND e.ordinal IS NOT NULL AND e.error_code IN ('media-or-name-unqualified','unqualified-media','unqualified-media-metadata','unqualified-embedded-artwork','unqualified-media-codec','unqualified-media-disclosure','media-inspection-limit','unrecognized-audio-format','unsupported-content-type','unsupported-content-encoding','unexpected-content-range','name-occupied','physical-name-alias','stale-generation') AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND coalesce(r.retry_at,0)<=? ORDER BY e.ordinal<=coalesce(r.last_ordinal,0),e.ordinal LIMIT 1`, id, now.UnixMilli()).Scan(&episode, &ordinal)
 	})
 	if errors.Is(e, sql.ErrNoRows) {
 		return "", nil
@@ -510,7 +510,7 @@ func scheduledRequalification(ctx context.Context, c *catalogue, id string, now 
 		return "", e
 	}
 	e = c.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, `INSERT INTO requalification_retry VALUES(?,?,?) ON CONFLICT(podcast_id) DO UPDATE SET retry_at=excluded.retry_at,last_ordinal=excluded.last_ordinal`, id, now.Add(15*time.Minute).Unix(), ordinal)
+		_, e := tx.ExecContext(ctx, `INSERT INTO requalification_retry VALUES(?,?,?) ON CONFLICT(podcast_id) DO UPDATE SET retry_at=excluded.retry_at,last_ordinal=excluded.last_ordinal`, id, catalogueDeadline(now.Add(15*time.Minute)), ordinal)
 		return e
 	})
 	return episode, e

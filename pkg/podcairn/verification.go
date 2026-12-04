@@ -380,7 +380,7 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 	if e != nil {
 		return e
 	}
-	if started.Valid && now.Before(time.Unix(started.Int64, 0).Add(interval)) {
+	if started.Valid && now.Before(time.UnixMilli(started.Int64).Add(interval)) {
 		return nil
 	}
 	if yield() {
@@ -414,7 +414,7 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 	// Compare the previously read state to guard against accidental concurrent
 	// admission even though there is one scheduler under the root writer lock.
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_started=? WHERE singleton=1 AND verification_started IS ? AND verification_cursor=?`, now.Unix(), started, cursor)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_started=? WHERE singleton=1 AND verification_started IS ? AND verification_cursor=?`, catalogueDeadline(now), started, cursor)); e != nil {
 			return e
 		}
 		if len(rows) > 0 && len(companions) > 0 {

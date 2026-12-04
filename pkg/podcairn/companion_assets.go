@@ -518,7 +518,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		filters := p.filters
 		query := `SELECT a.declaration_id,coalesce(a.episode_id,''),a.kind,a.locator,a.mime,a.language,coalesce(a.parent_id,''),a.source_generation,a.generation,coalesce(e.title,''),coalesce(e.description,''),e.published,coalesce(e.published_subms,0),coalesce(a.current_id,''),a.etag,a.last_modified FROM ` + companionJobSource() + ` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id=?2 AND ` + companionDueSQL() + ` AND a.source_generation=?3 AND a.generation<=?4 AND ` + companionEpisodeEligibilitySQL() + ` ORDER BY CASE WHEN a.current_id IS NULL THEN pending.retry_at ELSE max(a.next_at,a.retry_at) END,a.declaration_id`
 
-		rows, e := q.QueryContext(ctx, query, time.Now().Unix(), podcast, p.source, p.generation)
+		rows, e := q.QueryContext(ctx, query, time.Now().UnixMilli(), podcast, p.source, p.generation)
 		if e != nil {
 			return e
 		}
@@ -565,7 +565,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			if a.current != "" {
 				query = `UPDATE companion_declarations SET retry_at=? WHERE declaration_id=? AND generation=? AND current_id IS NOT NULL`
 			}
-			if e := exactlyOne(tx.ExecContext(ctx, query, retry.Unix(), a.id, a.generation)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, query, catalogueDeadline(retry), a.id, a.generation)); e != nil {
 				return e
 			}
 			if hf != nil && (hf.status == http.StatusTooManyRequests || hf.status == http.StatusServiceUnavailable) {
@@ -963,7 +963,7 @@ func dueCompanionPodcastPage(ctx context.Context, c *catalogue, now time.Time, a
 		due := companionDueSQL()
 
 		from := ` FROM ` + companionJobSource() + ` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE ` + due + ` AND p.paused=0 AND p.held_reason IS NULL AND p.accepted_generation=p.generation AND p.accepted_source_generation=p.source_generation AND a.generation<=p.generation AND a.source_generation=p.source_generation AND NOT EXISTS(SELECT 1 FROM upstream_retry u WHERE u.podcast_id=p.podcast_id AND u.operation='server' AND u.retry_at>?1) AND ` + companionEpisodeEligibilitySQL() + ` AND a.podcast_id>?2`
-		rows, e := q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id`+from+` ORDER BY a.podcast_id LIMIT ?3`, now.Unix(), after, subscriptionPageSize)
+		rows, e := q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id`+from+` ORDER BY a.podcast_id LIMIT ?3`, now.UnixMilli(), after, subscriptionPageSize)
 		if e != nil {
 			return e
 		}
@@ -1000,7 +1000,7 @@ func dueCompanionPodcastPage(ctx context.Context, c *catalogue, now time.Time, a
 			}
 			policies[id] = f
 		}
-		rows, e = q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id,coalesce(a.episode_id,''),coalesce(e.title,''),coalesce(e.description,''),e.published,coalesce(e.published_subms,0)`+from+` AND a.podcast_id<=?3 ORDER BY a.podcast_id`, now.Unix(), after, last)
+		rows, e = q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id,coalesce(a.episode_id,''),coalesce(e.title,''),coalesce(e.description,''),e.published,coalesce(e.published_subms,0)`+from+` AND a.podcast_id<=?3 ORDER BY a.podcast_id`, now.UnixMilli(), after, last)
 		if e != nil {
 			return e
 		}

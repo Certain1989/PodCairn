@@ -107,7 +107,7 @@ func retainCompanionVersion(ctx context.Context, tx *sql.Tx, a companionAsset, b
 	if effective != a.locator {
 		validators = FeedValidators{}
 	}
-	e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?,next_at=?,retry_at=0,etag=?,last_modified=? WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id IS ?`, id, time.Now().Add(companionRefreshInterval).Unix(), validators.ETag, validators.LastModified, a.id, a.source, a.generation, dbText(a.current)))
+	e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?,next_at=?,retry_at=0,etag=?,last_modified=? WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id IS ?`, id, catalogueDeadline(time.Now().Add(companionRefreshInterval)), validators.ETag, validators.LastModified, a.id, a.source, a.generation, dbText(a.current)))
 	return id, e
 }
 
@@ -202,7 +202,7 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 		if _, e = tx.ExecContext(ctx, `UPDATE companion_versions SET last_generation=? WHERE declaration_id=? AND asset_id=? AND source_generation=? AND effective=? AND last_generation<?`, a.generation, a.id, a.current, a.source, a.locator, a.generation); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=?,retry_at=0 WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, time.Now().Add(companionRefreshInterval).Unix(), a.id, a.source, a.generation, a.current))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=?,retry_at=0 WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, catalogueDeadline(time.Now().Add(companionRefreshInterval)), a.id, a.source, a.generation, a.current))
 	})
 }
 

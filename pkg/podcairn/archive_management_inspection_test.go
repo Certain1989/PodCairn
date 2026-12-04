@@ -23,7 +23,7 @@ func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
 		t.Fatal(status)
 	}
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`INSERT INTO upstream_retry VALUES(?,'feed',1,?)`, testPodcastID, time.Now().Add(time.Hour).Unix())
+		_, e := tx.Exec(`INSERT INTO upstream_retry VALUES(?,'feed',1,?)`, testPodcastID, time.Now().Add(time.Hour).UnixMilli())
 		return e
 	}))
 	app.Heartbeat.Fail(testPodcastID)

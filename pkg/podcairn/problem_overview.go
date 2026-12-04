@@ -232,7 +232,7 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 			return e
 		}
 		if retry > 0 {
-			p.RetryUntil = time.Unix(retry, 0).UTC()
+			p.RetryUntil = time.UnixMilli(retry).UTC()
 		}
 		return nil
 	})

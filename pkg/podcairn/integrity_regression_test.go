@@ -216,7 +216,7 @@ func TestFailedRepairPreviewsReleaseReservations(t *testing.T) {
 			t.Fatalf("expected retry deferral: %v", e)
 		}
 		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			_, e := tx.Exec(`UPDATE upstream_retry SET retry_at=? WHERE podcast_id=?`, time.Now().Add(-time.Minute).Unix(), testPodcastID)
+			_, e := tx.Exec(`UPDATE upstream_retry SET retry_at=? WHERE podcast_id=?`, time.Now().Add(-time.Minute).UnixMilli(), testPodcastID)
 			return e
 		}))
 	}

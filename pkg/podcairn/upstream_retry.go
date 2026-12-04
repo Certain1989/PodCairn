@@ -78,10 +78,7 @@ func writeRetry(ctx context.Context, tx *sql.Tx, id, operation string, state ret
 		_, e := tx.ExecContext(ctx, `DELETE FROM upstream_retry WHERE podcast_id=? AND operation=?`, id, operation)
 		return e
 	}
-	at := state.next.Unix()
-	if state.next.Nanosecond() != 0 {
-		at++
-	}
+	at := catalogueDeadline(state.next)
 	_, e := tx.ExecContext(ctx, `INSERT INTO upstream_retry VALUES(?,?,?,?) ON CONFLICT(podcast_id,operation) DO UPDATE SET failures=excluded.failures,retry_at=excluded.retry_at`, id, operation, state.failures, at)
 	return e
 }
@@ -168,7 +165,7 @@ func (s *legacyScheduler) clearRetry(id, operation string) {
 		}
 		if durable.failures != 0 {
 			if e := s.app.Roots.catalogue.write(ctx, func(tx *sql.Tx) error {
-				_, e := tx.ExecContext(ctx, `DELETE FROM upstream_retry WHERE podcast_id=? AND operation=? AND retry_at<=?`, id, operation, now.Unix())
+				_, e := tx.ExecContext(ctx, `DELETE FROM upstream_retry WHERE podcast_id=? AND operation=? AND retry_at<=?`, id, operation, now.UnixMilli())
 				return e
 			}); e != nil {
 				slog.Warn("retry state cleanup incomplete", "reason", failureReason(e))
@@ -197,7 +194,7 @@ func readNativeRetryPair(ctx context.Context, q catalogueQuery, id, operation st
 		if err = rows.Scan(&op, &v.failures, &at); err != nil {
 			return state, shared, err
 		}
-		v.next = time.Unix(at, 0)
+		v.next = time.UnixMilli(at).UTC()
 		if op == "server" {
 			shared = v
 		} else {
@@ -219,8 +216,8 @@ func nativeRetryPair(ctx context.Context, c *catalogue, id, operation string, no
 	}
 	// Persist the clamp once, rather than recalculating a sliding one-hour
 	// deadline forever when the wall clock moved backwards across a restart.
-	limit := now.Add(time.Hour).Unix()
-	if state.next.Unix() > limit || shared.next.Unix() > limit {
+	limit := catalogueDeadline(now.Add(time.Hour))
+	if state.next.After(time.UnixMilli(limit)) || shared.next.After(time.UnixMilli(limit)) {
 		err = c.write(ctx, func(tx *sql.Tx) error {
 			_, e := tx.ExecContext(ctx, `UPDATE upstream_retry SET retry_at=? WHERE podcast_id=? AND operation IN (?,'server') AND retry_at>?`, limit, id, operation, limit)
 			return e
@@ -228,11 +225,11 @@ func nativeRetryPair(ctx context.Context, c *catalogue, id, operation string, no
 		if err != nil {
 			return
 		}
-		if state.next.Unix() > limit {
-			state.next = time.Unix(limit, 0)
+		if state.next.After(time.UnixMilli(limit)) {
+			state.next = time.UnixMilli(limit).UTC()
 		}
-		if shared.next.Unix() > limit {
-			shared.next = time.Unix(limit, 0)
+		if shared.next.After(time.UnixMilli(limit)) {
+			shared.next = time.UnixMilli(limit).UTC()
 		}
 	}
 	return
