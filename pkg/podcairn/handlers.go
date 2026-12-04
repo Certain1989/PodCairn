@@ -3,9 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,9 +93,10 @@ type AddData struct {
 	Cancellable          bool
 }
 
-func publicID(slug string) string {
-	sum := sha256.Sum256([]byte(slug))
-	return "p-" + hex.EncodeToString(sum[:16])
+// Management routes use the persisted opaque subscription identity, not a
+// derivative that requires searching every subscription to resolve it.
+func publicID(id string) string {
+	return "p-" + id
 }
 func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
 	if !app.requireBoundCatalogue(w) {
@@ -115,8 +114,6 @@ func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return slug, true
 	case errArchiveNotFound:
 		http.NotFound(w, r)
-	case errOccupied:
-		http.Error(w, "ambiguous archive held", 409)
 	default:
 		http.Error(w, "archive unavailable", 503)
 	}
@@ -309,6 +306,13 @@ func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
 	app.enqueue(w, r, []legacyJob{{kind: "refresh", slug: slug, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 }
 func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*PodcastMeta) bool) {
+	app.applySettings(w, r, func(id string) (bool, error) {
+		e := editCatalogueMeta(r.Context(), app.Roots, id, change)
+		return e == nil, e
+	})
+}
+
+func (app *App) applySettings(w http.ResponseWriter, r *http.Request, change func(string) (bool, error)) {
 	if !app.requireBoundManagement(w) {
 		return
 	}
@@ -316,7 +320,7 @@ func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*Podcas
 	if !ok {
 		return
 	}
-	err := editCatalogueMeta(r.Context(), app.Roots, slug, change)
+	changed, err := change(slug)
 	if err != nil {
 		if errors.Is(err, errMetadataUncertain) {
 			app.scheduler.cancelSlug(slug)
@@ -332,11 +336,13 @@ func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*Podcas
 		}
 		return
 	}
-	app.scheduler.cancelSlug(slug)
-	if c, ok := app.Client.(*checkedClient); ok {
-		c.http.CloseIdleConnections()
+	if changed {
+		app.scheduler.cancelSlug(slug)
+		if c, ok := app.Client.(*checkedClient); ok {
+			c.http.CloseIdleConnections()
+		}
+		app.Heartbeat.Forget(slug)
 	}
-	app.Heartbeat.Forget(slug)
 	back := "/podcasts/" + publicID(slug)
 	if field(r, "from") == "home" {
 		back = "/"
@@ -344,12 +350,13 @@ func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*Podcas
 	actionSaved(w, r, back)
 }
 func (app *App) handlePausePodcast(w http.ResponseWriter, r *http.Request) {
-	app.edit(w, r, func(m *PodcastMeta) bool {
-		if m.Retired {
-			return false
-		}
-		m.Paused = !m.Paused
-		return true
+	app.applySettings(w, r, func(id string) (bool, error) {
+		return setCataloguePause(r.Context(), app.Roots, id, true, nil)
+	})
+}
+func (app *App) handleResumePodcast(w http.ResponseWriter, r *http.Request) {
+	app.applySettings(w, r, func(id string) (bool, error) {
+		return setCataloguePause(r.Context(), app.Roots, id, false, nil)
 	})
 }
 func (app *App) handleSetDownloadAfter(w http.ResponseWriter, r *http.Request) {

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -223,23 +224,19 @@ func catalogueIDs(ctx context.Context, c *catalogue) ([]string, error) {
 }
 
 func resolveCatalogue(ctx context.Context, c *catalogue, id string) (string, error) {
+	key, ok := strings.CutPrefix(id, "p-")
+	if !ok || !validRootBinding(key) {
+		return "", errArchiveNotFound
+	}
 	var found string
 	e := c.read(ctx, func(conn *sql.Conn) error {
-		return eachCatalogueID(ctx, conn, false, func(p string) error {
-			if publicID(p) == id {
-				if found != "" {
-					return errOccupied
-				}
-				found = p
-			}
-			return nil
-		})
+		return conn.QueryRowContext(ctx, `SELECT podcast_id FROM podcasts WHERE podcast_id=?`, key).Scan(&found)
 	})
+	if errors.Is(e, sql.ErrNoRows) {
+		return "", errArchiveNotFound
+	}
 	if e != nil {
 		return "", e
-	}
-	if found == "" {
-		return "", errArchiveNotFound
 	}
 	return found, nil
 }
@@ -438,31 +435,61 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 }
 
 func editCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change func(*PodcastMeta) bool) error {
+	_, e := changeCatalogueMeta(ctx, r, id, func(m *PodcastMeta) (bool, error) {
+		if !change(m) {
+			return false, errSettings
+		}
+		return true, nil
+	})
+	return e
+}
+
+// A desired state that is already recorded is successful without invalidating
+// the accepted snapshot, advancing its generation or interrupting acquisition.
+func setCataloguePause(ctx context.Context, r *archiveRoots, id string, paused bool, expected *bulkTarget) (bool, error) {
+	return changeCatalogueMeta(ctx, r, id, func(m *PodcastMeta) (bool, error) {
+		if m.Retired || expected != nil && (m.Generation != expected.Generation || m.SourceGeneration != expected.Source) {
+			return false, errSettings
+		}
+		if m.Paused == paused {
+			return false, nil
+		}
+		m.Paused = paused
+		return true, nil
+	})
+}
+
+func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change func(*PodcastMeta) (bool, error)) (bool, error) {
 	unlock, ok := tryLockPodcast(id)
 	if !ok {
-		return errWriterBusy
+		return false, errWriterBusy
 	}
 	defer unlock()
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil {
-		return e
+		return false, e
 	}
-	if m.Deleting || m.Generation >= math.MaxInt64 {
-		return errSettings
+	if m.Deleting {
+		return false, errSettings
 	}
 	old := m
 	old.SkipPatterns = append([]string(nil), m.SkipPatterns...)
-	if !change(&m) || !validFilters(m.SkipPatterns) || m.Retired && !m.Paused {
-		return errSettings
+	changed, e := change(&m)
+	if e != nil || !changed {
+		return false, e
+	}
+	if m.Generation >= math.MaxInt64 || !validFilters(m.SkipPatterns) || m.Retired && !m.Paused {
+		return false, errSettings
 	}
 	if m.FeedURL != old.FeedURL {
-		return rotateCatalogueSource(ctx, r.catalogue, id, m.FeedURL)
+		e = rotateCatalogueSource(ctx, r.catalogue, id, m.FeedURL)
+		return e == nil, e
 	}
 	f, e := json.Marshal(catalogueFilters{Version: 1, Retired: m.Retired, StrictMetadata: !m.descriptiveMetadata, SkipPatterns: m.SkipPatterns, DownloadAfter: m.DownloadAfter})
 	if e != nil {
-		return e
+		return false, e
 	}
-	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		var busy bool
 		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=? AND i.held_reason IS NULL)`, id).Scan(&busy); e != nil || busy {
 			return errWriterBusy
@@ -475,6 +502,7 @@ func editCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change f
 		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,filters=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`, m.Paused, string(f), id, old.Generation))
 	})
+	return e == nil, e
 }
 
 func (s *legacyScheduler) refreshV2(id string, budget *passBudget, expected *legacyJob) bool {

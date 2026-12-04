@@ -457,17 +457,15 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		if e = nativeUpstreamOutcome(ctx, r.catalogue, id, "feed", e, time.Now()); e != nil {
 			return e
 		}
-	case "pause", "resume", "unsubscribe", "resubscribe", "date", "filter-add", "filter-remove", "rotate", "new":
+	case "pause", "resume":
+		if _, e = setCataloguePause(ctx, r, id, req.Action == "pause", nil); e != nil {
+			return e
+		}
+	case "unsubscribe", "resubscribe", "date", "filter-add", "filter-remove", "rotate", "new":
 		e = editCatalogueMeta(ctx, r, id, func(m *PodcastMeta) bool {
 			switch req.Action {
 			case "unsubscribe", "resubscribe":
 				return setRetirement(m, req.Action == "unsubscribe")
-			case "pause", "resume":
-				if m.Retired {
-					return false
-				}
-				m.Paused = req.Action == "pause"
-				return true
 			case "date":
 				if req.Date == "" {
 					m.DownloadAfter = nil

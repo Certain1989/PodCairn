@@ -58,7 +58,7 @@ func TestInlineManagementResponses(t *testing.T) {
 			}
 		}
 	}
-	for _, a := range []string{"pause", "pause", "unsubscribe", "resubscribe"} {
+	for _, a := range []string{"pause", "pause", "resume", "resume", "unsubscribe", "resubscribe"} {
 		if q := inlineReply(t, inlinePost(h, base+"/"+a, s, url.Values{"from": {"home"}}), 200); q.State != "saved" || q.Back != "/" {
 			t.Fatal(q)
 		}

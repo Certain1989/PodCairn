@@ -140,7 +140,7 @@ func TestProtectedRouteInventory(t *testing.T) {
 			t.Fatalf("anonymous %s: %d", path, w.Code)
 		}
 	}
-	for _, path := range []string{"/podcasts", p + "/pause", p + "/refresh", p + "/download-after", p + "/skip", p + "/skip/delete", p + "/source", "/opml/import", "/opml/export", p + "/delete", p + "/unsubscribe", p + "/resubscribe", p + "/remove-empty"} {
+	for _, path := range []string{"/podcasts", p + "/pause", p + "/resume", p + "/refresh", p + "/download-after", p + "/skip", p + "/skip/delete", p + "/source", "/opml/import", "/opml/export", p + "/delete", p + "/unsubscribe", p + "/resubscribe", p + "/remove-empty"} {
 		r := protectedRequest("POST", path, nil)
 		r.Header.Del("Authorization")
 		if w := request(h, r); w.Code != 401 {
@@ -201,6 +201,30 @@ func TestProxyAndCSRF(t *testing.T) {
 	catMust(t, e)
 	if !m.Paused || m.Generation != before.Generation+1 {
 		t.Fatal("pause not durable")
+	}
+	// Replaying a submitted desired-state form must not reverse the state or
+	// invalidate its generation. Resume is a separate authenticated action.
+	if w := request(h, postRequest(p, session, nil)); w.Code != 303 {
+		t.Fatalf("repeated pause: %d", w.Code)
+	}
+	paused, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	catMust(t, e)
+	if !paused.Paused || paused.Generation != m.Generation {
+		t.Fatal("repeated pause changed state or generation")
+	}
+	resume := "/podcasts/" + publicID(id) + "/resume"
+	if w := request(h, postRequest(resume, testSession{session.cookie, "wrong"}, nil)); w.Code != 403 {
+		t.Fatal("resume accepted wrong CSRF")
+	}
+	for range 2 {
+		if w := request(h, postRequest(resume, session, nil)); w.Code != 303 {
+			t.Fatalf("resume: %d", w.Code)
+		}
+	}
+	resumed, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	catMust(t, e)
+	if resumed.Paused || resumed.Generation != m.Generation+1 {
+		t.Fatal("resume not idempotent")
 	}
 	r := protectedRequest("POST", p, strings.NewReader(strings.Repeat("x", maxFormBytes+1)))
 	r.AddCookie(session.cookie)
@@ -321,6 +345,7 @@ func TestUnboundHTTPManagementCannotMutate(t *testing.T) {
 		values url.Values
 	}{
 		{p + "/pause", nil},
+		{p + "/resume", nil},
 		{p + "/refresh", nil},
 		{p + "/download-after", url.Values{"date": {"2025-01-01"}}},
 		{p + "/skip", url.Values{"pattern": {"trailer"}}},

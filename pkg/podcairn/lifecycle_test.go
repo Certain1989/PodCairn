@@ -112,9 +112,11 @@ func TestNativeSubscriptionManagementAndJobNavigation(t *testing.T) {
 	if w.Code != 303 {
 		t.Fatalf("unsubscribe %d", w.Code)
 	}
-	w = request(h, postRequest(base+"/pause", s, url.Values{}))
-	if w.Code != 400 {
-		t.Fatal("ordinary resume accepted retired archive")
+	for _, action := range []string{"pause", "resume"} {
+		w = request(h, postRequest(base+"/"+action, s, url.Values{}))
+		if w.Code != 400 {
+			t.Fatal("ordinary acquisition control accepted retired archive")
+		}
 	}
 	w = request(h, postRequest(base+"/resubscribe", s, url.Values{}))
 	if w.Code != 303 {

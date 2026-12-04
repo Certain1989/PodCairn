@@ -422,12 +422,14 @@ try {
     return evaluate(`(() => { const f=[...document.querySelectorAll('form[data-inline]')].find(x=>x.getAttribute('action').endsWith(${JSON.stringify(suffix)})); if(!f) throw Error('inline form missing'); const button=f.querySelector(${JSON.stringify(selector)}); if(!button || button.disabled) throw Error('inline submit unavailable'); f.requestSubmit(button); return true; })()`);
   };
   const pausePath = detail + '/pause';
+  const resumePath = detail + '/resume';
   const pauseButton = `document.querySelector('form[action="'+${JSON.stringify(pausePath)}+'"] button')`;
+  const resumeButton = `document.querySelector('form[action="'+${JSON.stringify(resumePath)}+'"] button')`;
   assert(await evaluate(`${pauseButton}?.textContent.trim()==='Pause'`), 'home pause fixture must start active');
   await inline(pausePath);
-  await waitFor(`location.pathname==='/' && ${pauseButton}?.textContent.trim()==='Resume' && ${feedbackText('saved')}`, 'inline home pause');
+  await waitFor(`location.pathname==='/' && ${resumeButton}?.textContent.trim()==='Resume' && ${feedbackText('saved')}`, 'inline home pause');
   await waitFor(`[...document.images].every(img=>img.complete)`, 'home pause updated artwork settled');
-  await inline(pausePath);
+  await inline(resumePath);
   await waitFor(`location.pathname==='/' && ${pauseButton}?.textContent.trim()==='Pause' && ${feedbackText('saved')}`, 'inline home resume');
   await waitFor(`[...document.images].every(img=>img.complete)`, 'home resume updated artwork settled');
   await navigate(detail, 'Example');

@@ -33,8 +33,8 @@
     <button type="submit" data-variant="secondary">Refresh Feed</button>
   </form>
   {{end}}{{if .Integrity}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify podcast</button></form>{{end}}
-  {{if not .Meta.Retired}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/pause"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-    <button type="submit" data-variant="secondary">{{if .Meta.Paused}}Unpause{{else}}Pause{{end}}</button>
+  {{if not .Meta.Retired}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/{{if .Meta.Paused}}resume{{else}}pause{{end}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button id="acquisition-{{.Meta.Slug}}" type="submit" data-variant="secondary">{{if .Meta.Paused}}Resume{{else}}Pause{{end}}</button>
   </form>{{end}}
 </div>
 {{end}}
