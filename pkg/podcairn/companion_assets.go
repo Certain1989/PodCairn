@@ -515,10 +515,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		if limited {
 			return sql.ErrNoRows
 		}
-		filters, e := decodeCatalogueFilters(p.filters)
-		if e != nil {
-			return e
-		}
+		filters := p.filters
 		query := `SELECT a.declaration_id,coalesce(a.episode_id,''),a.kind,a.locator,a.mime,a.language,coalesce(a.parent_id,''),a.source_generation,a.generation,coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,''),coalesce(a.current_id,''),a.etag,a.last_modified FROM ` + companionJobSource() + ` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id=?2 AND ` + companionDueSQL() + ` AND a.source_generation=?3 AND a.generation<=?4 AND ` + companionEpisodeEligibilitySQL() + ` ORDER BY CASE WHEN a.current_id IS NULL THEN pending.retry_at ELSE max(a.next_at,a.retry_at) END,a.declaration_id`
 
 		rows, e := q.QueryContext(ctx, query, time.Now().Unix(), podcast, p.source, p.generation)
@@ -970,12 +967,14 @@ func dueCompanionPodcastPage(ctx context.Context, c *catalogue, now time.Time, a
 			return e
 		}
 		var last string
+		var candidates []string
 		n := 0
 		for rows.Next() {
 			if e = rows.Scan(&last); e != nil {
 				rows.Close()
 				return e
 			}
+			candidates = append(candidates, last)
 			n++
 		}
 		e = rows.Err()
@@ -992,22 +991,30 @@ func dueCompanionPodcastPage(ctx context.Context, c *catalogue, now time.Time, a
 		if n == subscriptionPageSize {
 			next = last
 		}
-		rows, e = q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id,coalesce(a.episode_id,''),p.filters,coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,'')`+from+` AND a.podcast_id<=?3 ORDER BY a.podcast_id`, now.Unix(), after, last)
+		policies := make(map[string]catalogueFilters, len(candidates))
+		for _, id := range candidates {
+			f, e := loadCatalogueFilters(ctx, q, id)
+			if e != nil {
+				return e
+			}
+			policies[id] = f
+		}
+		rows, e = q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id,coalesce(a.episode_id,''),coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,'')`+from+` AND a.podcast_id<=?3 ORDER BY a.podcast_id`, now.Unix(), after, last)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, episode, rawFilters, title, description, published string
-			if e = rows.Scan(&id, &episode, &rawFilters, &title, &description, &published); e != nil {
+			var id, episode, title, description, published string
+			if e = rows.Scan(&id, &episode, &title, &description, &published); e != nil {
 				return e
 			}
 			if len(ids) > 0 && ids[len(ids)-1] == id {
 				continue
 			}
-			f, e := decodeCatalogueFilters(rawFilters)
-			if e != nil {
-				return e
+			f, ok := policies[id]
+			if !ok {
+				return errCatalogue
 			}
 			if episode == "" || companionSelected(f, title, description, published) {
 				ids = append(ids, id)

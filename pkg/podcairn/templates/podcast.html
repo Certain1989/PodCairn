@@ -105,11 +105,11 @@
   <p class="text-lighter">Episodes matching any pattern (regex, checked against title and description) are recorded but not downloaded.</p>
   {{if .Meta.SkipPatterns}}
   <ul>
-    {{range $i, $p := .Meta.SkipPatterns}}
+    {{range $i, $id := .Meta.RuleIDs}}
     <li class="hstack gap-2 items-center mb-2">
       <code>Private pattern {{$i}}</code>
       <form data-inline method="POST" action="/podcasts/{{$.Meta.Slug}}/skip/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <input type="hidden" name="index" value="{{$i}}">
+        <input type="hidden" name="rule" value="{{$id}}">
         <button type="submit" data-variant="danger" class="small">Remove</button>
       </form>
     </li>

@@ -25,22 +25,42 @@ type feedScope struct {
 	validators           FeedValidators
 }
 type catalogueFilters struct {
-	Version        int        `json:"version"`
-	Retired        bool       `json:"retired,omitempty"`
-	StrictMetadata bool       `json:"strict_metadata,omitempty"`
-	SkipPatterns   []string   `json:"skip_patterns,omitempty"`
-	DownloadAfter  *time.Time `json:"download_after,omitempty"`
+	Retired        bool
+	StrictMetadata bool
+	SkipPatterns   []string
+	RuleIDs        []string
+	DownloadAfter  *time.Time
 }
 
-func decodeCatalogueFilters(raw string) (catalogueFilters, error) {
+// Read policy and its bounded, ordered rules from the same catalogue snapshot.
+func loadCatalogueFilters(ctx context.Context, q catalogueQuery, id string) (catalogueFilters, error) {
 	var f catalogueFilters
-	if len(raw) > 65536 || json.Unmarshal([]byte(raw), &f) != nil || f.Version != 1 || len(f.SkipPatterns) > maxFilterCount {
-		return f, errSettings
+	var cutoff sql.NullInt64
+	if e := q.QueryRowContext(ctx, `SELECT retired,strict_metadata,download_after FROM podcasts WHERE podcast_id=?`, id).Scan(&f.Retired, &f.StrictMetadata, &cutoff); e != nil {
+		return f, e
 	}
-	for _, p := range f.SkipPatterns {
-		if len(p) > maxFilterBytes {
-			return f, errSettings
+	if cutoff.Valid {
+		t := time.UnixMilli(cutoff.Int64).UTC()
+		f.DownloadAfter = &t
+	}
+	rows, e := q.QueryContext(ctx, `SELECT rule_id,pattern FROM acquisition_rules WHERE podcast_id=? ORDER BY position`, id)
+	if e != nil {
+		return f, e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, pattern string
+		if e = rows.Scan(&id, &pattern); e != nil {
+			return f, e
 		}
+		f.RuleIDs = append(f.RuleIDs, id)
+		f.SkipPatterns = append(f.SkipPatterns, pattern)
+	}
+	if e = rows.Err(); e != nil {
+		return f, e
+	}
+	if !validCatalogueRules(f.RuleIDs, f.SkipPatterns) {
+		return f, errSettings
 	}
 	return f, nil
 }
@@ -64,16 +84,20 @@ func dbText(s string) any {
 }
 
 type feedControl struct {
-	source, generation, next                                                                                            int64
-	acceptedSource, acceptedGeneration                                                                                  sql.NullInt64
-	locator, filters, hash, requested, effective, representation, etag, lastModified, title, author, description, image string
-	paused, metadataUnknown, indexUnknown                                                                               bool
-	held                                                                                                                string
+	source, generation, next                                                                                   int64
+	acceptedSource, acceptedGeneration                                                                         sql.NullInt64
+	locator, hash, requested, effective, representation, etag, lastModified, title, author, description, image string
+	paused, metadataUnknown, indexUnknown                                                                      bool
+	held                                                                                                       string
+	filters                                                                                                    catalogueFilters
 }
 
 func loadFeedControl(ctx context.Context, q catalogueQuery, id string) (feedControl, error) {
 	var p feedControl
-	e := q.QueryRowContext(ctx, `SELECT source_generation,generation,next_ordinal,accepted_source_generation,accepted_generation,source_url,filters,coalesce(snapshot_sha256,''),coalesce(validator_requested,''),coalesce(validator_effective,''),coalesce(validator_representation,''),coalesce(etag,''),coalesce(last_modified,''),title,author,description,image_url,paused,metadata_history_unknown,index_history_unknown,coalesce(held_reason,'') FROM podcasts WHERE podcast_id=?`, id).Scan(&p.source, &p.generation, &p.next, &p.acceptedSource, &p.acceptedGeneration, &p.locator, &p.filters, &p.hash, &p.requested, &p.effective, &p.representation, &p.etag, &p.lastModified, &p.title, &p.author, &p.description, &p.image, &p.paused, &p.metadataUnknown, &p.indexUnknown, &p.held)
+	e := q.QueryRowContext(ctx, `SELECT source_generation,generation,next_ordinal,accepted_source_generation,accepted_generation,source_url,coalesce(snapshot_sha256,''),coalesce(validator_requested,''),coalesce(validator_effective,''),coalesce(validator_representation,''),coalesce(etag,''),coalesce(last_modified,''),title,author,description,image_url,paused,metadata_history_unknown,index_history_unknown,coalesce(held_reason,'') FROM podcasts WHERE podcast_id=?`, id).Scan(&p.source, &p.generation, &p.next, &p.acceptedSource, &p.acceptedGeneration, &p.locator, &p.hash, &p.requested, &p.effective, &p.representation, &p.etag, &p.lastModified, &p.title, &p.author, &p.description, &p.image, &p.paused, &p.metadataUnknown, &p.indexUnknown, &p.held)
+	if e == nil {
+		p.filters, e = loadCatalogueFilters(ctx, q, id)
+	}
 	return p, e
 }
 func (p feedControl) current(s feedScope) bool {
@@ -410,10 +434,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=? AND i.held_reason IS NULL)`, podcast).Scan(&inflight); e != nil || inflight {
 			return errAcquisitionHeld
 		}
-		f, e := decodeCatalogueFilters(p.filters)
-		if e != nil {
-			return e
-		}
+		f := p.filters
 		filters := CompileSkipPatterns(f.SkipPatterns)
 		skipped := func(ep EpisodeEntry) bool {
 			return excludedByAcquisitionFilters(filters, f.DownloadAfter, ep.Title, ep.Description, ep.PubDate)

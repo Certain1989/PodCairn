@@ -1,4 +1,4 @@
--- Canonical fresh catalogue schema (v18).
+-- Canonical fresh catalogue schema (v19).
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
@@ -14,7 +14,9 @@ CREATE TABLE podcasts (
     source_url TEXT NOT NULL CHECK(length(CAST(source_url AS BLOB)) BETWEEN 1 AND 8192),
     auth_ref TEXT,
     paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
-    filters TEXT NOT NULL DEFAULT '{"version":1}' CHECK(length(CAST(filters AS BLOB))<=65536 AND json_valid(filters) AND json_extract(filters,'$.version')=1),
+    retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1) AND (retired=0 OR paused=1)),
+    strict_metadata INTEGER NOT NULL DEFAULT 0 CHECK(strict_metadata IN (0,1)),
+    download_after INTEGER CHECK(download_after BETWEEN -62167219200000 AND 253402214400000 AND download_after%86400000=0),
     source_generation INTEGER NOT NULL DEFAULT 0 CHECK(source_generation>=0),
     generation INTEGER NOT NULL DEFAULT 0 CHECK(generation>=0),
     accepted_source_generation INTEGER,
@@ -40,6 +42,14 @@ CREATE TABLE podcasts (
     held_reason TEXT,
     CHECK((accepted_source_generation IS NULL AND accepted_generation IS NULL AND snapshot_sha256 IS NULL AND validator_requested IS NULL AND validator_effective IS NULL AND validator_representation IS NULL AND validator_auth_generation IS NULL AND etag IS NULL AND last_modified IS NULL) OR
           (accepted_source_generation IS NOT NULL AND accepted_generation IS NOT NULL AND accepted_source_generation=source_generation AND accepted_generation BETWEEN 0 AND generation AND snapshot_sha256 IS NOT NULL AND validator_requested IS NOT NULL AND validator_effective IS NOT NULL AND validator_representation IS NOT NULL AND validator_auth_generation IS NOT NULL AND validator_auth_generation>=0))
+) STRICT;
+
+CREATE TABLE acquisition_rules (
+    rule_id TEXT PRIMARY KEY CHECK(length(rule_id)=32 AND rule_id NOT GLOB '*[^0-9a-f]*'),
+    podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 31),
+    pattern TEXT NOT NULL CHECK(length(CAST(pattern AS BLOB)) BETWEEN 1 AND 1024),
+    UNIQUE(podcast_id,position)
 ) STRICT;
 
 CREATE TABLE folder_claims (
@@ -766,4 +776,4 @@ CREATE TRIGGER admin_label_limit BEFORE INSERT ON admin_labels WHEN (SELECT coun
 
 CREATE TRIGGER admin_label_assignment_limit BEFORE INSERT ON admin_label_assignments WHEN (SELECT count(*) FROM admin_label_assignments WHERE podcast_id=NEW.podcast_id)>=32 BEGIN SELECT RAISE(ABORT,'assignment limit'); END;
 
-PRAGMA user_version=18;
+PRAGMA user_version=19;

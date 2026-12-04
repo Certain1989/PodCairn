@@ -10,8 +10,6 @@ import (
 	"html/template"
 	"io"
 	"net/http"
-	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -182,7 +180,7 @@ func (w *opmlStreamWriter) WriteHeader(code int) {
 
 func publicMeta(m PodcastMeta) PodcastMeta {
 	author := publicText(&m, m.Author, "")
-	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns))}
+	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns)), RuleIDs: append([]string(nil), m.RuleIDs...)}
 }
 
 func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {
@@ -379,18 +377,12 @@ func (app *App) handleAddSkipPattern(w http.ResponseWriter, r *http.Request) {
 		if p == "" {
 			return false
 		}
-		m.SkipPatterns = append(m.SkipPatterns, p)
-		return validFilters(m.SkipPatterns)
+		return m.addRule(p)
 	})
 }
 func (app *App) handleDeleteSkipPattern(w http.ResponseWriter, r *http.Request) {
 	app.edit(w, r, func(m *PodcastMeta) bool {
-		i, err := strconv.Atoi(field(r, "index"))
-		if err != nil || i < 0 || i >= len(m.SkipPatterns) {
-			return false
-		}
-		m.SkipPatterns = slices.Delete(m.SkipPatterns, i, i+1)
-		return true
+		return len(r.PostForm["rule"]) == 1 && m.removeRule(field(r, "rule"))
 	})
 }
 func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {

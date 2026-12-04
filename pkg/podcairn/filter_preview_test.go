@@ -53,7 +53,10 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE podcasts SET source_url='https://example.invalid/feed?token=synthetic-secret',filters='{"version":1,"skip_patterns":["old-rule"]}',title='Example' WHERE podcast_id=?`, testPodcastID)
+		_, e := tx.Exec(`UPDATE podcasts SET source_url='https://example.invalid/feed?token=synthetic-secret',title='Example' WHERE podcast_id=?`, testPodcastID)
+		if e == nil {
+			_, e = tx.Exec(`INSERT INTO acquisition_rules VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',?,0,'old-rule')`, testPodcastID)
+		}
 		if e != nil {
 			return e
 		}
@@ -132,7 +135,7 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 	}
 	meta, e := loadCatalogueMeta(ctx, c, testPodcastID)
 	catMust(t, e)
-	if meta.Generation != 1 || len(meta.SkipPatterns) != 1 || meta.SkipPatterns[0] != "(?i)bonus" || meta.DownloadAfter == nil || meta.DownloadAfter.Format("2006-01-02") != "2026-01-02" {
+	if meta.Generation != 1 || len(meta.RuleIDs) != 1 || meta.RuleIDs[0] == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || len(meta.SkipPatterns) != 1 || meta.SkipPatterns[0] != "(?i)bonus" || meta.DownloadAfter == nil || meta.DownloadAfter.Format("2006-01-02") != "2026-01-02" {
 		t.Fatal("incorrect applied settings")
 	}
 	if w = request(h, postRequest(path+"/apply", s, url.Values{"proposal": {id}})); w.Code != 409 {

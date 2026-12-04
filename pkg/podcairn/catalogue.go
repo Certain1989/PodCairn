@@ -25,9 +25,9 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 18
+const catalogueVersion = 19
 
-//go:embed catalogue_v18.sql
+//go:embed catalogue_v19.sql
 var catalogueBaseline string
 
 func applyCatalogueSchema(ctx context.Context, exec func(context.Context, string, ...any) (sql.Result, error), version int) error {
@@ -487,7 +487,7 @@ type catalogueQuery interface {
 // They are checked on open, in every mutating transaction and on restore.
 func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 	checks := []string{
-		`SELECT EXISTS(SELECT 1 FROM podcasts WHERE coalesce(json_extract(filters,'$.retired'),0) NOT IN (0,1) OR (json_extract(filters,'$.retired')=1 AND paused!=1))`,
+		`SELECT EXISTS(SELECT 1 FROM podcasts WHERE retired NOT IN (0,1) OR (retired=1 AND paused!=1))`,
 		`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE (p.accepted_generation IS NOT NULL AND p.observed_item_count!=(SELECT count(*) FROM accepted_items a WHERE a.podcast_id=p.podcast_id)) OR (p.accepted_generation IS NULL AND EXISTS(SELECT 1 FROM accepted_items a WHERE a.podcast_id=p.podcast_id)))`,
 		`SELECT EXISTS(SELECT 1 FROM podcasts p LEFT JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE f.podcast_id IS NULL OR f.claim_key!=p.folder_claim_key OR f.exact_name!=p.folder_name)`,
 		`SELECT EXISTS(SELECT 1 FROM episodes e LEFT JOIN path_claims p ON p.podcast_id=e.podcast_id AND p.episode_id=e.episode_id WHERE e.phase='archived' AND p.episode_id IS NULL)`,
@@ -503,7 +503,7 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 	checks = append(checks,
 		`SELECT EXISTS(SELECT 1 FROM artwork_evidence a JOIN path_claims p ON p.podcast_id=a.podcast_id AND p.claim_key=a.claim_key WHERE p.reason!='sidecar' OR p.exact_name!='cover.jpg')`,
 		`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE p.held_reason='deletion-in-progress' AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id))`,
-		`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE p.generation!=d.generation OR p.paused!=1 OR coalesce(json_extract(p.filters,'$.retired'),0)!=1 OR p.held_reason IS NOT 'deletion-in-progress' OR EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id))`,
+		`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE p.generation!=d.generation OR p.paused!=1 OR p.retired!=1 OR p.held_reason IS NOT 'deletion-in-progress' OR EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id))`,
 		deletionClaimInvariant(),
 		`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN path_claims p ON p.podcast_id=d.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.claim_key=p.claim_key))`,
 		`SELECT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.phase='catalogue' AND EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.phase!='removed'))`,

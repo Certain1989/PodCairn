@@ -48,15 +48,12 @@ func classifyCatalogue(ctx context.Context, q catalogueQuery, podcast string, m 
 func catalogueMetadataPolicy(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta) (bool, error) {
 	classifyMetadata(m, nil)
 	var unknown bool
-	var filter string
-	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR `+mediaProtectionIncompleteSQL+` OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1),p.filters FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown, &filter); e != nil {
+	var strictMetadata bool
+	if e := q.QueryRowContext(ctx, `SELECT p.metadata_history_unknown OR p.index_history_unknown OR `+mediaProtectionIncompleteSQL+` OR EXISTS(SELECT 1 FROM episodes WHERE podcast_id=p.podcast_id AND locator_history_unknown=1),p.strict_metadata FROM podcasts p WHERE podcast_id=?`, podcast).Scan(&unknown, &strictMetadata); e != nil {
 		return false, e
 	}
-	f, e := decodeCatalogueFilters(filter)
-	if e != nil {
-		return false, e
-	}
-	m.descriptiveMetadata = !f.StrictMetadata
+	m.descriptiveMetadata = !strictMetadata
+	var e error
 	m.MetadataContextRestricted, e = contextRestricted(ctx, q, podcast)
 	if e != nil {
 		return false, e

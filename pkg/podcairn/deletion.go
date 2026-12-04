@@ -306,7 +306,7 @@ func deletionPlanEligibility(ctx context.Context, q catalogueQuery, c *catalogue
 	id, generation, retire := p.id, p.generation, p.retire
 	var eligible bool
 	var owned int
-	e := q.QueryRowContext(ctx, `SELECT p.folder_name,(SELECT count(*) FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.phase='archived'),(p.generation=? AND ((?=0 AND p.paused=1 AND json_extract(p.filters,'$.retired')=1) OR (?=1 AND coalesce(json_extract(p.filters,'$.retired'),0)=0)) AND p.held_reason IS NULL AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id)) FROM podcasts p JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE p.podcast_id=?`, generation, retire, retire, id).Scan(&p.folder, &owned, &eligible)
+	e := q.QueryRowContext(ctx, `SELECT p.folder_name,(SELECT count(*) FROM episodes e WHERE e.podcast_id=p.podcast_id AND e.phase='archived'),(p.generation=? AND ((?=0 AND p.paused=1 AND p.retired=1) OR (?=1 AND p.retired=0)) AND p.held_reason IS NULL AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=p.podcast_id) AND NOT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id)) FROM podcasts p JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE p.podcast_id=?`, generation, retire, retire, id).Scan(&p.folder, &owned, &eligible)
 	if e != nil {
 		return e
 	}
@@ -541,11 +541,11 @@ func commitDeletionPlan(ctx context.Context, c *catalogue, p deletionPlan) error
 			if _, e := tx.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, p.id); e != nil {
 				return e
 			}
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=1,filters=json_set(filters,'$.retired',json('true')),generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL,held_reason='deletion-in-progress' WHERE podcast_id=? AND generation=? AND coalesce(json_extract(filters,'$.retired'),0)=0 AND held_reason IS NULL`, p.id, p.generation)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=1,retired=1,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL,held_reason='deletion-in-progress' WHERE podcast_id=? AND generation=? AND retired=0 AND held_reason IS NULL`, p.id, p.generation)); e != nil {
 				return e
 			}
 			p.generation++
-		} else if e := exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason='deletion-in-progress' WHERE podcast_id=? AND generation=? AND paused=1 AND json_extract(filters,'$.retired')=1 AND held_reason IS NULL`, p.id, p.generation)); e != nil {
+		} else if e := exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason='deletion-in-progress' WHERE podcast_id=? AND generation=? AND paused=1 AND retired=1 AND held_reason IS NULL`, p.id, p.generation)); e != nil {
 			return e
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO deletion_intents(podcast_id,generation,folder_mount,folder_device,folder_inode,phase,approved_at) VALUES(?,?,?,?,?,'files',?)`, p.id, p.generation, p.identity.mount, p.identity.device, p.identity.inode, time.Now().UTC().Format(time.RFC3339Nano)); e != nil {

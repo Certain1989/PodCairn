@@ -379,10 +379,7 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 				return e
 			}
 		}
-		f, e := decodeCatalogueFilters(p.filters)
-		if e != nil {
-			return e
-		}
+		f := p.filters
 		filters := CompileSkipPatterns(f.SkipPatterns)
 		for _, variants := range groups {
 			if len(variants) != 1 {

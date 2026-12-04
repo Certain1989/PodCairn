@@ -19,7 +19,7 @@ func promotionFixture(t *testing.T) (*archiveRoots, string, string, verification
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`DELETE FROM episodes; UPDATE podcasts SET filters=json_set(filters,'$.strict_metadata',json('true'))`)
+		_, e := tx.Exec(`DELETE FROM episodes; UPDATE podcasts SET strict_metadata=1`)
 		return e
 	}))
 	raw, e := os.ReadFile("testdata/media/audio.flac")

@@ -238,6 +238,45 @@ func TestProxyAndCSRF(t *testing.T) {
 		t.Fatal("oversize header accepted")
 	}
 }
+func TestAcquisitionRuleIdentityAcrossStaleForms(t *testing.T) {
+	ctx := context.Background()
+	app := browserDocumentApp(t)
+	g := testGate(t, app)
+	session := sessionFor(t, g)
+	h := g.middleware(app.routes())
+	path := "/podcasts/" + publicID(testPodcastID)
+	for _, pattern := range []string{"first-synthetic", "second-synthetic", "third-synthetic"} {
+		if w := request(h, postRequest(path+"/skip", session, url.Values{"pattern": {pattern}})); w.Code != 303 {
+			t.Fatal("add rule", w.Code)
+		}
+	}
+	before, e := loadCatalogueMeta(ctx, app.Roots.catalogue, testPodcastID)
+	catMust(t, e)
+	if len(before.RuleIDs) != 3 {
+		t.Fatal("missing identifiers")
+	}
+	remove := func(rule string) int {
+		return request(h, postRequest(path+"/skip/delete", session, url.Values{"rule": {rule}})).Code
+	}
+	if remove(before.RuleIDs[0]) != 303 || remove(before.RuleIDs[0]) != 400 {
+		t.Fatal("removed identifier can be replayed")
+	}
+	if remove(before.RuleIDs[1]) != 303 {
+		t.Fatal("stale position prevented deletion of intended rule")
+	}
+	after, e := loadCatalogueMeta(ctx, app.Roots.catalogue, testPodcastID)
+	catMust(t, e)
+	if len(after.RuleIDs) != 1 || after.RuleIDs[0] != before.RuleIDs[2] || after.SkipPatterns[0] != "third-synthetic" || after.Generation != before.Generation+2 {
+		t.Fatal("wrong rule removed or generation changed")
+	}
+	req := protectedRequest("GET", path, nil)
+	req.AddCookie(session.cookie)
+	page := request(h, req)
+	if page.Code != 200 || strings.Contains(page.Body.String(), "third-synthetic") || !strings.Contains(page.Body.String(), `name="rule" value="`+after.RuleIDs[0]+`"`) {
+		t.Fatal("rule form failed to preserve identity or disclosed expression")
+	}
+}
+
 func TestQueuedManagementAndRotation(t *testing.T) {
 	ctx := context.Background()
 	r, _, _ := syntheticArchive(t)
@@ -284,7 +323,9 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	if w := request(h, postRequest(p+"/skip", session, url.Values{"pattern": {"(?i)trailer"}})); w.Code != 303 {
 		t.Fatal("valid filter rejected")
 	}
-	if w := request(h, postRequest(p+"/skip/delete", session, url.Values{"index": {"0"}})); w.Code != 303 {
+	m, e = loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	if w := request(h, postRequest(p+"/skip/delete", session, url.Values{"rule": {m.RuleIDs[0]}})); w.Code != 303 {
 		t.Fatal("remove filter failed")
 	}
 	if w := request(h, postRequest(p+"/download-after", session, url.Values{"date": {"2025-01-01"}})); w.Code != 303 {

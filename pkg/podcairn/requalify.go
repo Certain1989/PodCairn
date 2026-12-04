@@ -47,8 +47,7 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 		if p.paused || p.held != "" {
 			return errAcquisitionHeld
 		}
-		f, e := decodeCatalogueFilters(p.filters)
-		if e != nil || f.Retired {
+		if p.filters.Retired {
 			return errAcquisitionHeld
 		}
 		e = c.QueryRowContext(ctx, `SELECT e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),coalesce(e.first_published,''),coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,''),coalesce(e.guid,''),p.folder_name,e.ordinal,coalesce(n.exact_name,''),e.locator_history_unknown FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=? AND e.phase='held' AND e.final_sha256 IS NULL AND e.final_size IS NULL AND e.raw_sha256 IS NULL AND e.hash_origin IS NULL AND e.format IS NULL AND e.ordinal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM repair_history h WHERE h.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND (o.episode_id=e.episode_id OR o.identity_guid=e.guid OR o.identity_locator=e.exact_locator OR o.identity_locator=e.current_locator) AND NOT (o.kind='unresolved' AND o.reason='retained-historic-locator' AND o.episode_id IS e.episode_id AND o.identity_guid IS e.guid AND e.identity_kind='guid')) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims a WHERE a.podcast_id=e.podcast_id AND a.reason='owned' AND a.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases x WHERE x.claim_key=a.claim_key)) AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=e.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key))`, podcast, id).Scan(&t.m.id, &t.m.phase, &t.m.kind, &t.m.firstTitle, &t.m.firstLocator, &t.m.currentLocator, &t.m.firstPublished, &t.m.length, &t.m.source, &t.m.errorCode, &t.guid, &t.folder, &t.ordinal, &t.reserved, &t.locatorUnknown)
@@ -265,8 +264,8 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job legacyJo
 		if len(found) != 1 || found[0].id != t.m.id || found[0].currentLocator != ep.EnclosureURL || !found[0].source.Valid || found[0].source.Int64 != cur.source || !independentlyCorroborated(found[0], ep, cur.source) {
 			return errAcquisitionHeld
 		}
-		f, e := decodeCatalogueFilters(cur.filters)
-		if e != nil || f.Retired {
+		f := cur.filters
+		if f.Retired {
 			return errAcquisitionHeld
 		}
 		var title, description, published string
@@ -358,8 +357,8 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job legacyJob, scop
 		if e = tx.QueryRowContext(ctx, `SELECT observed_item_count FROM podcasts WHERE podcast_id=?`, job.slug).Scan(&count); e != nil || count != n {
 			return errAcquisitionHeld
 		}
-		f, e := decodeCatalogueFilters(cur.filters)
-		if e != nil || f.Retired || excludedByAcquisitionFilters(CompileSkipPatterns(f.SkipPatterns), f.DownloadAfter, ep.Title, ep.Description, ep.PubDate) {
+		f := cur.filters
+		if f.Retired || excludedByAcquisitionFilters(CompileSkipPatterns(f.SkipPatterns), f.DownloadAfter, ep.Title, ep.Description, ep.PubDate) {
 			return errAcquisitionHeld
 		}
 		meta := PodcastMeta{FeedURL: cur.locator, Title: cur.title, Author: cur.author, ImageURL: cur.image}

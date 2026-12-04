@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"time"
 )
 
@@ -328,7 +327,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 			after = req.After
 		}
 		s, e := summarizeCataloguePage(ctx, r.catalogue, id, detail, after)
-		return localSummary{ID: publicID(id), Title: s.presented.Title, Paused: s.meta.Paused, Retired: s.meta.Retired, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Next: s.next, Integrity: &s.integrity}, e
+		return localSummary{ID: publicID(id), Title: s.presented.Title, Paused: s.meta.Paused, Retired: s.meta.Retired, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), RuleIDs: s.meta.RuleIDs, DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Next: s.next, Integrity: &s.integrity}, e
 	}
 	switch req.Action {
 	case "list":
@@ -481,14 +480,9 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 				if req.Pattern == "" {
 					return false
 				}
-				m.SkipPatterns = append(m.SkipPatterns, req.Pattern)
-				return validFilters(m.SkipPatterns)
+				return m.addRule(req.Pattern)
 			case "filter-remove":
-				if req.Index == nil || *req.Index < 0 || *req.Index >= len(m.SkipPatterns) {
-					return false
-				}
-				m.SkipPatterns = slices.Delete(m.SkipPatterns, *req.Index, *req.Index+1)
-				return true
+				return m.removeRule(req.Rule)
 			case "rotate":
 				return req.Confirm && rotateSource(m, req.Locator)
 			case "new":

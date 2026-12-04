@@ -70,7 +70,7 @@ func opmlIrrelevantAction(action sqlite.AuthorizerActionCode, table, column, db 
 
 // Management views include verification, retries, labels, generation and
 // last activity. Do not reuse the OPML exemption list for them. The only
-// reviewed v18 write exemptions are HTTP validator maintenance and the
+// reviewed write exemptions are HTTP validator maintenance and the
 // scheduler's internal verification pass cursor/start and priority toggle.
 // A read-only transaction cannot change a view. Every other mutation,
 // including a trigger side effect or an unknown action, is relevant.

@@ -657,7 +657,7 @@ Use a saved headless management configuration and the same two mounts.
 Actions are `list`, `show`, `add`, `refresh`, `verify`, `pause`, `resume`, `date`,
 `filter-add`, `filter-remove`, `rotate`, `new` and `export`. Use `archive`
 (the opaque ID from list), `locator`, `date` (YYYY-MM-DD or empty), `pattern`
-or zero-based `index` as applicable. `rotate`, `new`, and `export` require
+or opaque `rule` ID (from `show` → `rule_ids`) as applicable. `rotate`, `new`, and `export` require
 `confirm: true`. Supply private locators from protected stdin, not shell
 history or arguments. `podcairn manage import` reads OPML from stdin;
 confirmed export writes credential-bearing OPML to stdout and must be
@@ -1068,7 +1068,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 18. This baseline does not
+Fresh archives use the canonical catalogue version 19. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the

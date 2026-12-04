@@ -18,6 +18,9 @@ func TestLogicalCatalogueRoundtrip(t *testing.T) {
 	ctx := context.Background()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
+	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { return m.addRule("synthetic-rule") }))
+	before, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
 	var buf, again bytes.Buffer
 	catMust(t, exportLogical(ctx, r.catalogue, &buf))
 	d, e := openAbsoluteDir(privateTestDir(t, filepath.Join(t.TempDir(), "restore")))
@@ -27,6 +30,11 @@ func TestLogicalCatalogueRoundtrip(t *testing.T) {
 	catMust(t, e)
 	defer c.Close()
 	catMust(t, importLogical(ctx, c, bytes.NewReader(buf.Bytes())))
+	after, e := loadCatalogueMeta(ctx, c, testPodcastID)
+	catMust(t, e)
+	if len(after.RuleIDs) != 1 || after.RuleIDs[0] != before.RuleIDs[0] || after.SkipPatterns[0] != "synthetic-rule" {
+		t.Fatal("logical restore lost rule identity")
+	}
 	catMust(t, exportLogical(ctx, c, &again))
 	if !bytes.Equal(buf.Bytes(), again.Bytes()) {
 		t.Fatal("logical roundtrip differs")

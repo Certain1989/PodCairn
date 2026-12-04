@@ -4,7 +4,6 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,9 +100,9 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 
 func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMeta, error) {
 	var m PodcastMeta
-	var filter, changed, held string
+	var changed, held string
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,filters,coalesce(last_changed_at,''),metadata_history_unknown OR index_history_unknown OR `+mediaProtectionIncompleteSQL+`,coalesce(held_reason,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &filter, &changed, &m.MetadataHistoryUnknown, &held)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,coalesce(last_changed_at,''),metadata_history_unknown OR index_history_unknown OR `+mediaProtectionIncompleteSQL+`,coalesce(held_reason,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &held)
 	if e != nil {
 		return m, e
 	}
@@ -111,7 +111,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 	m.Generation = uint64(generation)
 	m.SourceGeneration = uint64(source)
 	m.LastChangedAt, _ = time.Parse(time.RFC3339Nano, changed)
-	f, e := decodeCatalogueFilters(filter)
+	f, e := loadCatalogueFilters(ctx, q, id)
 	if e != nil {
 		return m, e
 	}
@@ -125,6 +125,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 		return m, errCatalogue
 	}
 	m.SkipPatterns = f.SkipPatterns
+	m.RuleIDs = f.RuleIDs
 	m.DownloadAfter = f.DownloadAfter
 	return m, nil
 }
@@ -408,10 +409,6 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 	if unix.Mkdirat(int(r.media.Fd()), name, 0750) != nil || r.media.Sync() != nil {
 		return "", errAcquisitionHeld
 	}
-	filters, e := json.Marshal(catalogueFilters{Version: 1, StrictMetadata: strictMetadata})
-	if e != nil {
-		return "", e
-	}
 	e = commitCatalogueFeed(ctx, r.catalogue, id, feedScope{requested: locator, effective: effective, validators: validators}, feed, func(tx *sql.Tx) error {
 		var occupied bool
 		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE source_url=?)`, locator).Scan(&occupied); e != nil {
@@ -420,7 +417,7 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 		if occupied {
 			return errOccupied
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at,filters) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UTC().Format(time.RFC3339Nano), string(filters)); e != nil {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at,strict_metadata) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UTC().Format(time.RFC3339Nano), strictMetadata); e != nil {
 			return e
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO folder_claims VALUES(?,?,?,'owned')`, foldName(name), name, id); e != nil {
@@ -473,21 +470,22 @@ func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change
 		return false, errSettings
 	}
 	old := m
-	old.SkipPatterns = append([]string(nil), m.SkipPatterns...)
+	old.SkipPatterns = slices.Clone(m.SkipPatterns)
+	old.RuleIDs = slices.Clone(m.RuleIDs)
 	changed, e := change(&m)
 	if e != nil || !changed {
 		return false, e
 	}
-	if m.Generation >= math.MaxInt64 || !validFilters(m.SkipPatterns) || m.Retired && !m.Paused {
+	if m.Generation >= math.MaxInt64 || !validCatalogueRules(m.RuleIDs, m.SkipPatterns) || m.Retired && !m.Paused {
 		return false, errSettings
 	}
 	if m.FeedURL != old.FeedURL {
 		e = rotateCatalogueSource(ctx, r.catalogue, id, m.FeedURL)
 		return e == nil, e
 	}
-	f, e := json.Marshal(catalogueFilters{Version: 1, Retired: m.Retired, StrictMetadata: !m.descriptiveMetadata, SkipPatterns: m.SkipPatterns, DownloadAfter: m.DownloadAfter})
-	if e != nil {
-		return false, e
+	var cutoff any
+	if m.DownloadAfter != nil {
+		cutoff = m.DownloadAfter.UTC().UnixMilli()
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		var busy bool
@@ -500,7 +498,17 @@ func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change
 		if _, e := tx.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, id); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,filters=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`, m.Paused, string(f), id, old.Generation))
+		if !slices.Equal(old.RuleIDs, m.RuleIDs) || !slices.Equal(old.SkipPatterns, m.SkipPatterns) {
+			if _, e := tx.ExecContext(ctx, `DELETE FROM acquisition_rules WHERE podcast_id=?`, id); e != nil {
+				return e
+			}
+			for i, rule := range m.RuleIDs {
+				if _, e := tx.ExecContext(ctx, `INSERT INTO acquisition_rules(rule_id,podcast_id,position,pattern) VALUES(?,?,?,?)`, rule, id, i, m.SkipPatterns[i]); e != nil {
+					return e
+				}
+			}
+		}
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`, m.Paused, m.Retired, !m.descriptiveMetadata, cutoff, id, old.Generation))
 	})
 	return e == nil, e
 }

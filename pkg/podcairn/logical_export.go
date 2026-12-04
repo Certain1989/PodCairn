@@ -20,6 +20,7 @@ func catalogueLogicalTables() []string {
 	return []string{
 		"archive",
 		"podcasts",
+		"acquisition_rules",
 		"folder_claims",
 		"folder_aliases",
 		"episodes",

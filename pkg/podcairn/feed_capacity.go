@@ -55,10 +55,7 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 			return e
 		}
 		budget := &observationBudget{}
-		f, e := decodeCatalogueFilters(p.filters)
-		if e != nil {
-			return e
-		}
+		f := p.filters
 		filters := CompileSkipPatterns(f.SkipPatterns)
 		for _, key := range order {
 			if !p.accepted(scope) {
