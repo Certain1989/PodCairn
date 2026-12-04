@@ -142,7 +142,10 @@ func TestArchiveExplorerLargeCatalogue(t *testing.T) {
 		if _, e = tx.Exec(`INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,current_id,retry_at) SELECT 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'||episode_id,'cccccccccccccccccccccccccccccccc'||episode_id,podcast_id,episode_id,kind,locator,mime,language,0,0,asset_id,CASE WHEN episode_id=printf('%032x',3) THEN 1 ELSE 0 END FROM companion_assets`); e != nil {
 			return e
 		}
-		_, e = tx.Exec(`INSERT INTO companion_versions SELECT declaration_id,current_id,0,locator,0,0 FROM companion_declarations`)
+		if _, e = tx.Exec(`INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,current_id,podcast_id,role_scope,mime,language FROM companion_declarations`); e != nil {
+			return e
+		}
+		_, e = tx.Exec(`INSERT INTO companion_versions SELECT declaration_id,current_id,podcast_id,0,locator,0,0 FROM companion_declarations`)
 		return e
 	}))
 	f, e := parseExplorer(url.Values{"q": {"music history"}, "sort": {"title"}})

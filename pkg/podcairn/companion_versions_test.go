@@ -108,6 +108,21 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	if !bytes.Equal(firstBody, content) {
 		t.Fatal("first body")
 	}
+	// Neither a membership without an observation nor an observation from
+	// a future generation is valid in a checked catalogue transaction.
+	for _, statement := range []string{
+		`DELETE FROM companion_versions WHERE declaration_id=?`,
+		`UPDATE companion_versions SET last_generation=last_generation+100 WHERE declaration_id=?`,
+		`UPDATE companion_versions SET source_generation=source_generation+100 WHERE declaration_id=?`,
+	} {
+		if e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.Exec(statement, declarationID)
+			return e
+		}); e == nil {
+			t.Fatalf("checked catalogue accepted %s", statement)
+		}
+	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
 	// An unchanged episode in a fresh feed is not immediately re-fetched.
 	refresh("Episode", decl)
 	if id, observedKey := declaration(); id != declarationID || observedKey != key {

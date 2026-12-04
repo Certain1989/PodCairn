@@ -42,7 +42,7 @@ func companionIntegritySQL(alias string) string {
 // at them. Untracked rows include inline notes/chapters and legacy evidence.
 func preferredCompanionSQL(alias string) string {
 
-	return `(` + alias + `.kind='notes' OR EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=` + alias + `.asset_id) OR NOT EXISTS(SELECT 1 FROM companion_versions v WHERE v.asset_id=` + alias + `.asset_id))`
+	return `(` + alias + `.kind='notes' OR EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=` + alias + `.asset_id) OR NOT EXISTS(SELECT 1 FROM companion_version_links v WHERE v.asset_id=` + alias + `.asset_id))`
 }
 
 // Legacy rows have no source-role evidence; keep the prior description view only
@@ -235,7 +235,7 @@ func nextCompanionRSSRef(ctx context.Context, c *catalogue, podcast, episode str
 		if prev.kind == "transcript" {
 			// All declarations sharing the same current content are considered. No
 			// unrelated transcript is substituted for a failed representation.
-			scope := ` AND a.asset_id!=?7 AND EXISTS(SELECT 1 FROM companion_versions v JOIN companion_declarations d ON d.declaration_id=v.declaration_id WHERE d.current_id=?7 AND v.asset_id=a.asset_id)`
+			scope := ` AND a.asset_id!=?7 AND EXISTS(SELECT 1 FROM companion_version_links v JOIN companion_declarations d ON d.declaration_id=v.declaration_id WHERE d.current_id=?7 AND v.asset_id=a.asset_id)`
 			if prev.id != prev.transcriptRoot {
 				scope += keyset
 			}

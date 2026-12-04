@@ -552,6 +552,7 @@ CREATE TABLE companion_assets (
  retained_state TEXT GENERATED ALWAYS AS ('retained') VIRTUAL,
  UNIQUE(podcast_id,asset_id),
  UNIQUE(podcast_id,asset_id,role_scope,state),
+ UNIQUE(podcast_id,asset_id,role_scope,mime,language,state),
  FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
  FOREIGN KEY(podcast_id,parent_id,parent_scope,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
  CHECK((kind='chapter-art')=(parent_id IS NOT NULL)),
@@ -583,18 +584,36 @@ CREATE TABLE companion_declarations (
  parent_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':chapters:') VIRTUAL,
  retained_state TEXT GENERATED ALWAYS AS ('retained') VIRTUAL,
  UNIQUE(podcast_id,declaration_id),
+ UNIQUE(podcast_id,declaration_id,role_scope,mime,language),
  FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
  FOREIGN KEY(podcast_id,parent_id,parent_scope,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
  FOREIGN KEY(podcast_id,current_id,role_scope,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
+ FOREIGN KEY(podcast_id,declaration_id,current_id) REFERENCES companion_version_links(podcast_id,declaration_id,asset_id) DEFERRABLE INITIALLY DEFERRED,
  CHECK((kind='chapter-art')=(parent_id IS NOT NULL))
 ) STRICT;
 
+-- A retained association is distinct from its potentially many source
+-- observations. Match the exact representation and normalized nullable scope.
+CREATE TABLE companion_version_links (
+ declaration_id TEXT NOT NULL,
+ asset_id TEXT NOT NULL,
+ podcast_id TEXT NOT NULL,
+ role_scope TEXT NOT NULL, mime TEXT NOT NULL, language TEXT NOT NULL,
+ retained_state TEXT GENERATED ALWAYS AS ('retained') VIRTUAL,
+ PRIMARY KEY(declaration_id,asset_id),
+ UNIQUE(podcast_id,declaration_id,asset_id),
+ FOREIGN KEY(podcast_id,declaration_id,role_scope,mime,language) REFERENCES companion_declarations(podcast_id,declaration_id,role_scope,mime,language) ON DELETE CASCADE,
+ FOREIGN KEY(podcast_id,asset_id,role_scope,mime,language,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,mime,language,state) ON DELETE CASCADE
+) STRICT;
+
 CREATE TABLE companion_versions (
- declaration_id TEXT NOT NULL REFERENCES companion_declarations(declaration_id) ON DELETE CASCADE,
- asset_id TEXT NOT NULL REFERENCES companion_assets(asset_id) ON DELETE CASCADE,
+ declaration_id TEXT NOT NULL,
+ asset_id TEXT NOT NULL,
+ podcast_id TEXT NOT NULL,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
- effective TEXT NOT NULL, first_generation INTEGER NOT NULL CHECK(first_generation>=0), last_generation INTEGER NOT NULL CHECK(last_generation>=first_generation),
- PRIMARY KEY(declaration_id,asset_id,source_generation,effective)
+ effective TEXT NOT NULL CHECK(length(effective)>0), first_generation INTEGER NOT NULL CHECK(first_generation>=0), last_generation INTEGER NOT NULL CHECK(last_generation>=first_generation),
+ PRIMARY KEY(declaration_id,asset_id,source_generation,effective),
+ FOREIGN KEY(podcast_id,declaration_id,asset_id) REFERENCES companion_version_links(podcast_id,declaration_id,asset_id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE TABLE companion_files (
@@ -704,7 +723,11 @@ CREATE INDEX companion_declaration_current ON companion_declarations(current_id)
 
 CREATE INDEX companion_declaration_parent ON companion_declarations(parent_id);
 
+CREATE INDEX companion_version_link_asset ON companion_version_links(asset_id,declaration_id);
+
 CREATE INDEX companion_version_asset ON companion_versions(asset_id,declaration_id);
+
+CREATE INDEX companion_version_podcast ON companion_versions(podcast_id,declaration_id,asset_id);
 
 CREATE INDEX companion_version_order ON companion_versions(declaration_id,last_generation DESC,asset_id);
 

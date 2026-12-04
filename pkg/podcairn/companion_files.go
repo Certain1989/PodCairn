@@ -411,7 +411,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 				}
 			}
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO companion_versions VALUES(?,?,?,?,?,?) ON CONFLICT(declaration_id,asset_id,source_generation,effective) DO UPDATE SET last_generation=max(last_generation,excluded.last_generation)`, v.declaration, v.asset, v.source, v.effective, v.generation, v.generation); e != nil {
+		if e := recordCompanionObservation(ctx, tx, podcast, v.declaration, v.asset, v.effective, v.source, v.generation); e != nil {
 			return e
 		}
 		if kind == wavPackCorrectionKind {

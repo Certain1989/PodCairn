@@ -13,7 +13,7 @@ import (
 
 const inspectionPageSize = 20
 
-const currentMaterialSQL = `EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=a.asset_id) OR NOT EXISTS(SELECT 1 FROM companion_versions v WHERE v.asset_id=a.asset_id)`
+const currentMaterialSQL = `EXISTS(SELECT 1 FROM companion_declarations d WHERE d.current_id=a.asset_id) OR NOT EXISTS(SELECT 1 FROM companion_version_links v WHERE v.asset_id=a.asset_id)`
 
 type inspectedMaterial struct {
 	ID, Kind, Role, State, Integrity, Version, Digest, Parent, Note, NoteState, Distribution, Selection string

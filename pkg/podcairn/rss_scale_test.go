@@ -77,7 +77,10 @@ func rssScaleArchive(t *testing.T, episodes, representations int) (*archiveRoots
 		if _, e := tx.Exec(`INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,current_id) SELECT 'b'||substr(asset_id,2),asset_id,podcast_id,episode_id,kind,locator,mime,language,0,0,asset_id FROM companion_assets WHERE podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(`INSERT INTO companion_versions SELECT declaration_id,current_id,source_generation,locator,generation,generation FROM companion_declarations WHERE podcast_id=?`, testPodcastID); e != nil {
+		if _, e := tx.Exec(`INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,current_id,podcast_id,role_scope,mime,language FROM companion_declarations WHERE podcast_id=?`, testPodcastID); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`INSERT INTO companion_versions SELECT declaration_id,current_id,podcast_id,source_generation,locator,generation,generation FROM companion_declarations WHERE podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
 		_, e := tx.Exec(`DROP TABLE rss_scale_representations`)

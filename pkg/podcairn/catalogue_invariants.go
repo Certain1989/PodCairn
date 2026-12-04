@@ -251,6 +251,10 @@ func invariantKeyPositions(table string) (episode, podcast int) {
 	switch table {
 	case "episodes", "capacity_revalidations":
 		return 0, 1
+	case "companion_assets", "companion_declarations":
+		return 3, 2
+	case "companion_versions", "companion_version_links":
+		return -1, 2
 	case "intents":
 		return 1, -1
 	case "path_claims":

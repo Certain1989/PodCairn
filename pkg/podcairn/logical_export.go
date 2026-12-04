@@ -58,6 +58,7 @@ func catalogueLogicalTables() []string {
 		"companion_verifications",
 		"companion_verification_schedule",
 		"companion_declarations",
+		"companion_version_links",
 		"companion_versions",
 		"companion_overflow",
 		"companion_files",

@@ -75,6 +75,16 @@ func companionDueSQL() string {
 	return `((a.current_id IS NULL AND pending.retry_at<=?1) OR (a.current_id IS NOT NULL AND a.generation=p.generation AND a.next_at<=?1 AND a.retry_at<=?1 AND (a.parent_id IS NULL OR EXISTS(SELECT 1 FROM companion_declarations parent WHERE parent.current_id=a.parent_id AND parent.source_generation=p.source_generation AND parent.generation=p.generation) OR EXISTS(SELECT 1 FROM companion_assets parent WHERE parent.asset_id=a.parent_id AND parent.locator LIKE 'inline:%' AND parent.generation=p.generation))))`
 }
 
+// A stable retained association may have several distinct effective locators
+// and source generations. Record both before advancing the current pointer.
+func recordCompanionObservation(ctx context.Context, tx *sql.Tx, podcast, declaration, asset, effective string, source, generation int64) error {
+	if _, e := tx.ExecContext(ctx, `INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,?,podcast_id,role_scope,mime,language FROM companion_declarations WHERE declaration_id=? AND podcast_id=? ON CONFLICT(declaration_id,asset_id) DO NOTHING`, asset, declaration, podcast); e != nil {
+		return e
+	}
+	_, e := tx.ExecContext(ctx, `INSERT INTO companion_versions(declaration_id,asset_id,podcast_id,source_generation,effective,first_generation,last_generation) VALUES(?,?,?,?,?,?,?) ON CONFLICT(declaration_id,asset_id,source_generation,effective) DO UPDATE SET last_generation=max(last_generation,excluded.last_generation)`, declaration, asset, podcast, source, effective, generation, generation)
+	return e
+}
+
 // Reuse a previously retained, byte-identical version within the same
 // episode/representation. A chapter document also binds its effective base;
 // identical JSON under different bases can declare different images/links.
@@ -116,7 +126,7 @@ func retainCompanionVersion(ctx context.Context, tx *sql.Tx, a companionAsset, b
 		}
 	}
 
-	if _, e = tx.ExecContext(ctx, `INSERT INTO companion_versions VALUES(?,?,?,?,?,?) ON CONFLICT(declaration_id,asset_id,source_generation,effective) DO UPDATE SET last_generation=excluded.last_generation WHERE companion_versions.last_generation<excluded.last_generation`, a.id, id, a.source, effective, a.generation, a.generation); e != nil {
+	if e = recordCompanionObservation(ctx, tx, a.podcast, a.id, id, effective, a.source, a.generation); e != nil {
 		return "", e
 	}
 	if effective != a.locator {
@@ -241,7 +251,7 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 			} else {
 				// Historical fallback is needed only if the preferred derivative cannot
 				// be qualified. Iterate by stable version identity, not body size.
-				e := q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a WHERE a.podcast_id=? AND a.parent_id=? AND a.state='retained' AND a.asset_id>? AND EXISTS(SELECT 1 FROM companion_versions v WHERE v.asset_id=a.asset_id AND v.declaration_id=?) AND NOT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.declaration_id=? AND d.current_id=a.asset_id) AND `+companionIntegritySQL("a")+` ORDER BY a.asset_id LIMIT 1`, podcast, parent, previous, declaration, declaration).Scan(&id)
+				e := q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a WHERE a.podcast_id=? AND a.parent_id=? AND a.state='retained' AND a.asset_id>? AND EXISTS(SELECT 1 FROM companion_version_links v WHERE v.asset_id=a.asset_id AND v.declaration_id=?) AND NOT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.declaration_id=? AND d.current_id=a.asset_id) AND `+companionIntegritySQL("a")+` ORDER BY a.asset_id LIMIT 1`, podcast, parent, previous, declaration, declaration).Scan(&id)
 				if e != nil {
 					return e
 				}

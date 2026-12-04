@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "413037c6f532b4a47637cb8a2a05ad66457dc4b2256e4d63f9115d1c5d268094"
+	const want = "de2580232c6bf0c754f7ab441e068804a75f593af6d5c31df77c5c8507c1e791"
 	ctx := context.Background()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -116,10 +116,45 @@ func TestScopedArchiveRelationships(t *testing.T) {
 		if _, e = tx.Exec(declaration, id(17), testPodcastID, testEpisodeID, "chapter-art", id(14), id(15)); e != nil {
 			return e
 		}
+		for _, pair := range [][2]string{{id(5), id(2)}, {id(17), id(15)}} {
+			if e = recordCompanionObservation(ctx, tx, testPodcastID, pair[0], pair[1], "https://example.invalid/art", 0, 0); e != nil {
+				return e
+			}
+		}
+		// A same-scope retained asset can only become current after an
+		// explicit association; the deferred FK permits atomic import.
+		if _, e = tx.Exec(asset, id(26), testPodcastID, nil, "artwork", nil, "retained", []byte("synthetic"), hash); e != nil {
+			return e
+		}
+		foreignKeys := func(want int) {
+			t.Helper()
+			var n int
+			catMust(t, tx.QueryRow(`SELECT count(*) FROM pragma_foreign_key_check`).Scan(&n))
+			if n != want {
+				t.Fatalf("foreign key violations: got %d want %d", n, want)
+			}
+		}
+		foreignKeys(0)
+		_, e = tx.Exec(`UPDATE companion_declarations SET current_id=? WHERE declaration_id=?`, id(26), id(5))
+		catMust(t, e)
+		foreignKeys(1)
+		catMust(t, recordCompanionObservation(ctx, tx, testPodcastID, id(5), id(26), "https://example.invalid/new", 0, 0))
+		foreignKeys(0)
+		_, e = tx.Exec(`UPDATE companion_declarations SET current_id=? WHERE declaration_id=?`, id(2), id(5))
+		catMust(t, e)
+		_, e = tx.Exec(`UPDATE companion_assets SET mime='image/jpeg' WHERE asset_id=?`, id(26))
+		if e == nil {
+			t.Fatal("associated historical representation could be mutated")
+		}
 		for _, probe := range []struct {
 			name, sql string
 			args      []any
 		}{
+			{"wrong retained membership scope", `INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,?,podcast_id,role_scope,mime,language FROM companion_declarations WHERE declaration_id=?`, []any{id(1), id(5)}},
+			{"pending membership", `INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,?,podcast_id,role_scope,mime,language FROM companion_declarations WHERE declaration_id=?`, []any{id(4), id(13)}},
+			{"observation without membership", `INSERT INTO companion_versions VALUES(?,?,?,0,'https://example.invalid/art',0,0)`, []any{id(13), id(15), testPodcastID}},
+			{"foreign observation scope", `INSERT INTO companion_versions VALUES(?,?,?,0,'https://example.invalid/other',0,0)`, []any{id(5), id(2), other}},
+			{"empty observation locator", `INSERT INTO companion_versions VALUES(?,?,?,0,'',0,0)`, []any{id(5), id(2), testPodcastID}},
 			{"foreign episode", asset, []any{id(6), other, testEpisodeID, "artwork", nil, "pending", nil, nil}},
 			{"recognition used as identity", `UPDATE companion_declarations SET recognition_key=declaration_id WHERE declaration_id=?`, []any{id(5)}},
 			{"malformed recognition key", `UPDATE companion_declarations SET recognition_key='invalid' WHERE declaration_id=?`, []any{id(5)}},
