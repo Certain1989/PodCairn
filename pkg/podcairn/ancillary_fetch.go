@@ -60,7 +60,7 @@ func fetchAncillaryScoped(ctx context.Context, c *catalogue, client HTTPClient, 
 			return fail()
 		}
 	}
-	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	finish, cancel := protectionCompletionContext(ctx)
 	defer cancel()
 	if e := c.write(finish, func(tx *sql.Tx) error {
 		return exactlyOne(tx.ExecContext(finish, `UPDATE podcasts SET held_reason=NULL WHERE podcast_id=? AND held_reason='ancillary-fetch'`, podcast))

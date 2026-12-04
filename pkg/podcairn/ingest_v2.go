@@ -518,7 +518,7 @@ func completeMediaProtection(ctx context.Context, c *catalogue, j *catalogueJob,
 	// Network cancellation is not evidence that the committed history is lost.
 	// Commit the positive proof separately so failure/uncertainty while clearing
 	// the barrier cannot turn complete history into a terminal hold.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	ctx, cancel := protectionCompletionContext(ctx)
 	defer cancel()
 	if e := advanceMediaProtection(ctx, c, j, id, mediaProtectionHold, mediaProtectionRetained, fault, "before-media-protection-retained-commit"); e != nil {
 		return e
@@ -536,7 +536,7 @@ func retainMediaProtectionWithFault(ctx context.Context, c *catalogue, podcast s
 	}
 	// Retention remains necessary even if the request was cancelled after a
 	// redirect. Bound the cleanup independently of the network request.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	ctx, cancel := protectionCompletionContext(ctx)
 	defer cancel()
 	locators := make(map[string]bool, len(values))
 	for _, v := range values {
@@ -558,7 +558,7 @@ func retainMediaProtectionWithFault(ctx context.Context, c *catalogue, podcast s
 	}
 	// A clean rollback does not imply lost history: the locator is still
 	// available here. Retry once, preserving the original durable barrier.
-	fallback, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	fallback, stop := protectionCompletionContext(ctx)
 	defer stop()
 	if e := c.write(fallback, func(tx *sql.Tx) error {
 		if e := tripAcquisition(fault, "before-media-history-fallback-commit"); e != nil {

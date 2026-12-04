@@ -300,8 +300,23 @@ type schedulerCatalogueContext struct{}
 // never extends ordinary scheduler or management wait budgets.
 type catalogueQueuedContext struct{}
 
+// A previously armed disclosure barrier must retain its observed context
+// and finish even if unrelated ordinary work temporarily owns the writer.
+// This is a bounded completion budget, not extra admission for new work.
+type catalogueProtectionCompletionContext struct{}
+
+const protectionCompletionTimeout = 5 * time.Second
+
+func protectionCompletionContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithValue(context.WithoutCancel(ctx), catalogueProtectionCompletionContext{}, true), protectionCompletionTimeout)
+}
+
 func (c *catalogue) lockFor(ctx context.Context) bool {
-	if ctx.Value(catalogueQueuedContext{}) == true {
+	completion := ctx.Value(catalogueProtectionCompletionContext{}) == true
+	if completion && ctx.Err() != nil {
+		return false
+	}
+	if ctx.Value(catalogueQueuedContext{}) == true && !completion {
 		if ctx.Err() != nil {
 			return false
 		}
@@ -317,10 +332,13 @@ func (c *catalogue) lockFor(ctx context.Context) bool {
 	if c.mu.TryLock() {
 		return true
 	}
-	if ctx.Value(schedulerCatalogueContext{}) != true {
+	wait := 250 * time.Millisecond
+	if completion {
+		wait = protectionCompletionTimeout
+	} else if ctx.Value(schedulerCatalogueContext{}) != true {
 		return false
 	}
-	deadline := time.NewTimer(250 * time.Millisecond)
+	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
