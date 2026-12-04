@@ -544,9 +544,15 @@ CREATE TABLE companion_assets (
  retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
  state TEXT NOT NULL CHECK(state IN ('pending','retained','unavailable')),
  body BLOB, sha256 TEXT, effective TEXT,
+ -- Normalize nullable show scope and parent scope for foreign keys. A
+ -- chapter image must reference a retained chapter in the same episode.
+ role_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':'||kind||':'||coalesce(parent_id,'')) VIRTUAL,
+ parent_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':chapters:') VIRTUAL,
+ retained_state TEXT GENERATED ALWAYS AS ('retained') VIRTUAL,
  UNIQUE(podcast_id,asset_id),
+ UNIQUE(podcast_id,asset_id,role_scope,state),
  FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
- FOREIGN KEY(podcast_id,parent_id) REFERENCES companion_assets(podcast_id,asset_id) ON DELETE CASCADE,
+ FOREIGN KEY(podcast_id,parent_id,parent_scope,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
  CHECK((kind='chapter-art')=(parent_id IS NOT NULL)),
  CHECK((state='retained' AND body IS NOT NULL AND length(body)<=10485760 AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*') OR (state!='retained' AND body IS NULL AND sha256 IS NULL))
 ) STRICT;
@@ -571,10 +577,13 @@ CREATE TABLE companion_declarations (
  hint TEXT NOT NULL DEFAULT '', current_id TEXT,
  next_at INTEGER NOT NULL DEFAULT 0 CHECK(next_at BETWEEN 0 AND 253402300799999), retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
  etag TEXT NOT NULL DEFAULT '', last_modified TEXT NOT NULL DEFAULT '',
+ role_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':'||kind||':'||coalesce(parent_id,'')) VIRTUAL,
+ parent_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':chapters:') VIRTUAL,
+ retained_state TEXT GENERATED ALWAYS AS ('retained') VIRTUAL,
  UNIQUE(podcast_id,declaration_id),
  FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
- FOREIGN KEY(podcast_id,parent_id) REFERENCES companion_assets(podcast_id,asset_id) ON DELETE CASCADE,
- FOREIGN KEY(podcast_id,current_id) REFERENCES companion_assets(podcast_id,asset_id) ON DELETE CASCADE,
+ FOREIGN KEY(podcast_id,parent_id,parent_scope,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
+ FOREIGN KEY(podcast_id,current_id,role_scope,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
  CHECK((kind='chapter-art')=(parent_id IS NOT NULL))
 ) STRICT;
 

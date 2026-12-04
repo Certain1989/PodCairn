@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "4683cc13a3da479dbf26dbebea7868cea52d06e10240e0feb2b122e5c5201850"
+	const want = "e6e29b2dc61bf683aa5ec3160b1aba0f73a9462a848b58bf46c196fb489b8e0b"
 	ctx := context.Background()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -103,12 +103,37 @@ func TestScopedArchiveRelationships(t *testing.T) {
 		if _, e = tx.Exec(declaration, id(5), testPodcastID, nil, "artwork", nil, id(2)); e != nil {
 			return e
 		}
+		// Chapter art may be pending, but its parent must be an actual
+		// retained chapter document in the same scope.
+		if _, e = tx.Exec(declaration, id(13), testPodcastID, testEpisodeID, "chapter-art", id(1), nil); e != nil {
+			return e
+		}
+		for _, args := range [][]any{{id(14), testPodcastID, testEpisodeID, "chapters", nil, "retained", []byte("synthetic"), hash}, {id(15), testPodcastID, testEpisodeID, "chapter-art", id(14), "retained", []byte("synthetic"), hash}, {id(16), testPodcastID, testEpisodeID, "chapters", nil, "pending", nil, nil}} {
+			if _, e = tx.Exec(asset, args...); e != nil {
+				return e
+			}
+		}
+		if _, e = tx.Exec(declaration, id(17), testPodcastID, testEpisodeID, "chapter-art", id(14), id(15)); e != nil {
+			return e
+		}
 		for _, probe := range []struct {
 			name, sql string
 			args      []any
 		}{
 			{"foreign episode", asset, []any{id(6), other, testEpisodeID, "artwork", nil, "pending", nil, nil}},
 			{"foreign parent", asset, []any{id(7), other, nil, "chapter-art", id(1), "pending", nil, nil}},
+			{"show child of episode chapter", asset, []any{id(18), testPodcastID, nil, "chapter-art", id(1), "pending", nil, nil}},
+			{"artwork parent", asset, []any{id(19), testPodcastID, nil, "chapter-art", id(2), "pending", nil, nil}},
+			{"pending parent", asset, []any{id(20), testPodcastID, testEpisodeID, "chapter-art", id(16), "pending", nil, nil}},
+			{"show declaration for episode parent", declaration, []any{id(21), testPodcastID, nil, "chapter-art", id(1), nil}},
+			{"episode declaration for show asset", declaration, []any{id(22), testPodcastID, testEpisodeID, "artwork", nil, id(2)}},
+			{"wrong current kind", declaration, []any{id(23), testPodcastID, testEpisodeID, "artwork", nil, id(1)}},
+			{"pending current", declaration, []any{id(24), testPodcastID, testEpisodeID, "chapter-art", id(1), id(4)}},
+			{"wrong current parent", declaration, []any{id(25), testPodcastID, testEpisodeID, "chapter-art", id(1), id(15)}},
+			{"reverse parent kind mutation", `UPDATE companion_assets SET kind='artwork' WHERE asset_id=?`, []any{id(1)}},
+			{"reverse parent scope mutation", `UPDATE companion_assets SET episode_id=NULL WHERE asset_id=?`, []any{id(1)}},
+			{"reverse retained state mutation", `UPDATE companion_assets SET state='pending',body=NULL,sha256=NULL WHERE asset_id=?`, []any{id(1)}},
+			{"reverse current scope mutation", `UPDATE companion_assets SET episode_id=? WHERE asset_id=?`, []any{testEpisodeID, id(2)}},
 			{"null retained digest", asset, []any{id(8), testPodcastID, testEpisodeID, "artwork", nil, "retained", []byte("synthetic"), nil}},
 			{"nonhex retained digest", asset, []any{id(9), testPodcastID, testEpisodeID, "artwork", nil, "retained", []byte("synthetic"), fmt.Sprintf("%064s", "g")}},
 			{"foreign current asset", declaration, []any{id(10), other, nil, "artwork", nil, id(2)}},
