@@ -24,12 +24,17 @@ func remapConfig(config, media, profile string) Config {
 
 func remapFixture(t *testing.T, r *archiveRoots, cfg Config) readerFixture {
 	t.Helper()
-	ctx := context.Background()
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
 	protected, e := os.ReadFile("testdata/media/audio.flac")
 	catMust(t, e)
+	return remapFixtureMedia(t, r, cfg, raw, protected)
+}
+
+func remapFixtureMedia(t *testing.T, r *archiveRoots, cfg Config, raw, protected []byte) readerFixture {
+	t.Helper()
+	ctx := context.Background()
+	catMust(t, writeArchiveConfig(r, cfg, true))
 	art, projected := syntheticArtwork(t)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
@@ -204,4 +209,88 @@ func TestRestoreRemapPreparedAlias(t *testing.T) {
 		assertUpgradeBytes(t, final, data)
 		catMust(t, rest.Close())
 	}
+}
+
+func TestRestoreRemapRefusalAndInterruption(t *testing.T) {
+	ctx := context.Background()
+	r, config, media := syntheticArchiveWithProfile(t, "private")
+	cfg := remapConfig(config, media, "private")
+	f := remapFixture(t, r, cfg)
+	catMust(t, r.Close())
+	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	catMust(t, backupArchive(ctx, cfg, backup, false))
+	manifest, e := os.ReadFile(filepath.Join(backup, backupManifestName))
+	catMust(t, e)
+	for _, reason := range []string{"missing-profile", "wrong-reader-group", "wrong-root-mode", "tampered-logical", "tampered-media"} {
+		t.Run(reason, func(t *testing.T) {
+			target := emptyRestoreTargets(t, remapConfig("", "", "shared"))
+			switch reason {
+			case "missing-profile":
+				target.MediaPermissionProfile = ""
+			case "wrong-reader-group":
+				target.MediaReaderGID = "4294967295"
+			case "wrong-root-mode":
+				catMust(t, os.Chmod(target.MediaDir, 0700))
+			case "tampered-logical", "tampered-media":
+				path := filepath.Join(backup, logicalExportName)
+				if reason == "tampered-media" {
+					path = filepath.Join(backup, "media", f.Audio)
+				}
+				before, e := os.ReadFile(path)
+				catMust(t, e)
+				st, e := os.Stat(path)
+				catMust(t, e)
+				changed := bytes.Clone(before)
+				changed[len(changed)-1] ^= 1
+				catMust(t, os.WriteFile(path, changed, 0600))
+				catMust(t, os.Chtimes(path, st.ModTime(), st.ModTime()))
+				defer func() {
+					catMust(t, os.WriteFile(path, before, 0600))
+					catMust(t, os.Chtimes(path, st.ModTime(), st.ModTime()))
+				}()
+			}
+			if e := restoreArchiveRemapMode(ctx, target, backup, false, false, true, nil); e == nil {
+				t.Fatal("unsafe remap preflight admitted")
+			}
+			assertEmptyRestoreTargets(t, target)
+		})
+	}
+	for _, logical := range []bool{false, true} {
+		for _, step := range []string{"restore-marker", "restore-copy-config", "restore-copy-media", "restore-validated"} {
+			t.Run(fmt.Sprintf("logical=%t/%s", logical, step), func(t *testing.T) {
+				target := emptyRestoreTargets(t, remapConfig("", "", "shared"))
+				stop := errors.New("synthetic stop")
+				if e := restoreArchiveRemapMode(ctx, target, backup, false, logical, true, func(s string) error {
+					if s == step {
+						return stop
+					}
+					return nil
+				}); !errors.Is(e, stop) {
+					t.Fatal(e)
+				}
+				if _, e := os.Stat(filepath.Join(target.ConfigDir, restoreMarker)); e != nil {
+					t.Fatal("missing pending marker", e)
+				}
+				for range 2 {
+					if r, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false); e == nil {
+						r.Close()
+						t.Fatal("interrupted remap started")
+					}
+					if e := restoreArchiveRemapMode(ctx, target, backup, false, logical, true, nil); e == nil {
+						t.Fatal("interrupted destination overwritten")
+					}
+				}
+			})
+		}
+	}
+	assertUpgradeBytes(t, filepath.Join(backup, backupManifestName), manifest)
+	// Symlink text cannot be reclassified as a publicly visible regular file.
+	catMust(t, os.Symlink("synthetic-private-target", filepath.Join(media, filepath.Dir(f.Audio), "unknown-link")))
+	other := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	catMust(t, backupArchive(ctx, cfg, other, false))
+	target := emptyRestoreTargets(t, remapConfig("", "", "shared"))
+	if e := restoreArchiveRemapMode(ctx, target, other, false, false, true, nil); e == nil {
+		t.Fatal("unqualified symlink exposed")
+	}
+	assertEmptyRestoreTargets(t, target)
 }

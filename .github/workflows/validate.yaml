@@ -383,8 +383,9 @@ jobs:
           # verifies a real read-only, independently masked consumer view.
           chmod 0711 "$scratch"
           sudo chmod 0711 "$mountpoint"
-          (cd pkg/podcairn; sudo env PODCAIRN_READER_TEST_ROOT="$mountpoint" PODCAIRN_REQUIRE_FILESYSTEM="$PODCAIRN_REQUIRE_FILESYSTEM" PODCAIRN_TEST_DECODER="$PODCAIRN_TEST_DECODER" "$scratch/podcairn.test" -test.count=1 -test.v -test.timeout=2m -test.run '^TestMediaReaderQualification$') | tee "$scratch/reader.log"
+          (cd pkg/podcairn; sudo env PODCAIRN_READER_TEST_ROOT="$mountpoint" PODCAIRN_REQUIRE_FILESYSTEM="$PODCAIRN_REQUIRE_FILESYSTEM" PODCAIRN_TEST_DECODER="$PODCAIRN_TEST_DECODER" "$scratch/podcairn.test" -test.count=1 -test.v -test.timeout=2m -test.run '^(TestMediaReaderQualification|TestRestoreRemapIdentityQualification)$') | tee "$scratch/reader.log"
           grep -q '^--- PASS: TestMediaReaderQualification ' "$scratch/reader.log"
+          grep -q '^--- PASS: TestRestoreRemapIdentityQualification ' "$scratch/reader.log"
           sudo sync -f "$mountpoint"
 
   # Stable admission name; every required family must succeed.

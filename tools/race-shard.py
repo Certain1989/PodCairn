@@ -384,6 +384,7 @@ DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
         "TestArchiveInventoryBeyondHistoricalLimits", "TestDeletionBeyondHistoricalDirectoryLimit"}
 SEPARATE = {
     "TestMediaReaderQualification": "requires disposable distinct-UID reader qualification",
+    "TestRestoreRemapIdentityQualification": "requires disposable distinct-UID restore qualification",
     "TestCompanionActualFilesystemRepair": "requires an isolated ext4 or XFS test mount",
     "TestRSSLargeAggregateProofProgress": "opt-in 24 long episode stress",
     "TestRSSLargeEpisodeHistory": "enable large physical-file history stress explicitly",
@@ -393,7 +394,8 @@ SEPARATE = {
 FILESYSTEM = {"TestWriterLockAndRoot", "TestAcquisitionProcessKill", "TestAcquisitionLinkCollisionAtSyscall",
               "TestCompanionFileNoClobber", "TestCompanionFileIntentRecovery", "TestCompanionActualFilesystemRepair",
               "TestCompanionMissingRepairCloneReconciliation", "TestArchiveInventoryBeyondHistoricalLimits",
-              "TestLargeCompanionBackupRestore", "TestDeletionInterruptionRecovery"}
+              "TestLargeCompanionBackupRestore", "TestDeletionInterruptionRecovery",
+              "TestRestoreProfileRemap", "TestRestoreRemapPreparedAlias", "TestRestoreRemapRefusalAndInterruption"}
 # External decoder coverage is mandatory in source-check; a race worker
 # may lack a test-only tool, but no other unexpected skip is accepted.
 OPTIONAL_MEDIA = re.compile(r"(?:independent (?:ffmpeg|ffprobe|metaflac|iconv|HE-AAC encoder) not installed|optional independent libwavpack decoder not installed)\s*$")
