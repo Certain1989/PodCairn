@@ -613,6 +613,15 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 }
 
 func restoreArchiveRemapMode(ctx context.Context, cfg Config, dir string, requireMount, logical, remapping bool, fault acquisitionFault) error {
+	return restoreArchiveWithTransition(ctx, cfg, dir, requireMount, logical, remapping, fault, upgradeLockedCatalogue)
+}
+
+// The transition is executable-owned. Tests can exercise a synthetic successor
+// without registering a fictitious production schema or accepting backup SQL.
+func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, requireMount, logical, remapping bool, fault acquisitionFault, transition func(context.Context, *archiveRoots) error) error {
+	if transition == nil {
+		return errUpgradeSchema
+	}
 	var remap *restoreRemap
 	if remapping {
 		if cfg.MediaPermissionProfile == "" {
@@ -813,12 +822,6 @@ func restoreArchiveRemapMode(ctx context.Context, cfg Config, dir string, requir
 	if e = r.loadPermissions(ctx); e != nil {
 		return e
 	}
-	// Only after proving exact source reconstruction may a registered forward
-	// transition run, under the same retained locks as normal startup.
-	if e = upgradeLockedCatalogue(ctx, r); e != nil {
-		return e
-	}
-
 	// Physical identities cannot survive a copied restore. Keep all original
 	// intents and claims, but require explicit reconciliation before mutation.
 	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
@@ -860,6 +863,12 @@ func restoreArchiveRemapMode(ctx context.Context, cfg Config, dir string, requir
 		}
 	}
 	if _, e = readArchiveConfig(r, cfg); e != nil {
+		return e
+	}
+	// Seal copied identities and review-required credentials in the admitted
+	// source schema before transitioning. Do not execute source-version SQL
+	// against a successor schema. The pending marker and both locks remain.
+	if e = transition(ctx, r); e != nil {
 		return e
 	}
 	if e = tripAcquisition(fault, "restore-validated"); e != nil {

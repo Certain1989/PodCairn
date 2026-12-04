@@ -626,6 +626,10 @@ kind `v2`, and the first supported source schema is v19. These three identities
 are independent. Earlier provisional bundles and unknown/newer versions are
 not supported. Restore reconstructs the verified source schema using embedded
 DDL before any supported forward transition; no backup-supplied SQL runs.
+Future releases must retain each admitted source schema and its complete table
+inventory, verify a private pre-transition database copy, and validate the
+exact destination schema and preserved records before committing. The current
+release registers no predecessor migration or hypothetical future schema.
 Keep this entire bundle private.
 `podcairn restore /backup` targets distinct empty config/media mounts and
 preflights the manifest, logical export, full SQLite integrity and reference

@@ -18,7 +18,12 @@ import (
 // BLOB is base64. Future schema transitions can retain this encoding.
 const logicalFormatVersion = 1
 
-func catalogueLogicalTables() []string {
+// Source-version-specific order; never replace the v19 descriptor with a
+// later release's table list. A new schema needs its own complete inventory.
+func catalogueLogicalTables(version int) []string {
+	if version != 19 {
+		return nil
+	}
 	return []string{
 		"archive",
 		"podcasts",
@@ -83,6 +88,43 @@ func catalogueLogicalTables() []string {
 	}
 }
 
+// Schema fingerprints prove the DDL; the inventory check independently
+// prevents a forgotten table from silently disappearing from a portable copy.
+func validateLogicalTableInventory(ctx context.Context, q catalogueQuery, tables []string) error {
+	if len(tables) == 0 {
+		return errCatalogue
+	}
+	remaining := make(map[string]bool, len(tables))
+	for _, table := range tables {
+		if remaining[table] {
+			return errCatalogue
+		}
+		remaining[table] = true
+	}
+	rows, e := q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND substr(name,1,7)!='sqlite_'`)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if e = rows.Scan(&name); e != nil {
+			return e
+		}
+		if !remaining[name] {
+			return errCatalogue
+		}
+		delete(remaining, name)
+	}
+	if e = rows.Err(); e != nil {
+		return e
+	}
+	if len(remaining) != 0 {
+		return errCatalogue
+	}
+	return nil
+}
+
 type logicalRecord struct {
 	Kind          string            `json:"kind"`
 	Version       int               `json:"version,omitempty"`
@@ -95,7 +137,7 @@ type logicalRecord struct {
 type logicalColumn struct{ name, typ string }
 
 func validateLogicalHeader(ctx context.Context, header logicalRecord) error {
-	if header.Kind != "header" || header.Version != logicalFormatVersion || !supportedCatalogueVersion(header.SchemaVersion) || header.Table != "" || len(header.Values) != 0 || header.Count != 0 {
+	if header.Kind != "header" || header.Version != logicalFormatVersion || !supportedCatalogueVersion(header.SchemaVersion) || len(catalogueLogicalTables(header.SchemaVersion)) == 0 || header.Table != "" || len(header.Values) != 0 || header.Count != 0 {
 		return errCatalogue
 	}
 	want, e := expectedSchemaDigest(ctx, header.SchemaVersion)
@@ -141,7 +183,10 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 	if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || !supportedCatalogueVersion(version) {
 		return errCatalogue
 	}
-	logicalTables := catalogueLogicalTables()
+	logicalTables := catalogueLogicalTables(version)
+	if e = validateLogicalTableInventory(ctx, conn, logicalTables); e != nil {
+		return e
+	}
 	enc := json.NewEncoder(w)
 	header := logicalRecord{Kind: "header", Version: logicalFormatVersion, SchemaVersion: version, Schema: schema}
 	if e = validateLogicalHeader(ctx, header); e != nil {
@@ -244,8 +289,11 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 	if e != nil || header.SchemaVersion != c.version || validateLogicalHeader(ctx, header) != nil {
 		return errCatalogue
 	}
-	logicalTables := catalogueLogicalTables()
+	logicalTables := catalogueLogicalTables(header.SchemaVersion)
 	return c.writeValidated(ctx, func(tx *sql.Tx) error {
+		if e := validateLogicalTableInventory(ctx, tx, logicalTables); e != nil {
+			return e
+		}
 		var pageSize, pages int64
 		if e := tx.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); e != nil || pageSize <= 0 || maxDatabaseBytes < pageSize {
 			return errBudget

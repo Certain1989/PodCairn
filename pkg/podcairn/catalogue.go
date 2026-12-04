@@ -30,11 +30,22 @@ const catalogueVersion = 19
 //go:embed catalogue_v19.sql
 var catalogueBaseline string
 
+// Keep each admitted source schema frozen when a later schema is registered.
+func catalogueSchemaSQL(version int) string {
+	switch version {
+	case 19:
+		return catalogueBaseline
+	default:
+		return ""
+	}
+}
+
 func applyCatalogueSchema(ctx context.Context, exec func(context.Context, string, ...any) (sql.Result, error), version int) error {
-	if !supportedCatalogueVersion(version) {
+	ddl := catalogueSchemaSQL(version)
+	if ddl == "" {
 		return errCatalogue
 	}
-	_, err := exec(ctx, catalogueBaseline)
+	_, err := exec(ctx, ddl)
 	return err
 }
 
@@ -613,7 +624,7 @@ func schemaDigest(ctx context.Context, q catalogueQuery) (string, error) {
 
 // Compare the actual schema with the executable baseline, not a hash stored
 // in the potentially corrupt DB. This also detects missing triggers/indexes.
-func supportedCatalogueVersion(version int) bool { return version == catalogueVersion }
+func supportedCatalogueVersion(version int) bool { return catalogueSchemaSQL(version) != "" }
 
 // Only the expected schema, built from embedded canonical SQL, is
 // immutable. Cache successful results per version for the process lifetime;

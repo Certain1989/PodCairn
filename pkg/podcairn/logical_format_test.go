@@ -3,6 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -65,4 +66,19 @@ func TestPortableLogicalFormatAdmission(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPortableLogicalTableInventory(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	tables := catalogueLogicalTables(19)
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		catMust(t, validateLogicalTableInventory(ctx, q, tables))
+		for _, invalid := range [][]string{nil, tables[1:], append(append([]string(nil), tables...), tables[0]), append(append([]string(nil), tables...), "not_a_table"), catalogueLogicalTables(20)} {
+			if validateLogicalTableInventory(ctx, q, invalid) == nil {
+				t.Fatal("incomplete or ambiguous inventory accepted")
+			}
+		}
+		return nil
+	}))
 }
