@@ -295,7 +295,11 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 		}
 		return status
 	}
-	now := time.Now()
+	// Choose a deterministic submillisecond start. The durable start is
+	// rounded up, so the next pass cannot begin before its actual interval.
+	now := time.Now().UTC().Truncate(time.Millisecond).Add(123456 * time.Nanosecond)
+	stored := now.Truncate(time.Millisecond).Add(time.Millisecond)
+	due := stored.Add(24 * time.Hour)
 	neverYield := func() bool { return false }
 	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now, verificationPassBytes, neverYield))
 	if state() != "missing" {
@@ -305,7 +309,18 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 	catMust(t, e)
 	catMust(t, f.Truncate(size))
 	catMust(t, f.Close())
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now.Add(24*time.Hour), verificationPassBytes, neverYield))
+	var recorded int64
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT verification_started FROM archive`).Scan(&recorded)
+	}))
+	if recorded != stored.UnixMilli() {
+		t.Fatal("verification start was not rounded up", recorded, stored)
+	}
+	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, due.Add(-time.Nanosecond), verificationPassBytes, neverYield))
+	if state() != "missing" {
+		t.Fatal("verification pass admitted before durable deadline", state())
+	}
+	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, due, verificationPassBytes, neverYield))
 	if state() != "verified" {
 		t.Fatal(state())
 	}
@@ -319,7 +334,7 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 	_, e = f.WriteAt([]byte{1}, size-1)
 	catMust(t, e)
 	catMust(t, f.Close())
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now.Add(48*time.Hour), verificationPassBytes, neverYield))
+	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, due.Add(24*time.Hour), verificationPassBytes, neverYield))
 	if state() != "mismatch" {
 		t.Fatal(state())
 	}
