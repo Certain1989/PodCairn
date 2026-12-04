@@ -685,6 +685,93 @@ identities remain held and copied RSS grants require individual review, as in
 ordinary restore. Keep consumers disconnected until restore has completed and
 its private masks and read-only mounts are independently established.
 
+## Optional scheduled catalogue snapshots
+
+The native worker is disabled by default; the service does not require a backup
+volume. To enable it, provision a separate private, service-owned directory on
+qualified ext4/XFS storage and mount it at `/backup` (0700, correct non-root
+UID/GID, no extended ACLs). A suitably provisioned Docker named volume or bind
+mount is supported. Never share this mount with a consumer or expose it via RSS.
+For example, add to the writer's existing run arguments:
+
+```bash
+--mount type=bind,src=/path/to/private-backup,dst=/backup
+```
+
+In management, open **Storage → Catalogue backup policy and status**. Select
+days, a local clock time, an explicit IANA timezone and the number of copies to
+retain. The offered default is daily at 03:00 UTC, seven copies, initially
+disabled. Zero disables the schedule and never deletes copies. Manual **Backup
+now** is explicitly confirmed and works without enabling automatic snapshots;
+when disabled it never rotates copies. Missed runs coalesce into one attempt;
+nonexistent civil times are skipped, repeated times run once at their first
+occurrence. Settings cannot be changed during an admitted attempt. Cancellation
+stops copying and future pruning; a publication or individual deletion already
+admitted at a durable boundary may finish. Restart never invents success for an
+interrupted attempt.
+
+Each copy uses SQLite's online backup API, yielding between bounded page
+batches, with a separate read connection, elapsed-time and free-space admission.
+It is not a copy of a live database file. The worker checks the dedicated
+mount, distinct root identity and private task ownership; it never falls back
+into `/config`, `/media` or the container root. Failed or unconfigured backup
+storage is not a readiness failure. The archive's ordinary scheduler does not
+wait for snapshot work. A completed directory under `/backup/catalogue` contains
+`podcairn.sqlite` (the catalogue database) and `snapshot.json` with the exact
+schema and byte digest. Only verified owned copies can rotate after a newer
+verified durable publication; foreign, partially published and partially
+pruned entries remain held for operator investigation. A recorded success is
+not a guarantee that a copy has remained readable. Keep independent backups,
+protect the backup mount at rest, and do not manually edit this namespace.
+
+A snapshot contains private catalogue metadata, upstream credential evidence
+and consumer verifiers. It does **not** contain archived media, file-backed
+companions, deployment settings, external credentials or keys. Retain the
+complete stopped both-root backup, or independent consistent config/media
+copies, separately. A database-only snapshot is not a complete archive backup.
+If all catalogue copies are lost, ordinary archived files remain usable, but
+PodCairn cannot safely reconstruct complete identity, metadata, history and
+ownership from those files; do not initialize over them.
+
+### Explicit catalogue-only recovery
+
+Stop the writer, keep consumers disconnected, preserve all original evidence,
+and work only on separately retained copies of the config and media roots with
+their matching archive identity, stable lock files, original permission profile
+and non-root numeric owner. Preserve deployment settings and external secrets.
+Use an independently retained completed snapshot directory (its original
+`snapshot-…` name and both files intact), available privately to the same
+service identity. The destination config must not contain a catalogue, SQLite
+journal/WAL/SHM or pending restore marker. **Never remove a live catalogue** to
+make this command succeed. If any existing or interrupted state is present,
+retain it and use separate recovery copies. Run the same image and configured
+mounts/identity in a stopped-writer invocation:
+
+```bash
+podcairn restore-catalogue /backup/catalogue/snapshot-EXAMPLE
+```
+
+The executable verifies the snapshot, both root bindings and locks, current
+configuration, then the complete expected archived audio, sidecar artwork and
+file-backed companion inventory including digests, permissions and topology.
+An older snapshot may be used only when independently retained media matches
+that inventory exactly and no unfinished physical intent or unaccounted-for
+path exists. Newer unmatched media, missing or modified files, foreign names,
+and in-flight physical state cause conservative refusal rather than adoption,
+deletion or automatic reacquisition. Refusal before copy does not alter media
+or create a destination catalogue; an interruption after copy begins leaves a
+pending marker and refuses startup or another overwrite. Preserve all partial
+state and return to separate qualified recovery copies. The command does not
+remap identities; use full archive restore for explicitly remapped deployment.
+
+A successful restore pauses subscriptions, disables distribution and restores
+consumer grants for explicit individual review, disables the backup schedule
+and resets stale backup attempt evidence. Review upstream credentials and
+subscription state, check retained media, and re-enable only the intended
+operations and qualified consumer access. A stale snapshot cannot establish
+metadata or credentials changed since it was captured. Never assume unavailable
+upstream history can be downloaded again.
+
 ## Operational monitoring
 
 Headless mode opens no HTTP listener: use the container/process state for
@@ -714,8 +801,8 @@ all non-retired subscriptions are paused and the coordinator is idle. A
 stalled observation means the coordinator has missed its expected progress
 window (including a generous 90-minute active-work window); byte and state
 progress extend that window. It is advisory, never a request to restart.
-Verification can be disabled. Catalogue backup is not configured in the
-absence of an enabled snapshot task. Existing authenticated `/healthz`
+Verification can be disabled. The catalogue backup status is a recorded result,
+not a live mount or copy-integrity check. Existing authenticated `/healthz`
 retains its compact staging and catalogue-recovery indication. None of these
 reads downloads media, contacts an identity provider as part of the status
 operation, starts work or inventories the archive. Authentication itself

@@ -4,7 +4,7 @@
 <p>Private, catalogue-only snapshots to the separately mounted <code>/backup/catalogue</code>. They include catalogue metadata and credentials, but not media, file-backed companions, deployment settings or external keys. Protect the backup volume and keep separate full archive backups.</p>
 <section class="card management-panel"><h2>Recorded status</h2><dl>
 <dt>Schedule</dt><dd>{{if .Enabled}}Enabled{{else}}Disabled{{end}}</dd>
-<dt>Current result</dt><dd>{{.Result}}</dd>
+<dt>Current result</dt><dd id="backup-result">{{.Result}}</dd>
 <dt>Next scheduled attempt (UTC)</dt><dd>{{formatTime .NextUTC}}</dd>
 <dt>Last attempt (UTC)</dt><dd>{{formatTime .AttemptUTC}}</dd>
 <dt>Last verified success (UTC)</dt><dd>{{formatTime .SuccessUTC}}</dd>

@@ -207,7 +207,26 @@ try {
     assert.equal(result.icon, '/static/favicon.svg');
     assert(!result.overflow, `${label}: horizontal overflow ${JSON.stringify({viewport:result.viewport,offenders:result.offenders,innerOverflow:result.innerOverflow,textOverflow:result.textOverflow})}`);
   }
-  if (mode === 'rss') {
+  if (mode === 'backup') {
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    await navigate('/backup', 'Catalogue backups');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) { await viewport(width); await typography(`backup ${scheme} ${width}`); }
+    }
+    await settle();
+    await evaluate(`document.querySelector('#backup-zone').value='Europe/Berlin'; document.querySelector('#backup-clock').value='03:30'; document.querySelector('#backup-keep').value='0'; document.querySelector('input[name=enabled]').checked=true; document.querySelector('input[name=action][value=settings]').form.requestSubmit(); true`);
+    await waitFor(`document.readyState==='complete' && document.querySelector('#backup-zone')?.defaultValue==='Europe/Berlin' && document.querySelector('#backup-keep')?.defaultValue==='0' && !document.querySelector('input[name=enabled]').checked`, 'native zero-retention policy');
+    await settle();
+    await evaluate(`document.querySelector('input[name=confirm]').checked=true; document.querySelector('input[name=action][value=now]').form.requestSubmit(); true`);
+    await waitFor(`document.readyState==='complete' && location.pathname==='/backup' && ['running','success'].includes(document.querySelector('#backup-result')?.textContent.trim())`, 'native manual backup accepted');
+    for(let i=0;i<8;i++) {
+      if(await evaluate(`document.querySelector('#backup-result')?.textContent.trim()==='success'`))break;
+      await navigate('/backup', 'Catalogue backups');
+    }
+    assert(await evaluate(`document.querySelector('#backup-result')?.textContent.trim()==='success'`),'manual backup completion not observed');
+    console.log('Real browser: backup policy, zero retention, manual publication, responsive forms and no-script operation passed.');
+  } else if (mode === 'rss') {
     const dist = detail + '/distribution';
     const click = async (selector, condition, label) => {
       await settle();

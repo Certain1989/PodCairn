@@ -125,9 +125,10 @@ jobs:
           # Run every required browser family even if another fails; insist
           # on actual test start and terminal success, not an empty selector.
           failed=0
-          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC; do
+          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC TestRealBrowserBackup; do
             limit=120s
             if [[ "$name" == TestRealBrowserOIDC ]]; then limit=90s; fi
+            if [[ "$name" == TestRealBrowserBackup ]]; then limit=65s; fi
             log="$RUNNER_TEMP/browser-$name.jsonl"
             if GOPROXY=off go test -json -tags=browser -run "^$name$" -count=1 -timeout="$limit" ./pkg/podcairn | tee "$log"; then
               if ! python3 -B - "$name" "$log" <<'PY'
@@ -383,9 +384,10 @@ jobs:
           # verifies a real read-only, independently masked consumer view.
           chmod 0711 "$scratch"
           sudo chmod 0711 "$mountpoint"
-          (cd pkg/podcairn; sudo env PODCAIRN_READER_TEST_ROOT="$mountpoint" PODCAIRN_REQUIRE_FILESYSTEM="$PODCAIRN_REQUIRE_FILESYSTEM" PODCAIRN_TEST_DECODER="$PODCAIRN_TEST_DECODER" "$scratch/podcairn.test" -test.count=1 -test.v -test.timeout=2m -test.run '^(TestMediaReaderQualification|TestRestoreRemapIdentityQualification)$') | tee "$scratch/reader.log"
+          (cd pkg/podcairn; sudo env PODCAIRN_READER_TEST_ROOT="$mountpoint" PODCAIRN_REQUIRE_FILESYSTEM="$PODCAIRN_REQUIRE_FILESYSTEM" PODCAIRN_TEST_DECODER="$PODCAIRN_TEST_DECODER" "$scratch/podcairn.test" -test.count=1 -test.v -test.timeout=2m -test.run '^(TestMediaReaderQualification|TestRestoreRemapIdentityQualification|TestCatalogueSnapshotMountQualification)$') | tee "$scratch/reader.log"
           grep -q '^--- PASS: TestMediaReaderQualification ' "$scratch/reader.log"
           grep -q '^--- PASS: TestRestoreRemapIdentityQualification ' "$scratch/reader.log"
+          grep -q '^--- PASS: TestCatalogueSnapshotMountQualification ' "$scratch/reader.log"
           sudo sync -f "$mountpoint"
 
   # Stable admission name; every required family must succeed.

@@ -216,6 +216,52 @@ func TestRealBrowserRSSManagement(t *testing.T) {
 	}
 }
 
+// The actual backup management page uses ordinary browser forms, including
+// with scripts disabled. The fixture's isolated directory is deliberately not
+// the service's production backup mount.
+func TestRealBrowserBackup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	var app *App
+	g := newRSSNativeTLSConfigured(t, r, func(_ *httptest.Server, a *App) {
+		app = a
+		a.backup = newSnapshotScheduler(ctx, r, path, false)
+	})
+	defer func() { cancel(); app.backup.wg.Wait() }()
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	timeout, stop := context.WithTimeout(ctx, 55*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "backup")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	app.backup.wg.Wait()
+	state, e := loadSnapshotSchedule(ctx, r.catalogue)
+	catMust(t, e)
+	if state.Enabled || state.Keep != 0 || state.Zone != "Europe/Berlin" || state.Minute != 210 || state.Result != "success" || !state.Success.Valid {
+		t.Fatal("wrong durable browser policy or result", state)
+	}
+	entries, e := os.ReadDir(filepath.Join(path, catalogueSnapshotDir))
+	catMust(t, e)
+	copies := 0
+	for _, entry := range entries {
+		if snapshotCandidateName(entry.Name()) {
+			copies++
+		}
+	}
+	if copies != 1 {
+		t.Fatal("disabled policy unexpectedly pruned or created copies", copies)
+	}
+}
+
 // Real cross-site browser redirects and cookie handling, with a synthetic
 // signed OIDC provider. No injected cookies or authorization headers.
 func TestRealBrowserOIDC(t *testing.T) {

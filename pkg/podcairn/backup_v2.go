@@ -822,38 +822,7 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, r
 	if e = r.loadPermissions(ctx); e != nil {
 		return e
 	}
-	// Physical identities cannot survive a copied restore. Keep all original
-	// intents and claims, but require explicit reconciliation before mutation.
-	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := sealInterruptedMediaProtection(ctx, tx, true); e != nil {
-			return e
-		}
-		// A restored schedule cannot assert current ownership of its old backup
-		// destination or an active attempt. Preserve the selected policy, but
-		// require explicit re-enablement on the restored installation.
-		_, e := tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET enabled=0,next_due=NULL,last_attempt=NULL,last_success=NULL,result='never'; UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
-		if e == nil {
-			// A copied physical identity cannot be revalidated as an ordinary
-			// operational hold, even if it was already held before backup.
-			_, e = tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
-		}
-		if e == nil {
-			_, e = tx.ExecContext(ctx, `UPDATE artwork_intents SET restored=1;UPDATE protected_promotions SET restored=1;DELETE FROM rss_podcasts;DELETE FROM rss_global`)
-			if e == nil {
-				// A copied snapshot may predate a later revocation. Keep only the
-				// verifier and require explicit individual review after restore.
-				_, e = tx.ExecContext(ctx, `UPDATE rss_grants SET restore_pending=1`)
-			}
-		}
-		if e == nil {
-			_, e = tx.ExecContext(ctx, `UPDATE companion_file_intents SET restored=1`)
-		}
-		if e == nil {
-			// A copied archive never inherits a pending approval token.
-			_, e = tx.ExecContext(ctx, `DELETE FROM companion_blob_repair_previews; UPDATE companion_file_repairs SET restored=1`)
-		}
-		return e
-	}); e != nil {
+	if e = sealRestoredCatalogue(ctx, r.catalogue, false); e != nil {
 		return e
 	}
 	mapped, e := mapBackupSettings(settings, cfg, m, cfg.ConfigDir, true)
@@ -892,4 +861,42 @@ func RestoreArchive(cfg Config, dir string) error {
 
 func RestoreLogicalArchive(cfg Config, dir string) error {
 	return restoreArchiveMode(context.Background(), cfg, dir, true, true)
+}
+
+// Both full and catalogue-only restores disable stale distribution authority.
+// Catalogue-only recovery also pauses acquisition until operator review.
+func sealRestoredCatalogue(ctx context.Context, c *catalogue, pause bool) error {
+	return c.write(ctx, func(tx *sql.Tx) error {
+		if e := sealInterruptedMediaProtection(ctx, tx, true); e != nil {
+			return e
+		}
+		// A restored schedule cannot assert current ownership of its old backup
+		// destination or an active attempt. Preserve the selected policy, but
+		// require explicit re-enablement on the restored installation.
+		_, e := tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET enabled=0,next_due=NULL,last_attempt=NULL,last_success=NULL,result='never'; UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
+		if e == nil {
+			// A copied physical identity cannot be revalidated as an ordinary
+			// operational hold, even if it was already held before backup.
+			_, e = tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
+		}
+		if e == nil {
+			_, e = tx.ExecContext(ctx, `UPDATE artwork_intents SET restored=1;UPDATE protected_promotions SET restored=1;DELETE FROM rss_podcasts;DELETE FROM rss_global`)
+			if e == nil {
+				// A copied snapshot may predate a later revocation. Keep only the
+				// verifier and require explicit individual review after restore.
+				_, e = tx.ExecContext(ctx, `UPDATE rss_grants SET restore_pending=1`)
+			}
+		}
+		if e == nil {
+			_, e = tx.ExecContext(ctx, `UPDATE companion_file_intents SET restored=1`)
+		}
+		if e == nil {
+			// A copied archive never inherits a pending approval token.
+			_, e = tx.ExecContext(ctx, `DELETE FROM companion_blob_repair_previews; UPDATE companion_file_repairs SET restored=1`)
+		}
+		if e == nil && pause {
+			_, e = tx.ExecContext(ctx, `UPDATE podcasts SET paused=1`)
+		}
+		return e
+	})
 }

@@ -384,6 +384,7 @@ DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
         "TestArchiveInventoryBeyondHistoricalLimits", "TestDeletionBeyondHistoricalDirectoryLimit"}
 SEPARATE = {
     "TestMediaReaderQualification": "requires disposable distinct-UID reader qualification",
+    "TestCatalogueSnapshotMountQualification": "requires disposable mounted snapshot qualification",
     "TestRestoreRemapIdentityQualification": "requires disposable distinct-UID restore qualification",
     "TestCompanionActualFilesystemRepair": "requires an isolated ext4 or XFS test mount",
     "TestRSSLargeAggregateProofProgress": "opt-in 24 long episode stress",
@@ -396,7 +397,11 @@ FILESYSTEM = {"TestWriterLockAndRoot", "TestAcquisitionProcessKill", "TestAcquis
               "TestCompanionMissingRepairCloneReconciliation", "TestArchiveInventoryBeyondHistoricalLimits",
               "TestLargeCompanionBackupRestore", "TestDeletionInterruptionRecovery",
               "TestRestoreProfileRemap", "TestRestoreRemapPreparedAlias", "TestRestoreRemapRefusalAndInterruption",
-              "TestRestoreForwardBaseline"}
+              "TestRestoreForwardBaseline", "TestCatalogueSnapshotConcurrentWriter",
+              "TestCatalogueSnapshotPublicationRefusals", "TestCatalogueSnapshotEvidence",
+              "TestCatalogueSnapshotRetention", "TestCatalogueSnapshotPruneFaults",
+              "TestCatalogueSnapshotReserveFailure", "TestCatalogueSnapshotOfflineRecovery",
+              "TestCatalogueSnapshotOfflineRecoveryFaults", "TestCatalogueSnapshotOfflineRecoveryCompanionAndIntent"}
 # External decoder coverage is mandatory in source-check; a race worker
 # may lack a test-only tool, but no other unexpected skip is accepted.
 OPTIONAL_MEDIA = re.compile(r"(?:independent (?:ffmpeg|ffprobe|metaflac|iconv|HE-AAC encoder) not installed|optional independent libwavpack decoder not installed)\s*$")

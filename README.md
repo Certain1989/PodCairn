@@ -151,6 +151,8 @@ owned files, artwork and the empty folder; unknown files are preserved.
 Verification does not alter media. Repair requires explicit confirmation, and
 upstream availability is never guaranteed. Keep complete stopped backups of
 both roots; an OPML export or database-only backup is not an archive backup.
+Optional native catalogue snapshots use a separate private `/backup` mount;
+configure their schedule and retention in authenticated Storage management.
 
 For configuration, resource limits, upgrade/backup/restore procedures, privacy
 trade-offs and recovery, see the [operator guide](docs/operator-guide.md).
