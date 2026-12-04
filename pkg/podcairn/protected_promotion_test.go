@@ -15,10 +15,14 @@ import (
 
 func promotionFixture(t *testing.T) (*archiveRoots, string, string, verificationTarget, []byte) {
 	t.Helper()
+	return promotionFixtureWithProfile(t, "shared")
+}
+func promotionFixtureWithProfile(t *testing.T, profile string) (*archiveRoots, string, string, verificationTarget, []byte) {
+	t.Helper()
 	ctx := context.Background()
-	r, config, media := syntheticArchive(t)
+	r, config, media := syntheticArchiveWithProfile(t, profile)
 	seedCatalogue(t, r.catalogue)
-	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	catMust(t, r.createMediaDirectory("Example"))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.Exec(`DELETE FROM episodes; UPDATE podcasts SET strict_metadata=1`)
 		return e
@@ -54,10 +58,22 @@ func TestProtectedPromotionKillHelper(t *testing.T) {
 	t.Fatal("kill boundary not reached", e)
 }
 func TestProtectedPromotionRecovery(t *testing.T) {
-	for _, step := range []string{"promotion-prepared", "promotion-before-rename", "promotion-renamed", "promotion-before-chmod", "promotion-chmod", "promotion-file-synced", "promotion-public-synced", "promotion-private-synced", "promotion-before-commit"} {
+	testProtectedPromotionRecovery(t, "shared")
+}
+func TestPrivateProtectedPromotionRecovery(t *testing.T) {
+	testProtectedPromotionRecovery(t, "private")
+}
+func testProtectedPromotionRecovery(t *testing.T, profile string) {
+	t.Helper()
+	wantMode := os.FileMode(currentArchivePermissions(profile).fileMode(false))
+	steps := []string{"promotion-prepared", "promotion-before-rename", "promotion-renamed", "promotion-file-synced", "promotion-public-synced", "promotion-private-synced", "promotion-before-commit"}
+	if profile == "shared" {
+		steps = append(steps, "promotion-before-chmod", "promotion-chmod")
+	}
+	for _, step := range steps {
 		t.Run(step, func(t *testing.T) {
 			ctx := context.Background()
-			r, config, media, v, raw := promotionFixture(t)
+			r, config, media, v, raw := promotionFixtureWithProfile(t, profile)
 			private := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), v.name)
 			public := filepath.Join(media, v.folder, v.name)
 			before, e := os.Stat(private)
@@ -91,7 +107,7 @@ func TestProtectedPromotionRecovery(t *testing.T) {
 				repairBytes(t, public, raw)
 				after, e := os.Stat(public)
 				catMust(t, e)
-				if !os.SameFile(before, after) || after.Mode().Perm() != sharedFileMode {
+				if !os.SameFile(before, after) || after.Mode().Perm() != wantMode {
 					t.Fatal("original inode replaced")
 				}
 				current, e := loadVerificationTarget(ctx, r.catalogue, testPodcastID, v.episode)
@@ -153,9 +169,17 @@ func TestProtectedPromotionPausedCollisionAndRestrictedContext(t *testing.T) {
 // Backup repair and cancellation evidence must follow the protected claim,
 // not the representation format or the public directory's permission mode.
 func TestProtectedAudioPermissionRepair(t *testing.T) {
+	testProtectedAudioPermissionRepair(t, "shared")
+}
+func TestPrivateProtectedAudioPermissionRepair(t *testing.T) {
+	testProtectedAudioPermissionRepair(t, "private")
+}
+func testProtectedAudioPermissionRepair(t *testing.T, profile string) {
+	t.Helper()
 	ctx := context.Background()
-	r, config, media, v, raw := promotionFixture(t)
+	r, config, media, v, raw := promotionFixtureWithProfile(t, profile)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg = currentArchivePermissions(profile).effectiveConfig(cfg)
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	path := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), v.name)
 	assertPrivate := func(path string) {

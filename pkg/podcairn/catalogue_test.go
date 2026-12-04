@@ -27,12 +27,17 @@ func catMust(t *testing.T, err error) {
 }
 func syntheticArchive(t *testing.T) (*archiveRoots, string, string) {
 	t.Helper()
+	return syntheticArchiveWithProfile(t, "shared")
+}
+func syntheticArchiveWithProfile(t *testing.T, profile string) (*archiveRoots, string, string) {
+	t.Helper()
+	p := currentArchivePermissions(profile)
 	root := t.TempDir()
 	config, media := filepath.Join(root, "config"), filepath.Join(root, "media")
 	catMust(t, os.Mkdir(config, 0700))
-	catMust(t, os.Mkdir(media, 0750))
-	catMust(t, os.Chmod(media, 0750))
-	r, err := initializeEmptyArchive(context.Background(), config, media, false, currentArchivePermissions("shared"))
+	catMust(t, os.Mkdir(media, os.FileMode(p.dirMode())))
+	catMust(t, os.Chmod(media, os.FileMode(p.dirMode())))
+	r, err := initializeEmptyArchive(context.Background(), config, media, false, p)
 	catMust(t, err)
 	t.Cleanup(func() { _ = r.Close() })
 	return r, config, media
