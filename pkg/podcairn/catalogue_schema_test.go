@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "576bf8e5055fe1f0ea30a2266d478ae88c909c962e994bb281711b2e6b9976e0"
+	const want = "301164be0b2a3844d4cc0dd53950cf6004b572a079ff844cb83104b00bf1776b"
 	ctx := context.Background()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)

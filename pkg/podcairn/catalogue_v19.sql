@@ -215,6 +215,8 @@ CREATE UNIQUE INDEX new_owned_stem ON path_claims(podcast_id,stem_key) WHERE rea
 
 CREATE INDEX claim_stem ON path_claims(podcast_id,stem_key);
 
+CREATE INDEX claim_episode ON path_claims(episode_id) WHERE episode_id IS NOT NULL;
+
 CREATE TRIGGER immutable_owned_claim BEFORE UPDATE ON path_claims WHEN OLD.reason='owned' AND
     (NEW.podcast_id!=OLD.podcast_id OR NEW.exact_name!=OLD.exact_name OR NEW.claim_key!=OLD.claim_key OR NEW.stem_key!=OLD.stem_key OR NEW.episode_id IS NOT OLD.episode_id OR NEW.reason!=OLD.reason)
 BEGIN SELECT RAISE(ABORT,'immutable claim'); END;
