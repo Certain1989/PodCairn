@@ -66,6 +66,36 @@ class Bundle(unittest.TestCase):
             with patch.object(race, "command", return_value=good.replace(old, new)), self.assertRaises(ValueError):
                 race.verify_build(Path("file"), "example.invalid/pkg", go)
 
+    def test_ordinary_inventory_and_execution(self):
+        packages = [{"ImportPath": "main"}, {"ImportPath": "app", "TestGoFiles": ["app_test.go"]},
+                    {"ImportPath": "probe", "XTestGoFiles": ["probe_test.go"]}]
+        def event(p, a, name=None, output=None):
+            result = dict(Package=p, Action=a)
+            if name is not None:
+                result["Test"] = name
+            if output is not None:
+                result["Output"] = output
+            return result
+        listing = [event("main", "start"), event("main", "skip"), event("app", "start"),
+                   event("app", "output", output="TestApp\n"), event("app", "output", output="FuzzSeed\n"),
+                   event("app", "pass"), event("probe", "start"),
+                   event("probe", "output", output="TestProbe\n"), event("probe", "pass")]
+        inventory = race.ordinary_inventory(packages, listing)
+        self.assertEqual(inventory, {"main": set(), "app": {"TestApp", "FuzzSeed"}, "probe": {"TestProbe"}})
+        events = [event("main", "start"), event("main", "skip"), event("app", "start"),
+                  event("app", "run", "TestApp"), event("app", "pass", "TestApp"),
+                  event("app", "run", "FuzzSeed"), event("app", "pass", "FuzzSeed"), event("app", "pass"),
+                  event("probe", "start"), event("probe", "run", "TestProbe"),
+                  event("probe", "pass", "TestProbe"), event("probe", "pass")]
+        race.check_ordinary_events(events, inventory)
+        race.check_ordinary_events(events[:1] + [event("main", "pass")] + events[2:], inventory)
+        for bad in (events[:-1], events[:-4], events[:5] + events[7:], events + [event("other", "start")],
+                    events + [event("app", "pass")], events[:7] + [event("app", "skip")] + events[8:]):
+            with self.assertRaises(ValueError):
+                race.check_ordinary_events(bad, inventory)
+        with self.assertRaises(ValueError):
+            race.ordinary_inventory(packages, listing[:-2] + [event("probe", "pass")])
+
     def test_required_stress_and_skip_reason(self):
         def events(name, status="pass", message=""):
             return [dict(Package="synthetic", Test=name, Action=a, Output=message) for a in ("run", "output", status)]

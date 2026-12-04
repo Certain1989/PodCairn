@@ -112,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
           CGO_ENABLED=0 GOPROXY=off go test -count=1 -timeout=600s -json -coverprofile="$RUNNER_TEMP/coverage.out" ./... | tee "$RUNNER_TEMP/source-tests.jsonl"
-          python3 -B tools/race-shard.py --check-events "$RUNNER_TEMP/source-tests.jsonl"
+          CGO_ENABLED=0 GOPROXY=off python3 -B tools/race-shard.py --ordinary --check-events "$RUNNER_TEMP/source-tests.jsonl"
           go tool cover -func="$RUNNER_TEMP/coverage.out"
       - name: Real browser management forms
         if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
@@ -908,10 +908,12 @@ jobs:
             sbom="$RUNNER_TEMP/scan-evidence/$ARCH-$kind.cdx.json"
             "$trivy" image --image-src docker --skip-db-update --scanners vuln --list-all-pkgs --format json --output "$RUNNER_TEMP/$kind-vulns.json" "$target"
             jq '[.Results[]? | {Target, Type, Vulnerabilities: [(.Vulnerabilities // [])[] | {VulnerabilityID,PkgName,InstalledVersion,FixedVersion,Severity}]}]' "$RUNNER_TEMP/$kind-vulns.json"
-            python3 -B tools/check-trivy-report.py "$RUNNER_TEMP/$kind-vulns.json" "$target" "$(docker image inspect --format '{{.Id}}' "$target")" "$kind"
             "$trivy" image --image-src docker --skip-db-update --format cyclonedx --output "$sbom" "$target"
             sha256sum "$sbom"
             jq '[.components[]? | {name,version,purl}]' "$sbom"
+            scan_args=()
+            if [ "$kind" = runtime ]; then scan_args=("$RUNNER_TEMP/distributed" "$sbom"); fi
+            python3 -B tools/check-trivy-report.py "$RUNNER_TEMP/$kind-vulns.json" "$target" "$(docker image inspect --format '{{.Id}}' "$target")" "$kind" "${scan_args[@]}"
             if [ "$target" = "$builder" ]; then
               test "$(docker image inspect --format '{{.Id}}' "$builder")" = "$(cat "$RUNNER_TEMP/builder-id.txt")"
               python3 -B tools/builder_pins.py check-sbom "$sbom"

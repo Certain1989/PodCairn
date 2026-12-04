@@ -449,6 +449,63 @@ def check_events(events, expected=None, deep=False, filesystem=False, allow_opti
     print(f"Test results: {len(started)} started; {len(skips)} skipped")
 
 
+def package_results(events, inventory):
+    started, terminal = set(), {}
+    for event in events:
+        package = event.get("Package")
+        require(package in inventory, "unexpected package in ordinary output")
+        if event.get("Test"):
+            require(package in started and package not in terminal, "test outside package execution")
+            continue
+        action = event.get("Action")
+        if action == "start":
+            require(package not in started, "duplicate package start")
+            started.add(package)
+        elif action in ("pass", "fail", "skip"):
+            require(package in started and package not in terminal, "invalid package terminal result")
+            terminal[package] = action
+    require(started == set(inventory) and set(terminal) == started, "incomplete package inventory")
+    # Go coverage can report a successful package with no test files as
+    # pass rather than skip. Only compiled no-test packages may skip.
+    require(all(terminal[p] == "pass" or (not has_tests and terminal[p] == "skip")
+                for p, has_tests in inventory.items()),
+            "unsuccessful package execution")
+
+
+def ordinary_inventory(packages, events):
+    inventory = {p["ImportPath"]: bool(p.get("TestGoFiles") or p.get("XTestGoFiles")) for p in packages}
+    require(inventory and len(inventory) == len(packages) and any(inventory.values()), "invalid ordinary package inventory")
+    package_results(events, inventory)
+    names = {p: set() for p in inventory}
+    for event in events:
+        require(not event.get("Test"), "unexpected execution in test listing")
+        if event.get("Action") != "output":
+            continue
+        name = event.get("Output", "").strip()
+        if TEST_NAME.fullmatch(name):
+            package = event["Package"]
+            require(inventory[package] and name not in names[package], "invalid ordinary test listing")
+            names[package].add(name)
+    require(all(bool(names[p]) == has_tests for p, has_tests in inventory.items()), "empty ordinary test listing")
+    return names
+
+
+def check_ordinary_events(events, inventory):
+    package_results(events, inventory)
+    for package, names in inventory.items():
+        selected = [e for e in events if e["Package"] == package]
+        if names:
+            check_events(selected, expected=names)
+        else:
+            require(not any(e.get("Test") for e in selected), "unexpected test in empty package")
+
+
+def discover_ordinary():
+    packages = list(json_stream(command("go", "list", "-json", "./...")))
+    listing = [json.loads(line) for line in command("go", "test", "-json", "-list", ".", "-count=1", "./...").splitlines()]
+    return ordinary_inventory(packages, listing)
+
+
 def run_package(package, binary, cwd, names, timeout):
     # Go normally executes from the package directory. Preserve that and its
     # JSON protocol, test flags, self-spawned helpers and fuzz seed execution.
@@ -481,6 +538,7 @@ def main():
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--producer-attempt")
     parser.add_argument("--check-events", type=Path)
+    parser.add_argument("--ordinary", action="store_true")
     parser.add_argument("--deep", action="store_true")
     parser.add_argument("--filesystem", action="store_true")
     parser.add_argument("--selector", choices=("deep", "filesystem"))
@@ -489,7 +547,12 @@ def main():
         print("^(" + "|".join(sorted(DEEP if args.selector == "deep" else FILESYSTEM)) + ")$")
         return
     if args.check_events:
-        check_events((json.loads(line) for line in args.check_events.read_text().splitlines()), deep=args.deep, filesystem=args.filesystem)
+        events = [json.loads(line) for line in args.check_events.read_text().splitlines()]
+        if args.ordinary:
+            require(not (args.deep or args.filesystem), "conflicting test accounting modes")
+            check_ordinary_events(events, discover_ordinary())
+        else:
+            check_events(events, deep=args.deep, filesystem=args.filesystem)
         return
     if args.build_bundle:
         build_bundle(args.build_bundle)
