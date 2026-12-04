@@ -74,6 +74,7 @@ type filesystemStorage struct {
 	Known, Shared                                  bool
 	Device                                         uint64
 	Observed                                       time.Time
+	Deferral                                       *diskDeferral
 }
 
 // Use the very same device identity and ledger as reserveSharedDisk. The
@@ -81,18 +82,22 @@ type filesystemStorage struct {
 func (l *diskLedger) storageSnapshot(device uint64, space diskSpace, name string) filesystemStorage {
 	v := filesystemStorage{Root: name, Device: device, Observed: time.Now().UTC()}
 	avail, total, e := space()
-	if e != nil || avail < 0 || total < avail {
-		return v
-	}
 	if !l.TryLock() {
 		return v
 	}
 	v.Reserved = l.reserved[device]
+	policy := l.policy
+	if last, ok := l.deferred[device]; ok {
+		v.Deferral = &last
+	}
 	l.Unlock()
+	if e != nil || avail < 0 || total < avail {
+		return v
+	}
 	v.Known = true
 	v.Available = avail
 	v.Capacity = total
-	v.Floor = max(maxEpisodeBytes, total/20)
+	v.Floor = policy.floor(total)
 	v.Headroom = max(0, avail-v.Floor)
 	v.Headroom = max(0, v.Headroom-v.Reserved)
 	return v

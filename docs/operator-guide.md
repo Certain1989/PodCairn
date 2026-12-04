@@ -250,7 +250,7 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 
 Bounds: 200 queued jobs (not a lifetime subscription limit); 25 feed refreshes and
 100 total network acquisition attempts per pass; 4 GiB transfer budget; 2 GiB per episode, 6 GiB
-worst-case disk reservation and reserve floor max(2 GiB, 5% capacity). Feed
+worst-case disk reservation and a default reserve floor max(2 GiB, 5% capacity). Feed
 10 MiB/10,000 items, OPML import 2 MiB/200 feeds, cover 5 MiB/4096 per dimension/16M
 pixels, XML depth 64/field 64 KiB/locator 8 KiB,
 metadata 128 KiB, up to 32 regex filters of 1024 bytes each. Management headers
@@ -263,6 +263,19 @@ collision scans use bounded pages and are cancellable; incomplete namespace
 evidence is held, never truncated. Metadata temporary writes
 and new archive directories share the disk reservation ledger. Management forms use
 short-lived authenticated session tokens and origin validation.
+
+Disk reserve is deployment-only: set `DISK_RESERVE_BYTES` to a decimal byte
+count of at least 2147483648 (2 GiB), and `DISK_RESERVE_PERCENT` to an integer
+from 0 to 99. Omitted values default independently to 2 GiB and 5. Empty,
+invalid or out-of-range values refuse startup. The effective reserve is the
+larger value on each actual device; a zero percentage cannot remove the
+absolute floor. These settings apply to service and stopped-writer commands,
+are not saved by `configure`, and are not written into the archive or restored
+from backups. Supply the intended environment when invoking either. Existing
+transaction, staging and recovery headroom reservations remain additional.
+Unknown capacity or insufficient headroom defers admission; existing work
+can retry when capacity returns. PodCairn never deletes or evicts archive
+material to satisfy the reserve.
 
 The scheduler does not overlap passes; native feed and media passes walk the
 subscription registry in bounded keyset pages, and companion discovery yields
@@ -572,7 +585,10 @@ catalogue evidence could not be read, not an empty or healthy archive. The
 recorded flags are indexed existence observations; they do not prove absence
 of unobserved damage. Verification freshness uses the existing seven-day
 window. Missing measurements are unknown, not zero. Root roles sharing one
-underlying device are reported together. The scheduler reports paused when
+underlying device are reported together. The last denied reservation, when
+present, is a transient per-device observation (requested bytes, reason and
+time), not a count of pending jobs. A later successful reservation at least
+as large clears it; restarting also clears it. The scheduler reports paused when
 all non-retired subscriptions are paused and the coordinator is idle. A
 stalled observation means the coordinator has missed its expected progress
 window (including a generous 90-minute active-work window); byte and state

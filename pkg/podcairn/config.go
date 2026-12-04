@@ -32,6 +32,21 @@ type Config struct {
 
 // LoadConfig reads configuration from environment variables.
 func LoadConfig() Config {
+	// These deployment-only settings govern every reservation, including
+	// stopped-writer commands. Neither startup nor restore saves them.
+	absolute, present := os.LookupEnv("DISK_RESERVE_BYTES")
+	if !present {
+		absolute = strconv.FormatInt(maxEpisodeBytes, 10)
+	}
+	percent, present := os.LookupEnv("DISK_RESERVE_PERCENT")
+	if !present {
+		percent = "5"
+	}
+	policy, err := parseDiskReserve(absolute, percent)
+	if err != nil || sharedDisk.setDeploymentPolicy(policy) != nil {
+		fmt.Fprintln(os.Stderr, "invalid disk reserve: DISK_RESERVE_BYTES must be at least 2147483648; DISK_RESERVE_PERCENT must be 0..99")
+		os.Exit(1)
+	}
 	cfg := Config{
 		ConfigDir: cmp.Or(os.Getenv("CONFIG_DIR"), "/config"), MediaDir: cmp.Or(os.Getenv("MEDIA_DIR"), "/media"),
 		Port:                   cmp.Or(os.Getenv("PORT"), "8080"),

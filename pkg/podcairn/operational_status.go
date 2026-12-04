@@ -200,12 +200,13 @@ func readOperationalRecorded(ctx context.Context, r *archiveRoots, now time.Time
 }
 
 type operationalDevice struct {
-	Roots          []string `json:"roots"`
-	State          string   `json:"state"`
-	CapacityBytes  *int64   `json:"capacity_bytes,omitempty"`
-	AvailableBytes *int64   `json:"available_bytes,omitempty"`
-	ReservedBytes  *int64   `json:"reserved_bytes,omitempty"`
-	ReserveBytes   *int64   `json:"effective_reserve_bytes,omitempty"`
+	Roots          []string      `json:"roots"`
+	State          string        `json:"state"`
+	CapacityBytes  *int64        `json:"capacity_bytes,omitempty"`
+	AvailableBytes *int64        `json:"available_bytes,omitempty"`
+	ReservedBytes  *int64        `json:"reserved_bytes,omitempty"`
+	ReserveBytes   *int64        `json:"effective_reserve_bytes,omitempty"`
+	LastDeferral   *diskDeferral `json:"last_denied_reservation,omitempty"`
 }
 
 // Group by the same device identity used for admission. Report unknown when
@@ -232,27 +233,16 @@ func operationalStorage(r *archiveRoots) []operationalDevice {
 			continue
 		}
 		devices[device] = len(out)
-		available, total, e := availableDisk(root.dir)
-		if e == nil {
-			floor := max(maxEpisodeBytes, total/20)
-			v.CapacityBytes, v.AvailableBytes, v.ReserveBytes = &total, &available, &floor
-		}
-		out = append(out, v)
-	}
-	// Keep the ledger critical section independent of filesystem calls.
-	if sharedDisk.TryLock() {
-		for device, i := range devices {
-			v := &out[i]
-			reserved := sharedDisk.reserved[device]
-			v.ReservedBytes = &reserved
-			if v.AvailableBytes != nil {
-				v.State = "available"
-				if *v.AvailableBytes < *v.ReserveBytes || reserved >= *v.AvailableBytes-*v.ReserveBytes {
-					v.State = "reserve-reached"
-				}
+		snapshot := sharedDisk.storageSnapshot(device, func() (int64, int64, error) { return availableDisk(root.dir) }, root.name)
+		v.LastDeferral = snapshot.Deferral
+		if snapshot.Known {
+			v.CapacityBytes, v.AvailableBytes, v.ReserveBytes, v.ReservedBytes = &snapshot.Capacity, &snapshot.Available, &snapshot.Floor, &snapshot.Reserved
+			v.State = "available"
+			if snapshot.Headroom == 0 {
+				v.State = "reserve-reached"
 			}
 		}
-		sharedDisk.Unlock()
+		out = append(out, v)
 	}
 	return out
 }
