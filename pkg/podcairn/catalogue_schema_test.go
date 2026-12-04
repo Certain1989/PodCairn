@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "3238519eb24538e1a13e8c016060c10cbd8ddb7b6fa17c7aff97b6f0b03d139b"
+	const want = "7620c0f81b856b1bbe226d5331ff2e3a0d9e5d0519faa4851aac5779a9069099"
 	ctx := context.Background()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -76,4 +76,54 @@ func TestAcquisitionPolicySQLConstraints(t *testing.T) {
 		}))
 	}
 	catalogueCount(t, r.catalogue, "acquisition_rules", 1)
+}
+
+func TestScopedArchiveRelationships(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	labelFixtureArchives(t, r.catalogue, 3, 3)
+	other := fmt.Sprintf("%032x", 3)
+	const asset = `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256) VALUES(?,?,?,?,'https://example.invalid/art','image/png','',?,0,0,?,?,?)`
+	const declaration = `INSERT INTO companion_declarations(declaration_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,current_id) VALUES(?,?,?,?,'https://example.invalid/art','image/png','',?,0,0,?)`
+	id := func(n int) string { return fmt.Sprintf("%064x", n) }
+	hash := catalogueDigest([]byte("synthetic"))
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		tx, e := q.BeginTx(ctx, nil)
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback()
+		// Valid same-archive and show-level references remain admissible.
+		for _, args := range [][]any{{id(1), testPodcastID, testEpisodeID, "chapters", nil, "retained", []byte("synthetic"), hash}, {id(2), testPodcastID, nil, "artwork", nil, "retained", []byte("synthetic"), hash}, {id(3), other, nil, "artwork", nil, "pending", nil, nil}, {id(4), testPodcastID, testEpisodeID, "chapter-art", id(1), "pending", nil, nil}} {
+			if _, e = tx.Exec(asset, args...); e != nil {
+				return e
+			}
+		}
+		if _, e = tx.Exec(declaration, id(5), testPodcastID, nil, "artwork", nil, id(2)); e != nil {
+			return e
+		}
+		for _, probe := range []struct {
+			name, sql string
+			args      []any
+		}{
+			{"foreign episode", asset, []any{id(6), other, testEpisodeID, "artwork", nil, "pending", nil, nil}},
+			{"foreign parent", asset, []any{id(7), other, nil, "chapter-art", id(1), "pending", nil, nil}},
+			{"null retained digest", asset, []any{id(8), testPodcastID, testEpisodeID, "artwork", nil, "retained", []byte("synthetic"), nil}},
+			{"nonhex retained digest", asset, []any{id(9), testPodcastID, testEpisodeID, "artwork", nil, "retained", []byte("synthetic"), fmt.Sprintf("%064s", "g")}},
+			{"foreign current asset", declaration, []any{id(10), other, nil, "artwork", nil, id(2)}},
+			{"foreign declaration episode", declaration, []any{id(11), other, testEpisodeID, "artwork", nil, nil}},
+			{"foreign declaration parent", declaration, []any{id(12), other, nil, "chapter-art", id(1), nil}},
+			{"foreign show artwork role", `INSERT INTO show_artwork_roles VALUES(?,'rss',0,?,?,0,0)`, []any{other, id(5), id(5)}},
+			{"foreign overflow episode", `INSERT INTO companion_overflow VALUES(?,?,0,?,'')`, []any{other, testEpisodeID, hash}},
+			{"foreign file intent declaration", `INSERT INTO companion_file_intents(podcast_id,declaration_id,stage,dir_mount,dir_device,dir_inode,source_generation,generation,effective,phase) VALUES(?,?,'stage','1','1','1',0,0,'https://example.invalid/art','receiving')`, []any{other, id(5)}},
+			{"prepared intent missing proof", `INSERT INTO companion_file_intents(podcast_id,declaration_id,stage,stage_mount,stage_device,stage_inode,dir_mount,dir_device,dir_inode,source_generation,generation,effective,phase) VALUES(?,?,'stage','1','1','1','1','1','1',0,0,'https://example.invalid/art','prepared')`, []any{testPodcastID, id(5)}},
+		} {
+			if _, e = tx.Exec(probe.sql, probe.args...); e == nil {
+				t.Errorf("direct SQL accepted %s", probe.name)
+			}
+		}
+		return nil
+	}))
+	catalogueCount(t, r.catalogue, "companion_assets", 0)
 }

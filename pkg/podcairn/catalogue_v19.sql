@@ -116,7 +116,8 @@ CREATE TABLE deletion_files (
     phase TEXT NOT NULL CHECK(phase IN ('pending','unlinking','removed')),
     PRIMARY KEY(podcast_id,claim_key),
     UNIQUE(podcast_id,exact_name),
-    UNIQUE(podcast_id,episode_id)
+    UNIQUE(podcast_id,episode_id),
+    FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 
 CREATE INDEX deletion_work ON deletion_files(podcast_id,phase,claim_key);
@@ -170,7 +171,7 @@ CREATE TABLE episodes (
     CHECK((identity_kind='guid')=(guid IS NOT NULL)),
     CHECK((current_locator IS NULL)=(locator_source_generation IS NULL)),
     CHECK((final_sha256 IS NULL)=(hash_origin IS NULL)),
-    CHECK(final_sha256 IS NULL OR final_size IS NOT NULL),
+    CHECK(final_sha256 IS NULL OR (final_size IS NOT NULL AND final_size>0)),
     CHECK(verification_status NOT IN ('verified','observed_baseline') OR final_sha256 IS NOT NULL),
     CHECK(phase!='archived' OR (final_size IS NOT NULL AND final_sha256 IS NOT NULL AND raw_sha256 IS NOT NULL AND format IS NOT NULL AND ordinal IS NOT NULL AND tag_status IN ('verified','passthrough')))
 ) STRICT;
@@ -348,7 +349,8 @@ CREATE TABLE "intents" (
     CHECK(kind!='repair' OR phase NOT IN ('repair_preview','repair_cancel_cleanup') OR (approved_sha256 IS NULL AND confirmation_fingerprint IS NULL)),
     CHECK(kind!='repair' OR phase IN ('repair_preview','repair_cancel_cleanup') OR (approved_sha256 IS NOT NULL AND confirmation_fingerprint IS NOT NULL AND stage_inode IS NOT NULL AND prepared_sha256 IS NOT NULL AND prepared_size IS NOT NULL AND preview_token_sha256 IS NOT NULL AND preview_expires_at IS NOT NULL)),
     CHECK(kind!='repair' OR (prepared_sha256 IS NULL OR (prepared_size BETWEEN 1 AND reserved_bytes AND ((repair_mode IN ('missing-exact','damaged-exact') AND prepared_sha256=expected_old_sha256 AND prepared_size=expected_old_size) OR (repair_mode IN ('missing-replacement','damaged-replacement') AND repair_source_kind='upstream' AND raw_sha256 IS NOT NULL AND (prepared_sha256!=expected_old_sha256 OR prepared_size!=expected_old_size))))) AND (approved_sha256 IS NULL OR approved_sha256=prepared_sha256)),
-    CHECK(kind!='repair' OR (prepared_sha256 IS NULL)=(prepared_size IS NULL)),
+    CHECK((prepared_sha256 IS NULL)=(prepared_size IS NULL)),
+    CHECK(prepared_size IS NULL OR prepared_size>0),
     CHECK(kind!='repair' OR prepared_sha256 IS NULL OR (stage_inode IS NOT NULL AND preview_token_sha256 IS NOT NULL AND preview_expires_at IS NOT NULL AND ((prepared_format IS 'mp3' AND prepared_tag_status IS 'verified') OR (prepared_format IS NOT NULL AND prepared_tag_status IS 'passthrough')))),
     CHECK(prepared_format IS NULL AND prepared_tag_status IS NULL OR ((prepared_format IS 'mp3' AND prepared_tag_status IS 'verified') OR (prepared_format IS NOT NULL AND prepared_tag_status IS 'passthrough'))),
     CHECK(prepared_tag_status IS NOT 'passthrough' OR repair_source_kind IS 'backup' OR raw_sha256 IS prepared_sha256),
@@ -436,11 +438,12 @@ CREATE TABLE feed_capacity_limits (
 ) STRICT;
 
 CREATE TABLE capacity_revalidations (
- episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE,
+ episode_id TEXT PRIMARY KEY,
  podcast_id TEXT NOT NULL REFERENCES feed_capacity_limits(podcast_id) ON DELETE CASCADE,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  generation INTEGER NOT NULL CHECK(generation>=0),
- locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192)
+ locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+ FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE INDEX capacity_revalidations_scope ON capacity_revalidations(podcast_id);
@@ -517,24 +520,29 @@ CREATE TABLE companion_verification_schedule (
 
 CREATE TABLE companion_overflow (
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
- episode_id TEXT NOT NULL REFERENCES episodes(episode_id) ON DELETE CASCADE,
+ episode_id TEXT NOT NULL,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  fingerprint TEXT NOT NULL CHECK(length(fingerprint)=64 AND fingerprint NOT GLOB '*[^0-9a-f]*'),
  base_key TEXT NOT NULL CHECK(base_key='' OR (length(base_key)=64 AND base_key NOT GLOB '*[^0-9a-f]*')),
- PRIMARY KEY(podcast_id,episode_id,source_generation,fingerprint,base_key)
+ PRIMARY KEY(podcast_id,episode_id,source_generation,fingerprint,base_key),
+ FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE TABLE companion_assets (
  asset_id TEXT PRIMARY KEY CHECK(length(asset_id)=64 AND asset_id NOT GLOB '*[^0-9a-f]*'),
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
- episode_id TEXT REFERENCES episodes(episode_id) ON DELETE CASCADE,
+ episode_id TEXT,
  kind TEXT NOT NULL CHECK(kind IN ('artwork','chapters','transcript','notes','chapter-art','wavpack-correction')),
- locator TEXT NOT NULL, mime TEXT NOT NULL, language TEXT NOT NULL, parent_id TEXT REFERENCES companion_assets(asset_id) ON DELETE CASCADE,
- source_generation INTEGER NOT NULL, generation INTEGER NOT NULL,
- retry_at INTEGER NOT NULL DEFAULT 0,
+ locator TEXT NOT NULL, mime TEXT NOT NULL, language TEXT NOT NULL, parent_id TEXT,
+ source_generation INTEGER NOT NULL CHECK(source_generation>=0), generation INTEGER NOT NULL CHECK(generation>=0),
+ retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at>=0),
  state TEXT NOT NULL CHECK(state IN ('pending','retained','unavailable')),
  body BLOB, sha256 TEXT, effective TEXT,
- CHECK((state='retained' AND body IS NOT NULL AND length(body)<=10485760 AND length(sha256)=64) OR (state!='retained' AND body IS NULL AND sha256 IS NULL))
+ UNIQUE(podcast_id,asset_id),
+ FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
+ FOREIGN KEY(podcast_id,parent_id) REFERENCES companion_assets(podcast_id,asset_id) ON DELETE CASCADE,
+ CHECK((kind='chapter-art')=(parent_id IS NOT NULL)),
+ CHECK((state='retained' AND body IS NOT NULL AND length(body)<=10485760 AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*') OR (state!='retained' AND body IS NULL AND sha256 IS NULL))
 ) STRICT;
 
 CREATE TABLE companion_verifications (
@@ -549,14 +557,18 @@ CREATE TABLE companion_verifications (
 CREATE TABLE companion_declarations (
  declaration_id TEXT PRIMARY KEY CHECK(length(declaration_id)=64 AND declaration_id NOT GLOB '*[^0-9a-f]*'),
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
- episode_id TEXT REFERENCES episodes(episode_id) ON DELETE CASCADE,
+ episode_id TEXT,
  kind TEXT NOT NULL CHECK(kind IN ('artwork','chapters','transcript','chapter-art','wavpack-correction')),
  locator TEXT NOT NULL, mime TEXT NOT NULL, language TEXT NOT NULL,
- parent_id TEXT REFERENCES companion_assets(asset_id) ON DELETE CASCADE,
+ parent_id TEXT,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0), generation INTEGER NOT NULL CHECK(generation>=0),
- hint TEXT NOT NULL DEFAULT '', current_id TEXT REFERENCES companion_assets(asset_id) ON DELETE CASCADE,
+ hint TEXT NOT NULL DEFAULT '', current_id TEXT,
  next_at INTEGER NOT NULL DEFAULT 0 CHECK(next_at>=0), retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at>=0),
  etag TEXT NOT NULL DEFAULT '', last_modified TEXT NOT NULL DEFAULT '',
+ UNIQUE(podcast_id,declaration_id),
+ FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
+ FOREIGN KEY(podcast_id,parent_id) REFERENCES companion_assets(podcast_id,asset_id) ON DELETE CASCADE,
+ FOREIGN KEY(podcast_id,current_id) REFERENCES companion_assets(podcast_id,asset_id) ON DELETE CASCADE,
  CHECK((kind='chapter-art')=(parent_id IS NOT NULL))
 ) STRICT;
 
@@ -575,7 +587,7 @@ CREATE TABLE companion_files (
 
 CREATE TABLE companion_file_intents (
  podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
- declaration_id TEXT NOT NULL REFERENCES companion_declarations(declaration_id),
+ declaration_id TEXT NOT NULL,
  stage TEXT NOT NULL UNIQUE CHECK(length(stage) BETWEEN 1 AND 100 AND instr(stage,'/')=0 AND instr(stage,char(92))=0 AND stage NOT IN ('.','..')),
  stage_mount TEXT, stage_device TEXT, stage_inode TEXT,
  dir_mount TEXT NOT NULL, dir_device TEXT NOT NULL, dir_inode TEXT NOT NULL,
@@ -585,7 +597,8 @@ CREATE TABLE companion_file_intents (
  phase TEXT NOT NULL CHECK(phase IN ('receiving','prepared','duplicate_cleanup')),
  restored INTEGER NOT NULL DEFAULT 0 CHECK(restored IN (0,1)),
  CHECK((stage_inode IS NULL AND stage_mount IS NULL AND stage_device IS NULL) OR (stage_inode IS NOT NULL AND stage_mount IS NOT NULL AND stage_device IS NOT NULL)),
- CHECK((phase='receiving' AND asset_id IS NULL AND sha256 IS NULL AND size IS NULL) OR (phase!='receiving' AND stage_inode IS NOT NULL AND length(asset_id)=64 AND asset_id NOT GLOB '*[^0-9a-f]*' AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND size>10485760 AND size<=268435456))
+ FOREIGN KEY(podcast_id,declaration_id) REFERENCES companion_declarations(podcast_id,declaration_id),
+ CHECK((phase='receiving' AND asset_id IS NULL AND sha256 IS NULL AND size IS NULL) OR (phase!='receiving' AND stage_inode IS NOT NULL AND asset_id IS NOT NULL AND sha256 IS NOT NULL AND size IS NOT NULL AND length(asset_id)=64 AND asset_id NOT GLOB '*[^0-9a-f]*' AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND size>10485760 AND size<=268435456))
 ) STRICT;
 
 CREATE TABLE companion_file_observations (
@@ -597,7 +610,7 @@ CREATE TABLE companion_file_observations (
 
 CREATE TABLE companion_blob_repair_previews (
  txn_id TEXT PRIMARY KEY CHECK(length(txn_id)=32 AND txn_id NOT GLOB '*[^0-9a-f]*'),
- asset_id TEXT NOT NULL UNIQUE REFERENCES companion_assets(asset_id) ON DELETE CASCADE,
+ asset_id TEXT NOT NULL UNIQUE,
  podcast_id TEXT NOT NULL UNIQUE REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
  generation INTEGER NOT NULL CHECK(generation>=0), source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  expected_sha256 TEXT NOT NULL CHECK(length(expected_sha256)=64 AND expected_sha256 NOT GLOB '*[^0-9a-f]*'),
@@ -606,7 +619,8 @@ CREATE TABLE companion_blob_repair_previews (
  candidate BLOB NOT NULL CHECK(length(candidate)<=10485760),
  backup_manifest_sha256 TEXT NOT NULL CHECK(length(backup_manifest_sha256)=64 AND backup_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
  authority TEXT NOT NULL, token_sha256 TEXT NOT NULL CHECK(length(token_sha256)=64 AND token_sha256 NOT GLOB '*[^0-9a-f]*'),
- expires_at TEXT NOT NULL
+ expires_at TEXT NOT NULL,
+ FOREIGN KEY(podcast_id,asset_id) REFERENCES companion_assets(podcast_id,asset_id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE TABLE companion_blob_repair_history (
@@ -635,6 +649,7 @@ CREATE TABLE companion_file_repairs (
  authority TEXT NOT NULL, token_sha256 TEXT, expires_at TEXT,
  phase TEXT NOT NULL CHECK(phase IN ('receiving','preview','approved','cleanup','cancel_cleanup')),
  restored INTEGER NOT NULL DEFAULT 0 CHECK(restored IN (0,1)), held INTEGER NOT NULL DEFAULT 0 CHECK(held IN (0,1)),
+ FOREIGN KEY(podcast_id,asset_id) REFERENCES companion_assets(podcast_id,asset_id),
  CHECK((mode='missing-exact' AND old_mount IS NULL AND old_device IS NULL AND old_inode IS NULL AND old_sha256 IS NULL AND old_size IS NULL) OR (mode='damaged-exact' AND old_mount IS NOT NULL AND old_device IS NOT NULL AND old_inode IS NOT NULL AND old_sha256 IS NOT NULL AND old_size IS NOT NULL AND length(old_sha256)=64 AND old_sha256 NOT GLOB '*[^0-9a-f]*' AND old_size BETWEEN 0 AND 268435456 AND (old_sha256!=expected_sha256 OR old_size!=size))),
  CHECK((stage_inode IS NULL AND stage_mount IS NULL AND stage_device IS NULL) OR (stage_inode IS NOT NULL AND stage_mount IS NOT NULL AND stage_device IS NOT NULL)),
  CHECK(phase='receiving' OR (stage_inode IS NOT NULL AND token_sha256 IS NOT NULL AND length(token_sha256)=64 AND token_sha256 NOT GLOB '*[^0-9a-f]*' AND expires_at IS NOT NULL))
@@ -651,6 +666,8 @@ CREATE TABLE companion_file_repair_history (
  authority TEXT NOT NULL, repaired_at TEXT NOT NULL,
  CHECK((mode='missing-exact' AND observed_sha256 IS NULL AND observed_size IS NULL) OR (mode='damaged-exact' AND observed_sha256 IS NOT NULL AND observed_size IS NOT NULL AND length(observed_sha256)=64 AND observed_sha256 NOT GLOB '*[^0-9a-f]*' AND observed_size BETWEEN 0 AND 268435456 AND (observed_sha256!=expected_sha256 OR observed_size!=size)))
 ) STRICT;
+
+CREATE INDEX companion_asset_parent ON companion_assets(podcast_id,parent_id);
 
 CREATE INDEX companion_ready ON companion_assets(podcast_id,state,retry_at,generation,asset_id);
 
@@ -749,11 +766,12 @@ CREATE TABLE show_artwork_roles (
  role TEXT NOT NULL CHECK(role IN ('rss','itunes')),
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  role_key TEXT NOT NULL,
- declaration_id TEXT REFERENCES companion_declarations(declaration_id) ON DELETE CASCADE,
+ declaration_id TEXT,
  first_generation INTEGER NOT NULL CHECK(first_generation>=0),
  last_generation INTEGER NOT NULL CHECK(last_generation>=first_generation),
  CHECK(role_key=coalesce(declaration_id,'')),
- PRIMARY KEY(podcast_id,role,source_generation,role_key)
+ PRIMARY KEY(podcast_id,role,source_generation,role_key),
+ FOREIGN KEY(podcast_id,declaration_id) REFERENCES companion_declarations(podcast_id,declaration_id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE UNIQUE INDEX show_artwork_role_current ON show_artwork_roles(podcast_id,role,last_generation DESC);
