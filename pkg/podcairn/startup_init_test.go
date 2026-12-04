@@ -226,11 +226,15 @@ func TestStartupInitializationConcurrent(t *testing.T) {
 // provisioned native TLS material. Never bind a listener in this unit test.
 func startupTLSFixture(t *testing.T) (string, string) {
 	t.Helper()
+	now := time.Now()
+	return startupTLSFixtureAt(t, now.Add(-time.Hour), now.Add(time.Hour))
+}
+func startupTLSFixtureAt(t *testing.T, before, after time.Time) (string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	catMust(t, err)
-	now := time.Now()
-	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), DNSNames: []string{"podcairn.invalid"}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: before, NotAfter: after, DNSNames: []string{"podcairn.invalid"}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
 	catMust(t, err)
 	keyDER, err := x509.MarshalECPrivateKey(key)

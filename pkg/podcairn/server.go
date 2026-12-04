@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"embed"
 	"errors"
 	"fmt"
@@ -69,7 +70,12 @@ func managementTLSConfig(cfg Config) (*tls.Config, error) {
 		return nil, nil
 	}
 	pair, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
-	if err != nil {
+	if err != nil || len(pair.Certificate) == 0 {
+		return nil, errManagementConfig
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	now := time.Now()
+	if err != nil || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
 		return nil, errManagementConfig
 	}
 	return &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}, nil

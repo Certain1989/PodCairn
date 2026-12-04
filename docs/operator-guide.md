@@ -147,6 +147,8 @@ without any management listener.
 | `TRUSTED_PROXY_IP` | Exact trusted proxy IP; mutually exclusive with hostname |
 | `TRUSTED_PROXY_HOST` | Unique trusted private-network proxy hostname; mutually exclusive with IP |
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | Required for native TLS |
+| `DISK_RESERVE_BYTES` | Deployment-only; default and minimum 2147483648 (2 GiB) |
+| `DISK_RESERVE_PERCENT` | Deployment-only; default 5, integer 0–99 |
 | `POLL_INTERVAL` | `60m`, minimum `1m` |
 | `VERIFY_INTERVAL` | `off`; optional interval of at least `24h` |
 | `DOWNLOAD_WORKERS` | Legacy configuration field; accepted range 1–2, default 2. Does not change native scheduler concurrency. |
@@ -240,6 +242,82 @@ sessions remain usable until expiry. If access must be recovered, stop and
 restart with explicit Basic mode, a valid `AUTH_USER` and one supported
 password source, or use headless mode for offline maintenance. Do not edit the
 catalogue or disable TLS validation to regain access.
+
+### Stopped-writer administrator recovery
+
+Local control of the protected deployment and both bound archive roots is
+already administrator authority. There is no unauthenticated recovery HTTP
+route, extra user account, emergency token or database reset. Stop the writer,
+check the intended host mounts and use the existing service UID/GID and the
+same archive roots. Do not initialize, recreate, recursively change ownership
+of, or edit the archive database. Keep independent protected backups of the
+runtime environment, external password verifier, OIDC secret, TLS certificate
+and private key; a catalogue backup cannot recover omitted external credentials.
+
+For the Compose service named `podcairn`, the stopped-writer procedure is:
+
+```bash
+docker compose stop podcairn
+```
+
+Choose one recovery configuration. For a runtime Basic password, set a new
+protected deployment password and `MANAGEMENT_MODE=basic`, `AUTH_USER` and
+`AUTH_PASSWORD`; remove any conflicting hash-file override. For a file-backed
+password, remove `AUTH_PASSWORD` from the service environment entirely (not
+an empty value), and provision a separate protected directory temporarily
+mounted writable at `/run/podcairn-secrets` for the same non-root service UID.
+Create a new, unused verifier path; do not overwrite the old one:
+
+```bash
+read -rs password
+printf '%s\n' "$password" | docker compose run --rm --no-deps -T podcairn set-password /run/podcairn-secrets/recovery.hash
+unset password
+```
+
+Set `AUTH_HASH_FILE=/run/podcairn-secrets/recovery.hash`, restore the secret
+directory's read-only service mount, and retain the prior verifier safely if
+available. Both Basic modes require a valid HTTPS origin and either native
+TLS or an explicitly trusted TLS-terminating proxy. For native TLS, renew or
+replace the matching certificate and key outside the archive and set both
+`TLS_CERT_FILE` and `TLS_KEY_FILE`. Startup refuses missing, malformed,
+mismatched, expired or not-yet-valid leaf keypairs. The client must still
+verify hostname, certificate chain and trust; a running listener does not
+renew its own certificate. If TLS terminates at the proxy, correct its
+certificate there. To switch transport, explicitly clear both native TLS file
+references in proxy mode, or clear both proxy settings in native mode.
+Never disable certificate verification or trust arbitrary forwarded headers.
+
+When the provider or proxy is unavailable, an explicit Basic deployment
+configuration can recover management without contacting OIDC. Alternatively
+select `MANAGEMENT_MODE=headless`, remove any runtime `AUTH_PASSWORD`, and use
+protected local management with the writer stopped:
+
+```bash
+printf '%s\n' '{"action":"list"}' | docker compose run --rm --no-deps -T podcairn manage
+```
+
+Headless mode opens no listener (including RSS), and does not create an
+anonymous management gateway. Temporary environment overlays are sufficient
+for a recovery start. To replace the saved fallback intentionally, supply the
+**complete** valid deployment configuration (not merely the changed fields),
+then run the explicit protected command while the writer remains stopped:
+
+```bash
+docker compose run --rm --no-deps -T podcairn configure
+docker compose up -d --force-recreate podcairn
+```
+
+For a temporary override, omit the `configure` command and only recreate the
+service with the intended environment. Remove initialization flags. A second
+writer, missing required credential, ambiguous credential source or invalid
+listener configuration is refused. Recreating the service invalidates old
+management sessions; archive identity, stable episode paths and independent
+RSS grants are not reset by administrator or transport changes. The upstream
+subscription's credentials are separate: use the confirmed source rotation
+operation for the same archive, never delete and re-add to replace its
+locator. Private upstream locators must enter only through the protected
+management channel, not command arguments or logs. Rotating a distribution
+grant itself remains an explicit separate authorization change.
 
 The old `HTTP_TIMEOUT` setting is retired. Feed/cover/media deadlines are
 2m/1m/60m, respectively; DNS/connect and TLS 10s, header 15s, body idle 30s.

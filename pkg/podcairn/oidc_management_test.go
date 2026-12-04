@@ -530,6 +530,27 @@ func TestOIDCDeploymentConfigAndBackup(t *testing.T) {
 	}
 	catalogueCount(t, r.catalogue, "episodes", 1)
 	catMust(t, r.Close())
+	// Explicit Basic recovery must also work during provider outage, without
+	// persisting the temporary credential or relaxing the management gate.
+	recovery.ManagementMode = "basic"
+	recovery.AuthUser = "test"
+	recovery.AuthHashFile = filepath.Join(t.TempDir(), "recovery.hash")
+	catMust(t, SetPasswordFile(recovery.AuthHashFile, strings.NewReader(envPasswordReplacement)))
+	recovery.deploymentOverrides = map[string]bool{"MANAGEMENT_MODE": true, "AUTH_USER": true, "AUTH_HASH_FILE": true}
+	r, saved, e = openStartupArchive(ctx, recovery, false, false)
+	catMust(t, e)
+	if r.id != id || saved.ManagementMode != "basic" {
+		t.Fatal("Basic recovery changed binding")
+	}
+	catalogueCount(t, r.catalogue, "episodes", 1)
+	expectEnvironmentBasic(t, saved, envPasswordReplacement, 200)
+	expectEnvironmentBasic(t, saved, "", 401)
+	catMust(t, r.Close())
+	settings, e := os.ReadFile(filepath.Join(cfg.ConfigDir, archiveConfigName))
+	catMust(t, e)
+	if !bytes.Equal(settings, data) {
+		t.Fatal("temporary Basic recovery persisted settings")
+	}
 	if f.requests.Load() != before {
 		t.Fatal("offline startup/backup contacted provider")
 	}

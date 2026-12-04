@@ -178,6 +178,9 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 		cancel()
 		select {
 		case <-stopped:
+			if app.activity.schedulerStatus(time.Now(), nil).State != "stopped" {
+				t.Error("coordinator stop not observed")
+			}
 		case <-time.After(10 * time.Second):
 			t.Fatal("scheduler did not stop")
 		}
@@ -209,6 +212,11 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 		return ""
 	}
 	seen := map[string]bool{waitFeed(0): true}
+	// Actual blocked transport, observed at current and simulated future
+	// times: no test sleep of the production stall threshold is necessary.
+	if app.activity.schedulerStatus(time.Now(), nil).State != "busy" || app.activity.schedulerStatus(time.Now().Add(2*schedulerBusyWindow), nil).State != "stalled" {
+		t.Fatal("blocked coordinator progress not distinguished")
+	}
 	// The startup deletion pass was deliberately busy. Only continuation
 	// scheduling can finish it after the first feed is released.
 	unlock()

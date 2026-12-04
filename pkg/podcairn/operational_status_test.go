@@ -182,3 +182,32 @@ func TestOperationalStatusQueryPlan(t *testing.T) {
 		return rows.Err()
 	}))
 }
+
+func TestOperationalSchedulerIdleAndStop(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	app := &App{Roots: r, Heartbeat: NewPollHeartbeat()}
+	s := newScheduler(ctx, app)
+	app.scheduler = s
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); s.runNative(time.Minute, time.Minute) }()
+	defer func() {
+		cancel()
+		select {
+		case <-stopped:
+			if app.activity.schedulerStatus(time.Now(), nil).State != "stopped" {
+				t.Error("idle coordinator did not report shutdown")
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("idle coordinator did not stop")
+		}
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if app.activity.schedulerStatus(time.Now(), nil).State == "idle" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("empty archive coordinator did not become idle")
+}
