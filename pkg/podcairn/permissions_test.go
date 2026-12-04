@@ -133,3 +133,73 @@ func TestPrivatePermissionArchiveAdmission(t *testing.T) {
 	}
 	catalogueCount(t, r.catalogue, "episodes", 1)
 }
+
+// Actual retained companion bytes stay private through backup and repair. An
+// externally introduced ACL is not silently discarded by the backup format.
+func TestPrivateCompanionPermissionLifecycle(t *testing.T) {
+	ctx := context.Background()
+	cfg, backup, asset, original := companionRepairFixtureBody(t, []byte("Small synthetic transcript."))
+	name := companionRepairPath(cfg, asset)
+	f, e := os.Open(name)
+	catMust(t, e)
+	defer f.Close()
+	if !privateRegular(f) {
+		t.Fatal("companion was not published privately")
+	}
+	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	status := func(want string) {
+		t.Helper()
+		got, _, e := verifyCompanion(ctx, r, testPodcastID, asset, verificationPassBytes)
+		catMust(t, e)
+		if got != want {
+			t.Fatal(got, want)
+		}
+	}
+	status("verified")
+	catMust(t, unix.Fchmod(int(f.Fd()), 0640))
+	status("unreadable")
+	catMust(t, unix.Fchmod(int(f.Fd()), privateFileMode))
+	status("verified")
+	catMust(t, unix.Fsetxattr(int(f.Fd()), "system.posix_acl_access", maskedPrivateACL(6), 0))
+	status("unreadable")
+	catMust(t, r.Close())
+	invalidBackup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	if e = backupArchive(ctx, cfg, invalidBackup, false); e == nil {
+		t.Fatal("backup silently discarded a retained ACL")
+	}
+	catMust(t, unix.Fremovexattr(int(f.Fd()), "system.posix_acl_access"))
+	repairBytes(t, name, original)
+	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	status("verified")
+	catMust(t, r.Close())
+	backupName := filepath.Join(backup, "media", archivePrivate, protectedFolder(testPodcastID), companionFilename(asset))
+	b, e := os.Open(backupName)
+	catMust(t, e)
+	defer b.Close()
+	if !privateRegular(b) {
+		t.Fatal("backup companion lost private permissions")
+	}
+	catMust(t, unix.Fsetxattr(int(b.Fd()), "system.posix_acl_access", maskedPrivateACL(6), 0))
+	target := emptyRestoreTargets(t, cfg)
+	if e = restoreArchiveMode(ctx, target, backup, false, false); e == nil {
+		t.Fatal("restore silently discarded a backup ACL")
+	}
+	for _, path := range []string{target.ConfigDir, target.MediaDir} {
+		entries, e := os.ReadDir(path)
+		catMust(t, e)
+		if len(entries) != 0 {
+			t.Fatal("unsafe backup wrote restore destination")
+		}
+	}
+	catMust(t, unix.Fremovexattr(int(b.Fd()), "system.posix_acl_access"))
+	catMust(t, restoreArchiveMode(ctx, target, backup, false, false))
+	restored, e := os.Open(companionRepairPath(target, asset))
+	catMust(t, e)
+	defer restored.Close()
+	if !privateRegular(restored) {
+		t.Fatal("restore lost private permissions")
+	}
+	repairBytes(t, companionRepairPath(target, asset), original)
+}

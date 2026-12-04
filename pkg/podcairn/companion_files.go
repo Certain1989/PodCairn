@@ -178,7 +178,7 @@ func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset,
 	st, se := stage.Stat()
 	fs, fe := f.file.Stat()
 	identity := f.id
-	valid := se == nil && fe == nil && os.SameFile(st, fs) && f.links == 1 && f.mode == 0600
+	valid := se == nil && fe == nil && os.SameFile(st, fs) && f.links == 1 && privateRegular(f.file)
 	f.close()
 	if !valid {
 		return errAcquisitionHeld
@@ -204,12 +204,12 @@ func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset,
 		stage.Close()
 		return errBodyRead
 	}
-	if stage.Chmod(0640) != nil || stage.Sync() != nil || stage.Close() != nil || r.staging.Sync() != nil {
+	if !privateRegular(stage) || stage.Sync() != nil || stage.Close() != nil || r.staging.Sync() != nil {
 		return errAcquisitionHeld
 	}
 	hash := fmt.Sprintf("%x", h.Sum(nil))
 	f, e = inspectIntentFile(r.staging, stageName)
-	if e != nil || !f.matches(identity) || f.links != 1 || f.mode != 0640 || f.size != n {
+	if e != nil || !f.matches(identity) || f.links != 1 || !privateRegular(f.file) || f.size != n {
 		f.close()
 		return errAcquisitionHeld
 	}
@@ -275,7 +275,7 @@ func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset,
 }
 
 func exactCompanionFile(ctx context.Context, f *intentFile, size int64, hash string) bool {
-	if f == nil || f.links != 1 || f.mode != 0640 || f.size != size {
+	if f == nil || f.links != 1 || !privateRegular(f.file) || f.size != size {
 		return false
 	}
 	h, e := digestIntentFileBounded(ctx, f, maxLargeCompanionBytes)
@@ -309,7 +309,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	defer stage.close()
 	cancel := func() error {
 		if stage != nil {
-			if !stage.matches(v.stageID) || stage.links != 1 || (stage.mode != 0600 && stage.mode != 0640) || stage.size > maxLargeCompanionBytes+1 {
+			if !stage.matches(v.stageID) || stage.links != 1 || !privateRegular(stage.file) || stage.size > maxLargeCompanionBytes+1 {
 				return errAcquisitionHeld
 			}
 			if v.phase == "duplicate_cleanup" && !exactCompanionFile(ctx, stage, v.size, v.hash) {
@@ -597,7 +597,7 @@ func verifyCompanionFile(ctx context.Context, r *archiveRoots, v companionFileCl
 			status = "missing"
 		} else if e == nil {
 			defer f.close()
-			if f.links == 1 && f.mode == 0640 && f.size >= 0 && f.size <= maxLargeCompanionBytes {
+			if f.links == 1 && privateRegular(f.file) && f.size >= 0 && f.size <= maxLargeCompanionBytes {
 				if f.size > remaining {
 					return "", 0, errVerificationDeferred
 				}
@@ -650,7 +650,7 @@ func verifyCompanionInventory(ctx context.Context, c *catalogue, inv treeInvento
 				}
 				continue
 			}
-			if !exists || entry.Kind != "file" || entry.Size != v.size || entry.SHA256 != v.hash || entry.Mode != 0640 || entry.Links != 1 {
+			if !exists || entry.Kind != "file" || entry.Size != v.size || entry.SHA256 != v.hash || entry.Mode != privateFileMode || entry.UID != uint32(os.Geteuid()) || entry.GID != uint32(os.Getegid()) || entry.Links != 1 {
 				// A verified in-flight exact repair may still have the original
 				// damaged inode (or an absent final name). Preserve this state
 				// losslessly in backup; never change the expected baseline.

@@ -72,7 +72,7 @@ func hashInventoryFile(ctx context.Context, d *os.File, name string, before unix
 	}
 	defer f.Close()
 	var a, b unix.Stat_t
-	if unix.Fstat(int(f.Fd()), &a) != nil || !statStable(before, a) {
+	if unix.Fstat(int(f.Fd()), &a) != nil || !statStable(before, a) || !noExtendedACL(int(f.Fd()), false) {
 		return "", errAcquisitionHeld
 	}
 	h := sha256.New()
@@ -149,7 +149,7 @@ func inventoryTree(ctx context.Context, root *os.File) (out treeInventory, resul
 		}
 		defer fresh.Close()
 		var before, after unix.Stat_t
-		if unix.Fstat(int(fresh.Fd()), &before) != nil {
+		if unix.Fstat(int(fresh.Fd()), &before) != nil || !noExtendedACL(int(fresh.Fd()), true) {
 			return errUnsafePath
 		}
 		for {

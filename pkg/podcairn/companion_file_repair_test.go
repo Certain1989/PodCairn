@@ -88,7 +88,7 @@ func testCompanionFileRepairNative(t *testing.T, body []byte) {
 	}
 	catMust(t, r.Close())
 	// A byte-equal foreign destination is not the prepared inode.
-	catMust(t, os.WriteFile(path, original, 0640))
+	catMust(t, os.WriteFile(path, original, privateFileMode))
 	before, e := os.Stat(path)
 	catMust(t, e)
 	if _, e = command("companion-repair-confirm"); e == nil {
@@ -189,7 +189,7 @@ func TestCompanionFileRepairInterruption(t *testing.T) {
 			if tc.mode == "missing-exact" {
 				catMust(t, os.Remove(path))
 			} else {
-				catMust(t, os.WriteFile(path, damaged, 0640))
+				catMust(t, os.WriteFile(path, damaged, privateFileMode))
 			}
 			r, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
 			catMust(t, e)
@@ -282,7 +282,7 @@ func TestCompanionFileRepairCopiedJournalHeld(t *testing.T) {
 	t.Setenv("REPAIR_BACKUP_DIR", backup)
 	path := companionRepairPath(cfg, asset)
 	damaged := []byte("Damaged synthetic transcript")
-	catMust(t, os.WriteFile(path, damaged, 0640))
+	catMust(t, os.WriteFile(path, damaged, privateFileMode))
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
 	req := localRequest{Action: "companion-repair-plan", Companion: asset, RepairMode: "damaged-exact"}

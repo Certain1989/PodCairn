@@ -188,7 +188,7 @@ func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast
 	}
 	defer d.Close()
 	f, e := inspectIntentFile(d, companionFilename(id))
-	if e != nil || f == nil || f.links != 1 || f.mode != 0640 || f.size != size || size > maxLargeCompanionBytes {
+	if e != nil || f == nil || f.links != 1 || !privateRegular(f.file) || f.size != size || size > maxLargeCompanionBytes {
 		f.close()
 		return v, errAcquisitionHeld
 	}

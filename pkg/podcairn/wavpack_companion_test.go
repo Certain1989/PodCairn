@@ -152,7 +152,7 @@ func TestWavPackCorrectionNative(t *testing.T) {
 	r, e = acquireArchiveRoots(ctx, config, media, false)
 	catMust(t, e)
 	unmatched(0)
-	catMust(t, os.WriteFile(testCompanionPath(t, r, asset), []byte("synthetic damage"), 0640))
+	catMust(t, os.WriteFile(testCompanionPath(t, r, asset), []byte("synthetic damage"), privateFileMode))
 	req := localRequest{Archive: publicID(testPodcastID), Companion: asset, RepairMode: "damaged-exact", Action: "companion-repair-preview"}
 	repair := func(req localRequest) (companionRepairReport, error) {
 		return runLocalCompanionRepair(ctx, r, testPodcastID, req)

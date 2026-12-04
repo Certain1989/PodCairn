@@ -242,7 +242,7 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 	// The old baseline remains usable even if a newer version is damaged.
-	catMust(t, os.WriteFile(testCompanionPath(t, r, second), []byte("damaged"), 0640))
+	catMust(t, os.WriteFile(testCompanionPath(t, r, second), []byte("damaged"), privateFileMode))
 	st, _, e := verifyCompanion(ctx, r, testPodcastID, second, maxCompanionBytes)
 	catMust(t, e)
 	if st != "mismatch" {

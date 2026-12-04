@@ -88,7 +88,7 @@ func (p *cloneProof) file(ctx context.Context, d *os.File, path, name string) (*
 		p.record(path, intentIdentity{}, intentIdentity{}, "")
 		return nil, intentIdentity{}, nil
 	}
-	if e.Kind != "file" || e.Alias != "" || e.Links != 1 || f == nil || f.links != 1 || f.size != e.Size || uint32(f.mode) != e.Mode || (e.Mode != 0600 && e.Mode != 0640) || f.size < 0 || f.size > maxLargeCompanionBytes+1 {
+	if e.Kind != "file" || e.Alias != "" || e.Links != 1 || f == nil || f.links != 1 || f.size != e.Size || uint32(f.mode) != e.Mode || e.Mode != privateFileMode || !privateRegular(f.file) || f.size < 0 || f.size > maxLargeCompanionBytes+1 {
 		return nil, intentIdentity{}, errRepairHeld
 	}
 	var st unix.Stat_t
@@ -103,7 +103,7 @@ func (p *cloneProof) file(ctx context.Context, d *os.File, path, name string) (*
 	return e, f.id, nil
 }
 func cloneExact(e *inventoryEntry, size int64, hash string) bool {
-	return e != nil && e.Mode == 0640 && e.Size == size && e.SHA256 == hash
+	return e != nil && e.Mode == privateFileMode && e.UID == uint32(os.Geteuid()) && e.GID == uint32(os.Getegid()) && e.Size == size && e.SHA256 == hash
 }
 func (p *cloneProof) owns(e *inventoryEntry, id intentIdentity) bool {
 	return e != nil && id.inode != "" && p.originalID(e) == id
@@ -420,7 +420,7 @@ func verifyCompanionRepairBackup(ctx context.Context, q catalogueQuery, inv tree
 		return false
 	}
 	if exists {
-		if !proof.owns(&stage, v.stage) || stage.Kind != "file" || stage.Alias != "" || stage.Links != 1 || stage.Size < 0 || stage.Size > v.size || stage.Mode != 0600 && stage.Mode != 0640 {
+		if !proof.owns(&stage, v.stage) || stage.Kind != "file" || stage.Alias != "" || stage.Links != 1 || stage.Size < 0 || stage.Size > v.size || stage.Mode != privateFileMode || stage.UID != uint32(os.Geteuid()) || stage.GID != uint32(os.Getegid()) {
 			return false
 		}
 		if v.phase != "receiving" && !cloneExact(&stage, v.size, v.hash) {

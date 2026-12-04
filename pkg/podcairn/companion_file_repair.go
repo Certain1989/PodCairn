@@ -74,7 +74,7 @@ func observeCompanionRepairFile(ctx context.Context, d *os.File, name string) (*
 		return f, "", e
 	}
 	fail := func() (*intentFile, string, error) { f.close(); return nil, "", errRepairHeld }
-	if f.links != 1 || f.mode != 0640 || f.size < 0 || f.size > maxLargeCompanionBytes {
+	if f.links != 1 || !privateRegular(f.file) || f.size < 0 || f.size > maxLargeCompanionBytes {
 		return fail()
 	}
 	var before, after unix.Stat_t
@@ -189,7 +189,7 @@ func previewCompanionFileRepair(ctx context.Context, r *archiveRoots, v companio
 	a, ea := stage.Stat()
 	b, eb := f.file.Stat()
 	v.stage = f.id
-	valid := ea == nil && eb == nil && os.SameFile(a, b) && f.mode == 0600 && f.links == 1
+	valid := ea == nil && eb == nil && os.SameFile(a, b) && privateRegular(f.file) && f.links == 1
 	f.close()
 	if !valid {
 		return report, errRepairHeld
@@ -206,7 +206,7 @@ func previewCompanionFileRepair(ctx context.Context, r *archiveRoots, v companio
 	if e != nil || h != v.hash {
 		return report, errRepairHeld
 	}
-	if stage.Chmod(0640) != nil || stage.Sync() != nil || stage.Close() != nil || r.staging.Sync() != nil {
+	if !privateRegular(stage) || stage.Sync() != nil || stage.Close() != nil || r.staging.Sync() != nil {
 		return report, errRepairHeld
 	}
 	v.expires = sql.NullInt64{Int64: time.Now().Add(repairPreviewLifetime).UnixMilli(), Valid: true}
@@ -309,11 +309,11 @@ func cancelCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 		return holdCompanionRepair(ctx, r, v)
 	}
 	if f != nil {
-		if !f.matches(v.stage) || f.links != 1 || f.size < 0 || f.size > v.size || f.mode != 0600 && f.mode != 0640 {
+		if !f.matches(v.stage) || f.links != 1 || f.size < 0 || f.size > v.size || !privateRegular(f.file) {
 			return holdCompanionRepair(ctx, r, v)
 		}
 		h, e := digestIntentFileBounded(ctx, f, maxLargeCompanionBytes)
-		if e != nil || v.phase != "receiving" && (h != v.hash || f.size != v.size || f.mode != 0640) {
+		if e != nil || v.phase != "receiving" && (h != v.hash || f.size != v.size) {
 			return holdCompanionRepair(ctx, r, v)
 		}
 		if v.phase == "preview" {
@@ -328,7 +328,7 @@ func cancelCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 		// private inode can be unlinked; no final path is involved.
 		check, e := inspectIntentFile(r.staging, name)
 		defer check.close()
-		if e != nil || !check.matches(v.stage) || check.links != 1 || check.mode != f.mode || check.size != f.size {
+		if e != nil || !check.matches(v.stage) || check.links != 1 || !privateRegular(check.file) || check.size != f.size {
 			return holdCompanionRepair(ctx, r, v)
 		}
 		if actual, e := digestIntentFileBounded(ctx, check, maxLargeCompanionBytes); e != nil || actual != h {
@@ -522,6 +522,13 @@ func runLocalCompanionFileRepair(ctx context.Context, r *archiveRoots, podcast s
 			return report, e
 		}
 		defer bd.Close()
+		source, e := inspectIntentFile(bd, companionFilename(v.id))
+		if e != nil || source == nil || !privateRegular(source.file) {
+			source.close()
+			report.Status = "exact-backup-unavailable"
+			return report, errRepairHeld
+		}
+		source.close()
 		v.manifest = manifest
 		if req.Action == "companion-repair-plan" {
 			h, e := hashInventoryFile(ctx, bd, companionFilename(v.id), bs, nil)

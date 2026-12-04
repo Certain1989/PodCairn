@@ -166,6 +166,18 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	if denied, _, _ := fetchURLResource(t, g, route, nil); denied != 401 {
 		t.Fatal("unauthenticated large transcript", denied)
 	}
+	// Permission changes also invalidate cached disclosure evidence, without
+	// requiring any change to the original bytes.
+	catMust(t, os.Chmod(name, 0640))
+	assertFeed(false)
+	if denied, _, _ := g.exchange(t, "GET", route, cred, nil, nil); denied != 404 {
+		t.Fatal("companion with unsafe permissions served", denied)
+	}
+	if denied, _, _ := fetchURLResource(t, g, urlRoute, nil); denied != 404 {
+		t.Fatal("companion with unsafe permissions served via URL", denied)
+	}
+	catMust(t, os.Chmod(name, privateFileMode))
+	assertFeed(true)
 	// A mutation invalidates both cached feed qualification and direct serving
 	// before a scheduled verification has recorded damage.
 	f, e := os.OpenFile(name, os.O_WRONLY, 0)
@@ -186,7 +198,7 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	if code, _, _ := fetchURLResource(t, g, urlRoute, nil); code != 404 {
 		t.Fatal("damaged asset served via private URL", code)
 	}
-	catMust(t, os.WriteFile(name, original, 0640))
+	catMust(t, os.WriteFile(name, original, privateFileMode))
 	st, _, e = verifyCompanion(ctx, r, testPodcastID, id, verificationPassBytes)
 	catMust(t, e)
 	if st != "verified" {
@@ -353,7 +365,7 @@ func testCompanionFileNoClobber(t *testing.T, original []byte) {
 	catMust(t, e)
 	path := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), companionFilename(v.asset))
 	// Same bytes alone do not authorize adopting an unknown destination.
-	catMust(t, os.WriteFile(path, original, 0640))
+	catMust(t, os.WriteFile(path, original, privateFileMode))
 	before, e := os.Stat(path)
 	catMust(t, e)
 	if e = finishCompanionFile(ctx, r, testPodcastID, nil); e == nil {
@@ -392,7 +404,7 @@ func testCompanionFileNoClobber(t *testing.T, original []byte) {
 		t.Fatal("last copy discarded")
 	}
 	repairBytes(t, filepath.Join(media, archivePrivate, archiveStaging, v.stage), original)
-	catMust(t, os.WriteFile(path, original, 0640))
+	catMust(t, os.WriteFile(path, original, privateFileMode))
 	catMust(t, finishCompanionFile(ctx, r, testPodcastID, nil))
 	catalogueCount(t, r.catalogue, "companion_file_intents", 0)
 }

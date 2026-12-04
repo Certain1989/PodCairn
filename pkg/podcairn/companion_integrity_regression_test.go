@@ -260,7 +260,7 @@ func TestRSSCachedCompanionBodyIntegrity(t *testing.T) {
 				t.Fatal("asset positive control", code)
 			}
 			change := func(b []byte) {
-				catMust(t, os.WriteFile(testCompanionPath(t, r, id), b, 0640))
+				catMust(t, os.WriteFile(testCompanionPath(t, r, id), b, privateFileMode))
 			}
 			change(bytes.Repeat([]byte{'x'}, len(original)))
 			if bytes.Contains(feed(), []byte(route)) {

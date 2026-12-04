@@ -29,6 +29,17 @@ type deletionFile struct {
 	identity                        intentIdentity
 	protected                       bool
 }
+
+// A protected claim without an episode is a catalogue-owned companion.
+// Protected audio and published media retain their existing policy until
+// the complete media permission profile is applied.
+func (f deletionFile) validPermissions(v *intentFile) bool {
+	if f.protected && f.episode == "" {
+		return privateRegular(v.file)
+	}
+	return v.mode == 0640
+}
+
 type deletionPlan struct {
 	id, folder, phase, held           string
 	generation                        uint64
@@ -500,7 +511,7 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 		}
 		if e = scope.each(ctx, false, func(f deletionFile) error {
 			v, e := inspectIntentFile(d, f.name)
-			if e != nil || v == nil || v.links != 1 || v.size != f.size || v.mode != 0640 {
+			if e != nil || v == nil || v.links != 1 || v.size != f.size || !f.validPermissions(v) {
 				v.close()
 				return errAcquisitionHeld
 			}
@@ -600,7 +611,7 @@ func prepareDeletion(ctx context.Context, d *os.File, f deletionFile) (preparedD
 		}
 		return p, nil
 	}
-	if !v.matches(f.identity) || v.links != 1 || v.size != f.size || v.mode != 0640 || unix.Fstat(int(v.file.Fd()), &p.stat) != nil {
+	if !v.matches(f.identity) || v.links != 1 || v.size != f.size || !f.validPermissions(v) || unix.Fstat(int(v.file.Fd()), &p.stat) != nil {
 		v.close()
 		return p, errAcquisitionHeld
 	}
@@ -932,7 +943,7 @@ func proveDeletionScope(ctx context.Context, r *archiveRoots, p deletionPlan, al
 				v.close()
 				return e
 			}
-			valid := v == nil && f.phase != "pending" || v != nil && f.phase != "removed" && v.matches(f.identity) && v.links == 1 && v.size == f.size && v.mode == 0640
+			valid := v == nil && f.phase != "pending" || v != nil && f.phase != "removed" && v.matches(f.identity) && v.links == 1 && v.size == f.size && f.validPermissions(v)
 			if valid && v != nil && (allDigests || !checkedDigest) {
 				hash, he := digestIntentFile(ctx, v)
 				valid = he == nil && hash == f.hash
