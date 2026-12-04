@@ -383,6 +383,7 @@ DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
         "TestCollisionScansBeyondHistoricalDirectoryLimit", "TestRSSCurrentCompanionPages",
         "TestArchiveInventoryBeyondHistoricalLimits", "TestDeletionBeyondHistoricalDirectoryLimit"}
 SEPARATE = {
+    "TestMediaReaderQualification": "requires disposable distinct-UID reader qualification",
     "TestCompanionActualFilesystemRepair": "requires an isolated ext4 or XFS test mount",
     "TestRSSLargeAggregateProofProgress": "opt-in 24 long episode stress",
     "TestRSSLargeEpisodeHistory": "enable large physical-file history stress explicitly",
