@@ -155,6 +155,58 @@ without any management listener.
 | `DOWNLOAD_WORKERS` | Legacy configuration field; accepted range 1–2, default 2. Does not change native scheduler concurrency. |
 | `LOG_FORMAT` | `text` or `json` |
 
+### Optional public directory lookup
+
+Direct RSS URL and OPML subscription remain available independently of every
+external directory. Directory lookup is disabled by default and is available
+only in authenticated browser management. Enable either or both providers:
+
+| Deployment variable | Meaning |
+|---|---|
+| `DIRECTORY_APPLE` | `true` enables Apple Podcasts iTunes Search; default off; no key |
+| `DIRECTORY_PODCAST_INDEX_KEY_FILE` | Absolute private file containing your Podcast Index API key |
+| `DIRECTORY_PODCAST_INDEX_SECRET_FILE` | Absolute private file containing your Podcast Index API secret |
+
+Supply both Podcast Index files, one credential per file, readable by the
+service identity with no group/other access. Use separately provisioned
+read-only mounts outside `/config`, `/media` and `/backup`. Do not put keys in
+Compose YAML, archives, snapshots, repository files or browser scripts. Invalid
+optional configuration disables the affected provider, with a fixed warning;
+it does not prevent archive startup, acquisition, restoration or RSS delivery.
+
+Use Add → Find a public podcast feed, choose a provider (or all enabled), and
+enter a **public show or publisher name**. For Apple, choose the two-letter
+storefront country (default US). Submitted search terms and the server's IP
+address go to the selected external services. Do not paste private subscription
+URLs, tokens or other secrets into a search. Podcast Index's current published
+terms state that API logs are retained for 90 days. PodCairn does not send the
+local catalogue, existing subscription information or grant credentials to a
+directory; it keeps no query history, directory mirror or remote artwork.
+
+Results identify their provider and whether an original public RSS locator was
+returned. Text is escaped and known private locator/credential components are
+filtered. A matching existing source URL is marked already subscribed; similar
+names are not merged. Provider results are untrusted hints, not feed authority.
+Select **Preview original RSS** to fetch and validate only the chosen feed
+using the normal checked HTTPS/RSS path, then explicitly **Confirm subscription**
+to queue the usual subscription job. It validates again at acquisition. Short-lived
+session-bound selection tokens expire after five minutes. No result or preview
+alone subscribes, acquires or changes archive state. Use direct RSS for private
+feeds or feeds not returned as usable public HTTPS locators.
+
+The adapters use fixed [Apple iTunes Search](https://performance-partners.apple.com/search-api)
+and [Podcast Index Search](https://podcastindex-org.github.io/docs-api/) endpoints,
+no redirects, no public proxy, no crawling, and no retry loop. At most 25 results
+per enabled provider, 512 KiB per response, seven seconds per search or preview,
+one concurrent lookup and at most one request per provider per six seconds.
+Temporary provider failure or rate admission is shown separately; a bounded
+provider Retry-After deadline also defers later explicit requests. No directory
+promotional images, previews or streaming media are used. Follow Apple's
+published API terms and the [current Podcast Index terms](https://github.com/Podcastindex-org/terms-of-service)
+when enabling these services; register your own Podcast Index credentials.
+Search results are attributed to the respective provider, not an endorsement.
+No external directory is required to maintain existing archives.
+
 ### Native OpenID Connect (OIDC)
 
 Select `MANAGEMENT_MODE=oidc` to authenticate the single administrative

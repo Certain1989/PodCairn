@@ -111,7 +111,9 @@ configuration are covered in the [operator guide](docs/operator-guide.md).
 Open the configured HTTPS origin, choose Add, and paste an RSS URL or import
 OPML. Premium URLs can include path/query credentials. The optional conservative
 metadata setting is intended for feeds whose titles might contain unusual
-credentials; normal feeds do not need it.
+credentials; normal feeds do not need it. Optional [public directory lookup](docs/operator-guide.md#optional-public-directory-lookup)
+can find an original RSS feed for explicit subscription confirmation. It is
+disabled by default and never required to maintain existing archives.
 
 For headless management, stop the writer and use the same configuration and
 media mounts with `podcairn manage` over protected stdin. See the operator guide

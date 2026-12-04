@@ -25,6 +25,7 @@ type App struct {
 	Heartbeat       *PollHeartbeat
 	scheduler       *legacyScheduler
 	backup          *snapshotScheduler
+	directory       *directoryLookup
 	coverSlots      chan struct{}
 	pageBusy        atomic.Bool
 	filterPreviews  filterPreviewStore
@@ -87,9 +88,13 @@ type AcceptedData struct {
 	Cancellable      bool
 }
 type AddData struct {
-	CSRF, Error, Success string
-	Jobs                 []string
-	Cancellable          bool
+	DirectoryProviders, DirectoryUnavailable []string
+	DirectorySearched                        bool
+	DirectoryResults                         []directoryChoiceView
+	DirectoryPreview                         *directoryPreviewView
+	CSRF, Error, Success                     string
+	Jobs                                     []string
+	Cancellable                              bool
 }
 
 // Management routes use the persisted opaque subscription identity, not a
@@ -185,7 +190,7 @@ func publicMeta(m PodcastMeta) PodcastMeta {
 }
 
 func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {
-	app.render(w, r, "add.html", AddData{CSRF: csrfToken(r)})
+	app.render(w, r, "add.html", app.directoryAddData(r))
 }
 func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob) {
 	if !app.requireBoundManagement(w) {
@@ -223,7 +228,10 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob
 		app.renderStatus(w, r, http.StatusAccepted, "accepted.html", AcceptedData{CSRF: csrfToken(r), Back: back, Kind: kind, Jobs: ids, Cancellable: jobs[0].kind == "verify"})
 		return
 	}
-	app.renderStatus(w, r, http.StatusAccepted, "add.html", AddData{CSRF: csrfToken(r), Success: "Jobs accepted; results are not yet known.", Jobs: ids})
+	data := app.directoryAddData(r)
+	data.Success = "Jobs accepted; results are not yet known."
+	data.Jobs = ids
+	app.renderStatus(w, r, http.StatusAccepted, "add.html", data)
 }
 func field(r *http.Request, key string) string {
 	v := r.PostForm[key]

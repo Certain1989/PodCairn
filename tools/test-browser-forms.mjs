@@ -226,6 +226,26 @@ try {
     }
     assert(await evaluate(`document.querySelector('#backup-result')?.textContent.trim()==='success'`),'manual backup completion not observed');
     console.log('Real browser: backup policy, zero retention, manual publication, responsive forms and no-script operation passed.');
+  } else if (mode === 'directory') {
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    await navigate('/add', 'Add Podcast');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) { await viewport(width); await typography(`directory ${scheme} ${width}`); }
+    }
+    await settle();
+    await evaluate(`document.querySelector('#directory-query').value='Field Notes'; document.querySelector('#directory-country').value='DE'; document.querySelector('form[action="/add/search"]').requestSubmit(); true`);
+    await waitFor(`location.pathname==='/add/search' && document.readyState==='complete' && document.body.innerText.includes('Directory fixture title') && !!document.querySelector('form[action="/add/preview"]')`, 'directory search result');
+    assert(await evaluate(`!document.documentElement.outerHTML.includes('https://publisher.example/rss')`),'raw directory locator exposed');
+    await typography('directory results mobile');
+    await settle();
+    await evaluate(`document.querySelector('form[action="/add/preview"]').requestSubmit(); true`);
+    await waitFor(`location.pathname==='/add/preview' && document.readyState==='complete' && document.body.innerText.includes('Original publisher title') && !!document.querySelector('form[action="/add/confirm"]')`, 'independent original feed preview');
+    await typography('directory preview mobile');
+    await settle();
+    await evaluate(`document.querySelector('form[action="/add/confirm"]').requestSubmit(); true`);
+    await waitFor(`location.pathname==='/add/confirm' && document.readyState==='complete' && document.body.innerText.includes('Jobs accepted; results are not yet known.')`, 'explicit subscription confirmation');
+    console.log('Real browser: directory results, independent feed preview, confirmation, responsive forms and no-script operation passed.');
   } else if (mode === 'rss') {
     const dist = detail + '/distribution';
     const click = async (selector, condition, label) => {

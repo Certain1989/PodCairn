@@ -312,3 +312,49 @@ func TestRealBrowserOIDC(t *testing.T) {
 		t.Fatal("browser logout did not revoke session")
 	}
 }
+
+// Public directory fixtures are injected server-side; the actual browser never
+// contacts a directory or fetches a remote directory image.
+func TestRealBrowserDirectory(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	var app *App
+	var directoryCalls, feedCalls atomic.Int32
+	g := newRSSNativeTLSConfigured(t, r, func(_ *httptest.Server, a *App) {
+		app = a
+		a.scheduler = newScheduler(ctx, a)
+		a.directory = newDirectoryLookup(Config{DirectoryApple: "true"})
+		a.directory.client.Transport = directoryTestTransport(func(req *http.Request) (*http.Response, error) {
+			directoryCalls.Add(1)
+			if req.URL.Host != "itunes.apple.com" || req.URL.Query().Get("term") != "Field Notes" || req.URL.Query().Get("country") != "DE" {
+				t.Error("unexpected directory request")
+			}
+			return directoryTestResponse(req, 200, `{"results":[{"kind":"podcast","trackName":"Directory fixture title","feedUrl":"https://publisher.example/rss","artworkUrl100":"https://publisher.example/image.png"}]}`), nil
+		})
+		a.Client = fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+			feedCalls.Add(1)
+			if req.URL.String() != "https://publisher.example/rss" {
+				t.Error("unexpected preview request")
+			}
+			return syntheticResponse(req, []byte(`<rss><channel><title>Original publisher title</title><item><guid>new-guid</guid><title>Episode</title><enclosure url="https://publisher.example/audio.mp3" type="audio/mpeg"/></item></channel></rss>`), "application/rss+xml"), nil
+		})
+	})
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	timeout, stop := context.WithTimeout(ctx, 45*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "directory")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	if directoryCalls.Load() != 1 || feedCalls.Load() != 1 || len(app.scheduler.queue) != 1 || app.scheduler.queue[0].locator != "https://publisher.example/rss" {
+		t.Fatal("wrong browser directory/preview/confirmation work")
+	}
+	catalogueCount(t, r.catalogue, "podcasts", 1)
+}

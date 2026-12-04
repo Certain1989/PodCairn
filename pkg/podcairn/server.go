@@ -171,6 +171,7 @@ func run(cfg Config, initIfEmpty bool) error {
 	var srv *http.Server
 	var listener net.Listener
 	if gate != nil {
+		app.directory = newDirectoryLookup(cfg)
 		app.rss = newRSSDelivery(ctx, root, cfg.PublicOrigin)
 		defer app.rss.stopAndWait()
 		gate.rss = app.rss
@@ -242,6 +243,9 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("GET /{$}", app.expensivePage(app.catalogueHomePage))
 	mux.HandleFunc("GET /subscriptions/after/{after}", app.expensivePage(app.catalogueHomePage))
 	mux.HandleFunc("GET /add", app.handleAddPage)
+	mux.HandleFunc("POST /add/search", app.handleDirectorySearch)
+	mux.HandleFunc("POST /add/preview", app.handleDirectoryPreview)
+	mux.HandleFunc("POST /add/confirm", app.handleDirectoryConfirm)
 	mux.HandleFunc("GET /labels", app.expensivePage(app.handleLabels))
 	mux.HandleFunc("POST /labels", app.handleLabels)
 	mux.HandleFunc("GET /podcasts/{slug}/labels", app.expensivePage(app.handleLabels))

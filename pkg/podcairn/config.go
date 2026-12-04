@@ -24,6 +24,8 @@ type Config struct {
 	OIDCIssuer, OIDCClientID, OIDCClientSecretFile        string
 	OIDCAllowedSubject, OIDCGroupClaim, OIDCRequiredGroup string
 	OIDCScopes, OIDCProviderName, OIDCAutoLogin           string
+	// Optional directory providers: deployment-only, never archived.
+	DirectoryApple, DirectoryIndexKeyFile, DirectoryIndexSecretFile string
 	// Runtime-only verifier; never serialized in archive settings or backups.
 	authPasswordHash *passwordHash
 	// Presence, not zero values, distinguishes deployment overrides from defaults.
@@ -63,7 +65,8 @@ func LoadConfig() Config {
 		TLSKeyFile:             os.Getenv("TLS_KEY_FILE"),
 		MediaPermissionProfile: os.Getenv("MEDIA_PERMISSION_PROFILE"),
 		MediaReaderGID:         os.Getenv("MEDIA_READER_GID"),
-		OIDCIssuer:             os.Getenv("OIDC_ISSUER"), OIDCClientID: os.Getenv("OIDC_CLIENT_ID"),
+		DirectoryApple:         os.Getenv("DIRECTORY_APPLE"), DirectoryIndexKeyFile: os.Getenv("DIRECTORY_PODCAST_INDEX_KEY_FILE"), DirectoryIndexSecretFile: os.Getenv("DIRECTORY_PODCAST_INDEX_SECRET_FILE"),
+		OIDCIssuer: os.Getenv("OIDC_ISSUER"), OIDCClientID: os.Getenv("OIDC_CLIENT_ID"),
 		OIDCClientSecretFile: os.Getenv("OIDC_CLIENT_SECRET_FILE"), OIDCAllowedSubject: os.Getenv("OIDC_ALLOWED_SUBJECT"),
 		OIDCGroupClaim: os.Getenv("OIDC_GROUP_CLAIM"), OIDCRequiredGroup: os.Getenv("OIDC_REQUIRED_GROUP"),
 		OIDCScopes: os.Getenv("OIDC_SCOPES"), OIDCProviderName: os.Getenv("OIDC_PROVIDER_NAME"), OIDCAutoLogin: os.Getenv("OIDC_AUTO_LOGIN"),
