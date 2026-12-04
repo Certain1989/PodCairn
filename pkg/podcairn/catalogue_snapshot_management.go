@@ -1,0 +1,114 @@
+package podcairn
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+type snapshotDay struct {
+	Value    int
+	Name     string
+	Selected bool
+}
+type snapshotPage struct {
+	CSRF string
+	snapshotSchedule
+	Clock                           string
+	Days                            []snapshotDay
+	NextUTC, AttemptUTC, SuccessUTC time.Time
+	Available                       bool
+}
+
+func (app *App) handleSnapshotPolicy(w http.ResponseWriter, r *http.Request) {
+	if !app.requireBoundCatalogue(w) {
+		return
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		s, e := loadSnapshotSchedule(r.Context(), app.Roots.catalogue)
+		if e != nil {
+			http.Error(w, "backup status unavailable", 503)
+			return
+		}
+		data := snapshotPage{CSRF: csrfToken(r), snapshotSchedule: s, Clock: fmt.Sprintf("%02d:%02d", s.Minute/60, s.Minute%60), NextUTC: catalogueTime(s.Next), AttemptUTC: catalogueTime(s.Attempt), SuccessUTC: catalogueTime(s.Success), Available: app.backup != nil}
+		for i := 1; i <= 7; i++ {
+			d := time.Weekday(i % 7)
+			data.Days = append(data.Days, snapshotDay{int(d), d.String(), s.Weekdays&(1<<uint(d)) != 0})
+		}
+		app.render(w, r, "backup.html", data)
+		return
+	}
+	if app.backup == nil {
+		http.Error(w, "backup worker unavailable", 503)
+		return
+	}
+	// Strict complete form vocabulary; reject duplicate controls. No paths,
+	// root identities, stored secrets or arbitrary file actions enter HTTP.
+	action := field(r, "action")
+	allowed := map[string]bool{"csrf": true, "action": true}
+	if action == "settings" {
+		for _, k := range []string{"enabled", "day", "clock", "zone", "keep"} {
+			allowed[k] = true
+		}
+	} else if action == "now" {
+		allowed["confirm"] = true
+	}
+	for k, v := range r.PostForm {
+		if !allowed[k] || k != "day" && len(v) != 1 {
+			http.Error(w, "invalid backup request", 400)
+			return
+		}
+	}
+	var e error
+	switch action {
+	case "settings":
+		enabled := field(r, "enabled")
+		if _, ok := r.PostForm["enabled"]; ok && enabled != "yes" {
+			http.Error(w, "invalid backup policy", 400)
+			return
+		}
+		keep, ke := strconv.Atoi(field(r, "keep"))
+		clock, ce := time.Parse("15:04", field(r, "clock"))
+		mask := 0
+		for _, v := range r.PostForm["day"] {
+			d, de := strconv.Atoi(v)
+			if de != nil || d < 0 || d > 6 || mask&(1<<uint(d)) != 0 {
+				http.Error(w, "invalid backup days", 400)
+				return
+			}
+			mask |= 1 << uint(d)
+		}
+		if ke != nil || ce != nil || len(field(r, "clock")) != 5 {
+			http.Error(w, "invalid backup policy", 400)
+			return
+		}
+		e = app.backup.configure(r.Context(), snapshotPolicy{enabled == "yes", mask, clock.Hour()*60 + clock.Minute(), keep, field(r, "zone")}, time.Now())
+	case "now":
+		if field(r, "confirm") != "yes" {
+			http.Error(w, "backup confirmation required", 400)
+			return
+		}
+		_, e = app.backup.start(r.Context(), time.Now(), true)
+	case "cancel":
+		if !app.backup.cancelAttempt() {
+			e = errWriterBusy
+		}
+	default:
+		http.Error(w, "invalid backup action", 400)
+		return
+	}
+	if e != nil {
+		switch {
+		case errors.Is(e, errSnapshotPolicy):
+			http.Error(w, "invalid backup policy", 400)
+		case errors.Is(e, errWriterBusy):
+			http.Error(w, "backup busy; cancel or retry after the attempt finishes", 409)
+		default:
+			http.Error(w, "backup request not confirmed", 503)
+		}
+		return
+	}
+	http.Redirect(w, r, "/backup", http.StatusSeeOther)
+}

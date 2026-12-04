@@ -26,6 +26,7 @@ func catalogueLogicalTables(version int) []string {
 	}
 	return []string{
 		"archive",
+		"catalogue_backup_policy",
 		"podcasts",
 		"acquisition_rules",
 		"folder_claims",

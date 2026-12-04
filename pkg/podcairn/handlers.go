@@ -24,6 +24,7 @@ type App struct {
 	DownloadWorkers int
 	Heartbeat       *PollHeartbeat
 	scheduler       *legacyScheduler
+	backup          *snapshotScheduler
 	coverSlots      chan struct{}
 	pageBusy        atomic.Bool
 	filterPreviews  filterPreviewStore

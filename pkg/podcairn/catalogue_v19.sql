@@ -861,3 +861,21 @@ CREATE INDEX companion_operational_fault ON companion_verifications(asset_id) WH
 CREATE INDEX episode_operational_unchecked ON episodes(episode_id) WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL);
 CREATE INDEX episode_operational_checked ON episodes(checked_at) WHERE phase='archived' AND verification_status='verified';
 CREATE INDEX podcast_operational_restricted ON podcasts(podcast_id) WHERE held_reason IS NOT NULL OR metadata_history_unknown=1 OR index_history_unknown=1;
+
+-- Optional catalogue-only snapshot policy and bounded current result.
+-- Absence means not configured; no external mount is required at startup.
+CREATE TABLE catalogue_backup_policy (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    weekdays INTEGER NOT NULL CHECK(weekdays BETWEEN 1 AND 127),
+    minute_of_day INTEGER NOT NULL CHECK(minute_of_day BETWEEN 0 AND 1439),
+    timezone TEXT NOT NULL CHECK(length(CAST(timezone AS BLOB)) BETWEEN 1 AND 128),
+    retain_count INTEGER NOT NULL CHECK(retain_count BETWEEN 0 AND 3650),
+    next_due INTEGER CHECK(next_due BETWEEN 1 AND 253402300799999),
+    last_attempt INTEGER CHECK(last_attempt BETWEEN 1 AND 253402300799999),
+    last_success INTEGER CHECK(last_success BETWEEN 1 AND 253402300799999),
+    result TEXT NOT NULL CHECK(result IN ('never','running','success','retention-incomplete','insufficient-space','unsafe-mount','interrupted','snapshot-unverified')),
+    CHECK((enabled=1 AND retain_count>0 AND next_due IS NOT NULL) OR (enabled=0 AND next_due IS NULL)),
+    CHECK((result='never')=(last_attempt IS NULL)),
+    CHECK(last_success IS NULL OR last_attempt IS NOT NULL)
+) STRICT;

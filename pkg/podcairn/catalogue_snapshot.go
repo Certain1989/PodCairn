@@ -228,7 +228,10 @@ func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, limi
 		}
 		defer func() { result = errors.Join(result, backup.Finish()) }()
 		for {
-			if ctx.Err() != nil || c.recoveryRequired() {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if c.recoveryRequired() {
 				return errCatalogueSnapshot
 			}
 			more, e := backup.Step(snapshotPages)
@@ -417,6 +420,9 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	}
 	if e = tripAcquisition(fault, "snapshot-verified"); e != nil {
 		return empty, e
+	}
+	if ctx.Err() != nil {
+		return empty, ctx.Err()
 	}
 	if e = s.check(); e != nil {
 		return empty, e

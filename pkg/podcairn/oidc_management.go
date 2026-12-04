@@ -251,7 +251,7 @@ func oidcDestination(u *url.URL) string {
 		return strings.HasPrefix(s, "p-") && validRootBinding(strings.TrimPrefix(s, "p-"))
 	}
 	allowed := false
-	if slices.Contains([]string{"/", "/add", "/distribution", "/explorer", "/problems", "/storage", "/activity", "/bulk", "/labels"}, u.Path) {
+	if slices.Contains([]string{"/", "/add", "/distribution", "/explorer", "/problems", "/storage", "/backup", "/activity", "/bulk", "/labels"}, u.Path) {
 		allowed = true
 	}
 	if len(p) == 3 && p[1] == "jobs" && validRootBinding(p[2]) {

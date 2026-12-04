@@ -166,6 +166,7 @@ func run(cfg Config, initIfEmpty bool) error {
 
 	app := &App{Roots: root, DataDir: anchorDir(root.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(cfg.ManagementMode == "oidc"), DownloadWorkers: cfg.DownloadWorkers, Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
+	app.backup = newSnapshotScheduler(ctx, root, catalogueSnapshotRoot, true)
 	app.scheduler.verifyInterval = cfg.VerifyInterval
 	var srv *http.Server
 	var listener net.Listener
@@ -190,6 +191,7 @@ func run(cfg Config, initIfEmpty bool) error {
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); app.scheduler.run(cfg.PollInterval) }()
+	go app.backup.run()
 	failed := make(chan error, 1)
 	if srv != nil {
 		go func() {
@@ -222,6 +224,7 @@ func run(cfg Config, initIfEmpty bool) error {
 		gate.stopAndWait()
 	}
 	<-done
+	<-app.backup.done
 	if proxyDone != nil {
 		<-proxyDone
 	}
@@ -248,6 +251,8 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("GET /explorer", app.expensivePage(app.handleArchiveExplorer))
 	mux.HandleFunc("GET /problems", app.expensivePage(app.handleProblemOverview))
 	mux.HandleFunc("GET /storage", app.expensivePage(app.handleStorageOverview))
+	mux.HandleFunc("GET /backup", app.handleSnapshotPolicy)
+	mux.HandleFunc("POST /backup", app.handleSnapshotPolicy)
 	mux.HandleFunc("GET /activity", app.expensivePage(app.handleActivity))
 	mux.HandleFunc("GET /activity/live", app.handleActivityLive)
 	mux.HandleFunc("GET /distribution", app.rssManagement)

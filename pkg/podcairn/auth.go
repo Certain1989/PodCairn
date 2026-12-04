@@ -497,7 +497,7 @@ func (g *authGate) sessionToken(r *http.Request, ip netip.Addr, now time.Time) s
 // The successful HTML renderer, not the path, decides whether to issue it.
 // Asset/cover requests must not replace the cookie for a rendered form.
 func managementDocument(path string) bool {
-	return path == "/" || path == "/add" || path == "/distribution" || path == "/explorer" || path == "/problems" || path == "/storage" || path == "/activity" || path == "/bulk" || path == "/labels" || strings.HasPrefix(path, "/jobs/") || strings.HasPrefix(path, "/subscriptions/after/") ||
+	return path == "/" || path == "/add" || path == "/distribution" || path == "/explorer" || path == "/problems" || path == "/storage" || path == "/backup" || path == "/activity" || path == "/bulk" || path == "/labels" || strings.HasPrefix(path, "/jobs/") || strings.HasPrefix(path, "/subscriptions/after/") ||
 		(strings.HasPrefix(path, "/podcasts/") && !strings.HasSuffix(path, "/cover.jpg"))
 }
 
