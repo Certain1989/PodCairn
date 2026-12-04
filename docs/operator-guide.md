@@ -695,7 +695,7 @@ external directory. It contains both trees, a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
 lossless, BLOBs base64). The first supported bundle manifest is version 2,
-kind `v2`, and the first supported source schema is v19. These three identities
+kind `v2`, and the first supported source schema is v20. These three identities
 are independent. The separately versioned saved deployment configuration is
 version 2; the former ineffective `DOWNLOAD_WORKERS` environment variable
 is refused. Acquisition scheduling is native.
@@ -1492,7 +1492,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork from older catalogues without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 19. This baseline does not
+Fresh archives use the canonical catalogue version 20. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the

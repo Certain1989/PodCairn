@@ -1,4 +1,4 @@
--- Canonical fresh catalogue schema (v19).
+-- Canonical fresh catalogue schema (v20).
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
@@ -567,7 +567,7 @@ CREATE TABLE companion_assets (
  FOREIGN KEY(podcast_id,parent_id,parent_scope,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
  CHECK((kind='chapter-art')=(parent_id IS NOT NULL)),
  FOREIGN KEY(file_asset_id) REFERENCES companion_files(asset_id) DEFERRABLE INITIALLY DEFERRED,
- CHECK((state='retained' AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND ((storage_kind='inline' AND body IS NOT NULL AND length(body)<=10485760) OR (storage_kind='file' AND body IS NULL))) OR (state!='retained' AND storage_kind='none' AND body IS NULL AND sha256 IS NULL))
+ CHECK((state='retained' AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND ((storage_kind='inline' AND body IS NOT NULL AND length(body) BETWEEN 1 AND 10485760) OR (storage_kind='file' AND body IS NULL))) OR (state!='retained' AND storage_kind='none' AND body IS NULL AND sha256 IS NULL))
 ) STRICT;
 
 CREATE TABLE companion_verifications (
@@ -656,7 +656,8 @@ CREATE TABLE companion_file_observations (
  asset_id TEXT PRIMARY KEY REFERENCES companion_files(asset_id) ON DELETE CASCADE,
  observed_sha256 TEXT CHECK(observed_sha256 IS NULL OR (length(observed_sha256)=64 AND observed_sha256 NOT GLOB '*[^0-9a-f]*')),
  status TEXT NOT NULL CHECK(status IN ('verified','mismatch','missing','unreadable')),
- checked_at INTEGER NOT NULL CHECK(checked_at BETWEEN 0 AND 253402300799999)
+ checked_at INTEGER NOT NULL CHECK(checked_at BETWEEN 0 AND 253402300799999),
+ CHECK((status IN ('verified','mismatch'))=(observed_sha256 IS NOT NULL))
 ) STRICT;
 
 CREATE TABLE companion_blob_repair_previews (
@@ -849,7 +850,7 @@ CREATE TRIGGER admin_label_limit BEFORE INSERT ON admin_labels WHEN (SELECT coun
 
 CREATE TRIGGER admin_label_assignment_limit BEFORE INSERT ON admin_label_assignments WHEN (SELECT count(*) FROM admin_label_assignments WHERE podcast_id=NEW.podcast_id)>=32 BEGIN SELECT RAISE(ABORT,'assignment limit'); END;
 
-PRAGMA user_version=19;
+PRAGMA user_version=20;
 
 -- Existence probes for operational status never enumerate a complete archive.
 CREATE INDEX podcast_operational_active ON podcasts(podcast_id) WHERE paused=0 AND retired=0;
@@ -858,6 +859,7 @@ CREATE INDEX episode_operational_pending ON episodes(episode_id) WHERE phase IN 
 CREATE INDEX episode_operational_fault ON episodes(episode_id) WHERE phase='held' OR error_code IS NOT NULL OR verification_status IN ('missing','mismatch','unreadable','unstable','ambiguous','unsupported','unbaselined','observed_baseline');
 CREATE INDEX companion_operational_unretained ON companion_assets(asset_id) WHERE state!='retained';
 CREATE INDEX companion_operational_fault ON companion_verifications(asset_id) WHERE status!='verified';
+CREATE INDEX companion_file_operational_fault ON companion_file_observations(asset_id) WHERE status!='verified';
 CREATE INDEX episode_operational_unchecked ON episodes(episode_id) WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL);
 CREATE INDEX episode_operational_checked ON episodes(checked_at) WHERE phase='archived' AND verification_status='verified';
 CREATE INDEX podcast_operational_restricted ON podcasts(podcast_id) WHERE held_reason IS NOT NULL OR metadata_history_unknown=1 OR index_history_unknown=1;

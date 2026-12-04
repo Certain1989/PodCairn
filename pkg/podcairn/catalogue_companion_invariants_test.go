@@ -141,3 +141,24 @@ func TestCatalogueCompanionObservationIntegrity(t *testing.T) {
 		return checkCatalogueInvariants(ctx, tx)
 	}))
 }
+
+func TestCatalogueRejectsEmptyRetainedInlineBody(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	c := r.catalogue
+	seedCatalogue(t, c)
+	insert := func(kind string, body []byte) error {
+		return c.write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) VALUES(?,?,?,?,'inline:synthetic','text/plain','',0,0,'retained','inline',?,?)`, strings.Repeat("c", 64), testPodcastID, testEpisodeID, kind, body, catalogueDigest(body))
+			return err
+		})
+	}
+	if err := insert("artwork", []byte{}); err == nil {
+		t.Fatal("empty inline artwork admitted")
+	}
+	if err := insert("notes", []byte{}); err == nil {
+		t.Fatal("empty retained note admitted")
+	}
+	catMust(t, insert("notes", []byte("Synthetic note")))
+	catMust(t, c.fullIntegrity(ctx))
+}

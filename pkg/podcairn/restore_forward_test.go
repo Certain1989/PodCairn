@@ -64,18 +64,18 @@ func TestRestoreForwardBaseline(t *testing.T) {
 	manifest, e := os.ReadFile(filepath.Join(backup, backupManifestName))
 	catMust(t, e)
 	assertUpgradeBytes(t, filepath.Join(backup, logicalExportName), original.Bytes())
-	const next = 20
+	const next = catalogueVersion + 1
 	const ddl = `CREATE TABLE future_metadata (podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id), label TEXT NOT NULL) STRICT;`
 	expected, e := sql.Open("sqlite", ":memory:")
 	catMust(t, e)
 	defer expected.Close()
 	expected.SetMaxOpenConns(1)
-	catMust(t, applyCatalogueSchema(ctx, expected.ExecContext, 19))
+	catMust(t, applyCatalogueSchema(ctx, expected.ExecContext, catalogueVersion))
 	_, e = expected.ExecContext(ctx, ddl)
 	catMust(t, e)
 	digest, e := schemaDigest(ctx, expected)
 	catMust(t, e)
-	tables := catalogueLogicalTables(19)
+	tables := catalogueLogicalTables(catalogueVersion)
 	rows := func(q catalogueQuery) []byte {
 		t.Helper()
 		var b bytes.Buffer
@@ -147,7 +147,7 @@ func TestRestoreForwardBaseline(t *testing.T) {
 						}
 						assertUpgradeBytes(t, dbPath, dbBytes)
 						catMust(t, r.catalogue.fullIntegrity(ctx))
-						upgradeBackup := filepath.Join(target.ConfigDir, "backups", "catalogue-v19-to-v20", catalogueName)
+						upgradeBackup := filepath.Join(target.ConfigDir, "backups", fmt.Sprintf("catalogue-v%d-to-v%d", catalogueVersion, next), catalogueName)
 						assertUpgradeBytes(t, upgradeBackup, dbBytes)
 						if reject {
 							return errUpgradeSchema

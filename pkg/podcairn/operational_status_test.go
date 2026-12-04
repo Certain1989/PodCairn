@@ -174,7 +174,7 @@ func TestOperationalStatusQueryPlan(t *testing.T) {
 			}
 			plan.WriteString(line + "\n")
 		}
-		for _, index := range []string{"podcast_operational_active", "podcast_operational_paused", "podcast_operational_restricted", "episode_operational_pending", "episode_operational_fault", "episode_operational_unchecked", "episode_operational_checked", "companion_operational_unretained", "companion_operational_fault"} {
+		for _, index := range []string{"podcast_operational_active", "podcast_operational_paused", "podcast_operational_restricted", "episode_operational_pending", "episode_operational_fault", "episode_operational_unchecked", "episode_operational_checked", "companion_operational_unretained", "companion_operational_fault", "companion_file_operational_fault"} {
 			if !strings.Contains(plan.String(), index) {
 				t.Errorf("missing bounded existence index %s:\n%s", index, plan.String())
 			}
@@ -210,4 +210,58 @@ func TestOperationalSchedulerIdleAndStop(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("empty archive coordinator did not become idle")
+}
+
+func TestOperationalFileCompanionObservation(t *testing.T) {
+	ctx := context.Background()
+	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	original := []byte("Synthetic transcript. Only ordinary public words.\n")
+	app := &App{Roots: r}
+	g := testGate(t, app)
+	h := g.middleware(app.routes())
+	observation := func() *operationalRecorded {
+		t.Helper()
+		w := request(h, protectedRequest("GET", "/status.json", nil))
+		if w.Code != 200 {
+			t.Fatal(w.Code)
+		}
+		var v operationalStatus
+		catMust(t, json.Unmarshal(w.Body.Bytes(), &v))
+		if v.Recorded == nil {
+			t.Fatal("recorded evidence unavailable")
+		}
+		return v.Recorded
+	}
+	if v := observation(); !v.UnretainedCompanions || v.CompanionMismatch {
+		t.Fatal("pending companion not distinguished from recorded fault", v)
+	}
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		return syntheticResponse(req, original, "text/plain"), nil
+	})
+	_, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
+	catMust(t, e)
+	var id string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT asset_id FROM companion_files`).Scan(&id)
+	}))
+	check := func(expected string, fault bool) {
+		t.Helper()
+		s, _, e := verifyCompanion(ctx, r, testPodcastID, id, 1<<20)
+		catMust(t, e)
+		if s != expected {
+			t.Fatalf("verification=%s want %s", s, expected)
+		}
+		v := observation()
+		if v.CompanionMismatch != fault || v.UnretainedCompanions {
+			t.Fatalf("recorded status=%+v want fault=%t", v, fault)
+		}
+	}
+	check("verified", false)
+	name := testCompanionPath(t, r, id)
+	catMust(t, os.Remove(name))
+	check("missing", true)
+	catMust(t, os.WriteFile(name, []byte("damaged transcript"), 0600))
+	check("mismatch", true)
+	catMust(t, os.WriteFile(name, original, 0600))
+	check("verified", false)
 }
