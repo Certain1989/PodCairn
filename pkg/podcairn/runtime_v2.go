@@ -100,9 +100,10 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 
 func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMeta, error) {
 	var m PodcastMeta
-	var changed, held string
+	var held string
+	var changed sql.NullInt64
 	var generation, source int64
-	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,coalesce(last_changed_at,''),metadata_history_unknown OR index_history_unknown OR `+mediaProtectionIncompleteSQL+`,coalesce(held_reason,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &held)
+	e := q.QueryRowContext(ctx, `SELECT podcast_id,source_url,title,author,description,image_url,paused,generation,source_generation,last_changed_at,metadata_history_unknown OR index_history_unknown OR `+mediaProtectionIncompleteSQL+`,coalesce(held_reason,'') FROM podcasts p WHERE podcast_id=?`, id).Scan(&m.Slug, &m.FeedURL, &m.Title, &m.Author, &m.Description, &m.ImageURL, &m.Paused, &generation, &source, &changed, &m.MetadataHistoryUnknown, &held)
 	if e != nil {
 		return m, e
 	}
@@ -110,7 +111,7 @@ func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMet
 	m.Deleting = held == "deletion-in-progress"
 	m.Generation = uint64(generation)
 	m.SourceGeneration = uint64(source)
-	m.LastChangedAt, _ = time.Parse(time.RFC3339Nano, changed)
+	m.LastChangedAt = catalogueTime(changed)
 	f, e := loadCatalogueFilters(ctx, q, id)
 	if e != nil {
 		return m, e
@@ -417,7 +418,7 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 		if occupied {
 			return errOccupied
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at,strict_metadata) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UTC().Format(time.RFC3339Nano), strictMetadata); e != nil {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,author,description,image_url,added_at,strict_metadata) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, name, foldName(name), locator, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.ImageURL(), time.Now().UnixMilli(), strictMetadata); e != nil {
 			return e
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO folder_claims VALUES(?,?,?,'owned')`, foldName(name), name, id); e != nil {

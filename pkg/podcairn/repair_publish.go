@@ -100,7 +100,7 @@ func commitExactRepair(ctx context.Context, r *archiveRoots, v repairIntent) err
 		mode, outcome, newOrigin, newRaw = "replacement", "replaced", "approved_replacement", v.raw
 	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=?,final_sha256=?,final_size=?,hash_origin=?,raw_sha256=?,tag_status=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=? AND hash_origin=? AND raw_sha256=?`, time.Now().UTC().Format(time.RFC3339Nano), v.hash, v.size, newOrigin, newRaw, v.tag, v.episode, v.expected, v.expectedSize, v.origin, v.oldRaw)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=?,final_sha256=?,final_size=?,hash_origin=?,raw_sha256=?,tag_status=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=? AND hash_origin=? AND raw_sha256=?`, time.Now().UnixMilli(), v.hash, v.size, newOrigin, newRaw, v.tag, v.episode, v.expected, v.expectedSize, v.origin, v.oldRaw)); e != nil {
 			return e
 		}
 		if repairReplacement(v.mode) && v.sourceKind == "upstream" {
@@ -111,7 +111,7 @@ func commitExactRepair(ctx context.Context, r *archiveRoots, v repairIntent) err
 				return e
 			}
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO repair_history(repair_id,txn_id,episode_id,mode,previous_sha256,previous_origin,previous_size,previous_raw_sha256,candidate_raw_sha256,candidate_sha256,candidate_size,source_kind,private_source_ref,damaged_sha256,damaged_size,outcome,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, rid, v.id, v.episode, mode, v.expected, v.origin, v.expectedSize, v.oldRaw, dbText(v.raw), v.hash, v.size, v.sourceKind, v.sourceRef, oldHash, oldSize, outcome, time.Now().UTC().Format(time.RFC3339Nano)); e != nil {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO repair_history(repair_id,txn_id,episode_id,mode,previous_sha256,previous_origin,previous_size,previous_raw_sha256,candidate_raw_sha256,candidate_sha256,candidate_size,source_kind,private_source_ref,damaged_sha256,damaged_size,outcome,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, rid, v.id, v.episode, mode, v.expected, v.origin, v.expectedSize, v.oldRaw, dbText(v.raw), v.hash, v.size, v.sourceKind, v.sourceRef, oldHash, oldSize, outcome, time.Now().UnixMilli()); e != nil {
 			return e
 		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='published_cleanup',final_mount=?,final_device=?,final_inode=? WHERE txn_id=? AND kind='repair' AND phase=? AND held_reason IS NULL`, v.stageID.mount, v.stageID.device, v.stageID.inode, v.id, v.phase))

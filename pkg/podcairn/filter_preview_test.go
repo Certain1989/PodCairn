@@ -80,7 +80,7 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 				description = "old-rule"
 				date = int64(1767225600000)
 			}
-			if _, e = tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,?,?,?,?,'pending',?,'present')`, fmt.Sprintf("%032x", i), testPodcastID, fmt.Sprintf("synthetic-guid-%d", i), title, title, description, date, i); e != nil {
+			if _, e = tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) VALUES(?,?,1767225600000,'guid',?,?,?,?,?,'pending',?,'present')`, fmt.Sprintf("%032x", i), testPodcastID, fmt.Sprintf("synthetic-guid-%d", i), title, title, description, date, i); e != nil {
 				return e
 			}
 		}
@@ -177,7 +177,7 @@ func TestFilterPreviewLargeCatalogue(t *testing.T) {
 		if e != nil {
 			return e
 		}
-		_, e = tx.Exec(`WITH RECURSIVE seq(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM seq WHERE i<32770) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) SELECT printf('%032x',i),?,'2026-01-01T00:00:00Z','guid',printf('synthetic-%d',i),'Bonus','Bonus','ordinary',1767312000000,'pending',i,'present' FROM seq`, testPodcastID)
+		_, e = tx.Exec(`WITH RECURSIVE seq(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM seq WHERE i<32770) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) SELECT printf('%032x',i),?,1767225600000,'guid',printf('synthetic-%d',i),'Bonus','Bonus','ordinary',1767312000000,'pending',i,'present' FROM seq`, testPodcastID)
 		return e
 	}))
 	start := time.Now()

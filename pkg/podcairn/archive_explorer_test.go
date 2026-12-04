@@ -31,7 +31,7 @@ func TestArchiveExplorerSafeSearchAndPagination(t *testing.T) {
 			if i == 4 {
 				date = nil
 			}
-			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,?,?,?,?,'pending',?,'present')`, fmt.Sprintf("%032x", i), testPodcastID, fmt.Sprintf("test-guid-%d", i), title, title, description, date, i); e != nil {
+			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) VALUES(?,?,1767225600000,'guid',?,?,?,?,?,'pending',?,'present')`, fmt.Sprintf("%032x", i), testPodcastID, fmt.Sprintf("test-guid-%d", i), title, title, description, date, i); e != nil {
 				return e
 			}
 		}
@@ -113,7 +113,7 @@ func TestManagementCaptureRejectsAnyCommittedChange(t *testing.T) {
 	defer releaseCapture()
 	catMust(t, s.check(ctx))
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE episodes SET checked_at=? WHERE episode_id=?`, time.Now().UTC().Format(time.RFC3339Nano), testEpisodeID)
+		_, e := tx.Exec(`UPDATE episodes SET checked_at=? WHERE episode_id=?`, time.Now().UnixMilli(), testEpisodeID)
 		return e
 	}))
 	if e := s.check(ctx); e != errManagementChanged {
@@ -129,7 +129,7 @@ func TestArchiveExplorerLargeCatalogue(t *testing.T) {
 		if _, e := tx.Exec(`UPDATE podcasts SET next_ordinal=32771 WHERE podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
-		_, e := tx.Exec(`WITH RECURSIVE seq(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM seq WHERE i<32770) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) SELECT printf('%032x',i),?,'2026-01-01T00:00:00Z','guid',printf('synthetic-%d',i),'Episode','Episode','Music history',1767312000000,'pending',i,'present' FROM seq`, testPodcastID)
+		_, e := tx.Exec(`WITH RECURSIVE seq(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM seq WHERE i<32770) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) SELECT printf('%032x',i),?,1767225600000,'guid',printf('synthetic-%d',i),'Episode','Episode','Music history',1767312000000,'pending',i,'present' FROM seq`, testPodcastID)
 		if e != nil {
 			return e
 		}

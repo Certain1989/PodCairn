@@ -42,7 +42,7 @@ func reopenJournal(ctx context.Context, c *catalogue, v acquisitionIntent) error
 		if v.kind == "repair" && v.phase == "repair_preview" {
 			var ready bool
 			var reserved int64
-			if e := tx.QueryRowContext(ctx, `SELECT coalesce(prepared_sha256 IS NOT NULL AND julianday(preview_expires_at)>julianday('now'),0),reserved_bytes FROM intents WHERE txn_id=?`, v.id).Scan(&ready, &reserved); e != nil {
+			if e := tx.QueryRowContext(ctx, `SELECT coalesce(prepared_sha256 IS NOT NULL AND preview_expires_at>?,0),reserved_bytes FROM intents WHERE txn_id=?`, time.Now().UnixMilli(), v.id).Scan(&ready, &reserved); e != nil {
 				return e
 			}
 			if ready {

@@ -668,7 +668,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				phase = "skipped"
 			}
 			backfill := !lastDate.IsZero() && !ep.PubDate.IsZero() && ep.PubDate.Before(lastDate)
-			if _, e = tx.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,exact_locator,first_title,first_published,first_published_subms,advisory_length,current_locator,locator_source_generation,title,description,published,published_subms,availability,phase,ordinal,backfill) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'present',?,?,?)`, id, podcast, time.Now().UTC().Format(time.RFC3339Nano), kind, guid, ep.EnclosureURL, ep.Title, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength), ep.EnclosureURL, p.source, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), phase, p.next, backfill); e != nil {
+			if _, e = tx.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,exact_locator,first_title,first_published,first_published_subms,advisory_length,current_locator,locator_source_generation,title,description,published,published_subms,availability,phase,ordinal,backfill) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'present',?,?,?)`, id, podcast, time.Now().UnixMilli(), kind, guid, ep.EnclosureURL, ep.Title, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength), ep.EnclosureURL, p.source, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), phase, p.next, backfill); e != nil {
 				return e
 			}
 
@@ -756,7 +756,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		}
 
 		next := p.generation + 1
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,image_url=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,last_changed_at=? WHERE podcast_id=? AND source_generation=? AND generation=?`, next, p.source, next, hash, scope.requested, scope.effective, feedRepresentation, p.source, dbText(etag), dbText(lm), feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, image, unknown, p.next, len(feed.Channel.Items), time.Now().UTC().Format(time.RFC3339Nano), podcast, p.source, p.generation))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,image_url=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,last_changed_at=? WHERE podcast_id=? AND source_generation=? AND generation=?`, next, p.source, next, hash, scope.requested, scope.effective, feedRepresentation, p.source, dbText(etag), dbText(lm), feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, image, unknown, p.next, len(feed.Channel.Items), time.Now().UnixMilli(), podcast, p.source, p.generation))
 	})
 }
 

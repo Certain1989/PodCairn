@@ -244,7 +244,7 @@ func verifyCatalogueEpisodeCursor(ctx context.Context, r *archiveRoots, podcast,
 		return "", n, e
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=? WHERE episode_id=? AND podcast_id=? AND phase='archived' AND final_sha256=? AND hash_origin=? AND final_size=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.generation=?)`, status, time.Now().UTC().Format(time.RFC3339Nano), episode, podcast, v.hash, v.origin, v.size, v.generation)); err != nil {
+		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=? WHERE episode_id=? AND podcast_id=? AND phase='archived' AND final_sha256=? AND hash_origin=? AND final_size=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.generation=?)`, status, time.Now().UnixMilli(), episode, podcast, v.hash, v.origin, v.size, v.generation)); err != nil {
 			return err
 		}
 		if scheduled {

@@ -342,7 +342,7 @@ func removeRepairRaw(ctx context.Context, r *archiveRoots, id, rawHash string, r
 	if e != nil {
 		return e
 	}
-	if v.phase != "repair_preview" || v.sourceKind != "upstream" || v.hold != "" || v.hash != "" || v.token != "" || v.expires != "" || v.approved != "" || v.fingerprint != "" || v.rawRemoval || !validRepairAuthority(v.authority) || v.stage != id+".mp3" || !validRootBinding(id) {
+	if v.phase != "repair_preview" || v.sourceKind != "upstream" || v.hold != "" || v.hash != "" || v.token != "" || v.expires.Valid || v.approved != "" || v.fingerprint != "" || v.rawRemoval || !validRepairAuthority(v.authority) || v.stage != id+".mp3" || !validRootBinding(id) {
 		return errRepairHeld
 	}
 	if e = repairScratchHeld(ctx, r, v); e != nil {

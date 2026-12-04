@@ -52,7 +52,7 @@ func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		// The WHERE clause also guards against an unexpected concurrent change
 		// between the copied BLOB and the result transaction.
-		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verifications(asset_id,baseline_sha256,observed_sha256,status,checked_at) SELECT asset_id,sha256,?,?,? FROM companion_assets WHERE asset_id=? AND podcast_id=? AND state='retained' AND sha256=? AND body=? ON CONFLICT(asset_id) DO UPDATE SET baseline_sha256=excluded.baseline_sha256,observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, observed, status, time.Now().UTC().Format(time.RFC3339Nano), asset, podcast, hash, body))
+		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verifications(asset_id,baseline_sha256,observed_sha256,status,checked_at) SELECT asset_id,sha256,?,?,? FROM companion_assets WHERE asset_id=? AND podcast_id=? AND state='retained' AND sha256=? AND body=? ON CONFLICT(asset_id) DO UPDATE SET baseline_sha256=excluded.baseline_sha256,observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, observed, status, time.Now().UnixMilli(), asset, podcast, hash, body))
 	})
 	return status, size, e
 }
@@ -63,7 +63,7 @@ func companionVerificationRows(ctx context.Context, c *catalogue, podcast, episo
 
 	var rows []companionVerificationRow
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rs, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id FROM companion_assets a LEFT JOIN `+companionVerificationSource()+` v ON v.asset_id=a.asset_id WHERE a.state='retained' AND (?='' OR a.podcast_id=?) AND (?='' OR a.episode_id=?) AND (?='' OR v.checked_at IS NULL OR julianday(v.checked_at)<julianday(?)) ORDER BY v.checked_at IS NOT NULL,v.checked_at,a.asset_id LIMIT ?`, podcast, podcast, episode, episode, verificationCutoff(olderThan), verificationCutoff(olderThan), maxCompanionVerificationRows+1)
+		rs, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id FROM companion_assets a LEFT JOIN `+companionVerificationSource()+` v ON v.asset_id=a.asset_id WHERE a.state='retained' AND (?='' OR a.podcast_id=?) AND (?='' OR a.episode_id=?) AND (? IS NULL OR v.checked_at IS NULL OR v.checked_at<?) ORDER BY v.checked_at IS NOT NULL,v.checked_at,a.asset_id LIMIT ?`, podcast, podcast, episode, episode, verificationCutoff(olderThan), verificationCutoff(olderThan), maxCompanionVerificationRows+1)
 		if e != nil {
 			return e
 		}
@@ -79,11 +79,11 @@ func companionVerificationRows(ctx context.Context, c *catalogue, podcast, episo
 	})
 	return rows, e
 }
-func verificationCutoff(t time.Time) string {
+func verificationCutoff(t time.Time) any {
 	if t.IsZero() {
-		return ""
+		return nil
 	}
-	return t.UTC().Format(time.RFC3339Nano)
+	return catalogueDeadline(t)
 }
 
 // A bounded oldest-first pass. Use the same byte budget as audio verification;

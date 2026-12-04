@@ -338,8 +338,8 @@ func readActivityOverview(ctx context.Context, app *App, after, authority string
 			row.State = "held"
 		}
 		e = s.read(ctx, func(q *sql.Conn) error {
-			cutoff := v.Observed.Add(-verificationFreshness).UTC().Format(time.RFC3339Nano)
-			until := v.Observed.Format(time.RFC3339Nano)
+			cutoff := catalogueDeadline(v.Observed.Add(-verificationFreshness))
+			until := v.Observed.UnixMilli()
 			if e := q.QueryRowContext(ctx, `SELECT coalesce(sum(bucket='Pending'),0),coalesce(sum(bucket='Held'),0) FROM (SELECT `+integrityBucket()+` AS bucket`+integrityFrom+`)`, cutoff, until, id).Scan(&row.Pending, &row.Held); e != nil {
 				return e
 			}

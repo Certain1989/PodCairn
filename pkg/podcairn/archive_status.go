@@ -31,8 +31,8 @@ func integrityBucket() string {
  WHEN e.phase='skipped' THEN 'Skipped'
  WHEN e.phase='pending' AND (e.locator_source_generation IS NULL OR e.locator_source_generation!=p.source_generation) THEN 'Held'
  WHEN e.phase!='archived' THEN 'Pending'
- WHEN e.verification_status!='verified' OR julianday(e.checked_at) IS NULL THEN 'Unchecked'
- WHEN julianday(e.checked_at)<julianday(?) OR julianday(e.checked_at)>julianday(?) THEN 'Stale'
+ WHEN e.verification_status!='verified' OR e.checked_at IS NULL THEN 'Unchecked'
+ WHEN e.checked_at<? OR e.checked_at>? THEN 'Stale'
  ELSE 'Verified' END`
 }
 
@@ -40,8 +40,8 @@ const integrityFrom = ` FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcas
 
 func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.Time, privacyHeld bool) (archiveStatus, error) {
 	var a archiveStatus
-	cutoff := now.Add(-verificationFreshness).UTC().Format(time.RFC3339Nano)
-	until := now.UTC().Format(time.RFC3339Nano)
+	cutoff := catalogueDeadline(now.Add(-verificationFreshness))
+	until := now.UnixMilli()
 	rows, e := conn.QueryContext(ctx, `SELECT bucket,count(*),coalesce(sum(owned),0),coalesce(sum(eligible),0),coalesce(sum(bytes),0) FROM (SELECT `+integrityBucket()+` AS bucket,e.phase='archived' AS owned,e.phase!='skipped' AS eligible,CASE WHEN e.phase='archived' THEN coalesce(e.final_size,0) ELSE 0 END AS bytes`+integrityFrom+`) GROUP BY bucket`, cutoff, until, id)
 	if e != nil {
 		return a, e
@@ -90,12 +90,12 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	if e = rows.Close(); e != nil {
 		return a, e
 	}
-	var last string
-	e = conn.QueryRowContext(ctx, `SELECT coalesce(max(checked_at),''),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase IN ('published_cleanup','repair_cancel_cleanup','repair_abandon_cleanup')),0),coalesce(sum(i.held_reason IS NOT NULL),0)`+integrityFrom, id).Scan(&last, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld)
+	var last sql.NullInt64
+	e = conn.QueryRowContext(ctx, `SELECT max(checked_at),coalesce(sum(i.phase='repair_preview'),0),coalesce(sum(i.phase IN ('repair_approved','repair_exchanged')),0),coalesce(sum(i.phase IN ('published_cleanup','repair_cancel_cleanup','repair_abandon_cleanup')),0),coalesce(sum(i.held_reason IS NOT NULL),0)`+integrityFrom, id).Scan(&last, &a.Preview, &a.RepairPending, &a.CleanupPending, &a.IntentHeld)
 	if e != nil {
 		return a, e
 	}
-	a.LastVerification, _ = time.Parse(time.RFC3339Nano, last)
+	a.LastVerification = catalogueTime(last)
 	e = conn.QueryRowContext(ctx, `SELECT count(*) FROM observations WHERE podcast_id=? AND kind IN ('conflict','unresolved')`, id).Scan(&a.Conflicts)
 	if e != nil {
 		return a, e
@@ -143,7 +143,7 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	a.CompanionIncomplete += repairs
 	a.IntentHeld += repairs
 
-	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(v.status!='verified'),0),coalesce(sum(v.asset_id IS NULL),0),coalesce(sum(v.status='verified' AND (julianday(v.checked_at)<julianday(?) OR julianday(v.checked_at)>julianday(?))),0),coalesce(sum(v.status='verified' AND julianday(v.checked_at)>=julianday(?) AND julianday(v.checked_at)<=julianday(?)),0) FROM companion_assets a LEFT JOIN `+companionVerificationSource()+` v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained'`, cutoff, until, cutoff, until, id).Scan(&a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified); e != nil {
+	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(v.status!='verified'),0),coalesce(sum(v.asset_id IS NULL),0),coalesce(sum(v.status='verified' AND (v.checked_at<? OR v.checked_at>?)),0),coalesce(sum(v.status='verified' AND v.checked_at>=? AND v.checked_at<=?),0) FROM companion_assets a LEFT JOIN `+companionVerificationSource()+` v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained'`, cutoff, until, cutoff, until, id).Scan(&a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified); e != nil {
 		return a, e
 	}
 	a.CompanionIncomplete += a.CompanionDamaged

@@ -458,7 +458,7 @@ func TestStorageOverviewPaginationAndLargeHistory(t *testing.T) {
 		if _, e := tx.Exec(`UPDATE podcasts SET next_ordinal=? WHERE podcast_id=?`, episodes+1, testPodcastID); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(`WITH RECURSIVE seq(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM seq WHERE i<?) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase,ordinal) SELECT printf('%032x',i+1000),?,'2026-01-01T00:00:00Z','guid',printf('episode-%d',i),'Episode','pending',i FROM seq`, episodes, testPodcastID); e != nil {
+		if _, e := tx.Exec(`WITH RECURSIVE seq(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM seq WHERE i<?) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase,ordinal) SELECT printf('%032x',i+1000),?,1767225600000,'guid',printf('episode-%d',i),'Episode','pending',i FROM seq`, episodes, testPodcastID); e != nil {
 			return e
 		}
 		for i := 2; i <= archives; i++ {

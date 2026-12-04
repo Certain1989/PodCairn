@@ -445,7 +445,7 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 				size = verificationPassBytes + 1
 			}
 			hash := catalogueDigest([]byte("a"))
-			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,tag_status,raw_sha256,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,?,?,?,'archived',?,'mp3','verified',?,?,?,'acquired_final',?)`, id, testPodcastID, id, "Synthetic episode", "Synthetic episode", date, i+2, hash, size, hash, status); e != nil {
+			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,tag_status,raw_sha256,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,1767225600000,'guid',?,?,?,?,'archived',?,'mp3','verified',?,?,?,'acquired_final',?)`, id, testPodcastID, id, "Synthetic episode", "Synthetic episode", date, i+2, hash, size, hash, status); e != nil {
 				return e
 			}
 			if _, e := tx.Exec(`INSERT INTO path_claims VALUES(?,?,?,?,?,'owned')`, testPodcastID, name, foldName(name), claimStem(name), id); e != nil {

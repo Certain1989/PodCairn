@@ -381,7 +381,7 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 		if e := apply(tx); e != nil {
 			return e
 		}
-		_, e := tx.ExecContext(ctx, `INSERT INTO companion_clone_rebindings VALUES(?,?,?,?,?,?,?)`, token, podcast, kind, subject, proof.manifest, evidence, time.Now().UTC().Format(time.RFC3339Nano))
+		_, e := tx.ExecContext(ctx, `INSERT INTO companion_clone_rebindings VALUES(?,?,?,?,?,?,?)`, token, podcast, kind, subject, proof.manifest, evidence, time.Now().UnixMilli())
 		return e
 	}); e != nil {
 		return report, e

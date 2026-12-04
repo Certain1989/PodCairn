@@ -300,7 +300,7 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM protected_originals WHERE episode_id=?`, episode)); e != nil {
 			return e
 		}
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=?`, time.Now().UTC().Format(time.RFC3339Nano), episode, v.hash, v.size)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=?`, time.Now().UnixMilli(), episode, v.hash, v.size)); e != nil {
 			return e
 		}
 		return tripAcquisition(fault, "promotion-before-commit")

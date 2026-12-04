@@ -71,8 +71,8 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		}
 		protectedReason := `coalesce((SELECT reason FROM protected_originals pr WHERE pr.episode_id=e.episode_id),'')`
 
-		query := `SELECT e.episode_id,e.title,e.published,e.published_subms,e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket() + integrityFrom
-		args := []any{now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id}
+		query := `SELECT e.episode_id,e.title,e.published,e.published_subms,e.phase,coalesce(e.final_size,0),e.checked_at,coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket() + integrityFrom
+		args := []any{catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli(), id}
 		s.first = 1
 		if after != "" {
 			var date int64
@@ -111,7 +111,8 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 				s.next = last
 				break
 			}
-			var episode, title, phase, checked, intent, hold, code, protection, bucket string
+			var episode, title, phase, intent, hold, code, protection, bucket string
+			var checked sql.NullInt64
 			var date publicationDate
 			var size int64
 			if e = rows.Scan(&episode, &title, &date.ms, &date.subms, &phase, &size, &checked, &intent, &hold, &code, &protection, &bucket); e != nil {
@@ -119,7 +120,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 			}
 			last = episode
 			t := date.Time()
-			c, _ := time.Parse(time.RFC3339Nano, checked)
+			c := catalogueTime(checked)
 			v := EpisodeView{InspectionID: episode, Title: episodeLabel(&s.meta, &EpisodeEntry{Title: title}), State: bucket, PubDate: t, FileSize: size, CheckedAt: c}
 			if phase == "held" && requalifiable(code) {
 				v.RequalifyID = episode

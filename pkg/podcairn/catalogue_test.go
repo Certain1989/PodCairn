@@ -46,7 +46,7 @@ func seedCatalogue(t *testing.T, c *catalogue) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO folder_claims VALUES('example','Example',?,'owned')`, testPodcastID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase,ordinal) VALUES(?,?,'2026-01-01T00:00:00Z','guid','synthetic-guid','Example','pending',1)`, testEpisodeID, testPodcastID)
+		_, err := tx.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase,ordinal) VALUES(?,?,1767225600000,'guid','synthetic-guid','Example','pending',1)`, testEpisodeID, testPodcastID)
 		return err
 	}))
 }
@@ -182,7 +182,7 @@ func TestCatalogueSchemaConstraintsAndReconnect(t *testing.T) {
 		`UPDATE podcasts SET next_ordinal=1`,
 		`DELETE FROM folder_claims`,
 		`INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,reason,episode_id) VALUES('00000000000000000000000000000001','x.mp3','x.mp3','x','owned','bad')`,
-		`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase) VALUES('00000000000000000000000000000004','00000000000000000000000000000001','now','guid','synthetic-guid','dup','pending')`,
+		`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase) VALUES('00000000000000000000000000000004','00000000000000000000000000000001',1767225600000,'guid','synthetic-guid','dup','pending')`,
 	}
 	for _, query := range queries {
 		err := c.write(ctx, func(tx *sql.Tx) error { _, err := tx.ExecContext(ctx, query); return err })

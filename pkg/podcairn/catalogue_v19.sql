@@ -28,14 +28,14 @@ CREATE TABLE podcasts (
     validator_auth_generation INTEGER,
     etag TEXT CHECK(length(CAST(etag AS BLOB))<=8192),
     last_modified TEXT CHECK(length(CAST(last_modified AS BLOB))<=8192),
-    last_changed_at TEXT,
+    last_changed_at INTEGER CHECK(last_changed_at BETWEEN 0 AND 253402300799999),
     observed_item_count INTEGER NOT NULL DEFAULT 0 CHECK(observed_item_count>=0),
     title TEXT NOT NULL DEFAULT '',
     author TEXT NOT NULL DEFAULT '',
     publisher TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
     image_url TEXT NOT NULL DEFAULT '',
-    added_at TEXT,
+    added_at INTEGER CHECK(added_at BETWEEN 0 AND 253402300799999),
     metadata_history_unknown INTEGER NOT NULL DEFAULT 0 CHECK(metadata_history_unknown IN (0,1)),
     index_history_unknown INTEGER NOT NULL DEFAULT 0 CHECK(index_history_unknown IN (0,1)),
     next_ordinal INTEGER NOT NULL DEFAULT 1 CHECK(next_ordinal BETWEEN 1 AND 4294967296),
@@ -100,7 +100,7 @@ CREATE TABLE deletion_intents (
     folder_inode TEXT NOT NULL CHECK(length(folder_inode)>0),
     phase TEXT NOT NULL CHECK(phase IN ('files','catalogue')),
     held_reason TEXT,
-    approved_at TEXT NOT NULL
+    approved_at INTEGER NOT NULL CHECK(approved_at BETWEEN 0 AND 253402300799999)
 ) STRICT;
 
 CREATE TABLE deletion_files (
@@ -137,7 +137,7 @@ BEGIN SELECT RAISE(ABORT,'preserve deletion authorization'); END;
 CREATE TABLE episodes (
     episode_id TEXT PRIMARY KEY CHECK(length(episode_id)=32 AND episode_id NOT GLOB '*[^0-9a-f]*'),
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
-    first_seen TEXT NOT NULL,
+    first_seen INTEGER NOT NULL CHECK(first_seen BETWEEN 0 AND 253402300799999),
     identity_kind TEXT NOT NULL CHECK(identity_kind IN ('guid','guidless')),
     guid TEXT CHECK(length(CAST(guid AS BLOB)) BETWEEN 1 AND 8192),
     exact_locator TEXT,
@@ -165,7 +165,7 @@ CREATE TABLE episodes (
     final_sha256 TEXT CHECK(length(final_sha256)=64 AND final_sha256 NOT GLOB '*[^0-9a-f]*'),
     hash_origin TEXT CHECK(hash_origin IN ('acquired_final','approved_replacement')),
     verification_status TEXT NOT NULL DEFAULT 'unknown' CHECK(verification_status IN ('unknown','unbaselined','observed_baseline','verified','missing','mismatch','unreadable','unstable','ambiguous','unsupported')),
-    checked_at TEXT,
+    checked_at INTEGER CHECK(checked_at BETWEEN 0 AND 253402300799999),
     error_code TEXT,
     UNIQUE(podcast_id,episode_id),
     UNIQUE(podcast_id,guid),
@@ -261,7 +261,7 @@ CREATE TABLE repair_history (
     damaged_sha256 TEXT CHECK(length(damaged_sha256)=64 AND damaged_sha256 NOT GLOB '*[^0-9a-f]*'),
     damaged_size INTEGER CHECK(damaged_size>=0),
     outcome TEXT NOT NULL,
-    completed_at TEXT NOT NULL,
+    completed_at INTEGER NOT NULL CHECK(completed_at BETWEEN 0 AND 253402300799999),
     CHECK((source_kind='backup')=(candidate_raw_sha256 IS NULL)),
     CHECK((damaged_sha256 IS NULL)=(damaged_size IS NULL)),
     CHECK((mode='exact' AND outcome='restored' AND previous_sha256=candidate_sha256 AND previous_size=candidate_size) OR (mode='replacement' AND outcome='replaced' AND source_kind='upstream' AND (previous_sha256!=candidate_sha256 OR previous_size!=candidate_size)))
@@ -316,7 +316,7 @@ CREATE TABLE "intents" (
     old_mount TEXT,
     old_device TEXT,
     old_inode TEXT,
-    preview_expires_at TEXT,
+    preview_expires_at INTEGER CHECK(preview_expires_at BETWEEN 0 AND 253402300799999),
     repair_mode TEXT CHECK(repair_mode IN ('missing-exact','damaged-exact','missing-replacement','damaged-replacement')),
     repair_source_kind TEXT CHECK(repair_source_kind IN ('backup','upstream')),
     repair_source_ref TEXT CHECK(length(repair_source_ref)=64 AND repair_source_ref NOT GLOB '*[^0-9a-f]*'),
@@ -383,7 +383,7 @@ CREATE TABLE rss_grants (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
     salt TEXT NOT NULL CHECK(length(salt)=64 AND salt NOT GLOB '*[^0-9a-f]*'),
     verifier TEXT NOT NULL CHECK(length(verifier)=64 AND verifier NOT GLOB '*[^0-9a-f]*'),
-    created_at TEXT NOT NULL,
+    created_at INTEGER NOT NULL CHECK(created_at BETWEEN 0 AND 253402300799999),
     client_label TEXT NOT NULL DEFAULT '' CHECK(length(client_label)<=40 AND length(CAST(client_label AS BLOB))<=160)
 , credential_type TEXT NOT NULL DEFAULT 'basic' CHECK(credential_type IN ('basic','url')), restore_pending INTEGER NOT NULL DEFAULT 0 CHECK(restore_pending IN (0,1))) STRICT;
 
@@ -554,7 +554,7 @@ CREATE TABLE companion_verifications (
  baseline_sha256 TEXT NOT NULL CHECK(length(baseline_sha256)=64 AND baseline_sha256 NOT GLOB '*[^0-9a-f]*'),
  observed_sha256 TEXT NOT NULL CHECK(length(observed_sha256)=64 AND observed_sha256 NOT GLOB '*[^0-9a-f]*'),
  status TEXT NOT NULL CHECK(status IN ('verified','mismatch')),
- checked_at TEXT NOT NULL,
+ checked_at INTEGER NOT NULL CHECK(checked_at BETWEEN 0 AND 253402300799999),
  CHECK((status='verified')=(baseline_sha256=observed_sha256))
 ) STRICT;
 
@@ -609,7 +609,7 @@ CREATE TABLE companion_file_observations (
  asset_id TEXT PRIMARY KEY REFERENCES companion_files(asset_id) ON DELETE CASCADE,
  observed_sha256 TEXT CHECK(observed_sha256 IS NULL OR (length(observed_sha256)=64 AND observed_sha256 NOT GLOB '*[^0-9a-f]*')),
  status TEXT NOT NULL CHECK(status IN ('verified','mismatch','missing','unreadable')),
- checked_at TEXT NOT NULL
+ checked_at INTEGER NOT NULL CHECK(checked_at BETWEEN 0 AND 253402300799999)
 ) STRICT;
 
 CREATE TABLE companion_blob_repair_previews (
@@ -623,7 +623,7 @@ CREATE TABLE companion_blob_repair_previews (
  candidate BLOB NOT NULL CHECK(length(candidate)<=10485760),
  backup_manifest_sha256 TEXT NOT NULL CHECK(length(backup_manifest_sha256)=64 AND backup_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
  authority TEXT NOT NULL, token_sha256 TEXT NOT NULL CHECK(length(token_sha256)=64 AND token_sha256 NOT GLOB '*[^0-9a-f]*'),
- expires_at TEXT NOT NULL,
+ expires_at INTEGER NOT NULL CHECK(expires_at BETWEEN 0 AND 253402300799999),
  FOREIGN KEY(podcast_id,asset_id) REFERENCES companion_assets(podcast_id,asset_id) ON DELETE CASCADE
 ) STRICT;
 
@@ -635,7 +635,7 @@ CREATE TABLE companion_blob_repair_history (
  observed_size INTEGER NOT NULL CHECK(observed_size BETWEEN 0 AND 10485760),
  restored_size INTEGER NOT NULL CHECK(restored_size BETWEEN 0 AND 10485760),
  backup_manifest_sha256 TEXT NOT NULL CHECK(length(backup_manifest_sha256)=64 AND backup_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
- authority TEXT NOT NULL, repaired_at TEXT NOT NULL
+ authority TEXT NOT NULL, repaired_at INTEGER NOT NULL CHECK(repaired_at BETWEEN 0 AND 253402300799999)
 ) STRICT;
 
 CREATE TABLE companion_file_repairs (
@@ -650,7 +650,7 @@ CREATE TABLE companion_file_repairs (
  old_mount TEXT, old_device TEXT, old_inode TEXT, old_sha256 TEXT, old_size INTEGER,
  stage_mount TEXT, stage_device TEXT, stage_inode TEXT,
  backup_manifest_sha256 TEXT NOT NULL CHECK(length(backup_manifest_sha256)=64 AND backup_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
- authority TEXT NOT NULL, token_sha256 TEXT, expires_at TEXT,
+ authority TEXT NOT NULL, token_sha256 TEXT, expires_at INTEGER CHECK(expires_at BETWEEN 0 AND 253402300799999),
  phase TEXT NOT NULL CHECK(phase IN ('receiving','preview','approved','cleanup','cancel_cleanup')),
  restored INTEGER NOT NULL DEFAULT 0 CHECK(restored IN (0,1)), held INTEGER NOT NULL DEFAULT 0 CHECK(held IN (0,1)),
  FOREIGN KEY(podcast_id,asset_id) REFERENCES companion_assets(podcast_id,asset_id),
@@ -667,7 +667,7 @@ CREATE TABLE companion_file_repair_history (
  mode TEXT NOT NULL CHECK(mode IN ('missing-exact','damaged-exact')),
  observed_sha256 TEXT, observed_size INTEGER,
  backup_manifest_sha256 TEXT NOT NULL CHECK(length(backup_manifest_sha256)=64 AND backup_manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
- authority TEXT NOT NULL, repaired_at TEXT NOT NULL,
+ authority TEXT NOT NULL, repaired_at INTEGER NOT NULL CHECK(repaired_at BETWEEN 0 AND 253402300799999),
  CHECK((mode='missing-exact' AND observed_sha256 IS NULL AND observed_size IS NULL) OR (mode='damaged-exact' AND observed_sha256 IS NOT NULL AND observed_size IS NOT NULL AND length(observed_sha256)=64 AND observed_sha256 NOT GLOB '*[^0-9a-f]*' AND observed_size BETWEEN 0 AND 268435456 AND (observed_sha256!=expected_sha256 OR observed_size!=size)))
 ) STRICT;
 
@@ -732,7 +732,7 @@ CREATE TABLE companion_clone_rebindings (
  subject TEXT NOT NULL CHECK(length(subject) BETWEEN 1 AND 128),
  manifest_sha256 TEXT NOT NULL CHECK(length(manifest_sha256)=64 AND manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
  evidence TEXT NOT NULL CHECK(length(evidence) BETWEEN 1 AND 16384),
- confirmed_at TEXT NOT NULL
+ confirmed_at INTEGER NOT NULL CHECK(confirmed_at BETWEEN 0 AND 253402300799999)
 ) STRICT;
 
 CREATE TABLE companion_representation_mimes (

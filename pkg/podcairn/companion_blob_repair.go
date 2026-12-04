@@ -42,7 +42,7 @@ func validCompanionID(s string) bool {
 	return len(s) == 64 && strings.Trim(s, "0123456789abcdef") == ""
 }
 
-func companionBlobRepairToken(txn, podcast, asset, expected, observed, manifest, authority, expires string, oldSize, size, generation, source int64, token string) string {
+func companionBlobRepairToken(txn, podcast, asset, expected, observed, manifest, authority string, expires, oldSize, size, generation, source int64, token string) string {
 	b, _ := json.Marshal([]any{txn, podcast, asset, expected, observed, manifest, authority, expires, oldSize, size, generation, source, token})
 	return catalogueDigest(b)
 }
@@ -124,15 +124,15 @@ func backupCompanionBlob(ctx context.Context, r *archiveRoots, podcast, asset, b
 
 func expireCompanionBlobPreviews(ctx context.Context, c *catalogue, now time.Time) error {
 
-	when := now.UTC().Format(time.RFC3339Nano)
+	when := now.UnixMilli()
 	var exists bool
 	if e := c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_blob_repair_previews WHERE julianday(expires_at)<=julianday(?))`, when).Scan(&exists)
+		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_blob_repair_previews WHERE expires_at<=?)`, when).Scan(&exists)
 	}); e != nil || !exists {
 		return e
 	}
 	return c.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, `DELETE FROM companion_blob_repair_previews WHERE julianday(expires_at)<=julianday(?)`, when)
+		_, e := tx.ExecContext(ctx, `DELETE FROM companion_blob_repair_previews WHERE expires_at<=?`, when)
 		return e
 	})
 }
@@ -203,7 +203,7 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 		if e != nil {
 			return report, e
 		}
-		expires := time.Now().UTC().Add(repairPreviewLifetime).Format(time.RFC3339Nano)
+		expires := time.Now().Add(repairPreviewLifetime).UnixMilli()
 		e = c.write(ctx, func(tx *sql.Tx) error {
 			current, e := readCompanionRepairTarget(ctx, tx, podcast, asset)
 			if e != nil || current.hash != t.hash || current.generation != t.generation || current.sourceGeneration != t.sourceGeneration || catalogueDigest(current.body) != report.Observed || len(current.body) != len(t.body) {
@@ -223,7 +223,7 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 		}
 		report.Transaction = txn
 		report.Token = token
-		report.Expires = expires
+		report.Expires = time.UnixMilli(expires).UTC().Format(time.RFC3339Nano)
 		report.Status = "awaiting-confirmation"
 		return report, nil
 	case "companion-repair-confirm":
@@ -231,15 +231,15 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 			return report, errSettings
 		}
 		e := c.write(ctx, func(tx *sql.Tx) error {
-			var expected, observed, manifest, token, expires string
+			var expected, observed, manifest, token string
+			var expires int64
 			var candidate []byte
 			var oldSize, generation, sourceGeneration int64
 			if e := tx.QueryRowContext(ctx, `SELECT expected_sha256,observed_sha256,observed_size,candidate,backup_manifest_sha256,token_sha256,expires_at,generation,source_generation FROM companion_blob_repair_previews WHERE txn_id=? AND asset_id=? AND podcast_id=? AND authority=?`, req.Transaction, asset, podcast, authority).Scan(&expected, &observed, &oldSize, &candidate, &manifest, &token, &expires, &generation, &sourceGeneration); e != nil {
 				return errRepairHeld
 			}
-			expiry, e := time.Parse(time.RFC3339Nano, expires)
 			now = time.Now().UTC()
-			if e != nil || !now.Before(expiry) || now.Before(expiry.Add(-repairPreviewLifetime)) || subtle.ConstantTimeCompare([]byte(token), []byte(companionBlobRepairToken(req.Transaction, podcast, asset, expected, observed, manifest, authority, expires, oldSize, int64(len(candidate)), generation, sourceGeneration, req.Token))) != 1 || int64(len(candidate)) > maxCompanionBytes || catalogueDigest(candidate) != expected {
+			if !repairExpiryValid(sql.NullInt64{Int64: expires, Valid: true}, now) || subtle.ConstantTimeCompare([]byte(token), []byte(companionBlobRepairToken(req.Transaction, podcast, asset, expected, observed, manifest, authority, expires, oldSize, int64(len(candidate)), generation, sourceGeneration, req.Token))) != 1 || int64(len(candidate)) > maxCompanionBytes || catalogueDigest(candidate) != expected {
 				return errRepairHeld
 			}
 			t, e := readCompanionRepairTarget(ctx, tx, podcast, asset)
@@ -251,10 +251,10 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 			if e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET body=? WHERE asset_id=? AND podcast_id=? AND sha256=? AND body=?`, candidate, asset, podcast, expected, t.body)); e != nil {
 				return e
 			}
-			if e = exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verifications(asset_id,baseline_sha256,observed_sha256,status,checked_at) VALUES(?,?,?,'verified',?) ON CONFLICT(asset_id) DO UPDATE SET baseline_sha256=excluded.baseline_sha256,observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, asset, expected, expected, now.Format(time.RFC3339Nano))); e != nil {
+			if e = exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verifications(asset_id,baseline_sha256,observed_sha256,status,checked_at) VALUES(?,?,?,'verified',?) ON CONFLICT(asset_id) DO UPDATE SET baseline_sha256=excluded.baseline_sha256,observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, asset, expected, expected, now.UnixMilli())); e != nil {
 				return e
 			}
-			if e = exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_blob_repair_history VALUES(?,?,?,?,?,?,?,?,?)`, req.Transaction, asset, expected, observed, oldSize, len(candidate), manifest, authority, now.Format(time.RFC3339Nano))); e != nil {
+			if e = exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_blob_repair_history VALUES(?,?,?,?,?,?,?,?,?)`, req.Transaction, asset, expected, observed, oldSize, len(candidate), manifest, authority, now.UnixMilli())); e != nil {
 				return e
 			}
 			return exactlyOne(tx.ExecContext(ctx, `DELETE FROM companion_blob_repair_previews WHERE txn_id=?`, req.Transaction))

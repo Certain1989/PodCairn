@@ -462,7 +462,7 @@ func TestRSSGrantCapacity(t *testing.T) {
 	salt, e := rssRandom(32)
 	catMust(t, e)
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label) VALUES(?,?,?,?,?,?)`, id, testPodcastID, salt, rssVerifier(salt, secret), time.Now().UTC().Format(time.RFC3339Nano), "Synthetic Basic")
+		_, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label) VALUES(?,?,?,?,?,?)`, id, testPodcastID, salt, rssVerifier(salt, secret), time.Now().UnixMilli(), "Synthetic Basic")
 		return e
 	}))
 
@@ -487,7 +487,7 @@ func TestRSSGrantCapacity(t *testing.T) {
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		for i := 3; i <= 132; i++ {
 			c := rssCredential{rssURL, fmt.Sprintf("%032x", i+1000), secret}
-			if _, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,credential_type) VALUES(?,?,?,?,?,?)`, c.id, fmt.Sprintf("%032x", i), salt, c.verifier(salt), time.Now().UTC().Format(time.RFC3339Nano), c.kind); e != nil {
+			if _, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,credential_type) VALUES(?,?,?,?,?,?)`, c.id, fmt.Sprintf("%032x", i), salt, c.verifier(salt), time.Now().UnixMilli(), c.kind); e != nil {
 				return e
 			}
 		}

@@ -56,7 +56,7 @@ func TestOPMLPagedSnapshotRejectsChangedEvidence(t *testing.T) {
 	}
 	// Irrelevant maintenance is allowed while this snapshot is in flight.
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE podcasts SET last_changed_at='2026-01-02T00:00:00Z' WHERE podcast_id=?`, testPodcastID)
+		_, e := tx.Exec(`UPDATE podcasts SET last_changed_at=1767312000000 WHERE podcast_id=?`, testPodcastID)
 		return e
 	}))
 	_, done, e = partial.page(ctx, r.catalogue, "")
@@ -233,8 +233,8 @@ func TestOPMLWriteObservation(t *testing.T) {
 		return func(tx *sql.Tx) error { _, e := tx.Exec(query, args...); return e }
 	}
 	check("validator-columns", false, statement(`UPDATE podcasts SET etag=NULL,last_modified=NULL WHERE podcast_id=?`, testPodcastID))
-	check("timestamp", false, statement(`UPDATE podcasts SET last_changed_at='2026-01-02T00:00:00Z' WHERE podcast_id=?`, testPodcastID))
-	check("verification", false, statement(`UPDATE episodes SET checked_at='2026-01-02T00:00:00Z',verification_status='missing' WHERE episode_id=?`, testEpisodeID))
+	check("timestamp", false, statement(`UPDATE podcasts SET last_changed_at=1767312000000 WHERE podcast_id=?`, testPodcastID))
+	check("verification", false, statement(`UPDATE episodes SET checked_at=1767312000000,verification_status='missing' WHERE episode_id=?`, testEpisodeID))
 	check("retry-insert", false, func(tx *sql.Tx) error {
 		return writeRetry(ctx, tx, testPodcastID, "feed", retryState{failures: 1, next: time.Now().Add(time.Minute)})
 	})
@@ -245,17 +245,17 @@ func TestOPMLWriteObservation(t *testing.T) {
 	check("requalification-retry", false, statement(`INSERT INTO requalification_retry VALUES(?,123,1)`, testPodcastID))
 	check("requalification-delete", false, statement(`DELETE FROM requalification_retry WHERE podcast_id=?`, testPodcastID))
 	check("source", true, statement(`UPDATE podcasts SET source_url='https://example.invalid/other',source_generation=source_generation+1,generation=generation+1 WHERE podcast_id=?`, testPodcastID))
-	check("mixed-title", true, statement(`UPDATE podcasts SET last_changed_at='2026-01-03T00:00:00Z',title='Different publisher' WHERE podcast_id=?`, testPodcastID))
+	check("mixed-title", true, statement(`UPDATE podcasts SET last_changed_at=1767398400000,title='Different publisher' WHERE podcast_id=?`, testPodcastID))
 	check("late-private-locator", true, statement(`INSERT INTO private_locators VALUES(?,?)`, testPodcastID, "https://example.invalid/late?key=synthetic"))
 	check("identity-role", true, statement(`INSERT INTO observations(observation_id,podcast_id,source_generation,kind,fingerprint,private_data,reason,identity_guid) VALUES(?,?,1,'unresolved',?,X'','synthetic',?)`, strings.Repeat("a", 32), testPodcastID, strings.Repeat("b", 64), "synthetic"))
 	check("history-restriction", true, statement(`UPDATE episodes SET locator_history_unknown=1 WHERE episode_id=?`, testEpisodeID))
 	check("restriction", true, func(tx *sql.Tx) error { return restrictMediaContext(ctx, tx, testPodcastID, "interrupted-context") })
 	check("local-scope", true, statement(`INSERT INTO rss_global VALUES(1,?);`, strings.Repeat("c", 32)))
 	check("local-feed", true, statement(`INSERT INTO rss_podcasts VALUES(?,?)`, testPodcastID, strings.Repeat("d", 32)))
-	check("grant", true, statement(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at) VALUES(?,?,?,?,'2026-01-01T00:00:00Z')`, strings.Repeat("e", 32), testPodcastID, strings.Repeat("1", 64), strings.Repeat("2", 64)))
+	check("grant", true, statement(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at) VALUES(?,?,?,?,1767225600000)`, strings.Repeat("e", 32), testPodcastID, strings.Repeat("1", 64), strings.Repeat("2", 64)))
 	check("revocation", true, statement(`DELETE FROM rss_grants WHERE podcast_id=?`, testPodcastID))
 	check("trigger-definition", true, statement(`CREATE TRIGGER synthetic_export_change AFTER UPDATE OF last_changed_at ON podcasts BEGIN UPDATE podcasts SET title='Trigger changed title' WHERE podcast_id=NEW.podcast_id; END;`))
-	check("trigger-side-effect", true, statement(`UPDATE podcasts SET last_changed_at='2026-01-04T00:00:00Z' WHERE podcast_id=?`, testPodcastID))
+	check("trigger-side-effect", true, statement(`UPDATE podcasts SET last_changed_at=1767484800000 WHERE podcast_id=?`, testPodcastID))
 	check("eligibility", true, statement(`UPDATE podcasts SET held_reason='synthetic-hold' WHERE podcast_id=?`, testPodcastID))
 }
 
@@ -368,7 +368,7 @@ func TestOPMLPagedSnapshotMaintenanceWrites(t *testing.T) {
 				if time.Since(lastWrite) >= 20*time.Millisecond {
 					duringCapture := r.catalogue.opmlCaptures.Load() != 0
 					catMust(t, r.catalogue.write(scheduler, func(tx *sql.Tx) error {
-						if _, e := tx.Exec(`UPDATE podcasts SET last_changed_at=? WHERE podcast_id=?`, time.Now().UTC().Format(time.RFC3339Nano), fmt.Sprintf("%032x", count)); e != nil {
+						if _, e := tx.Exec(`UPDATE podcasts SET last_changed_at=? WHERE podcast_id=?`, time.Now().UnixMilli(), fmt.Sprintf("%032x", count)); e != nil {
 							return e
 						}
 						name := fmt.Sprintf("Synthetic group %d", commits%2)

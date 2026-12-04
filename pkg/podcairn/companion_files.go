@@ -577,7 +577,7 @@ func verifyCompanionFile(ctx context.Context, r *archiveRoots, v companionFileCl
 		return "", consumed, ctx.Err()
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_file_observations(asset_id,observed_sha256,status,checked_at) SELECT f.asset_id,?,?,? FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE f.asset_id=? AND f.size=? AND a.sha256=? AND a.podcast_id=? ON CONFLICT(asset_id) DO UPDATE SET observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, dbText(observed), status, time.Now().UTC().Format(time.RFC3339Nano), v.id, v.size, v.hash, v.podcast))
+		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_file_observations(asset_id,observed_sha256,status,checked_at) SELECT f.asset_id,?,?,? FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE f.asset_id=? AND f.size=? AND a.sha256=? AND a.podcast_id=? ON CONFLICT(asset_id) DO UPDATE SET observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, dbText(observed), status, time.Now().UnixMilli(), v.id, v.size, v.hash, v.podcast))
 	})
 	return status, consumed, e
 }

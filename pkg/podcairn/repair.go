@@ -39,14 +39,15 @@ type repairReport struct {
 }
 
 type repairIntent struct {
+	expires sql.NullInt64
 	acquisitionIntent
-	mode, sourceKind, sourceRef, authority, token, expires, approved, fingerprint, expected, origin, oldRaw string
-	expectedSize, reserved                                                                                  int64
-	parent, old                                                                                             intentIdentity
-	oldHash                                                                                                 string
-	oldSize                                                                                                 int64
-	rawRemoval                                                                                              bool
-	stageStamp                                                                                              string
+	mode, sourceKind, sourceRef, authority, token, approved, fingerprint, expected, origin, oldRaw string
+	expectedSize, reserved                                                                         int64
+	parent, old                                                                                    intentIdentity
+	oldHash                                                                                        string
+	oldSize                                                                                        int64
+	rawRemoval                                                                                     bool
+	stageStamp                                                                                     string
 }
 
 func localRepairAuthority() string { return "local:" + strconv.Itoa(os.Geteuid()) }
@@ -96,7 +97,7 @@ func loadRepair(ctx context.Context, c *catalogue, id string) (repairIntent, err
 		return v, errRepairHeld
 	}
 	e = c.read(ctx, func(conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT coalesce(i.repair_mode,''),coalesce(i.repair_source_kind,''),coalesce(i.expected_old_raw_sha256,''),coalesce(i.repair_source_ref,''),coalesce(i.repair_authority,''),coalesce(i.preview_token_sha256,''),coalesce(i.preview_expires_at,''),coalesce(i.approved_sha256,''),coalesce(i.confirmation_fingerprint,''),coalesce(i.expected_old_sha256,''),coalesce(i.expected_old_size,0),i.reserved_bytes,coalesce(i.target_dir_mount,''),coalesce(i.target_dir_device,''),coalesce(i.target_dir_inode,''),coalesce(i.expected_old_origin,''),coalesce(i.old_mount,''),coalesce(i.old_device,''),coalesce(i.old_inode,''),coalesce(i.damaged_sha256,''),coalesce(i.damaged_size,0),i.phase='repair_preview' AND i.cancel_raw_sha256 IS NOT NULL,coalesce(i.cancel_stage_stamp,'') FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.txn_id=? AND i.kind='repair'`, id).Scan(&v.mode, &v.sourceKind, &v.oldRaw, &v.sourceRef, &v.authority, &v.token, &v.expires, &v.approved, &v.fingerprint, &v.expected, &v.expectedSize, &v.reserved, &v.parent.mount, &v.parent.device, &v.parent.inode, &v.origin, &v.old.mount, &v.old.device, &v.old.inode, &v.oldHash, &v.oldSize, &v.rawRemoval, &v.stageStamp)
+		return conn.QueryRowContext(ctx, `SELECT coalesce(i.repair_mode,''),coalesce(i.repair_source_kind,''),coalesce(i.expected_old_raw_sha256,''),coalesce(i.repair_source_ref,''),coalesce(i.repair_authority,''),coalesce(i.preview_token_sha256,''),i.preview_expires_at,coalesce(i.approved_sha256,''),coalesce(i.confirmation_fingerprint,''),coalesce(i.expected_old_sha256,''),coalesce(i.expected_old_size,0),i.reserved_bytes,coalesce(i.target_dir_mount,''),coalesce(i.target_dir_device,''),coalesce(i.target_dir_inode,''),coalesce(i.expected_old_origin,''),coalesce(i.old_mount,''),coalesce(i.old_device,''),coalesce(i.old_inode,''),coalesce(i.damaged_sha256,''),coalesce(i.damaged_size,0),i.phase='repair_preview' AND i.cancel_raw_sha256 IS NOT NULL,coalesce(i.cancel_stage_stamp,'') FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.txn_id=? AND i.kind='repair'`, id).Scan(&v.mode, &v.sourceKind, &v.oldRaw, &v.sourceRef, &v.authority, &v.token, &v.expires, &v.approved, &v.fingerprint, &v.expected, &v.expectedSize, &v.reserved, &v.parent.mount, &v.parent.device, &v.parent.inode, &v.origin, &v.old.mount, &v.old.device, &v.old.inode, &v.oldHash, &v.oldSize, &v.rawRemoval, &v.stageStamp)
 	})
 	return v, e
 }
@@ -394,7 +395,7 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 				return e
 			}
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=? WHERE episode_id=? AND phase='archived'`, status, time.Now().UTC().Format(time.RFC3339Nano), episode))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=? WHERE episode_id=? AND phase='archived'`, status, time.Now().UnixMilli(), episode))
 	})
 	if e != nil {
 		return report, e
@@ -607,12 +608,12 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 			return report, errRepairHeld
 		}
 	}
-	expires := time.Now().UTC().Add(repairPreviewLifetime).Format(time.RFC3339Nano)
+	expires := time.Now().Add(repairPreviewLifetime).UnixMilli()
 	ready.hash = h
 	ready.size = candidateSize
 	ready.mode = mode
 	ready.raw = rawHash
-	ready.expires = expires
+	ready.expires = sql.NullInt64{Int64: expires, Valid: true}
 	fingerprint := repairTokenDigest(ready, token)
 	// The ready transition consumes the raw-removal proof and clears the
 	// raw identity in the very same commit that makes confirmation possible.
@@ -651,7 +652,7 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 	report.CandidateSize = candidateSize
 	report.Transaction = id
 	report.Token = token
-	report.Expires = expires
+	report.Expires = time.UnixMilli(expires).UTC().Format(time.RFC3339Nano)
 	return report, nil
 }
 
@@ -732,7 +733,7 @@ func observeRepairTarget(ctx context.Context, r *archiveRoots, v verificationTar
 }
 func repairTokenDigest(v repairIntent, token string) string {
 	// Length-delimited JSON avoids ambiguity even if a path contains separators.
-	b, _ := json.Marshal([]string{v.id, v.episode, v.podcast, v.folder, v.final, v.stage, v.mode, v.sourceKind, v.sourceRef, v.authority, v.expected, v.origin, v.oldRaw, v.raw, strconv.FormatInt(v.expectedSize, 10), v.hash, strconv.FormatInt(v.size, 10), v.stageID.mount, v.stageID.device, v.stageID.inode, v.parent.mount, v.parent.device, v.parent.inode, strconv.FormatInt(v.source, 10), strconv.FormatInt(v.generation, 10), v.expires, v.old.mount, v.old.device, v.old.inode, v.oldHash, strconv.FormatInt(v.oldSize, 10), token})
+	b, _ := json.Marshal([]string{v.id, v.episode, v.podcast, v.folder, v.final, v.stage, v.mode, v.sourceKind, v.sourceRef, v.authority, v.expected, v.origin, v.oldRaw, v.raw, strconv.FormatInt(v.expectedSize, 10), v.hash, strconv.FormatInt(v.size, 10), v.stageID.mount, v.stageID.device, v.stageID.inode, v.parent.mount, v.parent.device, v.parent.inode, strconv.FormatInt(v.source, 10), strconv.FormatInt(v.generation, 10), strconv.FormatInt(v.expires.Int64, 10), v.old.mount, v.old.device, v.old.inode, v.oldHash, strconv.FormatInt(v.oldSize, 10), token})
 	return catalogueDigest(b)
 }
 func validRepairFile(ctx context.Context, f *intentFile, id intentIdentity, h string, size int64, links uint64) bool {
@@ -757,8 +758,7 @@ func repairRawAbsent(r *archiveRoots, v repairIntent) bool {
 	return e == nil && f == nil && v.rawID.inode == ""
 }
 func repairExpiry(v repairIntent, now time.Time) bool {
-	expires, e := time.Parse(time.RFC3339Nano, v.expires)
-	return e == nil && now.Before(expires) && !now.Before(expires.Add(-repairPreviewLifetime))
+	return repairExpiryValid(v.expires, now)
 }
 
 // Validate archived ownership, provenance, privacy, and generation without
@@ -892,12 +892,12 @@ func recoverRepairWithQualification(ctx context.Context, r *archiveRoots, id str
 		return finishRepairCancellation(ctx, r, v, nil)
 	}
 	if v.phase == "repair_preview" {
-		if v.hash == "" && v.token == "" && v.expires == "" {
+		if v.hash == "" && v.token == "" && !v.expires.Valid {
 			return beginRepairCancellation(ctx, r, v, true, nil)
 		}
-		expires, parseErr := time.Parse(time.RFC3339Nano, v.expires)
+		expires := catalogueTime(v.expires)
 		now := time.Now()
-		if parseErr != nil || !repairRawAbsent(r, v) || !validRepairCandidate(v) || v.token == "" || now.Before(expires.Add(-repairPreviewLifetime)) {
+		if !v.expires.Valid || !repairRawAbsent(r, v) || !validRepairCandidate(v) || v.token == "" || now.Before(expires.Add(-repairPreviewLifetime)) {
 			return holdRepair(ctx, r, id, "repair-preview-invalid")
 		}
 		if !now.Before(expires) {
@@ -925,7 +925,7 @@ func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) e
 	type entry struct{ id, podcast string }
 	var rowsToExpire []entry
 	e := r.catalogue.read(ctx, func(conn *sql.Conn) error {
-		rows, e := conn.QueryContext(ctx, `SELECT i.txn_id,e.podcast_id FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.phase='repair_preview' AND i.held_reason IS NULL AND julianday(i.preview_expires_at)<=julianday(?) ORDER BY i.preview_expires_at LIMIT 2`, now.UTC().Format(time.RFC3339Nano))
+		rows, e := conn.QueryContext(ctx, `SELECT i.txn_id,e.podcast_id FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.phase='repair_preview' AND i.held_reason IS NULL AND i.preview_expires_at<=? ORDER BY i.preview_expires_at LIMIT 2`, now.UnixMilli())
 		if e != nil {
 			return e
 		}
@@ -949,8 +949,7 @@ func expireRepairPreviews(ctx context.Context, r *archiveRoots, now time.Time) e
 		}
 		v, e := loadRepair(ctx, r.catalogue, a.id)
 		if e == nil && v.phase == "repair_preview" && v.hold == "" {
-			expiry, parse := time.Parse(time.RFC3339Nano, v.expires)
-			if parse == nil && !now.Before(expiry) {
+			if v.expires.Valid && !now.Before(catalogueTime(v.expires)) {
 				e = cancelRepairPreview(ctx, r, v)
 			}
 			if e != nil && !markOperationalJournal(ctx, r, a.id) {

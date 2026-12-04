@@ -153,7 +153,7 @@ func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
 			return e
 		}
 		for _, pair := range [][2]string{{secondEpisode, testPodcastID}, {otherEpisode, otherPodcast}} {
-			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,'Synthetic episode','pending')`, pair[0], pair[1], pair[0]); e != nil {
+			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase) VALUES(?,?,1767225600000,'guid',?,'Synthetic episode','pending')`, pair[0], pair[1], pair[0]); e != nil {
 				return e
 			}
 		}
@@ -177,7 +177,7 @@ func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
 				if i == 1 || i == 26 {
 					observed, status, when = strings.Repeat("f", 64), "mismatch", checked
 				}
-				if _, e := tx.Exec(`INSERT INTO companion_verifications VALUES(?,?,?,?,?)`, asset(i), catalogueDigest(body), observed, status, when.Format(time.RFC3339Nano)); e != nil {
+				if _, e := tx.Exec(`INSERT INTO companion_verifications VALUES(?,?,?,?,?)`, asset(i), catalogueDigest(body), observed, status, when.UnixMilli()); e != nil {
 					return e
 				}
 			}

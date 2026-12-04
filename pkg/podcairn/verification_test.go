@@ -88,11 +88,12 @@ func TestNativeVerificationObservations(t *testing.T) {
 					t.Fatalf("incorrect episode result: %+v", report)
 				}
 				catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
-					var hash, origin, obs, checked string
+					var hash, origin, obs string
+					var checked sql.NullInt64
 					if e := c.QueryRowContext(ctx, `SELECT final_sha256,hash_origin,verification_status,checked_at FROM episodes WHERE episode_id=?`, testEpisodeID).Scan(&hash, &origin, &obs, &checked); e != nil {
 						return e
 					}
-					if hash != catalogueDigest(data) || origin != "acquired_final" || obs != want || checked == "" {
+					if hash != catalogueDigest(data) || origin != "acquired_final" || obs != want || !checked.Valid {
 						t.Fatal("baseline or observation incorrect")
 					}
 					return nil
@@ -226,7 +227,7 @@ func TestVerificationManagementAndStatus(t *testing.T) {
 	}
 	check("Verified")
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE episodes SET checked_at='2020-01-01T00:00:00Z'`)
+		_, e := tx.Exec(`UPDATE episodes SET checked_at=1577836800000`)
 		return e
 	}))
 	check("Stale")
