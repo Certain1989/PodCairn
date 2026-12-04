@@ -1,7 +1,9 @@
 package podcairn
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -202,4 +204,129 @@ func TestPrivateCompanionPermissionLifecycle(t *testing.T) {
 		t.Fatal("restore lost private permissions")
 	}
 	repairBytes(t, companionRepairPath(target, asset), original)
+}
+
+func TestMediaDirectoryAdmission(t *testing.T) {
+	ctx := context.Background()
+	cfg := emptyStartupConfig(t)
+	for _, mode := range []os.FileMode{0755, 0770, 0750 | os.ModeSetgid} {
+		catMust(t, os.Chmod(cfg.MediaDir, mode))
+		if r, _, e := openStartupArchive(ctx, cfg, false, true); e == nil {
+			r.Close()
+			t.Fatal("unsafe media root accepted", mode)
+		}
+		assertEmptyStartupDir(t, cfg.ConfigDir)
+		assertEmptyStartupDir(t, cfg.MediaDir)
+	}
+	catMust(t, os.Chmod(cfg.MediaDir, sharedDirMode))
+	r, _, e := openStartupArchive(ctx, cfg, false, true)
+	catMust(t, e)
+	defer r.Close()
+	catMust(t, createMediaDirectory(r.media, "Synthetic"))
+	d, e := openMediaDirectory(r.media, "Synthetic")
+	catMust(t, e)
+	defer d.Close()
+	var st unix.Stat_t
+	catMust(t, unix.Fstat(int(d.Fd()), &st))
+	if st.Mode&07777 != sharedDirMode || !serviceOwned(st) {
+		t.Fatal("unexpected media folder permissions")
+	}
+	if e = createMediaDirectory(r.media, "Synthetic"); e == nil {
+		t.Fatal("adopted existing media directory")
+	}
+	for _, mode := range []uint32{0755, 0770, 02750, 01750} {
+		catMust(t, unix.Fchmod(int(d.Fd()), mode))
+		if other, e := openMediaDirectory(r.media, "Synthetic"); e == nil {
+			other.Close()
+			t.Fatal("unsafe folder accepted", mode)
+		}
+	}
+	catMust(t, unix.Fchmod(int(d.Fd()), sharedDirMode))
+	catMust(t, unix.Fsetxattr(int(d.Fd()), "system.posix_acl_default", maskedPrivateACL(7), 0))
+	if other, e := openMediaDirectory(r.media, "Synthetic"); e == nil {
+		other.Close()
+		t.Fatal("default ACL accepted")
+	}
+	catMust(t, unix.Fremovexattr(int(d.Fd()), "system.posix_acl_default"))
+	other, e := openMediaDirectory(r.media, "Synthetic")
+	catMust(t, e)
+	other.Close()
+}
+
+func TestMediaPermissionLifecycle(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	nativeIngestFixture(t, r, media, 1)
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	original, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(original), j))
+	var name string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, "SELECT exact_name FROM path_claims WHERE episode_id=?", j.id).Scan(&name)
+	}))
+	path := filepath.Join(media, j.folder, name)
+	f, e := os.Open(path)
+	catMust(t, e)
+	defer f.Close()
+	g := newRSSNativeTLS(t, r)
+	g.action(t, "/distribution", "enable", "", 303)
+	grantPath := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, grantPath, "enable", "", 303)
+	cred := g.action(t, grantPath, "create", "", 200)
+	route := "/archive/" + testPodcastID + "/media/" + j.id
+	assertServed := func(want bool) {
+		t.Helper()
+		code, _, got := g.exchange(t, "GET", route, cred, nil, nil)
+		if want {
+			if code != 200 || !bytes.Equal(got, original) {
+				t.Fatal("qualified audio unavailable", code)
+			}
+		} else if code != 404 {
+			t.Fatal("unsafe audio available", code)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		status, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, j.id, verificationPassBytes)
+		catMust(t, e)
+		if status != want {
+			t.Fatal(status, want)
+		}
+	}
+	assertServed(true)
+	check("verified")
+	catMust(t, unix.Fchmod(int(f.Fd()), 0664))
+	assertServed(false)
+	check("unreadable")
+	catMust(t, unix.Fchmod(int(f.Fd()), sharedFileMode))
+	check("verified")
+	assertServed(true)
+	// Preserve group mode 0640 while adding a named ACL authority.
+	acl := maskedPrivateACL(6)
+	binary.LittleEndian.PutUint16(acl[4+2*8+2:], 4)
+	binary.LittleEndian.PutUint16(acl[4+3*8+2:], 4)
+	catMust(t, unix.Fsetxattr(int(f.Fd()), "system.posix_acl_access", acl, 0))
+	st, e := f.Stat()
+	catMust(t, e)
+	if st.Mode().Perm() != sharedFileMode {
+		t.Fatal("ACL changed ordinary mode")
+	}
+	assertServed(false)
+	check("unreadable")
+	catMust(t, unix.Fremovexattr(int(f.Fd()), "system.posix_acl_access"))
+	check("verified")
+	assertServed(true)
+	catMust(t, os.Chmod(filepath.Dir(path), 0770))
+	assertServed(false)
+	check("unreadable")
+	catMust(t, os.Chmod(filepath.Dir(path), sharedDirMode))
+	check("verified")
+	assertServed(true)
+	actual, e := os.ReadFile(path)
+	catMust(t, e)
+	if !bytes.Equal(actual, original) {
+		t.Fatal("permissions checks changed bytes")
+	}
 }

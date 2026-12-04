@@ -144,7 +144,7 @@ func artworkFolderCurrent(ctx context.Context, r *archiveRoots, v artworkIntent)
 	if e := checkFolderName(ctx, r.media, v.folder); e != nil {
 		return e
 	}
-	d, e := openChildDir(r.media, v.folder)
+	d, e := openMediaDirectory(r.media, v.folder)
 	if e != nil {
 		return e
 	}
@@ -173,7 +173,7 @@ func finishArtwork(ctx context.Context, r *archiveRoots, id string, fault acquis
 	if e = checkFolderName(ctx, r.media, v.folder); e != nil {
 		return e
 	}
-	target, e := openChildDir(r.media, v.folder)
+	target, e := openMediaDirectory(r.media, v.folder)
 	if e != nil {
 		return e
 	}

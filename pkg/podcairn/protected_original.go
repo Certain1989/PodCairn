@@ -35,5 +35,5 @@ func acquisitionDirectory(ctx context.Context, r *archiveRoots, v acquisitionInt
 	if v.protected {
 		return protectedDirectory(ctx, r, v.podcast, false)
 	}
-	return openChildDir(r.media, v.folder)
+	return openMediaDirectory(r.media, v.folder)
 }

@@ -467,7 +467,7 @@ func (d *rssDelivery) open(ctx context.Context, item rssFile) (*intentFile, erro
 	if e := checkFolderName(ctx, d.roots.media, item.folder); e != nil {
 		return nil, e
 	}
-	dir, e := openChildDir(d.roots.media, item.folder)
+	dir, e := openMediaDirectory(d.roots.media, item.folder)
 	if e != nil {
 		return nil, e
 	}
@@ -504,7 +504,7 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 		return errAcquisitionHeld
 	}
 	var before, after unix.Stat_t
-	if unix.Fstat(int(f.file.Fd()), &before) != nil || before.Size != f.size || uint64(before.Nlink) != f.links || before.Mode&07777 != f.mode {
+	if unix.Fstat(int(f.file.Fd()), &before) != nil || before.Size != f.size || uint64(before.Nlink) != f.links || before.Mode&07777 != f.mode || !serviceOwned(before) || !noExtendedACL(int(f.file.Fd()), false) {
 		return errAcquisitionHeld
 	}
 	key := rssDigestKey{f.id, expected}
@@ -760,7 +760,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 		http.Error(w, "archive feed unavailable or exceeds limit", 503)
 		return
 	}
-	dir, e := openChildDir(d.roots.media, folder)
+	dir, e := openMediaDirectory(d.roots.media, folder)
 	if e != nil {
 		http.Error(w, "archive unavailable", 503)
 		return
@@ -996,7 +996,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 	}
 	// Reopen the anchored name after all proof batches, not just the
 	// original descriptor: a replaced folder must not admit a stale feed.
-	current, e := openChildDir(d.roots.media, folder)
+	current, e := openMediaDirectory(d.roots.media, folder)
 	if e != nil {
 		http.Error(w, "archive feed unavailable", 503)
 		return

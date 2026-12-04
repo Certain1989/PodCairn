@@ -53,7 +53,7 @@ type deletionPlan struct {
 func directoryIdentity(d *os.File) (intentIdentity, error) {
 	var st unix.Stat_t
 	mount, e := mountIdentity(d)
-	if e != nil || unix.Fstat(int(d.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != uint32(os.Geteuid()) {
+	if e != nil || unix.Fstat(int(d.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || !serviceOwned(st) || !noExtendedACL(int(d.Fd()), true) {
 		return intentIdentity{}, errUnsafePath
 	}
 	return intentIdentity{strconv.FormatUint(mount, 10), strconv.FormatUint(uint64(st.Dev), 10), strconv.FormatUint(uint64(st.Ino), 10)}, nil
@@ -108,7 +108,7 @@ func deletionDirectoryWithProof(ctx context.Context, r *archiveRoots, p deletion
 	if e != nil {
 		return nil, e
 	}
-	if p.private && !ownedPrivateDir(d) {
+	if p.private && !ownedPrivateDir(d) || !p.private && (!ownedMediaDirectory(parent) || !ownedMediaDirectory(d)) {
 		d.Close()
 		return nil, errUnsafePath
 	}

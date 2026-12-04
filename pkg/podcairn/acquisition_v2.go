@@ -55,7 +55,7 @@ func inspectIntentFile(dir *os.File, name string) (*intentFile, error) {
 		_ = f.Close()
 		return nil, errInspectionUncertain
 	}
-	if s.Mode&unix.S_IFMT != unix.S_IFREG || s.Nlink < 1 || s.Nlink > 2 || s.Uid != uint32(os.Geteuid()) {
+	if s.Mode&unix.S_IFMT != unix.S_IFREG || s.Nlink < 1 || s.Nlink > 2 || !serviceOwned(s) || !noExtendedACL(fd, false) {
 		_ = f.Close()
 		return nil, errUnsafePath
 	}
@@ -79,7 +79,7 @@ func digestIntentFileBounded(ctx context.Context, f *intentFile, limit int64) (s
 		return "", errMediaHeld
 	}
 	var a, b unix.Stat_t
-	if unix.Fstat(int(f.file.Fd()), &a) != nil {
+	if unix.Fstat(int(f.file.Fd()), &a) != nil || !serviceOwned(a) || a.Size != f.size || uint64(a.Nlink) != f.links || a.Mode&07777 != f.mode || !noExtendedACL(int(f.file.Fd()), false) {
 		return "", errAcquisitionHeld
 	}
 	h := sha256.New()
@@ -102,7 +102,7 @@ func digestIntentFileBounded(ctx context.Context, f *intentFile, limit int64) (s
 			return "", errAcquisitionHeld
 		}
 	}
-	if read != f.size || unix.Fstat(int(f.file.Fd()), &b) != nil || a.Dev != b.Dev || a.Ino != b.Ino || a.Size != f.size || a.Size != b.Size || a.Mtim != b.Mtim || a.Ctim != b.Ctim || a.Nlink != b.Nlink || a.Mode != b.Mode {
+	if read != f.size || unix.Fstat(int(f.file.Fd()), &b) != nil || !statStable(a, b) || !noExtendedACL(int(f.file.Fd()), false) {
 		return "", errAcquisitionHeld
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
@@ -296,7 +296,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 	if e = checkFolderName(ctx, r.media, v.folder); e != nil {
 		return holdAcquisition(ctx, r.catalogue, v, "folder-name-ambiguous")
 	}
-	dir, e := openChildDir(r.media, v.folder)
+	dir, e := openMediaDirectory(r.media, v.folder)
 	if e != nil {
 		return e
 	}

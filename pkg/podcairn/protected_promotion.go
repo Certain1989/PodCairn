@@ -37,7 +37,7 @@ func promotionDirs(ctx context.Context, r *archiveRoots, v protectedPromotion) (
 	if e != nil {
 		return nil, nil, e
 	}
-	public, e = openChildDir(r.media, v.folder)
+	public, e = openMediaDirectory(r.media, v.folder)
 	if e != nil {
 		private.Close()
 		return nil, nil, e

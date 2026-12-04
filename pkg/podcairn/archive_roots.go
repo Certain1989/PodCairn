@@ -142,7 +142,7 @@ func openDistinctRoots(configPath, mediaPath string, requireMount bool) (*archiv
 	}
 	a, e1 := config.Stat()
 	b, e2 := r.media.Stat()
-	if e1 != nil || e2 != nil || os.SameFile(a, b) || !ownedPrivateDir(config) {
+	if e1 != nil || e2 != nil || os.SameFile(a, b) || !ownedPrivateDir(config) || !ownedMediaDirectory(r.media) {
 		return fail(errUnsafePath)
 	}
 	ca, _ := filepath.Abs(configPath)

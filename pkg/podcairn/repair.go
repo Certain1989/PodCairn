@@ -105,7 +105,7 @@ func loadRepair(ctx context.Context, c *catalogue, id string) (repairIntent, err
 func repairDirIdentity(d *os.File) (intentIdentity, error) {
 	var st unix.Stat_t
 	m, e := mountIdentity(d)
-	if e != nil || unix.Fstat(int(d.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != uint32(os.Geteuid()) {
+	if e != nil || unix.Fstat(int(d.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || !serviceOwned(st) || !noExtendedACL(int(d.Fd()), true) {
 		return intentIdentity{}, errRepairHeld
 	}
 	return intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(st.Dev), 10), strconv.FormatUint(st.Ino, 10)}, nil
@@ -119,7 +119,7 @@ func repairTargetDir(ctx context.Context, r *archiveRoots, folder string, want i
 		return nil, intentIdentity{}, errRepairHeld
 	}
 	id, e := repairDirIdentity(d)
-	if e != nil || want.inode != "" && id != want {
+	if e != nil || !ownedMediaDirectory(r.media) || !ownedMediaDirectory(d) || want.inode != "" && id != want {
 		d.Close()
 		return nil, intentIdentity{}, errRepairHeld
 	}

@@ -212,7 +212,7 @@ func qualifiedCatalogueFilename(ctx context.Context, r *archiveRoots, j catalogu
 	// Snapshot occupied stems once, including unowned filesystem entries and
 	// retained claims for absent files. A large undated or same-title backlog
 	// must not exhaust an arbitrary small collision-suffix limit.
-	dir, e := openChildDir(r.media, j.folder)
+	dir, e := openMediaDirectory(r.media, j.folder)
 	if e != nil {
 		return "", e
 	}

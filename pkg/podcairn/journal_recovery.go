@@ -80,7 +80,7 @@ func proveEmptyAcquisition(ctx context.Context, r *archiveRoots, v acquisitionIn
 	if checkFolderName(ctx, r.media, v.folder) != nil {
 		return false
 	}
-	d, e := openChildDir(r.media, v.folder)
+	d, e := openMediaDirectory(r.media, v.folder)
 	if e != nil {
 		return false
 	}
@@ -109,7 +109,7 @@ func proveEmptyAcquisition(ctx context.Context, r *archiveRoots, v acquisitionIn
 	if unix.Fstat(int(r.staging.Fd()), &after) != nil || !statStable(stageBefore, after) || unix.Fstat(int(d.Fd()), &after) != nil || !statStable(folderBefore, after) {
 		return false
 	}
-	current, e := openChildDir(r.media, v.folder)
+	current, e := openMediaDirectory(r.media, v.folder)
 	if e != nil {
 		return false
 	}
