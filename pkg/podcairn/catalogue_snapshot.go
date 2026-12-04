@@ -1,0 +1,492 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"modernc.org/sqlite"
+)
+
+const (
+	catalogueSnapshotRoot     = "/backup"
+	catalogueSnapshotDir      = "catalogue"
+	snapshotOwnerFile         = "snapshot-owner.json"
+	catalogueSnapshotManifest = "snapshot.json"
+	catalogueSnapshotVersion  = 1
+	snapshotPages             = 128
+	snapshotGrowth            = 64 << 20
+	snapshotDuration          = 30 * time.Minute
+)
+
+var errCatalogueSnapshot = errors.New("catalogue snapshot unavailable or unverified")
+
+// A namespace belongs to one logical archive and one task. It is not a
+// backup of the catalogue's deployment settings or a media ownership claim.
+// A previously unknown nonempty namespace is never adopted.
+type snapshotOwner struct {
+	Version   int    `json:"version"`
+	ArchiveID string `json:"archive_id"`
+	TaskID    string `json:"task_id"`
+}
+
+type snapshotManifest struct {
+	Version       int    `json:"version"`
+	ArchiveID     string `json:"archive_id"`
+	TaskID        string `json:"task_id"`
+	SnapshotID    string `json:"snapshot_id"`
+	CreatedAt     int64  `json:"created_at_unix_ms"`
+	SchemaVersion int    `json:"schema_version"`
+	SchemaSHA256  string `json:"schema_sha256"`
+	Size          int64  `json:"size"`
+	SHA256        string `json:"sha256"`
+}
+
+func (m snapshotManifest) name() string { return "snapshot-" + m.SnapshotID }
+
+func writeSnapshotJSON(dir *os.File, name string, value any) error {
+	return privateOutput(dir, name, func(w io.Writer) error { return json.NewEncoder(w).Encode(value) })
+}
+
+func readSnapshotJSON(dir *os.File, name string, value any) error {
+	data, e := privateInput(dir, name, 4096)
+	if e != nil || strictLegacyJSON(data, value) != nil {
+		return errCatalogueSnapshot
+	}
+	return nil
+}
+
+func validSnapshotOwner(v snapshotOwner, archiveID string) bool {
+	return v.Version == catalogueSnapshotVersion && v.ArchiveID == archiveID && validRootBinding(v.ArchiveID) && validRootBinding(v.TaskID)
+}
+
+func sameSnapshotDirectory(a, b *os.File) bool {
+	if !ownedPrivateDir(a) || !ownedPrivateDir(b) {
+		return false
+	}
+	x, e := directoryIdentity(a)
+	y, e2 := directoryIdentity(b)
+	return e == nil && e2 == nil && x == y
+}
+
+type snapshotStore struct {
+	archive         *archiveRoots
+	path            string
+	mountRequired   bool
+	root, dir, lock *os.File
+	owner           snapshotOwner
+}
+
+func (s *snapshotStore) close() {
+	if s.lock != nil {
+		s.lock.Close()
+	}
+	if s.dir != nil {
+		s.dir.Close()
+	}
+	if s.root != nil {
+		s.root.Close()
+	}
+}
+
+func openSnapshotStore(r *archiveRoots, path string, requireMount bool) (*snapshotStore, error) {
+	if r == nil || r.catalogue == nil || r.catalogue.recoveryRequired() || !r.permissions.valid() || !validRootBinding(r.id) {
+		return nil, errCatalogueSnapshot
+	}
+	root, e := externalRoot(path, r.config, r.media)
+	if e != nil {
+		return nil, e
+	}
+	s := &snapshotStore{archive: r, path: path, mountRequired: requireMount, root: root}
+	fail := func(e error) (*snapshotStore, error) { s.close(); return nil, e }
+	if requireMount {
+		if _, e = qualifiedMount(root, path); e != nil {
+			return fail(e)
+		}
+	}
+	if pathExistsAt(root, catalogueSnapshotDir) {
+		s.dir, e = openChildDir(root, catalogueSnapshotDir)
+		if e != nil || !ownedPrivateDir(s.dir) {
+			return fail(errUnsafePath)
+		}
+		s.lock, e = takeStableArchiveLock(s.dir, false)
+		if e != nil {
+			return fail(e)
+		}
+		if e = readSnapshotJSON(s.dir, snapshotOwnerFile, &s.owner); e != nil || !validSnapshotOwner(s.owner, r.id) {
+			return fail(errCatalogueSnapshot)
+		}
+	} else {
+		// Only a directory created by this invocation can receive new ownership.
+		s.dir, e = mkdirOwned(root, catalogueSnapshotDir)
+		if e != nil {
+			return fail(e)
+		}
+		s.lock, e = takeStableArchiveLock(s.dir, true)
+		if e != nil {
+			return fail(e)
+		}
+		task, e := randomName("")
+		if e != nil {
+			return fail(e)
+		}
+		s.owner = snapshotOwner{catalogueSnapshotVersion, r.id, task}
+		if e = writeSnapshotJSON(s.dir, snapshotOwnerFile, s.owner); e != nil {
+			return fail(e)
+		}
+	}
+	if e = s.check(); e != nil {
+		return fail(e)
+	}
+	return s, nil
+}
+
+// A replaced/unmounted destination is not a reason to fall back into the
+// container root or to keep publishing against a detached mount descriptor.
+func (s *snapshotStore) check() error {
+	root, e := externalRoot(s.path, s.archive.config, s.archive.media)
+	if e != nil {
+		return e
+	}
+	defer root.Close()
+	if s.mountRequired {
+		if _, e = qualifiedMount(root, s.path); e != nil {
+			return e
+		}
+	}
+	if !sameSnapshotDirectory(root, s.root) {
+		return errUnsafePath
+	}
+	d, e := openChildDir(root, catalogueSnapshotDir)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	if !sameSnapshotDirectory(d, s.dir) {
+		return errUnsafePath
+	}
+	lock, e := openRegularAt(d, archiveLock, unix.O_RDONLY, 0)
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	if !privateRegular(lock) || !privateRegular(s.lock) || !sameProbeObject(lock, s.lock) {
+		return errUnsafePath
+	}
+	var v snapshotOwner
+	if readSnapshotJSON(d, snapshotOwnerFile, &v) != nil || v != s.owner {
+		return errCatalogueSnapshot
+	}
+	return nil
+}
+
+// SQLite's online backup API releases its source lock after each successful
+// step. This independent read-only connection does not monopolize the live
+// catalogue's mutex or its single checked writer connection. SQLite restarts
+// the copying pass when a concurrent writer changes the source; bounded time
+// and growth protect the destination, not a fixed total archive size.
+func copyOnlineCatalogue(ctx context.Context, c *catalogue, stage *os.File, limit int64, fault acquisitionFault) error {
+	if c.recoveryRequired() || c.checkFile() != nil || limit <= 0 {
+		return errCatalogueSnapshot
+	}
+	f, e := openRegularAt(stage, catalogueName, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0600)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	db, e := cataloguePoolMode(filepath.Join(anchorDir(c.dir), catalogueName), "ro")
+	if e != nil {
+		return e
+	}
+	defer db.Close()
+	q, e := checkedCatalogueConn(ctx, db)
+	if e != nil {
+		return e
+	}
+	defer q.Close()
+	var pageSize int64
+	if q.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize) != nil || pageSize <= 0 || pageSize > 65536 {
+		return errCatalogueSnapshot
+	}
+	e = q.Raw(func(raw any) (result error) {
+		b, ok := raw.(interface {
+			NewBackup(string) (*sqlite.Backup, error)
+		})
+		if !ok {
+			return errCatalogueSnapshot
+		}
+		backup, e := b.NewBackup(catalogueURI(filepath.Join(anchorDir(stage), catalogueName), "rw"))
+		if e != nil {
+			return e
+		}
+		defer func() { result = errors.Join(result, backup.Finish()) }()
+		for {
+			if ctx.Err() != nil || c.recoveryRequired() {
+				return errCatalogueSnapshot
+			}
+			more, e := backup.Step(snapshotPages)
+			if e != nil {
+				var se *sqlite.Error
+				if !errors.As(e, &se) || (se.Code()&255 != 5 && se.Code()&255 != 6) {
+					return e
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(25 * time.Millisecond):
+					continue
+				}
+			}
+			if int64(backup.PageCount()) > limit/pageSize {
+				return errBudget
+			}
+			st, e := f.Stat()
+			if e != nil || st.Size() > limit {
+				return errBudget
+			}
+			if e = tripAcquisition(fault, "snapshot-step"); e != nil {
+				return e
+			}
+			if !more {
+				return nil
+			}
+			// Give a queued writer a chance to obtain SQLite's exclusive lock.
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Millisecond):
+			}
+		}
+	})
+	if e != nil {
+		return e
+	}
+	if ctx.Err() != nil || c.recoveryRequired() || c.checkFile() != nil || !privateRegular(f) || !catalogueHeaderOK(f) {
+		return errCatalogueSnapshot
+	}
+	other, e := openRegularAt(stage, catalogueName, unix.O_RDONLY, 0)
+	if e != nil {
+		return e
+	}
+	defer other.Close()
+	a, e := f.Stat()
+	b, e2 := other.Stat()
+	if e != nil || e2 != nil || !os.SameFile(a, b) || a.Size() <= 0 || a.Size() > limit {
+		return errCatalogueSnapshot
+	}
+	return errors.Join(f.Sync(), stage.Sync())
+}
+
+func snapshotDBEvidence(ctx context.Context, dir *os.File, archiveID string, permissions archivePermissions) (snapshotManifest, error) {
+	var v snapshotManifest
+	if !ownedPrivateDir(dir) {
+		return v, errUnsafePath
+	}
+	c, e := openCatalogueMode(ctx, dir, archiveID, false, true)
+	if e != nil {
+		return v, e
+	}
+	defer c.Close()
+	e = c.read(ctx, func(q *sql.Conn) error {
+		p, e := readArchivePermissions(ctx, q)
+		if e != nil || p != permissions {
+			return errUnsafePath
+		}
+		return nil
+	})
+	if e != nil {
+		return v, e
+	}
+	if e = c.fullIntegrity(ctx); e != nil {
+		return v, e
+	}
+	v.SchemaVersion = c.version
+	v.SchemaSHA256, e = expectedSchemaDigest(ctx, c.version)
+	if e != nil {
+		return v, e
+	}
+	var st unix.Stat_t
+	if unix.Fstat(int(c.file.Fd()), &st) != nil || st.Size <= 0 {
+		return v, errCatalogueSnapshot
+	}
+	v.Size = st.Size
+	v.SHA256, e = hashInventoryFile(ctx, dir, catalogueName, st, nil)
+	if e != nil || c.checkFile() != nil {
+		return v, errCatalogueSnapshot
+	}
+	return v, nil
+}
+
+// Both the DB and its manifest must match. A filename is not evidence of
+// ownership; directories containing extra files are never managed copies.
+func readCatalogueSnapshot(ctx context.Context, dir *os.File, archiveID string, permissions archivePermissions) (snapshotManifest, error) {
+	var m snapshotManifest
+	if !ownedPrivateDir(dir) || readSnapshotJSON(dir, catalogueSnapshotManifest, &m) != nil || m.Version != catalogueSnapshotVersion || m.ArchiveID != archiveID || !validRootBinding(m.TaskID) || !validRootBinding(m.SnapshotID) || m.CreatedAt <= 0 || m.CreatedAt > 253402300799999 {
+		return m, errCatalogueSnapshot
+	}
+	d, e := openArchiveDir(anchorDir(dir))
+	if e != nil {
+		return m, e
+	}
+	defer d.Close()
+	entries, e := d.ReadDir(3)
+	if (e != nil && e != io.EOF) || len(entries) != 2 {
+		return m, errCatalogueSnapshot
+	}
+	if extra, e := d.ReadDir(1); e != io.EOF || len(extra) != 0 {
+		return m, errCatalogueSnapshot
+	}
+	for _, v := range entries {
+		if v.Name() != catalogueName && v.Name() != catalogueSnapshotManifest {
+			return m, errCatalogueSnapshot
+		}
+	}
+	actual, e := snapshotDBEvidence(ctx, dir, archiveID, permissions)
+	if e != nil || actual.SchemaVersion != m.SchemaVersion || actual.SchemaSHA256 != m.SchemaSHA256 || actual.Size != m.Size || actual.SHA256 != m.SHA256 {
+		return m, errCatalogueSnapshot
+	}
+	return m, nil
+}
+
+// One verified, durable publication. A failed stage stays private and held;
+// it cannot look like a completed snapshot or authorize retention pruning.
+func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquisitionFault) (snapshotManifest, error) {
+	var empty snapshotManifest
+	ctx, cancel := context.WithTimeout(ctx, snapshotDuration)
+	defer cancel()
+	if e := s.check(); e != nil {
+		return empty, e
+	}
+	st, e := s.archive.catalogue.file.Stat()
+	if e != nil || st.Size() <= 0 {
+		return empty, errCatalogueSnapshot
+	}
+	limit, e := checkedArchiveBytes(st.Size(), snapshotGrowth)
+	if e != nil {
+		return empty, e
+	}
+	need, e := checkedArchiveBytes(limit, limit, snapshotGrowth)
+	if e != nil {
+		return empty, e
+	}
+	release, e := reserveSharedDisk(s.dir, need)
+	if e != nil {
+		return empty, e
+	}
+	defer release()
+	id, e := randomName("")
+	if e != nil {
+		return empty, e
+	}
+	pending := ".pending-" + id
+	stage, e := mkdirOwned(s.dir, pending)
+	if e != nil {
+		return empty, e
+	}
+	defer stage.Close()
+	if e = tripAcquisition(fault, "snapshot-stage"); e != nil {
+		return empty, e
+	}
+	if e = copyOnlineCatalogue(ctx, s.archive.catalogue, stage, limit, fault); e != nil {
+		return empty, e
+	}
+	if e = tripAcquisition(fault, "snapshot-copied"); e != nil {
+		return empty, e
+	}
+	m, e := snapshotDBEvidence(ctx, stage, s.owner.ArchiveID, s.archive.permissions)
+	if e != nil {
+		return empty, e
+	}
+	m.Version, m.ArchiveID, m.TaskID, m.SnapshotID, m.CreatedAt = catalogueSnapshotVersion, s.owner.ArchiveID, s.owner.TaskID, id, now.UTC().UnixMilli()
+	if m.CreatedAt <= 0 || m.CreatedAt > 253402300799999 {
+		return empty, errCatalogueSnapshot
+	}
+	if e = writeSnapshotJSON(stage, catalogueSnapshotManifest, m); e != nil {
+		return empty, e
+	}
+	checked, e := readCatalogueSnapshot(ctx, stage, s.owner.ArchiveID, s.archive.permissions)
+	if e != nil || checked != m {
+		return empty, errCatalogueSnapshot
+	}
+	if e = tripAcquisition(fault, "snapshot-verified"); e != nil {
+		return empty, e
+	}
+	if e = s.check(); e != nil {
+		return empty, e
+	}
+	current, e := openChildDir(s.dir, pending)
+	if e != nil {
+		return empty, e
+	}
+	same := sameSnapshotDirectory(current, stage)
+	current.Close()
+	if !same {
+		return empty, errUnsafePath
+	}
+	if e = unix.Renameat2(int(s.dir.Fd()), pending, int(s.dir.Fd()), m.name(), unix.RENAME_NOREPLACE); e != nil {
+		return empty, e
+	}
+	if e = tripAcquisition(fault, "snapshot-renamed"); e != nil {
+		return empty, e
+	}
+	if e = s.dir.Sync(); e != nil {
+		return empty, e
+	}
+	if e = s.check(); e != nil {
+		return empty, e
+	}
+	published, e := openChildDir(s.dir, m.name())
+	if e != nil {
+		return empty, e
+	}
+	defer published.Close()
+	if !sameSnapshotDirectory(published, stage) {
+		return empty, errUnsafePath
+	}
+	if e = tripAcquisition(fault, "snapshot-durable"); e != nil {
+		return empty, e
+	}
+	return m, nil
+}
+
+func snapshotCandidateName(name string) bool {
+	return strings.HasPrefix(name, "snapshot-") && validRootBinding(strings.TrimPrefix(name, "snapshot-"))
+}
+
+func (s *snapshotStore) read(ctx context.Context, name string) (snapshotManifest, error) {
+	var m snapshotManifest
+	if !snapshotCandidateName(name) {
+		return m, errCatalogueSnapshot
+	}
+	d, e := openChildDir(s.dir, name)
+	if e != nil {
+		return m, e
+	}
+	defer d.Close()
+	m, e = readCatalogueSnapshot(ctx, d, s.owner.ArchiveID, s.archive.permissions)
+	if e != nil || m.TaskID != s.owner.TaskID || m.name() != name {
+		return m, errCatalogueSnapshot
+	}
+	return m, nil
+}
+
+// Do not render error strings from filesystem/SQLite operations in HTTP/logs.
+func snapshotFailure(e error) string {
+	switch {
+	case errors.Is(e, errBudget):
+		return "insufficient-space"
+	case errors.Is(e, errUnsafePath):
+		return "unsafe-mount"
+	case errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded):
+		return "interrupted"
+	default:
+		return "snapshot-unverified"
+	}
+}

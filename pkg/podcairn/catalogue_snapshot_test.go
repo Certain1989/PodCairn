@@ -1,0 +1,346 @@
+package podcairn
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestCatalogueSnapshotConcurrentWriter(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	// The actual source spans many steps; commit a correlated pair of values
+	// after the first page batch, while the independent backup connection lives.
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.Exec(`UPDATE podcasts SET next_ordinal=2001,title='before' WHERE podcast_id=?`, testPodcastID); e != nil {
+			return e
+		}
+		_, e := tx.Exec(`WITH RECURSIVE seq(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM seq WHERE i<2000) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase,ordinal) SELECT printf('%032x',i+1000),?,1767225600000,'guid',printf('episode-%d',i),'Episode','pending',i FROM seq`, testPodcastID)
+		return e
+	}))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE episodes SET title='before' WHERE episode_id=?`, testEpisodeID)
+		return e
+	}))
+	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	s, e := openSnapshotStore(r, root, false)
+	catMust(t, e)
+	defer s.close()
+	steps := 0
+	var writerElapsed time.Duration
+	start := time.Now()
+	m, e := s.publish(ctx, start, func(point string) error {
+		if point != "snapshot-step" {
+			return nil
+		}
+		steps++
+		if steps != 1 {
+			return nil
+		}
+		now := time.Now()
+		writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		e := r.catalogue.write(writeCtx, func(tx *sql.Tx) error {
+			if _, e := tx.Exec(`UPDATE podcasts SET title='after' WHERE podcast_id=?`, testPodcastID); e != nil {
+				return e
+			}
+			_, e := tx.Exec(`UPDATE episodes SET title='after' WHERE episode_id=?`, testEpisodeID)
+			return e
+		})
+		writerElapsed = time.Since(now)
+		return e
+	})
+	catMust(t, e)
+	if steps < 2 {
+		t.Fatal("fixture did not exercise incremental copying")
+	}
+	got, e := s.read(ctx, m.name())
+	catMust(t, e)
+	if got != m {
+		t.Fatal("publication evidence differs")
+	}
+	d, e := openChildDir(s.dir, m.name())
+	catMust(t, e)
+	defer d.Close()
+	c, e := openCatalogueMode(ctx, d, r.id, false, true)
+	catMust(t, e)
+	defer c.Close()
+	catMust(t, c.read(ctx, func(q *sql.Conn) error {
+		var p, v string
+		var count int
+		if e := q.QueryRowContext(ctx, `SELECT p.title,e.title,(SELECT count(*) FROM episodes) FROM podcasts p JOIN episodes e ON p.podcast_id=e.podcast_id WHERE e.episode_id=?`, testEpisodeID).Scan(&p, &v, &count); e != nil {
+			return e
+		}
+		if p != "after" || p != v || count != 2000 {
+			t.Fatal("torn or stale snapshot after committed write", p, v, count)
+		}
+		return nil
+	}))
+	t.Logf("snapshot bytes=%d steps=%d elapsed=%s concurrent transaction=%s", m.Size, steps, time.Since(start), writerElapsed)
+}
+
+func TestCatalogueSnapshotPublicationRefusals(t *testing.T) {
+	ctx := context.Background()
+	r, _, media := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	if s, e := openSnapshotStore(r, root, true); e == nil {
+		s.close()
+		t.Fatal("ordinary directory admitted as production mount")
+	}
+	if s, e := openSnapshotStore(r, media, false); e == nil {
+		s.close()
+		t.Fatal("media alias admitted")
+	}
+	foreign := privateTestDir(t, filepath.Join(t.TempDir(), "foreign"))
+	d := privateTestDir(t, filepath.Join(foreign, catalogueSnapshotDir))
+	catMust(t, os.WriteFile(filepath.Join(d, "foreign"), []byte("foreign"), 0600))
+	if s, e := openSnapshotStore(r, foreign, false); e == nil {
+		s.close()
+		t.Fatal("foreign namespace adopted")
+	}
+	assertUpgradeBytes(t, filepath.Join(d, "foreign"), []byte("foreign"))
+	catMust(t, os.Chmod(root, 0750))
+	if s, e := openSnapshotStore(r, root, false); e == nil {
+		s.close()
+		t.Fatal("shared backup root accepted")
+	}
+	catMust(t, os.Chmod(root, 0700))
+	s, e := openSnapshotStore(r, root, false)
+	catMust(t, e)
+	defer s.close()
+	m, e := s.publish(ctx, time.Now(), nil)
+	catMust(t, e)
+	before := mustReadForward(t, filepath.Join(root, catalogueSnapshotDir, m.name(), catalogueName))
+	fail := errors.New("synthetic interruption")
+	for _, point := range []string{"snapshot-stage", "snapshot-step", "snapshot-copied", "snapshot-verified", "snapshot-renamed", "snapshot-durable"} {
+		t.Run(point, func(t *testing.T) {
+			hit := false
+			v, e := s.publish(ctx, time.Now(), func(step string) error {
+				if step == point {
+					hit = true
+					return fail
+				}
+				return nil
+			})
+			if !hit || !errors.Is(e, fail) || v != (snapshotManifest{}) {
+				t.Fatal("interrupted operation counted as success", e)
+			}
+			check, e := s.read(ctx, m.name())
+			catMust(t, e)
+			if check != m {
+				t.Fatal("previous copy changed")
+			}
+			assertUpgradeBytes(t, filepath.Join(root, catalogueSnapshotDir, m.name(), catalogueName), before)
+		})
+	}
+	// A substituted pathname must not authorize publication on the old mount.
+	moved := root + "-detached"
+	catMust(t, os.Rename(root, moved))
+	catMust(t, os.Mkdir(root, 0700))
+	if _, e = s.publish(ctx, time.Now(), nil); e == nil {
+		t.Fatal("replaced backup root accepted")
+	}
+	assertEmptyDirectorySnapshot(t, root)
+	assertUpgradeBytes(t, filepath.Join(moved, catalogueSnapshotDir, m.name(), catalogueName), before)
+}
+
+func assertEmptyDirectorySnapshot(t *testing.T, path string) {
+	t.Helper()
+	entries, e := os.ReadDir(path)
+	catMust(t, e)
+	if len(entries) != 0 {
+		t.Fatal("unexpected writes in destination")
+	}
+}
+
+func TestCatalogueSnapshotEvidence(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	s, e := openSnapshotStore(r, root, false)
+	catMust(t, e)
+	defer s.close()
+	for _, kind := range []string{"extra", "tampered-db", "manifest", "foreign-task", "symlink", "hardlink"} {
+		t.Run(kind, func(t *testing.T) {
+			m, e := s.publish(ctx, time.Now(), nil)
+			catMust(t, e)
+			path := filepath.Join(root, catalogueSnapshotDir, m.name())
+			switch kind {
+			case "extra":
+				catMust(t, os.WriteFile(filepath.Join(path, "foreign"), []byte("foreign"), 0600))
+			case "tampered-db":
+				f, e := os.OpenFile(filepath.Join(path, catalogueName), os.O_WRONLY, 0)
+				catMust(t, e)
+				_, e = f.WriteAt([]byte("invalid"), 0)
+				catMust(t, e)
+				catMust(t, f.Close())
+			case "manifest":
+				catMust(t, os.WriteFile(filepath.Join(path, catalogueSnapshotManifest), []byte("{}"), 0600))
+			case "foreign-task":
+				d, e := openAbsoluteDir(path)
+				catMust(t, e)
+				defer d.Close()
+				catMust(t, os.Remove(filepath.Join(path, catalogueSnapshotManifest)))
+				m.TaskID = fmt.Sprintf("%032x", 1)
+				catMust(t, writeSnapshotJSON(d, catalogueSnapshotManifest, m))
+			case "symlink":
+				catMust(t, os.Remove(filepath.Join(path, catalogueName)))
+				catMust(t, os.Symlink(filepath.Join(root, "missing"), filepath.Join(path, catalogueName)))
+			case "hardlink":
+				catMust(t, os.Link(filepath.Join(path, catalogueName), filepath.Join(root, "alias-"+m.SnapshotID)))
+			}
+			if _, e = s.read(ctx, m.name()); e == nil {
+				t.Fatal("unverified snapshot accepted")
+			}
+		})
+	}
+	// The source is independent of every failure or changed backup occupant.
+	var stream bytes.Buffer
+	catMust(t, exportLogical(ctx, r.catalogue, &stream))
+	if stream.Len() == 0 {
+		t.Fatal("source unavailable")
+	}
+}
+
+func TestCatalogueSnapshotRetention(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	s, e := openSnapshotStore(r, root, false)
+	catMust(t, e)
+	defer s.close()
+	if other, e := openSnapshotStore(r, root, false); e == nil {
+		other.close()
+		t.Fatal("concurrent task admitted")
+	}
+	now := time.Now()
+	var copies []snapshotManifest
+	for i := 0; i < 4; i++ {
+		m, e := s.publish(ctx, now.Add(time.Duration(i)*time.Minute), nil)
+		catMust(t, e)
+		copies = append(copies, m)
+	}
+	catMust(t, s.prune(ctx, copies[3], 0, nil))
+	for _, m := range copies {
+		_, e := s.read(ctx, m.name())
+		catMust(t, e)
+	}
+	// A valid but older wall clock publication must be retained, and foreign
+	// data must remain untouched, even if it uses our naming convention.
+	foreign := filepath.Join(root, catalogueSnapshotDir, "snapshot-00000000000000000000000000000001")
+	catMust(t, os.Mkdir(foreign, 0700))
+	catMust(t, os.WriteFile(filepath.Join(foreign, "foreign"), []byte("foreign"), 0600))
+	bundle := filepath.Join(root, catalogueSnapshotDir, "full-backup")
+	catMust(t, os.Mkdir(bundle, 0700))
+	catMust(t, os.WriteFile(filepath.Join(bundle, "foreign"), []byte("bundle"), 0600))
+	latest, e := s.publish(ctx, now.Add(-time.Hour), nil)
+	catMust(t, e)
+	if e = s.prune(ctx, latest, 2, nil); !errors.Is(e, errSnapshotPrune) {
+		t.Fatal("unknown entry not reported", e)
+	}
+	for _, m := range []snapshotManifest{latest, copies[3]} {
+		_, e = s.read(ctx, m.name())
+		catMust(t, e)
+	}
+	for _, m := range copies[:3] {
+		if pathExistsAt(s.dir, m.name()) {
+			t.Fatal("old verified copy retained")
+		}
+	}
+	assertUpgradeBytes(t, filepath.Join(foreign, "foreign"), []byte("foreign"))
+	assertUpgradeBytes(t, filepath.Join(bundle, "foreign"), []byte("bundle"))
+}
+
+func TestCatalogueSnapshotPruneFaults(t *testing.T) {
+	for _, point := range []string{"snapshot-prune-renamed", "snapshot-prune-database", "snapshot-prune-manifest"} {
+		t.Run(point, func(t *testing.T) {
+			ctx := context.Background()
+			r, _, _ := syntheticArchive(t)
+			seedCatalogue(t, r.catalogue)
+			root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+			s, e := openSnapshotStore(r, root, false)
+			catMust(t, e)
+			defer s.close()
+			now := time.Now()
+			old, e := s.publish(ctx, now, nil)
+			catMust(t, e)
+			latest, e := s.publish(ctx, now.Add(time.Minute), nil)
+			catMust(t, e)
+			fail := errors.New("synthetic prune failure")
+			if e = s.prune(ctx, latest, 1, func(step string) error {
+				if step == point {
+					return fail
+				}
+				return nil
+			}); !errors.Is(e, fail) {
+				t.Fatal("prune failure not reported", e)
+			}
+			got, e := s.read(ctx, latest.name())
+			catMust(t, e)
+			if got != latest {
+				t.Fatal("new copy changed")
+			}
+			held := ".pruning-" + old.SnapshotID
+			if !pathExistsAt(s.dir, held) {
+				t.Fatal("interrupted deletion not held")
+			}
+			next, e := s.publish(ctx, now.Add(2*time.Minute), nil)
+			catMust(t, e)
+			if e = s.prune(ctx, next, 1, nil); !errors.Is(e, errSnapshotPrune) {
+				t.Fatal("held deletion not reported", e)
+			}
+			if !pathExistsAt(s.dir, held) || pathExistsAt(s.dir, latest.name()) {
+				t.Fatal("unsafe retry or verified rotation omitted")
+			}
+			got, e = s.read(ctx, next.name())
+			catMust(t, e)
+			if got != next {
+				t.Fatal("next copy changed")
+			}
+		})
+	}
+}
+
+func TestCatalogueSnapshotReserveFailure(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	s, e := openSnapshotStore(r, root, false)
+	catMust(t, e)
+	defer s.close()
+	m, e := s.publish(ctx, time.Now(), nil)
+	catMust(t, e)
+	t.Setenv("DISK_RESERVE_BYTES", "9223372036854775807")
+	t.Setenv("DISK_RESERVE_PERCENT", "0")
+	defer func() { catMust(t, sharedDisk.setDeploymentPolicy(defaultDiskReserve())) }()
+	_ = LoadConfig()
+	if next, e := s.publish(ctx, time.Now(), nil); !errors.Is(e, errBudget) || next != (snapshotManifest{}) {
+		t.Fatal("space reserve ignored", e)
+	}
+	got, e := s.read(ctx, m.name())
+	catMust(t, e)
+	if got != m {
+		t.Fatal("last good copy changed")
+	}
+	n := 0
+	catMust(t, s.scan(ctx, func(name string) error {
+		if snapshotCandidateName(name) || len(name) > 9 && name[:9] == ".pending-" {
+			n++
+		}
+		return nil
+	}))
+	if n != 1 {
+		t.Fatal("unexpected stage or removal", n)
+	}
+}
