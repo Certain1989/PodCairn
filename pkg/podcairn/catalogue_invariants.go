@@ -52,12 +52,14 @@ const (
 	globalDomain invariantDomain = iota
 	episodeDomain
 	podcastDomain
+	assetDomain
 )
 
 type catalogueInvariant struct {
-	query  string
-	domain invariantDomain
-	anchor string
+	query        string
+	domain       invariantDomain
+	anchor       string
+	rulePatterns bool
 }
 
 func globalInvariant(query string) catalogueInvariant {
@@ -68,6 +70,14 @@ func episodeInvariant(query, anchor string) catalogueInvariant {
 }
 func podcastInvariant(query, anchor string) catalogueInvariant {
 	return catalogueInvariant{query: query, domain: podcastDomain, anchor: anchor}
+}
+
+func assetInvariant(query, anchor string) catalogueInvariant {
+	return catalogueInvariant{query: query, domain: assetDomain, anchor: anchor}
+}
+
+func acquisitionRuleInvariant() catalogueInvariant {
+	return catalogueInvariant{query: `SELECT pattern FROM acquisition_rules WHERE /*affected*/ 1`, domain: podcastDomain, anchor: "podcast_id", rulePatterns: true}
 }
 
 type compiledCatalogueInvariant struct {
@@ -227,7 +237,7 @@ func (m *catalogueMutation) validate(ctx context.Context, q catalogueQuery) erro
 	for _, check := range m.plan {
 		if check.reads.overlaps(m.changed) {
 			query, args := m.validationSQL(check)
-			if e := checkCatalogueInvariant(ctx, q, query, args...); e != nil {
+			if e := checkCatalogueInvariant(ctx, q, check.catalogueInvariant, query, args...); e != nil {
 				return e
 			}
 		}
@@ -240,8 +250,8 @@ func (m *catalogueMutation) validate(ctx context.Context, q catalogueQuery) erro
 const maxInvariantRows = 64
 
 type invariantRowKeys struct {
-	episodes, podcasts             map[string]bool
-	episodeUnknown, podcastUnknown bool
+	episodes, podcasts, assets                   map[string]bool
+	episodeUnknown, podcastUnknown, assetUnknown bool
 }
 
 // Positions refer to the validated canonical DDL. Keep each prefix free of
@@ -263,7 +273,7 @@ func invariantKeyPositions(table string) (episode, podcast int) {
 		return 0, -1
 	case "folder_claims":
 		return -1, 2
-	case "rss_grants":
+	case "rss_grants", "acquisition_rules":
 		return -1, 1
 	case "podcasts", "accepted_items", "deletion_intents", "deletion_files", "artwork_evidence", "artwork_intents", "protected_deletion_dirs":
 		return -1, 0
@@ -274,23 +284,28 @@ func invariantKeyPositions(table string) (episode, podcast int) {
 
 func (m *catalogueMutation) observeKeys(data sqlite.SQLitePreUpdateData) {
 	episode, podcast := invariantKeyPositions(data.TableName)
-	if episode < 0 && podcast < 0 {
+	asset := -1
+	switch data.TableName {
+	case "companion_assets", "companion_file_observations", "companion_files", "companion_verifications":
+		asset = 0
+	}
+	if episode < 0 && podcast < 0 && asset < 0 {
 		return
 	}
 	k := m.keys[data.TableName]
 	if k == nil {
-		k = &invariantRowKeys{episodes: make(map[string]bool), podcasts: make(map[string]bool), episodeUnknown: episode < 0, podcastUnknown: podcast < 0}
+		k = &invariantRowKeys{episodes: make(map[string]bool), podcasts: make(map[string]bool), assets: make(map[string]bool), episodeUnknown: episode < 0, podcastUnknown: podcast < 0, assetUnknown: asset < 0}
 		m.keys[data.TableName] = k
 	}
-	count := max(episode, podcast) + 1
+	count := max(episode, podcast, asset) + 1
 	if data.Count() < count {
-		k.episodeUnknown, k.podcastUnknown = true, true
+		k.episodeUnknown, k.podcastUnknown, k.assetUnknown = true, true, true
 		return
 	}
 	capture := func(read func(...any) error) {
 		v := make([]any, count)
 		if read(v...) != nil {
-			k.episodeUnknown, k.podcastUnknown = true, true
+			k.episodeUnknown, k.podcastUnknown, k.assetUnknown = true, true, true
 			return
 		}
 		if episode >= 0 {
@@ -305,6 +320,13 @@ func (m *catalogueMutation) observeKeys(data sqlite.SQLitePreUpdateData) {
 				k.podcasts[id] = true
 			} else {
 				k.podcastUnknown = true
+			}
+		}
+		if asset >= 0 {
+			if id, ok := v[asset].(string); ok && validCompanionID(id) {
+				k.assets[id] = true
+			} else {
+				k.assetUnknown = true
 			}
 		}
 	}
@@ -326,12 +348,14 @@ func (m *catalogueMutation) validationSQL(check compiledCatalogueInvariant) (str
 			continue
 		}
 		k := m.keys[table]
-		if k == nil || check.domain == episodeDomain && k.episodeUnknown || check.domain == podcastDomain && k.podcastUnknown {
+		if k == nil || check.domain == episodeDomain && k.episodeUnknown || check.domain == podcastDomain && k.podcastUnknown || check.domain == assetDomain && k.assetUnknown {
 			return check.query, nil
 		}
 		keys := k.episodes
 		if check.domain == podcastDomain {
 			keys = k.podcasts
+		} else if check.domain == assetDomain {
+			keys = k.assets
 		}
 		if len(keys) == 0 {
 			return check.query, nil

@@ -538,6 +538,7 @@ type catalogueQuery interface {
 // complete set. Ordinary writes may prove that a predicate cannot change.
 func catalogueInvariantQueries() []catalogueInvariant {
 	checks := []catalogueInvariant{
+		acquisitionRuleInvariant(),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts WHERE /*affected*/ (retired NOT IN (0,1) OR (retired=1 AND paused!=1)))`, "podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE /*affected*/ ((p.accepted_generation IS NOT NULL AND p.observed_item_count!=(SELECT count(*) FROM accepted_items a WHERE a.podcast_id=p.podcast_id)) OR (p.accepted_generation IS NULL AND EXISTS(SELECT 1 FROM accepted_items a WHERE a.podcast_id=p.podcast_id))))`, "p.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts p LEFT JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE /*affected*/ (f.podcast_id IS NULL OR f.claim_key!=p.folder_claim_key OR f.exact_name!=p.folder_name))`, "p.podcast_id"),
@@ -577,7 +578,7 @@ func catalogueInvariantQueries() []catalogueInvariant {
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_versions v JOIN companion_declarations d ON d.declaration_id=v.declaration_id WHERE /*affected*/ (v.podcast_id!=d.podcast_id OR v.source_generation>d.source_generation OR v.last_generation>d.generation))`, "v.podcast_id"),
 	)
 	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_overflow o JOIN episodes e ON e.episode_id=o.episode_id JOIN podcasts p ON p.podcast_id=o.podcast_id WHERE e.podcast_id!=o.podcast_id OR o.source_generation>p.source_generation)`))
-	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN deletion_intents d ON d.podcast_id=a.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files df WHERE df.podcast_id=d.podcast_id AND df.exact_name='companion-'||a.asset_id||'.asset') OR NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.state!='retained' OR a.storage_kind!='file' OR a.body IS NOT NULL OR EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=f.asset_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE a.storage_kind='file' AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.podcast_id!=i.podcast_id OR EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=i.podcast_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_observations v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE v.checked_at IS NULL OR (v.status='verified' AND v.observed_sha256 IS NOT a.sha256))`))
+	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN deletion_intents d ON d.podcast_id=a.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files df WHERE df.podcast_id=d.podcast_id AND df.exact_name='companion-'||a.asset_id||'.asset') OR NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.state!='retained' OR a.storage_kind!='file' OR a.body IS NOT NULL OR EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=f.asset_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE a.storage_kind='file' AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.podcast_id!=i.podcast_id OR EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=i.podcast_id))`), assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_observations v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE /*affected*/ (v.checked_at IS NULL OR ((v.status IN ('verified','mismatch')) != (v.observed_sha256 IS NOT NULL)) OR (v.status='verified' AND v.observed_sha256 IS NOT a.sha256)))`, "v.asset_id"))
 	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_blob_repair_previews v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR v.expires_at IS NULL OR EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_blob_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR a.state!='retained' OR h.repaired_at IS NULL)`))
 	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_repairs v JOIN companion_assets a ON a.asset_id=v.asset_id JOIN companion_files f ON f.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR f.size!=v.size OR (v.phase!='receiving' AND v.expires_at IS NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=v.podcast_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id JOIN companion_files f ON f.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR f.size!=h.size OR h.repaired_at IS NULL)`))
 
@@ -599,7 +600,24 @@ func checkCatalogueInvariantVersion(ctx context.Context, q catalogueQuery) error
 	return nil
 }
 
-func checkCatalogueInvariant(ctx context.Context, q catalogueQuery, query string, args ...any) error {
+func checkCatalogueInvariant(ctx context.Context, q catalogueQuery, check catalogueInvariant, query string, args ...any) error {
+	if check.rulePatterns {
+		rows, err := q.QueryContext(ctx, query, args...)
+		if err != nil {
+			return errCatalogue
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var pattern string
+			if rows.Scan(&pattern) != nil || pattern == "" || !validFilters([]string{pattern}) {
+				return errCatalogue
+			}
+		}
+		if rows.Err() != nil || rows.Close() != nil {
+			return errCatalogue
+		}
+		return nil
+	}
 	var bad bool
 	if err := q.QueryRowContext(ctx, query, args...).Scan(&bad); err != nil || bad {
 		return errCatalogue
@@ -612,7 +630,7 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 		return e
 	}
 	for _, check := range catalogueInvariantQueries() {
-		if e := checkCatalogueInvariant(ctx, q, check.query); e != nil {
+		if e := checkCatalogueInvariant(ctx, q, check, check.query); e != nil {
 			return e
 		}
 	}
