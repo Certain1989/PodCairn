@@ -465,8 +465,8 @@ func companionEpisodeEligibilitySQL() string {
 // A held episode can still be selected, but a user filter must not become
 // ineffective merely because audio could not be acquired. Apply it to the
 // last accepted descriptive fields (also retained across withdrawal).
-func companionSelected(f catalogueFilters, title, description, published string) bool {
-	date, _ := time.Parse(time.RFC3339Nano, published)
+func companionSelected(f catalogueFilters, title, description string, published publicationDate) bool {
+	date := published.Time()
 	return !excludedByAcquisitionFilters(CompileSkipPatterns(f.SkipPatterns), f.DownloadAfter, title, description, date)
 }
 
@@ -516,7 +516,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			return sql.ErrNoRows
 		}
 		filters := p.filters
-		query := `SELECT a.declaration_id,coalesce(a.episode_id,''),a.kind,a.locator,a.mime,a.language,coalesce(a.parent_id,''),a.source_generation,a.generation,coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,''),coalesce(a.current_id,''),a.etag,a.last_modified FROM ` + companionJobSource() + ` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id=?2 AND ` + companionDueSQL() + ` AND a.source_generation=?3 AND a.generation<=?4 AND ` + companionEpisodeEligibilitySQL() + ` ORDER BY CASE WHEN a.current_id IS NULL THEN pending.retry_at ELSE max(a.next_at,a.retry_at) END,a.declaration_id`
+		query := `SELECT a.declaration_id,coalesce(a.episode_id,''),a.kind,a.locator,a.mime,a.language,coalesce(a.parent_id,''),a.source_generation,a.generation,coalesce(e.title,''),coalesce(e.description,''),e.published,coalesce(e.published_subms,0),coalesce(a.current_id,''),a.etag,a.last_modified FROM ` + companionJobSource() + ` JOIN podcasts p ON p.podcast_id=a.podcast_id LEFT JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id=?2 AND ` + companionDueSQL() + ` AND a.source_generation=?3 AND a.generation<=?4 AND ` + companionEpisodeEligibilitySQL() + ` ORDER BY CASE WHEN a.current_id IS NULL THEN pending.retry_at ELSE max(a.next_at,a.retry_at) END,a.declaration_id`
 
 		rows, e := q.QueryContext(ctx, query, time.Now().Unix(), podcast, p.source, p.generation)
 		if e != nil {
@@ -524,8 +524,9 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var title, description, published string
-			if e = rows.Scan(&a.id, &a.episode, &a.kind, &a.locator, &a.mime, &a.language, &a.parent, &a.source, &a.generation, &title, &description, &published, &a.current, &a.validators.ETag, &a.validators.LastModified); e != nil {
+			var title, description string
+			var published publicationDate
+			if e = rows.Scan(&a.id, &a.episode, &a.kind, &a.locator, &a.mime, &a.language, &a.parent, &a.source, &a.generation, &title, &description, &published.ms, &published.subms, &a.current, &a.validators.ETag, &a.validators.LastModified); e != nil {
 				return e
 			}
 			if a.episode == "" || companionSelected(filters, title, description, published) {
@@ -999,14 +1000,15 @@ func dueCompanionPodcastPage(ctx context.Context, c *catalogue, now time.Time, a
 			}
 			policies[id] = f
 		}
-		rows, e = q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id,coalesce(a.episode_id,''),coalesce(e.title,''),coalesce(e.description,''),coalesce(e.published,'')`+from+` AND a.podcast_id<=?3 ORDER BY a.podcast_id`, now.Unix(), after, last)
+		rows, e = q.QueryContext(ctx, `SELECT DISTINCT a.podcast_id,coalesce(a.episode_id,''),coalesce(e.title,''),coalesce(e.description,''),e.published,coalesce(e.published_subms,0)`+from+` AND a.podcast_id<=?3 ORDER BY a.podcast_id`, now.Unix(), after, last)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, episode, title, description, published string
-			if e = rows.Scan(&id, &episode, &title, &description, &published); e != nil {
+			var id, episode, title, description string
+			var published publicationDate
+			if e = rows.Scan(&id, &episode, &title, &description, &published.ms, &published.subms); e != nil {
 				return e
 			}
 			if len(ids) > 0 && ids[len(ids)-1] == id {

@@ -142,7 +142,8 @@ CREATE TABLE episodes (
     guid TEXT CHECK(length(CAST(guid AS BLOB)) BETWEEN 1 AND 8192),
     exact_locator TEXT,
     first_title TEXT NOT NULL,
-    first_published TEXT,
+    first_published INTEGER CHECK(first_published BETWEEN -62167219200000 AND 253402300799999),
+    first_published_subms INTEGER NOT NULL DEFAULT 0 CHECK(first_published_subms BETWEEN 0 AND 999999 AND (first_published IS NOT NULL OR first_published_subms=0)),
     advisory_length INTEGER CHECK(advisory_length>0),
     current_locator TEXT,
     locator_source_generation INTEGER CHECK(locator_source_generation>=0),
@@ -151,7 +152,8 @@ CREATE TABLE episodes (
     author TEXT NOT NULL DEFAULT '',
     publisher TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
-    published TEXT,
+    published INTEGER CHECK(published BETWEEN -62167219200000 AND 253402300799999),
+    published_subms INTEGER NOT NULL DEFAULT 0 CHECK(published_subms BETWEEN 0 AND 999999 AND (published IS NOT NULL OR published_subms=0)),
     availability TEXT NOT NULL DEFAULT 'unknown' CHECK(availability IN ('present','absent','unknown')),
     phase TEXT NOT NULL CHECK(phase IN ('pending','skipped','acquiring','prepared','archived','held')),
     ordinal INTEGER CHECK(ordinal BETWEEN 1 AND 4294967295),
@@ -176,7 +178,9 @@ CREATE TABLE episodes (
     CHECK(phase!='archived' OR (final_size IS NOT NULL AND final_sha256 IS NOT NULL AND raw_sha256 IS NOT NULL AND format IS NOT NULL AND ordinal IS NOT NULL AND tag_status IN ('verified','passthrough')))
 ) STRICT;
 
-CREATE INDEX episode_detail ON episodes(podcast_id,coalesce(published,'') DESC,episode_id);
+CREATE INDEX episode_detail ON episodes(podcast_id,coalesce(published,-62167219200001) DESC,episode_id);
+
+CREATE INDEX episode_first_date ON episodes(podcast_id,first_published DESC,first_published_subms DESC) WHERE ordinal IS NOT NULL AND first_published IS NOT NULL;
 
 CREATE INDEX episode_work ON episodes(podcast_id,phase,ordinal,episode_id);
 

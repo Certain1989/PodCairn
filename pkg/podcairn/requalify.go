@@ -50,7 +50,7 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 		if p.filters.Retired {
 			return errAcquisitionHeld
 		}
-		e = c.QueryRowContext(ctx, `SELECT e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),coalesce(e.first_published,''),coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,''),coalesce(e.guid,''),p.folder_name,e.ordinal,coalesce(n.exact_name,''),e.locator_history_unknown FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=? AND e.phase='held' AND e.final_sha256 IS NULL AND e.final_size IS NULL AND e.raw_sha256 IS NULL AND e.hash_origin IS NULL AND e.format IS NULL AND e.ordinal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM repair_history h WHERE h.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND (o.episode_id=e.episode_id OR o.identity_guid=e.guid OR o.identity_locator=e.exact_locator OR o.identity_locator=e.current_locator) AND NOT (o.kind='unresolved' AND o.reason='retained-historic-locator' AND o.episode_id IS e.episode_id AND o.identity_guid IS e.guid AND e.identity_kind='guid')) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims a WHERE a.podcast_id=e.podcast_id AND a.reason='owned' AND a.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases x WHERE x.claim_key=a.claim_key)) AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=e.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key))`, podcast, id).Scan(&t.m.id, &t.m.phase, &t.m.kind, &t.m.firstTitle, &t.m.firstLocator, &t.m.currentLocator, &t.m.firstPublished, &t.m.length, &t.m.source, &t.m.errorCode, &t.guid, &t.folder, &t.ordinal, &t.reserved, &t.locatorUnknown)
+		e = c.QueryRowContext(ctx, `SELECT e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),e.first_published,e.first_published_subms,coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,''),coalesce(e.guid,''),p.folder_name,e.ordinal,coalesce(n.exact_name,''),e.locator_history_unknown FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=? AND e.phase='held' AND e.final_sha256 IS NULL AND e.final_size IS NULL AND e.raw_sha256 IS NULL AND e.hash_origin IS NULL AND e.format IS NULL AND e.ordinal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM repair_history h WHERE h.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND (o.episode_id=e.episode_id OR o.identity_guid=e.guid OR o.identity_locator=e.exact_locator OR o.identity_locator=e.current_locator) AND NOT (o.kind='unresolved' AND o.reason='retained-historic-locator' AND o.episode_id IS e.episode_id AND o.identity_guid IS e.guid AND e.identity_kind='guid')) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims a WHERE a.podcast_id=e.podcast_id AND a.reason='owned' AND a.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases x WHERE x.claim_key=a.claim_key)) AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=e.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key))`, podcast, id).Scan(&t.m.id, &t.m.phase, &t.m.kind, &t.m.firstTitle, &t.m.firstLocator, &t.m.currentLocator, &t.m.firstPublished.ms, &t.m.firstPublished.subms, &t.m.length, &t.m.source, &t.m.errorCode, &t.guid, &t.folder, &t.ordinal, &t.reserved, &t.locatorUnknown)
 		if e != nil {
 			return e
 		}
@@ -124,7 +124,7 @@ func corroborateRetainedRotations(ctx context.Context, c *sql.Conn, podcast stri
 		return e
 	}
 	defer rows.Close()
-	firstDate, _ := time.Parse(time.RFC3339Nano, t.m.firstPublished)
+	firstDate := t.m.firstPublished.Time()
 	var n, total int
 	for rows.Next() {
 		var source int64
@@ -268,11 +268,12 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job legacyJo
 		if f.Retired {
 			return errAcquisitionHeld
 		}
-		var title, description, published string
-		if e = tx.QueryRowContext(ctx, `SELECT title,description,coalesce(published,'') FROM episodes WHERE episode_id=?`, t.m.id).Scan(&title, &description, &published); e != nil {
+		var title, description string
+		var published publicationDate
+		if e = tx.QueryRowContext(ctx, `SELECT title,description,published,published_subms FROM episodes WHERE episode_id=?`, t.m.id).Scan(&title, &description, &published.ms, &published.subms); e != nil {
 			return e
 		}
-		date, _ := time.Parse(time.RFC3339Nano, published)
+		date := published.Time()
 		if excludedByAcquisitionFilters(CompileSkipPatterns(f.SkipPatterns), f.DownloadAfter, title, description, date) {
 			return errAcquisitionHeld
 		}
@@ -464,8 +465,8 @@ func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
 			return e
 		}
 		var ep EpisodeEntry
-		var published string
-		if e = q.QueryRowContext(ctx, `SELECT title,coalesce(published,''),ordinal FROM episodes WHERE podcast_id=? AND episode_id=? AND phase='held' AND error_code=?`, id, episode, report.Reason).Scan(&ep.Title, &published, &v.Ordinal); e != nil {
+		var published publicationDate
+		if e = q.QueryRowContext(ctx, `SELECT title,published,published_subms,ordinal FROM episodes WHERE podcast_id=? AND episode_id=? AND phase='held' AND error_code=?`, id, episode, report.Reason).Scan(&ep.Title, &published.ms, &published.subms, &v.Ordinal); e != nil {
 			return e
 		}
 		v.PodcastTitle = podcastLabel(&m)
@@ -476,7 +477,7 @@ func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
 		if v.EpisodeTitle == "" {
 			v.EpisodeTitle = "Episode"
 		}
-		if date, e := time.Parse(time.RFC3339Nano, published); e == nil {
+		if date := published.Time(); !date.IsZero() {
 			v.Published = date.UTC().Format("2 Jan 2006")
 		}
 		return nil

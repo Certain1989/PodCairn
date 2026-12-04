@@ -631,7 +631,7 @@ func ParsePubDate(s string) time.Time {
 
 	for _, f := range formats {
 		t, err := time.Parse(f, s)
-		if err == nil {
+		if err == nil && t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
 			return t.UTC()
 		}
 	}

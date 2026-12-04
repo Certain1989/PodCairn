@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"time"
 )
 
 // A rejected snapshot is not a new accepted generation. At the hard
@@ -87,11 +86,12 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 			// Resolve only this identity's operational conflict, using the
 			// original accepted metadata for selection. A rejected snapshot
 			// cannot update descriptive fields or override a user skip.
-			var title, description, published string
-			if e = tx.QueryRowContext(ctx, `SELECT title,description,coalesce(published,'') FROM episodes WHERE episode_id=?`, m.id).Scan(&title, &description, &published); e != nil {
+			var title, description string
+			var published publicationDate
+			if e = tx.QueryRowContext(ctx, `SELECT title,description,published,published_subms FROM episodes WHERE episode_id=?`, m.id).Scan(&title, &description, &published.ms, &published.subms); e != nil {
 				return e
 			}
-			date, _ := time.Parse(time.RFC3339Nano, published)
+			date := published.Time()
 			skip := m.phase == "skipped" || excludedByAcquisitionFilters(filters, f.DownloadAfter, title, description, date)
 			if e = clearMatchedObservationState(ctx, tx, podcast, m, ep, p.source, skip, false); e != nil {
 				return e

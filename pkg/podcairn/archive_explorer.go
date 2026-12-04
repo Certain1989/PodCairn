@@ -133,7 +133,7 @@ func readExplorerRows(ctx context.Context, s *managementCapture, id, after, exac
 		if withText {
 			description = "e.description"
 		}
-		query := `SELECT e.episode_id,e.title,e.author,e.publisher,` + description + `,coalesce(e.published,''),e.phase,` + integrityBucket() + `,coalesce(e.final_size,0),coalesce(e.format,''),e.tag_status,coalesce(n.exact_name,''),EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(n.episode_id IS NOT NULL AND ` + rssArchiveScopeSQL + ` AND NOT ` + mediaProtectionIncompleteSQL + ` AND ` + rssEpisodeSQL + `),(e.phase='held' OR e.error_code IS NOT NULL OR p.held_reason IS NOT NULL OR i.held_reason IS NOT NULL OR EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=e.episode_id)),(` + explorerIncompleteSQL + companionIntegritySQL("a") + `))) OR ` + explorerDeclarationsIncompleteSQL + ` OR EXISTS(SELECT 1 FROM companion_overflow o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM companion_file_intents f JOIN companion_declarations d ON d.declaration_id=f.declaration_id WHERE f.podcast_id=e.podcast_id AND d.podcast_id=e.podcast_id AND d.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM companion_file_repairs f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE f.podcast_id=e.podcast_id AND a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id)),EXISTS(SELECT 1 FROM companion_assets a WHERE a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id AND a.state='retained') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=?`
+		query := `SELECT e.episode_id,e.title,e.author,e.publisher,` + description + `,e.published,e.published_subms,e.phase,` + integrityBucket() + `,coalesce(e.final_size,0),coalesce(e.format,''),e.tag_status,coalesce(n.exact_name,''),EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(n.episode_id IS NOT NULL AND ` + rssArchiveScopeSQL + ` AND NOT ` + mediaProtectionIncompleteSQL + ` AND ` + rssEpisodeSQL + `),(e.phase='held' OR e.error_code IS NOT NULL OR p.held_reason IS NOT NULL OR i.held_reason IS NOT NULL OR EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=e.episode_id)),(` + explorerIncompleteSQL + companionIntegritySQL("a") + `))) OR ` + explorerDeclarationsIncompleteSQL + ` OR EXISTS(SELECT 1 FROM companion_overflow o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM companion_file_intents f JOIN companion_declarations d ON d.declaration_id=f.declaration_id WHERE f.podcast_id=e.podcast_id AND d.podcast_id=e.podcast_id AND d.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM companion_file_repairs f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE f.podcast_id=e.podcast_id AND a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id)),EXISTS(SELECT 1 FROM companion_assets a WHERE a.podcast_id=e.podcast_id AND a.episode_id=e.episode_id AND a.state='retained') FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=?`
 		args := []any{now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id}
 		if exact != "" {
 			query += ` AND e.episode_id=?`
@@ -149,11 +149,11 @@ func readExplorerRows(ctx context.Context, s *managementCapture, id, after, exac
 		defer rows.Close()
 		for rows.Next() {
 			var r rawExplorerRow
-			var date string
-			if e = rows.Scan(&r.row.ID, &r.title, &r.author, &r.publisher, &r.description, &date, &r.row.Phase, &r.row.Integrity, &r.row.Size, &r.format, &r.tag, &r.name, &r.rssEnabled, &r.rssEligible, &r.held, &r.incomplete, &r.retained); e != nil {
+			var date publicationDate
+			if e = rows.Scan(&r.row.ID, &r.title, &r.author, &r.publisher, &r.description, &date.ms, &date.subms, &r.row.Phase, &r.row.Integrity, &r.row.Size, &r.format, &r.tag, &r.name, &r.rssEnabled, &r.rssEligible, &r.held, &r.incomplete, &r.retained); e != nil {
 				return e
 			}
-			r.row.Published, _ = time.Parse(time.RFC3339Nano, date)
+			r.row.Published = date.Time()
 			out = append(out, r)
 		}
 		return rows.Err()
@@ -226,7 +226,14 @@ func compareExplorer(a, b explorerRow, order string) int {
 	case "status":
 		c = cmp.Compare(a.Integrity, b.Integrity)
 	default:
-		c = b.Published.Compare(a.Published)
+		// Match the catalogue's integer chronology and opaque-ID tie-break.
+		if a.Published.IsZero() != b.Published.IsZero() {
+			if a.Published.IsZero() {
+				return 1
+			}
+			return -1
+		}
+		c = cmp.Compare(b.Published.UnixMilli(), a.Published.UnixMilli())
 	}
 	if c != 0 {
 		return c

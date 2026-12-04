@@ -8,8 +8,8 @@ import (
 )
 
 func independentlyCorroborated(m matchedEpisode, ep EpisodeEntry, source int64) bool {
-	first, e := time.Parse(time.RFC3339Nano, m.firstPublished)
-	return e == nil && !first.IsZero() && first.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title && corroborateCatalogue(m, ep, source) && validNewLocator(ep.EnclosureURL)
+	first := m.firstPublished.Time()
+	return !first.IsZero() && first.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title && corroborateCatalogue(m, ep, source) && validNewLocator(ep.EnclosureURL)
 }
 
 // The current singleton and immutable first identity are stronger evidence
@@ -56,7 +56,7 @@ func clearMatchedObservationState(ctx context.Context, tx *sql.Tx, podcast strin
 	if !acceptMetadata {
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL`, phase, m.id, m.errorCode))
 	}
-	return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL,current_locator=?,locator_source_generation=?,title=?,description=?,published=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL`, phase, ep.EnclosureURL, source, ep.Title, ep.Description, dbTime(ep.PubDate), dbPositive(ep.EnclosureLength), m.id, m.errorCode))
+	return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL,current_locator=?,locator_source_generation=?,title=?,description=?,published=?,published_subms=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL`, phase, ep.EnclosureURL, source, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength), m.id, m.errorCode))
 }
 
 // Use only internal constant aliases.

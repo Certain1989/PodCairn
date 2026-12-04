@@ -46,7 +46,7 @@ func rssScaleArchive(t *testing.T, episodes, representations int) (*archiveRoots
 			id := fmt.Sprintf("%032x", i)
 			name := fmt.Sprintf("synthetic-%d.mp3", i)
 			guid := strconv.Itoa(i)
-			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,tag_status,raw_sha256,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,'Synthetic episode','Synthetic episode','2026-01-01T00:00:00Z','archived',?,'mp3','passthrough',?,?,?,'acquired_final','verified')`, id, testPodcastID, guid, i, hash, len(raw), hash); e != nil {
+			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,tag_status,raw_sha256,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,'Synthetic episode','Synthetic episode',1767225600000,'archived',?,'mp3','passthrough',?,?,?,'acquired_final','verified')`, id, testPodcastID, guid, i, hash, len(raw), hash); e != nil {
 				return e
 			}
 			if _, e := tx.Exec(`INSERT INTO path_claims VALUES(?,?,?,?,?,'owned')`, testPodcastID, name, foldName(name), claimStem(name), id); e != nil {

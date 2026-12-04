@@ -62,15 +62,16 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 		return v, e
 	}
 	v.Meta = publicMeta(m)
-	var title, author, publisher, description, published, firstSeen, checked, code, name string
+	var title, author, publisher, description, firstSeen, checked, code, name string
+	var published publicationDate
 	var eligibleForSelection bool
 	e = capture.read(ctx, func(q *sql.Conn) error {
 		var enabled, archiveScope, eligible bool
-		e = q.QueryRowContext(ctx, `SELECT e.title,e.author,e.publisher,e.description,coalesce(e.published,''),e.first_seen,coalesce(e.checked_at,''),e.phase,e.availability,`+integrityBucket()+`,coalesce(e.format,''),e.tag_status,coalesce(n.exact_name,''),coalesce(e.final_size,0),coalesce(e.final_sha256,''),coalesce(e.raw_sha256,''),coalesce(e.hash_origin,''),coalesce(pr.reason,''),coalesce(e.error_code,''),coalesce(i.phase,''),EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(`+rssArchiveScopeSQL+` AND NOT `+mediaProtectionIncompleteSQL+`), (n.episode_id IS NOT NULL AND `+rssEpisodeSQL+`),EXISTS(SELECT 1 FROM rss_grants g WHERE g.podcast_id=p.podcast_id AND g.restore_pending=0) FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id LEFT JOIN protected_originals pr ON pr.episode_id=e.episode_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=?`, v.Observed.Add(-verificationFreshness).Format(time.RFC3339Nano), v.Observed.Format(time.RFC3339Nano), podcast, episode).Scan(&title, &author, &publisher, &description, &published, &firstSeen, &checked, &v.Phase, &v.Availability, &v.Integrity, &v.Format, &v.Qualification, &name, &v.Size, &v.Digest, &v.RawDigest, &v.HashOrigin, &v.Protection, &code, &v.Intent, &enabled, &archiveScope, &eligible, &v.HasGrant)
+		e = q.QueryRowContext(ctx, `SELECT e.title,e.author,e.publisher,e.description,e.published,e.published_subms,e.first_seen,coalesce(e.checked_at,''),e.phase,e.availability,`+integrityBucket()+`,coalesce(e.format,''),e.tag_status,coalesce(n.exact_name,''),coalesce(e.final_size,0),coalesce(e.final_sha256,''),coalesce(e.raw_sha256,''),coalesce(e.hash_origin,''),coalesce(pr.reason,''),coalesce(e.error_code,''),coalesce(i.phase,''),EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id),(`+rssArchiveScopeSQL+` AND NOT `+mediaProtectionIncompleteSQL+`), (n.episode_id IS NOT NULL AND `+rssEpisodeSQL+`),EXISTS(SELECT 1 FROM rss_grants g WHERE g.podcast_id=p.podcast_id AND g.restore_pending=0) FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN intents i ON i.episode_id=e.episode_id LEFT JOIN protected_originals pr ON pr.episode_id=e.episode_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=?`, v.Observed.Add(-verificationFreshness).Format(time.RFC3339Nano), v.Observed.Format(time.RFC3339Nano), podcast, episode).Scan(&title, &author, &publisher, &description, &published.ms, &published.subms, &firstSeen, &checked, &v.Phase, &v.Availability, &v.Integrity, &v.Format, &v.Qualification, &name, &v.Size, &v.Digest, &v.RawDigest, &v.HashOrigin, &v.Protection, &code, &v.Intent, &enabled, &archiveScope, &eligible, &v.HasGrant)
 		if e != nil {
 			return e
 		}
-		v.Published, _ = time.Parse(time.RFC3339Nano, published)
+		v.Published = published.Time()
 		v.FirstSeen, _ = time.Parse(time.RFC3339Nano, firstSeen)
 		v.Checked, _ = time.Parse(time.RFC3339Nano, checked)
 		v.CanVerify = v.Phase == "archived" && !m.Deleting

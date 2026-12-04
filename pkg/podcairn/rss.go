@@ -352,13 +352,14 @@ func (w *rssStreamWriter) WriteHeader(code int) {
 }
 
 type rssFile struct {
-	id, folder, name, hash, mime, title, published string
-	size                                           int64
-	ordinal                                        uint32
-	restricted                                     bool
-	proofMeta                                      *PodcastMeta
-	proofContext                                   string
-	tag                                            string
+	id, folder, name, hash, mime, title string
+	published                           publicationDate
+	size                                int64
+	ordinal                             uint32
+	restricted                          bool
+	proofMeta                           *PodcastMeta
+	proofContext                        string
+	tag                                 string
 }
 
 func rssMIME(format string) string {
@@ -428,7 +429,7 @@ func (d *rssDelivery) episode(ctx context.Context, podcast, id string) (rssFile,
 		f.restricted = meta.MetadataContextRestricted
 		f.proofMeta = &meta
 		f.proofContext = archiveProofContext(&meta)
-		return c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.ordinal,coalesce(e.published,'') FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssEpisodeSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &tag, &f.ordinal, &f.published)
+		return c.QueryRowContext(ctx, `SELECT e.episode_id,p.folder_name,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.ordinal,e.published,e.published_subms FROM podcasts p JOIN episodes e ON e.podcast_id=p.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE p.podcast_id=? AND e.episode_id=? AND `+rssScopeSQL+` AND `+rssEpisodeSQL, podcast, id).Scan(&f.id, &f.folder, &f.name, &f.hash, &f.size, &format, &tag, &f.ordinal, &f.published.ms, &f.published.subms)
 	})
 	if e != nil {
 		return f, e
@@ -654,7 +655,7 @@ type rssDocument struct {
 
 func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, meta *PodcastMeta, proofContext string, after uint32) (files []rssFile, result error) {
 	result = d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
-		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.title,coalesce(e.published,''),e.ordinal FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` AND e.ordinal>? ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, after, rssEpisodeBatch)
+		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.title,e.published,e.published_subms,e.ordinal FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` AND e.ordinal>? ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, after, rssEpisodeBatch)
 		if e != nil {
 			return e
 		}
@@ -666,7 +667,7 @@ func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, m
 			f.restricted = meta.MetadataContextRestricted
 			f.proofMeta = meta
 			f.proofContext = proofContext
-			if e = rows.Scan(&f.id, &f.name, &f.hash, &f.size, &format, &tag, &f.title, &f.published, &f.ordinal); e != nil {
+			if e = rows.Scan(&f.id, &f.name, &f.hash, &f.size, &format, &tag, &f.title, &f.published.ms, &f.published.subms, &f.ordinal); e != nil {
 				return e
 			}
 			if !validQualifiedMedia(format, tag, f.name) {

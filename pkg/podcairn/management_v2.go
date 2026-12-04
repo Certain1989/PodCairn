@@ -71,12 +71,12 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		}
 		protectedReason := `coalesce((SELECT reason FROM protected_originals pr WHERE pr.episode_id=e.episode_id),'')`
 
-		query := `SELECT e.episode_id,e.title,coalesce(e.published,''),e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket() + integrityFrom
+		query := `SELECT e.episode_id,e.title,e.published,e.published_subms,e.phase,coalesce(e.final_size,0),coalesce(e.checked_at,''),coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket() + integrityFrom
 		args := []any{now.Add(-verificationFreshness).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), id}
 		s.first = 1
 		if after != "" {
-			var date string
-			if e := conn.QueryRowContext(ctx, `SELECT coalesce(published,'') FROM episodes WHERE podcast_id=? AND episode_id=?`, id, after).Scan(&date); e != nil {
+			var date int64
+			if e := conn.QueryRowContext(ctx, `SELECT coalesce(published,-62167219200001) FROM episodes WHERE podcast_id=? AND episode_id=?`, id, after).Scan(&date); e != nil {
 				if errors.Is(e, sql.ErrNoRows) {
 					return errSettings
 				}
@@ -84,21 +84,21 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 			}
 			// Count the current cursor's rank; navigation itself is keyset-based.
 			// Only a fixed page-sized offset is used to recover the prior cursor.
-			const before = ` FROM episodes WHERE podcast_id=? AND (coalesce(published,'')>? OR (coalesce(published,'')=? AND episode_id<=?))`
+			const before = ` FROM episodes WHERE podcast_id=? AND (coalesce(published,-62167219200001)>? OR (coalesce(published,-62167219200001)=? AND episode_id<=?))`
 			var preceding int
 			if e := conn.QueryRowContext(ctx, "SELECT count(*)"+before, id, date, date, after).Scan(&preceding); e != nil {
 				return e
 			}
 			s.first = preceding + 1
 			if preceding > episodePageSize {
-				if e := conn.QueryRowContext(ctx, "SELECT episode_id"+before+` ORDER BY coalesce(published,'') ASC,episode_id DESC LIMIT 1 OFFSET ?`, id, date, date, after, episodePageSize).Scan(&s.previous); e != nil {
+				if e := conn.QueryRowContext(ctx, "SELECT episode_id"+before+` ORDER BY coalesce(published,-62167219200001) ASC,episode_id DESC LIMIT 1 OFFSET ?`, id, date, date, after, episodePageSize).Scan(&s.previous); e != nil {
 					return e
 				}
 			}
-			query += ` AND (coalesce(e.published,'')<? OR (coalesce(e.published,'')=? AND e.episode_id>?))`
+			query += ` AND (coalesce(e.published,-62167219200001)<? OR (coalesce(e.published,-62167219200001)=? AND e.episode_id>?))`
 			args = append(args, date, date, after)
 		}
-		query += ` ORDER BY coalesce(e.published,'') DESC,e.episode_id LIMIT ?`
+		query += ` ORDER BY coalesce(e.published,-62167219200001) DESC,e.episode_id LIMIT ?`
 		args = append(args, episodePageSize+1)
 		rows, e := conn.QueryContext(ctx, query, args...)
 		if e != nil {
@@ -111,13 +111,14 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 				s.next = last
 				break
 			}
-			var episode, title, date, phase, checked, intent, hold, code, protection, bucket string
+			var episode, title, phase, checked, intent, hold, code, protection, bucket string
+			var date publicationDate
 			var size int64
-			if e = rows.Scan(&episode, &title, &date, &phase, &size, &checked, &intent, &hold, &code, &protection, &bucket); e != nil {
+			if e = rows.Scan(&episode, &title, &date.ms, &date.subms, &phase, &size, &checked, &intent, &hold, &code, &protection, &bucket); e != nil {
 				return e
 			}
 			last = episode
-			t, _ := time.Parse(time.RFC3339Nano, date)
+			t := date.Time()
 			c, _ := time.Parse(time.RFC3339Nano, checked)
 			v := EpisodeView{InspectionID: episode, Title: episodeLabel(&s.meta, &EpisodeEntry{Title: title}), State: bucket, PubDate: t, FileSize: size, CheckedAt: c}
 			if phase == "held" && requalifiable(code) {

@@ -2,13 +2,17 @@ package podcairn
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 func testCatalogueFeedScope(gen int64) feedScope {
@@ -269,4 +273,129 @@ func TestCatalogueAdvisorySizeCorrection(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestPublicationChronologyAndIdentity(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+	const stamp = "2026-01-02T00:00:00.123456789Z"
+	items := []RSSItem{
+		sampleItem("exact-second", "Second", "2026-01-02T00:00:00Z", "https://example.invalid/second"),
+		sampleItem("subsecond", "Fraction", stamp, "https://example.invalid/fraction"),
+		sampleItem("equivalent-zone", "Offset", "2026-01-02T01:00:00.123456789+01:00", "https://example.invalid/offset"),
+		sampleItem("before-epoch", "Before epoch", "1969-12-31T23:59:59.999999999Z", "https://example.invalid/old"),
+		sampleItem("undated", "Undated", "", "https://example.invalid/undated"),
+		sampleItem("invalid", "Invalid date", "not a date", "https://example.invalid/invalid"),
+	}
+	for i := 0; i < episodePageSize; i++ {
+		key := "tie-" + strconv.Itoa(i)
+		items = append(items, sampleItem(key, "Tie", stamp, "https://example.invalid/"+key))
+	}
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(items...)))
+	var expected []string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		// Validate actual persisted precision, including NULL, UTC offsets and negative Unix time.
+		for _, item := range items {
+			var d, first publicationDate
+			if e := q.QueryRowContext(ctx, `SELECT published,published_subms,first_published,first_published_subms FROM episodes WHERE podcast_id=? AND guid=?`, testPodcastID, item.GUID).Scan(&d.ms, &d.subms, &first.ms, &first.subms); e != nil {
+				return e
+			}
+			want := ParsePubDate(item.PubDate)
+			if !d.Time().Equal(want) || !first.Time().Equal(want) || d.ms.Valid == want.IsZero() || first.ms.Valid != d.ms.Valid {
+				t.Fatalf("incorrect date for %s: %v %v", item.GUID, d, first)
+			}
+		}
+		// Independently derive the required order, rather than duplicate SQL sorting.
+		type row struct {
+			id   string
+			date publicationDate
+		}
+		var records []row
+		rows, e := q.QueryContext(ctx, `SELECT episode_id,published,published_subms FROM episodes WHERE podcast_id=?`, testPodcastID)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v row
+			if e = rows.Scan(&v.id, &v.date.ms, &v.date.subms); e != nil {
+				return e
+			}
+			records = append(records, v)
+		}
+		if e = rows.Err(); e != nil {
+			return e
+		}
+		rows.Close()
+		slices.SortFunc(records, func(a, b row) int {
+			if a.date.ms.Valid != b.date.ms.Valid {
+				if a.date.ms.Valid {
+					return -1
+				}
+				return 1
+			}
+			if a.date.ms.Int64 != b.date.ms.Int64 {
+				return cmp.Compare(b.date.ms.Int64, a.date.ms.Int64)
+			}
+			return cmp.Compare(a.id, b.id)
+		})
+		for _, v := range records {
+			expected = append(expected, v.id)
+		}
+		for _, query := range []struct{ sql, index string }{
+			{`EXPLAIN QUERY PLAN SELECT episode_id FROM episodes WHERE podcast_id=? ORDER BY coalesce(published,-62167219200001) DESC,episode_id LIMIT 101`, "episode_detail"},
+			{`EXPLAIN QUERY PLAN SELECT first_published,first_published_subms FROM episodes WHERE podcast_id=? AND ordinal IS NOT NULL AND first_published IS NOT NULL ORDER BY first_published DESC,first_published_subms DESC LIMIT 1`, "episode_first_date"},
+		} {
+			var id, parent, unused int
+			var detail string
+			if e = q.QueryRowContext(ctx, query.sql, testPodcastID).Scan(&id, &parent, &unused, &detail); e != nil {
+				return e
+			}
+			if !strings.Contains(detail, query.index) {
+				t.Fatalf("expected indexed chronology: %s", detail)
+			}
+		}
+		return nil
+	}))
+	var actual []string
+	for after := ""; ; {
+		page, e := summarizeCataloguePage(ctx, r.catalogue, testPodcastID, true, after)
+		catMust(t, e)
+		for _, row := range page.rows {
+			actual = append(actual, row.InspectionID)
+		}
+		if page.next == "" {
+			break
+		}
+		if page.next == after {
+			t.Fatal("pagination loop")
+		}
+		after = page.next
+	}
+	if compareExplorer(explorerRow{ID: "a", Published: time.Unix(0, 123)}, explorerRow{ID: "b", Published: time.Unix(0, 456)}, "date") >= 0 {
+		t.Fatal("explorer did not break millisecond tie by ID")
+	}
+	if compareExplorer(explorerRow{ID: "a"}, explorerRow{ID: "b", Published: time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC)}, "date") <= 0 {
+		t.Fatal("undated row preceded dated row")
+	}
+	if !slices.Equal(actual, expected) {
+		t.Fatal("chronology pagination reordered or omitted episodes")
+	}
+	// The same millisecond is not sufficient evidence of an identical episode.
+	changed := items[1]
+	changed.PubDate = "2026-01-02T00:00:00.123456790Z"
+	changed.Enclosure.URL = "https://example.invalid/changed"
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), feedWith(changed)))
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var phase string
+		if e := q.QueryRowContext(ctx, `SELECT phase FROM episodes WHERE podcast_id=? AND guid=?`, testPodcastID, changed.GUID).Scan(&phase); e != nil {
+			return e
+		}
+		if phase != "held" {
+			t.Fatal("distinct submillisecond identity was accepted")
+		}
+		return nil
+	}))
 }

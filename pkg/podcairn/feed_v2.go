@@ -64,11 +64,33 @@ func loadCatalogueFilters(ctx context.Context, q catalogueQuery, id string) (cat
 	}
 	return f, nil
 }
+
+// Publication chronology is signed UTC Unix milliseconds. NULL means absent
+// or invalid; the separate submillisecond remainder preserves the exact parsed
+// publisher instant for identity corroboration and metadata, not sort order.
+type publicationDate struct {
+	ms    sql.NullInt64
+	subms int64
+}
+
+func (d publicationDate) Time() time.Time {
+	if !d.ms.Valid {
+		return time.Time{}
+	}
+	return time.UnixMilli(d.ms.Int64).UTC().Add(time.Duration(d.subms))
+}
+
 func dbTime(t time.Time) any {
-	if t.IsZero() {
+	if t.IsZero() || t.UTC().Year() < 0 || t.UTC().Year() > 9999 {
 		return nil
 	}
-	return t.UTC().Format(time.RFC3339Nano)
+	return t.UnixMilli()
+}
+func dbSubms(t time.Time) int64 {
+	if dbTime(t) == nil {
+		return 0
+	}
+	return int64(t.Nanosecond() % 1000000)
 }
 func dbPositive(v int64) any {
 	if v <= 0 {
@@ -269,13 +291,14 @@ func insertFeedObservationBounded(ctx context.Context, tx *sql.Tx, podcast, epis
 }
 
 type matchedEpisode struct {
-	id, phase, kind, firstTitle, firstLocator, currentLocator, firstPublished, errorCode string
-	length                                                                               int64
-	source                                                                               sql.NullInt64
+	id, phase, kind, firstTitle, firstLocator, currentLocator, errorCode string
+	firstPublished                                                       publicationDate
+	length                                                               int64
+	source                                                               sql.NullInt64
 }
 
 func lookupFeedIdentity(ctx context.Context, tx *sql.Tx, podcast string, ep EpisodeEntry) ([]matchedEpisode, error) {
-	query := `SELECT episode_id,phase,identity_kind,first_title,coalesce(exact_locator,''),coalesce(current_locator,''),coalesce(first_published,''),coalesce(advisory_length,0),locator_source_generation,coalesce(error_code,'') FROM episodes WHERE podcast_id=? AND `
+	query := `SELECT episode_id,phase,identity_kind,first_title,coalesce(exact_locator,''),coalesce(current_locator,''),first_published,first_published_subms,coalesce(advisory_length,0),locator_source_generation,coalesce(error_code,'') FROM episodes WHERE podcast_id=? AND `
 	var args []any
 	if ep.IdentityKind == "guid" {
 		query += `identity_kind='guid' AND guid=?`
@@ -293,7 +316,7 @@ func lookupFeedIdentity(ctx context.Context, tx *sql.Tx, podcast string, ep Epis
 	var found []matchedEpisode
 	for rows.Next() {
 		var m matchedEpisode
-		if e = rows.Scan(&m.id, &m.phase, &m.kind, &m.firstTitle, &m.firstLocator, &m.currentLocator, &m.firstPublished, &m.length, &m.source, &m.errorCode); e != nil {
+		if e = rows.Scan(&m.id, &m.phase, &m.kind, &m.firstTitle, &m.firstLocator, &m.currentLocator, &m.firstPublished.ms, &m.firstPublished.subms, &m.length, &m.source, &m.errorCode); e != nil {
 			return nil, e
 		}
 		found = append(found, m)
@@ -301,7 +324,7 @@ func lookupFeedIdentity(ctx context.Context, tx *sql.Tx, podcast string, ep Epis
 	return found, rows.Err()
 }
 func corroborateCatalogue(m matchedEpisode, ep EpisodeEntry, source int64) bool {
-	date, _ := time.Parse(time.RFC3339Nano, m.firstPublished)
+	date := m.firstPublished.Time()
 	if !date.IsZero() && !ep.PubDate.IsZero() && !date.Equal(ep.PubDate) {
 		return false
 	}
@@ -322,8 +345,8 @@ func corroborateCatalogue(m matchedEpisode, ep EpisodeEntry, source int64) bool 
 	return independent
 }
 func stableAdvisoryIdentity(m matchedEpisode, ep EpisodeEntry, source int64) bool {
-	date, e := time.Parse(time.RFC3339Nano, m.firstPublished)
-	return e == nil && !date.IsZero() && date.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title && m.currentLocator == ep.EnclosureURL && ep.EnclosureURL != "" && m.source.Valid && m.source.Int64 == source
+	date := m.firstPublished.Time()
+	return !date.IsZero() && date.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title && m.currentLocator == ep.EnclosureURL && ep.EnclosureURL != "" && m.source.Valid && m.source.Int64 == source
 }
 
 func holdMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, source int64, found []matchedEpisode, variants []catalogueObservation, reason string, budget *observationBudget) error {
@@ -442,11 +465,11 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='absent' WHERE podcast_id=? AND availability='present'`, podcast); e != nil {
 			return e
 		}
-		var latest string
-		if e = tx.QueryRowContext(ctx, `SELECT coalesce(max(first_published),'') FROM episodes WHERE podcast_id=? AND ordinal IS NOT NULL`, podcast).Scan(&latest); e != nil {
+		var latest publicationDate
+		if e = tx.QueryRowContext(ctx, `SELECT first_published,first_published_subms FROM episodes WHERE podcast_id=? AND ordinal IS NOT NULL AND first_published IS NOT NULL ORDER BY first_published DESC,first_published_subms DESC LIMIT 1`, podcast).Scan(&latest.ms, &latest.subms); e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
-		lastDate, _ := time.Parse(time.RFC3339Nano, latest)
+		lastDate := latest.Time()
 		companions := newCompanionBatch()
 
 		var newItems []catalogueObservation
@@ -517,7 +540,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 
 				if m.phase == "archived" || m.phase == "held" || m.errorCode != "" {
 					if m.phase == "held" {
-						if _, e = tx.ExecContext(ctx, `UPDATE episodes SET title=?,description=?,published=? WHERE episode_id=? AND final_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id)`, ep.Title, ep.Description, dbTime(ep.PubDate), m.id); e != nil {
+						if _, e = tx.ExecContext(ctx, `UPDATE episodes SET title=?,description=?,published=?,published_subms=? WHERE episode_id=? AND final_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id)`, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), m.id); e != nil {
 							return e
 						}
 					}
@@ -533,7 +556,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				}
 				// All known locators are retained in private_locators before
 				// committing the snapshot. Privacy holds remain sticky.
-				if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,title=?,description=?,published=?,current_locator=?,locator_source_generation=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('pending','skipped')`, phase, ep.Title, ep.Description, dbTime(ep.PubDate), ep.EnclosureURL, p.source, dbPositive(ep.EnclosureLength), m.id); e != nil {
+				if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,title=?,description=?,published=?,published_subms=?,current_locator=?,locator_source_generation=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('pending','skipped')`, phase, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), ep.EnclosureURL, p.source, dbPositive(ep.EnclosureLength), m.id); e != nil {
 					return e
 				}
 				continue
@@ -645,7 +668,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				phase = "skipped"
 			}
 			backfill := !lastDate.IsZero() && !ep.PubDate.IsZero() && ep.PubDate.Before(lastDate)
-			if _, e = tx.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,exact_locator,first_title,first_published,advisory_length,current_locator,locator_source_generation,title,description,published,availability,phase,ordinal,backfill) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'present',?,?,?)`, id, podcast, time.Now().UTC().Format(time.RFC3339Nano), kind, guid, ep.EnclosureURL, ep.Title, dbTime(ep.PubDate), dbPositive(ep.EnclosureLength), ep.EnclosureURL, p.source, ep.Title, ep.Description, dbTime(ep.PubDate), phase, p.next, backfill); e != nil {
+			if _, e = tx.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,exact_locator,first_title,first_published,first_published_subms,advisory_length,current_locator,locator_source_generation,title,description,published,published_subms,availability,phase,ordinal,backfill) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'present',?,?,?)`, id, podcast, time.Now().UTC().Format(time.RFC3339Nano), kind, guid, ep.EnclosureURL, ep.Title, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength), ep.EnclosureURL, p.source, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), phase, p.next, backfill); e != nil {
 				return e
 			}
 

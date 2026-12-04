@@ -19,18 +19,19 @@ func TestArchiveExplorerSafeSearchAndPagination(t *testing.T) {
 		if _, e := tx.Exec(`UPDATE podcasts SET title='Example Publisher',source_url='https://example.invalid/feed?token=synthetic-secret',next_ordinal=80 WHERE podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(`UPDATE episodes SET title='Zürich',description='Ordinary note',published='2026-01-02T00:00:00Z' WHERE episode_id=?`, testEpisodeID); e != nil {
+		if _, e := tx.Exec(`UPDATE episodes SET title='Zürich',description='Ordinary note',published=1767312000000 WHERE episode_id=?`, testEpisodeID); e != nil {
 			return e
 		}
 		for i := 3; i <= 70; i++ {
-			title, description, date := "Épisode", "<p>Music and history</p>", "2026-01-02T00:00:00Z"
+			title, description := "Épisode", "<p>Music and history</p>"
+			var date any = int64(1767312000000)
 			if i == 3 {
 				title, description = "Hidden synthetic-secret", "Private synthetic-secret"
 			}
 			if i == 4 {
-				date = ""
+				date = nil
 			}
-			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,?,?,?,nullif(?,''),'pending',?,'present')`, fmt.Sprintf("%032x", i), testPodcastID, fmt.Sprintf("test-guid-%d", i), title, title, description, date, i); e != nil {
+			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,?,?,?,?,'pending',?,'present')`, fmt.Sprintf("%032x", i), testPodcastID, fmt.Sprintf("test-guid-%d", i), title, title, description, date, i); e != nil {
 				return e
 			}
 		}
@@ -128,7 +129,7 @@ func TestArchiveExplorerLargeCatalogue(t *testing.T) {
 		if _, e := tx.Exec(`UPDATE podcasts SET next_ordinal=32771 WHERE podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
-		_, e := tx.Exec(`WITH RECURSIVE seq(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM seq WHERE i<32770) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) SELECT printf('%032x',i),?,'2026-01-01T00:00:00Z','guid',printf('synthetic-%d',i),'Episode','Episode','Music history','2026-01-02T00:00:00Z','pending',i,'present' FROM seq`, testPodcastID)
+		_, e := tx.Exec(`WITH RECURSIVE seq(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM seq WHERE i<32770) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) SELECT printf('%032x',i),?,'2026-01-01T00:00:00Z','guid',printf('synthetic-%d',i),'Episode','Episode','Music history',1767312000000,'pending',i,'present' FROM seq`, testPodcastID)
 		if e != nil {
 			return e
 		}

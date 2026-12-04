@@ -64,8 +64,8 @@ func beginRSSItem(enc *xml.Encoder, item rssFile, base string) error {
 	if e := rssEncodeValue(enc, "guid", rssGUID{Value: "urn:podcairn:" + item.id}); e != nil {
 		return e
 	}
-	if t, e := time.Parse(time.RFC3339Nano, item.published); e == nil {
-		if e = rssEncodeValue(enc, "pubDate", t.UTC().Format(time.RFC1123Z)); e != nil {
+	if t := item.published.Time(); !t.IsZero() {
+		if e := rssEncodeValue(enc, "pubDate", t.UTC().Format(time.RFC1123Z)); e != nil {
 			return e
 		}
 	}

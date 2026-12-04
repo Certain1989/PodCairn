@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -72,7 +71,7 @@ func genericMP3Proof(ctx context.Context, f *intentFile, item rssFile) (bool, er
 		return false, nil
 	}
 	expected := map[string]string{"TIT2": "Episode", "TALB": "Podcast", "TCON": "Podcast", "TPE1": "", "TRCK": strconv.FormatUint(uint64(item.ordinal), 10)}
-	if date, e := time.Parse(time.RFC3339Nano, item.published); e == nil {
+	if date := item.published.Time(); !date.IsZero() {
 		expected["TDRC"] = date.UTC().Format("2006-01-02")
 	}
 	seen := map[string]bool{}

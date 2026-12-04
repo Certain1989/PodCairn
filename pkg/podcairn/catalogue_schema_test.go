@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "7620c0f81b856b1bbe226d5331ff2e3a0d9e5d0519faa4851aac5779a9069099"
+	const want = "911023bfdcbbd2d66b9c5aa688554b39f059431f14b9943c9b93f65dcc7312f5"
 	ctx := context.Background()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -126,4 +126,23 @@ func TestScopedArchiveRelationships(t *testing.T) {
 		return nil
 	}))
 	catalogueCount(t, r.catalogue, "companion_assets", 0)
+}
+
+func TestPublicationDateSQLConstraints(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		tx, e := q.BeginTx(ctx, nil)
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback()
+		for _, statement := range []string{`UPDATE episodes SET published='2026-01-01T00:00:00Z'`, `UPDATE episodes SET published=253402300800000`, `UPDATE episodes SET published=-62167219200001`, `UPDATE episodes SET published=NULL,published_subms=1`, `UPDATE episodes SET first_published=NULL,first_published_subms=1`, `UPDATE episodes SET first_published=0,first_published_subms=1000000`, `UPDATE episodes SET published=0,published_subms=-1`} {
+			if _, e = tx.Exec(statement); e == nil {
+				t.Errorf("invalid date accepted: %s", statement)
+			}
+		}
+		return nil
+	}))
 }

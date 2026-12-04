@@ -269,17 +269,20 @@ func readFilterPreview(ctx context.Context, c *catalogue, p filterProposal, afte
 	old, proposed := CompileSkipPatterns(m.SkipPatterns), CompileSkipPatterns(p.patterns)
 	cursor := ""
 	for {
-		type observation struct{ id, title, description, date, phase, availability string }
+		type observation struct {
+			id, title, description, phase, availability string
+			date                                        publicationDate
+		}
 		var page []observation
 		if e := read(func(conn *sql.Conn) error {
-			rows, e := conn.QueryContext(ctx, `SELECT episode_id,title,description,coalesce(published,''),phase,availability FROM episodes WHERE podcast_id=? AND episode_id>? ORDER BY episode_id LIMIT 64`, p.podcast, cursor)
+			rows, e := conn.QueryContext(ctx, `SELECT episode_id,title,description,published,published_subms,phase,availability FROM episodes WHERE podcast_id=? AND episode_id>? ORDER BY episode_id LIMIT 64`, p.podcast, cursor)
 			if e != nil {
 				return e
 			}
 			defer rows.Close()
 			for rows.Next() {
 				var o observation
-				if e = rows.Scan(&o.id, &o.title, &o.description, &o.date, &o.phase, &o.availability); e != nil {
+				if e = rows.Scan(&o.id, &o.title, &o.description, &o.date.ms, &o.date.subms, &o.phase, &o.availability); e != nil {
 					return e
 				}
 				page = append(page, o)
@@ -293,7 +296,7 @@ func readFilterPreview(ctx context.Context, c *catalogue, p filterProposal, afte
 				return filterPreviewView{}, e
 			}
 			cursor = o.id
-			date, _ := time.Parse(time.RFC3339Nano, o.date)
+			date := o.date.Time()
 			title := publicTextContext(ctx, &m, o.title, "\x00")
 			description := publicTextContext(ctx, &m, o.description, "\x00")
 			titleKnown, descriptionKnown := title != "\x00", description != "\x00"

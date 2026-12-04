@@ -429,7 +429,7 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 		for i := 0; i < n; i++ {
 			id := fmt.Sprintf("%032x", 100+i)
 			name := fmt.Sprintf("synthetic-%d.mp3", i)
-			var date any = "2026-01-01T00:00:00Z"
+			var date any = int64(1767225600000)
 			status := "unknown"
 			size := int64(1)
 			if i >= n-3 {
