@@ -30,7 +30,7 @@ func TestOriginalPublicationAndProtectedRetention(t *testing.T) {
 			ctx := context.Background()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
-			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+			catMust(t, r.createMediaDirectory("Example"))
 			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
 			d := t.TempDir()
 			input := filepath.Join(d, tc.name)
@@ -117,7 +117,7 @@ func TestProtectedOriginalAndCompanionBackupDeletion(t *testing.T) {
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
-	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	catMust(t, r.createMediaDirectory("Example"))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
 	first := sampleItem("plain", "First", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/plain.mp3")
 	first.Description = "Synthetic publisher notes"
@@ -235,7 +235,7 @@ func TestChapterLocalArtworkNative(t *testing.T) {
 			before := mediaTool(t, "ffprobe", "-v", "error", "-show_chapters", "-of", "json", input)
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
-			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+			catMust(t, r.createMediaDirectory("Example"))
 			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
 			item := sampleItem("chapter-pictures", "Episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/"+name)
 			item.Enclosure.Type = "audio/mpeg"
