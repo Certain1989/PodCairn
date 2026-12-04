@@ -1,6 +1,7 @@
 package podcairn
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,7 +15,8 @@ type snapshotDay struct {
 	Selected bool
 }
 type snapshotPage struct {
-	CSRF string
+	CSRF        string
+	PolicyToken string
 	snapshotSchedule
 	Clock                           string
 	Days                            []snapshotDay
@@ -32,7 +34,7 @@ func (app *App) handleSnapshotPolicy(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "backup status unavailable", 503)
 			return
 		}
-		data := snapshotPage{CSRF: csrfToken(r), snapshotSchedule: s, Clock: fmt.Sprintf("%02d:%02d", s.Minute/60, s.Minute%60), NextUTC: catalogueTime(s.Next), AttemptUTC: catalogueTime(s.Attempt), SuccessUTC: catalogueTime(s.Success), Available: app.backup != nil}
+		data := snapshotPage{CSRF: csrfToken(r), snapshotSchedule: s, PolicyToken: s.snapshotPolicy.token(), Clock: fmt.Sprintf("%02d:%02d", s.Minute/60, s.Minute%60), NextUTC: catalogueTime(s.Next), AttemptUTC: catalogueTime(s.Attempt), SuccessUTC: catalogueTime(s.Success), Available: app.backup != nil}
 		for i := 1; i <= 7; i++ {
 			d := time.Weekday(i % 7)
 			data.Days = append(data.Days, snapshotDay{int(d), d.String(), s.Weekdays&(1<<uint(d)) != 0})
@@ -49,7 +51,7 @@ func (app *App) handleSnapshotPolicy(w http.ResponseWriter, r *http.Request) {
 	action := field(r, "action")
 	allowed := map[string]bool{"csrf": true, "action": true}
 	if action == "settings" {
-		for _, k := range []string{"enabled", "day", "clock", "zone", "keep"} {
+		for _, k := range []string{"enabled", "day", "clock", "zone", "keep", "policy-token"} {
 			allowed[k] = true
 		}
 	} else if action == "now" {
@@ -84,7 +86,12 @@ func (app *App) handleSnapshotPolicy(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid backup policy", 400)
 			return
 		}
-		e = app.backup.configure(r.Context(), snapshotPolicy{enabled == "yes", mask, clock.Hour()*60 + clock.Minute(), keep, field(r, "zone")}, time.Now())
+		expected := field(r, "policy-token")
+		if _, err := hex.DecodeString(expected); len(expected) != 64 || err != nil {
+			http.Error(w, "backup policy confirmation required", 400)
+			return
+		}
+		e = app.backup.configure(r.Context(), snapshotPolicy{enabled == "yes", mask, clock.Hour()*60 + clock.Minute(), keep, field(r, "zone")}, time.Now(), expected)
 	case "now":
 		if field(r, "confirm") != "yes" {
 			http.Error(w, "backup confirmation required", 400)
@@ -103,6 +110,8 @@ func (app *App) handleSnapshotPolicy(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(e, errSnapshotPolicy):
 			http.Error(w, "invalid backup policy", 400)
+		case errors.Is(e, errStaleSettings):
+			http.Error(w, "backup policy changed; reload before retrying", 409)
 		case errors.Is(e, errWriterBusy):
 			http.Error(w, "backup busy; cancel or retry after the attempt finishes", 409)
 		default:

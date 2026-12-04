@@ -57,7 +57,7 @@ func TestCatalogueSnapshotOfflineRecovery(t *testing.T) {
 			policy := defaultSnapshotPolicy()
 			policy.Enabled = true
 			s := newSnapshotScheduler(ctx, r, "unused", false)
-			catMust(t, s.configure(ctx, policy, time.Now()))
+			catMust(t, s.configure(ctx, policy, time.Now(), currentSnapshotPolicyToken(t, r.catalogue)))
 			path := snapshotRecoveryCopy(t, r)
 			manifest, e := os.ReadFile(filepath.Join(path, catalogueSnapshotManifest))
 			catMust(t, e)

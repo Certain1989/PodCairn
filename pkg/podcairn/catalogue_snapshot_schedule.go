@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -24,6 +25,13 @@ type snapshotSchedule struct {
 	Configured             bool
 	Next, Attempt, Success sql.NullInt64
 	Result                 string
+}
+
+// Bind settings submissions to the policy displayed by the server, not to
+// the volatile attempt timestamps. Repeated saves of the same policy need
+// not move the scheduled deadline.
+func (p snapshotPolicy) token() string {
+	return catalogueDigest([]byte(fmt.Sprintf("%t:%d:%d:%d:%s", p.Enabled, p.Weekdays, p.Minute, p.Keep, p.Zone)))
 }
 
 func defaultSnapshotPolicy() snapshotPolicy { return snapshotPolicy{false, 127, 180, 7, "UTC"} }
@@ -126,7 +134,7 @@ func (s *snapshotScheduler) signal() {
 	default:
 	}
 }
-func (s *snapshotScheduler) configure(ctx context.Context, p snapshotPolicy, now time.Time) error {
+func (s *snapshotScheduler) configure(ctx context.Context, p snapshotPolicy, now time.Time, expected string) error {
 	if p.Keep == 0 {
 		p.Enabled = false
 	}
@@ -147,7 +155,17 @@ func (s *snapshotScheduler) configure(ctx context.Context, p snapshotPolicy, now
 		next = sql.NullInt64{Int64: catalogueDeadline(v), Valid: true}
 	}
 	e := s.archive.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, `INSERT INTO catalogue_backup_policy(singleton,enabled,weekdays,minute_of_day,timezone,retain_count,next_due,result) VALUES(1,?,?,?,?,?,?,'never') ON CONFLICT(singleton) DO UPDATE SET enabled=excluded.enabled,weekdays=excluded.weekdays,minute_of_day=excluded.minute_of_day,timezone=excluded.timezone,retain_count=excluded.retain_count,next_due=excluded.next_due`, p.Enabled, p.Weekdays, p.Minute, p.Zone, p.Keep, next)
+		state, e := readSnapshotSchedule(ctx, tx)
+		if e != nil {
+			return e
+		}
+		if state.Configured && state.snapshotPolicy == p {
+			return nil
+		}
+		if state.snapshotPolicy.token() != expected {
+			return errStaleSettings
+		}
+		_, e = tx.ExecContext(ctx, `INSERT INTO catalogue_backup_policy(singleton,enabled,weekdays,minute_of_day,timezone,retain_count,next_due,result) VALUES(1,?,?,?,?,?,?,'never') ON CONFLICT(singleton) DO UPDATE SET enabled=excluded.enabled,weekdays=excluded.weekdays,minute_of_day=excluded.minute_of_day,timezone=excluded.timezone,retain_count=excluded.retain_count,next_due=excluded.next_due`, p.Enabled, p.Weekdays, p.Minute, p.Zone, p.Keep, next)
 		return e
 	})
 	if e == nil {

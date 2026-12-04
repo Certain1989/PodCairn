@@ -13,7 +13,7 @@
 {{if eq .Result "running"}}<form method="POST" action="/backup"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="cancel"><button type="submit" data-variant="secondary">Cancel current attempt</button></form>{{end}}{{end}}
 </section>
 <section class="card management-panel"><h2>Schedule and retention</h2>
-{{if .Available}}<form method="POST" action="/backup"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="settings">
+{{if .Available}}<form method="POST" action="/backup"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="settings"><input type="hidden" name="policy-token" value="{{.PolicyToken}}">
 <label><input type="checkbox" name="enabled" value="yes" {{if .Enabled}}checked{{end}}> Enable automatic catalogue snapshots</label>
 <fieldset><legend>Days</legend>{{range .Days}}<label><input type="checkbox" name="day" value="{{.Value}}" {{if .Selected}}checked{{end}}> {{.Name}}</label>{{end}}</fieldset>
 <label for="backup-clock">Local time</label><input id="backup-clock" name="clock" type="time" required value="{{.Clock}}">

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,11 +63,20 @@ func TestSnapshotSchedulePersistence(t *testing.T) {
 	}
 	p := defaultSnapshotPolicy()
 	p.Enabled = true
-	catMust(t, s.configure(ctx, p, now))
+	catMust(t, s.configure(ctx, p, now, currentSnapshotPolicyToken(t, r.catalogue)))
 	v, e = loadSnapshotSchedule(ctx, r.catalogue)
 	catMust(t, e)
 	if !v.Enabled || catalogueTime(v.Next) != time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC) {
 		t.Fatal(v)
+	}
+	// A stale duplicate save with an already-current desired policy cannot
+	// postpone the durable scheduled occurrence.
+	firstDue := v.Next
+	catMust(t, s.configure(ctx, p, now.Add(24*time.Hour), defaultSnapshotPolicy().token()))
+	v, e = loadSnapshotSchedule(ctx, r.catalogue)
+	catMust(t, e)
+	if v.Next != firstDue {
+		t.Fatal("duplicate save moved deadline", v.Next, firstDue)
 	}
 	missed := now.Add(4 * 24 * time.Hour)
 	_, started, e := s.claim(ctx, missed, false)
@@ -91,7 +101,7 @@ func TestSnapshotSchedulePersistence(t *testing.T) {
 		t.Fatal("replayed missed occurrences", e)
 	}
 	p.Keep = 0
-	catMust(t, restart.configure(ctx, p, missed))
+	catMust(t, restart.configure(ctx, p, missed, currentSnapshotPolicyToken(t, r.catalogue)))
 	v, e = loadSnapshotSchedule(ctx, r.catalogue)
 	catMust(t, e)
 	if v.Enabled || v.Next.Valid || v.Keep != 0 {
@@ -118,7 +128,7 @@ func TestSnapshotSchedulerManualAndDisabledRetention(t *testing.T) {
 	now := time.Now()
 	p := defaultSnapshotPolicy()
 	p.Keep = 1
-	catMust(t, s.configure(ctx, p, now))
+	catMust(t, s.configure(ctx, p, now, currentSnapshotPolicyToken(t, r.catalogue)))
 	for i := 0; i < 2; i++ {
 		accepted, e := s.start(ctx, now.Add(time.Duration(i)*time.Minute), true)
 		catMust(t, e)
@@ -144,7 +154,7 @@ func TestSnapshotSchedulerManualAndDisabledRetention(t *testing.T) {
 		t.Fatal("disabled policy pruned", n)
 	}
 	p.Enabled = true
-	catMust(t, s.configure(ctx, p, now))
+	catMust(t, s.configure(ctx, p, now, currentSnapshotPolicyToken(t, r.catalogue)))
 	accepted, e := s.start(ctx, now.Add(2*time.Minute), true)
 	catMust(t, e)
 	if !accepted {
@@ -197,7 +207,7 @@ func TestSnapshotManagementForms(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "Catalogue backups") || !strings.Contains(w.Body.String(), "Backup now") || len(w.Result().Cookies()) != 1 {
 		t.Fatal("backup document unavailable", w.Code)
 	}
-	settings := url.Values{"action": {"settings"}, "enabled": {"yes"}, "day": {"1", "4"}, "clock": {"03:30"}, "zone": {"Europe/Berlin"}, "keep": {"4"}}
+	settings := url.Values{"action": {"settings"}, "enabled": {"yes"}, "day": {"1", "4"}, "clock": {"03:30"}, "zone": {"Europe/Berlin"}, "keep": {"4"}, "policy-token": {defaultSnapshotPolicy().token()}}
 	if w = request(h, postRequest("/backup", testSession{s.cookie, "wrong"}, settings)); w.Code != 403 {
 		t.Fatal("CSRF accepted", w.Code)
 	}
@@ -235,4 +245,78 @@ func TestSnapshotManagementForms(t *testing.T) {
 	if got := oidcDestination(&url.URL{Path: "/backup"}); got != "/backup" {
 		t.Fatal("OIDC return", got)
 	}
+}
+
+func currentSnapshotPolicyToken(t *testing.T, c *catalogue) string {
+	t.Helper()
+	state, e := loadSnapshotSchedule(context.Background(), c)
+	catMust(t, e)
+	return state.snapshotPolicy.token()
+}
+
+func TestSnapshotStalePolicyPreservesCopies(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app := browserDocumentApp(t)
+	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	app.backup = newSnapshotScheduler(ctx, app.Roots, root, false)
+	defer app.backup.wg.Wait()
+	g := testGate(t, app)
+	h := g.middleware(app.routes())
+	session := sessionFor(t, g)
+	form := func(p snapshotPolicy) url.Values {
+		token := currentSnapshotPolicyToken(t, app.Roots.catalogue)
+		w := request(h, protectedRequest("GET", "/backup", nil))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `name="policy-token" value="`+token+`"`) {
+			t.Fatal("expected policy missing", w.Code)
+		}
+		v := url.Values{"action": {"settings"}, "policy-token": {token}, "day": {"1"}, "clock": {"03:30"}, "zone": {"UTC"}, "keep": {strconv.Itoa(p.Keep)}}
+		if p.Enabled {
+			v.Set("enabled", "yes")
+		}
+		return v
+	}
+	post := func(v url.Values, want int) {
+		t.Helper()
+		w := request(h, postRequest("/backup", session, v))
+		if w.Code != want {
+			t.Fatalf("status %d want %d: %s", w.Code, want, w.Body.String())
+		}
+	}
+	enabled := snapshotPolicy{true, 2, 210, 1, "UTC"}
+	missing := form(enabled)
+	missing.Del("policy-token")
+	post(missing, 400)
+	post(form(enabled), 303)
+	stale := form(enabled)
+	disabled := form(snapshotPolicy{false, 2, 210, 0, "UTC"})
+	post(disabled, 303)
+	// A repeated save does not invalidate the current policy or change deadlines.
+	post(disabled, 303)
+	post(stale, 409)
+	for i := 0; i < 2; i++ {
+		post(url.Values{"action": {"now"}, "confirm": {"yes"}}, 303)
+		app.backup.wg.Wait()
+		state, e := loadSnapshotSchedule(ctx, app.Roots.catalogue)
+		catMust(t, e)
+		if state.Enabled || state.Keep != 0 || state.Result != "success" {
+			t.Fatal(state)
+		}
+	}
+	entries, e := os.ReadDir(filepath.Join(root, catalogueSnapshotDir))
+	catMust(t, e)
+	n := 0
+	for _, v := range entries {
+		if snapshotCandidateName(v.Name()) {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatal("stale policy pruned copies", n)
+	}
+	// A stale lower retention cannot override an increased retention either.
+	post(form(enabled), 303)
+	lower := form(enabled)
+	post(form(snapshotPolicy{true, 2, 210, 5, "UTC"}), 303)
+	post(lower, 409)
 }
