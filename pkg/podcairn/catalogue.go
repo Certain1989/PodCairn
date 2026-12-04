@@ -103,11 +103,6 @@ func checkedCatalogueConn(ctx context.Context, db *sql.DB) (*sql.Conn, error) {
 	return c, nil
 }
 
-func privateRegular(f *os.File) bool {
-	var st unix.Stat_t
-	return unix.Fstat(int(f.Fd()), &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Mode&0777 == 0600 && st.Nlink == 1 && st.Uid == uint32(os.Geteuid())
-}
-
 func catalogueHeaderOK(f *os.File) bool {
 	var header [20]byte
 	if _, err := f.ReadAt(header[:], 0); err != nil {
@@ -177,8 +172,7 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 	if !validRootBinding(archiveID) || !catalogueJournalSafe(dir) || readOnly && pathExistsAt(dir, catalogueName+"-journal") {
 		return nil, errCatalogue
 	}
-	st, err := dir.Stat()
-	if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
+	if !ownedPrivateDir(dir) {
 		return nil, errCatalogue
 	}
 	flags, mode := unix.O_RDWR, "rw"
@@ -222,8 +216,7 @@ func initCatalogue(ctx context.Context, dir *os.File, archiveID string) (*catalo
 	if !validRootBinding(archiveID) || !catalogueJournalSafe(dir) {
 		return nil, errCatalogue
 	}
-	st, err := dir.Stat()
-	if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
+	if !ownedPrivateDir(dir) {
 		return nil, errCatalogue
 	}
 	f, err := openRegularAt(dir, catalogueName, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0600)

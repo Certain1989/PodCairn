@@ -90,6 +90,10 @@ func openRegularAt(dir *os.File, name string, flags int, mode uint64) (*os.File,
 		_ = f.Close()
 		return nil, errUnsafePath
 	}
+	if flags&(unix.O_CREAT|unix.O_EXCL) == unix.O_CREAT|unix.O_EXCL && mode == privateFileMode && !privateRegular(f) {
+		_ = f.Close()
+		return nil, errUnsafePath
+	}
 	return f, nil
 }
 

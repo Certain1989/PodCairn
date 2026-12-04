@@ -56,11 +56,6 @@ func openChildDir(parent *os.File, name string) (*os.File, error) {
 	return openArchiveDir(filepath.Join(anchorDir(parent), name))
 }
 
-func ownedPrivateDir(dir *os.File) bool {
-	var st unix.Stat_t
-	return unix.Fstat(int(dir.Fd()), &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&0777 == 0700 && st.Uid == uint32(os.Geteuid())
-}
-
 // Mount IDs are checked from retained file descriptors, not from pathname
 // existence. mountinfo additionally detects overlapping bind sources when
 // the two distinct mount IDs refer to the same underlying filesystem.
@@ -286,7 +281,15 @@ func mkdirOwned(parent *os.File, name string) (*os.File, error) {
 	if parent.Sync() != nil {
 		return nil, errCatalogue
 	}
-	return openChildDir(parent, name)
+	d, e := openChildDir(parent, name)
+	if e != nil {
+		return nil, e
+	}
+	if !ownedPrivateDir(d) {
+		_ = d.Close()
+		return nil, errUnsafePath
+	}
+	return d, nil
 }
 
 func writeArchiveID(dir *os.File, id string) error {
