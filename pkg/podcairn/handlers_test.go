@@ -322,7 +322,7 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	if w := request(h, postRequest(p+"/refresh", session, nil)); w.Code != 202 || len(app.scheduler.queue) != 1 {
 		t.Fatal("refresh not coalesced")
 	}
-	if w := request(h, postRequest(p+"/source", session, url.Values{"url": {"https://new.invalid/feed"}, "confirm": {"yes"}, "mode": {"rotate"}})); w.Code != 303 {
+	if w := request(h, postRequest(p+"/source", session, currentPauseForm(t, r.catalogue, id, url.Values{"url": {"https://new.invalid/feed"}, "confirm": {"yes"}, "mode": {"rotate"}}))); w.Code != 303 {
 		t.Fatalf("rotate: %d", w.Code)
 	}
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
@@ -346,7 +346,7 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	if w := request(h, postRequest(p+"/skip/delete", session, url.Values{"rule": {m.RuleIDs[0]}})); w.Code != 303 {
 		t.Fatal("remove filter failed")
 	}
-	if w := request(h, postRequest(p+"/download-after", session, url.Values{"date": {"2025-01-01"}})); w.Code != 303 {
+	if w := request(h, postRequest(p+"/download-after", session, currentPauseForm(t, r.catalogue, id, url.Values{"date": {"2025-01-01"}}))); w.Code != 303 {
 		t.Fatal("date failed")
 	}
 	unlock := lockPodcast(id)
@@ -498,4 +498,115 @@ func currentPauseForm(t *testing.T, c *catalogue, id string, v url.Values) url.V
 	m, e := loadCatalogueMeta(context.Background(), c, id)
 	catMust(t, e)
 	return pauseForm(m, v)
+}
+
+func TestConsequentialSettingsRejectStaleForms(t *testing.T) {
+	for _, group := range []string{"retirement", "cutoff", "source"} {
+		t.Run(group, func(t *testing.T) {
+			app, id := nativeManagementApp(t, nativeManagementFeed)
+			g := testGate(t, app)
+			h := g.middleware(app.routes())
+			session := sessionFor(t, g)
+			ctx := context.Background()
+			base := "/podcasts/" + publicID(id)
+			meta := func() PodcastMeta { m, e := loadCatalogueMeta(ctx, app.Roots.catalogue, id); catMust(t, e); return m }
+			form := func(action string, values url.Values) url.Values {
+				t.Helper()
+				m := meta()
+				for _, page := range []string{base, "/"} {
+					// Home renders retirement controls; detail renders the remaining settings.
+					if page == "/" && action != "unsubscribe" && action != "resubscribe" {
+						continue
+					}
+					w := request(h, protectedRequest("GET", page, nil))
+					if w.Code != 200 {
+						t.Fatal("GET", page, w.Code)
+					}
+					body := w.Body.String()
+					i := strings.Index(body, `action="`+base+"/"+action+`"`)
+					if i < 0 {
+						t.Fatal("missing action", action, page)
+					}
+					body = body[i:]
+					end := strings.Index(body, "</form>")
+					if end < 0 {
+						t.Fatal("missing form end")
+					}
+					body = body[:end]
+					if !strings.Contains(body, `name="generation" value="`+strconv.FormatUint(m.Generation, 10)+`"`) || !strings.Contains(body, `name="source-generation" value="`+strconv.FormatUint(m.SourceGeneration, 10)+`"`) {
+						t.Fatal("missing expected state", action, page)
+					}
+				}
+				return pauseForm(m, values)
+			}
+			post := func(action string, v url.Values, want int) {
+				t.Helper()
+				w := request(h, postRequest(base+"/"+action, session, v))
+				if w.Code != want {
+					t.Fatalf("%s status %d want %d: %s", action, w.Code, want, w.Body.String())
+				}
+			}
+			switch group {
+			case "retirement":
+				post("unsubscribe", nil, 400)
+				retire := form("unsubscribe", nil)
+				post("unsubscribe", retire, 303)
+				before := meta()
+				post("unsubscribe", retire, 303)
+				if m := meta(); m.Generation != before.Generation || !m.Retired || !m.Paused {
+					t.Fatal("duplicate retirement changed state")
+				}
+				oldResume := form("resubscribe", nil)
+				post("resubscribe", oldResume, 303)
+				post("unsubscribe", form("unsubscribe", nil), 303)
+				before = meta()
+				post("resubscribe", oldResume, 409)
+				if m := meta(); !m.Retired || !m.Paused || m.Generation != before.Generation {
+					t.Fatal("stale resubscribe changed state")
+				}
+				post("resubscribe", form("resubscribe", nil), 303)
+			case "cutoff":
+				staleCutoff := form("download-after", url.Values{"date": {"2020-01-01"}})
+				newCutoff := form("download-after", url.Values{"date": {"2026-01-01"}})
+				post("download-after", newCutoff, 303)
+				before := meta()
+				post("download-after", newCutoff, 303)
+				post("download-after", staleCutoff, 409)
+				if m := meta(); m.Generation != before.Generation || m.DownloadAfter == nil || m.DownloadAfter.Format("2006-01-02") != "2026-01-01" {
+					t.Fatal("stale or duplicate cutoff changed state")
+				}
+				staleClear := form("download-after", url.Values{"clear": {"1"}})
+				post("download-after", form("download-after", url.Values{"date": {"2026-02-01"}}), 303)
+				post("download-after", staleClear, 409)
+				clear := form("download-after", url.Values{"clear": {"1"}})
+				post("download-after", clear, 303)
+				before = meta()
+				post("download-after", clear, 303)
+				if m := meta(); m.DownloadAfter != nil || m.Generation != before.Generation {
+					t.Fatal("clear duplicate changed state")
+				}
+			case "source":
+				source := func(locator, mode string) url.Values {
+					return form("source", url.Values{"url": {locator}, "mode": {mode}, "confirm": {"yes"}})
+				}
+				staleSource := source("https://old.example.invalid/feed", "rotate")
+				staleNew := source("https://new-subscription.example.invalid/feed", "new")
+				rotation := source("https://new.example.invalid/feed", "rotate")
+				post("source", rotation, 303)
+				before := meta()
+				post("source", rotation, 303)
+				post("source", staleSource, 409)
+				post("source", staleNew, 409)
+				if m := meta(); m.FeedURL != before.FeedURL || m.Generation != before.Generation || m.SourceGeneration != before.SourceGeneration || m.Paused || len(app.scheduler.queue) != 0 {
+					t.Fatal("stale source changed archive or queued subscription")
+				}
+				freshNew := source("https://new-subscription.example.invalid/feed", "new")
+				post("source", freshNew, 202)
+				post("source", freshNew, 409)
+				if m := meta(); !m.Paused || m.FeedURL != before.FeedURL || len(app.scheduler.queue) != 1 {
+					t.Fatal("confirmed distinct subscription not queued exactly once")
+				}
+			}
+		})
+	}
 }

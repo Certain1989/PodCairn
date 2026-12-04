@@ -45,9 +45,9 @@
   <h2 id="subscription-heading">Subscription</h2>
   <p>Catalogue version {{.CatalogueVersion}}.</p>
   {{if .Meta.Retired}}<p>Acquisition stopped. Existing media and metadata remain intact.</p>
-  <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/resubscribe"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Resubscribe</button></form>
+  <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/resubscribe"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Resubscribe</button></form>
   {{else}}<p>Unsubscribe stops acquisition and keeps archived media and metadata.</p>
-  <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/unsubscribe"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Unsubscribe — keep media</button></form>{{end}}
+  <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/unsubscribe"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Unsubscribe — keep media</button></form>{{end}}
   <details id="delete-confirmation"><summary>Delete podcast and archived media</summary>
     {{if .CanDelete}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/delete" class="source-change-form">
       <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="owned" value="{{.DownloadedEpisodes}}"><input type="hidden" name="companion-files" value="{{.Integrity.CompanionFiles}}">{{if not .Meta.Retired}}<input type="hidden" name="mode" value="retire-delete">{{end}}
@@ -64,7 +64,7 @@
 <details id="settings">
   <summary>Change private feed locator</summary>
   <p>Rotation keeps this archive and holds old pending entries until corroborated by the new source. A new subscription pauses this archive and creates a distinct folder.</p>
-  <form data-inline class="source-change-form" method="POST" action="/podcasts/{{.Meta.Slug}}/source">
+  <form data-inline class="source-change-form" method="POST" action="/podcasts/{{.Meta.Slug}}/source"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <div class="source-change-field">
       <label for="source-url">New private feed locator</label>
@@ -91,7 +91,7 @@
 
   <h4>Download after</h4>
   <p class="text-lighter">Exclude episodes with a known publication date before this date (inclusive cutoff). Undated episodes are not excluded by date alone.</p>
-  <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/download-after"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/download-after"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <fieldset class="group">
       <input type="date" name="date" aria-label="Download episodes published after" value="{{formatDateValue .Meta.DownloadAfter}}">
       <button type="submit">Set</button>

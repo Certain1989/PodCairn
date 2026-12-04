@@ -108,7 +108,7 @@ func TestNativeSubscriptionManagementAndJobNavigation(t *testing.T) {
 			t.Fatalf("wrong job navigation %s: %d", action, w.Code)
 		}
 	}
-	w := request(h, postRequest(base+"/unsubscribe", s, url.Values{}))
+	w := request(h, postRequest(base+"/unsubscribe", s, currentPauseForm(t, app.Roots.catalogue, testPodcastID, nil)))
 	if w.Code != 303 {
 		t.Fatalf("unsubscribe %d", w.Code)
 	}
@@ -118,7 +118,7 @@ func TestNativeSubscriptionManagementAndJobNavigation(t *testing.T) {
 			t.Fatal("ordinary acquisition control accepted retired archive")
 		}
 	}
-	w = request(h, postRequest(base+"/resubscribe", s, url.Values{}))
+	w = request(h, postRequest(base+"/resubscribe", s, currentPauseForm(t, app.Roots.catalogue, testPodcastID, nil)))
 	if w.Code != 303 {
 		t.Fatalf("resubscribe %d", w.Code)
 	}

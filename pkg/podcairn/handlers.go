@@ -361,14 +361,51 @@ func (app *App) applySettings(w http.ResponseWriter, r *http.Request, change fun
 
 var errStaleSettings = errors.New("archive settings changed")
 
+// Consequential settings are bound to the generation displayed with the
+// form. Both values are required, even for an idempotent desired state.
+func expectedSettings(r *http.Request, id string) (bulkTarget, error) {
+	g, e := strconv.ParseUint(field(r, "generation"), 10, 64)
+	source, se := strconv.ParseUint(field(r, "source-generation"), 10, 64)
+	if e != nil || se != nil || len(r.PostForm["generation"]) != 1 || len(r.PostForm["source-generation"]) != 1 {
+		return bulkTarget{}, errSettings
+	}
+	return bulkTarget{id, g, source}, nil
+}
+
+func matchesSettings(m *PodcastMeta, expected bulkTarget) bool {
+	return m.Generation == expected.Generation && m.SourceGeneration == expected.Source
+}
+
+// The change function edits only the candidate metadata. A stale change is
+// refused under the same per-archive lock as the durable settings update.
+// A duplicate already-satisfied desired state causes no generation change.
+func (app *App) editExpected(w http.ResponseWriter, r *http.Request, change func(*PodcastMeta) (bool, error)) {
+	app.applySettings(w, r, func(id string) (bool, error) {
+		expected, e := expectedSettings(r, id)
+		if e != nil {
+			return false, e
+		}
+		return changeCatalogueMeta(r.Context(), app.Roots, id, func(m *PodcastMeta) (bool, error) {
+			matches := matchesSettings(m, expected)
+			changed, e := change(m)
+			if e != nil || !changed {
+				return false, e
+			}
+			if !matches {
+				return false, errStaleSettings
+			}
+			return true, nil
+		})
+	})
+}
+
 func (app *App) handleAcquisitionState(w http.ResponseWriter, r *http.Request, paused bool) {
 	app.applySettings(w, r, func(id string) (bool, error) {
-		g, e := strconv.ParseUint(field(r, "generation"), 10, 64)
-		source, se := strconv.ParseUint(field(r, "source-generation"), 10, 64)
-		if e != nil || se != nil || len(r.PostForm["generation"]) != 1 || len(r.PostForm["source-generation"]) != 1 {
-			return false, errSettings
+		expected, e := expectedSettings(r, id)
+		if e != nil {
+			return false, e
 		}
-		return setCataloguePauseExpected(r.Context(), app.Roots, id, paused, &bulkTarget{id, g, source}, true)
+		return setCataloguePauseExpected(r.Context(), app.Roots, id, paused, &expected, true)
 	})
 }
 func (app *App) handlePausePodcast(w http.ResponseWriter, r *http.Request) {
@@ -378,17 +415,26 @@ func (app *App) handleResumePodcast(w http.ResponseWriter, r *http.Request) {
 	app.handleAcquisitionState(w, r, false)
 }
 func (app *App) handleSetDownloadAfter(w http.ResponseWriter, r *http.Request) {
-	app.edit(w, r, func(m *PodcastMeta) bool {
-		if field(r, "clear") == "1" {
+	app.editExpected(w, r, func(m *PodcastMeta) (bool, error) {
+		if _, supplied := r.PostForm["clear"]; supplied {
+			if field(r, "clear") != "1" {
+				return false, errSettings
+			}
+			if m.DownloadAfter == nil {
+				return false, nil
+			}
 			m.DownloadAfter = nil
-			return true
+			return true, nil
 		}
 		t, err := time.Parse("2006-01-02", field(r, "date"))
 		if err != nil {
-			return false
+			return false, errSettings
+		}
+		if m.DownloadAfter != nil && m.DownloadAfter.Equal(t) {
+			return false, nil
 		}
 		m.DownloadAfter = &t
-		return true
+		return true, nil
 	})
 }
 func (app *App) handleAddSkipPattern(w http.ResponseWriter, r *http.Request) {
@@ -415,7 +461,15 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if field(r, "mode") == "rotate" {
-		app.edit(w, r, func(m *PodcastMeta) bool { return rotateSource(m, locator) })
+		app.editExpected(w, r, func(m *PodcastMeta) (bool, error) {
+			if m.FeedURL == locator {
+				return false, nil
+			}
+			if !rotateSource(m, locator) {
+				return false, errSettings
+			}
+			return true, nil
+		})
 		return
 	}
 	if field(r, "mode") != "new" {
@@ -426,14 +480,26 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if e := editCatalogueMeta(r.Context(), app.Roots, slug, func(m *PodcastMeta) bool {
+	expected, e := expectedSettings(r, slug)
+	if e != nil {
+		http.Error(w, "invalid settings", 400)
+		return
+	}
+	if _, e = changeCatalogueMeta(r.Context(), app.Roots, slug, func(m *PodcastMeta) (bool, error) {
+		if !matchesSettings(m, expected) {
+			return false, errStaleSettings
+		}
 		if m.FeedURL == locator {
-			return false
+			return false, errSettings
 		}
 		m.Paused = true
-		return true
+		return true, nil
 	}); e != nil {
-		http.Error(w, "archive held or busy", 409)
+		if errors.Is(e, errStaleSettings) {
+			http.Error(w, "archive settings changed; reload before retrying", 409)
+		} else {
+			http.Error(w, "archive held or busy", 409)
+		}
 		return
 	}
 	app.scheduler.cancelSlug(slug)

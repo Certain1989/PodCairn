@@ -27,14 +27,14 @@ func (app *App) handleUnsubscribe(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	app.edit(w, r, func(m *PodcastMeta) bool { return setRetirement(m, true) })
+	app.editExpected(w, r, func(m *PodcastMeta) (bool, error) { return setRetirement(m, true), nil })
 }
 func (app *App) handleResubscribe(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil {
 		http.NotFound(w, r)
 		return
 	}
-	app.edit(w, r, func(m *PodcastMeta) bool { return setRetirement(m, false) })
+	app.editExpected(w, r, func(m *PodcastMeta) (bool, error) { return setRetirement(m, false), nil })
 }
 
 // Empty-only removal does not delete any filesystem object. Even the empty
