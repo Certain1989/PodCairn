@@ -5,11 +5,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestExplicitDeploymentOverridesPersistAndFailClosed(t *testing.T) {
+func TestExplicitDeploymentOverridesAreTransientAndFailClosed(t *testing.T) {
 	ctx := context.Background()
 	cfg := environmentBasicConfig(t)
 	r, _, e := openStartupArchive(ctx, cfg, false, true)
@@ -38,15 +39,22 @@ func TestExplicitDeploymentOverridesPersistAndFailClosed(t *testing.T) {
 	catMust(t, r.Close())
 	after, e := os.ReadFile(path)
 	catMust(t, e)
-	if bytes.Equal(before, after) || bytes.Contains(after, []byte(envPasswordFixture)) {
-		t.Fatal("invalid persisted settings")
+	if !bytes.Equal(before, after) || bytes.Contains(after, []byte(envPasswordFixture)) {
+		t.Fatal("runtime overlay changed saved configuration")
 	}
+	// Local management uses the same transient deployment overlay.
+	r, saved, e = openConfiguredArchive(ctx, changed, false)
+	catMust(t, e)
+	if saved.PublicOrigin != changed.PublicOrigin || saved.TrustedProxyHost != changed.TrustedProxyHost || saved.PollInterval != changed.PollInterval {
+		t.Fatal("local management did not use effective deployment configuration")
+	}
+	catMust(t, r.Close())
 	fallback := cfg
 	fallback.deploymentOverrides = nil
 	r, saved, e = openStartupArchive(ctx, fallback, false, false)
 	catMust(t, e)
-	if saved.PublicOrigin != changed.PublicOrigin || saved.TrustedProxyHost != changed.TrustedProxyHost {
-		t.Fatal("omitted values did not use new saved fallback")
+	if saved.PublicOrigin != cfg.PublicOrigin || saved.TrustedProxyIP != cfg.TrustedProxyIP || saved.TrustedProxyHost != cfg.TrustedProxyHost || saved.PollInterval != cfg.PollInterval || saved.VerifyInterval != cfg.VerifyInterval || saved.LogFormat != cfg.LogFormat || saved.DownloadWorkers != cfg.DownloadWorkers {
+		t.Fatal("omitted values did not restore explicit saved fallback")
 	}
 	catMust(t, r.Close())
 	bad := changed
@@ -76,5 +84,169 @@ func TestLoadConfigRecordsExplicitDeploymentPresence(t *testing.T) {
 	}
 	if cfg.VerifyInterval != 0 || cfg.TrustedProxyIP != "" || cfg.authPasswordHash == nil {
 		t.Fatal("bad explicit value")
+	}
+}
+
+func TestExplicitStoppedConfiguration(t *testing.T) {
+	ctx := context.Background()
+	cfg := environmentBasicConfig(t)
+	r, _, e := openStartupArchive(ctx, cfg, false, true)
+	catMust(t, e)
+	id := r.id
+	seedCatalogue(t, r.catalogue)
+	path := filepath.Join(cfg.ConfigDir, archiveConfigName)
+	before, e := os.ReadFile(path)
+	catMust(t, e)
+	bad := cfg
+	bad.ListenAddr = "127.0.0.1:invalid-port"
+	if e = configureLockedArchive(ctx, r, bad); e == nil {
+		t.Fatal("invalid stopped configuration accepted")
+	}
+	after, e := os.ReadFile(path)
+	catMust(t, e)
+	if !bytes.Equal(before, after) {
+		t.Fatal("invalid stopped configuration modified saved settings")
+	}
+	changed := cfg
+	changed.PublicOrigin = "https://changed.invalid"
+	changed.PollInterval = 2 * time.Minute
+	catMust(t, configureLockedArchive(ctx, r, changed))
+	catMust(t, r.Close())
+	r, saved, e := openStartupArchive(ctx, cfg, false, false)
+	catMust(t, e)
+	defer r.Close()
+	if r.id != id || saved.PublicOrigin != changed.PublicOrigin || saved.PollInterval != changed.PollInterval {
+		t.Fatal("explicit configuration did not persist independently of archive identity")
+	}
+	catalogueCount(t, r.catalogue, "episodes", 1)
+}
+
+// Backups preserve the explicitly saved deployment configuration, even
+// when the actual invocation uses a different management/credential mode.
+func TestDeploymentOverlayBackupRestore(t *testing.T) {
+	ctx := context.Background()
+	for _, fileMode := range []bool{false, true} {
+		name := "password"
+		if fileMode {
+			name = "file"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := emptyStartupConfig(t)
+			r, _, e := openStartupArchive(ctx, cfg, false, true)
+			catMust(t, e)
+			id := r.id
+			seedCatalogue(t, r.catalogue)
+			catMust(t, r.Close())
+			path := filepath.Join(cfg.ConfigDir, archiveConfigName)
+			before, e := os.ReadFile(path)
+			catMust(t, e)
+			runtime := cfg
+			runtime.ManagementMode = "basic"
+			runtime.PublicOrigin = "https://podcairn.invalid"
+			runtime.AuthUser = "test"
+			runtime.TrustedProxyIP = "127.0.0.1"
+			runtime.ListenAddr = "0.0.0.0:8080"
+			runtime.deploymentOverrides = map[string]bool{"MANAGEMENT_MODE": true, "PUBLIC_ORIGIN": true, "AUTH_USER": true, "TRUSTED_PROXY_IP": true, "LISTEN_ADDR": true}
+			if fileMode {
+				runtime.AuthHashFile = filepath.Join(cfg.ConfigDir, "auth.hash")
+				catMust(t, SetPasswordFile(runtime.AuthHashFile, strings.NewReader(envPasswordFixture+"\n")))
+				runtime.deploymentOverrides["AUTH_HASH_FILE"] = true
+			} else {
+				hash, e := derivePasswordHash([]byte(envPasswordFixture))
+				catMust(t, e)
+				runtime.authPasswordHash = &hash
+				runtime.deploymentOverrides["AUTH_PASSWORD"] = true
+			}
+			r, effective, e := openStartupArchive(ctx, runtime, false, false)
+			catMust(t, e)
+			catMust(t, r.Close())
+			expectEnvironmentBasic(t, effective, envPasswordFixture, 200)
+			backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+			catMust(t, backupArchive(ctx, runtime, backup, false))
+			saved, e := os.ReadFile(filepath.Join(backup, "config", archiveConfigName))
+			catMust(t, e)
+			if !bytes.Equal(saved, before) {
+				t.Fatal("backup persisted runtime configuration")
+			}
+			for _, logical := range []bool{false, true} {
+				target := emptyRestoreTargets(t, runtime)
+				if fileMode {
+					target.AuthHashFile = filepath.Join(target.ConfigDir, "auth.hash")
+				}
+				catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
+				r, effective, e = openConfiguredArchive(ctx, target, false)
+				catMust(t, e)
+				if r.id != id {
+					t.Fatal("restore changed archive identity")
+				}
+				catalogueCount(t, r.catalogue, "episodes", 1)
+				catMust(t, r.Close())
+				expectEnvironmentBasic(t, effective, envPasswordFixture, 200)
+				saved, e = os.ReadFile(filepath.Join(target.ConfigDir, archiveConfigName))
+				catMust(t, e)
+				if !bytes.Equal(saved, before) {
+					t.Fatal("restore persisted runtime configuration")
+				}
+				target.deploymentOverrides = nil
+				target.authPasswordHash = nil
+				r, effective, e = openStartupArchive(ctx, target, false, false)
+				catMust(t, e)
+				if effective.ManagementMode != "headless" || r.id != id {
+					t.Fatal("removing overrides did not restore saved settings")
+				}
+				catMust(t, r.Close())
+			}
+		})
+	}
+}
+
+func TestDeploymentOverlayRestoresSavedCredentialReference(t *testing.T) {
+	ctx := context.Background()
+	cfg := environmentBasicConfig(t)
+	r, _, e := openStartupArchive(ctx, cfg, false, true)
+	catMust(t, e)
+	id := r.id
+	seedCatalogue(t, r.catalogue)
+	// Save a file-backed credential after provisioning, then select a
+	// different environment credential for this invocation only.
+	cfg.authPasswordHash = nil
+	cfg.AuthHashFile = filepath.Join(cfg.ConfigDir, "auth.hash")
+	catMust(t, SetPasswordFile(cfg.AuthHashFile, strings.NewReader(envPasswordFixture+"\n")))
+	catMust(t, configureLockedArchive(ctx, r, cfg))
+	catMust(t, r.Close())
+	overlay := cfg
+	overlay.AuthHashFile = ""
+	hash, e := derivePasswordHash([]byte(envPasswordReplacement))
+	catMust(t, e)
+	overlay.authPasswordHash = &hash
+	overlay.deploymentOverrides = map[string]bool{"AUTH_PASSWORD": true}
+	r, effective, e := openStartupArchive(ctx, overlay, false, false)
+	catMust(t, e)
+	catMust(t, r.Close())
+	expectEnvironmentBasic(t, effective, envPasswordReplacement, 200)
+	expectEnvironmentBasic(t, effective, envPasswordFixture, 401)
+	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	catMust(t, backupArchive(ctx, overlay, backup, false))
+	for _, logical := range []bool{false, true} {
+		target := emptyRestoreTargets(t, overlay)
+		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
+		r, effective, e = openConfiguredArchive(ctx, target, false)
+		catMust(t, e)
+		if r.id != id || effective.AuthHashFile != "" {
+			t.Fatal("runtime credential or archive binding changed")
+		}
+		catalogueCount(t, r.catalogue, "episodes", 1)
+		catMust(t, r.Close())
+		expectEnvironmentBasic(t, effective, envPasswordReplacement, 200)
+		target.authPasswordHash = nil
+		target.deploymentOverrides = nil
+		r, effective, e = openStartupArchive(ctx, target, false, false)
+		catMust(t, e)
+		if effective.AuthHashFile != filepath.Join(target.ConfigDir, "auth.hash") || r.id != id {
+			t.Fatal("saved credential was not remapped independently of the overlay")
+		}
+		catMust(t, r.Close())
+		expectEnvironmentBasic(t, effective, envPasswordFixture, 200)
+		expectEnvironmentBasic(t, effective, envPasswordReplacement, 401)
 	}
 }

@@ -45,10 +45,15 @@ binds both roots. Never recreate a lock or sentinel to bypass a hold.
 Configuration is persisted in private `/config/config.json`; set environment
 settings for explicit `init-archive` and `configure` operations. On normal
 startup, explicitly supplied deployment variables override saved settings;
-omitted variables preserve saved values. Validated non-secret changes are
-persisted atomically. Invalid values or conflicting settings refuse startup
-without changing the saved configuration or archive binding. With the writer
-stopped, `podcairn configure` can also apply a complete configuration. Paths to external
+omitted variables use the explicitly saved values. Runtime overrides are never
+written back, including by local management. Removing an override restores the
+saved value. Invalid values or conflicting settings refuse startup without
+changing the saved configuration or archive binding. With the writer stopped,
+`podcairn configure` explicitly replaces the saved configuration after
+validation. Back up the deployment environment separately; archive backups
+contain the saved configuration, not the current runtime overrides.
+Saved credential/TLS references must remain available and valid until the
+saved configuration is explicitly updated. Paths to external
 credential/TLS files must be absolute and are not automatically backed up.
 
 Management defaults to Basic Auth and fails closed without configuration.
@@ -77,7 +82,7 @@ unset password
 Use a protected, pre-existing directory; the new hash is exclusive and mode
 0600. A file-mode reset creates a new hash file and selects it on restart
 with `AUTH_HASH_FILE`, or via stopped `configure`. Explicitly selecting one
-credential source clears the saved reference to the other; two explicitly
+credential source clears the other reference for that invocation only; two explicitly
 configured sources are rejected. No password or derived verifier is persisted
 in the archive configuration.
 Basic Auth

@@ -81,8 +81,8 @@ func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error)
 	return cfg, nil
 }
 
-// Saved settings remain the fallback and the backup representation. Validated
-// explicit deployment settings are persisted without changing archive identity.
+// Explicitly saved deployment settings are the fallback and backup representation.
+// Environment overlays are effective for this invocation only.
 func readArchiveSettings(r *archiveRoots) (archiveConfigFile, error) {
 	var s archiveConfigFile
 	if pathExistsAt(r.config, metadataHoldName) {
@@ -108,9 +108,9 @@ func readArchiveConfig(r *archiveRoots, cfg Config) (Config, error) {
 	if e != nil {
 		return cfg, e
 	}
-	return checkedSettings(s, cfg, r.id)
+	return effectiveDeploymentSettings(s, cfg, r.id)
 }
-func effectiveStartupSettings(s archiveConfigFile, cfg Config, id string) (Config, error) {
+func effectiveDeploymentSettings(s archiveConfigFile, cfg Config, id string) (Config, error) {
 	o := cfg.deploymentOverrides
 	if o["MANAGEMENT_MODE"] {
 		s.ManagementMode = cfg.ManagementMode
@@ -174,10 +174,7 @@ func openRuntimeArchive(ctx context.Context, cfg Config, requireMount bool) (*ar
 	if e != nil {
 		return nil, cfg, e
 	}
-	s, e := readArchiveSettings(r)
-	if e == nil {
-		cfg, e = effectiveStartupSettings(s, cfg, r.id)
-	}
+	cfg, e = readArchiveConfig(r, cfg)
 	if e == nil {
 		e = validateInitialListener(ctx, cfg)
 	}
@@ -186,15 +183,6 @@ func openRuntimeArchive(ctx context.Context, cfg Config, requireMount bool) (*ar
 	}
 	if e == nil {
 		e = upgradeLockedCatalogue(ctx, r)
-	}
-	if e == nil && settingsFile(cfg, r.id) != s {
-		changed := false
-		for _, present := range cfg.deploymentOverrides {
-			changed = changed || present
-		}
-		if changed {
-			e = writeArchiveConfig(r, cfg, false)
-		}
 	}
 	if e != nil {
 		_ = r.Close()
@@ -206,6 +194,16 @@ func writeArchiveConfig(r *archiveRoots, cfg Config, initial bool) error {
 	s := settingsFile(cfg, r.id)
 	if _, e := checkedSettings(s, cfg, r.id); e != nil {
 		return e
+	}
+	return writeArchiveSettings(r, s, initial)
+}
+
+// Persist explicitly validated saved settings, never the transient overlay.
+// Restoration may remap the saved file references without persisting the
+// effective deployment configuration used for validation.
+func writeArchiveSettings(r *archiveRoots, s archiveConfigFile, initial bool) error {
+	if s.Version != 1 || s.ArchiveID != r.id || !validRootBinding(r.id) {
+		return errManagementConfig
 	}
 	raw, e := json.MarshalIndent(s, "", "  ")
 	if e != nil {
@@ -314,7 +312,23 @@ func ConfigureArchive(cfg Config) error {
 		return e
 	}
 	defer r.Close()
-	return writeArchiveConfig(r, cfg, false)
+	return configureLockedArchive(context.Background(), r, cfg)
+}
+
+// A stopped-writer configuration change deliberately replaces the saved
+// deployment settings, but must pass the same admission checks as startup.
+func configureLockedArchive(ctx context.Context, r *archiveRoots, cfg Config) error {
+	checked, e := checkedSettings(settingsFile(cfg, r.id), cfg, r.id)
+	if e != nil {
+		return e
+	}
+	if e = validateInitialListener(ctx, checked); e != nil {
+		return e
+	}
+	if _, e = managementTLSConfig(checked); e != nil {
+		return e
+	}
+	return writeArchiveConfig(r, checked, false)
 }
 
 // Open v2 only. The legacy writer is not available through normal startup or

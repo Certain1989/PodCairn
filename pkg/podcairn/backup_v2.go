@@ -274,11 +274,45 @@ func mapBackupSettings(s archiveConfigFile, cfg Config, m backupManifest, config
 			}
 		}
 	}
-	settings, e := checkedSettings(s, cfg, m.ArchiveID)
+	// Validate saved credential references even when the effective deployment
+	// overrides them. They remain part of the backup contract.
+	if s.ManagementMode == "basic" && s.AuthHashFile != "" {
+		if _, e := readPasswordHash(s.AuthHashFile); e != nil {
+			return s, errManagementConfig
+		}
+	}
+	if s.TLSCertFile != "" || s.TLSKeyFile != "" {
+		if _, e := tls.LoadX509KeyPair(s.TLSCertFile, s.TLSKeyFile); e != nil {
+			return s, errManagementConfig
+		}
+	}
+	// During restore preflight, an explicitly supplied deployment path under
+	// the destination config root must be checked against its verified copy
+	// in the backup, not the as-yet empty destination. These paths are never
+	// written to the saved settings or added to the manifest.
+	for _, ref := range []struct {
+		key  string
+		path *string
+	}{{"AUTH_HASH_FILE", &cfg.AuthHashFile}, {"TLS_CERT_FILE", &cfg.TLSCertFile}, {"TLS_KEY_FILE", &cfg.TLSKeyFile}} {
+		if !cfg.deploymentOverrides[ref.key] || *ref.path == "" {
+			continue
+		}
+		if !filepath.IsAbs(*ref.path) || filepath.Clean(*ref.path) != *ref.path {
+			return s, errManagementConfig
+		}
+		if pathWithin(cfg.ConfigDir, *ref.path) {
+			rel, e := filepath.Rel(cfg.ConfigDir, *ref.path)
+			if e != nil || rel == "." {
+				return s, errManagementConfig
+			}
+			*ref.path = filepath.Join(configRoot, rel)
+		}
+	}
+	settings, e := effectiveDeploymentSettings(s, cfg, m.ArchiveID)
 	if e != nil {
 		return s, e
 	}
-	if settings.TLSCertFile != "" || settings.TLSKeyFile != "" {
+	if (settings.TLSCertFile != s.TLSCertFile || settings.TLSKeyFile != s.TLSKeyFile) && (settings.TLSCertFile != "" || settings.TLSKeyFile != "") {
 		if _, e = tls.LoadX509KeyPair(settings.TLSCertFile, settings.TLSKeyFile); e != nil {
 			return s, errManagementConfig
 		}
@@ -731,11 +765,7 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		return e
 	}
 	if mapped != settings {
-		checked, e := checkedSettings(mapped, cfg, id)
-		if e != nil {
-			return e
-		}
-		if e = writeArchiveConfig(r, checked, false); e != nil {
+		if e = writeArchiveSettings(r, mapped, false); e != nil {
 			return e
 		}
 	}
