@@ -230,7 +230,7 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 	if e != nil || schema != header.Schema {
 		return errCatalogue
 	}
-	return c.write(ctx, func(tx *sql.Tx) error {
+	return c.writeValidated(ctx, func(tx *sql.Tx) error {
 		var pageSize, pages int64
 		if e := tx.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); e != nil || pageSize <= 0 || maxDatabaseBytes < pageSize {
 			return errBudget
@@ -341,5 +341,5 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 			return errCatalogue
 		}
 		return validateAdminLabels(ctx, tx)
-	})
+	}, checkCatalogueInvariants)
 }

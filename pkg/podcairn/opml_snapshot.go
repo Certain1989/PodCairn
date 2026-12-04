@@ -103,10 +103,10 @@ func managementIrrelevantAction(action sqlite.AuthorizerActionCode, table, colum
 // pool). Observe both active scopes with the same authorizer. Inactive scopes,
 // unsupported schemas and observation failures invalidate conservatively.
 // Consult only after successful commit; rollback cannot invalidate a capture.
-func observeCatalogueWrites(conn *sql.Conn, version int, opml, management bool) func() (bool, bool) {
+func observeCatalogueWrites(conn *sql.Conn, version int, opml, management bool, mutation *catalogueMutation) func() (bool, bool) {
 	opmlChanged := !opml || version != catalogueVersion
 	managementChanged := !management || version != catalogueVersion
-	if opmlChanged && managementChanged {
+	if opmlChanged && managementChanged && mutation == nil {
 		return func() (bool, bool) { return true, true }
 	}
 	e := conn.Raw(func(raw any) error {
@@ -114,7 +114,18 @@ func observeCatalogueWrites(conn *sql.Conn, version int, opml, management bool) 
 		if !ok {
 			return errCatalogue
 		}
+		if mutation != nil {
+			hooks, ok := raw.(sqlite.HookRegisterer)
+			if !ok {
+				mutation.full = true
+			} else {
+				hooks.RegisterPreUpdateHook(mutation.row)
+			}
+		}
 		return observer.RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, table, column, db, _ string) sqlite.AuthorizerReturnCode {
+			if mutation != nil {
+				mutation.statement(action, table, column, db)
+			}
 			if !opmlChanged && !opmlIrrelevantAction(action, table, column, db) {
 				opmlChanged = true
 			}
@@ -125,6 +136,9 @@ func observeCatalogueWrites(conn *sql.Conn, version int, opml, management bool) 
 		})
 	})
 	if e != nil {
+		if mutation != nil {
+			mutation.full = true
+		}
 		return func() (bool, bool) { return true, true }
 	}
 	return func() (bool, bool) { return opmlChanged, managementChanged }

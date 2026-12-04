@@ -61,6 +61,8 @@ type catalogue struct {
 	file               *os.File // retain the exact opened catalogue inode
 	archiveID          string
 	version            int
+	schemaCookie       int64 // validated schema, guarded by mu
+	scopeDisabled      bool  // an unclassified committed operation requires full checks until revalidation
 	readOnly           bool
 	recoveryOnce       sync.Once
 	poisoned           chan struct{}
@@ -381,14 +383,18 @@ func (c *catalogue) recoveryRequired() bool {
 }
 
 func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) error {
-	return c.writeValidated(ctx, fn, checkCatalogueInvariants)
+	return c.writeTransaction(ctx, fn, checkCatalogueInvariants, true)
 }
 
 // Schema transitions use the same checked transaction, reservation, rollback
 // and poison-on-uncertainty mechanism as ordinary writes, but must validate
 // against the destination schema before committing. Only the stopped-writer
 // upgrade path supplies a different validator.
-func (c *catalogue) writeValidated(ctx context.Context, fn func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error) (result error) {
+func (c *catalogue) writeValidated(ctx context.Context, fn func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error) error {
+	return c.writeTransaction(ctx, fn, validate, false)
+}
+
+func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error, ordinary bool) (result error) {
 	if validate == nil {
 		return errCatalogue
 	}
@@ -437,9 +443,17 @@ func (c *catalogue) writeValidated(ctx context.Context, fn func(*sql.Tx) error, 
 	// connection, including trigger/FK actions, rather than relying on each
 	// caller to correctly declare its write scope. Unknown changes invalidate.
 	opmlActive, managementActive := c.opmlCaptures.Load() != 0, c.managementCaptures.Load() != 0
+	var mutation *catalogueMutation
+	if ordinary && c.version == catalogueVersion && !c.scopeDisabled {
+		var cookie int64
+		if conn.QueryRowContext(ctx, "PRAGMA schema_version").Scan(&cookie) != nil || cookie != c.schemaCookie {
+			return errCatalogue
+		}
+		mutation = newCatalogueMutation(ctx)
+	}
 	var changed func() (bool, bool)
-	if opmlActive || managementActive {
-		changed = observeCatalogueWrites(conn, c.version, opmlActive, managementActive)
+	if opmlActive || managementActive || mutation != nil {
+		changed = observeCatalogueWrites(conn, c.version, opmlActive, managementActive, mutation)
 	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -447,7 +461,11 @@ func (c *catalogue) writeValidated(ctx context.Context, fn func(*sql.Tx) error, 
 	}
 	defer tx.Rollback()
 	if err = fn(tx); err == nil {
-		err = validate(ctx, tx)
+		if mutation != nil {
+			err = mutation.validate(ctx, tx)
+		} else {
+			err = validate(ctx, tx)
+		}
 	}
 	if err != nil {
 		rollbackErr := tx.Rollback()
@@ -464,6 +482,11 @@ func (c *catalogue) writeValidated(ctx context.Context, fn func(*sql.Tx) error, 
 		c.poison()
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		return errCatalogueUncertain
+	}
+	if mutation != nil && mutation.full {
+		// The canonical dependency plan is not a proof about a modified schema.
+		// Retain the full checker on this handle after an unclassified commit.
+		c.scopeDisabled = true
 	}
 	opmlChanged, managementChanged := true, true
 	if changed != nil {
@@ -483,9 +506,9 @@ type catalogueQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// These are cross-table constraints, not just checks at the API boundary.
-// They are checked on open, in every mutating transaction and on restore.
-func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
+// Canonical cross-table invariants. Lifecycle validation always checks the
+// complete set. Ordinary writes may prove that a predicate cannot change.
+func catalogueInvariantQueries() []string {
 	checks := []string{
 		`SELECT EXISTS(SELECT 1 FROM podcasts WHERE retired NOT IN (0,1) OR (retired=1 AND paused!=1))`,
 		`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE (p.accepted_generation IS NOT NULL AND p.observed_item_count!=(SELECT count(*) FROM accepted_items a WHERE a.podcast_id=p.podcast_id)) OR (p.accepted_generation IS NULL AND EXISTS(SELECT 1 FROM accepted_items a WHERE a.podcast_id=p.podcast_id)))`,
@@ -495,10 +518,6 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 		`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id LEFT JOIN path_claims p ON p.podcast_id=e.podcast_id AND p.episode_id=e.episode_id WHERE i.final_name IS NOT NULL AND (p.episode_id IS NULL OR p.exact_name!=i.final_name))`,
 		`SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON e.podcast_id=p.podcast_id WHERE e.ordinal>=p.next_ordinal OR e.locator_source_generation>p.source_generation)`,
 		`SELECT EXISTS(SELECT 1 FROM path_claims p JOIN path_claims q ON p.podcast_id=q.podcast_id AND p.stem_key=q.stem_key AND p.claim_key!=q.claim_key WHERE p.reason='owned')`,
-	}
-	var version int
-	if q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || !supportedCatalogueVersion(version) {
-		return errCatalogue
 	}
 	checks = append(checks,
 		`SELECT EXISTS(SELECT 1 FROM artwork_evidence a JOIN path_claims p ON p.podcast_id=a.podcast_id AND p.claim_key=a.claim_key WHERE p.reason!='sidecar' OR p.exact_name!='cover.jpg')`,
@@ -538,10 +557,32 @@ func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
 	checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_representation_mimes m JOIN companion_assets a ON a.asset_id=m.asset_id WHERE a.kind!='transcript' OR a.state!='retained')`, `SELECT EXISTS(SELECT 1 FROM companion_intent_mimes m JOIN companion_file_intents i ON i.podcast_id=m.podcast_id JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.kind!='transcript')`)
 	checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_caption_declarations c JOIN companion_declarations d ON d.declaration_id=c.declaration_id WHERE d.kind!='transcript')`)
 	checks = append(checks, `SELECT EXISTS(SELECT 1 FROM show_artwork_roles r JOIN podcasts p ON p.podcast_id=r.podcast_id LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id WHERE r.source_generation>p.source_generation OR r.last_generation>p.generation OR (r.declaration_id IS NOT NULL AND (d.podcast_id!=r.podcast_id OR d.kind!='artwork' OR d.episode_id IS NOT NULL OR d.parent_id IS NOT NULL)))`, `SELECT EXISTS(SELECT 1 FROM show_artwork_roles GROUP BY podcast_id HAVING count(DISTINCT role)!=2 OR max(CASE WHEN role='rss' THEN last_generation END)!=max(CASE WHEN role='itunes' THEN last_generation END))`)
-	for _, query := range checks {
-		var bad bool
-		if err := q.QueryRowContext(ctx, query).Scan(&bad); err != nil || bad {
-			return errCatalogue
+	return checks
+}
+
+func checkCatalogueInvariantVersion(ctx context.Context, q catalogueQuery) error {
+	var version int
+	if q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || !supportedCatalogueVersion(version) {
+		return errCatalogue
+	}
+	return nil
+}
+
+func checkCatalogueInvariant(ctx context.Context, q catalogueQuery, query string, args ...any) error {
+	var bad bool
+	if err := q.QueryRowContext(ctx, query, args...).Scan(&bad); err != nil || bad {
+		return errCatalogue
+	}
+	return nil
+}
+
+func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
+	if e := checkCatalogueInvariantVersion(ctx, q); e != nil {
+		return e
+	}
+	for _, query := range catalogueInvariantQueries() {
+		if e := checkCatalogueInvariant(ctx, q, query); e != nil {
+			return e
 		}
 	}
 	return nil
@@ -609,7 +650,16 @@ func buildExpectedSchemaDigest(ctx context.Context, version int) (string, error)
 }
 
 func (c *catalogue) validate(ctx context.Context, allowPending bool) error {
-	return c.read(ctx, func(conn *sql.Conn) error { return validateCatalogueQuery(ctx, conn, c.archiveID, allowPending, false) })
+	return c.read(ctx, func(conn *sql.Conn) error {
+		if e := validateCatalogueQuery(ctx, conn, c.archiveID, allowPending, false); e != nil {
+			return e
+		}
+		if e := conn.QueryRowContext(ctx, "PRAGMA schema_version").Scan(&c.schemaCookie); e != nil {
+			return errCatalogue
+		}
+		c.scopeDisabled = false
+		return nil
+	})
 }
 
 // Check an exact, independently defined schema and binding, including SQLite
