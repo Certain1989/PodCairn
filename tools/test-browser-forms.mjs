@@ -637,6 +637,9 @@ try {
   await waitFor(`location.pathname==='/explorer' && location.search.includes('q=') && !!document.querySelector('a[href^="${detail}/episode/${episode}"]')`, 'explorer search results');
   await evaluate(`document.querySelector('a[href^="${detail}/episode/${episode}"]').click(); true`);
   await waitFor(`location.pathname===${JSON.stringify(detail+'/episode/'+episode)} && document.body.innerText.includes('Associated material')`, 'episode inspection');
+  await evaluate(`document.querySelector('[data-view-region="episode"]').dataset.beforeVerify='yes'; true`);
+  await inline('/verify');
+  await waitFor(`location.pathname===${JSON.stringify(detail+'/episode/'+episode)} && ${feedbackText('missing')} && document.querySelector('[data-view-region="episode"]')?.dataset.beforeVerify===undefined && document.querySelector('[data-view-region="episode"]').innerText.includes('Missing')`, 'completed verification refreshes episode evidence');
   await viewport(375);
   assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow inspection overflows document');
   await evaluate(`Array.from(document.links).find(a=>a.textContent.includes('Back to explorer results')).click(); true`);
@@ -688,6 +691,13 @@ try {
   await evaluate(`document.querySelector('input[name=operation][value=apply]').form.requestSubmit(); true`);
   await waitFor(`document.body.innerText.includes('Settings saved') && document.body.innerText.includes('Results for pause')`, 'bulk pause outcome');
   await page('Emulation.setScriptExecutionDisabled',{value:false});
+  await navigate('/', 'Podcasts');
+  await evaluate(`(() => {const filter=document.querySelector('select[name=label]');filter.value=${JSON.stringify(labelID)};filter.dispatchEvent(new Event('change',{bubbles:true}));filter.focus();document.querySelector('[data-view-region="home"]').dataset.beforeVerify='yes';return true;})()`);
+  await inline(detail+'/verify');
+  await waitFor(`location.pathname==='/' && !location.search && ${feedbackText('missing')} && document.querySelector('[data-view-region="home"]')?.dataset.beforeVerify===undefined && document.querySelector('select[name=label]').value===${JSON.stringify(labelID)} && document.activeElement===document.querySelector('select[name=label]')`, 'unapplied label and focus survive home refresh');
+  await evaluate(`document.querySelector('select[name=label]').form.requestSubmit(); true`);
+  await waitFor(`location.search.includes('label='+${JSON.stringify(labelID)}) && document.querySelector('select[name=label]').value===${JSON.stringify(labelID)}`, 'preserved label filter applied');
+  await navigate('/bulk', 'Bulk non-destructive actions');
   for (const scheme of ['dark','light']) {
     await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
     for (const width of [1440,375]) { await viewport(width); await typography(`bulk ${scheme} ${width}`); }

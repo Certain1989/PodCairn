@@ -2,9 +2,9 @@
 
 {{define "content"}}
 <h1>Podcasts</h1>
-<section data-view-region="home">
 {{if .Labels}}<form method="GET" action="/"><label>Local label <select name="label">{{range .Labels}}<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label><button type="submit">Filter subscriptions</button> <a href="/labels">Manage labels</a> <a href="/bulk?label={{.Label}}">Select for bulk actions</a></form>{{end}}
 
+<section data-view-region="home">
 {{if .Podcasts}}
 <div class="archive-grid">
   {{range .Podcasts}}

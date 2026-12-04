@@ -67,7 +67,8 @@ func TestRealBrowserForms(t *testing.T) {
 			}
 		}
 		routes.ServeHTTP(w, r)
-		runVerify := strings.HasSuffix(r.URL.Path, "/verify") && r.PostForm.Get("episode") == episode
+		homeVerify := r.URL.Path == "/podcasts/"+publicID(testPodcastID)+"/verify" && r.PostForm.Get("from") == "home"
+		runVerify := strings.HasSuffix(r.URL.Path, "/verify") && (r.PostForm.Get("episode") == episode || homeVerify)
 		runLifecycle := r.URL.Path == deletionPath+"/refresh" || r.URL.Path == deletionPath+"/delete"
 		if r.Method == http.MethodPost && r.Header.Get("Accept") == "application/json" && (runVerify || runLifecycle) {
 			for {
@@ -75,7 +76,7 @@ func TestRealBrowserForms(t *testing.T) {
 				if !ok {
 					break
 				}
-				if job.kind == "verify" && job.episode == episode || job.slug == deletionID && (job.kind == "refresh" || job.kind == "delete") {
+				if job.kind == "verify" && (job.episode == episode || homeVerify && job.slug == testPodcastID && job.episode == "") || job.slug == deletionID && (job.kind == "refresh" || job.kind == "delete") {
 					if job.kind == "refresh" {
 						count.Store(2)
 					}
@@ -153,7 +154,7 @@ func TestRealBrowserForms(t *testing.T) {
 	output, e := cmd.CombinedOutput()
 	t.Log(string(output))
 	catMust(t, e)
-	if posts.Load() != 27 || len(app.scheduler.queue) != 2 {
+	if posts.Load() != 29 || len(app.scheduler.queue) != 2 {
 		t.Fatalf("unexpected browser posts=%d queue=%d", posts.Load(), len(app.scheduler.queue))
 	}
 	if deletionPolls.Load() < 3 {
