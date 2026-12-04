@@ -15,18 +15,36 @@ import (
 // refresh retains the old version and its independent retry delay.
 const companionRefreshInterval = 24 * time.Hour
 
-func recordExternalDeclaration(ctx context.Context, tx *sql.Tx, a companionAsset, hint string) error {
-	if _, e := tx.ExecContext(ctx, `INSERT INTO companion_declarations(declaration_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,hint) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(declaration_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,hint=excluded.hint,next_at=CASE WHEN companion_declarations.source_generation!=excluded.source_generation OR companion_declarations.hint!=excluded.hint THEN 0 ELSE companion_declarations.next_at END,retry_at=CASE WHEN companion_declarations.source_generation!=excluded.source_generation THEN 0 ELSE companion_declarations.retry_at END,etag=CASE WHEN companion_declarations.source_generation!=excluded.source_generation THEN '' ELSE companion_declarations.etag END,last_modified=CASE WHEN companion_declarations.source_generation!=excluded.source_generation THEN '' ELSE companion_declarations.last_modified END`, a.id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, hint); e != nil {
+func recordExternalDeclaration(ctx context.Context, tx *sql.Tx, key string, a companionAsset, hint string) error {
+	id, e := companionDeclarationID(ctx, tx, key)
+	if errors.Is(e, sql.ErrNoRows) {
+		id, e = newCompanionID()
+		if e != nil {
+			return e
+		}
+		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,hint) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, key, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, hint); e != nil {
+			return e
+		}
+		// A pending placeholder is not retained content. A collision with any
+		// previous asset fails rather than overwriting or adopting that asset.
+		_, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state) VALUES(?,?,?,?,?,?,?,?,?,?,'pending')`, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation)
+		return e
+	}
+	if e != nil {
+		return e
+	}
+	// Verify the exact publisher tuple, not just its recognition fingerprint.
+	if e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=CASE WHEN source_generation!=?1 OR hint!=?3 THEN 0 ELSE next_at END,retry_at=CASE WHEN source_generation!=?1 THEN 0 ELSE retry_at END,etag=CASE WHEN source_generation!=?1 THEN '' ELSE etag END,last_modified=CASE WHEN source_generation!=?1 THEN '' ELSE last_modified END,source_generation=?1,generation=?2,hint=?3 WHERE declaration_id=?4 AND podcast_id=?5 AND episode_id IS ?6 AND kind=?7 AND locator=?8 AND mime=?9 AND language=?10 AND parent_id IS ?11`, a.source, a.generation, hint, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent))); e != nil {
 		return e
 	}
 	var current string
-	if e := tx.QueryRowContext(ctx, `SELECT coalesce(current_id,'') FROM companion_declarations WHERE declaration_id=?`, a.id).Scan(&current); e != nil {
+	if e = tx.QueryRowContext(ctx, `SELECT coalesce(current_id,'') FROM companion_declarations WHERE declaration_id=?`, id).Scan(&current); e != nil {
 		return e
 	}
 	if current == "" {
-		_, e := tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state) VALUES(?,?,?,?,?,?,?,?,?,?,'pending') ON CONFLICT(asset_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,retry_at=CASE WHEN companion_assets.source_generation!=excluded.source_generation THEN 0 ELSE companion_assets.retry_at END WHERE companion_assets.state='pending'`, a.id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation)
-		return e
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET retry_at=CASE WHEN source_generation!=? THEN 0 ELSE retry_at END,source_generation=?,generation=? WHERE asset_id=? AND state='pending' AND podcast_id=? AND episode_id IS ? AND kind=? AND locator=? AND mime=? AND language=? AND parent_id IS ?`, a.source, a.source, a.generation, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent)))
 	}
+
 	// Merely observing a declaration again does not change content recency.
 	// The current pointer remains valid until a positive body/304 observation.
 	if a.kind == "chapters" {
@@ -73,16 +91,12 @@ func retainCompanionVersion(ctx context.Context, tx *sql.Tx, a companionAsset, b
 		return "", e
 	}
 	if errors.Is(e, sql.ErrNoRows) {
-		if a.current == "" {
-			id = a.id
-			if e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET body=?,sha256=?,effective=?,state='retained',retry_at=0 WHERE asset_id=? AND state='pending' AND generation=?`, body, hash, effective, id, a.generation)); e != nil {
-				return "", e
-			}
-		} else {
-			id = companionVersionID(a, hash, effective)
-			if _, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective) VALUES(?,?,?,?,?,?,?,?,?,?,'retained',?,?,?)`, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, body, hash, effective); e != nil {
-				return "", e
-			}
+		id, e = newCompanionID()
+		if e != nil {
+			return "", e
+		}
+		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective) VALUES(?,?,?,?,?,?,?,?,?,?,'retained',?,?,?)`, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, body, hash, effective); e != nil {
+			return "", e
 		}
 		if a.representation != "" {
 			if _, e = tx.ExecContext(ctx, `INSERT INTO companion_representation_mimes VALUES(?,?)`, id, a.representation); e != nil {
@@ -90,17 +104,18 @@ func retainCompanionVersion(ctx context.Context, tx *sql.Tx, a companionAsset, b
 			}
 		}
 	} else {
-		if a.current == "" && id != a.id {
-			// Only the never-retained placeholder may disappear. The declaration and
-			// all its observed effective locators remain in the version association.
-			if e = exactlyOne(tx.ExecContext(ctx, `DELETE FROM companion_assets WHERE asset_id=? AND state='pending'`, a.id)); e != nil {
-				return "", e
-			}
-		}
 		if _, e = tx.ExecContext(ctx, `UPDATE companion_assets SET generation=? WHERE asset_id=? AND generation<?`, a.generation, id, a.generation); e != nil {
 			return "", e
 		}
 	}
+	if a.current == "" {
+		// Only the never-retained placeholder may disappear. The declaration and
+		// all its observed effective locators remain in the version association.
+		if e = exactlyOne(tx.ExecContext(ctx, `DELETE FROM companion_assets WHERE asset_id=? AND state='pending' AND generation=?`, a.id, a.generation)); e != nil {
+			return "", e
+		}
+	}
+
 	if _, e = tx.ExecContext(ctx, `INSERT INTO companion_versions VALUES(?,?,?,?,?,?) ON CONFLICT(declaration_id,asset_id,source_generation,effective) DO UPDATE SET last_generation=excluded.last_generation WHERE companion_versions.last_generation<excluded.last_generation`, a.id, id, a.source, effective, a.generation, a.generation); e != nil {
 		return "", e
 	}
@@ -208,7 +223,8 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 
 // Chapter-local artwork is attached to a particular retained chapter version.
 // Prefer the declaration's current image, then older safe exact originals.
-func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, parent, declaration string) (string, error) {
+func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, parent, key string) (string, error) {
+	var declaration string
 	var id string
 	var previous string
 	for {
@@ -218,12 +234,10 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 
 			// Select metadata first to avoid sorting large image BLOBs.
 			if previous == "" {
-				e := q.QueryRowContext(ctx, `SELECT current_id FROM companion_declarations WHERE declaration_id=? AND podcast_id=? AND parent_id=? AND current_id IS NOT NULL`, declaration, podcast, parent).Scan(&id)
-				if errors.Is(e, sql.ErrNoRows) {
-					id = declaration
-				} else if e != nil {
+				if e := q.QueryRowContext(ctx, `SELECT declaration_id,coalesce(current_id,'') FROM companion_declarations WHERE recognition_key=? AND podcast_id=? AND parent_id=? AND kind='chapter-art'`, key, podcast, parent).Scan(&declaration, &id); e != nil {
 					return e
 				}
+
 			} else {
 				// Historical fallback is needed only if the preferred derivative cannot
 				// be qualified. Iterate by stable version identity, not body size.
@@ -268,7 +282,7 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 				return "", e
 			}
 		}
-		if previous != "" && errors.Is(e, sql.ErrNoRows) {
+		if (declaration == "" || previous != "") && errors.Is(e, sql.ErrNoRows) {
 			return "", sql.ErrNoRows
 		}
 		if previous == "" {

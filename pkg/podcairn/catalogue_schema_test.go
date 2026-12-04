@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "e6e29b2dc61bf683aa5ec3160b1aba0f73a9462a848b58bf46c196fb489b8e0b"
+	const want = "413037c6f532b4a47637cb8a2a05ad66457dc4b2256e4d63f9115d1c5d268094"
 	ctx := context.Background()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -85,7 +85,7 @@ func TestScopedArchiveRelationships(t *testing.T) {
 	labelFixtureArchives(t, r.catalogue, 3, 3)
 	other := fmt.Sprintf("%032x", 3)
 	const asset = `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256) VALUES(?,?,?,?,'https://example.invalid/art','image/png','',?,0,0,?,?,?)`
-	const declaration = `INSERT INTO companion_declarations(declaration_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,current_id) VALUES(?,?,?,?,'https://example.invalid/art','image/png','',?,0,0,?)`
+	const declaration = `INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,current_id) VALUES(?1,'f'||substr(?1,2),?,?,?,'https://example.invalid/art','image/png','',?,0,0,?)`
 	id := func(n int) string { return fmt.Sprintf("%064x", n) }
 	hash := catalogueDigest([]byte("synthetic"))
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -121,6 +121,10 @@ func TestScopedArchiveRelationships(t *testing.T) {
 			args      []any
 		}{
 			{"foreign episode", asset, []any{id(6), other, testEpisodeID, "artwork", nil, "pending", nil, nil}},
+			{"recognition used as identity", `UPDATE companion_declarations SET recognition_key=declaration_id WHERE declaration_id=?`, []any{id(5)}},
+			{"malformed recognition key", `UPDATE companion_declarations SET recognition_key='invalid' WHERE declaration_id=?`, []any{id(5)}},
+			{"duplicate recognition key", `UPDATE companion_declarations SET recognition_key=(SELECT recognition_key FROM companion_declarations WHERE declaration_id=?) WHERE declaration_id=?`, []any{id(5), id(13)}},
+			{"standalone recognition used as identity", `UPDATE companion_assets SET recognition_key=asset_id WHERE asset_id=?`, []any{id(1)}},
 			{"foreign parent", asset, []any{id(7), other, nil, "chapter-art", id(1), "pending", nil, nil}},
 			{"show child of episode chapter", asset, []any{id(18), testPodcastID, nil, "chapter-art", id(1), "pending", nil, nil}},
 			{"artwork parent", asset, []any{id(19), testPodcastID, nil, "chapter-art", id(2), "pending", nil, nil}},

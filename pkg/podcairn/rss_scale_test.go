@@ -74,7 +74,7 @@ func rssScaleArchive(t *testing.T, episodes, representations int) (*archiveRoots
 		if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,body,sha256,effective) SELECT printf('%064x',e.ordinal*1000+r.n),e.podcast_id,e.episode_id,'transcript',r.locator,'text/plain','en',0,0,'retained',r.body,r.sha,r.locator FROM episodes e CROSS JOIN rss_scale_representations r WHERE e.podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(`INSERT INTO companion_declarations(declaration_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,current_id) SELECT asset_id,podcast_id,episode_id,kind,locator,mime,language,0,0,asset_id FROM companion_assets WHERE podcast_id=?`, testPodcastID); e != nil {
+		if _, e := tx.Exec(`INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,current_id) SELECT 'b'||substr(asset_id,2),asset_id,podcast_id,episode_id,kind,locator,mime,language,0,0,asset_id FROM companion_assets WHERE podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(`INSERT INTO companion_versions SELECT declaration_id,current_id,source_generation,locator,generation,generation FROM companion_declarations WHERE podcast_id=?`, testPodcastID); e != nil {

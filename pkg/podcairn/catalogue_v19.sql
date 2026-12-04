@@ -536,6 +536,7 @@ CREATE TABLE companion_overflow (
 
 CREATE TABLE companion_assets (
  asset_id TEXT PRIMARY KEY CHECK(length(asset_id)=64 AND asset_id NOT GLOB '*[^0-9a-f]*'),
+ recognition_key TEXT UNIQUE CHECK(recognition_key IS NULL OR (recognition_key<>asset_id AND length(recognition_key)=64 AND recognition_key NOT GLOB '*[^0-9a-f]*')),
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
  episode_id TEXT,
  kind TEXT NOT NULL CHECK(kind IN ('artwork','chapters','transcript','notes','chapter-art','wavpack-correction')),
@@ -568,13 +569,14 @@ CREATE TABLE companion_verifications (
 
 CREATE TABLE companion_declarations (
  declaration_id TEXT PRIMARY KEY CHECK(length(declaration_id)=64 AND declaration_id NOT GLOB '*[^0-9a-f]*'),
+ recognition_key TEXT NOT NULL UNIQUE CHECK(recognition_key<>declaration_id AND length(recognition_key)=64 AND recognition_key NOT GLOB '*[^0-9a-f]*'),
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
  episode_id TEXT,
  kind TEXT NOT NULL CHECK(kind IN ('artwork','chapters','transcript','chapter-art','wavpack-correction')),
  locator TEXT NOT NULL, mime TEXT NOT NULL, language TEXT NOT NULL,
  parent_id TEXT,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0), generation INTEGER NOT NULL CHECK(generation>=0),
- hint TEXT NOT NULL DEFAULT '', current_id TEXT,
+ hint TEXT NOT NULL DEFAULT '', current_id TEXT CHECK(current_id IS NULL OR current_id<>declaration_id),
  next_at INTEGER NOT NULL DEFAULT 0 CHECK(next_at BETWEEN 0 AND 253402300799999), retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
  etag TEXT NOT NULL DEFAULT '', last_modified TEXT NOT NULL DEFAULT '',
  role_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':'||kind||':'||coalesce(parent_id,'')) VIRTUAL,
@@ -615,6 +617,8 @@ CREATE TABLE companion_file_intents (
  FOREIGN KEY(podcast_id,declaration_id) REFERENCES companion_declarations(podcast_id,declaration_id),
  CHECK((phase='receiving' AND asset_id IS NULL AND sha256 IS NULL AND size IS NULL) OR (phase!='receiving' AND stage_inode IS NOT NULL AND asset_id IS NOT NULL AND sha256 IS NOT NULL AND size IS NOT NULL AND length(asset_id)=64 AND asset_id NOT GLOB '*[^0-9a-f]*' AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND size>10485760 AND size<=268435456))
 ) STRICT;
+
+CREATE UNIQUE INDEX companion_file_intent_asset ON companion_file_intents(asset_id) WHERE asset_id IS NOT NULL;
 
 CREATE TABLE companion_file_observations (
  asset_id TEXT PRIMARY KEY REFERENCES companion_files(asset_id) ON DELETE CASCADE,

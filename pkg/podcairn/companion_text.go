@@ -356,10 +356,3 @@ func (a companionAsset) representationMIME() string {
 	}
 	return a.mime
 }
-func companionVersionID(a companionAsset, hash, effective string) string {
-	key := "companion-version\x00" + a.id + "\x00" + hash + "\x00" + effective
-	if a.representation != "" {
-		key += "\x00" + a.representation
-	}
-	return catalogueDigest([]byte(key))
-}

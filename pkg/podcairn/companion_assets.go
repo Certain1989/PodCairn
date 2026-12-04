@@ -3,6 +3,7 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -100,8 +101,30 @@ func rememberChapterLink(ctx context.Context, tx *sql.Tx, batch *companionBatch,
 	return nil
 }
 
-func companionID(podcast, episode, kind, locator, mime, language, parent string) string {
+func companionRecognitionKey(podcast, episode, kind, locator, mime, language, parent string) string {
 	return catalogueDigest([]byte(strings.Join([]string{podcast, episode, kind, locator, mime, language, parent}, "\x00")))
+}
+
+// Recognition is not identity. Retained IDs are allocated once, and the
+// indexed recognition key only finds an already recorded publisher tuple.
+func newCompanionID() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func companionDeclarationID(ctx context.Context, q catalogueQuery, key string) (string, error) {
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT declaration_id FROM companion_declarations WHERE recognition_key=?`, key).Scan(&id)
+	return id, err
+}
+
+func standaloneCompanionID(ctx context.Context, q catalogueQuery, key string) (string, error) {
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT asset_id FROM companion_assets WHERE recognition_key=?`, key).Scan(&id)
+	return id, err
 }
 
 type companionBatch struct {
@@ -153,16 +176,28 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 		state = "unavailable"
 		locator = d.URL
 	}
-	id := companionID(podcast, episode, d.Kind, locator, d.MIME, d.Language, parent)
+	key := companionRecognitionKey(podcast, episode, d.Kind, locator, d.MIME, d.Language, parent)
 	if state == "pending" {
 		batch.locators[locator] = true
-		return recordExternalDeclaration(ctx, tx, companionAsset{id: id, podcast: podcast, episode: episode, kind: d.Kind, locator: locator, mime: d.MIME, language: d.Language, parent: parent, source: source, generation: generation}, batch.hint)
+		return recordExternalDeclaration(ctx, tx, key, companionAsset{podcast: podcast, episode: episode, kind: d.Kind, locator: locator, mime: d.MIME, language: d.Language, parent: parent, source: source, generation: generation}, batch.hint)
 	}
 	// Bound each accepted feed/document, not the lifetime of the archive.
 	// Historical identities remain owned even when the RSS working set is full.
-	if _, e := tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(asset_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation`, id, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent), source, generation, state, body, digest, dbText(effective)); e != nil {
+	id, e := standaloneCompanionID(ctx, tx, key)
+	if errors.Is(e, sql.ErrNoRows) {
+		id, e = newCompanionID()
+		if e != nil {
+			return e
+		}
+		_, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, key, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent), source, generation, state, body, digest, dbText(effective))
+	} else if e == nil {
+		// Match the exact tuple as well as its key; never adopt a colliding row.
+		e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET source_generation=?,generation=? WHERE asset_id=? AND podcast_id=? AND episode_id IS ? AND kind=? AND locator=? AND mime=? AND language=? AND parent_id IS ? AND state=? AND sha256 IS ? AND effective IS ?`, source, generation, id, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent), state, digest, dbText(effective)))
+	}
+	if e != nil {
 		return e
 	}
+
 	if d.Kind == "chapters" {
 		if _, e := tx.ExecContext(ctx, `UPDATE companion_assets SET source_generation=?,generation=? WHERE parent_id=?`, source, generation, id); e != nil {
 			return e
@@ -220,7 +255,10 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 			if e := json.Unmarshal(body, &doc); e != nil || len(doc.Chapters) > 10000 {
 				return errXMLBounds
 			}
-			parent := companionID(podcast, episode, d.Kind, inlineChapterLocator(base, body), d.MIME, d.Language, "")
+			parent, e := standaloneCompanionID(ctx, tx, companionRecognitionKey(podcast, episode, d.Kind, inlineChapterLocator(base, body), d.MIME, d.Language, ""))
+			if e != nil {
+				return e
+			}
 			for _, ch := range doc.Chapters {
 				if e := rememberChapterLink(ctx, tx, batch, podcast, base, ch.Href); e != nil {
 					return e
@@ -240,7 +278,10 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 			}
 			if d.Kind == "transcript" && len(d.MIME) <= 128 && len(d.Language) <= 64 {
 				if locator := companionURL(base, d.URL); locator != "" {
-					id := companionID(podcast, episode, d.Kind, locator, d.MIME, d.Language, "")
+					id, e := companionDeclarationID(ctx, tx, companionRecognitionKey(podcast, episode, d.Kind, locator, d.MIME, d.Language, ""))
+					if e != nil {
+						return e
+					}
 					captions := d.Relation == "captions"
 					if previous, exists := captionRelations[id]; exists {
 						captions = previous && captions
@@ -296,7 +337,10 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 
 		id := ""
 		if locator := companionURL(base, v.url); v.url != "" && len(v.url) <= maxLocatorBytes && locator != "" {
-			id = companionID(podcast, "", "artwork", locator, "", "", "")
+			id, e = companionDeclarationID(ctx, tx, companionRecognitionKey(podcast, "", "artwork", locator, "", "", ""))
+			if e != nil {
+				return e
+			}
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO show_artwork_roles VALUES(?,?,?,?,?,?,?) ON CONFLICT(podcast_id,role,source_generation,role_key) DO UPDATE SET last_generation=excluded.last_generation`, podcast, v.role, source, id, dbText(id), generation, generation); e != nil {
 			return e
@@ -441,7 +485,7 @@ func projectChapter(ctx context.Context, r *archiveRoots, p *passthroughMetadata
 		loc := companionURL(effective, ch.Image)
 		ch.Image = ""
 		if loc != "" {
-			asset := companionID(podcast, episode, "chapter-art", loc, "", "", parent)
+			asset := companionRecognitionKey(podcast, episode, "chapter-art", loc, "", "", parent)
 			asset, e := qualifiedChapterArtwork(ctx, r, podcast, parent, asset)
 			if e != nil && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errCover) && !errors.Is(e, errMediaHeld) {
 				return e

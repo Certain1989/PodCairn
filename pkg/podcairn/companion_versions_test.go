@@ -81,13 +81,38 @@ func TestCompanionVersionRefresh(t *testing.T) {
 		}))
 	}
 	locator := "https://example.invalid/transcript.txt"
+	declaration := func() (string, string) {
+		t.Helper()
+		var id, key string
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT declaration_id,recognition_key FROM companion_declarations WHERE locator=?`, locator).Scan(&id, &key)
+		}))
+		return id, key
+	}
+	declarationID, key := declaration()
+	if declarationID == key || key != companionRecognitionKey(testPodcastID, j.id, "transcript", locator, "text/plain", "en", "") {
+		t.Fatal("recognition and declaration identities not separated")
+	}
+	// Recognition-key collision with an inconsistent publisher tuple must not
+	// mutate or silently adopt the existing declaration.
+	if e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		return recordExternalDeclaration(ctx, tx, key, companionAsset{podcast: testPodcastID, episode: j.id, kind: "transcript", locator: "https://example.invalid/other.txt", mime: "text/plain", language: "en"}, "collision")
+	}); e == nil {
+		t.Fatal("inconsistent recognition tuple accepted")
+	}
 	acquire()
 	first, firstBody := current(locator)
+	if first == declarationID || first == key {
+		t.Fatal("retained version reused declaration identity")
+	}
 	if !bytes.Equal(firstBody, content) {
 		t.Fatal("first body")
 	}
 	// An unchanged episode in a fresh feed is not immediately re-fetched.
 	refresh("Episode", decl)
+	if id, observedKey := declaration(); id != declarationID || observedKey != key {
+		t.Fatal("unchanged publisher tuple changed identity")
+	}
 	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
 	if !done || requests != 1 {
@@ -101,7 +126,7 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	refresh("Episode updated", decl)
 	acquire()
 	second, b := current(locator)
-	if first == second || !bytes.Equal(b, content) {
+	if first == second || second == declarationID || second == key || !bytes.Equal(b, content) {
 		t.Fatal("correction not retained")
 	}
 	catalogueCount(t, r.catalogue, "companion_assets", 2)
@@ -269,9 +294,9 @@ func TestCompanionVersionRestartRestore(t *testing.T) {
 	})
 	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
-	var oldID string
+	var oldID, declarationID, recognitionKey string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT asset_id FROM companion_assets`).Scan(&oldID)
+		return q.QueryRowContext(ctx, `SELECT current_id,declaration_id,recognition_key FROM companion_declarations`).Scan(&oldID, &declarationID, &recognitionKey)
 	}))
 	catMust(t, r.Close())
 
@@ -320,10 +345,11 @@ func TestCompanionVersionRestartRestore(t *testing.T) {
 			if !bytes.Equal(b, original) || h != catalogueDigest(original) {
 				t.Fatal("retained baseline changed")
 			}
-			if e := q.QueryRowContext(ctx, `SELECT a.body,a.sha256 FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.source_generation=1`).Scan(&b, &h); e != nil {
+			var restoredID, restoredKey string
+			if e := q.QueryRowContext(ctx, `SELECT a.body,a.sha256,d.declaration_id,d.recognition_key FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.source_generation=1`).Scan(&b, &h, &restoredID, &restoredKey); e != nil {
 				return e
 			}
-			if !bytes.Equal(b, body) || h != catalogueDigest(body) {
+			if !bytes.Equal(b, body) || h != catalogueDigest(body) || restoredID != declarationID || restoredKey != recognitionKey {
 				t.Fatal("current version changed")
 			}
 			return nil

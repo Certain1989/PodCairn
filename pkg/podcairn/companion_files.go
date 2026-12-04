@@ -197,7 +197,10 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 	if e = tripAcquisition(fault, "companion-staged"); e != nil {
 		return e
 	}
-	id := companionVersionID(a, hash, effective)
+	id, e := newCompanionID()
+	if e != nil {
+		return e
+	}
 	// Prefer an existing, owned exact representation. A damaged candidate is
 	// never replaced, and its original baseline stays immutable.
 	var existing string
@@ -211,6 +214,16 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 		id = existing
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if existing == "" {
+			// A random ID is a reservation candidate, never proof of ownership.
+			var collision bool
+			if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets WHERE asset_id=? UNION ALL SELECT 1 FROM companion_file_intents WHERE asset_id=?)`, id, id).Scan(&collision); e != nil {
+				return e
+			}
+			if collision {
+				return errAcquisitionHeld
+			}
+		}
 		now, e := loadFeedControl(ctx, tx, a.podcast)
 		if e != nil {
 			return e

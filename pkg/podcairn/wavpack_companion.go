@@ -64,9 +64,13 @@ func recordWavPackCorrections(ctx context.Context, tx *sql.Tx, batch *companionB
 			omitted = append(omitted, companionFingerprint(d))
 			continue
 		}
-		id := catalogueDigest([]byte("wavpack-correction\x00" + companionID(podcast, episode, d.Kind, loc, d.MIME, "", "") + "\x00" + baseLocator))
-		a := companionAsset{id: id, podcast: podcast, episode: episode, kind: d.Kind, locator: loc, mime: d.MIME, source: source, generation: generation}
-		if e := recordExternalDeclaration(ctx, tx, a, batch.hint); e != nil {
+		key := catalogueDigest([]byte("wavpack-correction\x00" + companionRecognitionKey(podcast, episode, d.Kind, loc, d.MIME, "", "") + "\x00" + baseLocator))
+		a := companionAsset{podcast: podcast, episode: episode, kind: d.Kind, locator: loc, mime: d.MIME, source: source, generation: generation}
+		if e := recordExternalDeclaration(ctx, tx, key, a, batch.hint); e != nil {
+			return e
+		}
+		id, e := companionDeclarationID(ctx, tx, key)
+		if e != nil {
 			return e
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO wavpack_correction_bindings VALUES(?,?,?) ON CONFLICT DO NOTHING`, id, source, baseLocator); e != nil {
