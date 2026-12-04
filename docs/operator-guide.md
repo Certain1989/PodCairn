@@ -42,6 +42,27 @@ A wrong sentinel, missing catalogue, nonempty unrecognized root, or pending
 initialization/restore is an error, not a reason to initialize. The archive ID
 binds both roots. Never recreate a lock or sentinel to bypass a hold.
 
+The default `MEDIA_PERMISSION_PROFILE=private` requires both roots at 0700;
+published directories are 0700 and published files are 0600. To provide
+read-only filesystem access to a dedicated reader group, choose `shared`
+when provisioning empty roots, set `MEDIA_READER_GID` to the service's
+explicit numeric primary GID, and provision `/media` at 0750. Published
+directories/files are then 0750/0640. The config root, private media namespace,
+and protected originals remain 0700/0600. Do not rely on supplementary groups,
+setgid inheritance or extended ACLs for archive ownership. Use a dedicated
+non-root service UID and GID; Compose `user: "UID:GID"` or Docker `--user`
+selects that identity. Consumer filesystem mounts must be read-only and must
+independently mask `.podcairn-private` (e.g. a separate inaccessible mount);
+never mount `/config` into consumers. Use authenticated RSS where direct
+filesystem sharing is unnecessary.
+
+The selected profile and numeric owner are bound in the catalogue at
+initialization, not mutable management settings. Omitted profile/group
+settings on restart use that binding; explicit conflicting settings fail.
+The writer never recursively chmods/chowns existing archive files. At present,
+restore requires the bound owner and profile and pre-provisioned empty roots
+with the correct modes. Changing owner/profile in place is not supported.
+
 Configuration is persisted in private `/config/config.json`; set environment
 settings for explicit `init-archive` and `configure` operations. On normal
 startup, explicitly supplied deployment variables override saved settings;
@@ -115,6 +136,8 @@ without any management listener.
 |---|---|
 | `CONFIG_DIR` | `/config`, private configuration mount |
 | `MEDIA_DIR` | `/media`, separate media mount |
+| `MEDIA_PERMISSION_PROFILE` | `private` by default at initialization; `shared` for read-only group publication |
+| `MEDIA_READER_GID` | Required explicit primary service GID when initializing `shared`; not used in `private` |
 | `MANAGEMENT_MODE` | `basic`; alternatively `oidc`, `external` or `headless` |
 | `LISTEN_ADDR` | `127.0.0.1:8080` (or `PORT`); private/loopback or explicit `0.0.0.0`/`[::]` bind for proxy mode |
 | `PUBLIC_ORIGIN` | Required HTTPS origin, no path/query/fragment |
@@ -537,7 +560,7 @@ docker run --read-only --cap-drop ALL --security-opt no-new-privileges \
 
 For an explicitly approved fresh archive, the optional startup argument also
 works in Compose. Create both empty directories yourself, owned by the service
-UID (65534), with mode 0700 for config and 0750 for media. The following headless
+UID/GID (65534 by default), with mode 0700 for config and media in the default private profile. The following headless
 example uses an image built locally from the selected source. For a published
 image substitute its verified immutable registry digest.
 

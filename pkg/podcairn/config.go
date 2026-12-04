@@ -19,6 +19,7 @@ type Config struct {
 	ManagementMode, ListenAddr, PublicOrigin                 string
 	AuthUser, AuthHashFile, TrustedProxyIP, TrustedProxyHost string
 	TLSCertFile, TLSKeyFile                                  string
+	MediaPermissionProfile, MediaReaderGID                   string
 	// OIDC deployment-only settings: never serialized into archive settings.
 	OIDCIssuer, OIDCClientID, OIDCClientSecretFile        string
 	OIDCAllowedSubject, OIDCGroupClaim, OIDCRequiredGroup string
@@ -33,29 +34,31 @@ type Config struct {
 func LoadConfig() Config {
 	cfg := Config{
 		ConfigDir: cmp.Or(os.Getenv("CONFIG_DIR"), "/config"), MediaDir: cmp.Or(os.Getenv("MEDIA_DIR"), "/media"),
-		Port:             cmp.Or(os.Getenv("PORT"), "8080"),
-		PollInterval:     60 * time.Minute,
-		LogFormat:        cmp.Or(os.Getenv("LOG_FORMAT"), "text"),
-		DownloadWorkers:  2,
-		ManagementMode:   cmp.Or(os.Getenv("MANAGEMENT_MODE"), "basic"),
-		PublicOrigin:     os.Getenv("PUBLIC_ORIGIN"),
-		AuthUser:         os.Getenv("AUTH_USER"),
-		AuthHashFile:     os.Getenv("AUTH_HASH_FILE"),
-		TrustedProxyIP:   os.Getenv("TRUSTED_PROXY_IP"),
-		TrustedProxyHost: os.Getenv("TRUSTED_PROXY_HOST"),
-		TLSCertFile:      os.Getenv("TLS_CERT_FILE"),
-		TLSKeyFile:       os.Getenv("TLS_KEY_FILE"),
-		OIDCIssuer:       os.Getenv("OIDC_ISSUER"), OIDCClientID: os.Getenv("OIDC_CLIENT_ID"),
+		Port:                   cmp.Or(os.Getenv("PORT"), "8080"),
+		PollInterval:           60 * time.Minute,
+		LogFormat:              cmp.Or(os.Getenv("LOG_FORMAT"), "text"),
+		DownloadWorkers:        2,
+		ManagementMode:         cmp.Or(os.Getenv("MANAGEMENT_MODE"), "basic"),
+		PublicOrigin:           os.Getenv("PUBLIC_ORIGIN"),
+		AuthUser:               os.Getenv("AUTH_USER"),
+		AuthHashFile:           os.Getenv("AUTH_HASH_FILE"),
+		TrustedProxyIP:         os.Getenv("TRUSTED_PROXY_IP"),
+		TrustedProxyHost:       os.Getenv("TRUSTED_PROXY_HOST"),
+		TLSCertFile:            os.Getenv("TLS_CERT_FILE"),
+		TLSKeyFile:             os.Getenv("TLS_KEY_FILE"),
+		MediaPermissionProfile: os.Getenv("MEDIA_PERMISSION_PROFILE"),
+		MediaReaderGID:         os.Getenv("MEDIA_READER_GID"),
+		OIDCIssuer:             os.Getenv("OIDC_ISSUER"), OIDCClientID: os.Getenv("OIDC_CLIENT_ID"),
 		OIDCClientSecretFile: os.Getenv("OIDC_CLIENT_SECRET_FILE"), OIDCAllowedSubject: os.Getenv("OIDC_ALLOWED_SUBJECT"),
 		OIDCGroupClaim: os.Getenv("OIDC_GROUP_CLAIM"), OIDCRequiredGroup: os.Getenv("OIDC_REQUIRED_GROUP"),
 		OIDCScopes: os.Getenv("OIDC_SCOPES"), OIDCProviderName: os.Getenv("OIDC_PROVIDER_NAME"), OIDCAutoLogin: os.Getenv("OIDC_AUTO_LOGIN"),
 	}
 
 	cfg.deploymentOverrides = make(map[string]bool)
-	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "AUTH_HASH_FILE", "AUTH_PASSWORD", "TRUSTED_PROXY_IP", "TRUSTED_PROXY_HOST", "TLS_CERT_FILE", "TLS_KEY_FILE", "LISTEN_ADDR", "PORT", "POLL_INTERVAL", "VERIFY_INTERVAL", "DOWNLOAD_WORKERS", "LOG_FORMAT"} {
+	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "AUTH_HASH_FILE", "AUTH_PASSWORD", "TRUSTED_PROXY_IP", "TRUSTED_PROXY_HOST", "TLS_CERT_FILE", "TLS_KEY_FILE", "LISTEN_ADDR", "PORT", "POLL_INTERVAL", "VERIFY_INTERVAL", "DOWNLOAD_WORKERS", "LOG_FORMAT", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"} {
 		_, cfg.deploymentOverrides[key] = os.LookupEnv(key)
 	}
-	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "LISTEN_ADDR", "PORT", "POLL_INTERVAL", "VERIFY_INTERVAL", "DOWNLOAD_WORKERS", "LOG_FORMAT"} {
+	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "LISTEN_ADDR", "PORT", "POLL_INTERVAL", "VERIFY_INTERVAL", "DOWNLOAD_WORKERS", "LOG_FORMAT", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"} {
 		if cfg.deploymentOverrides[key] && os.Getenv(key) == "" {
 			fmt.Fprintf(os.Stderr, "empty %s\n", key)
 			os.Exit(1)

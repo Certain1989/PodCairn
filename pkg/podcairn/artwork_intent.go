@@ -89,7 +89,7 @@ func acquireArtworkV4(ctx context.Context, r *archiveRoots, id, folder string, t
 		return false, e
 	}
 	n, we := stage.Write(data)
-	pe := stage.Chmod(0640)
+	pe := stage.Chmod(os.FileMode(r.permissions.fileMode(false)))
 	se, ce := stage.Sync(), stage.Close()
 	if n != len(data) || we != nil || pe != nil || se != nil || ce != nil || r.staging.Sync() != nil {
 		return false, errAcquisitionHeld
@@ -109,8 +109,8 @@ func acquireArtworkV4(ctx context.Context, r *archiveRoots, id, folder string, t
 	return e == nil, e
 }
 
-func artworkMatches(ctx context.Context, f *intentFile, v artworkIntent, links uint64) bool {
-	if !f.matches(v.stageID) || f.links != links || f.mode != 0640 || f.size != v.size || v.size > maxCoverBytes {
+func artworkMatches(ctx context.Context, f *intentFile, v artworkIntent, links uint64, mode uint32) bool {
+	if !f.matches(v.stageID) || f.links != links || f.mode != mode || f.size != v.size || v.size > maxCoverBytes {
 		return false
 	}
 	h, e := digestIntentFileBounded(ctx, f, maxCoverBytes)
@@ -121,7 +121,7 @@ func artworkMatches(ctx context.Context, f *intentFile, v artworkIntent, links u
 // identified file cannot be deleted by inference from its reserved name.
 func cancelArtwork(ctx context.Context, r *archiveRoots, v artworkIntent, stage *intentFile) error {
 	if stage != nil {
-		if !stage.matches(v.stageID) || stage.links != 1 || (stage.mode != 0600 && stage.mode != 0640) || stage.size > v.size {
+		if !stage.matches(v.stageID) || stage.links != 1 || (stage.mode != 0600 && stage.mode != r.permissions.fileMode(false)) || stage.size > v.size {
 			return errAcquisitionHeld
 		}
 		if e := unix.Unlinkat(int(r.staging.Fd()), v.name, 0); e != nil {
@@ -144,7 +144,7 @@ func artworkFolderCurrent(ctx context.Context, r *archiveRoots, v artworkIntent)
 	if e := checkFolderName(ctx, r.media, v.folder); e != nil {
 		return e
 	}
-	d, e := openMediaDirectory(r.media, v.folder)
+	d, e := r.openMediaDirectory(v.folder)
 	if e != nil {
 		return e
 	}
@@ -173,7 +173,7 @@ func finishArtwork(ctx context.Context, r *archiveRoots, id string, fault acquis
 	if e = checkFolderName(ctx, r.media, v.folder); e != nil {
 		return e
 	}
-	target, e := openMediaDirectory(r.media, v.folder)
+	target, e := r.openMediaDirectory(v.folder)
 	if e != nil {
 		return e
 	}
@@ -196,7 +196,7 @@ func finishArtwork(ctx context.Context, r *archiveRoots, id string, fault acquis
 		if final.matches(v.stageID) {
 			return errAcquisitionHeld
 		}
-		if v.phase == "staging" && final == nil && artworkMatches(ctx, stage, v, 1) {
+		if v.phase == "staging" && final == nil && artworkMatches(ctx, stage, v, 1, r.permissions.fileMode(false)) {
 			// A complete, independently identified stage can survive a crash
 			// before the prepared commit. Re-establish durability before use.
 			if e = stage.file.Sync(); e != nil {
@@ -220,7 +220,7 @@ func finishArtwork(ctx context.Context, r *archiveRoots, id string, fault acquis
 	}
 	if v.phase == "prepared" {
 		if final == nil {
-			if !artworkMatches(ctx, stage, v, 1) {
+			if !artworkMatches(ctx, stage, v, 1, r.permissions.fileMode(false)) {
 				return errAcquisitionHeld
 			}
 			var current feedControl
@@ -274,7 +274,7 @@ func finishArtwork(ctx context.Context, r *archiveRoots, id string, fault acquis
 			}
 			defer stage.close()
 		}
-		if !artworkMatches(ctx, final, v, 2) || !artworkMatches(ctx, stage, v, 2) {
+		if !artworkMatches(ctx, final, v, 2, r.permissions.fileMode(false)) || !artworkMatches(ctx, stage, v, 2, r.permissions.fileMode(false)) {
 			return errAcquisitionHeld
 		}
 		if e = target.Sync(); e != nil {
@@ -316,11 +316,11 @@ func finishArtwork(ctx context.Context, r *archiveRoots, id string, fault acquis
 	links := uint64(1)
 	if stage != nil {
 		links = 2
-		if !artworkMatches(ctx, stage, v, links) {
+		if !artworkMatches(ctx, stage, v, links, r.permissions.fileMode(false)) {
 			return errAcquisitionHeld
 		}
 	}
-	if !artworkMatches(ctx, final, v, links) {
+	if !artworkMatches(ctx, final, v, links, r.permissions.fileMode(false)) {
 		return errAcquisitionHeld
 	}
 	if e = artworkFolderCurrent(ctx, r, v); e != nil {

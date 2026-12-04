@@ -14,6 +14,16 @@ func privateTestDir(t *testing.T, p string) string {
 	catMust(t, os.Mkdir(p, 0700))
 	return p
 }
+func testRestoreMediaDir(t *testing.T, path, profile string) string {
+	t.Helper()
+	mode := os.FileMode(sharedDirMode)
+	if profile == "private" {
+		mode = privateDirMode
+	}
+	catMust(t, os.Mkdir(path, mode))
+	catMust(t, os.Chmod(path, mode))
+	return path
+}
 func TestLogicalCatalogueRoundtrip(t *testing.T) {
 	ctx := context.Background()
 	r, _, _ := syntheticArchive(t)
@@ -26,7 +36,7 @@ func TestLogicalCatalogueRoundtrip(t *testing.T) {
 	d, e := openAbsoluteDir(privateTestDir(t, filepath.Join(t.TempDir(), "restore")))
 	catMust(t, e)
 	defer d.Close()
-	c, e := initCatalogue(ctx, d, r.id)
+	c, e := initCatalogue(ctx, d, r.id, r.permissions)
 	catMust(t, e)
 	defer c.Close()
 	catMust(t, importLogical(ctx, c, bytes.NewReader(buf.Bytes())))
@@ -54,7 +64,7 @@ func TestBackupRestoreArchive(t *testing.T) {
 	backup := privateTestDir(t, filepath.Join(base, "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
 	cfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
-	cfg.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+	cfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), cfg.MediaPermissionProfile)
 	catMust(t, restoreArchive(ctx, cfg, backup, false))
 	rest, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)

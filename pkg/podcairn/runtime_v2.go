@@ -405,7 +405,7 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 	}
 	// Exclusive directory creation precedes the catalogue claim. A crash
 	// here leaves an unknown directory and the next inventory reserves it.
-	if createMediaDirectory(r.media, name) != nil {
+	if r.createMediaDirectory(name) != nil {
 		return "", errAcquisitionHeld
 	}
 	e = commitCatalogueFeed(ctx, r.catalogue, id, feedScope{requested: locator, effective: effective, validators: validators}, feed, func(tx *sql.Tx) error {
@@ -937,7 +937,7 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 	if e = checkFolderName(ctx, r.media, folder); e != nil {
 		return nil, errCover
 	}
-	dir, e := openMediaDirectory(r.media, folder)
+	dir, e := r.openMediaDirectory(folder)
 	if e != nil {
 		return nil, e
 	}
@@ -952,7 +952,7 @@ func catalogueCover(ctx context.Context, r *archiveRoots, id string) ([]byte, er
 		return nil, errCover
 	}
 	defer f.close()
-	if f.links != 1 || f.mode != sharedFileMode || f.size != size || size <= 0 || size > maxCoverBytes {
+	if f.links != 1 || f.mode != r.permissions.fileMode(false) || f.size != size || size <= 0 || size > maxCoverBytes {
 		return nil, errCover
 	}
 	data, e := readBounded(f.file, maxCoverBytes)
@@ -1129,7 +1129,7 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, id))
 		})
 	}
-	d, e := openMediaDirectory(r.media, folder)
+	d, e := r.openMediaDirectory(folder)
 	if e != nil {
 		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, id))
@@ -1144,7 +1144,7 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 	if e = checkFolderName(ctx, r.media, folder); e != nil {
 		return e
 	}
-	current, e := openMediaDirectory(r.media, folder)
+	current, e := r.openMediaDirectory(folder)
 	if e != nil {
 		return e
 	}

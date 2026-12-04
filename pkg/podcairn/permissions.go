@@ -1,8 +1,10 @@
 package podcairn
 
 import (
+	"context"
 	"errors"
 	"os"
+	"strconv"
 
 	"golang.org/x/sys/unix"
 )
@@ -31,13 +33,89 @@ func noExtendedACL(fd int, directory bool) bool {
 	return true
 }
 
-// Retained protected audio and companion originals are never reader-group
-// accessible, regardless of the published-media policy.
-func retainedAudioMode(protected bool) uint32 {
-	if protected {
-		return privateFileMode
+// The physical layout is bound once at provisioning. The designated reader
+// group is the service's primary GID, so publication never depends on ambient
+// supplementary groups or inherited ACLs. Logical identity is independent.
+type archivePermissions struct {
+	profile  string
+	uid, gid uint32
+}
+
+func currentArchivePermissions(profile string) archivePermissions {
+	return archivePermissions{profile, uint32(os.Geteuid()), uint32(os.Getegid())}
+}
+
+func (p archivePermissions) valid() bool {
+	return (p.profile == "private" || p.profile == "shared") && p == currentArchivePermissions(p.profile)
+}
+
+func (p archivePermissions) dirMode() uint32 {
+	if p.profile == "shared" {
+		return sharedDirMode
 	}
-	return sharedFileMode
+	return privateDirMode
+}
+
+func (p archivePermissions) fileMode(protected bool) uint32 {
+	if !protected && p.profile == "shared" {
+		return sharedFileMode
+	}
+	return privateFileMode
+}
+
+func (p archivePermissions) directory(f *os.File) bool {
+	if !p.valid() || !ownedMediaDirectory(f) {
+		return false
+	}
+	var st unix.Stat_t
+	return unix.Fstat(int(f.Fd()), &st) == nil && st.Mode&07777 == p.dirMode()
+}
+
+func readArchivePermissions(ctx context.Context, q catalogueQuery) (archivePermissions, error) {
+	var p archivePermissions
+	e := q.QueryRowContext(ctx, `SELECT permission_profile,owner_uid,owner_gid FROM archive WHERE singleton=1`).Scan(&p.profile, &p.uid, &p.gid)
+	if e != nil || !p.valid() {
+		return p, errUnsafePath
+	}
+	return p, nil
+}
+
+// A supplied profile/group on ordinary opens is a confirmation of the
+// bound layout, not an instruction to reclassify existing files.
+func (p archivePermissions) checkRequested(cfg Config) error {
+	if !p.valid() || (cfg.MediaPermissionProfile != "" || cfg.deploymentOverrides["MEDIA_PERMISSION_PROFILE"]) && cfg.MediaPermissionProfile != p.profile {
+		return errManagementConfig
+	}
+	if cfg.MediaReaderGID != "" || cfg.deploymentOverrides["MEDIA_READER_GID"] {
+		if p.profile != "shared" || cfg.MediaReaderGID != strconv.FormatUint(uint64(p.gid), 10) {
+			return errManagementConfig
+		}
+	}
+	return nil
+}
+
+func requestedArchivePermissions(cfg Config) (archivePermissions, error) {
+	name := cfg.MediaPermissionProfile
+	if name == "" {
+		name = "private"
+	}
+	p := currentArchivePermissions(name)
+	if e := p.checkRequested(cfg); e != nil {
+		return p, e
+	}
+	if name == "shared" && cfg.MediaReaderGID == "" {
+		return p, errManagementConfig
+	}
+	return p, nil
+}
+
+func (p archivePermissions) effectiveConfig(cfg Config) Config {
+	cfg.MediaPermissionProfile = p.profile
+	cfg.MediaReaderGID = ""
+	if p.profile == "shared" {
+		cfg.MediaReaderGID = strconv.FormatUint(uint64(p.gid), 10)
+	}
+	return cfg
 }
 
 func serviceOwned(st unix.Stat_t) bool {
@@ -66,9 +144,8 @@ func privateObject(f *os.File, directory bool) bool {
 func ownedPrivateDir(f *os.File) bool { return privateObject(f, true) }
 func privateRegular(f *os.File) bool  { return privateObject(f, false) }
 
-// Media namespace admission checks the actual descriptor. The published
-// directory policy currently admits the two safe modes, with the service
-// group; private namespaces must independently require privateObject.
+// Initial unbound root admission allows either supported mode. Once bound,
+// archivePermissions.directory requires the selected exact directory mode.
 func ownedMediaDirectory(f *os.File) bool {
 	if f == nil {
 		return false
@@ -78,15 +155,16 @@ func ownedMediaDirectory(f *os.File) bool {
 	return unix.Fstat(fd, &st) == nil && serviceOwned(st) && st.Mode&unix.S_IFMT == unix.S_IFDIR && (st.Mode&07777 == privateDirMode || st.Mode&07777 == sharedDirMode) && noExtendedACL(fd, true)
 }
 
-func openMediaDirectory(root *os.File, name string) (*os.File, error) {
-	if !ownedMediaDirectory(root) {
+func (r *archiveRoots) openMediaDirectory(name string) (*os.File, error) {
+	root := r.media
+	if !r.permissions.directory(root) {
 		return nil, errUnsafePath
 	}
 	d, e := openChildDir(root, name)
 	if e != nil {
 		return nil, e
 	}
-	if !ownedMediaDirectory(d) {
+	if !r.permissions.directory(d) {
 		d.Close()
 		return nil, errUnsafePath
 	}
@@ -95,19 +173,20 @@ func openMediaDirectory(root *os.File, name string) (*os.File, error) {
 
 // Creation is exclusive. Normalize only the directory just created by this
 // writer (umask may remove the reader bits), never an existing directory.
-func createMediaDirectory(root *os.File, name string) error {
-	if !ownedMediaDirectory(root) || !safeComponent(name) {
+func (r *archiveRoots) createMediaDirectory(name string) error {
+	root := r.media
+	if !r.permissions.directory(root) || !safeComponent(name) {
 		return errUnsafePath
 	}
-	if e := unix.Mkdirat(int(root.Fd()), name, sharedDirMode); e != nil {
+	if e := unix.Mkdirat(int(root.Fd()), name, r.permissions.dirMode()); e != nil {
 		return e
 	}
-	d, e := openMediaDirectory(root, name)
+	d, e := openChildDir(root, name)
 	if e != nil {
 		return e
 	}
 	defer d.Close()
-	if unix.Fchmod(int(d.Fd()), sharedDirMode) != nil || !ownedMediaDirectory(d) || d.Sync() != nil || root.Sync() != nil {
+	if !ownedMediaDirectory(d) || unix.Fchmod(int(d.Fd()), r.permissions.dirMode()) != nil || !r.permissions.directory(d) || d.Sync() != nil || root.Sync() != nil {
 		return errUnsafePath
 	}
 	return nil

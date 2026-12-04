@@ -485,6 +485,7 @@ func TestOIDCDeploymentConfigAndBackup(t *testing.T) {
 	catMust(t, os.Chmod(cfg.OIDCClientSecretFile, 0600))
 	cfg.ConfigDir = privateTestDir(t, filepath.Join(t.TempDir(), "config"))
 	cfg.MediaDir = privateTestDir(t, filepath.Join(t.TempDir(), "media"))
+	cfg.MediaPermissionProfile = "private"
 	ctx := context.Background()
 	f.offline.Store(true)
 	r, _, e := openStartupArchive(ctx, cfg, false, true)

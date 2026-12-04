@@ -163,7 +163,7 @@ func TestRestoreAdmissionIncludesFinalJournal(t *testing.T) {
 	m, e := readBackup(ctx, bd)
 	catMust(t, e)
 	defer m.close()
-	_, logicalBytes, e := preflightBackupConfig(ctx, bd, cfg, m)
+	_, logicalBytes, _, e := preflightBackupConfig(ctx, bd, cfg, m)
 	catMust(t, e)
 	for _, logical := range []bool{false, true} {
 		t.Run(fmt.Sprintf("logical=%t", logical), func(t *testing.T) {

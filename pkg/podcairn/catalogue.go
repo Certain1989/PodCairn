@@ -212,8 +212,8 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 // initCatalogue is called only during explicit empty-root initialization
 // or an explicit native logical restore. Creation is exclusive.
 // An interrupted creation leaves a pending/invalid database for reconciliation.
-func initCatalogue(ctx context.Context, dir *os.File, archiveID string) (*catalogue, error) {
-	if !validRootBinding(archiveID) || !catalogueJournalSafe(dir) {
+func initCatalogue(ctx context.Context, dir *os.File, archiveID string, permissions archivePermissions) (*catalogue, error) {
+	if !permissions.valid() || !validRootBinding(archiveID) || !catalogueJournalSafe(dir) {
 		return nil, errCatalogue
 	}
 	if !ownedPrivateDir(dir) {
@@ -240,7 +240,7 @@ func initCatalogue(ctx context.Context, dir *os.File, archiveID string) (*catalo
 	if err == nil {
 		err = applyCatalogueSchema(ctx, tx.ExecContext, catalogueVersion)
 		if err == nil {
-			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
+			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state,permission_profile,owner_uid,owner_gid) VALUES(1,?,'pending',?,?,?)", archiveID, permissions.profile, permissions.uid, permissions.gid)
 		}
 		if err == nil {
 			err = tx.Commit()
@@ -527,7 +527,7 @@ func catalogueInvariantQueries() []catalogueInvariant {
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM archived_alternate_sources a JOIN episodes e ON e.episode_id=a.episode_id WHERE /*affected*/ (e.phase NOT IN ('prepared','archived','held')))`, "e.episode_id"),
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id WHERE /*affected*/ (e.phase!='archived' OR e.final_size IS NOT i.size OR e.final_sha256 IS NOT i.sha256 OR EXISTS(SELECT 1 FROM intents a WHERE a.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id)))`, "e.episode_id"),
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN path_claims n ON n.episode_id=e.episode_id WHERE /*affected*/ (n.reason IS NOT 'owned' OR e.phase NOT IN ('prepared','archived') OR (e.phase='archived' AND e.tag_status!='passthrough') OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id AND NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))))`, "e.episode_id"),
-		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM intents i WHERE /*affected*/ (i.kind='repair' AND i.cancel_stage_mode IS NOT NULL AND ((i.prepared_sha256 IS NOT NULL OR i.phase='repair_preview') AND i.cancel_stage_mode != CASE WHEN EXISTS(SELECT 1 FROM protected_originals p WHERE p.episode_id=i.episode_id) THEN 384 ELSE 416 END OR EXISTS(SELECT 1 FROM protected_originals p WHERE p.episode_id=i.episode_id) AND i.cancel_stage_mode!=384)))`, "i.episode_id"),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM intents i WHERE /*affected*/ (i.kind='repair' AND i.cancel_stage_mode IS NOT NULL AND ((i.prepared_sha256 IS NOT NULL OR i.phase='repair_preview') AND i.cancel_stage_mode != CASE WHEN EXISTS(SELECT 1 FROM protected_originals p WHERE p.episode_id=i.episode_id) THEN 384 ELSE (SELECT CASE permission_profile WHEN 'shared' THEN 416 ELSE 384 END FROM archive WHERE singleton=1) END OR (EXISTS(SELECT 1 FROM protected_originals p WHERE p.episode_id=i.episode_id) OR EXISTS(SELECT 1 FROM archive WHERE permission_profile='private')) AND i.cancel_stage_mode!=384)))`, "i.episode_id"),
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE /*affected*/ (i.kind='repair' AND i.prepared_format IS NOT NULL AND (i.prepared_format IS NOT e.format OR i.prepared_tag_status IS NOT e.tag_status)))`, "i.episode_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_intents i JOIN path_claims p ON p.podcast_id=i.podcast_id AND p.claim_key=i.claim_key LEFT JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE /*affected*/ (p.reason!='sidecar' OR p.exact_name!='cover.jpg' OR (i.phase='published_cleanup' AND (a.sha256 IS NOT i.sha256 OR a.size IS NOT i.size)) OR (i.phase!='published_cleanup' AND a.sha256 IS NOT NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=i.podcast_id)))`, "i.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM rss_grants WHERE /*affected*/ 1 GROUP BY podcast_id HAVING count(*)>8)`, "podcast_id"),

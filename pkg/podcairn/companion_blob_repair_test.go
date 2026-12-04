@@ -155,7 +155,7 @@ func TestCompanionBlobExactBackupRepair(t *testing.T) {
 	base := t.TempDir()
 	restCfg := cfg
 	restCfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
-	restCfg.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+	restCfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), restCfg.MediaPermissionProfile)
 	catMust(t, restoreArchive(ctx, restCfg, repairedBackup, false))
 	rest, e := acquireArchiveRoots(ctx, restCfg.ConfigDir, restCfg.MediaDir, false)
 	catMust(t, e)

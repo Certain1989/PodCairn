@@ -222,8 +222,8 @@ func TestMediaDirectoryAdmission(t *testing.T) {
 	r, _, e := openStartupArchive(ctx, cfg, false, true)
 	catMust(t, e)
 	defer r.Close()
-	catMust(t, createMediaDirectory(r.media, "Synthetic"))
-	d, e := openMediaDirectory(r.media, "Synthetic")
+	catMust(t, r.createMediaDirectory("Synthetic"))
+	d, e := r.openMediaDirectory("Synthetic")
 	catMust(t, e)
 	defer d.Close()
 	var st unix.Stat_t
@@ -231,24 +231,24 @@ func TestMediaDirectoryAdmission(t *testing.T) {
 	if st.Mode&07777 != sharedDirMode || !serviceOwned(st) {
 		t.Fatal("unexpected media folder permissions")
 	}
-	if e = createMediaDirectory(r.media, "Synthetic"); e == nil {
+	if e = r.createMediaDirectory("Synthetic"); e == nil {
 		t.Fatal("adopted existing media directory")
 	}
 	for _, mode := range []uint32{0755, 0770, 02750, 01750} {
 		catMust(t, unix.Fchmod(int(d.Fd()), mode))
-		if other, e := openMediaDirectory(r.media, "Synthetic"); e == nil {
+		if other, e := r.openMediaDirectory("Synthetic"); e == nil {
 			other.Close()
 			t.Fatal("unsafe folder accepted", mode)
 		}
 	}
 	catMust(t, unix.Fchmod(int(d.Fd()), sharedDirMode))
 	catMust(t, unix.Fsetxattr(int(d.Fd()), "system.posix_acl_default", maskedPrivateACL(7), 0))
-	if other, e := openMediaDirectory(r.media, "Synthetic"); e == nil {
+	if other, e := r.openMediaDirectory("Synthetic"); e == nil {
 		other.Close()
 		t.Fatal("default ACL accepted")
 	}
 	catMust(t, unix.Fremovexattr(int(d.Fd()), "system.posix_acl_default"))
-	other, e := openMediaDirectory(r.media, "Synthetic")
+	other, e := r.openMediaDirectory("Synthetic")
 	catMust(t, e)
 	other.Close()
 }
@@ -328,5 +328,145 @@ func TestMediaPermissionLifecycle(t *testing.T) {
 	catMust(t, e)
 	if !bytes.Equal(actual, original) {
 		t.Fatal("permissions checks changed bytes")
+	}
+}
+
+func TestBoundMediaProfiles(t *testing.T) {
+	ctx := context.Background()
+	for _, profile := range []string{"private", "shared"} {
+		t.Run(profile, func(t *testing.T) {
+			cfg := emptyStartupConfig(t)
+			policy := currentArchivePermissions(profile)
+			cfg = policy.effectiveConfig(cfg)
+			if profile == "private" {
+				cfg.MediaPermissionProfile = ""
+			}
+			catMust(t, os.Chmod(cfg.MediaDir, os.FileMode(policy.dirMode())))
+			bad := cfg
+			bad.MediaPermissionProfile = "shared"
+			bad.MediaReaderGID = ""
+			if r, _, e := openStartupArchive(ctx, bad, false, true); e == nil {
+				r.Close()
+				t.Fatal("shared without explicit group accepted")
+			}
+			assertEmptyStartupDir(t, cfg.ConfigDir)
+			assertEmptyStartupDir(t, cfg.MediaDir)
+			r, effective, e := openStartupArchive(ctx, cfg, false, true)
+			catMust(t, e)
+			defer r.Close()
+			if r.permissions != policy || effective.MediaPermissionProfile != profile {
+				t.Fatal("incorrect physical binding")
+			}
+			if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+				_, e := tx.Exec(`UPDATE archive SET permission_profile=CASE permission_profile WHEN 'private' THEN 'shared' ELSE 'private' END`)
+				return e
+			}); e == nil {
+				t.Fatal("physical profile changed in place")
+			}
+			nativeIngestFixture(t, r, cfg.MediaDir, 1)
+			original, e := os.ReadFile("testdata/media/plain.mp3")
+			catMust(t, e)
+			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(original), j))
+			var name string
+			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, "SELECT exact_name FROM path_claims WHERE episode_id=?", j.id).Scan(&name)
+			}))
+			path := filepath.Join(cfg.MediaDir, j.folder, name)
+			check := func(path string) {
+				t.Helper()
+				st, e := os.Stat(path)
+				catMust(t, e)
+				if st.Mode().Perm() != os.FileMode(policy.fileMode(false)) {
+					t.Fatal("wrong mode", st.Mode())
+				}
+				repairBytes(t, path, original)
+			}
+			check(path)
+			st, e := os.Stat(filepath.Dir(path))
+			catMust(t, e)
+			if st.Mode().Perm() != os.FileMode(policy.dirMode()) {
+				t.Fatal("wrong folder mode", st.Mode())
+			}
+			g := newRSSNativeTLS(t, r)
+			g.action(t, "/distribution", "enable", "", 303)
+			grantPath := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+			g.action(t, grantPath, "enable", "", 303)
+			cred := g.action(t, grantPath, "create", "", 200)
+			route := "/archive/" + testPodcastID + "/media/" + j.id
+			code, _, got := g.exchange(t, "GET", route, cred, nil, nil)
+			if code != 200 || !bytes.Equal(got, original) {
+				t.Fatal("qualified audio unavailable", code)
+			}
+			otherMode := os.FileMode(privateFileMode)
+			if profile == "private" {
+				otherMode = sharedFileMode
+			}
+			catMust(t, os.Chmod(path, otherMode))
+			code, _, _ = g.exchange(t, "GET", route, cred, nil, nil)
+			if code != 404 {
+				t.Fatal("wrong profile bytes served", code)
+			}
+			catMust(t, os.Chmod(path, os.FileMode(policy.fileMode(false))))
+			status, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, j.id, verificationPassBytes)
+			catMust(t, e)
+			if status != "verified" {
+				t.Fatal(status)
+			}
+			conflict := effective
+			conflict.MediaPermissionProfile = "private"
+			conflict.MediaReaderGID = ""
+			if profile == "private" {
+				conflict = currentArchivePermissions("shared").effectiveConfig(conflict)
+			}
+			if e = configureLockedArchive(ctx, r, conflict); e == nil {
+				t.Fatal("configure changed bound profile")
+			}
+			id := r.id
+			catMust(t, r.Close())
+			if other, _, e := openStartupArchive(ctx, conflict, false, false); e == nil {
+				other.Close()
+				t.Fatal("restart changed bound profile")
+			}
+			wrongRoot := os.FileMode(privateDirMode)
+			if profile == "private" {
+				wrongRoot = sharedDirMode
+			}
+			catMust(t, os.Chmod(cfg.MediaDir, wrongRoot))
+			if other, _, e := openStartupArchive(ctx, effective, false, false); e == nil {
+				other.Close()
+				t.Fatal("wrong root mode admitted")
+			}
+			catMust(t, os.Chmod(cfg.MediaDir, os.FileMode(policy.dirMode())))
+			omitted := effective
+			omitted.MediaPermissionProfile = ""
+			omitted.MediaReaderGID = ""
+			r, saved, e := openStartupArchive(ctx, omitted, false, false)
+			catMust(t, e)
+			if r.id != id || saved.MediaPermissionProfile != profile {
+				t.Fatal("binding lost on restart")
+			}
+			catMust(t, r.Close())
+			backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+			catMust(t, backupArchive(ctx, effective, backup, false))
+			wrong := emptyRestoreTargets(t, effective)
+			catMust(t, os.Chmod(wrong.MediaDir, wrongRoot))
+			if e = restoreArchiveMode(ctx, wrong, backup, false, false); e == nil {
+				t.Fatal("wrong target mode accepted")
+			}
+			assertEmptyRestoreTargets(t, wrong)
+			for _, logical := range []bool{false, true} {
+				dest := emptyRestoreTargets(t, effective)
+				catMust(t, restoreArchiveMode(ctx, dest, backup, false, logical))
+				check(filepath.Join(dest.MediaDir, j.folder, name))
+				rr, _, e := openStartupArchive(ctx, dest, false, false)
+				catMust(t, e)
+				if rr.id != id || rr.permissions != policy {
+					t.Fatal("restore lost binding")
+				}
+				catMust(t, rr.Close())
+			}
+		})
 	}
 }

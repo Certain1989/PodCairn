@@ -223,7 +223,7 @@ func emptyRestoreTargets(t *testing.T, cfg Config) Config {
 	t.Helper()
 	base := t.TempDir()
 	cfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
-	cfg.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+	cfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), cfg.MediaPermissionProfile)
 	return cfg
 }
 func assertEmptyRestoreTargets(t *testing.T, cfg Config) {

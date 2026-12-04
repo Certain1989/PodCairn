@@ -29,6 +29,7 @@ type archiveRoots struct {
 	configLock, mediaLock                               *os.File
 	catalogue                                           *catalogue
 	id                                                  string
+	permissions                                         archivePermissions
 	rootInventoryIncomplete, stagingInventoryIncomplete atomic.Bool
 }
 
@@ -266,6 +267,9 @@ func acquireArchiveRootsPolicy(ctx context.Context, configPath, mediaPath string
 	if err != nil {
 		return fail(err)
 	}
+	if err = r.loadPermissions(ctx); err != nil {
+		return fail(err)
+	}
 	return r, nil
 }
 
@@ -313,7 +317,7 @@ func writeArchiveID(dir *os.File, id string) error {
 // Explicit initialization for a verified empty pair of roots only. No
 // retry automatically adopts partial state. Pending or partial initialization
 // is preserved, and ordinary startup refuses it.
-func initializeEmptyArchive(ctx context.Context, configPath, mediaPath string, requireMount bool) (*archiveRoots, error) {
+func initializeEmptyArchive(ctx context.Context, configPath, mediaPath string, requireMount bool, permissions archivePermissions) (*archiveRoots, error) {
 	r, err := openDistinctRoots(configPath, mediaPath, requireMount)
 	if err != nil {
 		return nil, err
@@ -322,13 +326,17 @@ func initializeEmptyArchive(ctx context.Context, configPath, mediaPath string, r
 		_ = r.Close()
 		return nil, errOccupied
 	}
-	return initializeVerifiedEmptyRoots(ctx, r)
+	return initializeVerifiedEmptyRoots(ctx, r, permissions)
 }
 
 // Consumes the validated, empty root descriptors; on success the caller owns
 // both writer locks. The exclusive creations remain the initialization gate.
-func initializeVerifiedEmptyRoots(ctx context.Context, r *archiveRoots) (*archiveRoots, error) {
+func initializeVerifiedEmptyRoots(ctx context.Context, r *archiveRoots, permissions archivePermissions) (*archiveRoots, error) {
 	fail := func(e error) (*archiveRoots, error) { _ = r.Close(); return nil, e }
+	if !permissions.directory(r.media) {
+		return fail(errUnsafePath)
+	}
+	r.permissions = permissions
 	var err error
 	r.configLock, err = takeStableArchiveLock(r.config, true)
 	if err != nil {
@@ -354,7 +362,7 @@ func initializeVerifiedEmptyRoots(ctx context.Context, r *archiveRoots) (*archiv
 	if err != nil {
 		return fail(errCatalogue)
 	}
-	r.catalogue, err = initCatalogue(ctx, r.config, r.id)
+	r.catalogue, err = initCatalogue(ctx, r.config, r.id, r.permissions)
 	if err != nil {
 		return fail(err)
 	}
@@ -368,4 +376,18 @@ func initializeVerifiedEmptyRoots(ctx context.Context, r *archiveRoots) (*archiv
 		return fail(err)
 	}
 	return r, nil
+}
+
+func (r *archiveRoots) loadPermissions(ctx context.Context) error {
+	if e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var e error
+		r.permissions, e = readArchivePermissions(ctx, q)
+		return e
+	}); e != nil {
+		return e
+	}
+	if !r.permissions.directory(r.media) {
+		return errUnsafePath
+	}
+	return nil
 }

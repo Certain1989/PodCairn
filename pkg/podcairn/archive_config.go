@@ -104,6 +104,10 @@ func readArchiveSettings(r *archiveRoots) (archiveConfigFile, error) {
 	return s, nil
 }
 func readArchiveConfig(r *archiveRoots, cfg Config) (Config, error) {
+	if e := r.permissions.checkRequested(cfg); e != nil {
+		return cfg, e
+	}
+	cfg = r.permissions.effectiveConfig(cfg)
 	s, e := readArchiveSettings(r)
 	if e != nil {
 		return cfg, e
@@ -272,7 +276,12 @@ func provisionConfiguredRoots(ctx context.Context, r *archiveRoots, cfg Config) 
 		_ = r.Close()
 		return nil, e
 	}
-	r, e = initializeVerifiedEmptyRoots(ctx, r)
+	permissions, e := requestedArchivePermissions(cfg)
+	if e != nil {
+		_ = r.Close()
+		return nil, e
+	}
+	r, e = initializeVerifiedEmptyRoots(ctx, r, permissions)
 	if e != nil {
 		return nil, e
 	}
@@ -297,6 +306,9 @@ func openStartupArchive(ctx context.Context, cfg Config, requireMount, initIfEmp
 	configEmpty, mediaEmpty := emptyDir(r.config), emptyDir(r.media)
 	if configEmpty && mediaEmpty {
 		r, e = provisionConfiguredRoots(ctx, r, cfg)
+		if e == nil {
+			cfg = r.permissions.effectiveConfig(cfg)
+		}
 		return r, cfg, e
 	}
 	_ = r.Close()
@@ -318,6 +330,9 @@ func ConfigureArchive(cfg Config) error {
 // A stopped-writer configuration change deliberately replaces the saved
 // deployment settings, but must pass the same admission checks as startup.
 func configureLockedArchive(ctx context.Context, r *archiveRoots, cfg Config) error {
+	if e := r.permissions.checkRequested(cfg); e != nil {
+		return e
+	}
 	checked, e := checkedSettings(settingsFile(cfg, r.id), cfg, r.id)
 	if e != nil {
 		return e

@@ -61,7 +61,7 @@ func removeEmptySubscription(ctx context.Context, r *archiveRoots, id string, ge
 	if e = checkFolderName(ctx, r.media, folder); e != nil {
 		return e
 	}
-	d, e := openMediaDirectory(r.media, folder)
+	d, e := r.openMediaDirectory(folder)
 	if e != nil {
 		return e
 	}

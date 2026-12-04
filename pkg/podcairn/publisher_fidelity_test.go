@@ -202,7 +202,7 @@ func TestRSSCaptionDeclarationFidelity(t *testing.T) {
 		root := t.TempDir()
 		restCfg := cfg
 		restCfg.ConfigDir = privateTestDir(t, filepath.Join(root, "config"))
-		restCfg.MediaDir = privateTestDir(t, filepath.Join(root, "media"))
+		restCfg.MediaDir = testRestoreMediaDir(t, filepath.Join(root, "media"), restCfg.MediaPermissionProfile)
 		catMust(t, restoreArchiveMode(ctx, restCfg, backup, false, logical))
 		rest, e := acquireArchiveRoots(ctx, restCfg.ConfigDir, restCfg.MediaDir, false)
 		catMust(t, e)

@@ -3,9 +3,16 @@ CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
     state TEXT NOT NULL CHECK(state IN ('pending','active')),
+    permission_profile TEXT NOT NULL CHECK(permission_profile IN ('private','shared')),
+    owner_uid INTEGER NOT NULL CHECK(owner_uid BETWEEN 0 AND 4294967294),
+    owner_gid INTEGER NOT NULL CHECK(owner_gid BETWEEN 0 AND 4294967294),
     verification_started INTEGER CHECK(verification_started BETWEEN 0 AND 253402300799999),
     verification_cursor TEXT NOT NULL DEFAULT '' CHECK(verification_cursor='' OR (length(verification_cursor)=32 AND verification_cursor NOT GLOB '*[^0-9a-f]*'))
 ) STRICT;
+
+CREATE TRIGGER immutable_archive_permissions BEFORE UPDATE OF permission_profile,owner_uid,owner_gid ON archive
+WHEN OLD.permission_profile!=NEW.permission_profile OR OLD.owner_uid!=NEW.owner_uid OR OLD.owner_gid!=NEW.owner_gid
+BEGIN SELECT RAISE(ABORT,'immutable archive permissions'); END;
 
 CREATE TABLE podcasts (
     podcast_id TEXT PRIMARY KEY CHECK(length(podcast_id)=32 AND podcast_id NOT GLOB '*[^0-9a-f]*'),

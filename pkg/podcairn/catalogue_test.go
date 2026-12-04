@@ -31,7 +31,8 @@ func syntheticArchive(t *testing.T) (*archiveRoots, string, string) {
 	config, media := filepath.Join(root, "config"), filepath.Join(root, "media")
 	catMust(t, os.Mkdir(config, 0700))
 	catMust(t, os.Mkdir(media, 0750))
-	r, err := initializeEmptyArchive(context.Background(), config, media, false)
+	catMust(t, os.Chmod(media, 0750))
+	r, err := initializeEmptyArchive(context.Background(), config, media, false, currentArchivePermissions("shared"))
 	catMust(t, err)
 	t.Cleanup(func() { _ = r.Close() })
 	return r, config, media
@@ -78,7 +79,7 @@ func TestCatalogueRootBindingAndNoImplicitCreate(t *testing.T) {
 	if _, err := acquireArchiveRoots(ctx, config, media, true); err == nil {
 		t.Fatal("plain directory accepted as mount")
 	}
-	if _, err := initializeEmptyArchive(ctx, config, media, false); err == nil {
+	if _, err := initializeEmptyArchive(ctx, config, media, false, currentArchivePermissions("shared")); err == nil {
 		t.Fatal("reinitialized occupied roots")
 	}
 	if _, err := openDistinctRoots(config, config, false); err == nil {
@@ -121,7 +122,7 @@ func TestFreshInitializationRefusesExistingRoots(t *testing.T) {
 			catMust(t, os.WriteFile(path, data, 0600))
 			before, e := os.Stat(path)
 			catMust(t, e)
-			if _, e = initializeEmptyArchive(ctx, config, media, false); !errors.Is(e, errOccupied) {
+			if _, e = initializeEmptyArchive(ctx, config, media, false, currentArchivePermissions("shared")); !errors.Is(e, errOccupied) {
 				t.Fatalf("init of occupied root: %v", e)
 			}
 			if _, e = acquireArchiveRoots(ctx, config, media, false); e == nil {

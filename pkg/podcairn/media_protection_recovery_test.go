@@ -371,7 +371,7 @@ func TestMediaProtectionInterruptedBackupRestore(t *testing.T) {
 					rcfg := cfg
 					base := t.TempDir()
 					rcfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
-					rcfg.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+					rcfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), rcfg.MediaPermissionProfile)
 					catMust(t, restoreArchiveMode(ctx, rcfg, backup, false, logical))
 					rest, e := acquireArchiveRoots(ctx, rcfg.ConfigDir, rcfg.MediaDir, false)
 					catMust(t, e)

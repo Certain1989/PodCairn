@@ -76,7 +76,7 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 	if e = checkFolderName(ctx, r.media, t.folder); e != nil {
 		return t, e
 	}
-	dir, e := openMediaDirectory(r.media, t.folder)
+	dir, e := r.openMediaDirectory(t.folder)
 	if e != nil {
 		return t, e
 	}

@@ -67,7 +67,7 @@ func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
 		t.Fatal(response.Code, response.Body.String())
 	}
 	// Restore the exact original on the synthetic test filesystem and verify it.
-	catMust(t, os.WriteFile(path, original, 0600))
+	catMust(t, os.WriteFile(path, original, os.FileMode(roots.permissions.fileMode(false))))
 	status, _, e = verifyCatalogueEpisode(ctx, roots, testPodcastID, episode, 1<<30)
 	catMust(t, e)
 	if status != "verified" {

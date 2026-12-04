@@ -223,7 +223,7 @@ func TestAdminLabelsBackupAndBounds(t *testing.T) {
 			dst := cfg
 			tmp := t.TempDir()
 			dst.ConfigDir = privateTestDir(t, filepath.Join(tmp, "config"))
-			dst.MediaDir = privateTestDir(t, filepath.Join(tmp, "media"))
+			dst.MediaDir = testRestoreMediaDir(t, filepath.Join(tmp, "media"), dst.MediaPermissionProfile)
 			catMust(t, restoreArchiveMode(ctx, dst, backup, false, mode))
 			rest, e := acquireArchiveRoots(ctx, dst.ConfigDir, dst.MediaDir, false)
 			catMust(t, e)
@@ -240,7 +240,7 @@ func TestAdminLabelsBackupAndBounds(t *testing.T) {
 	d, e := openAbsoluteDir(privateTestDir(t, filepath.Join(base, "bad")))
 	catMust(t, e)
 	defer d.Close()
-	bad, e := initCatalogue(ctx, d, r.id)
+	bad, e := initCatalogue(ctx, d, r.id, r.permissions)
 	catMust(t, e)
 	defer bad.Close()
 	changed := bytes.Replace(logical.Bytes(), []byte(`"synthetic label 000"`), []byte(`"wrong normalization"`), 1)

@@ -301,7 +301,7 @@ func TestCopiedReplacementRetainsDamagedOriginal(t *testing.T) {
 			catMust(t, backupArchive(ctx, cfg, snapshot, false))
 			target := t.TempDir()
 			cfg.ConfigDir = privateTestDir(t, filepath.Join(target, "config"))
-			cfg.MediaDir = privateTestDir(t, filepath.Join(target, "media"))
+			cfg.MediaDir = testRestoreMediaDir(t, filepath.Join(target, "media"), cfg.MediaPermissionProfile)
 			catMust(t, restoreArchiveMode(ctx, cfg, snapshot, false, logical))
 			reopened, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 			catMust(t, e)

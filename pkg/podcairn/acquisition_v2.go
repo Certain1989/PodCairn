@@ -296,7 +296,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 	if e = checkFolderName(ctx, r.media, v.folder); e != nil {
 		return holdAcquisition(ctx, r.catalogue, v, "folder-name-ambiguous")
 	}
-	dir, e := openMediaDirectory(r.media, v.folder)
+	dir, e := r.openMediaDirectory(v.folder)
 	if e != nil {
 		return e
 	}
@@ -324,7 +324,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 	if e = tripAcquisition(fault, "before-final-chmod"); e != nil {
 		return e
 	}
-	if st.file.Chmod(os.FileMode(retainedAudioMode(q.protected))) != nil {
+	if st.file.Chmod(os.FileMode(r.permissions.fileMode(q.protected))) != nil {
 		return errAcquisitionHeld
 	}
 	if e = tripAcquisition(fault, "after-final-chmod"); e != nil {
@@ -344,7 +344,7 @@ func prepareQualifiedAcquisition(ctx context.Context, r *archiveRoots, id, name,
 	}
 	// Reopen after chmod/sync, including identity and expected final mode.
 	st2, e := inspectIntentFile(r.staging, v.stage)
-	if e != nil || !st2.matches(v.stageID) || st2.links != 1 || st2.mode != retainedAudioMode(q.protected) {
+	if e != nil || !st2.matches(v.stageID) || st2.links != 1 || st2.mode != r.permissions.fileMode(q.protected) {
 		st2.close()
 		return errAcquisitionHeld
 	}
@@ -538,7 +538,7 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 	// exact link topology. Final-only recovery does not accept equal bytes from
 	// a different inode. Unknown extra hardlinks are not ours to unlink.
 	valid := func(f *intentFile, links uint64) bool {
-		if !f.matches(v.stageID) || f.links != links || f.mode != retainedAudioMode(v.protected) || f.size != v.size {
+		if !f.matches(v.stageID) || f.links != links || f.mode != r.permissions.fileMode(v.protected) || f.size != v.size {
 			return false
 		}
 		h, e := digestIntentFile(ctx, f)

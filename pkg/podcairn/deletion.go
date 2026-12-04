@@ -31,11 +31,11 @@ type deletionFile struct {
 }
 
 // All protected claims (audio and companions) remain private.
-func (f deletionFile) validPermissions(v *intentFile) bool {
+func (f deletionFile) validPermissions(v *intentFile, permissions archivePermissions) bool {
 	if f.protected {
 		return privateRegular(v.file)
 	}
-	return v.mode == sharedFileMode
+	return v.mode == permissions.fileMode(false)
 }
 
 type deletionPlan struct {
@@ -106,7 +106,7 @@ func deletionDirectoryWithProof(ctx context.Context, r *archiveRoots, p deletion
 	if e != nil {
 		return nil, e
 	}
-	if p.private && !ownedPrivateDir(d) || !p.private && (!ownedMediaDirectory(parent) || !ownedMediaDirectory(d)) {
+	if p.private && !ownedPrivateDir(d) || !p.private && (!r.permissions.directory(parent) || !r.permissions.directory(d)) {
 		d.Close()
 		return nil, errUnsafePath
 	}
@@ -509,7 +509,7 @@ func planDeletion(ctx context.Context, r *archiveRoots, id string, generation ui
 		}
 		if e = scope.each(ctx, false, func(f deletionFile) error {
 			v, e := inspectIntentFile(d, f.name)
-			if e != nil || v == nil || v.links != 1 || v.size != f.size || !f.validPermissions(v) {
+			if e != nil || v == nil || v.links != 1 || v.size != f.size || !f.validPermissions(v, r.permissions) {
 				v.close()
 				return errAcquisitionHeld
 			}
@@ -597,7 +597,7 @@ type preparedDeletion struct {
 	stat unix.Stat_t
 }
 
-func prepareDeletion(ctx context.Context, d *os.File, f deletionFile) (preparedDeletion, error) {
+func prepareDeletion(ctx context.Context, d *os.File, f deletionFile, permissions archivePermissions) (preparedDeletion, error) {
 	p := preparedDeletion{file: f}
 	v, e := inspectIntentFile(d, f.name)
 	if e != nil {
@@ -609,7 +609,7 @@ func prepareDeletion(ctx context.Context, d *os.File, f deletionFile) (preparedD
 		}
 		return p, nil
 	}
-	if !v.matches(f.identity) || v.links != 1 || v.size != f.size || !f.validPermissions(v) || unix.Fstat(int(v.file.Fd()), &p.stat) != nil {
+	if !v.matches(f.identity) || v.links != 1 || v.size != f.size || !f.validPermissions(v, permissions) || unix.Fstat(int(v.file.Fd()), &p.stat) != nil {
 		v.close()
 		return p, errAcquisitionHeld
 	}
@@ -723,7 +723,7 @@ func processDeletionBatch(ctx context.Context, r *archiveRoots, d *os.File, p de
 		}
 	}()
 	for _, f := range files {
-		v, e := prepareDeletion(ctx, d, f)
+		v, e := prepareDeletion(ctx, d, f, r.permissions)
 		if e != nil {
 			return e
 		}
@@ -941,7 +941,7 @@ func proveDeletionScope(ctx context.Context, r *archiveRoots, p deletionPlan, al
 				v.close()
 				return e
 			}
-			valid := v == nil && f.phase != "pending" || v != nil && f.phase != "removed" && v.matches(f.identity) && v.links == 1 && v.size == f.size && f.validPermissions(v)
+			valid := v == nil && f.phase != "pending" || v != nil && f.phase != "removed" && v.matches(f.identity) && v.links == 1 && v.size == f.size && f.validPermissions(v, r.permissions)
 			if valid && v != nil && (allDigests || !checkedDigest) {
 				hash, he := digestIntentFile(ctx, v)
 				valid = he == nil && hash == f.hash

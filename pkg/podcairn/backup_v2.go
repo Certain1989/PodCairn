@@ -344,71 +344,76 @@ func readBackupSettings(d *os.File) (archiveConfigFile, error) {
 	}
 	return s, nil
 }
-func preflightBackupConfig(ctx context.Context, d *os.File, cfg Config, m backupManifest) (archiveConfigFile, int64, error) {
+func preflightBackupConfig(ctx context.Context, d *os.File, cfg Config, m backupManifest) (archiveConfigFile, int64, archivePermissions, error) {
 	var s archiveConfigFile
+	var permissions archivePermissions
 	n, e := verifyLogicalEvidence(ctx, d, m.LogicalSHA256)
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	c, e := openChildDir(d, "config")
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	defer c.Close()
 	if pathExistsAt(c, catalogueName+"-journal") || pathExistsAt(c, catalogueName+"-wal") || pathExistsAt(c, catalogueName+"-shm") || pathExistsAt(c, restoreMarker) {
-		return s, 0, errCatalogue
+		return s, 0, permissions, errCatalogue
 	}
 	// Open only the verified backup database read-only with no recovery
 	// journal permitted. A coherent backup must match its logical export.
 	f, e := openRegularAt(c, catalogueName, unix.O_RDONLY, 0)
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	defer f.Close()
 	if !privateRegular(f) || !catalogueHeaderOK(f) {
-		return s, 0, errCatalogue
+		return s, 0, permissions, errCatalogue
 	}
 	u := url.URL{Scheme: "file", Path: filepath.Join(anchorDir(c), catalogueName), RawQuery: "mode=ro&immutable=1"}
 	db, e := sql.Open("sqlite", u.String())
 	if e != nil {
-		return s, 0, errCatalogue
+		return s, 0, permissions, errCatalogue
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	if e = validateCatalogueQuery(ctx, db, m.ArchiveID, false, true); e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
+	}
+	permissions, e = readArchivePermissions(ctx, db)
+	if e != nil || permissions.checkRequested(cfg) != nil {
+		return s, 0, permissions, errUnsafePath
 	}
 	h := sha256.New()
 	counter := &boundedCounter{limit: n}
 	if e = exportLogicalQuery(ctx, db, io.MultiWriter(h, counter)); e != nil || counter.n != n || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
-		return s, 0, errCatalogue
+		return s, 0, permissions, errCatalogue
 	}
 	// Validate the independently stored media binding before target creation.
 	media, e := openChildDir(d, "media")
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	defer media.Close()
 	private, e := openChildDir(media, archivePrivate)
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	defer private.Close()
 	id, e := readArchiveID(private)
 	if e != nil || id != m.ArchiveID {
-		return s, 0, errCatalogue
+		return s, 0, permissions, errCatalogue
 	}
 
 	s, e = readBackupSettings(c)
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	root, e := os.Readlink(anchorDir(c))
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	_, e = mapBackupSettings(s, cfg, m, root, true)
-	return s, n, e
+	return s, n, permissions, e
 }
 
 func backupArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
@@ -585,10 +590,14 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	if !emptyDir(r.config) || !emptyDir(r.media) {
 		return errOccupied
 	}
-	settings, logicalBytes, e := preflightBackupConfig(ctx, d, cfg, m)
+	settings, logicalBytes, permissions, e := preflightBackupConfig(ctx, d, cfg, m)
 	if e != nil {
 		return e
 	}
+	if !permissions.directory(r.media) {
+		return errUnsafePath
+	}
+	r.permissions = permissions
 	a, b, rebuildLimit, e := restoreSpaceBudget(m, logicalBytes, logical)
 	if e != nil {
 		return e
@@ -694,7 +703,7 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			f.Close()
 			return e
 		}
-		r.catalogue, e = initCatalogue(ctx, r.config, id)
+		r.catalogue, e = initCatalogue(ctx, r.config, id, r.permissions)
 		if e != nil {
 			f.Close()
 			return e
@@ -710,6 +719,9 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		if e != nil {
 			return e
 		}
+	}
+	if e = r.loadPermissions(ctx); e != nil {
+		return e
 	}
 	if e = r.catalogue.validate(ctx, false); e != nil {
 		return e

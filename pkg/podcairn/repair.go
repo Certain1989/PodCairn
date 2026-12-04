@@ -119,7 +119,7 @@ func repairTargetDir(ctx context.Context, r *archiveRoots, folder string, want i
 		return nil, intentIdentity{}, errRepairHeld
 	}
 	id, e := repairDirIdentity(d)
-	if e != nil || !ownedMediaDirectory(r.media) || !ownedMediaDirectory(d) || want.inode != "" && id != want {
+	if e != nil || !r.permissions.directory(r.media) || !r.permissions.directory(d) || want.inode != "" && id != want {
 		d.Close()
 		return nil, intentIdentity{}, errRepairHeld
 	}
@@ -172,7 +172,7 @@ func repairBackupEntry(ctx context.Context, r *archiveRoots, root string, v veri
 		relative = archivePrivate + "/" + protectedFolder(v.podcast) + "/" + v.name
 	}
 	entry, ok, e := m.Trees["media"].entry(ctx, relative)
-	if e != nil || !ok || entry.Kind != "file" || entry.Alias != "" || entry.Links != 1 || entry.Size != v.size || entry.Mode != retainedAudioMode(v.protected) || entry.SHA256 != v.hash || ctx.Err() != nil {
+	if e != nil || !ok || entry.Kind != "file" || entry.Alias != "" || entry.Links != 1 || entry.Size != v.size || entry.Mode != r.permissions.fileMode(v.protected) || entry.SHA256 != v.hash || ctx.Err() != nil {
 		return nil, st, "", errRepairHeld
 	}
 	md, e := verificationOpen(b, "media", unix.O_DIRECTORY)
@@ -194,7 +194,7 @@ func repairBackupEntry(ctx context.Context, r *archiveRoots, root string, v veri
 		return nil, st, "", errRepairHeld
 	}
 	// Return the validated parent, so the copy uses the same anchored path.
-	if unix.Fstatat(int(d.Fd()), v.name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size != v.size || !serviceOwned(st) || st.Mode&07777 != retainedAudioMode(v.protected) {
+	if unix.Fstatat(int(d.Fd()), v.name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size != v.size || !serviceOwned(st) || st.Mode&07777 != r.permissions.fileMode(v.protected) {
 		d.Close()
 		return nil, st, "", errRepairHeld
 	}
@@ -504,7 +504,7 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 			return report, e
 		}
 	}
-	if e = f.Chmod(os.FileMode(retainedAudioMode(v.protected))); e != nil {
+	if e = f.Chmod(os.FileMode(r.permissions.fileMode(v.protected))); e != nil {
 		return report, e
 	}
 	if e = errors.Join(f.Sync(), f.Close(), r.staging.Sync()); e != nil {
@@ -514,7 +514,7 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		return report, e
 	}
 	fresh, e := inspectIntentFile(r.staging, name)
-	if e != nil || !fresh.matches(st.id) || fresh.links != 1 || fresh.mode != retainedAudioMode(v.protected) || fresh.size <= 0 || fresh.size > reserved {
+	if e != nil || !fresh.matches(st.id) || fresh.links != 1 || fresh.mode != r.permissions.fileMode(v.protected) || fresh.size <= 0 || fresh.size > reserved {
 		fresh.close()
 		return report, errRepairHeld
 	}
@@ -569,7 +569,7 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		return report, e
 	}
 	if sourceKind == "upstream" {
-		if present, check := checkRepairScratch(ctx, r, repairScratch{name: name, id: st.id, proof: repairScratchProof{h, candidateSize, retainedAudioMode(v.protected), ready.stageStamp}}); check != nil || !present {
+		if present, check := checkRepairScratch(ctx, r, repairScratch{name: name, id: st.id, proof: repairScratchProof{h, candidateSize, r.permissions.fileMode(v.protected), ready.stageStamp}}); check != nil || !present {
 			if ctx.Err() != nil {
 				return report, ctx.Err()
 			}
@@ -675,7 +675,7 @@ func observeRepairTarget(ctx context.Context, r *archiveRoots, v verificationTar
 		if qualify == nil || qualify(r.staging, d) != nil {
 			return fail("exchange-unqualified", errRepairUnsupported)
 		}
-		if f == nil || f.mode != retainedAudioMode(v.protected) || f.links != 1 {
+		if f == nil || f.mode != r.permissions.fileMode(v.protected) || f.links != 1 {
 			return fail("held", errRepairHeld)
 		}
 		h, e := digestIntentFile(ctx, f)
@@ -684,7 +684,7 @@ func observeRepairTarget(ctx context.Context, r *archiveRoots, v verificationTar
 		}
 		old = damagedEvidence{f.id, h, f.size}
 		named, e := inspectIntentFile(d, v.name)
-		if e != nil || !validRepairFile(ctx, named, old.id, old.hash, old.size, 1, v.protected) {
+		if e != nil || !validRepairFile(ctx, named, old.id, old.hash, old.size, 1, r.permissions.fileMode(v.protected)) {
 			named.close()
 			return fail("held", errRepairHeld)
 		}
@@ -704,8 +704,8 @@ func repairTokenDigest(v repairIntent, token string) string {
 	b, _ := json.Marshal([]string{v.id, v.episode, v.podcast, v.folder, v.final, v.stage, v.mode, v.sourceKind, v.sourceRef, v.authority, v.expected, v.origin, v.oldRaw, v.raw, strconv.FormatInt(v.expectedSize, 10), v.hash, strconv.FormatInt(v.size, 10), v.stageID.mount, v.stageID.device, v.stageID.inode, v.parent.mount, v.parent.device, v.parent.inode, strconv.FormatInt(v.source, 10), strconv.FormatInt(v.generation, 10), strconv.FormatInt(v.expires.Int64, 10), v.old.mount, v.old.device, v.old.inode, v.oldHash, strconv.FormatInt(v.oldSize, 10), token})
 	return catalogueDigest(b)
 }
-func validRepairFile(ctx context.Context, f *intentFile, id intentIdentity, h string, size int64, links uint64, protected bool) bool {
-	if !f.matches(id) || f.size != size || f.links != links || f.mode != retainedAudioMode(protected) {
+func validRepairFile(ctx context.Context, f *intentFile, id intentIdentity, h string, size int64, links uint64, mode uint32) bool {
+	if !f.matches(id) || f.size != size || f.links != links || f.mode != mode {
 		return false
 	}
 	actual, e := digestIntentFile(ctx, f)
@@ -872,7 +872,7 @@ func recoverRepairWithQualification(ctx context.Context, r *archiveRoots, id str
 			return cancelRepairPreview(ctx, r, v)
 		}
 		s, e := inspectIntentFile(r.staging, v.stage)
-		valid := e == nil && validRepairFile(ctx, s, v.stageID, v.hash, v.size, 1, v.protected)
+		valid := e == nil && validRepairFile(ctx, s, v.stageID, v.hash, v.size, 1, r.permissions.fileMode(v.protected))
 		s.close()
 		if valid {
 			return nil

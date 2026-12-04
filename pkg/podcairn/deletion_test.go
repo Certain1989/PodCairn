@@ -161,7 +161,7 @@ func TestDeletionRestoreJournalHeld(t *testing.T) {
 	for _, logical := range []bool{false, true} {
 		root := t.TempDir()
 		cfg.ConfigDir = privateTestDir(t, filepath.Join(root, "config"))
-		cfg.MediaDir = privateTestDir(t, filepath.Join(root, "media"))
+		cfg.MediaDir = testRestoreMediaDir(t, filepath.Join(root, "media"), cfg.MediaPermissionProfile)
 		catMust(t, restoreArchiveMode(ctx, cfg, backup, false, logical))
 		rest, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 		catMust(t, e)

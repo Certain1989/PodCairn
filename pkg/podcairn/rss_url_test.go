@@ -416,7 +416,7 @@ func TestRSSURLCredentialLifecycle(t *testing.T) {
 			base := t.TempDir()
 			dest := cfg
 			dest.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
-			dest.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+			dest.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), dest.MediaPermissionProfile)
 			catMust(t, restoreArchiveMode(ctx, dest, backup, false, logicalRestore))
 			rr, e := acquireArchiveRoots(ctx, dest.ConfigDir, dest.MediaDir, false)
 			catMust(t, e)

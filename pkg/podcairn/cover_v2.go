@@ -113,7 +113,7 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	if e = checkFolderName(ctx, r.media, folder); e != nil {
 		return false, e
 	}
-	target, e := openMediaDirectory(r.media, folder)
+	target, e := r.openMediaDirectory(folder)
 	if e != nil {
 		return false, e
 	}

@@ -37,7 +37,7 @@ func promotionDirs(ctx context.Context, r *archiveRoots, v protectedPromotion) (
 	if e != nil {
 		return nil, nil, e
 	}
-	public, e = openMediaDirectory(r.media, v.folder)
+	public, e = r.openMediaDirectory(v.folder)
 	if e != nil {
 		private.Close()
 		return nil, nil, e
@@ -269,7 +269,7 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 	// The durable intent binds the inode and both namespaces. Before the
 	// move only 0600 is admissible; after the move recovery may observe
 	// either the private mode or the completed reader-mode transition.
-	if b == nil || (b.mode != privateFileMode && b.mode != sharedFileMode) {
+	if b == nil || (b.mode != privateFileMode && b.mode != r.permissions.fileMode(false)) {
 		return errAcquisitionHeld
 	}
 	if e = promotionMatches(ctx, b, v, b.mode); e != nil {
@@ -287,7 +287,7 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 	}
 	ap.Close()
 	bp.Close()
-	if b.mode == privateFileMode {
+	if b.mode != r.permissions.fileMode(false) {
 		ok, e := promotionQualified(ctx, r, v, b)
 		if e != nil {
 			return e
@@ -298,7 +298,7 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 		if e = tripAcquisition(fault, "promotion-before-chmod"); e != nil {
 			return e
 		}
-		if b.file.Chmod(sharedFileMode) != nil {
+		if b.file.Chmod(os.FileMode(r.permissions.fileMode(false))) != nil {
 			return errAcquisitionHeld
 		}
 		if e = tripAcquisition(fault, "promotion-chmod"); e != nil {
@@ -312,7 +312,7 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 		return e
 	}
 	current, e := inspectIntentFile(public, v.name)
-	if e != nil || promotionMatches(ctx, current, v, sharedFileMode) != nil {
+	if e != nil || promotionMatches(ctx, current, v, r.permissions.fileMode(false)) != nil {
 		current.close()
 		return errAcquisitionHeld
 	}

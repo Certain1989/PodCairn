@@ -51,7 +51,7 @@ func TestNativeVerificationObservations(t *testing.T) {
 				hook = func() { catMust(t, os.Rename(path, path+".saved")); catMust(t, os.WriteFile(path, data, 0640)) }
 				want = "unstable"
 			}
-			status, _, e := observeVerification(runctx, r.media, v, remaining, hook)
+			status, _, e := observeVerification(runctx, r.media, v, remaining, hook, r.permissions)
 			switch kind {
 			case "cancelled":
 				if !errors.Is(e, context.Canceled) {

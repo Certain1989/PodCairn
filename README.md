@@ -18,7 +18,8 @@ database server or additional service is required for headless operation.
 
 Linux amd64 or arm64, a kernel supporting `openat2` and `statx` mount IDs,
 and local ext4 or XFS with working locks are required. The application runs as
-UID 65534. Use two distinct directories on the intended mounted storage,
+UID/GID 65534 by default. A dedicated non-root numeric UID/GID can be selected
+with Compose `user:`; provision both roots for that identity. Use two distinct directories on the intended mounted storage,
 with no other writer. Do not point a fresh deployment at an old podcast archive.
 
 The registry location for versioned releases is
@@ -32,7 +33,7 @@ On the host, for a new archive only:
 
 ```sh
 sudo install -d -o 65534 -g 65534 -m 0700 config
-sudo install -d -o 65534 -g 65534 -m 0750 media
+sudo install -d -o 65534 -g 65534 -m 0700 media
 ```
 
 Create `compose.yaml` in the parent directory:
