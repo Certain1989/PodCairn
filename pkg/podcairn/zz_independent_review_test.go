@@ -168,10 +168,7 @@ func TestIndependentInlineChapterImageCache(t *testing.T) {
 				if !strings.Contains(first, "/asset/"+id) {
 					t.Fatal("positive control missing image", first)
 				}
-				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-					_, e := tx.Exec("UPDATE companion_assets SET body=? WHERE asset_id=?", bytes.Repeat([]byte("x"), len(art)), id)
-					return e
-				}))
+				catMust(t, os.WriteFile(testCompanionPath(t, r, id), bytes.Repeat([]byte("x"), len(art)), 0640))
 				code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+id, cred, nil, nil)
 				if code != 404 {
 					t.Fatal("damaged child served", code)

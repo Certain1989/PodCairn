@@ -58,11 +58,10 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	current := func(locator string) (string, []byte) {
 		t.Helper()
 		var id string
-		var b []byte
 		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT a.asset_id,a.body FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.locator=?`, locator).Scan(&id, &b)
+			return q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.locator=? AND a.storage_kind='file'`, locator).Scan(&id)
 		}))
-		return id, b
+		return id, testCompanionOriginal(t, r, id)
 	}
 	refresh := func(title, declaration string) {
 		t.Helper()
@@ -146,12 +145,11 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	}
 	catalogueCount(t, r.catalogue, "companion_assets", 2)
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		var b []byte
 		var h string
-		if e := q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=?`, first).Scan(&b, &h); e != nil {
+		if e := q.QueryRowContext(ctx, `SELECT sha256 FROM companion_assets WHERE asset_id=? AND storage_kind='file'`, first).Scan(&h); e != nil {
 			return e
 		}
-		if !bytes.Equal(b, firstBody) || h != catalogueDigest(firstBody) {
+		if !bytes.Equal(testCompanionOriginal(t, r, first), firstBody) || h != catalogueDigest(firstBody) {
 			t.Fatal("old baseline changed")
 		}
 		return nil
@@ -244,10 +242,7 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 	// The old baseline remains usable even if a newer version is damaged.
-	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE companion_assets SET body=? WHERE asset_id=?`, []byte("damaged"), second)
-		return e
-	}))
+	catMust(t, os.WriteFile(testCompanionPath(t, r, second), []byte("damaged"), 0640))
 	st, _, e := verifyCompanion(ctx, r, testPodcastID, second, maxCompanionBytes)
 	catMust(t, e)
 	if st != "mismatch" {
@@ -347,31 +342,31 @@ func TestCompanionVersionRestartRestore(t *testing.T) {
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, feedScope{requested: "https://example.invalid/new-feed", effective: "https://example.invalid/new-feed", source: int64(m.SourceGeneration), generation: int64(m.Generation)}, f))
 	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
-	check := func(c *catalogue) {
+	check := func(r *archiveRoots) {
+		c := r.catalogue
 		t.Helper()
 		catalogueCount(t, c, "companion_assets", 2)
 		catalogueCount(t, c, "companion_versions", 3)
 		catMust(t, c.read(ctx, func(q *sql.Conn) error {
-			var b []byte
 			var h string
-			if e := q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=?`, oldID).Scan(&b, &h); e != nil {
+			if e := q.QueryRowContext(ctx, `SELECT sha256 FROM companion_assets WHERE asset_id=? AND storage_kind='file'`, oldID).Scan(&h); e != nil {
 				return e
 			}
-			if !bytes.Equal(b, original) || h != catalogueDigest(original) {
+			if !bytes.Equal(testCompanionOriginal(t, r, oldID), original) || h != catalogueDigest(original) {
 				t.Fatal("retained baseline changed")
 			}
-			var restoredID, restoredKey string
-			if e := q.QueryRowContext(ctx, `SELECT a.body,a.sha256,d.declaration_id,d.recognition_key FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.source_generation=1`).Scan(&b, &h, &restoredID, &restoredKey); e != nil {
+			var currentID, restoredID, restoredKey string
+			if e := q.QueryRowContext(ctx, `SELECT a.asset_id,a.sha256,d.declaration_id,d.recognition_key FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.source_generation=1 AND a.storage_kind='file'`).Scan(&currentID, &h, &restoredID, &restoredKey); e != nil {
 				return e
 			}
-			if !bytes.Equal(b, body) || h != catalogueDigest(body) || restoredID != declarationID || restoredKey != recognitionKey {
+			if !bytes.Equal(testCompanionOriginal(t, r, currentID), body) || h != catalogueDigest(body) || restoredID != declarationID || restoredKey != recognitionKey {
 				t.Fatal("current version changed")
 			}
 			return nil
 		}))
 		catMust(t, c.fullIntegrity(ctx))
 	}
-	check(r.catalogue)
+	check(r)
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
@@ -380,7 +375,7 @@ func TestCompanionVersionRestartRestore(t *testing.T) {
 		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
 		rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
 		catMust(t, e)
-		check(rest.catalogue)
+		check(rest)
 		catMust(t, rest.Close())
 	}
 }

@@ -104,7 +104,7 @@ func TestTranscriptHTTPStructuredTypeWithoutCharset(t *testing.T) {
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, "SELECT asset_id FROM companion_assets WHERE kind='transcript' AND state='retained'").Scan(&id)
 	}))
-	body, typ, e := companionContent(ctx, r, testPodcastID, id, "https://example.invalid/archive")
+	body, typ, e := testFileCompanionContent(ctx, r, id)
 	t.Logf("HTTP text/vtt, generic declaration: projection type=%q error=%v bytes=%d", typ, e, len(body))
 	if e != nil || typ != "text/vtt" || !bytes.Equal(body, raw) {
 		t.Error("explicit structured response type ignored without charset")
@@ -247,10 +247,10 @@ func TestRSSCachedCompanionBodyIntegrity(t *testing.T) {
 	for _, kind := range []string{"chapters", "transcript", "artwork"} {
 		t.Run(kind, func(t *testing.T) {
 			var id string
-			var original []byte
 			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-				return q.QueryRowContext(ctx, "SELECT asset_id,body FROM companion_assets WHERE kind=? AND state='retained'", kind).Scan(&id, &original)
+				return q.QueryRowContext(ctx, "SELECT asset_id FROM companion_assets WHERE kind=? AND state='retained' AND storage_kind='file'", kind).Scan(&id)
 			}))
+			original := testCompanionOriginal(t, r, id)
 			route := "/archive/" + testPodcastID + "/asset/" + id
 			if !bytes.Contains(feed(), []byte(route)) {
 				t.Fatal("positive control missing")
@@ -260,10 +260,7 @@ func TestRSSCachedCompanionBodyIntegrity(t *testing.T) {
 				t.Fatal("asset positive control", code)
 			}
 			change := func(b []byte) {
-				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-					_, e := tx.Exec("UPDATE companion_assets SET body=? WHERE asset_id=?", b, id)
-					return e
-				}))
+				catMust(t, os.WriteFile(testCompanionPath(t, r, id), b, 0640))
 			}
 			change(bytes.Repeat([]byte{'x'}, len(original)))
 			if bytes.Contains(feed(), []byte(route)) {

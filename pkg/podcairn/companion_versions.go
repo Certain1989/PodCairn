@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -83,57 +82,6 @@ func recordCompanionObservation(ctx context.Context, tx *sql.Tx, podcast, declar
 	}
 	_, e := tx.ExecContext(ctx, `INSERT INTO companion_versions(declaration_id,asset_id,podcast_id,source_generation,effective,first_generation,last_generation) VALUES(?,?,?,?,?,?,?) ON CONFLICT(declaration_id,asset_id,source_generation,effective) DO UPDATE SET last_generation=max(last_generation,excluded.last_generation)`, declaration, asset, podcast, source, effective, generation, generation)
 	return e
-}
-
-// Reuse a previously retained, byte-identical version within the same
-// episode/representation. A chapter document also binds its effective base;
-// identical JSON under different bases can declare different images/links.
-// This query never treats a digest alone as authority to replace bytes.
-func retainCompanionVersion(ctx context.Context, tx *sql.Tx, a companionAsset, body []byte, effective string, validators FeedValidators) (string, error) {
-	hash := catalogueDigest(body)
-	var id string
-	var previous []byte
-	e := tx.QueryRowContext(ctx, `SELECT asset_id,body FROM companion_assets a WHERE podcast_id=? AND episode_id IS ? AND kind=? AND mime=? AND language=? AND parent_id IS ? AND sha256=? AND state='retained' AND storage_kind='inline' AND (kind!='chapters' OR effective=?)`+companionRepresentationMatch("a")+` ORDER BY asset_id LIMIT 1`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent), hash, effective, a.representation).Scan(&id, &previous)
-	if e == nil && !bytes.Equal(body, previous) {
-		return "", errMediaHeld
-	}
-	if e != nil && !errors.Is(e, sql.ErrNoRows) {
-		return "", e
-	}
-	if errors.Is(e, sql.ErrNoRows) {
-		id, e = newCompanionID()
-		if e != nil {
-			return "", e
-		}
-		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective,storage_kind) VALUES(?,?,?,?,?,?,?,?,?,?,'retained',?,?,?,'inline')`, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, body, hash, effective); e != nil {
-			return "", e
-		}
-		if a.representation != "" {
-			if _, e = tx.ExecContext(ctx, `INSERT INTO companion_representation_mimes VALUES(?,?)`, id, a.representation); e != nil {
-				return "", e
-			}
-		}
-	} else {
-		if _, e = tx.ExecContext(ctx, `UPDATE companion_assets SET generation=? WHERE asset_id=? AND generation<?`, a.generation, id, a.generation); e != nil {
-			return "", e
-		}
-	}
-	if a.current == "" {
-		// Only the never-retained placeholder may disappear. The declaration and
-		// all its observed effective locators remain in the version association.
-		if e = exactlyOne(tx.ExecContext(ctx, `DELETE FROM companion_assets WHERE asset_id=? AND state='pending' AND generation=?`, a.id, a.generation)); e != nil {
-			return "", e
-		}
-	}
-
-	if e = recordCompanionObservation(ctx, tx, a.podcast, a.id, id, effective, a.source, a.generation); e != nil {
-		return "", e
-	}
-	if effective != a.locator {
-		validators = FeedValidators{}
-	}
-	e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?,next_at=?,retry_at=0,etag=?,last_modified=? WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id IS ?`, id, catalogueDeadline(time.Now().Add(companionRefreshInterval)), validators.ETag, validators.LastModified, a.id, a.source, a.generation, dbText(a.current)))
-	return id, e
 }
 
 func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, resp *http.Response) error {

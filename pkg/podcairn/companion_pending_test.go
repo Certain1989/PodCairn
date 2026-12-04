@@ -97,14 +97,13 @@ func TestPrivateWebPOriginal(t *testing.T) {
 	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
 	var state, id, hash string
-	var body []byte
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT state,asset_id,sha256,body FROM companion_assets WHERE kind='artwork'`).Scan(&state, &id, &hash, &body)
+		return q.QueryRowContext(ctx, `SELECT state,asset_id,sha256 FROM companion_assets WHERE kind='artwork' AND storage_kind='file'`).Scan(&state, &id, &hash)
 	}))
-	if state != "retained" || hash != catalogueDigest(art) || !bytes.Equal(body, art) {
+	if state != "retained" || hash != catalogueDigest(art) || !bytes.Equal(testCompanionOriginal(t, r, id), art) {
 		t.Fatal("original WebP not preserved")
 	}
-	if _, _, e = companionContent(ctx, r, testPodcastID, id, "https://example.invalid/archive"); e == nil {
+	if _, _, e = testFileCompanionContent(ctx, r, id); e == nil {
 		t.Fatal("unqualified original exposed")
 	}
 	if qualifyCoverOriginal(art[:len(art)-1], maxCompanionBytes) == nil {

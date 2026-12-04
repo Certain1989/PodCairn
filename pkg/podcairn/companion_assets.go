@@ -668,116 +668,28 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			return fail(e)
 		}
 	}
-	// Known large responses stream immediately. Unknown lengths use a bounded
-	// prefix to choose the storage class, never an unbounded allocation.
-	var b []byte
-	var large io.Reader
-	if resp.ContentLength > maxCompanionBytes {
-		large = resp.Body
-	} else {
-		b, e = io.ReadAll(io.LimitReader(resp.Body, maxCompanionBytes+1))
-		if e != nil {
-			return fail(errBodyRead)
+	// Every external original follows the same checked owned-file lifecycle.
+	e = retainCompanionFile(ctx, r, a, p, effective, resp.Body, resp.ContentLength, resp.Body.Close, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil)
+	if e != nil {
+		// Never reinterpret a prepared or uncertain publication as a
+		// failed HTTP refresh. Reconciliation owns that outcome.
+		if ctx.Err() != nil || r.catalogue.recoveryRequired() {
+			return false, e
 		}
-		if int64(len(b)) > maxCompanionBytes {
-
-			large = io.MultiReader(bytes.NewReader(b), resp.Body)
-		}
-	}
-	if large != nil {
-		e = retainCompanionFile(ctx, r, a, p, effective, large, resp.ContentLength, resp.Body.Close, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil)
-		if e != nil {
-			// Never reinterpret a prepared or uncertain publication as a
-			// failed HTTP refresh. Reconciliation owns that outcome.
-			if ctx.Err() != nil || r.catalogue.recoveryRequired() {
+		intent, ie := loadCompanionFileIntent(ctx, r.catalogue, podcast)
+		if ie == nil {
+			if intent.phase != "receiving" {
 				return false, e
 			}
-			intent, ie := loadCompanionFileIntent(ctx, r.catalogue, podcast)
-			if ie == nil {
-				if intent.phase != "receiving" {
-					return false, e
-				}
-				if re := finishCompanionFile(ctx, r, podcast, nil); re != nil {
-					return false, errors.Join(e, re)
-				}
-			} else if !errors.Is(ie, sql.ErrNoRows) {
-				return false, errors.Join(e, ie)
+			if re := finishCompanionFile(ctx, r, podcast, nil); re != nil {
+				return false, errors.Join(e, re)
 			}
-			return fail(e)
+		} else if !errors.Is(ie, sql.ErrNoRows) {
+			return false, errors.Join(e, ie)
 		}
-		return false, nil
-	}
-	ce := resp.Body.Close()
-	if ce != nil || len(b) == 0 || resp.ContentLength >= 0 && int64(len(b)) != resp.ContentLength {
-		return fail(errBodyRead)
-	}
-	var chapterRefs []chapterReferences
-	var correctionEnvelope string
-	switch a.kind {
-	case "artwork", "chapter-art":
-		if e = qualifyCoverOriginal(b, maxCompanionBytes); e != nil {
-			return fail(e)
-		}
-	case "chapters":
-		chapterRefs, e = declaredChapterReferences(b)
-		if e != nil {
-			return fail(e)
-		}
-	case "transcript":
-		if _, e = smallTranscript(ctx, b, a.representationMIME(), false); e != nil {
-			return fail(e)
-		}
-	case wavPackCorrectionKind:
-		correctionEnvelope, e = wavPackEnvelope(ctx, bytes.NewReader(b), int64(len(b)), true)
-		if e != nil {
-			return fail(e)
-		}
-	default:
-		return fail(errMediaHeld)
-	}
-	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		now, e := loadFeedControl(ctx, tx, podcast)
-		if e != nil {
-			return e
-		}
-		if !now.current(feedScope{requested: p.locator, source: p.source, generation: p.generation}) || now.hash != p.hash {
-			return errAcquisitionHeld
-		}
-		if e = retainPrivateLocators(ctx, tx, podcast, map[string]bool{effective: true}); e != nil {
-			return e
-		}
-		batch := newCompanionBatch()
-		parent, e := retainCompanionVersion(ctx, tx, a, b, effective, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)})
-		if e != nil {
-			return e
-		}
-		if a.kind == wavPackCorrectionKind {
-			if e = recordWavPackCorrectionProof(ctx, tx, parent, correctionEnvelope); e != nil {
-				return e
-			}
-		}
-		batch.hint = catalogueDigest(b)
-
-		for _, ch := range chapterRefs {
-			if e := rememberChapterLink(ctx, tx, batch, podcast, effective, ch.URL); e != nil {
-				return e
-			}
-			if ch.Image != "" {
-				if e = recordCompanion(ctx, tx, batch, podcast, a.episode, a.source, a.generation, effective, companionDeclaration{Kind: "chapter-art", URL: ch.Image}, parent, nil); e != nil {
-					return e
-				}
-			}
-		}
-		if e = retainPrivateLocators(ctx, tx, podcast, batch.locators); e != nil {
-			return e
-		}
-
-		return nil
-	})
-	if errors.Is(e, errMediaHeld) {
 		return fail(e)
 	}
-	return false, e
+	return false, nil
 }
 
 func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base string, classified ...*PodcastMeta) ([]byte, string, error) {

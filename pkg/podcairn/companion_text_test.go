@@ -78,17 +78,17 @@ func TestEncodedCompanionTranscriptsNative(t *testing.T) {
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	ids := map[string]string{}
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT asset_id,locator,body,sha256 FROM companion_assets WHERE state='retained' AND kind='transcript'`)
+		rows, e := q.QueryContext(ctx, `SELECT asset_id,locator,sha256 FROM companion_assets WHERE state='retained' AND kind='transcript' AND storage_kind='file'`)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var id, loc, hash string
-			var body []byte
-			if e = rows.Scan(&id, &loc, &body, &hash); e != nil {
+			if e = rows.Scan(&id, &loc, &hash); e != nil {
 				return e
 			}
+			body := testCompanionOriginal(t, r, id)
 			v, ok := byPath[strings.TrimPrefix(loc, "https://example.invalid")]
 			if !ok || !bytes.Equal(v.raw, body) || hash != catalogueDigest(body) {
 				t.Fatal("original changed")
@@ -462,25 +462,25 @@ func TestHTTPOnlyCompanionEncoding(t *testing.T) {
 			return e
 		}))
 	}
-	check := func(c *catalogue, encoding string) string {
+	check := func(r *archiveRoots, encoding string) string {
 		t.Helper()
 		var id, declared, assetMIME, interpreted, hash string
-		var b []byte
-		catMust(t, c.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT a.asset_id,d.mime,a.mime,m.mime,a.sha256,a.body FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id JOIN companion_representation_mimes m ON m.asset_id=a.asset_id`).Scan(&id, &declared, &assetMIME, &interpreted, &hash, &b)
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT a.asset_id,d.mime,a.mime,m.mime,a.sha256 FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id JOIN companion_representation_mimes m ON m.asset_id=a.asset_id WHERE a.storage_kind='file'`).Scan(&id, &declared, &assetMIME, &interpreted, &hash)
 		}))
+		b := testCompanionOriginal(t, r, id)
 		if declared != "text/plain" || assetMIME != declared || interpreted != "text/plain; charset="+encoding || hash != catalogueDigest(original) || !bytes.Equal(b, original) {
 			t.Fatal("encoding evidence or original changed", declared, assetMIME, interpreted)
 		}
 		return id
 	}
 	acquire()
-	first := check(r.catalogue, "iso-8859-1")
+	first := check(r, "iso-8859-1")
 	due()
 	status = 304
 	contentType = ""
 	acquire()
-	if check(r.catalogue, "iso-8859-1") != first {
+	if check(r, "iso-8859-1") != first {
 		t.Fatal("304 changed evidence")
 	}
 	due()
@@ -488,7 +488,7 @@ func TestHTTPOnlyCompanionEncoding(t *testing.T) {
 	if _, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media)); !errors.Is(e, errOutboundFetch) {
 		t.Fatal("304 accepted changed interpretation", e)
 	}
-	if check(r.catalogue, "iso-8859-1") != first {
+	if check(r, "iso-8859-1") != first {
 		t.Fatal("304 rewrote original evidence")
 	}
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -508,13 +508,13 @@ func TestHTTPOnlyCompanionEncoding(t *testing.T) {
 	contentType = "text/plain; charset=windows-1252"
 	etag = `"second"`
 	acquire()
-	second := check(r.catalogue, "windows-1252")
+	second := check(r, "windows-1252")
 	if second == first {
 		t.Fatal("new interpretation lost")
 	}
 	due()
 	acquire()
-	if check(r.catalogue, "windows-1252") != second {
+	if check(r, "windows-1252") != second {
 		t.Fatal("duplicate original")
 	}
 	catalogueCount(t, r.catalogue, "companion_assets", 2)
@@ -547,7 +547,7 @@ func TestHTTPOnlyCompanionEncoding(t *testing.T) {
 		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
 		rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
 		catMust(t, e)
-		if check(rest.catalogue, "windows-1252") != second {
+		if check(rest, "windows-1252") != second {
 			t.Fatal("restored wrong interpretation")
 		}
 		catalogueCount(t, rest.catalogue, "companion_representation_mimes", 2)

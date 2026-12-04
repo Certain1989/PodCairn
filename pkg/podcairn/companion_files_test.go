@@ -677,3 +677,28 @@ func TestSmallCompanionFilePresentation(t *testing.T) {
 		})
 	}
 }
+
+func testCompanionPath(t *testing.T, r *archiveRoots, id string) string {
+	t.Helper()
+	media, e := os.Readlink(anchorDir(r.media))
+	catMust(t, e)
+	return filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), companionFilename(id))
+}
+
+func testCompanionOriginal(t *testing.T, r *archiveRoots, id string) []byte {
+	t.Helper()
+	b, e := os.ReadFile(testCompanionPath(t, r, id))
+	catMust(t, e)
+	return b
+}
+
+func testFileCompanionContent(ctx context.Context, r *archiveRoots, id string) ([]byte, string, error) {
+	v, e := openCompanionFilePresentation(ctx, r, testPodcastID, id, nil)
+	if e != nil {
+		return nil, "", e
+	}
+	defer v.f.close()
+	d := newRSSDelivery(ctx, r, "https://example.invalid")
+	defer d.stopAndWait()
+	return d.qualifyCompanionFile(ctx, v, nil, "https://example.invalid/archive")
+}
