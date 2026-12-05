@@ -145,7 +145,8 @@ func validatedFeedObservations(feed *RSSFeed) (map[string][]catalogueObservation
 		Title, Author, Description, Image, ITunesImage   string
 		Items                                            []RSSItem
 		ContentEncoded, ITunesSummary, PublisherMetadata string `json:",omitempty"`
-	}{feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.Items, feed.Channel.ContentEncoded, feed.Channel.ITunesSummary, feed.Channel.PublisherMetadata}
+		ReferenceDigest                                  string `json:",omitempty"`
+	}{feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.Items, feed.Channel.ContentEncoded, feed.Channel.ITunesSummary, feed.Channel.PublisherMetadata, feed.privateRefs.digest()}
 	raw, e := json.Marshal(snapshot)
 	if e != nil || len(raw) > 4*maxFeedSize {
 		return nil, nil, "", errXMLBounds
@@ -153,6 +154,12 @@ func validatedFeedObservations(feed *RSSFeed) (map[string][]catalogueObservation
 	groups := map[string][]catalogueObservation{}
 	var order []string
 	for i, item := range feed.Channel.Items {
+		if item.AlternateJSON != "" {
+			var variants []RSSEnclosure
+			if json.Unmarshal([]byte(item.AlternateJSON), &variants) != nil || len(variants) > 64 {
+				return nil, nil, "", errXMLBounds
+			}
+		}
 		ep, e := observe(item)
 		if e != nil {
 			return nil, nil, "", e
@@ -401,6 +408,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 	if e != nil {
 		return e
 	}
+	privacy := collectFeedPrivacy(feed, scope.requested, scope.effective)
 	etag := boundedValidator(scope.validators.ETag)
 	lm := usableLastModified(scope.validators.LastModified, scope.requested)
 	if create == nil {
@@ -456,6 +464,9 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		var inflight bool
 		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=? AND i.held_reason IS NULL)`, podcast).Scan(&inflight); e != nil || inflight {
 			return errAcquisitionHeld
+		}
+		if e = retainFeedPrivacy(ctx, tx, podcast, privacy, p.locator, p.image); e != nil {
+			return e
 		}
 		f := p.filters
 		filters := CompileSkipPatterns(f.SkipPatterns)
@@ -704,7 +715,6 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		if _, e = tx.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, podcast); e != nil {
 			return e
 		}
-		locators := map[string]bool{p.locator: true, scope.effective: true, p.image: true, feed.Channel.Image.URL: true, feed.Channel.ITunesImage: true}
 		for i, item := range feed.Channel.Items {
 			raw, e := json.Marshal(item)
 			if e != nil || len(raw) > maxAcceptedItem {
@@ -713,29 +723,6 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 			if _, e = tx.ExecContext(ctx, `INSERT INTO accepted_items VALUES(?,?,?)`, podcast, i, raw); e != nil {
 				return e
 			}
-			locators[item.GUID] = true
-			locators[item.Enclosure.URL] = true
-			locators[item.ITunesImage.Href] = true
-			if item.AlternateOverflow {
-				if e = restrictMediaContext(ctx, tx, podcast, "locator-capacity"); e != nil {
-					return e
-				}
-			}
-			if item.AlternateJSON != "" {
-				var variants []RSSEnclosure
-				if e = json.Unmarshal([]byte(item.AlternateJSON), &variants); e != nil {
-					return errXMLBounds
-				}
-				for _, v := range variants {
-					locators[v.URL] = true
-					if loc := companionURL(scope.effective, v.URL); loc != "" {
-						locators[loc] = true
-					}
-				}
-			}
-		}
-		if e = retainPrivateLocators(ctx, tx, podcast, locators); e != nil {
-			return e
 		}
 
 		if e = recordShowCompanions(ctx, tx, companions, podcast, p.source, p.generation+1, scope.effective, feed.Channel); e != nil {

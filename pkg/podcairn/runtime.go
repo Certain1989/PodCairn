@@ -347,19 +347,11 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 		return "", e
 	}
 	meta := &PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strictMetadata}
-	idx := &EpisodeIndex{}
-	for _, item := range feed.Channel.Items {
-		ep, e := observe(item)
-		if e != nil {
-			return "", e
-		}
-		idx.Episodes = append(idx.Episodes, ep, EpisodeEntry{EnclosureURL: item.ITunesImage.Href})
-	}
-	for _, v := range []string{effective, feed.Channel.Image.URL, feed.Channel.ITunesImage} {
-		idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: v})
-	}
-	classifyMetadata(meta, idx)
+	classifyFeedPrivacy(meta, collectFeedPrivacy(feed, locator, effective))
 	base := publicFolderName(meta)
+	if !validPodcastFolder(base) {
+		base = "podcast"
+	}
 	name := ""
 	// Reserve all existing physical names (including unowned directories,
 	// files and symlinks) through the bounded inventory before allocation.

@@ -30,6 +30,7 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 	if e != nil {
 		return e
 	}
+	privacy := collectFeedPrivacy(feed, scope.requested, scope.effective)
 	return c.write(ctx, func(tx *sql.Tx) error {
 		p, e := loadFeedControl(ctx, tx, podcast)
 		if e != nil {
@@ -44,13 +45,7 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 		// Replace only obsolete current proofs; repeated rejected snapshots
 		// do not accumulate a history of operational failures.
 		proofs := make(map[string]string)
-		locators := map[string]bool{p.locator: true, scope.effective: true, p.image: true, feed.Channel.Image.URL: true, feed.Channel.ITunesImage: true}
-		for _, item := range feed.Channel.Items {
-			locators[item.GUID] = true
-			locators[item.Enclosure.URL] = true
-			locators[item.ITunesImage.Href] = true
-		}
-		if e = retainPrivateLocators(ctx, tx, podcast, locators); e != nil {
+		if e = retainFeedPrivacy(ctx, tx, podcast, privacy, p.locator, p.image); e != nil {
 			return e
 		}
 		budget := &observationBudget{}

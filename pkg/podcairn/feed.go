@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -95,8 +96,9 @@ func boundedValidator(v string) string {
 // RSS XML structures
 
 type RSSFeed struct {
-	XMLName xml.Name   `xml:"rss"`
-	Channel RSSChannel `xml:"channel"`
+	XMLName     xml.Name   `xml:"rss"`
+	Channel     RSSChannel `xml:"channel"`
+	privateRefs *feedReferenceEvidence
 }
 
 const contentNS = "http://purl.org/rss/1.0/modules/content/"
@@ -273,8 +275,36 @@ type RSSEnclosure struct {
 // Extension namespaces must not masquerade as the standard enclosure.
 var errAmbiguousEnclosure = errors.New("conflicting RSS enclosures")
 
+// An item can supply only one identity witness. A contradictory scalar
+// cannot safely be assigned to any of its possible identities.
+var errAmbiguousIdentity = errors.New("conflicting RSS identity declarations")
+
+func decodeIdentityField(d *xml.Decoder, start xml.StartElement, dst *string, seen map[string]publisherElement) error {
+	el, e := readPublisherElement(d, start, 1)
+	if e != nil {
+		return e
+	}
+	if prior, exists := seen[start.Name.Local]; exists {
+		if !reflect.DeepEqual(prior, el) {
+			return errAmbiguousIdentity
+		}
+		return nil
+	}
+	var text strings.Builder
+	for _, part := range el.Parts {
+		if part.Element != nil {
+			return errAmbiguousIdentity
+		}
+		text.WriteString(part.Text)
+	}
+	seen[start.Name.Local] = el
+	*dst = text.String()
+	return nil
+}
+
 func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	var seen bool
+	identityFields := make(map[string]publisherElement, 3)
 	var metadata []publisherElement
 	var companions []companionDeclaration
 	companionSeen := make(map[companionDeclaration]int)
@@ -418,7 +448,10 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 			case t.Name.Space == itunesNS && t.Name.Local == "image":
 				dst = &item.ITunesImage
 			case t.Name.Space == "" && t.Name.Local == "title":
-				dst = &item.Title
+				if e := decodeIdentityField(d, t, &item.Title, identityFields); e != nil {
+					return e
+				}
+				continue
 			case t.Name.Space == contentNS && t.Name.Local == "encoded":
 				if e := decodePublisherNote(d, &t, &item.ContentEncoded); e != nil {
 					return e
@@ -435,9 +468,15 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				}
 				continue
 			case t.Name.Space == "" && t.Name.Local == "guid":
-				dst = &item.GUID
+				if e := decodeIdentityField(d, t, &item.GUID, identityFields); e != nil {
+					return e
+				}
+				continue
 			case t.Name.Space == "" && t.Name.Local == "pubDate":
-				dst = &item.PubDate
+				if e := decodeIdentityField(d, t, &item.PubDate, identityFields); e != nil {
+					return e
+				}
+				continue
 			default:
 				el, e := readPublisherElement(d, t, 1)
 				if e != nil {
@@ -508,7 +547,8 @@ func ParseFeed(data []byte) (*RSSFeed, error) {
 		return nil, errBodyLimit
 	}
 	data = sanitizeXML(data)
-	if err := validateXML(data, "rss", "item", maxFeedItems); err != nil {
+	refs := &feedReferenceEvidence{}
+	if err := validateXMLWithReferences(data, "rss", "item", maxFeedItems, refs); err != nil {
 		return nil, err
 	}
 	var feed RSSFeed
@@ -516,11 +556,15 @@ func ParseFeed(data []byte) (*RSSFeed, error) {
 		if errors.Is(err, errAmbiguousEnclosure) {
 			return nil, errAmbiguousEnclosure
 		}
+		if errors.Is(err, errAmbiguousIdentity) {
+			return nil, errAmbiguousIdentity
+		}
 		return nil, errXMLBounds
 	}
 	if len(feed.Channel.ImageURL()) > maxLocatorBytes || len(feed.Channel.Link) > maxLocatorBytes {
 		return nil, errXMLBounds
 	}
+	feed.privateRefs = refs
 	return &feed, nil
 }
 

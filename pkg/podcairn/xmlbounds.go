@@ -26,11 +26,17 @@ var errXMLBounds = errors.New("invalid or excessive XML document")
 // preflight shares encoding/xml's strict token parser with the typed decode;
 // input bytes have already been capped before either parser allocates.
 func validateXML(data []byte, root string, countElement string, maxCount int) error {
+	return validateXMLWithReferences(data, root, countElement, maxCount, nil)
+}
+
+func validateXMLWithReferences(data []byte, root string, countElement string, maxCount int, refs *feedReferenceEvidence) error {
 	d := xml.NewDecoder(bytes.NewReader(data))
 	if root == "rss" {
 		d = boundedXMLDecoder(data)
 	}
 	var textSizes [maxXMLDepth]int
+	var names [maxXMLDepth]xml.Name
+	var texts [maxXMLDepth]strings.Builder
 	depth, roots, count, channels := 0, 0, 0, 0
 	for {
 		tok, err := d.Token()
@@ -58,6 +64,8 @@ func validateXML(data []byte, root string, countElement string, maxCount int) er
 				return errXMLBounds
 			}
 			textSizes[depth] = 0
+			names[depth] = v.Name
+			texts[depth].Reset()
 			depth++
 			if v.Name.Local == countElement {
 				count++
@@ -72,10 +80,17 @@ func validateXML(data []byte, root string, countElement string, maxCount int) er
 					return errXMLBounds
 				}
 			}
+			if refs != nil {
+				refs.element(v)
+			}
 		case xml.EndElement:
 			depth--
 			if depth < 0 {
 				return errXMLBounds
+			}
+			if refs != nil {
+				refs.text(names[depth], texts[depth].String())
+				texts[depth].Reset()
 			}
 		case xml.CharData:
 			if depth == 0 {
@@ -86,6 +101,9 @@ func validateXML(data []byte, root string, countElement string, maxCount int) er
 				textSizes[depth-1] += len(v)
 				if textSizes[depth-1] > maxXMLField {
 					return errXMLBounds
+				}
+				if refs != nil {
+					texts[depth-1].Write(v)
 				}
 			}
 		case xml.Directive:

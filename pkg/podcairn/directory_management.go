@@ -190,19 +190,7 @@ func (app *App) handleDirectoryPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	// The preview contains only independently qualified publisher metadata.
 	meta := PodcastMeta{FeedURL: choice.locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: true}
-	idx := EpisodeIndex{}
-	for _, item := range feed.Channel.Items {
-		ep, e := observe(item)
-		if e != nil {
-			http.Error(w, "original RSS feed invalid", 422)
-			return
-		}
-		idx.Episodes = append(idx.Episodes, ep, EpisodeEntry{EnclosureURL: item.ITunesImage.Href})
-	}
-	for _, loc := range []string{effective, feed.Channel.Image.URL, feed.Channel.ITunesImage} {
-		idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: loc})
-	}
-	classifyMetadata(&meta, &idx)
+	classifyFeedPrivacy(&meta, collectFeedPrivacy(feed, choice.locator, effective))
 	data := app.directoryAddData(r)
 	token, e := app.directory.putChoice(data.CSRF, choice.locator, true)
 	if e != nil {

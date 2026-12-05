@@ -85,14 +85,7 @@ func rememberChapterLink(ctx context.Context, tx *sql.Tx, batch *companionBatch,
 	if u == nil {
 		return nil
 	}
-	sensitive := u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != ""
-	for _, form := range decodedForms(u.EscapedPath()) {
-		for _, seg := range strings.Split(form, "/") {
-			key, _, _ := strings.Cut(seg, "=")
-			sensitive = sensitive || credentialKey(key) || opaquePathComponent(seg)
-		}
-	}
-	if sensitive {
+	if sensitivePublisherLink(u) {
 		if len(u.String()) > maxLocatorBytes {
 			return restrictMediaContext(ctx, tx, podcast, "locator-capacity")
 		}
