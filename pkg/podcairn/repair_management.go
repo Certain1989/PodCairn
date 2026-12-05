@@ -33,7 +33,7 @@ func (s *archiveScheduler) repairView(id string) (repairJobView, string, bool) {
 func (s *archiveScheduler) runRepairJob(job schedulerJob) {
 	ctx := job.verifyCtx
 	if ctx == nil {
-		ctx = s.ctx
+		ctx = s.turnContext()
 	}
 	ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
 	defer cancel()

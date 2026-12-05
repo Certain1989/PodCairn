@@ -171,6 +171,11 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 	})}}
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()}
 	s := newScheduler(ctx, app)
+	// All seeded feeds already have accepted snapshots and eligible media.
+	for _, id := range ids {
+		s.mediaReady[id] = true
+	}
+	s.mediaDue = true
 	app.scheduler = s
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); s.runNative(10*time.Millisecond, 10*time.Millisecond) }()
@@ -221,10 +226,29 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 	// scheduling can finish it after the first feed is released.
 	unlock()
 	unlock = nil
-	jobs := make([]schedulerJob, len(ids))
-	for i, id := range ids {
-		jobs[i] = schedulerJob{kind: "verify", slug: id}
+	// Seed one archive-wide and three episode-specific verification jobs per
+	// subscription. All refer to actual accepted episodes. Under race
+	// instrumentation a locally busy poll can yield more than one queue
+	// turn; keep enough distinct work to maintain the sustained fixture.
+	var jobs []schedulerJob
+	for _, id := range ids {
+		jobs = append(jobs, schedulerJob{kind: "verify", slug: id})
 	}
+	catMust(t, r.catalogue.read(context.WithValue(ctx, catalogueQueuedContext{}, true), func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, `SELECT podcast_id,episode_id FROM episodes WHERE phase='pending' ORDER BY podcast_id,ordinal`)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, episode string
+			if e = rows.Scan(&id, &episode); e != nil {
+				return e
+			}
+			jobs = append(jobs, schedulerJob{kind: "verify", slug: id, episode: episode})
+		}
+		return rows.Err()
+	}))
 	jobIDs, e := s.enqueue(jobs)
 	catMust(t, e)
 	for i := range 5 {
@@ -239,18 +263,40 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 			t.Fatal("poll pass restarted instead of preserving cursor")
 		}
 		seen[path] = true
-		if state := s.jobStatus(jobIDs[i]); state != "complete" {
-			t.Fatalf("queued verification starved: %s", state)
+		// A job for the active media archive may be deferred, but another
+		// queued job must have completed on each released coordinator turn.
+		complete := 0
+		for _, jobID := range jobIDs {
+			if s.jobStatus(jobID) == "complete" {
+				complete++
+			}
+		}
+		if complete < i+1 {
+			t.Fatalf("queued verification starved: %d completed after %d turns", complete, i+1)
 		}
 		if !s.hasQueued() {
 			t.Fatal("sustained queue fixture exhausted")
 		}
-		catalogueCount(t, r.catalogue, "deletion_intents", 0)
-		n, e := nativeTestArchived(ctx, r)
-		catMust(t, e)
-		if n < i+1 {
-			t.Fatalf("media continuation starved: %d episodes after %d turns", n, i+1)
+		// Unlike the old serial path, the next feed request may start before
+		// publication completes. Require publication while that request is
+		// still gated, without allowing it to consume another coordinator turn.
+		deadline := time.Now().Add(turnWatchdog)
+		for {
+			n, err := nativeTestArchived(context.WithValue(ctx, catalogueQueuedContext{}, true), r)
+			s.mu.Lock()
+			// Only the next gated feed should remain active; publication
+			// alone precedes the final intent cleanup and worker completion.
+			joined := len(s.active) == 1
+			s.mu.Unlock()
+			if err == nil && n >= i+1 && joined {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("media continuation starved: %d episodes after %d turns (%v)", n, i+1, err)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
+		catalogueCount(t, r.catalogue, "deletion_intents", 0)
 	}
 }
 

@@ -96,9 +96,11 @@ func (w *schedulerWalk) exhausted() bool {
 func (s *archiveScheduler) forgetNativePodcast(id string) {
 	delete(s.mediaReady, id)
 	delete(s.mediaAfter, id)
+	s.retryMu.Lock()
 	for _, states := range []map[string]retryState{s.retries, s.mediaRetries, s.coverRetries, s.serverRetries} {
 		delete(states, id)
 	}
+	s.retryMu.Unlock()
 	s.mu.Lock()
 	delete(s.mediaState, id)
 	s.mu.Unlock()
@@ -124,6 +126,12 @@ func (s *archiveScheduler) drainNativeRemovals() {
 	s.removed = nil
 	s.mu.Unlock()
 	for _, id := range ids {
+		if id == s.mediaActive {
+			s.mu.Lock()
+			s.removed = append(s.removed, id)
+			s.mu.Unlock()
+			continue
+		}
 		s.forgetNativePodcast(id)
 	}
 }

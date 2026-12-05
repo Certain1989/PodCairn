@@ -93,3 +93,29 @@ func TestProtectionCompletionAdmissionBound(t *testing.T) {
 		t.Fatal("pre-transaction admission refusal poisoned catalogue")
 	}
 }
+
+// A cancelled admitted worker must return without waiting for an unrelated
+// transaction to finish or consuming the next available catalogue token.
+func TestQueuedCatalogueAdmissionCancellation(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	c := r.catalogue
+	c.mu.Lock()
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), catalogueQueuedContext{}, true), 30*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- c.read(ctx, func(*sql.Conn) error { return errors.New("cancelled admission executed") })
+	}()
+	select {
+	case e := <-done:
+		c.mu.Unlock()
+		if !errors.Is(e, errWriterBusy) || ctx.Err() == nil {
+			t.Fatalf("cancelled admission: %v", e)
+		}
+	case <-time.After(time.Second):
+		c.mu.Unlock()
+		<-done
+		t.Fatal("queued cancellation waited for catalogue owner")
+	}
+	catMust(t, c.read(context.Background(), func(*sql.Conn) error { return nil }))
+}

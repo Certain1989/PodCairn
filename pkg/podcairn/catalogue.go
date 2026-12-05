@@ -60,7 +60,7 @@ var (
 // the caller must reopen and reconcile actual durable state before mutation.
 // No callback may hold a transaction across network or filesystem work.
 type catalogue struct {
-	mu sync.Mutex
+	mu catalogueAdmission
 	// A live export retains its token. A new non-zero-sized allocation
 	// after a potentially relevant commit cannot equal a retained older token.
 	opmlEpoch          *byte // guarded by mu
@@ -294,10 +294,10 @@ func (c *catalogue) Close() error {
 // the worker to yield after a bounded interval.
 type schedulerCatalogueContext struct{}
 
-// Scoped deletion and admitted export work can queue for the existing mutex
-// without occupying the poll coordinator. Use normal mutex waiter admission
-// instead of competing indefinitely with foreground TryLock calls. This
-// never extends ordinary scheduler or management wait budgets.
+// Already-admitted native coordinator/worker turns and bounded export work
+// can queue for the existing mutex. Use normal waiter admission instead of
+// competing indefinitely with foreground TryLock calls. Unadmitted HTTP and
+// synchronous scheduler callers retain their existing wait budgets.
 type catalogueQueuedContext struct{}
 
 // A previously armed disclosure barrier must retain its observed context
@@ -311,54 +311,66 @@ func protectionCompletionContext(ctx context.Context) (context.Context, context.
 	return context.WithTimeout(context.WithValue(context.WithoutCancel(ctx), catalogueProtectionCompletionContext{}, true), protectionCompletionTimeout)
 }
 
-func (c *catalogue) lockFor(ctx context.Context) bool {
-	completion := ctx.Value(catalogueProtectionCompletionContext{}) == true
-	if completion && ctx.Err() != nil {
+// A one-token channel gives admitted waiters a cancellable queue. Immediate
+// requests cannot repeatedly steal the token from a waiting protection
+// completion. The zero value is usable, including for recovery tests.
+type catalogueAdmission struct {
+	once  sync.Once
+	token chan struct{}
+}
+
+func (m *catalogueAdmission) channel() chan struct{} {
+	m.once.Do(func() { m.token = make(chan struct{}, 1) })
+	return m.token
+}
+func (m *catalogueAdmission) Lock()   { m.channel() <- struct{}{} }
+func (m *catalogueAdmission) Unlock() { <-m.channel() }
+func (m *catalogueAdmission) TryLock() bool {
+	select {
+	case m.channel() <- struct{}{}:
+		return true
+	default:
 		return false
 	}
-	if ctx.Value(catalogueQueuedContext{}) == true && !completion {
+}
+func (m *catalogueAdmission) lock(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case m.channel() <- struct{}{}:
 		if ctx.Err() != nil {
-			return false
-		}
-		c.mu.Lock()
-		// Waiting is confined to separately admitted work. On cancellation, wait
-		// for the current catalogue holder to exit, then do no further work.
-		if ctx.Err() != nil {
-			c.mu.Unlock()
+			m.Unlock()
 			return false
 		}
 		return true
-	}
-	if c.mu.TryLock() {
-		return true
-	}
-	wait := 250 * time.Millisecond
-	if completion {
-		wait = protectionCompletionTimeout
-	} else if ctx.Value(schedulerCatalogueContext{}) != true {
-		return false
-	}
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-deadline.C:
-			return false
-		case <-tick.C:
-			if c.mu.TryLock() {
-				return true
-			}
-		}
 	}
 }
 
-// Read access also checks the file identity and per-connection settings. All
-// query cursors must be closed inside the callback; a second nested query on
-// the single connection while a cursor is live is prohibited.
+func (c *catalogue) lockFor(ctx context.Context) bool {
+	if ctx.Value(catalogueProtectionCompletionContext{}) == true {
+		// Already armed: the caller supplies the bounded independent completion
+		// context. Queue once instead of repeatedly racing ordinary work.
+		return c.mu.lock(ctx)
+	}
+	if ctx.Value(catalogueQueuedContext{}) == true {
+		return c.mu.lock(ctx)
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	if ctx.Value(schedulerCatalogueContext{}) == true {
+		wait, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		defer cancel()
+		return c.mu.lock(wait)
+	}
+	return c.mu.TryLock()
+}
+
+// Read access checks file identity and connection settings. Close all query
+// cursors before returning; do not nest a second catalogue read.
 func (c *catalogue) read(ctx context.Context, fn func(*sql.Conn) error) (result error) {
 	if c.recoveryRequired() {
 		return errCatalogueUncertain

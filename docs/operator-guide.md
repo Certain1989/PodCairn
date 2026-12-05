@@ -429,9 +429,14 @@ Unknown capacity or insufficient headroom defers admission; existing work
 can retry when capacity returns. PodCairn never deletes or evicts archive
 material to satisfy the reserve.
 
-The scheduler does not overlap passes; native feed and media passes walk the
-subscription registry in bounded keyset pages, and companion discovery yields
-between pages. Durable retry records are looked up on demand. Active scheduling
+Native feed and media passes walk the subscription registry in bounded keyset
+pages; each class has one pass, and companion discovery yields between pages.
+One bounded acquisition worker processes a podcast turn while the coordinator
+can poll or execute queued work for other archives. Same-archive work waits
+for the worker; publication retains exclusive per-archive locking. A conflicting
+pause or settings request returns busy without changing durable settings; retry
+after the current operation finishes. Shutdown cancels and joins the worker
+before closing the archive roots. Durable retry records are looked up on demand. Active scheduling
 and status state still grows with the number of active subscriptions. Manual
 refresh/import/add queue bounded jobs and return status IDs. Pause and settings
 changes invalidate stale work.
@@ -1523,7 +1528,7 @@ catalogue with an older copy after new writes.
 Adding or refreshing a feed schedules acquisition promptly. The native
 coordinator drains eligible backlogs in fair bounded passes, continues pending
 work at one-minute intervals, and backs off failed podcasts without overlapping
-work. Feed polling still uses `POLL_INTERVAL`. The RSS enclosure size is advisory
+acquisition turns or same-archive writes. Feed polling still uses `POLL_INTERVAL`. The RSS enclosure size is advisory
 when an independently framed HTTP response is complete; discrepancies are
 logged, and incomplete transport, caps, identity conflicts and media validation
 still cause refusal. Artwork uses bounded safe local reencoding and no-clobber

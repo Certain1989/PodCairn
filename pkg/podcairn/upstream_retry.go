@@ -50,10 +50,16 @@ func clampRetryState(v retryState, now time.Time) retryState {
 }
 
 func (s *archiveScheduler) retryBlocked(id, operation string, now time.Time) bool {
+	return s.retryBlockedContext(s.turnContext(), id, operation, now)
+}
+
+func (s *archiveScheduler) retryBlockedContext(ctx context.Context, id, operation string, now time.Time) bool {
+	s.retryMu.Lock()
+	defer s.retryMu.Unlock()
 	states := s.retryMap(operation)
 	state, shared := states[id], s.serverRetries[id]
 	if s.app.Roots != nil {
-		durable, global, e := nativeRetryPair(s.ctx, s.app.Roots.catalogue, id, operation, now)
+		durable, global, e := nativeRetryPair(ctx, s.app.Roots.catalogue, id, operation, now)
 		if e != nil {
 			return true
 		}
@@ -83,6 +89,12 @@ func writeRetry(ctx context.Context, tx *sql.Tx, id, operation string, state ret
 	return e
 }
 func (s *archiveScheduler) recordRetry(id, operation string, e error) {
+	s.recordRetryContext(s.turnContext(), id, operation, e)
+}
+
+func (s *archiveScheduler) recordRetryContext(ctx context.Context, id, operation string, e error) {
+	s.retryMu.Lock()
+	defer s.retryMu.Unlock()
 	states := s.retryMap(operation)
 	now := s.retryNow()
 	var failure *mediaHTTPFailure
@@ -104,7 +116,7 @@ func (s *archiveScheduler) recordRetry(id, operation string, e error) {
 	}
 	state, shared := next()
 	if s.app.Roots != nil {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		// Persist both restrictions atomically. No crash window between the
 		// per-operation and subscription-wide upstream deadlines.
@@ -140,9 +152,15 @@ func (s *archiveScheduler) recordRetry(id, operation string, e error) {
 }
 
 func (s *archiveScheduler) clearRetry(id, operation string) {
+	s.clearRetryContext(s.turnContext(), id, operation)
+}
+
+func (s *archiveScheduler) clearRetryContext(ctx context.Context, id, operation string) {
+	s.retryMu.Lock()
+	defer s.retryMu.Unlock()
 	states := s.retryMap(operation)
 	if s.app.Roots != nil {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		// Avoid a write transaction when no durable retry exists. Recheck the
 		// deadline in the write transaction: successful work cannot cancel a

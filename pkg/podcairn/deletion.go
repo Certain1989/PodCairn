@@ -1122,7 +1122,7 @@ func (s *archiveScheduler) executeDeletion(ctx context.Context, id string, job *
 
 func (s *archiveScheduler) dispatchDeletion(id string, job *schedulerJob, held bool) {
 	if s.deletionResults == nil {
-		s.applyDeletionResult(s.executeDeletion(s.ctx, id, job, held))
+		s.applyDeletionResult(s.executeDeletion(s.turnContext(), id, job, held))
 		return
 	}
 	// Only the coordinator admits work and it does not pop another deletion
@@ -1196,13 +1196,13 @@ func (s *archiveScheduler) deletionPass() {
 	if s.app.Roots == nil || s.app.Roots.catalogue.recoveryRequired() {
 		return
 	}
-	id, e := nextDeletionAfter(s.ctx, s.app.Roots.catalogue, s.deletionCursor)
+	id, e := nextDeletionAfter(s.turnContext(), s.app.Roots.catalogue, s.deletionCursor)
 	if e != nil {
 		return
 	}
 	s.deletionCursor = id
-	if deletionFitsInline(s.ctx, s.app.Roots.catalogue, id) {
-		s.applyDeletionResult(s.executeDeletion(s.ctx, id, nil, false))
+	if deletionFitsInline(s.turnContext(), s.app.Roots.catalogue, id) {
+		s.applyDeletionResult(s.executeDeletion(s.turnContext(), id, nil, false))
 		return
 	}
 	s.dispatchDeletion(id, nil, false)

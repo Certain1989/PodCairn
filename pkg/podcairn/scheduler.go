@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -50,6 +51,7 @@ type archiveScheduler struct {
 	retryClock                         func() time.Time // optional deterministic scheduler clock
 	app                                *App
 	ctx                                context.Context
+	nativeRunning                      atomic.Bool
 	mu                                 sync.Mutex
 	queue                              []schedulerJob
 	keys                               map[string]string
@@ -64,12 +66,13 @@ type archiveScheduler struct {
 	verifyInterval, pollInterval       time.Duration
 	runningVerifyID, runningVerifySlug string
 	runningVerifyCancel                context.CancelFunc
+	retryMu                            sync.Mutex // protects retry fallback across coordinator and acquisition worker
 	retries, mediaRetries              map[string]retryState
 	serverRetries                      map[string]retryState
+	coverRetries                       map[string]retryState
 	// Owned exclusively by the scheduler goroutine; bounded by subscriptions.
 	mediaReady                                       map[string]bool
 	mediaAfter                                       map[string]uint32
-	coverRetries                                     map[string]retryState
 	nativePollAfter, nativeMediaAfter                string
 	deletionCursor, deletionRecoveryCursor           string
 	deletionResults                                  chan deletionWorkResult // coordinator-owned; one worker, joined on shutdown
@@ -81,6 +84,9 @@ type archiveScheduler struct {
 	companionRepairCursor                            string
 	promotionCursor                                  string
 	mediaDue                                         bool
+	mediaResults                                     chan mediaWorkResult
+	mediaActive                                      string // coordinator-owned active acquisition slug
+	pollRecoveryDue                                  bool
 	// Management readers see only fixed diagnostic categories.
 	mediaState map[string]string
 	removed    []string // successful HTTP empty-subscription removals; drained by coordinator
@@ -93,6 +99,18 @@ type retryState struct {
 
 func newScheduler(ctx context.Context, app *App) *archiveScheduler {
 	return &archiveScheduler{app: app, ctx: context.WithValue(ctx, schedulerCatalogueContext{}, true), keys: make(map[string]string), status: make(map[string]string), navigation: make(map[string]jobNavigation), repairViews: make(map[string]repairJobView), active: make(map[string]context.CancelFunc), wake: make(chan struct{}, 1), retries: make(map[string]retryState), serverRetries: make(map[string]retryState), mediaRetries: make(map[string]retryState), mediaReady: make(map[string]bool), mediaAfter: make(map[string]uint32), coverRetries: make(map[string]retryState), mediaState: make(map[string]string)}
+}
+
+// Only the already-admitted native coordinator and its two bounded worker
+// slots may queue for short catalogue transactions. The service never holds
+// the catalogue mutex across a transport or media operation. Synchronous
+// callers retain the ordinary scheduler admission policy; HTTP keeps its
+// immediate admission. Cancellation reaches all admitted turns.
+func (s *archiveScheduler) turnContext() context.Context {
+	if s.nativeRunning.Load() {
+		return context.WithValue(s.ctx, catalogueQueuedContext{}, true)
+	}
+	return s.ctx
 }
 
 // Admit an entire bounded batch or none. Coalesce matching queued/active
@@ -175,10 +193,10 @@ func (s *archiveScheduler) pop() (schedulerJob, bool) {
 	if len(s.queue) == 0 {
 		return schedulerJob{}, false
 	}
-	// A queued deletion must wait for the single scoped worker, not
-	// prevent unrelated management jobs from progressing.
+	// Work targeting the active acquisition or deletion slot must wait,
+	// without preventing unrelated management jobs from progressing.
 	index := 0
-	for index < len(s.queue) && s.deletionActive && s.queue[index].kind == "delete" {
+	for index < len(s.queue) && ((s.deletionActive && s.queue[index].kind == "delete") || (s.mediaActive != "" && s.queue[index].slug == s.mediaActive)) {
 		index++
 	}
 	if index == len(s.queue) {
@@ -190,10 +208,10 @@ func (s *archiveScheduler) pop() (schedulerJob, bool) {
 	s.queue = s.queue[:len(s.queue)-1]
 	s.status[job.id] = "running"
 	if job.isRepair() {
-		job.verifyCtx, s.runningRepairCancel = context.WithCancel(s.ctx)
+		job.verifyCtx, s.runningRepairCancel = context.WithCancel(s.turnContext())
 		s.runningRepairID = job.id
 	} else if job.kind == "verify" {
-		job.verifyCtx, s.runningVerifyCancel = context.WithCancel(s.ctx)
+		job.verifyCtx, s.runningVerifyCancel = context.WithCancel(s.turnContext())
 		s.runningVerifyID, s.runningVerifySlug = job.id, job.slug
 	}
 	return job, true
@@ -250,7 +268,7 @@ func (s *archiveScheduler) cancelSlug(slug string) {
 	}
 }
 func (s *archiveScheduler) begin(slug string) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(s.ctx)
+	ctx, cancel := context.WithCancel(s.turnContext())
 	s.mu.Lock()
 	s.active[slug] = cancel
 	s.mu.Unlock()
@@ -284,7 +302,7 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 	case "verify":
 		ctx := job.verifyCtx
 		if ctx == nil {
-			ctx = s.ctx
+			ctx = s.turnContext()
 		}
 		report, e := verifyPodcast(ctx, s.app.Roots, job.slug, job.episode)
 		state := report.Status
@@ -302,7 +320,7 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 		s.mu.Unlock()
 		return
 	case "requalify":
-		ctx, cancel := context.WithTimeout(s.ctx, 5*time.Minute)
+		ctx, cancel := context.WithTimeout(s.turnContext(), 5*time.Minute)
 		defer cancel()
 		if s.retryBlocked(job.slug, "feed", s.retryNow()) {
 			s.finish(job, "upstream retry deferred")
@@ -326,7 +344,7 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 		}
 	case "add":
 		var err error
-		ctx, activity := s.app.activity.begin(s.ctx, "Subscription feed", "", "")
+		ctx, activity := s.app.activity.begin(s.turnContext(), "Subscription feed", "", "")
 		readyID, err = createCatalogueSubscriptionWithPrivacy(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job.locator, job.strictMetadata)
 		if validRootBinding(readyID) {
 			activity.update(func(v *acquisitionObservation) { v.Archive = publicID(readyID) })
@@ -356,17 +374,27 @@ func (s *archiveScheduler) run(interval time.Duration) {
 	s.runNative(interval, time.Minute)
 }
 
-// Native work uses one coordinator for acquisition, polling and management.
-// One scoped deletion worker can carry approved work between turns; its
-// results and scheduling state remain coordinator-owned. Each cycle services
+// Native work uses one coordinator for polling and management and one
+// bounded acquisition slot. One scoped deletion worker can carry approved
+// work between turns; results and scheduling state remain coordinator-owned. Each cycle services
 // at most one queued job, one feed request,
 // one due recovery pass and one ready podcast. Overdue ticks coalesce; they
 // never displace other classes or restart a partly completed bounded pass.
 func (s *archiveScheduler) runNative(interval, continuationInterval time.Duration) {
+	s.nativeRunning.Store(true)
+	defer s.nativeRunning.Store(false)
 	s.pollInterval = interval
 	s.app.activity.markCoordinator("busy", time.Now(), schedulerBusyWindow, s.verifyInterval != 0)
 	defer s.app.activity.markCoordinatorStopped()
 	s.deletionResults = make(chan deletionWorkResult, 1)
+	s.mediaResults = make(chan mediaWorkResult, 1)
+	defer func() {
+		if s.mediaActive != "" {
+			<-s.mediaResults
+			s.mediaActive = ""
+		}
+		s.mediaResults = nil
+	}()
 	defer func() {
 		// The service owns archive roots until this coordinator returns.
 		// Cancellation reaches the worker; wait before allowing root close.
@@ -399,6 +427,20 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			delete(media.blocked, id)
 		}
 	}
+	collectMedia := func() {
+		if s.mediaActive != "" {
+			select {
+			case v := <-s.mediaResults:
+				s.mediaActive = ""
+				s.applyMediaResult(media, v)
+			default:
+			}
+		}
+		if s.pollRecoveryDue && s.mediaActive == "" {
+			s.recoverPollInventory()
+		}
+	}
+
 	for s.ctx.Err() == nil {
 		s.app.activity.markCoordinator("busy", time.Now(), schedulerBusyWindow, s.verifyInterval != 0)
 		if s.deletionActive {
@@ -409,13 +451,14 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			default:
 			}
 		}
+		collectMedia()
 		s.drainNativeRemovals()
 		// Coalesce a due pass while the deletion worker is occupied; alternate
 		// ordinary and held work when both are due. Do not lose an overdue tick.
 		servicedDeletion := false
 		if !s.deletionActive && (s.deletionDue || s.deletionHeldDue) {
 			if s.deletionHeldDue && (!s.deletionDue || s.deletionPreferHeld) {
-				s.retryHeldDeletion(s.ctx)
+				s.retryHeldDeletion(s.turnContext())
 				s.deletionPreferHeld = false
 			} else {
 				s.deletionPass()
@@ -447,7 +490,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			pollDue = false
 			s.app.activity.pass(true)
 			started := time.Now()
-			ctx, cancel := context.WithTimeout(s.ctx, min(max(interval, time.Second), verificationTimeout))
+			ctx, cancel := context.WithTimeout(s.turnContext(), min(max(interval, time.Second), verificationTimeout))
 			if e := expireRepairPreviews(ctx, s.app.Roots, started); e != nil {
 				slog.Warn("repair preview cleanup incomplete")
 			}
@@ -501,7 +544,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			worked = true
 		}
 		if companionScan {
-			ids, next, err := dueCompanionPodcastPage(s.ctx, s.app.Roots.catalogue, companionNow, companionAfter)
+			ids, next, err := dueCompanionPodcastPage(s.turnContext(), s.app.Roots.catalogue, companionNow, companionAfter)
 			if err != nil {
 				companionScan = false
 			} else {
@@ -515,6 +558,11 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			}
 			worked = true
 		}
+		// A worker may have finished while an unrelated feed/job was in
+		// flight. Consume its result now rather than delay the next acquisition
+		// turn until after another possibly slow poll.
+		collectMedia()
+		s.drainNativeRemovals()
 		if media == nil && s.mediaDue {
 			s.mediaDue = false
 			if pendingBudget == nil {
@@ -529,7 +577,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			}
 			worked = true
 		}
-		if media != nil {
+		if media != nil && s.mediaActive == "" {
 			if s.stepMedia(media) {
 				media = nil
 				if !mediaVerification.IsZero() {
@@ -543,7 +591,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			continue
 		}
 		state := "idle"
-		if s.deletionActive {
+		if s.deletionActive || s.mediaActive != "" {
 			state = "busy"
 		}
 		s.app.activity.markCoordinator(state, time.Now(), min(interval, continuationInterval)+30*time.Second, s.verifyInterval != 0)
@@ -567,7 +615,7 @@ func (s *archiveScheduler) nativeScheduledVerification(started time.Time) {
 	if s.ctx.Err() != nil || s.app.Roots.catalogue.recoveryRequired() || s.verifyInterval == 0 || remaining <= 0 || s.hasQueued() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, min(remaining, verificationTimeout))
+	ctx, cancel := context.WithTimeout(s.turnContext(), min(remaining, verificationTimeout))
 	defer cancel()
 	if e := scheduledVerification(ctx, s.app.Roots, s.verifyInterval, time.Now(), verificationPassBytes, s.hasQueued); e != nil {
 		slog.Warn("scheduled verification incomplete")

@@ -334,8 +334,10 @@ func (app *App) applySettings(w http.ResponseWriter, r *http.Request, change fun
 			app.Heartbeat.Forget(slug)
 		}
 		switch {
-		case errors.Is(err, errWriterBusy), errors.Is(err, errLegacyState), errors.Is(err, errAcquisitionHeld):
-			http.Error(w, "archive busy or held", 409)
+		case errors.Is(err, errWriterBusy):
+			http.Error(w, "archive busy; settings not changed; retry after current work finishes", 409)
+		case errors.Is(err, errLegacyState), errors.Is(err, errAcquisitionHeld):
+			http.Error(w, "archive held; settings not changed", 409)
 		case errors.Is(err, errStaleSettings):
 			http.Error(w, "archive settings changed; reload before retrying", 409)
 		case errors.Is(err, errSettings):
