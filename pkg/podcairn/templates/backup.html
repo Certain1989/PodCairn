@@ -9,16 +9,16 @@
 <dt>Last attempt (UTC)</dt><dd>{{formatTime .AttemptUTC}}</dd>
 <dt>Last verified success (UTC)</dt><dd>{{formatTime .SuccessUTC}}</dd>
 </dl><p>A recorded success is not a current mount or backup verification. A failed or interrupted copy does not replace the last good copy.</p>
-{{if .Available}}<form method="POST" action="/backup"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="now"><label><input type="checkbox" name="confirm" value="yes" required> Create a private catalogue snapshot now</label><button type="submit">Backup now</button></form>
+{{if .Available}}<form class="confirmation-form" method="POST" action="/backup"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="now"><label><input type="checkbox" name="confirm" value="yes" required> Create a private catalogue snapshot now</label><button type="submit">Backup now</button></form>
 {{if eq .Result "running"}}<form method="POST" action="/backup"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="cancel"><button type="submit" data-variant="secondary">Cancel current attempt</button></form>{{end}}{{end}}
 </section>
 <section class="card management-panel"><h2>Schedule and retention</h2>
-{{if .Available}}<form method="POST" action="/backup"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="settings"><input type="hidden" name="policy-token" value="{{.PolicyToken}}">
+{{if .Available}}<form class="stacked-form" method="POST" action="/backup"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="settings"><input type="hidden" name="policy-token" value="{{.PolicyToken}}">
 <label><input type="checkbox" name="enabled" value="yes" {{if .Enabled}}checked{{end}}> Enable automatic catalogue snapshots</label>
-<fieldset><legend>Days</legend>{{range .Days}}<label><input type="checkbox" name="day" value="{{.Value}}" {{if .Selected}}checked{{end}}> {{.Name}}</label>{{end}}</fieldset>
-<label for="backup-clock">Local time</label><input id="backup-clock" name="clock" type="time" required value="{{.Clock}}">
-<label for="backup-zone">IANA timezone (for example Europe/Berlin)</label><input id="backup-zone" name="zone" type="text" maxlength="128" required value="{{.Zone}}">
-<label for="backup-keep">Verified snapshots to keep (0–3650)</label><input id="backup-keep" name="keep" type="number" min="0" max="3650" required value="{{.Keep}}">
+<fieldset class="schedule-days"><legend>Days</legend>{{range .Days}}<label><input type="checkbox" name="day" value="{{.Value}}" {{if .Selected}}checked{{end}}> {{.Name}}</label>{{end}}</fieldset>
+<div class="schedule-fields"><div class="source-change-field"><label for="backup-clock">Local time</label><input id="backup-clock" name="clock" type="time" required value="{{.Clock}}"></div><div class="source-change-field">
+<label for="backup-zone">IANA timezone (for example Europe/Berlin)</label><input id="backup-zone" name="zone" type="text" maxlength="128" required value="{{.Zone}}"></div><div class="source-change-field">
+<label for="backup-keep">Verified snapshots to keep (0–3650)</label><input id="backup-keep" name="keep" type="number" min="0" max="3650" required value="{{.Keep}}"></div></div>
 <p>Zero disables scheduling and never removes copies. Only a new verified successful snapshot under an enabled schedule authorizes rotation of verified owned older copies. Disabled manual backups do not prune. A missed run is coalesced; nonexistent local times are skipped and repeated local times occur once. Cancel an active attempt before editing its policy.</p><button type="submit">Save backup policy</button></form>{{else}}<p>Backup worker unavailable.</p>{{end}}
 </section>
 {{end}}

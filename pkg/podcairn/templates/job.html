@@ -2,11 +2,12 @@
 {{define "content"}}
 <h1>Job status</h1>
 {{if .Kind}}<p>{{.Kind}}</p>{{end}}
-<p role="status">{{.State}}</p>
+<section class="card management-panel"><p role="status"><strong>{{.State}}</strong></p>
 {{if .Summary}}<p>{{.Summary}}</p>{{end}}
 <p>Reload this page to check the current status. Subscription and refresh jobs confirm catalogue work, not completion of media acquisition.</p>
 <div class="archive-actions">
 {{if .Cancellable}}<form method="POST" action="/jobs/{{.ID}}/cancel"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Cancel verification</button></form>{{end}}
 <a class="action-link" href="{{.Back}}">Back to archive</a><a class="action-link" href="/">All podcasts</a>
 </div>
+</section>
 {{end}}

@@ -48,20 +48,20 @@
   <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/resubscribe"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Resubscribe</button></form>
   {{else}}<p>Unsubscribe stops acquisition and keeps archived media and metadata.</p>
   <form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/unsubscribe"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Unsubscribe — keep media</button></form>{{end}}
-  <details id="delete-confirmation"><summary>Delete podcast and archived media</summary>
+  <details class="danger-zone" id="delete-confirmation"><summary>Delete podcast and archived media</summary>
     {{if .CanDelete}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/delete" class="source-change-form">
       <input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="owned" value="{{.DownloadedEpisodes}}"><input type="hidden" name="companion-files" value="{{.Integrity.CompanionFiles}}">{{if not .Meta.Retired}}<input type="hidden" name="mode" value="retire-delete">{{end}}
-      <p><strong>Permanent deletion:</strong> stop acquisition and remove this subscription, {{.DownloadedEpisodes}} archived episodes ({{formatSize .Integrity.Bytes}} recorded episode size), verified owned artwork, and all retained companion originals ({{.Integrity.CompanionFiles}} file-backed). Unexpected, changed or unverified files cause refusal or a hold. Previously removed files cannot be recovered without a backup. The empty podcast directory is removed and its name released after successful deletion.</p>
+      <p class="destructive-notice"><strong>Permanent deletion:</strong> stop acquisition and remove this subscription, {{.DownloadedEpisodes}} archived episodes ({{formatSize .Integrity.Bytes}} recorded episode size), verified owned artwork, and all retained companion originals ({{.Integrity.CompanionFiles}} file-backed). Unexpected, changed or unverified files cause refusal or a hold. Previously removed files cannot be recovered without a backup. The empty podcast directory is removed and its name released after successful deletion.</p>
       <div class="source-change-field"><label for="delete-confirm">Type DELETE to confirm</label><input id="delete-confirm" name="confirm" type="text" required autocomplete="off" pattern="DELETE"></div>
       <div class="source-change-actions"><button type="submit" data-variant="danger">Permanently delete podcast and media</button></div>
     </form>{{else}}<p role="status">{{.DeletionBlock}}</p>{{end}}
-    {{if and .Meta.Retired (not .DownloadedEpisodes)}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/remove-empty"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><p>Remove an empty subscription without deleting files. Refuses if files, claims or transactions exist.</p><label><input type="checkbox" name="confirm" value="remove-empty" required>Confirm empty subscription removal</label><button type="submit" data-variant="danger">Remove empty subscription</button></form>{{end}}
+    {{if and .Meta.Retired (not .DownloadedEpisodes)}}<form class="confirmation-form" data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/remove-empty"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><p>Remove an empty subscription without deleting files. Refuses if files, claims or transactions exist.</p><label><input type="checkbox" name="confirm" value="remove-empty" required>Confirm empty subscription removal</label><button type="submit" data-variant="danger">Remove empty subscription</button></form>{{end}}
   </details>
 </section>{{end}}
 </section>
 <section data-view-region="source">
 {{if not .Meta.Deleting}}
-<details id="settings">
+<details class="settings-disclosure" id="settings">
   <summary>Change private feed locator</summary>
   <p>Rotation keeps this archive and holds old pending entries until corroborated by the new source. A new subscription pauses this archive and creates a distinct folder.</p>
   <form data-inline class="source-change-form" method="POST" action="/podcasts/{{.Meta.Slug}}/source"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}">
@@ -85,7 +85,7 @@
 </section>
 <section data-view-region="filters">
 {{if not .Meta.Deleting}}
-<details class="mb-4" id="filters">
+<details class="mb-4 settings-disclosure" id="filters">
   <summary>Filters</summary>
   {{if .Integrity}}<p><a href="/podcasts/{{.Meta.Slug}}/filters">Preview proposed acquisition filters</a></p>{{end}}
 

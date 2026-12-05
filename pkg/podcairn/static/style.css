@@ -176,6 +176,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .management-page { min-width: 0; overflow-wrap: anywhere; }
 .management-page h1, .management-page h2, .management-page h3 { overflow-wrap: anywhere; }
 .management-panels { display: grid; gap: 1rem; }
+.management-panels > .management-panel { margin: 0; }
 .management-panel { min-width: 0; padding: clamp(.85rem, 2vw, 1.5rem); margin-block: 0 1rem; }
 .management-panel h2 { margin-top: 0; }
 .management-panel h3 { margin: 0; font-size: 1rem; }
@@ -295,3 +296,28 @@ button:not([data-variant]), button[data-variant=primary] {
 .badge.success { background-color: light-dark(#e4eee2, #354b3c); }
 .badge.warning { background-color: light-dark(#f4e8d5, #493f2d); }
 .badge.danger { background-color: light-dark(#f6e2e0, #4a3534); }
+
+/* Settings and confirmations: maintain visible scope, evidence and consequences. */
+.confirmation-form { display: grid; gap: .75rem; justify-items: start; margin-block: .9rem; }
+.confirmation-panel { border-inline-start: .25rem solid var(--warning); }
+.confirmation-block { background: var(--background); padding: .8rem 1rem; margin-block: 1rem; border-radius: .35rem; }
+.danger-zone { border-color: var(--danger); margin-top: 1rem; }
+.danger-zone > summary { color: var(--danger); font-weight: 600; }
+.destructive-notice { padding: .8rem; border-inline-start: .25rem solid var(--danger); background: var(--background); }
+.settings-disclosure { margin-block: .75rem; }
+.settings-disclosure > summary { font-weight: 600; }
+.settings-disclosure .group { flex-wrap: wrap; gap: .4rem; }
+.settings-disclosure .group > input { flex: 1 1 12rem; min-width: 0; }
+.schedule-days { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: .75rem; }
+.schedule-days label { margin: 0; }
+.schedule-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 12rem),1fr)); gap: .75rem; align-items: end; }
+.schedule-fields input { margin: 0; }
+.credential-result .copy-field { background: var(--background); border: 1px solid var(--border); padding: .65rem; border-radius: .35rem; }
+.copy-field code { white-space: normal; overflow-wrap: anywhere; }
+.sign-in-page { max-width: 30rem; padding-block-start: clamp(2rem, 12vh, 7rem); }
+.sign-in-panel { padding: clamp(1.25rem, 4vw, 2rem); box-shadow: none; }
+.sign-in-panel .brand { margin: 0 0 1rem; font-size: 1.65rem; }
+.sign-in-heading { font-size: 1.2rem; font-weight: 600; }
+.sign-in-panel a[role=button] { display: inline-flex; min-height: 2.75rem; align-items: center; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.sign-in-panel small { display: block; color: var(--muted-foreground); }
+.archive-actions button[data-variant=danger] { background: var(--danger); color: var(--danger-foreground); border-color: var(--danger); }
