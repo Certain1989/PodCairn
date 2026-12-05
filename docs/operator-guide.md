@@ -461,8 +461,13 @@ only the resolved acquisition locator reaches the checked transport. An
 unresolved or policy-ineligible relative acquisition reference rejects the
 snapshot rather than falling back to another origin. Equivalent enclosure
 URLs can share a resource only after this resolution; distinct candidates
-remain ambiguous. Relative publisher-note hyperlinks can be projected only under their
-retained publisher reference scope and the existing safe-link qualification.
+remain ambiguous. Repeated items of the same identity may share advisory
+consensus only when all non-advisory fields and acquisition provenance agree.
+The accepted snapshot preserves every raw item. Repair and requalification
+use that same bounded consensus, not a first/last item choice. Differences
+in other metadata or alternative-source evidence remain identity conflicts.
+Relative publisher-note hyperlinks can be projected only under their retained
+publisher reference scope and the existing safe-link qualification.
 The original note body is unchanged; scope is bound to the retained note
 identity, including when identical bytes occur under different bases.
 Invalid or ambiguous bases and unqualified links provide no relative-link

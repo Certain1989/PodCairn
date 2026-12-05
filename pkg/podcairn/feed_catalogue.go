@@ -176,11 +176,15 @@ func validatedFeedObservations(feed *RSSFeed) (map[string][]catalogueObservation
 		if len(groups[key]) == 0 {
 			order = append(order, key)
 		}
-		if !slices.ContainsFunc(groups[key], func(v catalogueObservation) bool { return v.item == item }) {
-			if len(groups[key]) >= 8 {
-				return nil, nil, "", errXMLBounds
-			}
-			groups[key] = append(groups[key], catalogueObservation{ep, item, i})
+		groups[key], e = appendCatalogueObservation(groups[key], item, ep, i)
+		if e != nil {
+			return nil, nil, "", e
+		}
+	}
+	for _, key := range order {
+		groups[key], e = reconcileAdvisoryItems(groups[key])
+		if e != nil {
+			return nil, nil, "", e
 		}
 	}
 	return groups, order, catalogueDigest(raw), nil

@@ -403,17 +403,26 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				if e != nil {
 					return e
 				}
-				if raw != v.URL || len(scope.declared) > 0 {
-					el, e := readPublisherElement(d, t, 1)
-					if e != nil {
-						return e
-					}
-					if e := scope.evidence(&el); e != nil {
-						return e
+				el, e := readPublisherElement(d, t, 1)
+				if e != nil {
+					return e
+				}
+				preserve := raw != v.URL || len(scope.declared) > 0
+				// Non-advisory extension evidence must not disappear before
+				// comparing repeated observations of this enclosure.
+				for _, a := range el.Attr {
+					preserve = preserve || a.Name.Space != "" || a.Name.Local != "url" && a.Name.Local != "type" && a.Name.Local != "length"
+				}
+				for _, part := range el.Parts {
+					preserve = preserve || part.Element != nil || strings.TrimSpace(part.Text) != ""
+				}
+				if preserve {
+					if raw != v.URL || len(scope.declared) > 0 {
+						if e := scope.evidence(&el); e != nil {
+							return e
+						}
 					}
 					metadata = append(metadata, el)
-				} else if e = d.Skip(); e != nil {
-					return e
 				}
 				if !seen {
 					item.Enclosure, seen = v, true

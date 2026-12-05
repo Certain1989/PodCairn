@@ -3,6 +3,7 @@ package podcairn
 import (
 	"encoding/json"
 	"encoding/xml"
+	"slices"
 	"strconv"
 )
 
@@ -99,4 +100,74 @@ func itemAdvisoryLength(item RSSItem) (int64, bool, error) {
 	}
 	n, _ := advisoryEnclosureLength(enc.Length)
 	return n, ok, nil
+}
+
+// Collapse repeated observations only when every non-advisory field agrees.
+// The accepted snapshot still contains all original items. In particular,
+// differing scoped publisher metadata or alternative-source evidence is not
+// permission to combine identities or select a resource.
+func reconcileAdvisoryItems(vs []catalogueObservation) ([]catalogueObservation, error) {
+	if len(vs) < 2 {
+		return vs, nil
+	}
+	base := vs[0].item
+	if !validNewLocator(base.Enclosure.URL) || base.AlternateJSON != "" || base.AlternateOverflow || base.FallbackEnclosuresJSON != "" || base.CompanionOverflow || base.CompanionOverflowUnknown {
+		return vs, nil
+	}
+	withoutAdvisory := func(item RSSItem) RSSItem {
+		item.Enclosure.Length, item.Enclosure.Type = "", ""
+		item.StandardEnclosuresJSON = ""
+		return item
+	}
+	key := withoutAdvisory(base)
+	var ds []RSSEnclosure
+	for _, v := range vs {
+		if withoutAdvisory(v.item) != key {
+			return vs, nil
+		}
+		declarations := []RSSEnclosure{v.item.Enclosure}
+		if v.item.StandardEnclosuresJSON != "" {
+			if e := json.Unmarshal([]byte(v.item.StandardEnclosuresJSON), &declarations); e != nil {
+				return nil, errXMLBounds
+			}
+		}
+		for _, d := range declarations {
+			if !slices.Contains(ds, d) {
+				if len(ds) >= maxStandardEnclosureDeclarations {
+					return vs, nil
+				}
+				ds = append(ds, d)
+			}
+		}
+	}
+	if len(ds) < 2 {
+		return vs, nil
+	}
+	enc, _, e := equivalentStandardEnclosures(ds)
+	if e != nil {
+		return vs, nil
+	}
+	b, e := json.Marshal(ds)
+	if e != nil || len(b) > maxPrivateObservation {
+		return vs, nil
+	}
+	base.Enclosure, base.StandardEnclosuresJSON = enc, string(b)
+	ep, e := observe(base)
+	if e != nil {
+		return nil, e
+	}
+	return []catalogueObservation{{ep: ep, item: base, position: vs[0].position}}, nil
+}
+
+// Bound and deduplicate raw item variants identically in polling, repair and
+// requalification. Apply advisory consensus only after the complete group is
+// known, never incrementally dropping a contradictory witness.
+func appendCatalogueObservation(vs []catalogueObservation, item RSSItem, ep EpisodeEntry, position int) ([]catalogueObservation, error) {
+	if slices.ContainsFunc(vs, func(v catalogueObservation) bool { return v.item == item }) {
+		return vs, nil
+	}
+	if len(vs) >= 8 {
+		return nil, errXMLBounds
+	}
+	return append(vs, catalogueObservation{ep: ep, item: item, position: position}), nil
 }
