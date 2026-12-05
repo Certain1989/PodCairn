@@ -108,6 +108,7 @@ const contentNS = "http://purl.org/rss/1.0/modules/content/"
 const itunesNS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 
 type RSSChannel struct {
+	MediaImage        string             `xml:"-" json:",omitempty"`
 	PublisherMetadata string             `xml:"-" json:",omitempty"`
 	NoteBases         publisherNoteBases `xml:"-" json:",omitzero"`
 	Title             string             `xml:"title"`
@@ -152,6 +153,7 @@ func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, paren
 	base := parent.child(start.Attr)
 	var metadata []publisherElement
 	var roles feedRoles
+	var mediaArt mediaRSSArtwork
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -253,10 +255,14 @@ func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, paren
 				if e := preservePublisherScope(&el, scope); e != nil {
 					return e
 				}
+				if e := mediaArt.observe(el, scope); e != nil {
+					return e
+				}
 				metadata = append(metadata, el)
 			}
 		case xml.EndElement:
 			var e error
+			ch.MediaImage = mediaArt.value()
 			ch.PublisherMetadata, e = publisherMetadataJSON(roles.metadata(metadata))
 			return e
 		}
@@ -272,6 +278,7 @@ type RSSITunesImage struct {
 }
 
 type RSSItem struct {
+	MediaImage               string             `xml:"-" json:",omitempty"`
 	PublisherMetadata        string             `xml:"-" json:",omitempty"`
 	NoteBases                publisherNoteBases `xml:"-" json:",omitzero"`
 	AlternateJSON            string             `xml:"-" json:",omitempty"`
@@ -342,6 +349,7 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 	identityFields := make(map[string]publisherElement, 3)
 	var metadata []publisherElement
 	var roles feedRoles
+	var mediaArt mediaRSSArtwork
 	var companions []companionDeclaration
 	companionSeen := make(map[companionDeclaration]int)
 	omitted := make(map[string]bool)
@@ -581,11 +589,15 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				if e := mediaAudio.observe(&el, scope); e != nil {
 					return e
 				}
+				if e := mediaArt.observe(el, scope); e != nil {
+					return e
+				}
 				metadata = append(metadata, el)
 				continue
 			}
 		case xml.EndElement:
 			var e error
+			item.MediaImage = mediaArt.value()
 			item.PublisherMetadata, e = publisherMetadataJSON(roles.metadata(metadata))
 			if e != nil {
 				return e
@@ -774,7 +786,7 @@ func (ch *RSSChannel) ImageURL() string {
 	if ch.Image.URL != "" {
 		return ch.Image.URL
 	}
-	return ""
+	return ch.MediaImage
 }
 
 // RFC 822/5322 named zones have defined numeric offsets. Other abbreviations

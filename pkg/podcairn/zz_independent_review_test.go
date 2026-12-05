@@ -328,7 +328,7 @@ func TestIndependentShowArtworkRoles(t *testing.T) {
 		catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, f))
 	}
 	// Simulate older unclassified roles and re-observe the identical feed.
-	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM show_artwork_roles`); return e }))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM artwork_roles WHERE episode_key=''`); return e }))
 	if a, b := readRoles(); a != "" || b != "" {
 		t.Fatal("artwork role invented without publisher evidence", a, b)
 	}

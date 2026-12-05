@@ -142,6 +142,10 @@ func publisherMetadataRule(n xml.Name, show bool) (tag string, attributes []stri
 		case "link":
 			return "link", nil, false, true
 		}
+	case mediaRSSNamespace:
+		if n.Local == "description" {
+			return "media:description", []string{"type"}, false, false
+		}
 	case dublinCoreNS:
 		// Descriptive Dublin Core literals use the same disclosure policy as
 		// publisher prose. Resource identifiers/relations are not blindly
@@ -299,6 +303,8 @@ func singletonPublisherRole(n xml.Name) bool {
 		case "author", "title", "subtitle", "explicit", "duration", "episode", "season", "episodeType", "type", "keywords", "complete":
 			return true
 		}
+	case mediaRSSNamespace:
+		return n.Local == "description"
 	case podcastNamespace:
 		switch n.Local {
 		case "medium", "license", "season", "episode":
@@ -367,6 +373,11 @@ func qualifyPublisherMetadata(p *passthroughMetadata, raw []byte, show bool) ([]
 		tag, attrs, nested, link := publisherMetadataRule(el.Name, show)
 		if tag == "" || depth > 16 || p.ctx.Err() != nil {
 			return publisherElement{}, false
+		}
+		if tag == "media:description" {
+			if typ := unqualifiedAttribute(el.Attr, "type"); typ != "" && typ != "plain" {
+				return publisherElement{}, false
+			}
 		}
 		out := publisherElement{Name: canonicalFeedName(el.Name)}
 		var text strings.Builder

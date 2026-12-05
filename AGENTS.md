@@ -46,7 +46,7 @@ import or automatic reinitialization of missing state.
 
 **Key files:**
 - `archive_roots.go`, `archive_config.go` — separate mounted roots, locks, configuration and archive binding
-- `catalogue.go`, `catalogue_v22.sql`, `catalogue_upgrade.go` — canonical SQLite schema, checked transactions and forward-transition mechanism
+- `catalogue.go`, `catalogue_v23.sql`, `catalogue_upgrade.go` — canonical SQLite schema, checked transactions and forward-transition mechanism
 - `feed_catalogue.go`, `runtime.go` — accepted feed snapshots, stable identities, scheduler and source generations
 - `acquisition.go`, `ingest.go` — durable acquisition, no-replace publication and restart recovery
 - `backup_v2.go`, `logical_export.go`, `inventory.go` — coordinated native backup/restore

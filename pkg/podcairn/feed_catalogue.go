@@ -143,11 +143,12 @@ func validatedFeedObservations(feed *RSSFeed) (map[string][]catalogueObservation
 	// validator churn. Preserve exact item order for stable ordinal ties.
 	snapshot := struct {
 		Title, Author, Description, Image, ITunesImage   string
+		MediaImage                                       string `json:",omitempty"`
 		Items                                            []RSSItem
 		ContentEncoded, ITunesSummary, PublisherMetadata string             `json:",omitempty"`
 		ReferenceDigest                                  string             `json:",omitempty"`
 		NoteBases                                        publisherNoteBases `json:",omitzero"`
-	}{feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.Items, feed.Channel.ContentEncoded, feed.Channel.ITunesSummary, feed.Channel.PublisherMetadata, feed.privateRefs.digest(), feed.Channel.NoteBases}
+	}{feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.MediaImage, feed.Channel.Items, feed.Channel.ContentEncoded, feed.Channel.ITunesSummary, feed.Channel.PublisherMetadata, feed.privateRefs.digest(), feed.Channel.NoteBases}
 	raw, e := json.Marshal(snapshot)
 	if e != nil || len(raw) > 4*maxFeedSize {
 		return nil, nil, "", errXMLBounds
@@ -857,7 +858,7 @@ func retainPrivateLocators(ctx context.Context, tx *sql.Tx, podcast string, valu
 func companionScanComplete(ctx context.Context, q catalogueQuery, podcast string) (bool, error) {
 
 	var scanned bool
-	query := `SELECT EXISTS(SELECT 1 FROM companion_scans WHERE podcast_id=?1) AND EXISTS(SELECT 1 FROM show_artwork_roles WHERE podcast_id=?1)`
+	query := `SELECT EXISTS(SELECT 1 FROM companion_scans WHERE podcast_id=?1) AND EXISTS(SELECT 1 FROM artwork_roles WHERE podcast_id=?1 AND episode_key='')`
 
 	e := q.QueryRowContext(ctx, query, podcast).Scan(&scanned)
 	return scanned, e

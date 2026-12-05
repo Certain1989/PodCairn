@@ -18,10 +18,10 @@ import (
 // BLOB is base64. Future schema transitions can retain this encoding.
 const logicalFormatVersion = 1
 
-// Source-version-specific order; never replace the v22 descriptor with a
+// Source-version-specific order; never replace the v23 descriptor with a
 // later release's table list. A new schema needs its own complete inventory.
 func catalogueLogicalTables(version int) []string {
-	if version != 22 {
+	if version != 23 {
 		return nil
 	}
 	return []string{
@@ -83,7 +83,7 @@ func catalogueLogicalTables(version int) []string {
 		"companion_intent_mimes",
 		"companion_clone_rebindings",
 		"companion_caption_declarations",
-		"show_artwork_roles",
+		"artwork_roles",
 		"admin_labels",
 		"admin_label_assignments",
 	}

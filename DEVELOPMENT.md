@@ -2,7 +2,7 @@
 
 This guide applies to the selected source revision, not necessarily a published
 release. Use a clean checkout and disposable synthetic archives. The development
-baseline uses schema 22 and does not convert earlier archives.
+baseline uses schema 23 and does not convert earlier archives.
 
 ## Prerequisites
 

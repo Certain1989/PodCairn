@@ -3,7 +3,7 @@
 [Quick start](../README.md) · [Release notes](releases/README.md)
 
 **Development documentation.** This guide describes the unreleased canonical
-schema-22 baseline, not the published v1.0.0 release. For v1.0.0 use the
+schema-23 baseline, not the published v1.0.0 release. For v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 The current development version is experimental; earlier archive formats are
 not admitted. Do not initialize over existing data or attempt an implicit
@@ -500,9 +500,17 @@ The publisher's default-edition flag never selects a resource. Duplicate
 advisory sizes are reconciled without inventing a positive witness; a
 contradictory candidate set rejects the refresh and preserves prior history.
 The normal media transport, completeness, decoding and disclosure checks
-still apply. Group associations, original Media RSS attributes, descriptions
-and thumbnails remain private publisher evidence; they do not override the
-canonical notes or artwork roles. No general media or video crawler is used.
+still apply. Direct, unambiguous untimed Media RSS thumbnails have separate
+show or episode artwork roles. Original image bytes are retained through the
+same qualified companion pipeline as other artwork, and only qualified local
+references are emitted as `media:thumbnail`. Distinct RSS and iTunes roles
+remain independent; identical originals may share a retained asset within the
+same scope. The management cover prefers iTunes, then RSS, then Media RSS.
+Explicit absence or contradiction suppresses that role, not the original bytes.
+Withdrawn episodes retain their last associated roles. Group/content and timed
+thumbnails remain private evidence rather than unrelated cover art. A safe,
+plain direct Media RSS description may be projected as its own element, never
+as a replacement for canonical notes. No general media or video crawler is used.
 
 Disk reserve is deployment-only: set `DISK_RESERVE_BYTES` to a decimal byte
 count of at least 2147483648 (2 GiB), and `DISK_RESERVE_PERCENT` to an integer
@@ -801,7 +809,7 @@ external directory. It contains both trees, a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
 lossless, BLOBs base64). The first supported bundle manifest is version 3,
-kind `v3`, and the first supported source schema is v22. These three identities
+kind `v3`, and the first supported source schema is v23. These three identities
 are independent. The separately versioned saved deployment configuration is
 version 2; the former ineffective `DOWNLOAD_WORKERS` environment variable
 is refused. Acquisition scheduling is native.
@@ -1602,7 +1610,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 22. This baseline does not
+Fresh archives use the canonical catalogue version 23. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the
@@ -1680,7 +1688,7 @@ Global and individual disable deny new admissions while retaining grants for
 deliberate later re-enablement. Already admitted transfers may finish within
 their bounded transfer time; previously downloaded bytes cannot be recalled.
 
-Canonical schema 22 retains verifier-only grants and private labels in both
+Canonical schema 23 retains verifier-only grants and private labels in both
 full backup restore modes. On copied restore, global and per-archive distribution are disabled
 and every restored grant requires explicit individual review. Re-enabling
 distribution alone does not reactivate restored credentials. A backup may

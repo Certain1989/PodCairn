@@ -250,7 +250,7 @@ func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferen
 	}
 	// The typed representation supplies current resolved primary locators,
 	// including callers constructing a synthetic feed without an XML pass.
-	for _, raw := range []string{requested, effective, feed.Channel.Image.URL, feed.Channel.ITunesImage} {
+	for _, raw := range []string{requested, effective, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.MediaImage} {
 		r.protect(effective, raw, feedLocator)
 	}
 	// Synthetic typed feeds may not have the XML evidence pass. Protect
@@ -274,6 +274,7 @@ func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferen
 		r.protect(effective, item.RawBlankGUID, feedGUID)
 		r.protect(effective, item.Enclosure.URL, feedLocator)
 		r.protect(effective, item.ITunesImage.Href, feedLocator)
+		r.protect(effective, item.MediaImage, feedLocator)
 		if item.AlternateOverflow || item.CompanionOverflow {
 			r.incomplete = true
 		}

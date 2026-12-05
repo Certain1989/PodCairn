@@ -1,4 +1,4 @@
--- Canonical fresh catalogue schema (v22).
+-- Canonical fresh catalogue schema (v23).
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
@@ -820,20 +820,32 @@ CREATE TABLE companion_caption_declarations (
  declaration_id TEXT PRIMARY KEY REFERENCES companion_declarations(declaration_id) ON DELETE CASCADE
 ) STRICT;
 
-CREATE TABLE show_artwork_roles (
+-- A publisher role is an association, not a second copy of an image.
+-- Empty episode_key denotes the show. Null declaration_id records explicit
+-- absence at that scope and generation. Foreign keys prohibit reassociation
+-- to a different episode, parent, kind or representation.
+CREATE TABLE artwork_roles (
  podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
- role TEXT NOT NULL CHECK(role IN ('rss','itunes')),
+ episode_key TEXT NOT NULL,
+ role TEXT NOT NULL CHECK(role IN ('rss','itunes','media') AND (role!='rss' OR episode_key='')),
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  role_key TEXT NOT NULL,
  declaration_id TEXT,
  first_generation INTEGER NOT NULL CHECK(first_generation>=0),
  last_generation INTEGER NOT NULL CHECK(last_generation>=first_generation),
+ episode_id TEXT GENERATED ALWAYS AS (nullif(episode_key,'')) VIRTUAL,
+ declaration_scope TEXT GENERATED ALWAYS AS (episode_key||':artwork:') VIRTUAL,
+ declared_mime TEXT GENERATED ALWAYS AS ('') VIRTUAL,
+ declared_language TEXT GENERATED ALWAYS AS ('') VIRTUAL,
  CHECK(role_key=coalesce(declaration_id,'')),
- PRIMARY KEY(podcast_id,role,source_generation,role_key),
- FOREIGN KEY(podcast_id,declaration_id) REFERENCES companion_declarations(podcast_id,declaration_id) ON DELETE CASCADE
+ PRIMARY KEY(podcast_id,episode_key,role,source_generation,role_key),
+ FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
+ FOREIGN KEY(podcast_id,declaration_id,declaration_scope,declared_mime,declared_language) REFERENCES companion_declarations(podcast_id,declaration_id,role_scope,mime,language) ON DELETE CASCADE
 ) STRICT;
 
-CREATE UNIQUE INDEX show_artwork_role_current ON show_artwork_roles(podcast_id,role,last_generation DESC);
+CREATE UNIQUE INDEX artwork_role_current ON artwork_roles(podcast_id,episode_key,role,last_generation DESC);
+CREATE INDEX artwork_role_episode ON artwork_roles(podcast_id,episode_id);
+CREATE INDEX artwork_role_declaration ON artwork_roles(podcast_id,declaration_id);
 
 CREATE TABLE admin_labels (
  label_id TEXT PRIMARY KEY CHECK(length(label_id)=32 AND label_id NOT GLOB '*[^0-9a-f]*'),
@@ -853,7 +865,7 @@ CREATE TRIGGER admin_label_limit BEFORE INSERT ON admin_labels WHEN (SELECT coun
 
 CREATE TRIGGER admin_label_assignment_limit BEFORE INSERT ON admin_label_assignments WHEN (SELECT count(*) FROM admin_label_assignments WHERE podcast_id=NEW.podcast_id)>=32 BEGIN SELECT RAISE(ABORT,'assignment limit'); END;
 
-PRAGMA user_version=22;
+PRAGMA user_version=23;
 
 -- Existence probes for operational status never enumerate a complete archive.
 CREATE INDEX podcast_operational_active ON podcasts(podcast_id) WHERE paused=0 AND retired=0;

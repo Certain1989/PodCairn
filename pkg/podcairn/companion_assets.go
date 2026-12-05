@@ -243,8 +243,10 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 			return errXMLBounds
 		}
 	}
-	if item.ITunesImage.Href != "" {
-		ds = append(ds, companionDeclaration{Kind: "artwork", URL: item.ITunesImage.Href})
+	for _, loc := range []string{item.ITunesImage.Href, item.MediaImage} {
+		if loc != "" {
+			ds = append(ds, companionDeclaration{Kind: "artwork", URL: loc})
+		}
 	}
 	captionRelations := map[string]bool{}
 	for _, d := range ds {
@@ -314,6 +316,11 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 		}
 	}
 
+	for _, v := range []struct{ role, url string }{{"itunes", item.ITunesImage.Href}, {"media", item.MediaImage}} {
+		if e := recordArtworkRole(ctx, tx, podcast, episode, source, generation, base, v.role, v.url); e != nil {
+			return e
+		}
+	}
 	var omitted []string
 	if item.CompanionOmitted != "" && json.Unmarshal([]byte(item.CompanionOmitted), &omitted) != nil {
 		return errXMLBounds
@@ -339,29 +346,34 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 	}
 	batch.hint = catalogueDigest(raw)
 
-	for _, v := range []struct{ role, url string }{{"rss", ch.Image.URL}, {"itunes", ch.ITunesImage}} {
+	for _, v := range []struct{ role, url string }{{"rss", ch.Image.URL}, {"itunes", ch.ITunesImage}, {"media", ch.MediaImage}} {
 		if v.url != "" {
 			if e := recordCompanion(ctx, tx, batch, podcast, "", source, generation, base, companionDeclaration{Kind: "artwork", URL: v.url}, "", nil); e != nil {
 				return e
 			}
 		}
-
-		id := ""
-		if locator := companionURL(base, v.url); v.url != "" && len(v.url) <= maxLocatorBytes && locator != "" {
-			id, e = companionDeclarationID(ctx, tx, companionRecognitionKey(podcast, "", "artwork", locator, "", "", ""))
-			if e != nil {
-				return e
-			}
-		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO show_artwork_roles VALUES(?,?,?,?,?,?,?) ON CONFLICT(podcast_id,role,source_generation,role_key) DO UPDATE SET last_generation=excluded.last_generation`, podcast, v.role, source, id, dbText(id), generation, generation); e != nil {
+		if e := recordArtworkRole(ctx, tx, podcast, "", source, generation, base, v.role, v.url); e != nil {
 			return e
 		}
-
 	}
+
 	if e := recordPublisherMetadata(ctx, tx, batch, podcast, "", source, generation, base, ch.PublisherMetadata); e != nil {
 		return e
 	}
 	return recordPublisherNotes(ctx, tx, batch, podcast, "", source, generation, base, ch.Description, ch.ITunesSummary, ch.ContentEncoded, ch.NoteBases)
+}
+
+func recordArtworkRole(ctx context.Context, tx *sql.Tx, podcast, episode string, source, generation int64, base, role, raw string) error {
+	id := ""
+	if loc := companionURL(base, raw); loc != "" {
+		var e error
+		id, e = companionDeclarationID(ctx, tx, companionRecognitionKey(podcast, episode, "artwork", loc, "", "", ""))
+		if e != nil {
+			return e
+		}
+	}
+	_, e := tx.ExecContext(ctx, `INSERT INTO artwork_roles(podcast_id,episode_key,role,source_generation,role_key,declaration_id,first_generation,last_generation) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(podcast_id,episode_key,role,source_generation,role_key) DO UPDATE SET last_generation=excluded.last_generation`, podcast, episode, role, source, id, dbText(id), generation, generation)
+	return e
 }
 
 func recordPublisherNotes(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base, description, summary, encoded string, scopes publisherNoteBases) error {

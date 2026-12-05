@@ -135,3 +135,42 @@ func (m *mediaRSSAudio) selectFallback(item *RSSItem, alternates []RSSEnclosure)
 	item.FallbackEnclosuresJSON = string(b)
 	return nil
 }
+
+// Only a directly declared untimed thumbnail has show/episode cover scope.
+// A group/content thumbnail may describe a different edition; a timed
+// thumbnail belongs to a position. Preserve both in private XML instead.
+type mediaRSSArtwork struct {
+	seen, conflict bool
+	locator        string
+}
+
+func (m *mediaRSSArtwork) observe(el publisherElement, scope feedBase) error {
+	if el.Name.Space != mediaRSSNamespace || el.Name.Local != "thumbnail" {
+		return nil
+	}
+	for _, a := range el.Attr {
+		if a.Name.Space == "" && a.Name.Local == "time" {
+			return nil
+		}
+	}
+	loc := scope.link(unqualifiedAttribute(el.Attr, "url"))
+	if !validNewLocator(loc) {
+		m.conflict = true
+		return nil
+	}
+	if e := scope.charge(len(loc)); e != nil {
+		return e
+	}
+	if m.seen && loc != m.locator {
+		m.conflict = true
+	}
+	m.seen, m.locator = true, loc
+	return nil
+}
+
+func (m mediaRSSArtwork) value() string {
+	if m.conflict {
+		return ""
+	}
+	return m.locator
+}
