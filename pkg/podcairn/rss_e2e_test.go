@@ -243,14 +243,20 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 		t.Fatalf("native scheduler: archived=%d/%d intents=%d covers=%d roleCovers=%d last read=%v", n, want, intents, covers, roleCovers, lastErr)
 	}
 	wait(len(fixtures) - 1)
-	ids, e := catalogueIDs(ctx, r.catalogue)
+	// The archived count does not mean the native coordinator has stopped
+	// taking catalogue turns. Queue these fixture-only reads with a bounded
+	// deadline; ordinary HTTP admission and scheduler locking stay unchanged.
+	readCtx, stopRead := context.WithTimeout(context.WithValue(ctx, catalogueQueuedContext{}, true), 10*time.Second)
+	defer stopRead()
+	ids, e := catalogueIDs(readCtx, r.catalogue)
 	catMust(t, e)
 	if len(ids) != 1 {
 		t.Fatal("wrong podcast count")
 	}
 	id := ids[0]
 	available.Store(int32(len(fixtures)))
-	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	m, e := loadCatalogueMeta(readCtx, r.catalogue, id)
+	stopRead()
 	catMust(t, e)
 	_, e = s.enqueue([]schedulerJob{{kind: "refresh", slug: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 	catMust(t, e)

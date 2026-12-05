@@ -60,8 +60,10 @@ func TestCatalogueAtomicFeedAndQuietPoll(t *testing.T) {
 		t.Fatal("quiet poll wrote catalogue")
 	}
 	// Failure must not accept even a valid prefix or its validators.
+	// Advisory size errors are deliberately nonfatal; violate the bounded
+	// identity contract instead, after an otherwise valid item.
 	bad := a
-	bad.Enclosure.Length = "invalid"
+	bad.GUID = strings.Repeat("x", maxLocatorBytes+1)
 	if mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, feedWith(a, bad)) == nil {
 		t.Fatal("invalid snapshot accepted")
 	}

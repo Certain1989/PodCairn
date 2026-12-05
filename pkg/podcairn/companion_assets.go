@@ -48,6 +48,12 @@ func companionURL(base, raw string) string {
 	if e != nil {
 		return ""
 	}
+	if u.IsAbs() {
+		if validateLocator(u) != nil {
+			return ""
+		}
+		return raw
+	}
 	b, e := url.Parse(base)
 	if e != nil {
 		return ""
@@ -69,11 +75,13 @@ func chapterLink(base, raw string) *url.URL {
 	if e != nil {
 		return nil
 	}
-	b, e := url.Parse(base)
-	if e != nil {
-		return nil
+	if !u.IsAbs() {
+		b, e := url.Parse(base)
+		if e != nil {
+			return nil
+		}
+		u = b.ResolveReference(u)
 	}
-	u = b.ResolveReference(u)
 	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Opaque != "" {
 		return nil
 	}
@@ -85,14 +93,7 @@ func rememberChapterLink(ctx context.Context, tx *sql.Tx, batch *companionBatch,
 	if u == nil {
 		return nil
 	}
-	sensitive := u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != ""
-	for _, form := range decodedForms(u.EscapedPath()) {
-		for _, seg := range strings.Split(form, "/") {
-			key, _, _ := strings.Cut(seg, "=")
-			sensitive = sensitive || credentialKey(key) || opaquePathComponent(seg)
-		}
-	}
-	if sensitive {
+	if sensitivePublisherLink(u) {
 		if len(u.String()) > maxLocatorBytes {
 			return restrictMediaContext(ctx, tx, podcast, "locator-capacity")
 		}

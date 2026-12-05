@@ -19,10 +19,16 @@ import (
 	"strings"
 )
 
-const backupBundleVersion = 2
+const backupBundleVersion = 3
 const backupManifestName = "manifest.json"
 const logicalExportName = "catalogue.jsonl"
-const restoreMarker = ".restore-pending"
+const restoreMarker = "restore-pending"
+
+// A provisional marker is evidence of an incompatible or incomplete restore,
+// never permission to proceed or an object to remove.
+func restorePending(dir *os.File) bool {
+	return pathExistsAt(dir, restoreMarker) || pathExistsAt(dir, ".restore-pending")
+}
 
 type backupManifest struct {
 	Version            int                      `json:"version"`
@@ -36,6 +42,9 @@ type backupManifest struct {
 }
 
 func privateOutput(dir *os.File, name string, write func(io.Writer) error) error {
+	if !visibleComponent(name) {
+		return errUnsafePath
+	}
 	f, e := openRegularAt(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
 	if e != nil {
 		return e
@@ -355,6 +364,9 @@ func backupReferences(s archiveConfigFile, m *backupManifest) error {
 }
 func readBackupSettings(d *os.File) (archiveConfigFile, error) {
 	var s archiveConfigFile
+	if metadataWritePending(d) {
+		return s, errMetadataUncertain
+	}
 	raw, e := privateInput(d, archiveConfigName, maxMetaJSON)
 	if e != nil || strictLegacyJSON(raw, &s) != nil {
 		return s, errManagementConfig
@@ -377,7 +389,7 @@ func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m ba
 		return s, 0, permissions, e
 	}
 	defer c.Close()
-	if pathExistsAt(c, catalogueName+"-journal") || pathExistsAt(c, catalogueName+"-wal") || pathExistsAt(c, catalogueName+"-shm") || pathExistsAt(c, restoreMarker) {
+	if pathExistsAt(c, catalogueName+"-journal") || pathExistsAt(c, catalogueName+"-wal") || pathExistsAt(c, catalogueName+"-shm") || restorePending(c) {
 		return s, 0, permissions, errCatalogue
 	}
 	// Open only the verified backup database read-only with no recovery
@@ -428,6 +440,9 @@ func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m ba
 		return s, 0, permissions, e
 	}
 	defer media.Close()
+	if e = checkPrivateNamespace(ctx, media); e != nil {
+		return s, 0, permissions, e
+	}
 	private, e := openChildDir(media, archivePrivate)
 	if e != nil {
 		return s, 0, permissions, e
@@ -467,7 +482,7 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	if !emptyDir(d) {
 		return errOccupied
 	}
-	m := backupManifest{Version: backupBundleVersion, Kind: "v2", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
+	m := backupManifest{Version: backupBundleVersion, Kind: "v3", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
 	defer m.close()
 	if _, e = readArchiveConfig(r, cfg); e != nil {
 		return e

@@ -105,6 +105,7 @@ func TestOriginalPublicationAndProtectedRetention(t *testing.T) {
 			catMust(t, e)
 			catMust(t, confirmExactRepair(ctx, r, testPodcastID, j.id, preview.Transaction, preview.Token, preview.Mode, qualifiedRepairExchange, nil))
 			repairBytes(t, out, raw)
+			assertVisibleOwnedTree(t, media)
 		})
 	}
 }
@@ -148,12 +149,17 @@ func TestProtectedOriginalAndCompanionBackupDeletion(t *testing.T) {
 		}
 		ids = append(ids, j.id)
 	}
+	assertVisibleOwnedTree(t, config)
+	assertVisibleOwnedTree(t, media)
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
+	assertVisibleOwnedTree(t, backup)
 	for _, logical := range []bool{false, true} {
 		target := emptyRestoreTargets(t, cfg)
 		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
+		assertVisibleOwnedTree(t, target.ConfigDir)
+		assertVisibleOwnedTree(t, target.MediaDir)
 		rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
 		catMust(t, e)
 		func() {
@@ -211,6 +217,8 @@ func TestProtectedOriginalAndCompanionBackupDeletion(t *testing.T) {
 				}
 			}
 			catalogueCount(t, rest.catalogue, "companion_assets", 0)
+			assertVisibleOwnedTree(t, target.ConfigDir)
+			assertVisibleOwnedTree(t, target.MediaDir)
 		}()
 	}
 }

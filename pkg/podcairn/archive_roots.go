@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	archivePrivate  = ".podcairn-private"
+	archivePrivate  = "podcairn-private"
 	archiveLock     = "writer.lock"
 	archiveSentinel = "archive-id"
 	archiveStaging  = "staging"
@@ -191,7 +191,19 @@ func takeStableArchiveLock(dir *os.File, create bool) (*os.File, error) {
 	return f, nil
 }
 
-func (r *archiveRoots) openPrivateDirs() error {
+// Reject a provisional namespace and aliases of the reserved visible root.
+// This also applies to the source of a restore, before creating target state.
+func checkPrivateNamespace(ctx context.Context, media *os.File) error {
+	if pathExistsAt(media, ".podcairn-private") || checkFolderName(ctx, media, archivePrivate) != nil {
+		return errUnsafePath
+	}
+	return nil
+}
+
+func (r *archiveRoots) openPrivateDirs(ctx context.Context) error {
+	if err := checkPrivateNamespace(ctx, r.media); err != nil {
+		return err
+	}
 	var err error
 	r.private, err = openChildDir(r.media, archivePrivate)
 	if err != nil || !ownedPrivateDir(r.private) {
@@ -248,10 +260,10 @@ func acquireArchiveRootsPolicy(ctx context.Context, configPath, mediaPath string
 	if err != nil {
 		return fail(err)
 	}
-	if pathExistsAt(r.config, restoreMarker) {
+	if restorePending(r.config) {
 		return fail(errCatalogue)
 	}
-	if err = r.openPrivateDirs(); err != nil {
+	if err = r.openPrivateDirs(ctx); err != nil {
 		return fail(err)
 	}
 	r.id, err = readArchiveID(r.private)
@@ -279,7 +291,7 @@ func emptyDir(dir *os.File) bool {
 }
 
 func mkdirOwned(parent *os.File, name string) (*os.File, error) {
-	if !safeComponent(name) || unix.Mkdirat(int(parent.Fd()), name, 0700) != nil {
+	if !visibleComponent(name) || unix.Mkdirat(int(parent.Fd()), name, 0700) != nil {
 		return nil, errOccupied
 	}
 	if parent.Sync() != nil {

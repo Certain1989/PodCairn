@@ -1,4 +1,4 @@
--- Canonical fresh catalogue schema (v21).
+-- Canonical fresh catalogue schema (v22).
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
@@ -16,8 +16,8 @@ BEGIN SELECT RAISE(ABORT,'immutable archive permissions'); END;
 
 CREATE TABLE podcasts (
     podcast_id TEXT PRIMARY KEY CHECK(length(podcast_id)=32 AND podcast_id NOT GLOB '*[^0-9a-f]*'),
-    folder_name TEXT NOT NULL UNIQUE CHECK(length(CAST(folder_name AS BLOB)) BETWEEN 1 AND 255 AND folder_name NOT IN ('.','..','.podcairn-private') AND instr(folder_name,'/')=0 AND instr(folder_name,char(92))=0 AND instr(folder_name,char(0))=0),
-    folder_claim_key TEXT NOT NULL UNIQUE,
+    folder_name TEXT NOT NULL UNIQUE CHECK(length(CAST(folder_name AS BLOB)) BETWEEN 1 AND 255 AND substr(folder_name,1,1)!='.' AND lower(folder_name)!='podcairn-private' AND instr(folder_name,'/')=0 AND instr(folder_name,char(92))=0 AND instr(folder_name,char(0))=0),
+    folder_claim_key TEXT NOT NULL UNIQUE CHECK(folder_claim_key!='podcairn-private'),
     source_url TEXT NOT NULL CHECK(length(CAST(source_url AS BLOB)) BETWEEN 1 AND 8192),
     auth_ref TEXT,
     paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
@@ -64,7 +64,8 @@ CREATE TABLE folder_claims (
     exact_name TEXT NOT NULL,
     podcast_id TEXT UNIQUE REFERENCES podcasts(podcast_id),
     reason TEXT NOT NULL CHECK(reason IN ('owned','unknown','ambiguous','private')),
-    CHECK((reason='owned')=(podcast_id IS NOT NULL))
+    CHECK((reason='owned')=(podcast_id IS NOT NULL)),
+    CHECK(reason!='owned' OR (substr(exact_name,1,1)!='.' AND lower(exact_name)!='podcairn-private' AND claim_key!='podcairn-private'))
 ) STRICT;
 
 CREATE TABLE folder_aliases (
@@ -113,7 +114,7 @@ CREATE TABLE deletion_intents (
 CREATE TABLE deletion_files (
     podcast_id TEXT NOT NULL REFERENCES deletion_intents(podcast_id),
     claim_key TEXT NOT NULL,
-    exact_name TEXT NOT NULL CHECK(length(CAST(exact_name AS BLOB)) BETWEEN 1 AND 255 AND exact_name NOT IN ('.','..') AND instr(exact_name,'/')=0 AND instr(exact_name,char(92))=0 AND instr(exact_name,char(0))=0),
+    exact_name TEXT NOT NULL CHECK(length(CAST(exact_name AS BLOB)) BETWEEN 1 AND 255 AND substr(exact_name,1,1)!='.' AND instr(exact_name,'/')=0 AND instr(exact_name,char(92))=0 AND instr(exact_name,char(0))=0),
     episode_id TEXT,
     sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
     size INTEGER NOT NULL CHECK(size>0 AND size<=2147483648),
@@ -215,7 +216,8 @@ CREATE TABLE path_claims (
     PRIMARY KEY(podcast_id,claim_key),
     UNIQUE(podcast_id,episode_id),
     FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id),
-    CHECK((reason='owned')=(episode_id IS NOT NULL))
+    CHECK((reason='owned')=(episode_id IS NOT NULL)),
+    CHECK(reason NOT IN ('owned','sidecar') OR substr(exact_name,1,1)!='.')
 ) STRICT;
 
 CREATE UNIQUE INDEX new_owned_stem ON path_claims(podcast_id,stem_key) WHERE reason='owned';
@@ -300,14 +302,14 @@ CREATE TABLE "intents" (
     phase TEXT NOT NULL CHECK(phase IN ('acquiring','prepared','repair_preview','repair_cancel_cleanup','repair_approved','repair_exchanged','repair_abandon_cleanup','published_cleanup')),
     source_generation INTEGER NOT NULL CHECK(source_generation>=0),
     generation INTEGER NOT NULL CHECK(generation>=0),
-    staged_basename TEXT NOT NULL UNIQUE CHECK(length(staged_basename) BETWEEN 1 AND 255 AND staged_basename NOT IN ('.','..') AND instr(staged_basename,'/')=0 AND instr(staged_basename,char(92))=0 AND instr(staged_basename,char(0))=0),
+    staged_basename TEXT NOT NULL UNIQUE CHECK(length(staged_basename) BETWEEN 1 AND 255 AND substr(staged_basename,1,1)!='.' AND instr(staged_basename,'/')=0 AND instr(staged_basename,char(92))=0 AND instr(staged_basename,char(0))=0),
     stage_mount TEXT,
     stage_device TEXT,
     stage_inode TEXT,
     raw_mount TEXT,
     raw_device TEXT,
     raw_inode TEXT,
-    final_name TEXT,
+    final_name TEXT CHECK(final_name IS NULL OR (length(CAST(final_name AS BLOB)) BETWEEN 1 AND 255 AND substr(final_name,1,1)!='.' AND instr(final_name,'/')=0 AND instr(final_name,char(92))=0 AND instr(final_name,char(0))=0)),
     prepared_size INTEGER CHECK(prepared_size>=0),
     prepared_sha256 TEXT CHECK(length(prepared_sha256)=64 AND prepared_sha256 NOT GLOB '*[^0-9a-f]*'),
     prepared_format TEXT CHECK(length(prepared_format) BETWEEN 1 AND 12 AND prepared_format NOT GLOB '*[^a-z0-9]*'),
@@ -851,7 +853,7 @@ CREATE TRIGGER admin_label_limit BEFORE INSERT ON admin_labels WHEN (SELECT coun
 
 CREATE TRIGGER admin_label_assignment_limit BEFORE INSERT ON admin_label_assignments WHEN (SELECT count(*) FROM admin_label_assignments WHERE podcast_id=NEW.podcast_id)>=32 BEGIN SELECT RAISE(ABORT,'assignment limit'); END;
 
-PRAGMA user_version=21;
+PRAGMA user_version=22;
 
 -- Existence probes for operational status never enumerate a complete archive.
 CREATE INDEX podcast_operational_active ON podcasts(podcast_id) WHERE paused=0 AND retired=0;

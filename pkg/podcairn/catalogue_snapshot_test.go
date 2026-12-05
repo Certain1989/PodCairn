@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -125,6 +126,7 @@ func TestCatalogueSnapshotPublicationRefusals(t *testing.T) {
 			hit := false
 			v, e := s.publish(ctx, time.Now(), func(step string) error {
 				if step == point {
+					assertVisibleOwnedTree(t, root)
 					hit = true
 					return fail
 				}
@@ -290,7 +292,8 @@ func TestCatalogueSnapshotPruneFaults(t *testing.T) {
 			if got != latest {
 				t.Fatal("new copy changed")
 			}
-			held := ".pruning-" + old.SnapshotID
+			assertVisibleOwnedTree(t, root)
+			held := "pruning-" + old.SnapshotID
 			if !pathExistsAt(s.dir, held) {
 				t.Fatal("interrupted deletion not held")
 			}
@@ -335,7 +338,7 @@ func TestCatalogueSnapshotReserveFailure(t *testing.T) {
 	}
 	n := 0
 	catMust(t, s.scan(ctx, func(name string) error {
-		if snapshotCandidateName(name) || len(name) > 9 && name[:9] == ".pending-" {
+		if snapshotCandidateName(name) || strings.HasPrefix(name, "pending-") {
 			n++
 		}
 		return nil

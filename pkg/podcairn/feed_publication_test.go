@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,19 @@ func TestPublicationDateDeterministicZones(t *testing.T) {
 		{"04 Dec 2026 01:00:00.123456789 +0000", "2026-12-04T01:00:00.123456789Z"},
 		{"2026-12-03T20:00:00-05:00", "2026-12-04T01:00:00Z"},
 		{"2026-12-04 01:00:00", "2026-12-04T01:00:00Z"},
+		{"Thursday, 03 December 2026 20:00:00.123456789 -05:00", "2026-12-04T01:00:00.123456789Z"},
+		{"3 Sept 2026 20:00 +02:00", "2026-09-03T18:00:00Z"},
+		{"2026-12-03T20:00:00.123456789-0500", "2026-12-04T01:00:00.123456789Z"},
+		{"2026-12-03 20:00:00-05:00", "2026-12-04T01:00:00Z"},
+		{"2099-12-04T01:00:00Z", "2099-12-04T01:00:00Z"},
+		{"Fri, 03 Dec 2026 20:00:00 -0500", ""},
+		{"Thu, 03 Dec 2026 20:00:00.1234567890 -0500", ""},
+		{"2026-12-04T01:00:00.1234567890Z", ""},
+		{"2026-12-04T01:00:00", ""},
+		{"2026-12-04", ""},
+		{"2026-12-04T01:00:00Z trailing", ""},
+		{"04 Dec 2026 01:00 +00:60", ""},
+		{"04 Dec 2026 01:00 +24:00", ""},
 		{"04 Dec 2026 01:00 CET", ""},
 		{"04 Dec 2026 01:00 A", ""},
 		{"04 Dec 2026 01:00", ""},
@@ -69,6 +83,7 @@ func TestPublicationDateAcquisitionCutoff(t *testing.T) {
 		{"Thu, 03 Dec 2026 20:00:00 -0500", "pending", time.Hour},
 		{"03 Dec 26 19:00 -0500", "pending", 0},
 		{"Thu, 03 Dec 2026 18:59:59 EST", "skipped", -time.Second},
+		{"Thursday, 03 December 2026 19:00 -05:00", "pending", 0},
 	}
 	var items []RSSItem
 	for i, v := range dates {
@@ -113,4 +128,70 @@ func TestXMLDeclarationPreservesPublisherContent(t *testing.T) {
 	if !bytes.Equal(sanitizeXML(raw), raw) {
 		t.Fatal("rewrote a comment")
 	}
+}
+
+func TestPublicationDateProvenanceAndCorrection(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+	const canonical = "2026-01-05T10:00:00.123456789Z"
+	const equivalent = "Monday, 05 January 2026 11:00:00.123456789 +01:00"
+	const dcDate = "2030-01-01T00:00:00Z"
+	feed := func(date, extra string) *RSSFeed {
+		f, e := ParseFeed([]byte(`<rss xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>Example</title><item><guid>known</guid><title>Recording</title><dc:date>` + dcDate + `</dc:date><pubDate>` + date + `</pubDate><enclosure url="https://example.invalid/known.mp3"/></item><item><guid>undated</guid><title>Undated</title><dc:date>` + dcDate + `</dc:date><dc:date>2031-01-01</dc:date><enclosure url="https://example.invalid/undated.mp3"/></item><item><title>No GUID</title><dc:date>` + dcDate + `</dc:date><enclosure url="https://example.invalid/unknown.mp3"/></item>` + extra + `</channel></rss>`))
+		catMust(t, e)
+		return f
+	}
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feed(canonical, "")))
+	catalogueCount(t, r.catalogue, "episodes", 2)
+	var id string
+	want, e := time.Parse(time.RFC3339Nano, canonical)
+	catMust(t, e)
+	check := func(q *sql.Conn) error {
+		var gotID string
+		var first, current publicationDate
+		if e := q.QueryRowContext(ctx, `SELECT episode_id,first_published,first_published_subms,published,published_subms FROM episodes WHERE podcast_id=? AND guid='known'`, testPodcastID).Scan(&gotID, &first.ms, &first.subms, &current.ms, &current.subms); e != nil {
+			return e
+		}
+		if id != "" && gotID != id || !first.Time().Equal(want) || !current.Time().Equal(want) {
+			t.Fatal("publication identity or precision changed")
+		}
+		id = gotID
+		var d sql.NullInt64
+		if e := q.QueryRowContext(ctx, `SELECT first_published FROM episodes WHERE podcast_id=? AND guid='undated'`, testPodcastID).Scan(&d); e != nil {
+			return e
+		}
+		if d.Valid {
+			t.Fatal("DC-only date supplied publication identity")
+		}
+		var raw []byte
+		if e := q.QueryRowContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=? AND item_ordinal=1`, testPodcastID).Scan(&raw); e != nil {
+			return e
+		}
+		var item RSSItem
+		if e := json.Unmarshal(raw, &item); e != nil {
+			return e
+		}
+		if item.PubDate != "" || !strings.Contains(item.PublisherMetadata, dcDate) || !strings.Contains(item.PublisherMetadata, "2031-01-01") {
+			t.Fatal("private DC evidence lost or reinterpreted")
+		}
+		return nil
+	}
+	catMust(t, r.catalogue.read(ctx, check))
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), feed(equivalent, `<item><guid>older</guid><title>Older</title><pubDate>4 January 2026 10:00 +00:00</pubDate><enclosure url="https://example.invalid/older.mp3"/></item>`)))
+	catalogueCount(t, r.catalogue, "episodes", 3)
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		if e := check(q); e != nil {
+			return e
+		}
+		var backfill bool
+		if e := q.QueryRowContext(ctx, `SELECT backfill FROM episodes WHERE podcast_id=? AND guid='older'`, testPodcastID).Scan(&backfill); e != nil {
+			return e
+		}
+		if !backfill {
+			t.Fatal("unambiguous historical date not treated as backfill")
+		}
+		return nil
+	}))
 }

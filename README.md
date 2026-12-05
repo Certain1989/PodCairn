@@ -44,7 +44,7 @@ config/
   podcairn.sqlite
   writer.lock
 media/
-  .podcairn-private/                 # protected originals, companions, recovery
+  podcairn-private/                 # protected originals, companions, recovery
   example-podcast/
     2026-01-05-the-first-episode.mp3
     2026-01-05-the-first-episode-2.mp3

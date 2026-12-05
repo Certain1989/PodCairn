@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"compress/gzip"
 	"context"
 	"database/sql"
 	"errors"
@@ -31,6 +30,7 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 	if checked, ok := client.(*checkedClient); ok {
 		resp, e = checked.doScoped(req, 2*time.Minute, sent)
 	} else {
+		req.Header.Set("Accept-Encoding", "gzip, identity")
 		if sent.ETag != "" {
 			req.Header.Set("If-None-Match", sent.ETag)
 		}
@@ -62,35 +62,13 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", FeedValidators{}, upstreamHTTPFailure(resp)
 	}
-	var body io.Reader = resp.Body
-	if resp.Header.Get("Content-Encoding") == "gzip" && !resp.Uncompressed {
-		gz, e := gzip.NewReader(resp.Body)
-		if e != nil {
-			return nil, "", FeedValidators{}, errBodyRead
-		}
-		defer gz.Close()
-		body = gz
-	} else if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" && !resp.Uncompressed {
-		return nil, "", FeedValidators{}, errBodyRead
-	}
-	raw, e := readBounded(body, maxFeedSize)
+	raw, e := readFeedBody(resp)
 	if e != nil {
 		return nil, "", FeedValidators{}, e
 	}
-	if resp.Body.Close() != nil {
-		return nil, "", FeedValidators{}, errBodyRead
-	}
-	feed, e := ParseFeed(raw)
+	feed, e := parseFeedScoped(raw, resp.Header, effective)
 	if e != nil {
 		return nil, "", FeedValidators{}, e
-	}
-	for i := range feed.Channel.Items {
-		item := &feed.Channel.Items[i]
-		if item.Enclosure.URL != "" && !validNewLocator(item.Enclosure.URL) {
-			if loc := companionURL(effective, item.Enclosure.URL); loc != "" {
-				item.Enclosure.URL = loc
-			}
-		}
 	}
 	return feed, effective, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil
 }
@@ -328,6 +306,9 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 	if e != nil {
 		return "", e
 	}
+	if e = prepareBlankGUIDs(ctx, nil, "", feed, true); e != nil {
+		return "", e
+	}
 	if _, _, _, e = validatedFeedObservations(feed); e != nil {
 		return "", e
 	}
@@ -347,19 +328,11 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 		return "", e
 	}
 	meta := &PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strictMetadata}
-	idx := &EpisodeIndex{}
-	for _, item := range feed.Channel.Items {
-		ep, e := observe(item)
-		if e != nil {
-			return "", e
-		}
-		idx.Episodes = append(idx.Episodes, ep, EpisodeEntry{EnclosureURL: item.ITunesImage.Href})
-	}
-	for _, v := range []string{effective, feed.Channel.Image.URL, feed.Channel.ITunesImage} {
-		idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: v})
-	}
-	classifyMetadata(meta, idx)
+	classifyFeedPrivacy(meta, collectFeedPrivacy(feed, locator, effective))
 	base := publicFolderName(meta)
+	if !validPodcastFolder(base) {
+		base = "podcast"
+	}
 	name := ""
 	// Reserve all existing physical names (including unowned directories,
 	// files and symlinks) through the bounded inventory before allocation.
@@ -382,12 +355,12 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 		}); e != nil {
 			return "", e
 		}
-		if !exists && !pathExistsAt(r.media, candidate) {
+		if validPodcastFolder(candidate) && !exists && !pathExistsAt(r.media, candidate) {
 			name = candidate
 			break
 		}
 	}
-	if name == "" || name == archivePrivate {
+	if !validPodcastFolder(name) {
 		return "", errOccupied
 	}
 	// Exclusive directory creation precedes the catalogue claim. A crash

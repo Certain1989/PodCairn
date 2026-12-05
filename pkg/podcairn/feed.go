@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -10,7 +9,9 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,7 @@ import (
 
 // encoding/xml implements XML 1.0. Normalize only the version digit in a
 // leading declaration; a literal XML example in publisher metadata is data.
-var xmlDeclRe = regexp.MustCompile(`^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.([1-9])"|'1\.([1-9])')(?:[ \t\r\n]|\?>)`)
+var xmlDeclRe = regexp.MustCompile(`^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.(1)"|'1\.(1)')(?:[ \t\r\n]|\?>)`)
 
 func sanitizeXML(data []byte) []byte {
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
@@ -95,8 +96,11 @@ func boundedValidator(v string) string {
 // RSS XML structures
 
 type RSSFeed struct {
-	XMLName xml.Name   `xml:"rss"`
-	Channel RSSChannel `xml:"channel"`
+	XMLName     xml.Name   `xml:"rss"`
+	Channel     RSSChannel `xml:"channel"`
+	privateRefs *feedReferenceEvidence
+	encoding    feedEncodingEvidence
+	documentURL string
 }
 
 const contentNS = "http://purl.org/rss/1.0/modules/content/"
@@ -140,6 +144,11 @@ func decodePublisherNote(d *xml.Decoder, start *xml.StartElement, dst *string) e
 
 // UnmarshalXML handles the itunes:image vs image namespace conflict.
 func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	return ch.decodeScoped(d, start, feedBase{})
+}
+
+func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, parent feedBase) error {
+	base := parent.child(start.Attr)
 	var metadata []publisherElement
 	for {
 		tok, err := d.Token()
@@ -148,15 +157,26 @@ func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			scope := base.child(t.Attr)
 			switch {
 			case t.Name.Space == itunesNS && t.Name.Local == "image":
-				for _, a := range t.Attr {
-					if a.Name.Local == "href" {
-						ch.ITunesImage = a.Value
-					}
+				raw := unqualifiedAttribute(t.Attr, "href")
+				loc, e := scope.acquisition(raw)
+				if e != nil {
+					return e
 				}
-				if err := d.Skip(); err != nil {
-					return err
+				ch.ITunesImage = loc
+				if raw != loc || len(scope.declared) > 0 {
+					el, e := readPublisherElement(d, t, 1)
+					if e != nil {
+						return e
+					}
+					if e := scope.evidence(&el); e != nil {
+						return e
+					}
+					metadata = append(metadata, el)
+				} else if e = d.Skip(); e != nil {
+					return e
 				}
 			case t.Name.Space == itunesNS && t.Name.Local == "author":
 				var s string
@@ -180,13 +200,23 @@ func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 						url := *part.Element
 						url.Attr = nil
 						if value, ok := publisherLiteral(url); ok {
-							ch.Image.URL = value
+							childScope := scope.child(part.Element.Attr)
+							loc, e := childScope.acquisition(value)
+							if e != nil {
+								return e
+							}
+							ch.Image.URL = loc
+							if value != loc || len(childScope.declared) > 0 {
+								if e := childScope.evidence(part.Element); e != nil {
+									return e
+								}
+							}
 						}
 					}
 				}
 			case t.Name.Space == "" && t.Name.Local == "item":
 				var item RSSItem
-				if err := d.DecodeElement(&item, &t); err != nil {
+				if err := item.decodeScoped(d, t, base); err != nil {
 					return err
 				}
 				ch.Items = append(ch.Items, item)
@@ -256,7 +286,9 @@ type RSSItem struct {
 	ContentEncoded           string         `xml:"-" json:",omitempty"`
 	ITunesSummary            string         `xml:"-" json:",omitempty"`
 	Enclosure                RSSEnclosure   `xml:"enclosure"`
+	StandardEnclosuresJSON   string         `xml:"-" json:",omitempty"`
 	GUID                     string         `xml:"guid"`
+	RawBlankGUID             string         `xml:"-" json:",omitempty"`
 	PubDate                  string         `xml:"pubDate"`
 	ITunesDuration           string         `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd duration"`
 	ITunesImage              RSSITunesImage `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd image"`
@@ -273,8 +305,41 @@ type RSSEnclosure struct {
 // Extension namespaces must not masquerade as the standard enclosure.
 var errAmbiguousEnclosure = errors.New("conflicting RSS enclosures")
 
+// An item can supply only one identity witness. A contradictory scalar
+// cannot safely be assigned to any of its possible identities.
+var errAmbiguousIdentity = errors.New("conflicting RSS identity declarations")
+
+func decodeIdentityField(d *xml.Decoder, start xml.StartElement, dst *string, seen map[string]publisherElement) error {
+	el, e := readPublisherElement(d, start, 1)
+	if e != nil {
+		return e
+	}
+	if prior, exists := seen[start.Name.Local]; exists {
+		if !reflect.DeepEqual(prior, el) {
+			return errAmbiguousIdentity
+		}
+		return nil
+	}
+	var text strings.Builder
+	for _, part := range el.Parts {
+		if part.Element != nil {
+			return errAmbiguousIdentity
+		}
+		text.WriteString(part.Text)
+	}
+	seen[start.Name.Local] = el
+	*dst = text.String()
+	return nil
+}
+
 func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	return item.decodeScoped(d, start, feedBase{})
+}
+
+func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent feedBase) error {
+	base := parent.child(start.Attr)
 	var seen bool
+	identityFields := make(map[string]publisherElement, 3)
 	var metadata []publisherElement
 	var companions []companionDeclaration
 	companionSeen := make(map[companionDeclaration]int)
@@ -307,7 +372,7 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 		companionSeen[key] = len(companions)
 		companions = append(companions, v)
 	}
-	var alternates []RSSEnclosure
+	var alternates, standard []RSSEnclosure
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -315,44 +380,81 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			scope := base.child(t.Attr)
 			var dst any
 			switch {
 			case t.Name.Space == "" && t.Name.Local == "enclosure":
-				var v RSSEnclosure
-				if err := d.DecodeElement(&v, &t); err != nil {
-					return err
+				v, e := decodeStandardEnclosure(t)
+				if e != nil {
+					return e
 				}
-				if seen && item.Enclosure != v {
-					return errAmbiguousEnclosure
+				raw := v.URL
+				v.URL, e = scope.acquisition(raw)
+				if e != nil {
+					return e
 				}
-				item.Enclosure, seen = v, true
+				if raw != v.URL || len(scope.declared) > 0 {
+					el, e := readPublisherElement(d, t, 1)
+					if e != nil {
+						return e
+					}
+					if e := scope.evidence(&el); e != nil {
+						return e
+					}
+					metadata = append(metadata, el)
+				} else if e = d.Skip(); e != nil {
+					return e
+				}
+				if !seen {
+					item.Enclosure, seen = v, true
+				}
+				if !slices.Contains(standard, v) {
+					if len(standard) >= maxStandardEnclosureDeclarations {
+						return errXMLBounds
+					}
+					standard = append(standard, v)
+				}
 				continue
 			case t.Name.Space == podcastNamespace && t.Name.Local == "alternateEnclosure":
 				// A unique audio alternative is usable when no standard
 				// enclosure was declared. Retain every bounded source
 				// privately; never fetch multiple editions speculatively.
-				var v struct {
-					Type    string `xml:"type,attr"`
-					Length  string `xml:"length,attr"`
-					Sources []struct {
-						URI  string `xml:"uri,attr"`
-						Name xml.Name
-					} `xml:"https://podcastindex.org/namespace/1.0 source"`
+				el, e := readPublisherElement(d, t, 1)
+				if e != nil {
+					return e
 				}
-				if err := d.DecodeElement(&v, &t); err != nil {
-					return err
-				}
-				for _, src := range v.Sources {
-					if len(alternates) >= 64 || len(src.URI) > maxLocatorBytes || len(v.Type) > 128 || len(v.Length) > 32 {
+				typ, length := unqualifiedAttribute(el.Attr, "type"), unqualifiedAttribute(el.Attr, "length")
+				preserve := false
+				for _, part := range el.Parts {
+					src := part.Element
+					if src == nil || src.Name != (xml.Name{Space: podcastNamespace, Local: "source"}) {
+						continue
+					}
+					uri := unqualifiedAttribute(src.Attr, "uri")
+					childScope := scope.child(src.Attr)
+					loc, e := childScope.acquisition(uri)
+					if e != nil {
+						return e
+					}
+					if uri != loc || len(childScope.declared) > 0 {
+						if e := childScope.evidence(src); e != nil {
+							return e
+						}
+						preserve = true
+					}
+					if len(alternates) >= 64 || len(loc) > maxLocatorBytes || len(typ) > 128 || len(length) > 32 {
 						item.AlternateOverflow = true
 						continue
 					}
-					alternates = append(alternates, RSSEnclosure{URL: src.URI, Type: v.Type, Length: v.Length})
+					alternates = append(alternates, RSSEnclosure{URL: loc, Type: typ, Length: length})
+				}
+				if preserve {
+					metadata = append(metadata, el)
 				}
 				continue
 			case t.Name.Space == simpleChaptersNamespace && t.Name.Local == "chapters":
-				var v simpleChapterSource
-				if err := d.DecodeElement(&v, &t); err != nil {
+				v, err := decodeSimpleChapterSource(d, t, scope)
+				if err != nil {
 					return err
 				}
 				b, err := json.Marshal(v)
@@ -396,6 +498,12 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 						preserve = true
 					}
 				}
+				rawURL := v.URL
+				loc, e := scope.acquisition(rawURL)
+				if e != nil {
+					return e
+				}
+				v.URL = loc
 				if len(v.URL) > maxLocatorBytes || len(v.MIME) > 128 || len(v.Language) > 64 {
 					item.CompanionOverflow = true
 					item.CompanionOverflowUnknown = true
@@ -409,6 +517,12 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				for _, part := range el.Parts {
 					preserve = preserve || part.Element != nil || strings.TrimSpace(part.Text) != ""
 				}
+				if rawURL != v.URL || len(scope.declared) > 0 {
+					if e := scope.evidence(&el); e != nil {
+						return e
+					}
+					preserve = true
+				}
 				if preserve {
 					metadata = append(metadata, el)
 				}
@@ -416,9 +530,30 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 			case t.Name.Space == itunesNS && t.Name.Local == "duration":
 				dst = &item.ITunesDuration
 			case t.Name.Space == itunesNS && t.Name.Local == "image":
-				dst = &item.ITunesImage
+				raw := unqualifiedAttribute(t.Attr, "href")
+				loc, e := scope.acquisition(raw)
+				if e != nil {
+					return e
+				}
+				item.ITunesImage.Href = loc
+				if raw != loc || len(scope.declared) > 0 {
+					el, e := readPublisherElement(d, t, 1)
+					if e != nil {
+						return e
+					}
+					if e := scope.evidence(&el); e != nil {
+						return e
+					}
+					metadata = append(metadata, el)
+				} else if e = d.Skip(); e != nil {
+					return e
+				}
+				continue
 			case t.Name.Space == "" && t.Name.Local == "title":
-				dst = &item.Title
+				if e := decodeIdentityField(d, t, &item.Title, identityFields); e != nil {
+					return e
+				}
+				continue
 			case t.Name.Space == contentNS && t.Name.Local == "encoded":
 				if e := decodePublisherNote(d, &t, &item.ContentEncoded); e != nil {
 					return e
@@ -435,9 +570,15 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				}
 				continue
 			case t.Name.Space == "" && t.Name.Local == "guid":
-				dst = &item.GUID
+				if e := decodeIdentityField(d, t, &item.GUID, identityFields); e != nil {
+					return e
+				}
+				continue
 			case t.Name.Space == "" && t.Name.Local == "pubDate":
-				dst = &item.PubDate
+				if e := decodeIdentityField(d, t, &item.PubDate, identityFields); e != nil {
+					return e
+				}
+				continue
 			default:
 				el, e := readPublisherElement(d, t, 1)
 				if e != nil {
@@ -457,6 +598,17 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 			item.PublisherMetadata, e = publisherMetadataJSON(metadata)
 			if e != nil {
 				return e
+			}
+			if len(standard) > 1 {
+				item.Enclosure, _, e = equivalentStandardEnclosures(standard)
+				if e != nil {
+					return e
+				}
+				b, e := json.Marshal(standard)
+				if e != nil || len(b) > maxPrivateObservation {
+					return errXMLBounds
+				}
+				item.StandardEnclosuresJSON = string(b)
 			}
 			if len(alternates) > 0 {
 				b, e := json.Marshal(alternates)
@@ -504,23 +656,41 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 
 // ParseFeed parses RSS XML bytes into an RSSFeed.
 func ParseFeed(data []byte) (*RSSFeed, error) {
-	if len(data) > maxFeedSize {
-		return nil, errBodyLimit
-	}
-	data = sanitizeXML(data)
-	if err := validateXML(data, "rss", "item", maxFeedItems); err != nil {
+	return parseFeedEncoded(data, nil)
+}
+
+func parseFeedEncoded(data []byte, header http.Header) (*RSSFeed, error) {
+	return parseFeedScoped(data, header, "")
+}
+
+func parseFeedScoped(data []byte, header http.Header, effective string) (*RSSFeed, error) {
+	charset, headerXML, err := feedHTTPCharset(header)
+	if err != nil {
 		return nil, err
 	}
-	var feed RSSFeed
-	if err := boundedXMLDecoder(data).Decode(&feed); err != nil {
+	data, evidence, err := normalizeFeedXML(data, charset, headerXML)
+	if err != nil {
+		return nil, err
+	}
+	refs := &feedReferenceEvidence{documentBase: documentFeedBase(effective)}
+	if err := validateXMLWithReferences(data, "rss", "item", maxFeedItems, refs); err != nil {
+		return nil, err
+	}
+	feed := RSSFeed{documentURL: effective}
+	if err := xml.NewDecoder(bytes.NewReader(data)).Decode(&feed); err != nil {
 		if errors.Is(err, errAmbiguousEnclosure) {
 			return nil, errAmbiguousEnclosure
+		}
+		if errors.Is(err, errAmbiguousIdentity) {
+			return nil, errAmbiguousIdentity
 		}
 		return nil, errXMLBounds
 	}
 	if len(feed.Channel.ImageURL()) > maxLocatorBytes || len(feed.Channel.Link) > maxLocatorBytes {
 		return nil, errXMLBounds
 	}
+	feed.privateRefs = refs
+	feed.encoding = evidence
 	return &feed, nil
 }
 
@@ -542,6 +712,8 @@ func FetchFeedConditional(client HTTPClient, url string, prev FeedValidators) (*
 	if err != nil {
 		return nil, FeedValidators{}, errOutboundPolicy
 	}
+	// Keep the original coding declarations visible to the shared reader.
+	req.Header.Set("Accept-Encoding", "gzip, identity")
 	if prev.ETag != "" {
 		req.Header.Set("If-None-Match", prev.ETag)
 	}
@@ -579,25 +751,15 @@ func FetchFeedConditional(client HTTPClient, url string, prev FeedValidators) (*
 		return nil, FeedValidators{}, fmt.Errorf("fetch feed: status %d", resp.StatusCode)
 	}
 
-	var body = resp.Body
-	if resp.Header.Get("Content-Encoding") == "gzip" && !resp.Uncompressed {
-		gz, err := gzip.NewReader(resp.Body)
-		if err != nil {
-			return nil, FeedValidators{}, errBodyRead
-		}
-		defer gz.Close()
-		body = gz
-	} else if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" && !resp.Uncompressed {
-		return nil, FeedValidators{}, errBodyRead
-	}
-	data, err := readBounded(body, maxFeedSize)
+	data, err := readFeedBody(resp)
 	if err != nil {
 		return nil, FeedValidators{}, err
 	}
-	if err := resp.Body.Close(); err != nil {
-		return nil, FeedValidators{}, errBodyRead
+	effective := url
+	if resp.Request != nil && resp.Request.URL != nil {
+		effective = resp.Request.URL.String()
 	}
-	feed, err := ParseFeed(data)
+	feed, err := parseFeedScoped(data, resp.Header, effective)
 	if err != nil {
 		return nil, FeedValidators{}, fmt.Errorf("parse feed: %w", err)
 	}
@@ -644,6 +806,9 @@ func publicationZone(zone string) string {
 	case "PDT":
 		return "-0700"
 	}
+	if len(zone) == 6 && zone[3] == ':' {
+		zone = zone[:3] + zone[4:]
+	}
 	if len(zone) != 5 || zone[0] != '+' && zone[0] != '-' {
 		return ""
 	}
@@ -658,24 +823,55 @@ func publicationZone(zone string) string {
 	return zone
 }
 
+// Keep the admitted forms explicit. time.Parse alone accepts surplus fractional
+// digits (truncating them) and does not check the declared weekday.
+var publicationISO = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]{1,9})?)(Z|[+-][0-9]{2}:?[0-9]{2})?$`)
+var publicationClock = regexp.MustCompile(`^[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,9})?)?$`)
+var publicationDay = regexp.MustCompile(`^[0-9]{1,2}$`)
+var publicationYear = regexp.MustCompile(`^(?:[0-9]{2}|[0-9]{4})$`)
+
+func publicationMonth(raw string) string {
+	for m := time.January; m <= time.December; m++ {
+		name := m.String()
+		if strings.EqualFold(raw, name) || strings.EqualFold(raw, name[:3]) {
+			return name[:3]
+		}
+	}
+	if strings.EqualFold(raw, "Sept") {
+		return "Sep"
+	}
+	return ""
+}
+
+func publicationWeekday(raw string, t time.Time) bool {
+	name := t.Weekday().String()
+	return strings.EqualFold(raw, name+",") || strings.EqualFold(raw, name[:3]+",")
+}
+
 // ParsePubDate preserves an unambiguous publisher instant. Keep the existing
-// explicit UTC convention for the legacy ISO-like layout without a zone;
-// malformed or unknown RFC-style zones instead remain undated.
+// explicit UTC convention only for the legacy space-separated ISO-like
+// layout; other missing or unknown zones remain undated.
 func ParsePubDate(s string) time.Time {
 	s = strings.TrimSpace(s)
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		if !strings.HasSuffix(s, "Z") {
-			if len(s) < 6 || s[len(s)-3] != ':' || publicationZone(s[len(s)-6:len(s)-3]+s[len(s)-2:]) == "" {
+	if m := publicationISO.FindStringSubmatch(s); m != nil {
+		zone := m[3]
+		if zone == "" {
+			if s[10] != ' ' {
 				return time.Time{}
 			}
+			zone = "Z"
 		}
-		if t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
+		if zone != "Z" {
+			zone = publicationZone(zone)
+			if zone == "" {
+				return time.Time{}
+			}
+			zone = zone[:3] + ":" + zone[3:]
+		}
+		if t, err := time.Parse(time.RFC3339, m[1]+"T"+m[2]+zone); err == nil && t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
 			return t.UTC()
 		}
 		return time.Time{}
-	}
-	if t, err := time.Parse("2006-01-02 15:04:05", s); err == nil {
-		return t.UTC()
 	}
 	// The previously accepted explicit UTC comment is redundant, not a zone
 	// authority. RFC-style dates may omit the weekday or seconds.
@@ -683,43 +879,55 @@ func ParsePubDate(s string) time.Time {
 		s = strings.TrimSuffix(s, " (UTC)")
 	}
 	parts := strings.Fields(s)
-	if len(parts) != 5 && len(parts) != 6 {
+	weekday := ""
+	if len(parts) == 6 {
+		weekday, parts = parts[0], parts[1:]
+	}
+	if len(parts) != 5 || !publicationDay.MatchString(parts[0]) || !publicationYear.MatchString(parts[2]) || !publicationClock.MatchString(parts[3]) {
 		return time.Time{}
 	}
-	zone := publicationZone(parts[len(parts)-1])
-	if zone == "" {
+	parts[1] = publicationMonth(parts[1])
+	parts[4] = publicationZone(parts[4])
+	if parts[1] == "" || parts[4] == "" {
 		return time.Time{}
 	}
-	parts[len(parts)-1] = zone
 	// RFC 5322 obsolete two-digit years use 1950–2049, not Go's pivot.
-	i := len(parts) - 3
-	if len(parts[i]) == 2 && parts[i][0] >= '0' && parts[i][0] <= '9' && parts[i][1] >= '0' && parts[i][1] <= '9' {
-		if parts[i] >= "50" {
-			parts[i] = "19" + parts[i]
+	if len(parts[2]) == 2 {
+		if parts[2] >= "50" {
+			parts[2] = "19" + parts[2]
 		} else {
-			parts[i] = "20" + parts[i]
+			parts[2] = "20" + parts[2]
 		}
 	}
-	prefix := ""
-	if len(parts) == 6 {
-		prefix = "Mon, "
-	}
 	for _, layout := range []string{"2 Jan 2006 15:04:05 -0700", "2 Jan 2006 15:04 -0700"} {
-		if t, err := time.Parse(prefix+layout, strings.Join(parts, " ")); err == nil && t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
+		if t, err := time.Parse(layout, strings.Join(parts, " ")); err == nil && t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
+			if weekday != "" && !publicationWeekday(weekday, t) {
+				return time.Time{}
+			}
 			return t.UTC()
 		}
 	}
 	return time.Time{}
 }
 
+// RSS enclosure lengths are advisory. Preserve the raw declaration in the
+// accepted item and distinguish malformed evidence from an absent or valid
+// zero declaration, so a malformed refresh cannot erase a positive witness.
+func advisoryEnclosureLength(raw string) (int64, bool) {
+	if raw == "" {
+		return 0, true
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
 func observe(item RSSItem) (EpisodeEntry, error) {
-	length := int64(0)
-	if item.Enclosure.Length != "" {
-		n, err := strconv.ParseInt(item.Enclosure.Length, 10, 64)
-		if err != nil || n < 0 {
-			return EpisodeEntry{}, errXMLBounds
-		}
-		length = n
+	length, _, e := itemAdvisoryLength(item)
+	if e != nil {
+		return EpisodeEntry{}, e
 	}
 	guid, kind := item.GUID, "guid"
 	if guid == "" {

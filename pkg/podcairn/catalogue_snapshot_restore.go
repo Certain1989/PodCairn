@@ -60,7 +60,7 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 				rows.Close()
 				return e
 			}
-			if !validRootBinding(id) || !safeComponent(folder) {
+			if !validRootBinding(id) || !validPodcastFolder(folder) {
 				rows.Close()
 				return errSnapshotMediaMismatch
 			}
@@ -99,7 +99,7 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 				rows.Close()
 				return e
 			}
-			if !safeComponent(name) || !safeComponent(folder) || !validRootBinding(id) {
+			if !visibleComponent(name) || !validPodcastFolder(folder) || !validRootBinding(id) {
 				rows.Close()
 				return errSnapshotMediaMismatch
 			}
@@ -127,7 +127,7 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 				rows.Close()
 				return e
 			}
-			if !safeComponent(folder) || name != coverFilename || reason != "sidecar" {
+			if !validPodcastFolder(folder) || name != coverFilename || reason != "sidecar" {
 				rows.Close()
 				return errSnapshotMediaMismatch
 			}
@@ -201,7 +201,10 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 }
 
 func snapshotRestoreVacant(d *os.File) bool {
-	for _, name := range []string{catalogueName, catalogueName + "-journal", catalogueName + "-wal", catalogueName + "-shm", restoreMarker} {
+	if restorePending(d) {
+		return false
+	}
+	for _, name := range []string{catalogueName, catalogueName + "-journal", catalogueName + "-wal", catalogueName + "-shm"} {
 		if pathExistsAt(d, name) {
 			return false
 		}
@@ -228,7 +231,7 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	if !snapshotRestoreVacant(r.config) {
 		return errOccupied
 	}
-	if e = r.openPrivateDirs(); e != nil {
+	if e = r.openPrivateDirs(ctx); e != nil {
 		return e
 	}
 	r.id, e = readArchiveID(r.private)

@@ -5,7 +5,7 @@ The source currently identifies itself as 1.1.0; final release identity is
 not established by this notes file.
 
 See the [prepared development notes](v1.1.0.md) for the consolidated changes
-since v1.0.0. The current baseline is schema 21, with explicit initialization,
+since v1.0.0. The current baseline is schema 22, with explicit initialization,
 no pre-baseline format conversion, independently versioned portable backups
 and forward-transition machinery for future supported schemas. External
 companion originals are file-backed; inline publisher material remains
