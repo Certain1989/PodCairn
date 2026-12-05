@@ -42,6 +42,9 @@ type backupManifest struct {
 }
 
 func privateOutput(dir *os.File, name string, write func(io.Writer) error) error {
+	if !visibleComponent(name) {
+		return errUnsafePath
+	}
 	f, e := openRegularAt(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
 	if e != nil {
 		return e
