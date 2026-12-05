@@ -213,10 +213,10 @@ try {
     await evaluate(`document.querySelector('input[name=name]').value='Synthetic OIDC browser'; document.querySelector('input[name=action][value=create]').form.requestSubmit(); true`);
     await waitFor(`document.body.innerText.includes('Synthetic OIDC browser')`, 'OIDC authorized native form');
     await settle();
-    await evaluate(`document.querySelector('#theme-preference').value='dark'; document.querySelector('form[action="/theme"]').requestSubmit(); true`);
+    await evaluate(`document.getElementById('management-tools').open=true; document.querySelector('#theme-preference').value='dark'; document.querySelector('form[action="/theme"]').requestSubmit(); true`);
     await waitFor(`location.pathname==='/labels' && document.documentElement.dataset.theme==='dark' && document.readyState==='complete'`, 'OIDC theme selection');
     await settle();
-    await evaluate(`document.querySelector('form[action="/auth/oidc/logout"]').requestSubmit(); true`);
+    await evaluate(`document.getElementById('management-tools').open=true; document.querySelector('form[action="/auth/oidc/logout"]').requestSubmit(); true`);
     await waitFor(`location.pathname==='/auth/oidc/sign-in' && document.documentElement.dataset.theme==='dark' && !!document.querySelector('a[href="/auth/oidc/login"]')`, 'OIDC signed out with theme retained');
     await navigate('/', 'PodCairn');
     console.log('Real browser: cross-site OIDC sign-in, native authenticated form, responsive login, and logout passed.');
@@ -224,6 +224,7 @@ try {
   await navigate('/', 'Podcasts');
   const family = await evaluate('getComputedStyle(document.body).fontFamily');
   assert(!family.toLowerCase().includes('times new roman'), 'landing styles absent');
+  assert(await evaluate(`(() => {const ctx=document.createElement('canvas').getContext('2d');ctx.font='16px '+getComputedStyle(document.body).fontFamily;return ctx.measureText('WWWWWW').width > ctx.measureText('iiiiii').width*1.5;})()`), 'body font must be proportional');
   async function typography(label) {
     const result = await evaluate(`(() => {const controls=[...document.querySelectorAll('button,input:not([type=hidden]),textarea,select')]; const file=document.querySelector('input[type=file]'); const overflow=document.documentElement.scrollWidth>innerWidth+1; const innerOverflow=[]; const textOverflow=[]; if(overflow){ for(const e of document.querySelectorAll('body *')) {if(e.clientWidth>0 && e.scrollWidth>e.clientWidth+1 && innerOverflow.length<12) innerOverflow.push([e.tagName,e.clientWidth,e.scrollWidth,getComputedStyle(e).overflowX]);} const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT); const range=document.createRange(); for(let n; (n=walker.nextNode())&&textOverflow.length<12;){if(!n.parentElement || ['STYLE','SCRIPT'].includes(n.parentElement.tagName))continue; range.selectNodeContents(n); for(const r of range.getClientRects()){if(r.width>0 && (r.right>innerWidth+1 || r.left< -1)){textOverflow.push([n.parentElement.tagName,Math.round(r.left),Math.round(r.right)]);break;}}}} return {font:getComputedStyle(document.body).fontFamily,controls:controls.filter(e=>e.getClientRects().length).map(e=>getComputedStyle(e).fontFamily),exportFont:getComputedStyle(document.querySelector('form[action="/opml/export"] button')).fontFamily,fileFont:file?getComputedStyle(file,'::file-selector-button').fontFamily:null,overflow,innerOverflow,textOverflow,viewport:[innerWidth,document.documentElement.scrollWidth],offenders:[...document.querySelectorAll("body *")].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&(r.right>innerWidth+1||r.left< -1)}).slice(0,12).map(e=>{const r=e.getBoundingClientRect();return [e.tagName,Math.round(r.left),Math.round(r.right)]}),icon:document.querySelector('link[rel=icon]')?.getAttribute('href')}})()`);
     assert.equal(result.font, family, `${label}: inconsistent document font`);
@@ -232,6 +233,9 @@ try {
     if (result.fileFont) assert.equal(result.fileFont, family, `${label}: file selector font differs`);
     assert.equal(result.icon, '/static/favicon.svg');
     assert(!result.overflow, `${label}: horizontal overflow ${JSON.stringify({viewport:result.viewport,offenders:result.offenders,innerOverflow:result.innerOverflow,textOverflow:result.textOverflow})}`);
+    // A native disclosure separates deliberate sensitive export from routine navigation.
+    assert(await evaluate(`(() => {const tools=document.getElementById('management-tools');return !tools.open && !tools.querySelector('form[action="/opml/export"] button').getClientRects().length;})()`), `${label}: sensitive export must not occupy the default header`);
+    await evaluate(`document.querySelector('#management-tools summary').click(); true`);
     assert(await evaluate(`(() => {
       const button = document.querySelector('form[action="/opml/export"] button');
       const warning = document.getElementById(button.getAttribute('aria-describedby'));
@@ -241,6 +245,8 @@ try {
         getComputedStyle(warning).visibility === 'visible' && box.width > 0 && box.height > 0 &&
         box.left >= 0 && box.right <= innerWidth && warning.scrollWidth <= warning.clientWidth + 1;
     })()`), `${label}: sensitive export warning must remain visible and within the viewport`);
+    assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), `${label}: open tools overflow`);
+    await evaluate(`document.querySelector('#management-tools summary').click(); true`);
     await capture(label);
   }
   if (mode === 'theme') {
@@ -248,7 +254,7 @@ try {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     const choose = async (choice, path) => {
       await settle();
-      await evaluate(`document.querySelector('#theme-preference').value=${JSON.stringify(choice)}; document.querySelector('form[action="/theme"]').requestSubmit(); true`);
+      await evaluate(`document.getElementById('management-tools').open=true; document.querySelector('#theme-preference').value=${JSON.stringify(choice)}; document.querySelector('form[action="/theme"]').requestSubmit(); true`);
       await waitFor(`document.readyState==='complete' && document.documentElement.dataset.theme===${JSON.stringify(choice)} && location.pathname+location.search===${JSON.stringify(path)}`, `theme ${choice}`);
     };
     const background = () => evaluate('getComputedStyle(document.body).backgroundColor');
@@ -532,7 +538,7 @@ try {
   await waitFor(`location.pathname === '/opml/import' && document.readyState === 'complete' && document.body.innerText.includes('Jobs accepted')`, 'OPML import acceptance');
   await typography('accepted OPML');
   await settle();
-  await evaluate(`document.querySelector('form[action="/opml/export"]').requestSubmit(); true`);
+  await evaluate(`document.querySelector('#management-tools summary').click(); document.querySelector('form[action="/opml/export"] button').click(); true`);
   let exported = '';
   for (let i = 0; i < 80; i++) {
     try { exported = await readFile(join(downloads, 'podcairn-subscriptions.opml'), 'utf8'); if (exported.includes('</opml>')) break; } catch (err) { if (err.code !== 'ENOENT') throw err; }

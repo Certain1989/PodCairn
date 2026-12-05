@@ -85,7 +85,12 @@ func loadTemplates(oidcMode ...bool) map[string]*template.Template {
 
 	for _, page := range pages {
 		nav := map[string]string{"home.html": "podcasts", "podcast.html": "podcasts", "repair.html": "podcasts", "requalify.html": "podcasts", "filter_preview.html": "podcasts", "episode.html": "explorer", "explorer.html": "explorer", "problems.html": "problems", "problem_detail.html": "problems", "activity.html": "activity", "storage.html": "storage", "backup.html": "storage", "bulk.html": "bulk", "labels.html": "labels", "add.html": "add", "distribution.html": "distribution"}[page]
-		t := template.New("").Funcs(templateFuncs).Funcs(template.FuncMap{"pageStyles": func() template.CSS { return css }, "oidcEnabled": func() bool { return oidcEnabled }, "activeNav": func() string { return nav }})
+		measure := "workspace"
+		switch page {
+		case "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "backup.html", "labels.html":
+			measure = "reading"
+		}
+		t := template.New("").Funcs(templateFuncs).Funcs(template.FuncMap{"pageStyles": func() template.CSS { return css }, "oidcEnabled": func() bool { return oidcEnabled }, "activeNav": func() string { return nav }, "pageMeasure": func() string { return measure }})
 		t = template.Must(t.ParseFS(templateFiles, "templates/layout.html", "templates/integrity.html", "templates/"+page))
 		templates[page] = t
 	}

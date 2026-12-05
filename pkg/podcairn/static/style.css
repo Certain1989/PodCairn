@@ -1,4 +1,30 @@
-/* podcairn — app-specific overrides */
+/* PodCairn — shared administration layout on local Oat. */
+:root {
+  --font-sans: Arial, "Liberation Sans", "DejaVu Sans", system-ui, sans-serif;
+  --font-mono: ui-monospace, Consolas, monospace;
+  --container-max: 84rem;
+  --container-pad: clamp(.85rem, 2.5vw, 2rem);
+  --text-1: clamp(1.65rem, 1.4rem + .65vw, 2.1rem);
+  --text-2: clamp(1.25rem, 1.15rem + .35vw, 1.55rem);
+  --text-3: 1.125rem;
+  --leading-normal: 1.5;
+}
+body { font-family: var(--font-sans); font-size: 1rem; }
+.app-main { padding-block-start: clamp(1rem, 2.5vw, 1.75rem); min-width: 0; overflow-wrap: anywhere; }
+.app-main.reading { max-width: 56rem; }
+.app-main h1 { margin-block: 0 .85rem; letter-spacing: -.025em; }
+.app-main h2 { margin-block: 1.4rem .65rem; letter-spacing: -.015em; }
+.app-main h3 { margin-block: 1rem .5rem; }
+.app-main > p, .app-main > section > p { max-width: 78ch; }
+.app-main :is(code, pre) { overflow-wrap: anywhere; }
+.app-main code { white-space: normal; }
+.app-main :is(fieldset, select, input, textarea) { min-width: 0; max-width: 100%; }
+.app-main :is(button, .action-link) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.app-main .card { min-width: 0; border-radius: .55rem; box-shadow: none; }
+.app-main :is(th, .archive-counts strong, .status-list dd) { font-variant-numeric: tabular-nums; }
+.app-main small, .form-hint { color: var(--muted-foreground); }
+.skip-link { position: absolute; inset-block-start: .5rem; inset-inline-start: .5rem; padding: .6rem 1rem; background: var(--card); z-index: 10; transform: translateY(-200%); }
+.skip-link:focus { transform: none; }
 
 .app-version { color: var(--muted-foreground); padding-block: 2rem 1rem; text-align: center; }
 
@@ -69,7 +95,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .add-panel button { align-self: flex-start; }
 .add-panel input[type=file] { max-width: 100%; }
 .feed-url { box-sizing: border-box; width: 100%; min-height: 7rem; font: inherit; line-height: 1.5; resize: vertical; overflow-wrap: anywhere; }
-.form-hint { font-size: .95rem; margin: 0; color: var(--text-light, currentColor); overflow-wrap: anywhere; }
+.form-hint { font-size: .95rem; margin: 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
 
 /* Buttons and navigational anchors share geometry; retain native semantics. */
 .archive-actions button, .archive-actions .action-link {
@@ -112,7 +138,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .subscription-panel details { margin-top: 1rem; }
 
 /* RSS and episode confirmation pages use the same local card and action styles. */
-.management-page { min-width: 0; max-width: 58rem; margin-inline: auto; overflow-wrap: anywhere; }
+.management-page { min-width: 0; overflow-wrap: anywhere; }
 .management-page h1, .management-page h2, .management-page h3 { overflow-wrap: anywhere; }
 .management-panels { display: grid; gap: 1rem; }
 .management-panel { min-width: 0; padding: clamp(.85rem, 2vw, 1.5rem); margin-block: 0 1rem; }
@@ -177,28 +203,33 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 :root[data-theme=light] { color-scheme: light; }
 :root[data-theme=dark] { color-scheme: dark; }
+/* The header keeps routine navigation visible; deliberate tools use a native,
+   in-flow disclosure, usable with keyboard and without JavaScript. */
 .app-header { background: var(--card); border-bottom: 1px solid var(--border); }
-.app-header-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .8rem 1rem; }
-.brand { display: inline-flex; gap: .65rem; align-items: center; font-weight: 700; color: var(--foreground); font-size: 1.3rem; text-decoration: none; letter-spacing: -.025em; }
+.app-header-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; padding-block: .6rem .25rem; }
+.brand { display: inline-flex; gap: .55rem; align-items: center; font-weight: 700; color: var(--foreground); font-size: 1.25rem; text-decoration: none; letter-spacing: -.025em; }
 .brand img { flex: 0 0 32px; }
-.header-tools { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; min-width: 0; max-width: 100%; }
-.header-tools form { margin: 0; min-width: 0; max-width: 100%; }
-.header-tools button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-/* Keep the sensitive export warning in normal flow, not an overflowing tooltip. */
-.export-form { display: grid; gap: .25rem; }
-.export-form small { max-width: 18rem; color: var(--muted-foreground); overflow-wrap: anywhere; }
-.theme-form { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.header-tools { min-width: 0; max-width: 100%; margin: 0; border: 0; overflow: visible; }
+.header-tools summary { padding: .45rem .65rem; border: 1px solid var(--input); border-radius: .35rem; font-size: .9rem; min-height: 2.5rem; }
+.header-tools[open] { flex: 1 1 100%; }
+.header-tools[open] summary { border-bottom: 1px solid var(--input); }
+.header-tools-panel { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; padding: .8rem; margin: .5rem 0 0; background: var(--background); border: 1px solid var(--border); border-radius: .4rem; }
+.header-tools-panel form { margin: 0; min-width: 0; max-width: 100%; }
+.header-tools-panel button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.export-form { display: grid; gap: .4rem; flex: 1 1 100%; border-top: 1px solid var(--border); padding-top: .75rem; justify-items: start; }
+.export-form p { margin: 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.theme-form { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .theme-form select { width: auto; margin: 0; }
-nav[data-topnav] { position: static; box-shadow: none; border: 0; background: var(--card); gap: .3rem; padding: 0 .75rem .45rem; }
-nav[data-topnav] a { color: var(--foreground); border-radius: .35rem; padding: .45rem .65rem; }
+nav[data-topnav] { position: static; box-shadow: none; border: 0; background: var(--card); gap: .2rem; padding: .2rem var(--container-pad) .55rem; }
+nav[data-topnav] a { color: var(--foreground); border-radius: .35rem; padding: .48rem .7rem; font-size: .95rem; line-height: 1.35; }
 nav[data-topnav] a[aria-current=page] { background: var(--accent); color: var(--primary); font-weight: 650; box-shadow: inset 0 -2px var(--primary); }
 nav[data-topnav] a:hover { background: var(--muted); }
 :where(button,input,select,textarea,a,summary):focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 @media (max-width: 480px) {
- .header-tools { width: 100%; }
- .header-tools > form { flex: 1 1 auto; }
- .header-tools > form:not(.theme-form) button { width: 100%; }
- nav[data-topnav] a { padding: .45rem .55rem; }
+  .app-header-row { gap: .35rem; }
+  .brand { font-size: 1.15rem; }
+  .header-tools summary { font-size: .85rem; padding: .4rem .5rem; }
+  nav[data-topnav] a { padding: .5rem .48rem; font-size: .9rem; }
 }
 /* Keep the inherited Oat hover/badge geometry, but use accessible colors
    in both schemes. Opaque badge fills also avoid dependence on the parent. */

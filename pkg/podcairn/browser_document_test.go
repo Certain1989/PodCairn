@@ -56,6 +56,16 @@ func TestManagementBrowserDocuments(t *testing.T) {
 			t.Fatal("document lacks shared embedded styles")
 		}
 	}
+	for _, doc := range []string{home.Body.String(), add.Body.String()} {
+		for _, required := range []string{`<details class="header-tools" id="management-tools">`, `<summary>Tools &amp; preferences</summary>`, `method="POST" action="/opml/export"`, `aria-describedby="opml-export-warning"`, `Contains private subscription URLs`, `href="/backup"`, `href="#main-content"`} {
+			if !strings.Contains(doc, required) {
+				t.Fatalf("management navigation missing %s", required)
+			}
+		}
+	}
+	if !strings.Contains(home.Body.String(), `class="container app-main workspace"`) || !strings.Contains(add.Body.String(), `class="container app-main reading"`) {
+		t.Fatal("document measure does not match page purpose")
+	}
 	if home.Header().Get("Referrer-Policy") != "same-origin" || add.Header().Get("Referrer-Policy") != "same-origin" || add.Code != 200 || len(add.Result().Cookies()) != 0 || !strings.Contains(add.Body.String(), `<textarea class="feed-url"`) {
 		t.Fatal("add page policy/session/layout")
 	}

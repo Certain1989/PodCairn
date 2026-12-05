@@ -11,16 +11,21 @@
   <script src="/static/management.js" defer></script>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <header class="app-header">
-    <div class="app-header-row">
+    <div class="container app-header-row">
       <a href="/" class="brand"><img src="/static/favicon.svg" width="32" height="32" alt="">PodCairn</a>
-      <div class="header-tools">
-        <form class="theme-form" method="POST" action="/theme"><input type="hidden" name="csrf" value="{{.Data.CSRF}}"><label for="theme-preference">Theme</label><select id="theme-preference" name="theme"><option value="system"{{if eq .Theme "system"}} selected{{end}}>System</option><option value="light"{{if eq .Theme "light"}} selected{{end}}>Light</option><option value="dark"{{if eq .Theme "dark"}} selected{{end}}>Dark</option></select><button type="submit" data-variant="secondary">Apply</button></form>
-        <form class="export-form" method="POST" action="/opml/export"><input type="hidden" name="csrf" value="{{.Data.CSRF}}"><button type="submit" data-variant="secondary" aria-describedby="opml-export-warning">Export sensitive OPML</button><small id="opml-export-warning">Contains private subscription URLs; store securely.</small></form>
-        {{if oidcEnabled}}<form method="POST" action="/auth/oidc/logout"><input type="hidden" name="csrf" value="{{.Data.CSRF}}"><button type="submit" data-variant="secondary">Sign out</button></form>{{end}}
-      </div>
+      <details class="header-tools" id="management-tools">
+        <summary>Tools &amp; preferences</summary>
+        <div class="header-tools-panel">
+          <form class="theme-form" method="POST" action="/theme"><input type="hidden" name="csrf" value="{{.Data.CSRF}}"><label for="theme-preference">Theme</label><select id="theme-preference" name="theme"><option value="system"{{if eq .Theme "system"}} selected{{end}}>System</option><option value="light"{{if eq .Theme "light"}} selected{{end}}>Light</option><option value="dark"{{if eq .Theme "dark"}} selected{{end}}>Dark</option></select><button type="submit" data-variant="secondary">Apply</button></form>
+          <a href="/backup">Catalogue backups</a>
+          {{if oidcEnabled}}<form method="POST" action="/auth/oidc/logout"><input type="hidden" name="csrf" value="{{.Data.CSRF}}"><button type="submit" data-variant="secondary">Sign out</button></form>{{end}}
+          <form class="export-form" method="POST" action="/opml/export"><input type="hidden" name="csrf" value="{{.Data.CSRF}}"><p id="opml-export-warning">Contains private subscription URLs; store securely.</p><button type="submit" data-variant="secondary" aria-describedby="opml-export-warning">Export sensitive OPML</button></form>
+        </div>
+      </details>
     </div>
-    <nav data-topnav aria-label="Management">
+    <nav class="container" data-topnav aria-label="Management">
       <a href="/"{{if eq activeNav "podcasts"}} aria-current="page"{{end}}>Podcasts</a>
       <a href="/explorer"{{if eq activeNav "explorer"}} aria-current="page"{{end}}>Explorer</a>
       <a href="/problems"{{if eq activeNav "problems"}} aria-current="page"{{end}}>Problems</a>
@@ -32,7 +37,7 @@
       <a href="/distribution"{{if eq activeNav "distribution"}} aria-current="page"{{end}}>Private RSS</a>
     </nav>
   </header>
-  <main class="container mt-6">
+  <main id="main-content" class="container app-main {{pageMeasure}}">
     <div id="management-feedback" aria-live="polite" aria-atomic="false"></div>
     {{block "content" .Data}}{{end}}
   </main>

@@ -22,8 +22,8 @@ A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store 
 
 ## Management appearance and feedback
 
-Use the **Theme** control in the management header to select System, Light or
-Dark and apply the preference. System follows the browser's OS color scheme.
+Open **Tools & preferences** in the management header and use **Theme** to
+select System, Light or Dark and apply the preference. System follows the browser's OS color scheme.
 The preference is a validated, browser-local HTTPS cookie, not archive or
 account data; it is retained across navigation and sign-out. The form works
 without JavaScript. Theme changes return to a validated local document; a
@@ -1452,8 +1452,9 @@ MIT
 
 Pause is reversible. Unsubscribe stops acquisition, retains all media and
 metadata, and moves the subscription to **Unsubscribed archives**. Resubscribe
-explicitly restores it. OPML export contains current subscriptions (including
-paused ones); a full catalogue backup retains unsubscribed archives. Do not
+explicitly restores it. **Export sensitive OPML** under **Tools & preferences**
+exports private subscription URLs; store the file securely. OPML export contains
+current subscriptions (including paused ones); a full catalogue backup retains unsubscribed archives. Do not
 downgrade to an earlier writer that cannot recognize retirement.
 
 An explicitly confirmed, retired empty subscription can be removed from the
