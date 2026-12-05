@@ -186,10 +186,22 @@ try {
   async function capture(label) {
     if (!captureDir) return;
     await waitFor(`location.origin===${JSON.stringify(origin)} && document.readyState==='complete' && [...document.images].every(img=>img.complete)`, 'private fixture capture ready');
+    // Capture the named interaction, not merely the top of a long document.
+    // These are synthetic fixture selectors; preserve the operator's viewport.
+    const target = label.startsWith('Deletion confirmation before approval') ? '#delete-confirmation summary' :
+      label.startsWith('Episode inspection and associated material') ? '#associated-material h2' :
+      label === 'directory results mobile' ? '#directory-results' :
+      label === 'directory preview mobile' ? '#directory-preview h3' : null;
+    const scroll = target ? await evaluate(`({x:scrollX,y:scrollY})`) : null;
+    if (target) {
+      assert(await evaluate(`(() => {const e=document.querySelector(${JSON.stringify(target)});if(!e)return false;e.scrollIntoView({block:'start'});return true;})()`), `${label}: capture target absent`);
+      await waitFor(`(() => {const r=document.querySelector(${JSON.stringify(target)}).getBoundingClientRect();return r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1;})()`, `${label}: capture target visible`);
+    }
     const view = await evaluate(`({theme:document.documentElement.dataset.theme||'system',scheme:matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light',width:innerWidth,height:innerHeight})`);
     const name=String(++captureIndex).padStart(3,'0')+'.png';
     const screenshot=await page('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
     await writeFile(join(captureDir,name),Buffer.from(screenshot.data,'base64'),{flag:'wx',mode:0o600});
+    if (scroll) await evaluate(`scrollTo(${scroll.x},${scroll.y}); true`);
     captions.push({file:name,caption:label,...view});
     await writeFile(join(captureDir,'captions.json'),JSON.stringify(captions,null,2)+'\n',{mode:0o600});
   }
@@ -257,6 +269,14 @@ try {
       await evaluate(`document.getElementById('management-tools').open=true; document.querySelector('#theme-preference').value=${JSON.stringify(choice)}; document.querySelector('form[action="/theme"]').requestSubmit(); true`);
       await waitFor(`document.readyState==='complete' && document.documentElement.dataset.theme===${JSON.stringify(choice)} && location.pathname+location.search===${JSON.stringify(path)}`, `theme ${choice}`);
     };
+    // Native details must remain keyboard-operable when scripts are disabled.
+    await evaluate(`document.querySelector('#management-tools summary').focus(); true`);
+    const enter = {key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13};
+    for (const open of [true,false]) {
+      await page('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r',unmodifiedText:'\r'});
+      await page('Input.dispatchKeyEvent',{type:'keyUp',...enter});
+      await waitFor(`document.getElementById('management-tools').open===${open}`, 'native tools disclosure');
+    }
     const background = () => evaluate('getComputedStyle(document.body).backgroundColor');
     const storage = '/storage?sort=audio';
     await navigate(storage, 'Archive storage');
@@ -285,6 +305,8 @@ try {
         return c[0]*0.2126+c[1]*0.7152+c[2]*0.0722;
       };
       for(const [fg,bg,a,b] of pairs){const x=luminance(a),y=luminance(b);assert((Math.max(x,y)+0.05)/(Math.min(x,y)+0.05)>=4.5,`contrast: ${fg} on ${bg}`);}
+      const boundaries = await evaluate(`(() => {const e=document.createElement('span');document.body.append(e);const result=[];for(const [fg,bg] of [['input','card'],['input','background'],['ring','card'],['ring','background']]){e.style.color='var(--'+fg+')';e.style.backgroundColor='var(--'+bg+')';const style=getComputedStyle(e);result.push([fg,bg,style.color,style.backgroundColor]);}e.remove();return result;})()`);
+      for(const [fg,bg,a,b] of boundaries){const x=luminance(a),y=luminance(b);assert((Math.max(x,y)+0.05)/(Math.min(x,y)+0.05)>=3,`control boundary contrast: ${fg} on ${bg}`);}
     };
     const home = '/?label='+provider;
     await navigate(home,'Podcasts');
@@ -639,7 +661,10 @@ try {
   await evaluate(`document.querySelector('form[action$="/filters/apply"]').requestSubmit(); true`);
   await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('#filters')!==null`, 'native filter preview apply');
   // Explorer and inspection use ordinary GET navigation and server-rendered results.
+  await navigate('/explorer?phase=pending', 'Archive explorer');
+  assert(await evaluate(`document.getElementById('explorer-advanced').open && document.querySelector('select[name=phase]').value==='pending'`), 'applied advanced filter must be visible');
   await navigate('/explorer', 'Archive explorer');
+  assert(await evaluate(`!document.getElementById('explorer-advanced').open`), 'unused advanced filters should remain compact');
   await evaluate(`document.querySelector('input[name=q]').value='Synthetic episode'; document.querySelector('form[action="/explorer"]').requestSubmit(); true`);
   await waitFor(`location.pathname==='/explorer' && location.search.includes('q=') && !!document.querySelector('a[href^="${detail}/episode/${episode}"]')`, 'explorer search results');
   await evaluate(`document.querySelector('a[href^="${detail}/episode/${episode}"]').click(); true`);

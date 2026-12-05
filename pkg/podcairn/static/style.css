@@ -75,7 +75,7 @@ a.card-link:hover h3 { text-decoration: underline; text-underline-offset: .15em;
 .archive-secondary .archive-actions { margin: .65rem; }
 .lifecycle-actions { border-top: 1px solid var(--border); padding-top: .65rem; }
 .archive-actions .action-link.danger-link { color: var(--danger); background: transparent; border-color: var(--danger); }
-.archive-actions a:focus-visible, .archive-actions button:focus-visible, a.card-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.archive-actions a:focus-visible, .archive-actions button:focus-visible, a.card-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 .observation-note, .result-summary { color: var(--muted-foreground); }
 .result-summary strong { color: var(--foreground); }
 .empty-state { padding: .85rem 1rem; border: 1px dashed var(--border); border-radius: .4rem; color: var(--muted-foreground); }
@@ -107,7 +107,7 @@ nav[data-topnav] { flex-wrap: wrap; }
 .episode-table :is(th,td) { vertical-align: top; padding: .65rem .65rem; font-variant-numeric: tabular-nums; }
 .episode-table thead th { background: var(--muted); color: var(--foreground); font-weight: 600; }
 .episode-table tbody tr:has([aria-current=page]) { background: var(--accent); }
-.episode-table:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.episode-table:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 label > input[type=checkbox] { flex-shrink: 0; }
 
 /* All management controls use the same readable application typography. */
@@ -117,7 +117,7 @@ button, input, select, textarea {
 }
 input::file-selector-button { font-family: inherit; font-size: inherit; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
-  outline: 2px solid currentColor;
+  outline: 2px solid var(--ring);
   outline-offset: 3px;
 }
 .add-panels { display: grid; gap: 1rem; }
@@ -142,7 +142,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: .55rem .9rem;
   font: inherit;
   line-height: 1.25;
-  border: 1px solid var(--border);
+  border: 1px solid var(--input);
   border-radius: .35rem;
   background: var(--secondary);
   color: var(--secondary-foreground, currentColor);
@@ -269,6 +269,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .header-tools { min-width: 0; max-width: 100%; margin: 0; border: 0; overflow: visible; }
 .header-tools summary { padding: .45rem .65rem; border: 1px solid var(--input); border-radius: .35rem; font-size: .9rem; min-height: 2.5rem; }
 .header-tools[open] { flex: 1 1 100%; }
+.header-tools:not([open]) > .header-tools-panel { display: none; }
 .header-tools[open] summary { border-bottom: 1px solid var(--input); }
 .header-tools-panel { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; padding: .8rem; margin: .5rem 0 0; background: var(--background); border: 1px solid var(--border); border-radius: .4rem; }
 .header-tools-panel form { margin: 0; min-width: 0; max-width: 100%; }
