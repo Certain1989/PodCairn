@@ -150,6 +150,7 @@ func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, parent feedBase) error {
 	base := parent.child(start.Attr)
 	var metadata []publisherElement
+	var roles feedRoles
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -158,33 +159,16 @@ func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, paren
 		switch t := tok.(type) {
 		case xml.StartElement:
 			scope := base.child(t.Attr)
+			name := canonicalFeedName(t.Name)
 			switch {
-			case t.Name.Space == itunesNS && t.Name.Local == "image":
-				raw := unqualifiedAttribute(t.Attr, "href")
-				loc, e := scope.acquisition(raw)
-				if e != nil {
+			case name.Space == itunesNS && t.Name.Local == "image":
+				if e := roles.image(d, t, scope, &ch.ITunesImage); e != nil {
 					return e
 				}
-				ch.ITunesImage = loc
-				if raw != loc || len(scope.declared) > 0 {
-					el, e := readPublisherElement(d, t, 1)
-					if e != nil {
-						return e
-					}
-					if e := scope.evidence(&el); e != nil {
-						return e
-					}
-					metadata = append(metadata, el)
-				} else if e = d.Skip(); e != nil {
+			case name.Space == itunesNS && t.Name.Local == "author":
+				if e := roles.scalar(d, t, scope, &ch.ITunesAuthor, true, false); e != nil {
 					return e
 				}
-			case t.Name.Space == itunesNS && t.Name.Local == "author":
-				var s string
-				if err := d.DecodeElement(&s, &t); err != nil {
-					return err
-				}
-				ch.ITunesAuthor = s
-				metadata = append(metadata, publisherElement{Name: t.Name, Parts: []publisherPart{{Text: s}}})
 			case t.Name.Local == "image" && t.Name.Space == "":
 				// The URL is the acquisition declaration; the entire
 				// standard image element is also private publisher evidence.
@@ -192,7 +176,8 @@ func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, paren
 				if e != nil {
 					return e
 				}
-				metadata = append(metadata, el)
+				var imageURL string
+				var imageSeen, imageConflict bool
 				for _, part := range el.Parts {
 					if part.Element != nil && part.Element.Name == (xml.Name{Local: "url"}) {
 						// Attributes are retained in the private element, but do
@@ -205,14 +190,25 @@ func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, paren
 							if e != nil {
 								return e
 							}
-							ch.Image.URL = loc
+							if imageSeen && imageURL != loc {
+								imageConflict = true
+							}
+							imageURL, imageSeen = loc, true
 							if value != loc || len(childScope.declared) > 0 {
 								if e := childScope.evidence(part.Element); e != nil {
 									return e
 								}
 							}
+						} else {
+							imageConflict = true
 						}
 					}
+				}
+				if imageConflict {
+					imageURL = ""
+				}
+				if e := roles.add(&ch.Image.URL, imageURL, el, true); e != nil {
+					return e
 				}
 			case t.Name.Space == "" && t.Name.Local == "item":
 				var item RSSItem
@@ -221,31 +217,29 @@ func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, paren
 				}
 				ch.Items = append(ch.Items, item)
 			case t.Name.Space == "" && t.Name.Local == "title":
-				if err := d.DecodeElement(&ch.Title, &t); err != nil {
-					return err
+				if e := roles.scalar(d, t, scope, &ch.Title, false, false); e != nil {
+					return e
 				}
 			case t.Name.Local == "link" && t.Name.Space == "":
-				if err := d.DecodeElement(&ch.Link, &t); err != nil {
-					return err
+				if e := roles.scalar(d, t, scope, &ch.Link, true, true); e != nil {
+					return e
 				}
-				metadata = append(metadata, publisherElement{Name: t.Name, Parts: []publisherPart{{Text: ch.Link}}})
 			case t.Name.Space == contentNS && t.Name.Local == "encoded":
-				if err := decodePublisherNote(d, &t, &ch.ContentEncoded); err != nil {
+				if err := roles.note(d, t, scope, &ch.ContentEncoded); err != nil {
 					return err
 				}
-			case t.Name.Space == itunesNS && t.Name.Local == "summary":
-				if err := decodePublisherNote(d, &t, &ch.ITunesSummary); err != nil {
+			case name.Space == itunesNS && t.Name.Local == "summary":
+				if err := roles.note(d, t, scope, &ch.ITunesSummary); err != nil {
 					return err
 				}
 			case t.Name.Space == "" && t.Name.Local == "description":
-				if err := decodePublisherNote(d, &t, &ch.Description); err != nil {
+				if err := roles.note(d, t, scope, &ch.Description); err != nil {
 					return err
 				}
 			case t.Name.Space == "" && t.Name.Local == "language":
-				if err := d.DecodeElement(&ch.Language, &t); err != nil {
-					return err
+				if e := roles.scalar(d, t, scope, &ch.Language, true, false); e != nil {
+					return e
 				}
-				metadata = append(metadata, publisherElement{Name: t.Name, Parts: []publisherPart{{Text: ch.Language}}})
 			case t.Name.Space == "" && t.Name.Local == "lastBuildDate":
 				if err := d.DecodeElement(&ch.LastBuildDate, &t); err != nil {
 					return err
@@ -255,11 +249,14 @@ func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, paren
 				if e != nil {
 					return e
 				}
+				if e := preservePublisherScope(&el, scope); e != nil {
+					return e
+				}
 				metadata = append(metadata, el)
 			}
 		case xml.EndElement:
 			var e error
-			ch.PublisherMetadata, e = publisherMetadataJSON(metadata)
+			ch.PublisherMetadata, e = publisherMetadataJSON(roles.metadata(metadata))
 			return e
 		}
 	}
@@ -341,6 +338,7 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 	var seen bool
 	identityFields := make(map[string]publisherElement, 3)
 	var metadata []publisherElement
+	var roles feedRoles
 	var companions []companionDeclaration
 	companionSeen := make(map[companionDeclaration]int)
 	omitted := make(map[string]bool)
@@ -381,7 +379,7 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 		switch t := tok.(type) {
 		case xml.StartElement:
 			scope := base.child(t.Attr)
-			var dst any
+			name := canonicalFeedName(t.Name)
 			switch {
 			case t.Name.Space == "" && t.Name.Local == "enclosure":
 				v, e := decodeStandardEnclosure(t)
@@ -415,7 +413,7 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 					standard = append(standard, v)
 				}
 				continue
-			case t.Name.Space == podcastNamespace && t.Name.Local == "alternateEnclosure":
+			case name.Space == podcastNamespace && t.Name.Local == "alternateEnclosure":
 				// A unique audio alternative is usable when no standard
 				// enclosure was declared. Retain every bounded source
 				// privately; never fetch multiple editions speculatively.
@@ -424,12 +422,13 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 					return e
 				}
 				typ, length := unqualifiedAttribute(el.Attr, "type"), unqualifiedAttribute(el.Attr, "length")
-				preserve := false
+				preserve := name != t.Name
 				for _, part := range el.Parts {
 					src := part.Element
-					if src == nil || src.Name != (xml.Name{Space: podcastNamespace, Local: "source"}) {
+					if src == nil || canonicalFeedName(src.Name) != (xml.Name{Space: podcastNamespace, Local: "source"}) {
 						continue
 					}
+					preserve = preserve || canonicalFeedName(src.Name) != src.Name
 					uri := unqualifiedAttribute(src.Attr, "uri")
 					childScope := scope.child(src.Attr)
 					loc, e := childScope.acquisition(uri)
@@ -468,10 +467,10 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 					addCompanion(companionDeclaration{Kind: "chapters", MIME: simpleChaptersMIME, Inline: string(b)})
 				}
 				continue
-			case t.Name.Space == podcastNamespace && (t.Name.Local == "chapters" || t.Name.Local == "transcript"):
+			case name.Space == podcastNamespace && (t.Name.Local == "chapters" || t.Name.Local == "transcript"):
 				var v companionDeclaration
 				v.Kind = t.Name.Local
-				preserve, relationSeen := false, false
+				preserve, relationSeen := name != t.Name, false
 				for _, a := range t.Attr {
 					if a.Name.Space != "" {
 						if a.Name.Space != "xmlns" {
@@ -527,25 +526,13 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 					metadata = append(metadata, el)
 				}
 				continue
-			case t.Name.Space == itunesNS && t.Name.Local == "duration":
-				dst = &item.ITunesDuration
-			case t.Name.Space == itunesNS && t.Name.Local == "image":
-				raw := unqualifiedAttribute(t.Attr, "href")
-				loc, e := scope.acquisition(raw)
-				if e != nil {
+			case name.Space == itunesNS && t.Name.Local == "duration":
+				if e := roles.scalar(d, t, scope, &item.ITunesDuration, true, false); e != nil {
 					return e
 				}
-				item.ITunesImage.Href = loc
-				if raw != loc || len(scope.declared) > 0 {
-					el, e := readPublisherElement(d, t, 1)
-					if e != nil {
-						return e
-					}
-					if e := scope.evidence(&el); e != nil {
-						return e
-					}
-					metadata = append(metadata, el)
-				} else if e = d.Skip(); e != nil {
+				continue
+			case name.Space == itunesNS && t.Name.Local == "image":
+				if e := roles.image(d, t, scope, &item.ITunesImage.Href); e != nil {
 					return e
 				}
 				continue
@@ -555,17 +542,17 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				}
 				continue
 			case t.Name.Space == contentNS && t.Name.Local == "encoded":
-				if e := decodePublisherNote(d, &t, &item.ContentEncoded); e != nil {
+				if e := roles.note(d, t, scope, &item.ContentEncoded); e != nil {
 					return e
 				}
 				continue
-			case t.Name.Space == itunesNS && t.Name.Local == "summary":
-				if e := decodePublisherNote(d, &t, &item.ITunesSummary); e != nil {
+			case name.Space == itunesNS && t.Name.Local == "summary":
+				if e := roles.note(d, t, scope, &item.ITunesSummary); e != nil {
 					return e
 				}
 				continue
 			case t.Name.Space == "" && t.Name.Local == "description":
-				if e := decodePublisherNote(d, &t, &item.Description); e != nil {
+				if e := roles.note(d, t, scope, &item.Description); e != nil {
 					return e
 				}
 				continue
@@ -584,18 +571,15 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				if e != nil {
 					return e
 				}
+				if e := preservePublisherScope(&el, scope); e != nil {
+					return e
+				}
 				metadata = append(metadata, el)
 				continue
 			}
-			if err := d.DecodeElement(dst, &t); err != nil {
-				return err
-			}
-			if t.Name.Space == itunesNS && t.Name.Local == "duration" {
-				metadata = append(metadata, publisherElement{Name: t.Name, Parts: []publisherPart{{Text: item.ITunesDuration}}})
-			}
 		case xml.EndElement:
 			var e error
-			item.PublisherMetadata, e = publisherMetadataJSON(metadata)
+			item.PublisherMetadata, e = publisherMetadataJSON(roles.metadata(metadata))
 			if e != nil {
 				return e
 			}

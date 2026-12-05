@@ -475,6 +475,18 @@ Core dates are private provenance, never publication, filter or identity
 witnesses. The raw publication declaration is retained separately from its
 parsed instant; the first accepted identity date is immutable.
 
+The two supported historical extension namespace aliases are
+`http://www.itunes.com/DTDs/Podcast-1.0.dtd` and
+`https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md`.
+Their exact expanded names, not prefixes, determine the supported roles;
+raw namespace declarations are preserved privately and qualified RSS uses
+the canonical namespaces. Conflicting singleton title, author, artwork,
+notes and other metadata observations provide no new authoritative value.
+Independent repeatable roles (such as categories and contributors) remain
+separate. Previously qualified historical material is retained, not erased
+or replaced by contradictory current declarations. Explicitly scoped safe
+metadata hyperlinks can be resolved for projection without acquiring them.
+
 Disk reserve is deployment-only: set `DISK_RESERVE_BYTES` to a decimal byte
 count of at least 2147483648 (2 GiB), and `DISK_RESERVE_PERCENT` to an integer
 from 0 to 99. Omitted values default independently to 2 GiB and 5. Empty,

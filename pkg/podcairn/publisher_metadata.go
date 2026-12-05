@@ -83,27 +83,31 @@ func recordPublisherMetadata(ctx context.Context, tx *sql.Tx, batch *companionBa
 	}
 	// Remember sensitive explicit links even from fields that have no public
 	// projection. They are disclosure evidence, never authority to fetch.
-	var remember func(publisherElement, int) error
-	remember = func(el publisherElement, depth int) error {
+	var remember func(publisherElement, feedBase, int) error
+	remember = func(el publisherElement, parent feedBase, depth int) error {
 		if depth > 64 {
 			return errXMLBounds
+		}
+		scope := parent.child(el.Attr)
+		if el.ReferenceBase != "" || len(el.BaseDeclarations) > 0 {
+			scope = documentFeedBase(el.ReferenceBase)
 		}
 		for _, a := range el.Attr {
 			switch strings.ToLower(a.Name.Local) {
 			case "href", "url", "uri", "src", "img", "image":
-				if e := rememberChapterLink(ctx, tx, batch, podcast, base, a.Value); e != nil {
+				if e := rememberChapterLink(ctx, tx, batch, podcast, scope.value(), a.Value); e != nil {
 					return e
 				}
 			}
 		}
 		for _, part := range el.Parts {
 			if part.Element != nil {
-				if e := remember(*part.Element, depth+1); e != nil {
+				if e := remember(*part.Element, scope, depth+1); e != nil {
 					return e
 				}
 			} else {
 				for _, link := range noteLink.FindAllString(part.Text, -1) {
-					if e := rememberChapterLink(ctx, tx, batch, podcast, base, link); e != nil {
+					if e := rememberChapterLink(ctx, tx, batch, podcast, scope.value(), link); e != nil {
 						return e
 					}
 				}
@@ -112,7 +116,7 @@ func recordPublisherMetadata(ctx context.Context, tx *sql.Tx, batch *companionBa
 		return ctx.Err()
 	}
 	for _, el := range elements {
-		if e := remember(el, 1); e != nil {
+		if e := remember(el, documentFeedBase(base), 1); e != nil {
 			return e
 		}
 	}
@@ -123,6 +127,7 @@ func recordPublisherMetadata(ctx context.Context, tx *sql.Tx, batch *companionBa
 // extensions are preserved privately. In particular an attribute named url,
 // image or src is not a general permission to render a remote resource.
 func publisherMetadataRule(n xml.Name, show bool) (tag string, attributes []string, nested bool, link bool) {
+	n = canonicalFeedName(n)
 	switch n.Space {
 	case "":
 		switch n.Local {
@@ -278,6 +283,75 @@ func applyPublisherImage(raw string, image *rssImage) {
 	}
 }
 
+// Repeatable classifications, contributors and funding are independent
+// observations. A singleton has no first/last-wins meaning; decide conflicts
+// on private source evidence, before dropping unsafe text or attributes.
+func singletonPublisherRole(n xml.Name) bool {
+	n = canonicalFeedName(n)
+	switch n.Space {
+	case "":
+		switch n.Local {
+		case "copyright", "language", "managingEditor", "webMaster", "rating", "author", "comments", "link", "image":
+			return true
+		}
+	case itunesNS:
+		switch n.Local {
+		case "author", "title", "subtitle", "explicit", "duration", "episode", "season", "episodeType", "type", "keywords", "complete":
+			return true
+		}
+	case podcastNamespace:
+		switch n.Local {
+		case "medium", "license", "season", "episode":
+			return true
+		}
+	}
+	return false
+}
+
+func equivalentPublisherElement(a, b publisherElement, depth int) bool {
+	if depth > maxXMLDepth || canonicalFeedName(a.Name) != canonicalFeedName(b.Name) || a.ReferenceBase != b.ReferenceBase || len(a.Attr) != len(b.Attr) {
+		return false
+	}
+	// Expanded attribute names are unique in admitted XML. Attribute order
+	// is lexical, not a second publisher value.
+	attrs := make(map[xml.Name]string, len(a.Attr))
+	for _, v := range a.Attr {
+		attrs[v.Name] = v.Value
+	}
+	for _, v := range b.Attr {
+		if prior, ok := attrs[v.Name]; !ok || prior != v.Value {
+			return false
+		}
+	}
+	a.Attr, b.Attr = nil, nil
+	at, aLiteral := publisherLiteral(a)
+	bt, bLiteral := publisherLiteral(b)
+	if aLiteral && bLiteral {
+		return at == bt
+	}
+	if len(a.Parts) != len(b.Parts) {
+		return false
+	}
+	for i, p := range a.Parts {
+		q := b.Parts[i]
+		if p.Text != q.Text || (p.Element == nil) != (q.Element == nil) {
+			return false
+		}
+		if p.Element != nil && !equivalentPublisherElement(*p.Element, *q.Element, depth+1) {
+			return false
+		}
+	}
+	return true
+}
+
+// A preserved scope may resolve a presentation link, never acquire it.
+func publisherScopedLink(el publisherElement, value string) string {
+	if el.ReferenceBase == "" {
+		return value
+	}
+	return documentFeedBase(el.ReferenceBase).link(value)
+}
+
 // Project each element independently, so a private author or unsafe link does
 // not suppress an unrelated valid duration, category or episode number.
 func qualifyPublisherMetadata(p *passthroughMetadata, raw []byte, show bool) ([]byte, error) {
@@ -294,7 +368,7 @@ func qualifyPublisherMetadata(p *passthroughMetadata, raw []byte, show bool) ([]
 		if tag == "" || depth > 16 || p.ctx.Err() != nil {
 			return publisherElement{}, false
 		}
-		out := publisherElement{Name: el.Name}
+		out := publisherElement{Name: canonicalFeedName(el.Name)}
 		var text strings.Builder
 		seen := map[string]bool{}
 		for _, a := range el.Attr {
@@ -309,8 +383,12 @@ func qualifyPublisherMetadata(p *passthroughMetadata, raw []byte, show bool) ([]
 						return publisherElement{}, false
 					}
 					seen[name] = true
-					if (name == "href" || name == "url" || name == "domain") && !safePublisherHref(p, a.Value) {
-						continue
+					if name == "href" || name == "url" || name == "domain" {
+						value := publisherScopedLink(el, a.Value)
+						if !safePublisherHref(p, value) {
+							continue
+						}
+						a.Value = value
 					}
 					if tag == "podcast:location" && !qualifiedLocationAttribute(p, name, a.Value) {
 						// An unknown relationship must not be changed into the
@@ -331,7 +409,7 @@ func qualifyPublisherMetadata(p *passthroughMetadata, raw []byte, show bool) ([]
 				text.WriteString(part.Text)
 				continue
 			}
-			if !nested || part.Element.Name != el.Name {
+			if !nested || canonicalFeedName(part.Element.Name) != canonicalFeedName(el.Name) {
 				return publisherElement{}, false
 			}
 			if child, ok := project(*part.Element, depth+1); ok {
@@ -339,6 +417,9 @@ func qualifyPublisherMetadata(p *passthroughMetadata, raw []byte, show bool) ([]
 			}
 		}
 		value := text.String()
+		if link {
+			value = publisherScopedLink(el, value)
+		}
 		if !p.notes(value) || link && !safePublisherHref(p, value) || tag == "podcast:location" && !chapterExtensionText(p, value) || tag == "podcast:location" && strings.TrimSpace(value) == "" {
 			return publisherElement{}, false
 		}
@@ -367,13 +448,38 @@ func qualifyPublisherMetadata(p *passthroughMetadata, raw []byte, show bool) ([]
 		}
 		return out, true
 	}
+	first := make(map[xml.Name]int)
+	conflicts := make(map[xml.Name]bool)
+	for i, el := range source {
+		key := canonicalFeedName(el.Name)
+		if !singletonPublisherRole(key) {
+			continue
+		}
+		if prior, ok := first[key]; ok {
+			conflicts[key] = conflicts[key] || !equivalentPublisherElement(source[prior], el, 1)
+		} else {
+			first[key] = i
+		}
+	}
 	var qualified []publisherElement
-	for _, el := range source {
+	seen := make(map[string]bool)
+	for i, el := range source {
 		if e := p.ctx.Err(); e != nil {
 			return nil, e
 		}
+		key := canonicalFeedName(el.Name)
+		if singletonPublisherRole(key) && (conflicts[key] || first[key] != i) {
+			continue
+		}
 		if v, ok := project(el, 1); ok {
-			qualified = append(qualified, v)
+			b, e := json.Marshal(v)
+			if e != nil {
+				return nil, e
+			}
+			if !seen[string(b)] {
+				seen[string(b)] = true
+				qualified = append(qualified, v)
+			}
 		}
 	}
 	if len(qualified) == 0 {
