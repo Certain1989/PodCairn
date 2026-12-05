@@ -653,6 +653,10 @@ try {
   await evaluate(`document.querySelector('form[action="/podcasts"] input[name=csrf]').value='wrong'; document.querySelector('#url').value='https://denied.invalid/feed'; true`);
   await inline('/podcasts');
   await waitFor(`location.pathname==='/add' && ${feedbackText('CSRF denied')}`, 'inline protected denial');
+  await navigate('/explorer?phase=pending', 'Archive explorer');
+  assert(await evaluate(`document.getElementById('explorer-advanced').open && document.querySelector('select[name=phase]').value==='pending'`), 'applied advanced filter must be visible');
+  await navigate('/explorer', 'Archive explorer');
+  assert(await evaluate(`!document.getElementById('explorer-advanced').open`), 'unused advanced filters should remain compact');
   // The preview is a real server-rendered form, not a second acquisition path.
   await navigate(detail + '/filters', 'Acquisition filter preview');
   await evaluate(`document.querySelector('#pattern-mode').value='add'; document.querySelector('#preview-pattern').value='synthetic-preview-pattern'; document.querySelector('form[action$="/filters"]').requestSubmit(); true`);
@@ -661,10 +665,7 @@ try {
   await evaluate(`document.querySelector('form[action$="/filters/apply"]').requestSubmit(); true`);
   await waitFor(`location.pathname===${JSON.stringify(detail)} && document.querySelector('#filters')!==null`, 'native filter preview apply');
   // Explorer and inspection use ordinary GET navigation and server-rendered results.
-  await navigate('/explorer?phase=pending', 'Archive explorer');
-  assert(await evaluate(`document.getElementById('explorer-advanced').open && document.querySelector('select[name=phase]').value==='pending'`), 'applied advanced filter must be visible');
   await navigate('/explorer', 'Archive explorer');
-  assert(await evaluate(`!document.getElementById('explorer-advanced').open`), 'unused advanced filters should remain compact');
   await evaluate(`document.querySelector('input[name=q]').value='Synthetic episode'; document.querySelector('form[action="/explorer"]').requestSubmit(); true`);
   await waitFor(`location.pathname==='/explorer' && location.search.includes('q=') && !!document.querySelector('a[href^="${detail}/episode/${episode}"]')`, 'explorer search results');
   await evaluate(`document.querySelector('a[href^="${detail}/episode/${episode}"]').click(); true`);
