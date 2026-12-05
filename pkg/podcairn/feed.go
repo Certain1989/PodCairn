@@ -756,15 +756,22 @@ func ParsePubDate(s string) time.Time {
 	return time.Time{}
 }
 
-func observe(item RSSItem) (EpisodeEntry, error) {
-	length := int64(0)
-	if item.Enclosure.Length != "" {
-		n, err := strconv.ParseInt(item.Enclosure.Length, 10, 64)
-		if err != nil || n < 0 {
-			return EpisodeEntry{}, errXMLBounds
-		}
-		length = n
+// RSS enclosure lengths are advisory. Preserve the raw declaration in the
+// accepted item and distinguish malformed evidence from an absent or valid
+// zero declaration, so a malformed refresh cannot erase a positive witness.
+func advisoryEnclosureLength(raw string) (int64, bool) {
+	if raw == "" {
+		return 0, true
 	}
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func observe(item RSSItem) (EpisodeEntry, error) {
+	length, _ := advisoryEnclosureLength(item.Enclosure.Length)
 	guid, kind := item.GUID, "guid"
 	if guid == "" {
 		guid, kind = item.Enclosure.URL, "locator"
