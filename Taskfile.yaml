@@ -48,7 +48,7 @@ tasks:
     deps: [docker:build]
     cmds:
       - mkdir -p -m 0700 ./temp/config
-      - mkdir -p -m 0750 ./temp/media
+      - mkdir -p -m 0700 ./temp/media
       - docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --network none -u "$(id -u):$(id -g)" --mount "type=bind,src={{.PWD}}/temp/config,dst=/config" --mount "type=bind,src={{.PWD}}/temp/media,dst=/media" -e MANAGEMENT_MODE=headless {{.IMAGE}}:{{.VERSION}} init-archive
     vars:
       PWD:
