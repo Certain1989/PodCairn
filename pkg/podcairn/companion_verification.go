@@ -59,11 +59,13 @@ func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string
 
 type companionVerificationRow struct{ podcast, asset string }
 
+// The canonical invariants prohibit an inline verification for a retained
+// file, and both observation tables have unique asset keys. Joining each
+// directly avoids materializing observations from unrelated podcasts.
 func companionVerificationRows(ctx context.Context, c *catalogue, podcast, episode string, olderThan time.Time) ([]companionVerificationRow, error) {
-
 	var rows []companionVerificationRow
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rs, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id FROM companion_assets a LEFT JOIN `+companionVerificationSource()+` v ON v.asset_id=a.asset_id WHERE a.state='retained' AND (?='' OR a.podcast_id=?) AND (?='' OR a.episode_id=?) AND (? IS NULL OR v.checked_at IS NULL OR v.checked_at<?) ORDER BY v.checked_at IS NOT NULL,v.checked_at,a.asset_id LIMIT ?`, podcast, podcast, episode, episode, verificationCutoff(olderThan), verificationCutoff(olderThan), maxCompanionVerificationRows+1)
+		rs, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.state='retained' AND (?='' OR a.podcast_id=?) AND (?='' OR a.episode_id=?) AND (? IS NULL OR coalesce(v.checked_at,f.checked_at) IS NULL OR coalesce(v.checked_at,f.checked_at)<?) ORDER BY coalesce(v.checked_at,f.checked_at) IS NOT NULL,coalesce(v.checked_at,f.checked_at),a.asset_id LIMIT ?`, podcast, podcast, episode, episode, verificationCutoff(olderThan), verificationCutoff(olderThan), maxCompanionVerificationRows+1)
 		if e != nil {
 			return e
 		}
@@ -110,6 +112,28 @@ func verifyCompanionPass(ctx context.Context, r *archiveRoots, rows []companionV
 	return
 }
 
+type mixedVerificationRow struct{ kind, id string }
+
+func mixedVerificationRows(ctx context.Context, c *catalogue, podcast, episode string) ([]mixedVerificationRow, error) {
+	var rows []mixedVerificationRow
+	e := c.read(ctx, func(q *sql.Conn) error {
+		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=? AND phase='archived' AND (?='' OR episode_id=?) UNION ALL SELECT 'companion',a.asset_id,coalesce(v.checked_at,f.checked_at) FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained' AND (?='' OR a.episode_id=?)) ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?`, podcast, episode, episode, podcast, episode, episode, maxVerificationRows+1)
+		if e != nil {
+			return e
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var v mixedVerificationRow
+			if e = rs.Scan(&v.kind, &v.id); e != nil {
+				return e
+			}
+			rows = append(rows, v)
+		}
+		return rs.Err()
+	})
+	return rows, e
+}
+
 // A manual archive verification selects audio and companions from one oldest-
 // first queue. This keeps both kinds progressing within the same byte and row
 // budgets, including when a single large audio file needs an isolated pass.
@@ -118,23 +142,7 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 	if episode != "" && !validRootBinding(episode) {
 		return report, errSettings
 	}
-	type work struct{ kind, id string }
-	var rows []work
-	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=? AND phase='archived' AND (?='' OR episode_id=?) UNION ALL SELECT 'companion',a.asset_id,v.checked_at FROM companion_assets a LEFT JOIN `+companionVerificationSource()+` v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained' AND (?='' OR a.episode_id=?)) ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?`, podcast, episode, episode, podcast, episode, episode, maxVerificationRows+1)
-		if e != nil {
-			return e
-		}
-		defer rs.Close()
-		for rs.Next() {
-			var v work
-			if e = rs.Scan(&v.kind, &v.id); e != nil {
-				return e
-			}
-			rows = append(rows, v)
-		}
-		return rs.Err()
-	})
+	rows, e := mixedVerificationRows(ctx, r.catalogue, podcast, episode)
 	if e != nil {
 		return report, e
 	}
@@ -189,9 +197,4 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 		}
 	}
 	return report, nil
-}
-
-func companionVerificationSource() string {
-
-	return "companion_all_verifications"
 }
