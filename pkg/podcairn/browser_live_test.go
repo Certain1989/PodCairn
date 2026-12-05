@@ -168,17 +168,10 @@ func TestRealBrowserForms(t *testing.T) {
 	output, e := cmd.CombinedOutput()
 	t.Log(string(output))
 	catMust(t, e)
-	app.scheduler.mu.Lock()
-	queued := len(app.scheduler.queue)
-	for _, job := range app.scheduler.queue {
-		if job.kind != "add" || app.scheduler.status[job.id] != "queued" {
-			t.Error("unrelated subscription admission not retained")
-		}
+	if posts.Load() != 29 {
+		t.Fatalf("unexpected browser posts=%d", posts.Load())
 	}
-	app.scheduler.mu.Unlock()
-	if posts.Load() != 29 || queued != 2 {
-		t.Fatalf("unexpected browser posts=%d queue=%d", posts.Load(), queued)
-	}
+	assertBrowserSubscriptionAdmissions(t, app.scheduler)
 	if deletionPolls.Load() < 3 {
 		t.Fatal("browser did not retry and observe durable deletion completion")
 	}
