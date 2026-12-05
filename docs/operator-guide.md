@@ -418,7 +418,7 @@ Bounds: 200 queued jobs (not a lifetime subscription limit); 25 feed refreshes a
 100 total network acquisition attempts per pass; 4 GiB transfer budget; 2 GiB per episode, 6 GiB
 worst-case disk reservation and a default reserve floor max(2 GiB, 5% capacity). Feed
 10 MiB/10,000 items, OPML import 2 MiB/200 feeds, cover 5 MiB/4096 per dimension/16M
-pixels, XML depth 64/field 64 KiB/locator 8 KiB,
+pixels, XML depth 64/field 64 KiB/locator 8 KiB/1,048,576 tokens,
 metadata 128 KiB, up to 32 regex filters of 1024 bytes each. Management headers
 16 KiB, ordinary form 32 KiB, OPML multipart 2 MiB + 32 KiB; 64 connections,
 16 in-flight requests, two Argon2id hash slots (64 MiB, 3 passes, 2 lanes),
@@ -429,6 +429,27 @@ collision scans use bounded pages and are cancellable; incomplete namespace
 evidence is held, never truncated. Metadata temporary writes
 and new archive directories share the disk reservation ledger. Management forms use
 short-lived authenticated session tokens and origin validation.
+
+Feed ingestion accepts unqualified RSS 2.0 and compatible RSS 0.91/0.92 or
+missing-version documents with one direct channel. Unknown namespace elements
+are private publisher metadata, not extra episodes or acquisition authority.
+The item limit counts direct unqualified channel items. Expanded attribute
+names must be unique; undeclared or reserved-prefix rebinding is refused.
+
+The feed body may use one identity or gzip content coding (ASCII
+case-insensitive). The bounded decoded XML is UTF-8, UTF-16LE/BE with a BOM
+or explicit endian declaration, or declared ISO-8859-1/Windows-1252. An
+explicit compatible HTTP charset may identify an encoding without an XML
+encoding declaration only for an XML media type. A generic UTF-16 label
+requires a BOM. BOM, declaration and HTTP charset must agree; unsupported
+charsets, malformed surrogates, undefined Windows-1252 bytes and invalid XML
+characters are refused. Both parser passes share the same bounded UTF-8
+stream, with no silent replacement or guessed legacy charset. XML 1.1 is
+accepted only in the XML 1.0-compatible subset. Processing instructions
+are inert; no stylesheet, DTD, external entity or arbitrary named HTML
+entity is fetched or expanded. The raw transfer and decoded document are
+each bounded at 10 MiB. A malformed refresh preserves the prior accepted
+snapshot and archive.
 
 Disk reserve is deployment-only: set `DISK_RESERVE_BYTES` to a decimal byte
 count of at least 2147483648 (2 GiB), and `DISK_RESERVE_PERCENT` to an integer

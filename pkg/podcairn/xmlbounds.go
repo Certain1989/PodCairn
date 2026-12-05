@@ -6,15 +6,13 @@ import (
 	"errors"
 	"io"
 	"strings"
-
-	"golang.org/x/text/encoding/charmap"
-	"golang.org/x/text/transform"
 )
 
 const (
 	maxFeedSize  = 10 << 20
 	maxOPMLSize  = 2 << 20
 	maxXMLDepth  = 64
+	maxXMLTokens = 1 << 20
 	maxXMLField  = 64 << 10
 	maxFeedItems = 10000
 	maxOPMLFeeds = 200
@@ -31,43 +29,68 @@ func validateXML(data []byte, root string, countElement string, maxCount int) er
 
 func validateXMLWithReferences(data []byte, root string, countElement string, maxCount int, refs *feedReferenceEvidence) error {
 	d := xml.NewDecoder(bytes.NewReader(data))
-	if root == "rss" {
-		d = boundedXMLDecoder(data)
-	}
+	var namespaces feedNamespaceStack
 	var textSizes [maxXMLDepth]int
 	var names [maxXMLDepth]xml.Name
 	var texts [maxXMLDepth]strings.Builder
 	depth, roots, count, channels := 0, 0, 0, 0
-	for {
-		tok, err := d.Token()
+	for n := 0; ; n++ {
+		var tok xml.Token
+		var err error
+		if root == "rss" {
+			tok, err = d.RawToken()
+		} else {
+			tok, err = d.Token()
+		}
 		if err == io.EOF {
 			break
 		}
-		if err != nil {
+		if err != nil || n >= maxXMLTokens {
 			return errXMLBounds
 		}
 		switch v := tok.(type) {
 		case xml.StartElement:
-			if depth == 0 {
-				roots++
-				if roots != 1 || v.Name.Local != root {
-					return errXMLBounds
-				}
-			}
-			if root == "rss" && v.Name.Local == "channel" && (depth == 1 || v.Name.Space == "") {
-				channels++
-				if depth != 1 || channels != 1 || v.Name.Space != "" {
-					return errXMLBounds
-				}
-			}
 			if depth == maxXMLDepth || len(v.Name.Local)+len(v.Name.Space) > maxXMLField || len(v.Attr) > 64 {
 				return errXMLBounds
+			}
+			if root == "rss" {
+				v, err = namespaces.start(v, depth)
+				if err != nil || len(v.Name.Local)+len(v.Name.Space) > maxXMLField {
+					return errXMLBounds
+				}
+			}
+			if depth == 0 {
+				roots++
+				if roots != 1 || v.Name.Local != root || root == "rss" && v.Name.Space != "" {
+					return errXMLBounds
+				}
+				if root == "rss" {
+					for _, a := range v.Attr {
+						if a.Name == (xml.Name{Local: "version"}) && a.Value != "2.0" && a.Value != "0.91" && a.Value != "0.92" {
+							return errXMLBounds
+						}
+					}
+				}
+			}
+			isChannel := v.Name == (xml.Name{Local: "channel"})
+			isItem := v.Name == (xml.Name{Local: "item"})
+			inChannel := depth == 2 && names[1] == (xml.Name{Local: "channel"})
+			if root == "rss" {
+				if depth == 1 && v.Name.Local == "channel" {
+					channels++
+					if channels != 1 || !isChannel {
+						return errXMLBounds
+					}
+				}
+				if inChannel && isChannel || depth == 1 && isItem || depth == 3 && names[1] == (xml.Name{Local: "channel"}) && names[2] == (xml.Name{Local: "item"}) && (isItem || isChannel) {
+					return errXMLBounds
+				}
 			}
 			textSizes[depth] = 0
 			names[depth] = v.Name
 			texts[depth].Reset()
 			depth++
-			if v.Name.Local == countElement {
+			if root == "rss" && inChannel && isItem || root != "rss" && v.Name.Local == countElement {
 				count++
 				if count > maxCount {
 					return errXMLBounds
@@ -85,7 +108,7 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 			}
 		case xml.EndElement:
 			depth--
-			if depth < 0 {
+			if depth < 0 || root == "rss" && namespaces.end(v.Name, depth) != nil {
 				return errXMLBounds
 			}
 			if refs != nil {
@@ -109,8 +132,17 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 		case xml.Directive:
 			return errXMLBounds // DTDs and entities are not supported.
 		case xml.ProcInst:
-			if v.Target != "xml" || roots != 0 || len(v.Inst) > maxXMLField {
+			if len(v.Inst) > maxXMLField || strings.EqualFold(v.Target, "xml") && (root == "rss" || v.Target != "xml" || roots != 0) || root != "rss" && v.Target != "xml" {
 				return errXMLBounds
+			}
+			// Processing instructions have no fetch or projection authority.
+			// A stylesheet's pseudo-attributes and any explicit URLs in other
+			// instructions are nevertheless private disclosure evidence.
+			if refs != nil {
+				refs.links(string(v.Inst))
+				if v.Target == "xml-stylesheet" {
+					refs.markupLinks("<instruction " + string(v.Inst) + "/>")
+				}
 			}
 		case xml.Comment:
 			if len(v) > maxXMLField {
@@ -122,18 +154,4 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 		return errXMLBounds
 	}
 	return nil
-}
-
-// Both RSS passes must interpret the same declared character encoding. The
-// bounded input can expand at most twofold for this single-byte encoding;
-// existing token/field bounds apply to decoded UTF-8 bytes. No external lookup.
-func boundedXMLDecoder(data []byte) *xml.Decoder {
-	d := xml.NewDecoder(bytes.NewReader(data))
-	d.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
-		if strings.EqualFold(label, "ISO-8859-1") {
-			return transform.NewReader(input, charmap.ISO8859_1.NewDecoder()), nil
-		}
-		return nil, errXMLBounds
-	}
-	return d
 }

@@ -66,7 +66,7 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 	if e != nil {
 		return nil, "", FeedValidators{}, e
 	}
-	feed, e := ParseFeed(raw)
+	feed, e := parseFeedEncoded(raw, resp.Header)
 	if e != nil {
 		return nil, "", FeedValidators{}, e
 	}

@@ -16,15 +16,49 @@ const simpleChaptersMIME = "application/vnd.podlove.simple-chapters+json"
 // This is a private representation of an inline RSS element, not a downloaded
 // JSON chapter document. Raw inner XML is never served to consumers.
 type simpleChapterSource struct {
-	Version    string     `xml:"version,attr"`
-	Attributes []xml.Attr `xml:",any,attr"`
-	InnerXML   string     `xml:",innerxml"`
-	Chapters   []struct {
-		Start string `xml:"start,attr"`
-		Title string `xml:"title,attr"`
-		Href  string `xml:"href,attr"`
-		Image string `xml:"image,attr"`
-	} `xml:"http://podlove.org/simple-chapters chapter"`
+	Version    string                     `xml:"version,attr"`
+	Attributes []xml.Attr                 `xml:",any,attr"`
+	InnerXML   string                     `xml:",innerxml"`
+	Chapters   []simpleChapterDeclaration `xml:"http://podlove.org/simple-chapters chapter"`
+}
+
+type simpleChapterDeclaration struct {
+	Start string `xml:"start,attr"`
+	Title string `xml:"title,attr"`
+	Href  string `xml:"href,attr"`
+	Image string `xml:"image,attr"`
+}
+
+// Keep original inline XML and extension attributes, but do not let an
+// extension attribute masquerade as the unqualified chapter declaration.
+func decodeSimpleChapterSource(d *xml.Decoder, start xml.StartElement) (simpleChapterSource, error) {
+	var raw struct {
+		Attributes []xml.Attr `xml:",any,attr"`
+		InnerXML   string     `xml:",innerxml"`
+		Chapters   []struct {
+			Attributes []xml.Attr `xml:",any,attr"`
+		} `xml:"http://podlove.org/simple-chapters chapter"`
+	}
+	var out simpleChapterSource
+	if e := d.DecodeElement(&raw, &start); e != nil {
+		return out, e
+	}
+	out.InnerXML = raw.InnerXML
+	out.Version = unqualifiedAttribute(raw.Attributes, "version")
+	for _, a := range raw.Attributes {
+		if a.Name != (xml.Name{Local: "version"}) {
+			out.Attributes = append(out.Attributes, a)
+		}
+	}
+	for _, c := range raw.Chapters {
+		out.Chapters = append(out.Chapters, simpleChapterDeclaration{
+			Start: unqualifiedAttribute(c.Attributes, "start"),
+			Title: unqualifiedAttribute(c.Attributes, "title"),
+			Href:  unqualifiedAttribute(c.Attributes, "href"),
+			Image: unqualifiedAttribute(c.Attributes, "image"),
+		})
+	}
+	return out, nil
 }
 
 func simpleChapterTime(s string) (float64, bool) {

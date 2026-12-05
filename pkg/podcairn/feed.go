@@ -19,7 +19,7 @@ import (
 
 // encoding/xml implements XML 1.0. Normalize only the version digit in a
 // leading declaration; a literal XML example in publisher metadata is data.
-var xmlDeclRe = regexp.MustCompile(`^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.([1-9])"|'1\.([1-9])')(?:[ \t\r\n]|\?>)`)
+var xmlDeclRe = regexp.MustCompile(`^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.(1)"|'1\.(1)')(?:[ \t\r\n]|\?>)`)
 
 func sanitizeXML(data []byte) []byte {
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
@@ -99,6 +99,7 @@ type RSSFeed struct {
 	XMLName     xml.Name   `xml:"rss"`
 	Channel     RSSChannel `xml:"channel"`
 	privateRefs *feedReferenceEvidence
+	encoding    feedEncodingEvidence
 }
 
 const contentNS = "http://purl.org/rss/1.0/modules/content/"
@@ -153,7 +154,7 @@ func (ch *RSSChannel) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 			switch {
 			case t.Name.Space == itunesNS && t.Name.Local == "image":
 				for _, a := range t.Attr {
-					if a.Name.Local == "href" {
+					if a.Name == (xml.Name{Local: "href"}) {
 						ch.ITunesImage = a.Value
 					}
 				}
@@ -369,27 +370,27 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 				// enclosure was declared. Retain every bounded source
 				// privately; never fetch multiple editions speculatively.
 				var v struct {
-					Type    string `xml:"type,attr"`
-					Length  string `xml:"length,attr"`
-					Sources []struct {
-						URI  string `xml:"uri,attr"`
-						Name xml.Name
+					Attributes []xml.Attr `xml:",any,attr"`
+					Sources    []struct {
+						Attributes []xml.Attr `xml:",any,attr"`
 					} `xml:"https://podcastindex.org/namespace/1.0 source"`
 				}
 				if err := d.DecodeElement(&v, &t); err != nil {
 					return err
 				}
+				typ, length := unqualifiedAttribute(v.Attributes, "type"), unqualifiedAttribute(v.Attributes, "length")
 				for _, src := range v.Sources {
-					if len(alternates) >= 64 || len(src.URI) > maxLocatorBytes || len(v.Type) > 128 || len(v.Length) > 32 {
+					uri := unqualifiedAttribute(src.Attributes, "uri")
+					if len(alternates) >= 64 || len(uri) > maxLocatorBytes || len(typ) > 128 || len(length) > 32 {
 						item.AlternateOverflow = true
 						continue
 					}
-					alternates = append(alternates, RSSEnclosure{URL: src.URI, Type: v.Type, Length: v.Length})
+					alternates = append(alternates, RSSEnclosure{URL: uri, Type: typ, Length: length})
 				}
 				continue
 			case t.Name.Space == simpleChaptersNamespace && t.Name.Local == "chapters":
-				var v simpleChapterSource
-				if err := d.DecodeElement(&v, &t); err != nil {
+				v, err := decodeSimpleChapterSource(d, t)
+				if err != nil {
 					return err
 				}
 				b, err := json.Marshal(v)
@@ -453,7 +454,15 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 			case t.Name.Space == itunesNS && t.Name.Local == "duration":
 				dst = &item.ITunesDuration
 			case t.Name.Space == itunesNS && t.Name.Local == "image":
-				dst = &item.ITunesImage
+				for _, a := range t.Attr {
+					if a.Name == (xml.Name{Local: "href"}) {
+						item.ITunesImage.Href = a.Value
+					}
+				}
+				if e := d.Skip(); e != nil {
+					return e
+				}
+				continue
 			case t.Name.Space == "" && t.Name.Local == "title":
 				if e := decodeIdentityField(d, t, &item.Title, identityFields); e != nil {
 					return e
@@ -561,16 +570,24 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 
 // ParseFeed parses RSS XML bytes into an RSSFeed.
 func ParseFeed(data []byte) (*RSSFeed, error) {
-	if len(data) > maxFeedSize {
-		return nil, errBodyLimit
+	return parseFeedEncoded(data, nil)
+}
+
+func parseFeedEncoded(data []byte, header http.Header) (*RSSFeed, error) {
+	charset, headerXML, err := feedHTTPCharset(header)
+	if err != nil {
+		return nil, err
 	}
-	data = sanitizeXML(data)
+	data, evidence, err := normalizeFeedXML(data, charset, headerXML)
+	if err != nil {
+		return nil, err
+	}
 	refs := &feedReferenceEvidence{}
 	if err := validateXMLWithReferences(data, "rss", "item", maxFeedItems, refs); err != nil {
 		return nil, err
 	}
 	var feed RSSFeed
-	if err := boundedXMLDecoder(data).Decode(&feed); err != nil {
+	if err := xml.NewDecoder(bytes.NewReader(data)).Decode(&feed); err != nil {
 		if errors.Is(err, errAmbiguousEnclosure) {
 			return nil, errAmbiguousEnclosure
 		}
@@ -583,6 +600,7 @@ func ParseFeed(data []byte) (*RSSFeed, error) {
 		return nil, errXMLBounds
 	}
 	feed.privateRefs = refs
+	feed.encoding = evidence
 	return &feed, nil
 }
 
@@ -647,7 +665,7 @@ func FetchFeedConditional(client HTTPClient, url string, prev FeedValidators) (*
 	if err != nil {
 		return nil, FeedValidators{}, err
 	}
-	feed, err := ParseFeed(data)
+	feed, err := parseFeedEncoded(data, resp.Header)
 	if err != nil {
 		return nil, FeedValidators{}, fmt.Errorf("parse feed: %w", err)
 	}
