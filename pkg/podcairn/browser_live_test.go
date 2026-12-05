@@ -290,6 +290,45 @@ func TestRealBrowserBackup(t *testing.T) {
 	}
 }
 
+// Exercise the real network settings document and native forms, without
+// upstream requests or application scripting. The initial review hold is
+// the same durable state used by the restore seal.
+func TestRealBrowserTrustedNetwork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, _ := syntheticArchive(t)
+	p, e := loadTrustedNetworkPolicy(ctx, r.catalogue)
+	catMust(t, e)
+	catMust(t, changeTrustedNetworkRule(ctx, r.catalogue, p.revision(), "add", trustedNetworkRule{Name: "Synthetic range", CIDR: "10.0.0.0/24", Enabled: true}))
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `UPDATE archive SET network_review_required=1`)
+		return e
+	}))
+	g := newRSSNativeTLSConfigured(t, r, func(_ *httptest.Server, a *App) {
+		a.Client = fixtureHTTP(func(*http.Request) (*http.Response, error) {
+			t.Error("network settings contacted an upstream destination")
+			return nil, errOutboundFetch
+		})
+	})
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	timeout, stop := context.WithTimeout(ctx, 55*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "network")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	p, e = loadTrustedNetworkPolicy(ctx, r.catalogue)
+	catMust(t, e)
+	if p.ReviewRequired || len(p.Rules) != 1 || p.Rules[0].Name != "Synthetic range" || !p.Rules[0].Enabled || p.Rules[0].CIDR != "10.0.0.0/24" {
+		t.Fatal("wrong durable browser network policy")
+	}
+}
+
 // Real cross-site browser redirects and cookie handling, with a synthetic
 // signed OIDC provider. No injected cookies or authorization headers.
 func TestRealBrowserOIDC(t *testing.T) {

@@ -420,6 +420,33 @@ Acquisition uses a fresh HTTP/1 connection for every request and redirect;
 a bounded request admitted before a policy change may finish, but later
 requests and hops check the current policy. Deploy independent egress
 filtering. No proxy environment trust.
+
+Open **Tools & preferences → Network settings** to inspect saved rules and
+add, edit, disable or remove an exception. Choose an exact address and hostname
+where possible; the name is optional, the HTTPS port list defaults to 443, and
+new rules start disabled unless explicitly enabled. All subscriptions share
+the rules. A wider range or a rule with no hostname requires an additional
+acknowledgement because any publisher may induce requests to authorized
+services, including other virtual hosts on a shared proxy. Saving requires
+confirmation and checks the current saved revision; a concurrent change
+requires reloading the page. No probe or other network request is performed
+by editing settings. DNS overrides, a valid wildcard certificate and VPN
+routing work through the deployment resolver and OS routes, but are not
+independent authorization. A policy-denied request is distinct from other
+network or upstream failures; check the rule and normal resolver/routing/TLS
+configuration. The native scheduled or manual retry path recovers once the
+destination is allowed and reachable. No archive recreation is needed.
+
+Ordinary restarts preserve the saved rules. Restored rules remain saved but
+are not effective for private acquisition until explicitly reviewed on the
+newly opened archive; the review hold cannot be cleared by an ordinary edit.
+This includes catalogue-only restoration because a copied catalogue cannot
+prove that its network environment or current operator authorization still
+matches. Review each enabled rule, disable or remove obsolete exceptions, and
+confirm the restored policy (including broader-trust acknowledgement where
+applicable). Public acquisition and qualified local RSS/media remain
+independent of this review. Network settings are private management data.
+
 Feed validators are used only for a durably accepted direct resource scope. Redirects strip conditionals; unknown and rotated scopes require full responses.
 
 Bounds: 200 queued jobs (not a lifetime subscription limit); 25 feed refreshes and
@@ -1219,6 +1246,28 @@ old one paused; inspect its state before resuming it. Private archive RSS
 is optional and remains disabled until deliberately enabled. `show` returns up to 500 episode entries and, when more
 exist, a `next` cursor; pass it as `after` in a subsequent `show` for the same
 archive. The browser detail page offers the same bounded continuation.
+For trusted network recovery in headless mode, first use the explicit private
+settings listing (protect its output):
+
+```bash
+printf '%s\n' '{"action":"network-list"}' | podcairn manage
+```
+
+The result includes `revision`, `review_required` and `rules`. With the writer
+stopped and the existing saved headless configuration, submit a bounded JSON
+object on protected stdin. Use `network-add`, `network-edit`, `network-remove`
+or `network-review`, the current `network_revision` from the listing, and
+`confirm: true`. `network-add` and `network-edit` take `network_rule` with
+`name`, `cidr`, `hostname`, `ports`, `enabled`; editing additionally requires
+its opaque `id` from the listing. Removal takes `network_rule` containing only
+that `id`. Review has no rule object. An enabled wider CIDR or hostname-less
+rule (including any such enabled rule in a restored policy) also requires
+`acknowledge_broad_trust: true`. A stale revision must be refreshed and the
+new state reviewed before retrying. Network settings actions do not scan or
+modify media or contact publishers; a pending SQLite journal must be resolved
+by normal writer recovery first. These actions share the browser policy,
+validation, and confirmation requirements. Never edit SQLite manually.
+
 For a published version use an immutable verified image digest, not a moving tag.
 
 ## Integrity verification

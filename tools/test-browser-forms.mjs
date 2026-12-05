@@ -191,7 +191,8 @@ try {
     const target = label.startsWith('Deletion confirmation before approval') ? '#delete-confirmation summary' :
       label.startsWith('Episode inspection and associated material') ? '#associated-material h2' :
       label === 'directory results mobile' ? '#directory-results' :
-      label === 'directory preview mobile' ? '#directory-preview h3' : null;
+      label === 'directory preview mobile' ? '#directory-preview h3' :
+      label.startsWith('network edit') ? '.network-rule details[open] summary' : null;
     const scroll = target ? await evaluate(`({x:scrollX,y:scrollY})`) : null;
     if (target) {
       assert(await evaluate(`(() => {const e=document.querySelector(${JSON.stringify(target)});if(!e)return false;e.scrollIntoView({block:'start'});return true;})()`), `${label}: capture target absent`);
@@ -337,6 +338,35 @@ try {
     await evaluate(`${action('/verify')}.requestSubmit(); true`);
     await waitFor(`location.pathname+location.search===${JSON.stringify(problems)} && document.querySelector('[data-view-region=problems]')?.innerText.includes('No affected archives in this view.')`,'resolved problem refreshed in scope');
     console.log('Real browser: explicit and system themes, palette contrast, no-script preference, filtered pause/resume and resolved problem refresh passed.');
+  } else if (mode === 'network') {
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    await evaluate(`document.querySelector('#management-tools summary').click(); document.querySelector('a[href="/settings/network"]').click(); true`);
+    await waitFor(`location.pathname==='/settings/network' && document.readyState==='complete' && document.querySelector('h1')?.textContent==='Network settings'`, 'network settings navigation');
+    assert(await evaluate(`document.querySelector('#network-review-status').textContent.includes('awaiting review')`),'restored network status missing');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) { await viewport(width); await typography(`network review ${scheme} ${width}`); }
+    }
+    await settle();
+    await evaluate(`(() => {const f=document.querySelector('input[name=action][value=review]').form;f.elements.confirm.checked=true;f.elements['acknowledge-broad'].checked=true;f.requestSubmit();return true;})()`);
+    await waitFor(`document.readyState==='complete' && document.querySelector('#network-review-status')?.textContent.includes('effective for subsequent') && !document.querySelector('input[name=action][value=review]')`,'restored network review');
+    await settle();
+    await evaluate(`(() => {const f=document.querySelector('#network-add');f.elements.name.value='Synthetic host';f.elements.cidr.value='fd00::1';f.elements.hostname.value='media.example';f.elements.ports.value='8443,443';f.elements.enabled.checked=true;f.elements.confirm.checked=true;f.requestSubmit();return true;})()`);
+    await waitFor(`document.readyState==='complete' && document.querySelectorAll('.network-rule').length===2 && document.querySelector('#network-add').elements.name.value===''`, 'network rule saved');
+    const hostRule = `Array.from(document.querySelectorAll('.network-rule')).find(e=>e.querySelector('h3').textContent==='Synthetic host')`;
+    assert(await evaluate(`(${hostRule}).innerText.includes('fd00::1/128') && (${hostRule}).innerText.includes('443,8443')`),'canonical network rule missing');
+    await evaluate(`(${hostRule}).querySelector('details').open=true; true`);
+    for (const scheme of ['light','dark']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) { await viewport(width); await typography(`network edit ${scheme} ${width}`); }
+    }
+    await settle();
+    await evaluate(`(() => {const f=(${hostRule}).querySelector('input[name=action][value=edit]').form;f.elements.enabled.checked=false;f.elements.confirm.checked=true;f.requestSubmit();return true;})()`);
+    await waitFor(`document.readyState==='complete' && (${hostRule})?.querySelector('dl').textContent.includes('Disabled')`, 'network rule disabled');
+    await settle();
+    await evaluate(`(() => {const rule=(${hostRule});rule.querySelector('details').open=true;const f=rule.querySelector('input[name=action][value=remove]').form;f.elements.confirm.checked=true;f.requestSubmit();return true;})()`);
+    await waitFor(`document.readyState==='complete' && document.querySelectorAll('.network-rule').length===1 && !(${hostRule})`, 'network rule removed');
+    console.log('Real browser: restored trust review, canonical add/edit/remove, responsive forms and no-script operation passed.');
   } else if (mode === 'backup') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     await navigate('/backup', 'Catalogue backups');

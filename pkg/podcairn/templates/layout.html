@@ -19,6 +19,7 @@
         <summary>Tools &amp; preferences</summary>
         <div class="header-tools-panel">
           <form class="theme-form" method="POST" action="/theme"><input type="hidden" name="csrf" value="{{.Data.CSRF}}"><label for="theme-preference">Theme</label><select id="theme-preference" name="theme"><option value="system"{{if eq .Theme "system"}} selected{{end}}>System</option><option value="light"{{if eq .Theme "light"}} selected{{end}}>Light</option><option value="dark"{{if eq .Theme "dark"}} selected{{end}}>Dark</option></select><button type="submit" data-variant="secondary">Apply</button></form>
+          <a href="/settings/network"{{if eq activeNav "network"}} aria-current="page"{{end}}>Network settings</a>
           <a href="/backup">Catalogue backups</a>
           {{if oidcEnabled}}<form method="POST" action="/auth/oidc/logout"><input type="hidden" name="csrf" value="{{.Data.CSRF}}"><button type="submit" data-variant="secondary">Sign out</button></form>{{end}}
           <form class="export-form" method="POST" action="/opml/export"><input type="hidden" name="csrf" value="{{.Data.CSRF}}"><p id="opml-export-warning">Contains private subscription URLs; store securely.</p><button type="submit" data-variant="secondary" aria-describedby="opml-export-warning">Export sensitive OPML</button></form>

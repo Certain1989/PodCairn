@@ -29,8 +29,12 @@ var trustedPrivateNetworks = []netip.Prefix{
 }
 
 type trustedNetworkRule struct {
-	ID, Name, CIDR, Host, Ports string
-	Enabled                     bool
+	ID      string `json:"id,omitempty"`
+	Name    string `json:"name"`
+	CIDR    string `json:"cidr"`
+	Host    string `json:"hostname"`
+	Ports   string `json:"ports"`
+	Enabled bool   `json:"enabled"`
 }
 
 func trustedPrefix(raw string) (netip.Prefix, error) {
@@ -218,6 +222,11 @@ func changeTrustedNetworkRule(ctx context.Context, c *catalogue, expected, actio
 		rule, e = normalizeTrustedNetworkRule(rule)
 		if e != nil {
 			return e
+		}
+		if slices.ContainsFunc(p.Rules, func(r trustedNetworkRule) bool {
+			return r.ID != rule.ID && r.CIDR == rule.CIDR && r.Host == rule.Host && r.Ports == rule.Ports
+		}) {
+			return errTrustedNetworkRule
 		}
 		switch action {
 		case "add":

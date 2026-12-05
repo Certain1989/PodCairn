@@ -125,10 +125,10 @@ jobs:
           # Run every required browser family even if another fails; insist
           # on actual test start and terminal success, not an empty selector.
           failed=0
-          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC TestRealBrowserBackup TestRealBrowserDirectory TestRealBrowserThemeAndScope; do
+          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC TestRealBrowserBackup TestRealBrowserDirectory TestRealBrowserThemeAndScope TestRealBrowserTrustedNetwork; do
             limit=120s
             if [[ "$name" == TestRealBrowserOIDC ]]; then limit=90s; fi
-            if [[ "$name" == TestRealBrowserBackup ]]; then limit=65s; fi
+            if [[ "$name" == TestRealBrowserBackup || "$name" == TestRealBrowserTrustedNetwork ]]; then limit=65s; fi
             if [[ "$name" == TestRealBrowserDirectory ]]; then limit=55s; fi
             if [[ "$name" == TestRealBrowserThemeAndScope ]]; then limit=90s; fi
             log="$RUNNER_TEMP/browser-$name.jsonl"
