@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -605,6 +604,8 @@ func FetchFeedConditional(client HTTPClient, url string, prev FeedValidators) (*
 	if err != nil {
 		return nil, FeedValidators{}, errOutboundPolicy
 	}
+	// Keep the original coding declarations visible to the shared reader.
+	req.Header.Set("Accept-Encoding", "gzip, identity")
 	if prev.ETag != "" {
 		req.Header.Set("If-None-Match", prev.ETag)
 	}
@@ -642,23 +643,9 @@ func FetchFeedConditional(client HTTPClient, url string, prev FeedValidators) (*
 		return nil, FeedValidators{}, fmt.Errorf("fetch feed: status %d", resp.StatusCode)
 	}
 
-	var body = resp.Body
-	if resp.Header.Get("Content-Encoding") == "gzip" && !resp.Uncompressed {
-		gz, err := gzip.NewReader(resp.Body)
-		if err != nil {
-			return nil, FeedValidators{}, errBodyRead
-		}
-		defer gz.Close()
-		body = gz
-	} else if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" && !resp.Uncompressed {
-		return nil, FeedValidators{}, errBodyRead
-	}
-	data, err := readBounded(body, maxFeedSize)
+	data, err := readFeedBody(resp)
 	if err != nil {
 		return nil, FeedValidators{}, err
-	}
-	if err := resp.Body.Close(); err != nil {
-		return nil, FeedValidators{}, errBodyRead
 	}
 	feed, err := ParseFeed(data)
 	if err != nil {

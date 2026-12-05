@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"compress/gzip"
 	"context"
 	"database/sql"
 	"errors"
@@ -31,6 +30,7 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 	if checked, ok := client.(*checkedClient); ok {
 		resp, e = checked.doScoped(req, 2*time.Minute, sent)
 	} else {
+		req.Header.Set("Accept-Encoding", "gzip, identity")
 		if sent.ETag != "" {
 			req.Header.Set("If-None-Match", sent.ETag)
 		}
@@ -62,23 +62,9 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", FeedValidators{}, upstreamHTTPFailure(resp)
 	}
-	var body io.Reader = resp.Body
-	if resp.Header.Get("Content-Encoding") == "gzip" && !resp.Uncompressed {
-		gz, e := gzip.NewReader(resp.Body)
-		if e != nil {
-			return nil, "", FeedValidators{}, errBodyRead
-		}
-		defer gz.Close()
-		body = gz
-	} else if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" && !resp.Uncompressed {
-		return nil, "", FeedValidators{}, errBodyRead
-	}
-	raw, e := readBounded(body, maxFeedSize)
+	raw, e := readFeedBody(resp)
 	if e != nil {
 		return nil, "", FeedValidators{}, e
-	}
-	if resp.Body.Close() != nil {
-		return nil, "", FeedValidators{}, errBodyRead
 	}
 	feed, e := ParseFeed(raw)
 	if e != nil {
