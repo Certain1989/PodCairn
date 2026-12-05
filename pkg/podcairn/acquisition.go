@@ -235,7 +235,7 @@ func claimStem(s string) string { return foldName(strings.TrimSuffix(s, filepath
 // Scan directory inventory in bounded pages. Exact existing final is allowed only for
 // reconciliation, never for a new link; case/stem aliases always hold.
 func checkFinalNames(ctx context.Context, dir *os.File, name string, allowExact bool) error {
-	if !safeComponent(name) {
+	if !visibleComponent(name) {
 		return errUnsafePath
 	}
 	d, e := openArchiveDir(anchorDir(dir))

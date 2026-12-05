@@ -382,12 +382,12 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 		}); e != nil {
 			return "", e
 		}
-		if !exists && !pathExistsAt(r.media, candidate) {
+		if validPodcastFolder(candidate) && !exists && !pathExistsAt(r.media, candidate) {
 			name = candidate
 			break
 		}
 	}
-	if name == "" || name == archivePrivate {
+	if !validPodcastFolder(name) {
 		return "", errOccupied
 	}
 	// Exclusive directory creation precedes the catalogue claim. A crash

@@ -84,7 +84,7 @@ func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error)
 // Environment overlays are effective for this invocation only.
 func readArchiveSettings(r *archiveRoots) (archiveConfigFile, error) {
 	var s archiveConfigFile
-	if pathExistsAt(r.config, metadataHoldName) {
+	if metadataWritePending(r.config) {
 		return s, errMetadataUncertain
 	}
 	f, e := openRegularAt(r.config, archiveConfigName, unix.O_RDONLY, 0)

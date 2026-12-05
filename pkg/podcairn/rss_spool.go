@@ -168,7 +168,7 @@ func openUnlinkedSpool(dir *os.File) (*os.File, error) {
 	if e != nil {
 		return nil, e
 	}
-	name := ".podcairn-spool-" + id
+	name := "podcairn-spool-" + id
 	dfd := int(dir.Fd())
 	fd, e := unix.Openat(dfd, name, unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_RDWR|unix.O_CLOEXEC, 0600)
 	if e != nil {

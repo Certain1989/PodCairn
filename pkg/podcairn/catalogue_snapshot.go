@@ -20,7 +20,7 @@ const (
 	catalogueSnapshotDir      = "catalogue"
 	snapshotOwnerFile         = "snapshot-owner.json"
 	catalogueSnapshotManifest = "snapshot.json"
-	catalogueSnapshotVersion  = 1
+	catalogueSnapshotVersion  = 2
 	snapshotPages             = 128
 	snapshotGrowth            = 64 << 20
 	snapshotDuration          = 30 * time.Minute
@@ -388,7 +388,7 @@ func (s *snapshotStore) publish(ctx context.Context, now time.Time, fault acquis
 	if e != nil {
 		return empty, e
 	}
-	pending := ".pending-" + id
+	pending := "pending-" + id
 	stage, e := mkdirOwned(s.dir, pending)
 	if e != nil {
 		return empty, e

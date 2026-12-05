@@ -3,7 +3,7 @@
 [Quick start](../README.md) · [Release notes](releases/README.md)
 
 **Development documentation.** This guide describes the unreleased canonical
-schema-21 baseline, not the published v1.0.0 release. For v1.0.0 use the
+schema-22 baseline, not the published v1.0.0 release. For v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 The current development version is experimental; earlier archive formats are
 not admitted. Do not initialize over existing data or attempt an implicit
@@ -88,7 +88,7 @@ and protected originals remain 0700/0600. Do not rely on supplementary groups,
 setgid inheritance or extended ACLs for archive ownership. Use a dedicated
 non-root service UID and GID; Compose `user: "UID:GID"` or Docker `--user`
 selects that identity. Consumer filesystem mounts must be read-only and must
-independently mask `.podcairn-private` (e.g. a separate inaccessible mount);
+independently mask `podcairn-private` (e.g. a separate inaccessible mount);
 never mount `/config` into consumers. Use authenticated RSS where direct
 filesystem sharing is unnecessary.
 
@@ -477,7 +477,7 @@ exposed.
   podcairn.sqlite
   writer.lock
 /media/
-  .podcairn-private/          # never scan or expose
+  podcairn-private/          # never scan or expose
     archive-id
     writer.lock
     staging/
@@ -585,7 +585,7 @@ original media, including independently tested ID3v2.3/v2.4 chapter-local
 pictures and comments. Bounded opaque metadata, including other picture representations
 and long notes, can be retained without being qualified for delivery. Where audio
 structure is qualified but decoding is unsuccessful or indeterminate, or
-metadata cannot be safely exposed, the original is retained once under `.podcairn-private/owned-<id>`;
+metadata cannot be safely exposed, the original is retained once under `podcairn-private/owned-<id>`;
 its catalogue identity, digest, verification, exact repair and approved deletion
 remain available. Management displays the initial qualification reason, without
 source values. AC-3-family auxiliary and skip data are not yet qualified for
@@ -643,7 +643,7 @@ Publisher-declared artwork, chapter JSON, inline Podlove Simple Chapters, chapte
 are retained with immutable digest evidence. Inline publisher notes and supported
 inline Podlove Simple Chapters use the private SQLite catalogue (up to 10 MiB
 per inline asset). Downloaded external originals, including small ones, use the
-same file-backed retention lifecycle in `.podcairn-private/owned-<podcast>/`, with
+same file-backed retention lifecycle in `podcairn-private/owned-<podcast>/`, with
 opaque owned object names and identity, length and digest claims in SQLite.
 Supported transcript encodings include UTF-8, BOM-qualified or explicitly
 charset-declared UTF-16, ISO-8859-1 and Windows-1252. Retained external objects
@@ -714,12 +714,20 @@ for the latter. A requeue is not a promise of acquisition success.
 
 ## Backup and restore
 
+Application-owned storage names are visible, including the reserved private
+media directory, staging and recovery paths, and incomplete backup markers.
+Visibility does not grant access: keep private permissions and explicitly mask
+`podcairn-private` from consumers. Do not copy a live SQLite archive with shell
+globs; use the supported complete both-root backup procedure. Unknown hidden
+files are not removed automatically. Earlier provisional dot-prefixed archive
+roots and incomplete restore markers are refused, not migrated or deleted.
+
 With the writer stopped, use `podcairn backup /backup` into an empty private
 external directory. It contains both trees, a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
-lossless, BLOBs base64). The first supported bundle manifest is version 2,
-kind `v2`, and the first supported source schema is v21. These three identities
+lossless, BLOBs base64). The first supported bundle manifest is version 3,
+kind `v3`, and the first supported source schema is v22. These three identities
 are independent. The separately versioned saved deployment configuration is
 version 2; the former ineffective `DOWNLOAD_WORKERS` environment variable
 is refused. Acquisition scheduling is native.
@@ -1005,7 +1013,7 @@ volumes:
       create_host_path: false
   - type: bind
     source: ./consumer-private-mask
-    target: /media/.podcairn-private
+    target: /media/podcairn-private
     read_only: true
     bind:
       create_host_path: false
@@ -1520,7 +1528,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 21. This baseline does not
+Fresh archives use the canonical catalogue version 22. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the
@@ -1598,7 +1606,7 @@ Global and individual disable deny new admissions while retaining grants for
 deliberate later re-enablement. Already admitted transfers may finish within
 their bounded transfer time; previously downloaded bytes cannot be recalled.
 
-Canonical schema 21 retains verifier-only grants and private labels in both
+Canonical schema 22 retains verifier-only grants and private labels in both
 full backup restore modes. On copied restore, global and per-archive distribution are disabled
 and every restored grant requires explicit individual review. Re-enabling
 distribution alone does not reactivate restored credentials. A backup may

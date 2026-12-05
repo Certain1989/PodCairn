@@ -105,6 +105,7 @@ func TestOriginalPublicationAndProtectedRetention(t *testing.T) {
 			catMust(t, e)
 			catMust(t, confirmExactRepair(ctx, r, testPodcastID, j.id, preview.Transaction, preview.Token, preview.Mode, qualifiedRepairExchange, nil))
 			repairBytes(t, out, raw)
+			assertVisibleOwnedTree(t, media)
 		})
 	}
 }

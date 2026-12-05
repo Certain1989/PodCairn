@@ -77,7 +77,8 @@ func (s *snapshotStore) prune(ctx context.Context, newest snapshotManifest, keep
 	survivors := make([]snapshotManifest, 0, keep-1)
 	held := false
 	if e = s.scan(ctx, func(name string) error {
-		if strings.HasPrefix(name, ".pending-") || strings.HasPrefix(name, ".pruning-") {
+		if strings.HasPrefix(name, "pending-") || strings.HasPrefix(name, "pruning-") ||
+			strings.HasPrefix(name, ".pending-") || strings.HasPrefix(name, ".pruning-") {
 			held = true
 			return nil
 		}
@@ -201,7 +202,7 @@ func (s *snapshotStore) pruneOne(ctx context.Context, m snapshotManifest, fault 
 	if ctx.Err() != nil || !sameDir(m.name()) || !sameFile(0) || !sameFile(1) {
 		return errSnapshotPrune
 	}
-	deleting := ".pruning-" + m.SnapshotID
+	deleting := "pruning-" + m.SnapshotID
 	if e = unix.Renameat2(int(s.dir.Fd()), m.name(), int(s.dir.Fd()), deleting, unix.RENAME_NOREPLACE); e != nil {
 		return e
 	}
