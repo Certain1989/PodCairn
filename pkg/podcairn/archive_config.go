@@ -10,13 +10,13 @@ import (
 )
 
 const archiveConfigName = "config.json"
+const archiveConfigVersion = 2
 
 type archiveConfigFile struct {
 	Version          int    `json:"version"`
 	ArchiveID        string `json:"archive_id"`
 	PollInterval     string `json:"poll_interval"`
 	VerifyInterval   string `json:"verify_interval,omitempty"`
-	DownloadWorkers  int    `json:"download_workers"`
 	LogFormat        string `json:"log_format"`
 	ManagementMode   string `json:"management_mode"`
 	ListenAddr       string `json:"listen_addr"`
@@ -34,14 +34,14 @@ func settingsFile(cfg Config, id string) archiveConfigFile {
 	if cfg.VerifyInterval != 0 {
 		verify = cfg.VerifyInterval.String()
 	}
-	return archiveConfigFile{VerifyInterval: verify, Version: 1, ArchiveID: id, PollInterval: cfg.PollInterval.String(), DownloadWorkers: cfg.DownloadWorkers, LogFormat: cfg.LogFormat, ManagementMode: cfg.ManagementMode, ListenAddr: cfg.ListenAddr, PublicOrigin: cfg.PublicOrigin, AuthUser: cfg.AuthUser, AuthHashFile: cfg.AuthHashFile, TrustedProxyIP: cfg.TrustedProxyIP, TrustedProxyHost: cfg.TrustedProxyHost, TLSCertFile: cfg.TLSCertFile, TLSKeyFile: cfg.TLSKeyFile}
+	return archiveConfigFile{VerifyInterval: verify, Version: archiveConfigVersion, ArchiveID: id, PollInterval: cfg.PollInterval.String(), LogFormat: cfg.LogFormat, ManagementMode: cfg.ManagementMode, ListenAddr: cfg.ListenAddr, PublicOrigin: cfg.PublicOrigin, AuthUser: cfg.AuthUser, AuthHashFile: cfg.AuthHashFile, TrustedProxyIP: cfg.TrustedProxyIP, TrustedProxyHost: cfg.TrustedProxyHost, TLSCertFile: cfg.TLSCertFile, TLSKeyFile: cfg.TLSKeyFile}
 }
 func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error) {
-	if s.Version != 1 || s.ArchiveID != id || !validRootBinding(id) {
+	if s.Version != archiveConfigVersion || s.ArchiveID != id || !validRootBinding(id) {
 		return cfg, errManagementConfig
 	}
 	d, e := time.ParseDuration(s.PollInterval)
-	if e != nil || d < time.Minute || s.DownloadWorkers < 1 || s.DownloadWorkers > 2 || s.LogFormat != "text" && s.LogFormat != "json" {
+	if e != nil || d < time.Minute || s.LogFormat != "text" && s.LogFormat != "json" {
 		return cfg, errManagementConfig
 	}
 	cfg.PollInterval = d
@@ -53,7 +53,6 @@ func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error)
 		}
 		cfg.VerifyInterval = interval
 	}
-	cfg.DownloadWorkers = s.DownloadWorkers
 	cfg.LogFormat = s.LogFormat
 	cfg.ManagementMode = s.ManagementMode
 	cfg.ListenAddr = s.ListenAddr
@@ -81,8 +80,8 @@ func checkedSettings(s archiveConfigFile, cfg Config, id string) (Config, error)
 	return cfg, nil
 }
 
-// Saved settings remain the fallback and the backup representation. Validated
-// explicit deployment settings are persisted without changing archive identity.
+// Explicitly saved deployment settings are the fallback and backup representation.
+// Environment overlays are effective for this invocation only.
 func readArchiveSettings(r *archiveRoots) (archiveConfigFile, error) {
 	var s archiveConfigFile
 	if pathExistsAt(r.config, metadataHoldName) {
@@ -104,13 +103,17 @@ func readArchiveSettings(r *archiveRoots) (archiveConfigFile, error) {
 	return s, nil
 }
 func readArchiveConfig(r *archiveRoots, cfg Config) (Config, error) {
+	if e := r.permissions.checkRequested(cfg); e != nil {
+		return cfg, e
+	}
+	cfg = r.permissions.effectiveConfig(cfg)
 	s, e := readArchiveSettings(r)
 	if e != nil {
 		return cfg, e
 	}
-	return checkedSettings(s, cfg, r.id)
+	return effectiveDeploymentSettings(s, cfg, r.id)
 }
-func effectiveStartupSettings(s archiveConfigFile, cfg Config, id string) (Config, error) {
+func effectiveDeploymentSettings(s archiveConfigFile, cfg Config, id string) (Config, error) {
 	o := cfg.deploymentOverrides
 	if o["MANAGEMENT_MODE"] {
 		s.ManagementMode = cfg.ManagementMode
@@ -161,9 +164,6 @@ func effectiveStartupSettings(s archiveConfigFile, cfg Config, id string) (Confi
 			s.VerifyInterval = cfg.VerifyInterval.String()
 		}
 	}
-	if o["DOWNLOAD_WORKERS"] {
-		s.DownloadWorkers = cfg.DownloadWorkers
-	}
 	if o["LOG_FORMAT"] {
 		s.LogFormat = cfg.LogFormat
 	}
@@ -174,10 +174,7 @@ func openRuntimeArchive(ctx context.Context, cfg Config, requireMount bool) (*ar
 	if e != nil {
 		return nil, cfg, e
 	}
-	s, e := readArchiveSettings(r)
-	if e == nil {
-		cfg, e = effectiveStartupSettings(s, cfg, r.id)
-	}
+	cfg, e = readArchiveConfig(r, cfg)
 	if e == nil {
 		e = validateInitialListener(ctx, cfg)
 	}
@@ -186,15 +183,6 @@ func openRuntimeArchive(ctx context.Context, cfg Config, requireMount bool) (*ar
 	}
 	if e == nil {
 		e = upgradeLockedCatalogue(ctx, r)
-	}
-	if e == nil && settingsFile(cfg, r.id) != s {
-		changed := false
-		for _, present := range cfg.deploymentOverrides {
-			changed = changed || present
-		}
-		if changed {
-			e = writeArchiveConfig(r, cfg, false)
-		}
 	}
 	if e != nil {
 		_ = r.Close()
@@ -206,6 +194,16 @@ func writeArchiveConfig(r *archiveRoots, cfg Config, initial bool) error {
 	s := settingsFile(cfg, r.id)
 	if _, e := checkedSettings(s, cfg, r.id); e != nil {
 		return e
+	}
+	return writeArchiveSettings(r, s, initial)
+}
+
+// Persist explicitly validated saved settings, never the transient overlay.
+// Restoration may remap the saved file references without persisting the
+// effective deployment configuration used for validation.
+func writeArchiveSettings(r *archiveRoots, s archiveConfigFile, initial bool) error {
+	if s.Version != archiveConfigVersion || s.ArchiveID != r.id || !validRootBinding(r.id) {
+		return errManagementConfig
 	}
 	raw, e := json.MarshalIndent(s, "", "  ")
 	if e != nil {
@@ -274,7 +272,12 @@ func provisionConfiguredRoots(ctx context.Context, r *archiveRoots, cfg Config) 
 		_ = r.Close()
 		return nil, e
 	}
-	r, e = initializeVerifiedEmptyRoots(ctx, r)
+	permissions, e := requestedArchivePermissions(cfg)
+	if e != nil {
+		_ = r.Close()
+		return nil, e
+	}
+	r, e = initializeVerifiedEmptyRoots(ctx, r, permissions)
 	if e != nil {
 		return nil, e
 	}
@@ -299,6 +302,9 @@ func openStartupArchive(ctx context.Context, cfg Config, requireMount, initIfEmp
 	configEmpty, mediaEmpty := emptyDir(r.config), emptyDir(r.media)
 	if configEmpty && mediaEmpty {
 		r, e = provisionConfiguredRoots(ctx, r, cfg)
+		if e == nil {
+			cfg = r.permissions.effectiveConfig(cfg)
+		}
 		return r, cfg, e
 	}
 	_ = r.Close()
@@ -314,7 +320,26 @@ func ConfigureArchive(cfg Config) error {
 		return e
 	}
 	defer r.Close()
-	return writeArchiveConfig(r, cfg, false)
+	return configureLockedArchive(context.Background(), r, cfg)
+}
+
+// A stopped-writer configuration change deliberately replaces the saved
+// deployment settings, but must pass the same admission checks as startup.
+func configureLockedArchive(ctx context.Context, r *archiveRoots, cfg Config) error {
+	if e := r.permissions.checkRequested(cfg); e != nil {
+		return e
+	}
+	checked, e := checkedSettings(settingsFile(cfg, r.id), cfg, r.id)
+	if e != nil {
+		return e
+	}
+	if e = validateInitialListener(ctx, checked); e != nil {
+		return e
+	}
+	if _, e = managementTLSConfig(checked); e != nil {
+		return e
+	}
+	return writeArchiveConfig(r, checked, false)
 }
 
 // Open v2 only. The legacy writer is not available through normal startup or

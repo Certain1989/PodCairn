@@ -1,12 +1,32 @@
-/* podcairn — app-specific overrides */
+/* PodCairn — shared administration layout on local Oat. */
+:root {
+  --font-sans: Arial, "Liberation Sans", "DejaVu Sans", system-ui, sans-serif;
+  --font-mono: ui-monospace, Consolas, monospace;
+  --container-max: 84rem;
+  --container-pad: clamp(.85rem, 2.5vw, 2rem);
+  --text-1: clamp(1.65rem, 1.4rem + .65vw, 2.1rem);
+  --text-2: clamp(1.25rem, 1.15rem + .35vw, 1.55rem);
+  --text-3: 1.125rem;
+  --leading-normal: 1.5;
+}
+body { font-family: var(--font-sans); font-size: 1rem; }
+.app-main { padding-block-start: clamp(1rem, 2.5vw, 1.75rem); min-width: 0; overflow-wrap: anywhere; }
+.app-main.reading { max-width: 56rem; }
+.app-main h1 { margin-block: 0 .85rem; letter-spacing: -.025em; }
+.app-main h2 { margin-block: 1.4rem .65rem; letter-spacing: -.015em; }
+.app-main h3 { margin-block: 1rem .5rem; }
+.app-main > p, .app-main > section > p { max-width: 78ch; }
+.app-main :is(code, pre) { overflow-wrap: anywhere; }
+.app-main code { white-space: normal; }
+.app-main :is(fieldset, select, input, textarea) { min-width: 0; max-width: 100%; }
+.app-main :is(button, .action-link) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.app-main .card { min-width: 0; border-radius: .55rem; box-shadow: none; }
+.app-main :is(th, .archive-counts strong, .status-list dd) { font-variant-numeric: tabular-nums; }
+.app-main small, .form-hint { color: var(--muted-foreground); }
+.skip-link { position: absolute; inset-block-start: .5rem; inset-inline-start: .5rem; padding: .6rem 1rem; background: var(--card); z-index: 10; transform: translateY(-200%); }
+.skip-link:focus { transform: none; }
 
 .app-version { color: var(--muted-foreground); padding-block: 2rem 1rem; text-align: center; }
-
-/* Brand styling in nav */
-nav[data-topnav] .brand {
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
 
 /* Clickable card links */
 a.card-link {
@@ -14,28 +34,57 @@ a.card-link {
   text-decoration: none;
   display: block;
 }
-a.card-link .card {
-  transition: border-color 0.15s;
-}
-a.card-link:hover .card {
-  border-color: var(--primary);
-}
+a.card-link:hover h3 { text-decoration: underline; text-underline-offset: .15em; }
 
 /* Compact inline forms in action rows */
 .hstack form {
   margin: 0;
 }
 
-.archive-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 320px),1fr)); gap: 1rem; }
-.archive-card { min-width: 0; display: flex; flex-direction: column; gap: .75rem; }
-.archive-card-heading { min-height: 5rem; overflow-wrap: anywhere; }
-.archive-integrity { overflow-wrap: anywhere; }
+/* Everyday archive views: compact cards with clear title, status and actions. */
+.page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: 1rem; }
+.page-heading h1 { margin: 0; }
+.filter-bar { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem .85rem; margin-block: 0 1rem; }
+.filter-bar > label:has(select,input) { flex: 0 1 17rem; min-width: 0; }
+.filter-bar > select { width: auto; margin: 0; }
+.filter-bar > a { align-self: center; }
+.archive-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%, 22rem),1fr)); gap: 1rem; }
+.archive-card { min-width: 0; display: flex; flex-direction: column; gap: .65rem; }
+.archive-card-heading { overflow-wrap: anywhere; }
+.archive-heading-row, .podcast-heading { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: start; gap: .85rem; }
+.archive-cover { display: block; width: 4rem; height: 4rem; object-fit: cover; background: var(--muted); border-radius: .45rem; }
+.detail-cover { width: clamp(4.5rem, 12vw, 7.5rem); height: auto; aspect-ratio: 1; }
+.archive-heading-text { min-width: 0; }
+.archive-card-heading h3, .podcast-heading h1 { margin: 0 0 .35rem; }
+.archive-heading-status, .archive-labels { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; margin-block: .2rem; }
+.archive-labels { font-size: .875rem; }
+.archive-overview { margin-bottom: 1.25rem; }
+.archive-overview .archive-integrity { margin-block: 1rem; max-width: 75ch; }
+.archive-integrity { overflow-wrap: anywhere; font-size: .925rem; }
 .archive-integrity p { margin: .35rem 0; }
-.archive-counts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .4rem; }
-.archive-counts span { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: .4rem; padding: .5rem; }
-.archive-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-top: auto; }
+.archive-health strong { font-size: 1.05rem; }
+.archive-counts { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 0; margin-block: .65rem; background: var(--muted); border: 1px solid var(--border); border-radius: .4rem; font-size: .85rem; }
+.archive-counts span { display: flex; flex-direction: column; padding: .5rem .6rem; min-width: 0; }
+.archive-counts span + span { border-inline-start: 1px solid var(--border); }
+.archive-counts strong { font-size: 1.25rem; font-weight: 650; color: var(--foreground); }
+.archive-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-block: .65rem .15rem; }
+.archive-card > .archive-actions { margin-top: auto; }
 .archive-actions form { margin: 0; }
-.archive-actions a:focus-visible, .archive-actions button:focus-visible, a.card-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.archive-secondary { margin-top: .25rem; }
+.archive-secondary summary { font-size: .9rem; padding: .55rem .7rem; }
+.archive-secondary .archive-actions { margin: .65rem; }
+.lifecycle-actions { border-top: 1px solid var(--border); padding-top: .65rem; }
+.archive-actions .action-link.danger-link { color: var(--danger); background: transparent; border-color: var(--danger); }
+.archive-actions a:focus-visible, .archive-actions button:focus-visible, a.card-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+.observation-note, .result-summary { color: var(--muted-foreground); }
+.result-summary strong { color: var(--foreground); }
+.empty-state { padding: .85rem 1rem; border: 1px dashed var(--border); border-radius: .4rem; color: var(--muted-foreground); }
+@media (max-width: 480px) {
+  .archive-counts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .archive-counts span:nth-child(3) { border-inline-start: 0; }
+  .archive-counts span:nth-child(n+3) { border-top: 1px solid var(--border); }
+  .filter-bar > label:has(select,input) { flex-basis: 100%; }
+}
 
 .repair-digest { overflow-wrap: anywhere; word-break: break-word; }
 .repair-page form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; min-width: 0; margin-block: .75rem; }
@@ -51,21 +100,15 @@ a.card-link:hover .card {
 
 /* Keep navigation and long archive content inside narrow viewports. */
 nav[data-topnav] { flex-wrap: wrap; }
-nav[data-topnav] form { margin: 0; min-inline-size: 0; max-inline-size: 100%; }
-/* Use ordinary text layout, not Oat's anonymous inline-flex text item,
-   which can overflow a constrained navigation form on a wrapped row. */
-nav[data-topnav] button { display: block; min-inline-size: 0; max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }
-@media (max-width: 480px) {
-  nav[data-topnav] form { flex: 1 1 100%; }
-  nav[data-topnav] form button { inline-size: 100%; }
-}
 .podcast-heading { overflow-wrap: anywhere; }
 .episode-table { min-width: 0; max-width: 100%; overflow-x: auto; }
 .episode-table table { min-width: 320px; }
-.episode-table:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.episode-table table:has(thead tr th:nth-child(5)) { min-width: 42rem; }
+.episode-table :is(th,td) { vertical-align: top; padding: .65rem .65rem; font-variant-numeric: tabular-nums; }
+.episode-table thead th { background: var(--muted); color: var(--foreground); font-weight: 600; }
+.episode-table tbody tr:has([aria-current=page]) { background: var(--accent); }
+.episode-table:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 label > input[type=checkbox] { flex-shrink: 0; }
-.archive-card-heading h3 { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.archive-card-heading .badge { flex-shrink: 0; }
 
 /* All management controls use the same readable application typography. */
 button, input, select, textarea {
@@ -74,16 +117,20 @@ button, input, select, textarea {
 }
 input::file-selector-button { font-family: inherit; font-size: inherit; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
-  outline: 2px solid currentColor;
+  outline: 2px solid var(--ring);
   outline-offset: 3px;
 }
 .add-panels { display: grid; gap: 1rem; }
-.add-panel { min-width: 0; padding: clamp(.75rem, 2vw, 1.5rem); }
-.add-panel form { display: flex; flex-direction: column; align-items: stretch; gap: .6rem; }
-.add-panel button { align-self: flex-start; }
+.add-panel { min-width: 0; margin: 0; }
+.add-panel form, .stacked-form { display: flex; flex-direction: column; align-items: stretch; gap: .6rem; }
+.add-panel button, .stacked-form button { align-self: flex-start; }
+.directory-results { list-style: none; padding: 0; margin: .75rem 0; }
+.directory-results li { border-top: 1px solid var(--border); padding: .7rem 0; }
+.directory-results li form { margin-top: .5rem; }
+.directory-preview { margin-top: 1rem; padding: .85rem; background: var(--muted); border-radius: .4rem; }
 .add-panel input[type=file] { max-width: 100%; }
 .feed-url { box-sizing: border-box; width: 100%; min-height: 7rem; font: inherit; line-height: 1.5; resize: vertical; overflow-wrap: anywhere; }
-.form-hint { font-size: .95rem; margin: 0; color: var(--text-light, currentColor); overflow-wrap: anywhere; }
+.form-hint { font-size: .95rem; margin: 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
 
 /* Buttons and navigational anchors share geometry; retain native semantics. */
 .archive-actions button, .archive-actions .action-link {
@@ -95,7 +142,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: .55rem .9rem;
   font: inherit;
   line-height: 1.25;
-  border: 1px solid var(--border);
+  border: 1px solid var(--input);
   border-radius: .35rem;
   background: var(--secondary);
   color: var(--secondary-foreground, currentColor);
@@ -118,6 +165,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 /* Inline, bounded management feedback remains available while scrolling. */
 #management-feedback:not(:empty) { position: sticky; top: .5rem; z-index: 2; max-height: min(32vh, 16rem); overflow-y: auto; display: grid; gap: .35rem; margin-bottom: 1rem; }
+/* An open destructive confirmation must never sit behind the feedback panel.
+   Keep notices in normal flow (and in the live region) until it closes. */
+.app-main:has(#delete-confirmation[open]) #management-feedback:not(:empty) { position: static; }
 .management-notice { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; padding: .65rem; background: var(--background); border: 1px solid var(--border); border-radius: .35rem; overflow-wrap: anywhere; }
 .management-notice[data-warning=yes] { border-inline-start: .3rem solid var(--warning, currentColor); }
 .management-notice-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
@@ -126,9 +176,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .subscription-panel details { margin-top: 1rem; }
 
 /* RSS and episode confirmation pages use the same local card and action styles. */
-.management-page { min-width: 0; max-width: 58rem; margin-inline: auto; overflow-wrap: anywhere; }
+.management-page { min-width: 0; overflow-wrap: anywhere; }
 .management-page h1, .management-page h2, .management-page h3 { overflow-wrap: anywhere; }
 .management-panels { display: grid; gap: 1rem; }
+.management-panels > .management-panel { margin: 0; }
 .management-panel { min-width: 0; padding: clamp(.85rem, 2vw, 1.5rem); margin-block: 0 1rem; }
 .management-panel h2 { margin-top: 0; }
 .management-panel h3 { margin: 0; font-size: 1rem; }
@@ -139,8 +190,20 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .management-panel code, .management-page code { white-space: normal; overflow-wrap: anywhere; user-select: text; }
 .page-links { margin-block: 0 1rem; }
 .section-label { margin-bottom: .15rem; color: var(--muted-foreground); }
-.status-list { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .65rem; align-items: center; margin-block: 1rem; }
-.status-list dt, .status-list dd { margin: 0; }
+/* Definition lists give recorded data aligned labels without hiding evidence. */
+.management-panel dl, .status-list { display: grid; grid-template-columns: minmax(0, 16rem) minmax(0, 1fr); gap: .5rem 1rem; align-items: start; margin-block: .8rem; }
+.management-panel dt, .status-list dt { color: var(--muted-foreground); font-size: .9rem; font-weight: 600; }
+.management-panel dd, .status-list dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.technical { font-family: var(--font-mono); font-size: .875em; overflow-wrap: anywhere; }
+.evidence-details { margin: .8rem 0; }
+.evidence-details summary { padding: .65rem .8rem; }
+.record-row { padding-block: .75rem; border-top: 1px solid var(--border); }
+.record-row h3 { margin-top: 0; }
+.attention-panel { border-inline-start: .25rem solid var(--warning); }
+@media (max-width: 520px) {
+  .management-panel dl, .status-list { grid-template-columns: minmax(0, 1fr); gap: .15rem; }
+  .management-panel dd, .status-list dd { margin-bottom: .55rem; }
+}
 .credential-list { display: grid; margin-block: 1rem; }
 .credential-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; border-top: 1px solid var(--border); padding-block: .85rem; min-width: 0; }
 .credential-row > div { min-width: 0; flex: 1 1 16rem; }
@@ -156,8 +219,110 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .break-value { overflow-wrap: anywhere; }
 .explorer-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; align-items: end; }
 .explorer-filters label { min-width: 0; }
+.primary-filters { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.advanced-filters { margin-top: .8rem; }
+.advanced-filters summary { padding: .6rem .8rem; }
+@media (max-width: 560px) { .primary-filters { grid-template-columns: minmax(0, 1fr); } }
 
 /* Explicit archive identities wrap on narrow management documents. */
 .bulk-identity { overflow-wrap: anywhere; }
 .local-label, .management-panel fieldset label, .management-panel h2 { overflow-wrap: anywhere; min-width: 0; }
 .local-label { white-space: normal; max-width: 100%; }
+.choice-list label { display: flex; align-items: start; gap: .6rem; padding: .45rem 0; }
+.choice-list label + label { border-top: 1px solid var(--border); }
+.choice-list label > input { flex: 0 0 auto; margin-top: .2rem; }
+.choice-list label > span { min-width: 0; }
+.choice-list .bulk-identity { display: block; }
+
+/* Copper and cream from the existing favicon, on warm and slate-green surfaces.
+   Oat's light-dark() tokens follow the resolved native color scheme. */
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#faf6ef, #192321);
+  --foreground: light-dark(#25322e, #f6eee1);
+  --card: light-dark(#fffdf8, #25322e);
+  --card-foreground: var(--foreground);
+  --primary: light-dark(#854522, #f2ad80);
+  --primary-foreground: light-dark(#fffdf8, #302016);
+  --secondary: light-dark(#e9e9df, #34443f);
+  --secondary-foreground: var(--foreground);
+  --muted: light-dark(#efede4, #2d3b36);
+  --muted-foreground: light-dark(#53645d, #bbcbc3);
+  --faint: light-dark(#f1ede5, #2d3b36);
+  --faint-foreground: var(--muted-foreground);
+  --accent: light-dark(#eee1d4, #3c463e);
+  --danger: light-dark(#a2262d, #ffaaa7);
+  --danger-foreground: light-dark(#fffdf8, #351e1c);
+  --success: light-dark(#27613d, #b2e4b7);
+  --success-foreground: light-dark(#fffdf8, #16331f);
+  --warning: light-dark(#815019, #ffd08b);
+  --warning-foreground: light-dark(#fffdf8, #352414);
+  --border: light-dark(#a1aba0, #63756e);
+  --input: light-dark(#75877f, #94a69e);
+  --ring: light-dark(#854522, #f2ad80);
+}
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+/* The header keeps routine navigation visible; deliberate tools use a native,
+   in-flow disclosure, usable with keyboard and without JavaScript. */
+.app-header { background: var(--card); border-bottom: 1px solid var(--border); }
+.app-header-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; padding-block: .6rem .25rem; }
+.brand { display: inline-flex; gap: .55rem; align-items: center; font-weight: 700; color: var(--foreground); font-size: 1.25rem; text-decoration: none; letter-spacing: -.025em; }
+.brand img, .brand-icon { flex: 0 0 32px; }
+.brand-icon svg { display: block; width: 32px; height: 32px; }
+.header-tools { min-width: 0; max-width: 100%; margin: 0; border: 0; overflow: visible; }
+.header-tools summary { padding: .45rem .65rem; border: 1px solid var(--input); border-radius: .35rem; font-size: .9rem; min-height: 2.5rem; }
+.header-tools[open] { flex: 1 1 100%; }
+.header-tools:not([open]) > .header-tools-panel { display: none; }
+.header-tools[open] summary { border-bottom: 1px solid var(--input); }
+.header-tools-panel { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; padding: .8rem; margin: .5rem 0 0; background: var(--background); border: 1px solid var(--border); border-radius: .4rem; }
+.header-tools-panel form { margin: 0; min-width: 0; max-width: 100%; }
+.header-tools-panel button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.export-form { display: grid; gap: .4rem; flex: 1 1 100%; border-top: 1px solid var(--border); padding-top: .75rem; justify-items: start; }
+.export-form p { margin: 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.theme-form { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.theme-form select { width: auto; margin: 0; }
+nav[data-topnav] { position: static; box-shadow: none; border: 0; background: var(--card); gap: .2rem; padding: .2rem var(--container-pad) .55rem; }
+nav[data-topnav] a { color: var(--foreground); border-radius: .35rem; padding: .48rem .7rem; font-size: .95rem; line-height: 1.35; }
+nav[data-topnav] a[aria-current=page] { background: var(--accent); color: var(--primary); font-weight: 650; box-shadow: inset 0 -2px var(--primary); }
+nav[data-topnav] a:hover { background: var(--muted); }
+:where(button,input,select,textarea,a,summary):focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+@media (max-width: 480px) {
+  .app-header-row { gap: .35rem; }
+  .brand { font-size: 1.15rem; }
+  .header-tools summary { font-size: .85rem; padding: .4rem .5rem; }
+  nav[data-topnav] a { padding: .5rem .48rem; font-size: .9rem; }
+}
+/* Keep the inherited Oat hover/badge geometry, but use accessible colors
+   in both schemes. Opaque badge fills also avoid dependence on the parent. */
+button:not([data-variant]), button[data-variant=primary] {
+  --_hov: light-dark(#6f381b, #ffbe96);
+}
+.badge.success { background-color: light-dark(#e4eee2, #354b3c); }
+.badge.warning { background-color: light-dark(#f4e8d5, #493f2d); }
+.badge.danger { background-color: light-dark(#f6e2e0, #4a3534); }
+
+/* Settings and confirmations: maintain visible scope, evidence and consequences. */
+.confirmation-form { display: grid; gap: .75rem; justify-items: start; margin-block: .9rem; }
+.confirmation-panel { border-inline-start: .25rem solid var(--warning); }
+.confirmation-block { background: var(--background); padding: .8rem 1rem; margin-block: 1rem; border-radius: .35rem; }
+.danger-zone { border-color: var(--danger); margin-top: 1rem; }
+.danger-zone > summary { color: var(--danger); font-weight: 600; }
+.destructive-notice { padding: .8rem; border-inline-start: .25rem solid var(--danger); background: var(--background); }
+.settings-disclosure { margin-block: .75rem; }
+.settings-disclosure > summary { font-weight: 600; }
+.settings-disclosure .group { flex-wrap: wrap; gap: .4rem; }
+.settings-disclosure .group > input { flex: 1 1 12rem; min-width: 0; }
+.schedule-days { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding: .75rem; }
+.schedule-days label { margin: 0; }
+.schedule-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 12rem),1fr)); gap: .75rem; align-items: end; }
+.schedule-fields input { margin: 0; }
+.credential-result .copy-field { background: var(--background); border: 1px solid var(--border); padding: .65rem; border-radius: .35rem; }
+.copy-field code { white-space: normal; overflow-wrap: anywhere; }
+.sign-in-page { max-width: 30rem; padding-block-start: clamp(2rem, 12vh, 7rem); }
+.sign-in-panel { padding: clamp(1.25rem, 4vw, 2rem); box-shadow: none; }
+.sign-in-panel .brand { margin: 0 0 1rem; font-size: 1.65rem; }
+.sign-in-heading { font-size: 1.2rem; font-weight: 600; }
+.sign-in-panel a[role=button] { display: inline-flex; min-height: 2.75rem; align-items: center; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.sign-in-panel small { display: block; color: var(--muted-foreground); }
+.archive-actions button[data-variant=danger] { background: var(--danger); color: var(--danger-foreground); border-color: var(--danger); }

@@ -1,9 +1,10 @@
 {{define "title"}}{{.Kind}} accepted — PodCairn{{end}}
 {{define "content"}}
 <h1>{{.Kind}} accepted</h1>
-<p role="status">Jobs accepted; results are not yet known.</p>
+<section class="card management-panel"><p role="status">Jobs accepted; results are not yet known.</p>
 <div class="archive-actions">
 {{range .Jobs}}<a class="action-link" href="/jobs/{{.}}">View job status</a>{{if $.Cancellable}}<form method="POST" action="/jobs/{{.}}/cancel"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Cancel verification</button></form>{{end}}{{end}}
 <a class="action-link" href="{{.Back}}">Back to archive</a>
 </div>
+</section>
 {{end}}

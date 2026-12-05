@@ -164,7 +164,7 @@ func TestCapacityLimitedConflictRecovery(t *testing.T) {
 	catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
 	rotated := d
 	rotated.Enclosure.URL = "https://example.invalid/rotated"
-	if e := requalifyCapacityLimited(ctx, r, legacyJob{slug: testPodcastID, episode: mediaID}, scope, feedWith(x, z, a, b, c, rotated)); !errors.Is(e, errAcquisitionHeld) {
+	if e := requalifyCapacityLimited(ctx, r, schedulerJob{slug: testPodcastID, episode: mediaID}, scope, feedWith(x, z, a, b, c, rotated)); !errors.Is(e, errAcquisitionHeld) {
 		t.Fatalf("rotated locator granted authority: %v", e)
 	}
 	if code, phase, _ := check(d.GUID); code != "unqualified-media" || phase != "held" {
@@ -214,70 +214,50 @@ func TestUnreadableOwnedStageScopedRecovery(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("requires non-root process")
 	}
-	for _, version := range []int{2, 3, 4} {
-		t.Run(fmt.Sprint(version), func(t *testing.T) {
-			ctx := context.Background()
-			r, config, media := syntheticArchiveVersion(t, version)
-			nativeIngestFixture(t, r, media, 2)
-			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
-			catMust(t, e)
-			id, e := beginAcquisition(ctx, r.catalogue, j.id, j.source, j.generation)
-			catMust(t, e)
-			data := syntheticPrepared(t, r, id)
-			other, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
-			catMust(t, e)
-			otherID, e := beginAcquisition(ctx, r.catalogue, other.id, other.source, other.generation)
-			catMust(t, e)
-			f, e := createAcquisitionStage(ctx, r, otherID)
-			catMust(t, e)
-			otherData := []byte("other prepared synthetic bytes")
-			_, e = f.Write(otherData)
-			catMust(t, e)
-			catMust(t, f.Close())
-			catMust(t, prepareAcquisition(ctx, r, otherID, "other.mp3", catalogueDigest(otherData)))
-			v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
-			catMust(t, e)
-			stage := filepath.Join(media, archivePrivate, archiveStaging, v.stage)
-			catMust(t, os.Chmod(stage, 0))
-			catMust(t, r.Close())
-			r, e = acquireArchiveRoots(ctx, config, media, false)
-			catMust(t, e)
-			defer r.Close()
-			if version < 4 {
-				before, e := os.ReadFile(filepath.Join(config, catalogueName))
-				catMust(t, e)
-				catMust(t, upgradeLockedCatalogue(ctx, r))
-				backup := catalogueUpgradeBackupV4
-				if version == 2 {
-					backup = catalogueUpgradeBackup
-				}
-				assertUpgradeBytes(t, filepath.Join(config, "backups", backup, catalogueName), before)
-				v, e = loadAcquisitionIntent(ctx, r.catalogue, id)
-				catMust(t, e)
-				if v.hold != "reconciliation-incomplete" {
-					t.Fatal(v.hold)
-				}
-				repairAbsent(t, filepath.Join(media, "Example", testFinalName))
-			}
-			for range 2 {
-				catMust(t, recoverAcquisitions(ctx, r))
-				repairAbsent(t, filepath.Join(media, "Example", testFinalName))
-				repairBytes(t, filepath.Join(media, "Example", "other.mp3"), otherData)
-				v, e = loadAcquisitionIntent(ctx, r.catalogue, id)
-				catMust(t, e)
-				if v.hold != "stage-unreadable" {
-					t.Fatal(v.hold)
-				}
-				catalogueCount(t, r.catalogue, "intents", 1)
-				catalogueCount(t, r.catalogue, "staging_holds", 0)
-			}
-			catMust(t, os.Chmod(stage, 0640))
-			catMust(t, recoverAcquisitions(ctx, r))
-			repairBytes(t, filepath.Join(media, "Example", testFinalName), data)
-			repairBytes(t, filepath.Join(media, "Example", "retained.mp3"), []byte("retained bytes"))
-			catalogueCount(t, r.catalogue, "intents", 0)
-		})
+	ctx := context.Background()
+	r, config, media := syntheticArchive(t)
+	nativeIngestFixture(t, r, media, 2)
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	id, e := beginAcquisition(ctx, r.catalogue, j.id, j.source, j.generation)
+	catMust(t, e)
+	data := syntheticPrepared(t, r, id)
+	other, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	otherID, e := beginAcquisition(ctx, r.catalogue, other.id, other.source, other.generation)
+	catMust(t, e)
+	f, e := createAcquisitionStage(ctx, r, otherID)
+	catMust(t, e)
+	otherData := []byte("other prepared synthetic bytes")
+	_, e = f.Write(otherData)
+	catMust(t, e)
+	catMust(t, f.Close())
+	catMust(t, prepareQualifiedAcquisition(ctx, r, otherID, "other.mp3", catalogueDigest(otherData), mediaForFormat("mp3"), nil))
+	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
+	catMust(t, e)
+	stage := filepath.Join(media, archivePrivate, archiveStaging, v.stage)
+	catMust(t, os.Chmod(stage, 0))
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
+	for range 2 {
+		catMust(t, recoverAcquisitions(ctx, r))
+		repairAbsent(t, filepath.Join(media, "Example", testFinalName))
+		repairBytes(t, filepath.Join(media, "Example", "other.mp3"), otherData)
+		v, e = loadAcquisitionIntent(ctx, r.catalogue, id)
+		catMust(t, e)
+		if v.hold != "stage-unreadable" {
+			t.Fatal(v.hold)
+		}
+		catalogueCount(t, r.catalogue, "intents", 1)
+		catalogueCount(t, r.catalogue, "staging_holds", 0)
 	}
+	catMust(t, os.Chmod(stage, 0640))
+	catMust(t, recoverAcquisitions(ctx, r))
+	repairBytes(t, filepath.Join(media, "Example", testFinalName), data)
+	repairBytes(t, filepath.Join(media, "Example", "retained.mp3"), []byte("retained bytes"))
+	catalogueCount(t, r.catalogue, "intents", 0)
 }
 
 func TestLargeRestoredFileVerificationPasses(t *testing.T) {
@@ -299,7 +279,7 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 	}
 	hash := fmt.Sprintf("%x", h.Sum(nil))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if _, e := tx.Exec(`UPDATE episodes SET phase='archived',format='mp3',tag_status='verified',raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='unknown' WHERE episode_id=?`, hash, size, hash, testEpisodeID); e != nil {
+		if _, e := tx.Exec(`UPDATE episodes SET phase='archived',format='mp3',tag_status='passthrough',raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='unknown' WHERE episode_id=?`, hash, size, hash, testEpisodeID); e != nil {
 			return e
 		}
 		_, e := tx.Exec(`INSERT INTO path_claims VALUES(?,?,?,?,?,'owned')`, testPodcastID, name, foldName(name), claimStem(name), testEpisodeID)
@@ -315,7 +295,11 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 		}
 		return status
 	}
-	now := time.Now()
+	// Choose a deterministic submillisecond start. The durable start is
+	// rounded up, so the next pass cannot begin before its actual interval.
+	now := time.Now().UTC().Truncate(time.Millisecond).Add(123456 * time.Nanosecond)
+	stored := now.Truncate(time.Millisecond).Add(time.Millisecond)
+	due := stored.Add(24 * time.Hour)
 	neverYield := func() bool { return false }
 	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now, verificationPassBytes, neverYield))
 	if state() != "missing" {
@@ -325,7 +309,18 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 	catMust(t, e)
 	catMust(t, f.Truncate(size))
 	catMust(t, f.Close())
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now.Add(24*time.Hour), verificationPassBytes, neverYield))
+	var recorded int64
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT verification_started FROM archive`).Scan(&recorded)
+	}))
+	if recorded != stored.UnixMilli() {
+		t.Fatal("verification start was not rounded up", recorded, stored)
+	}
+	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, due.Add(-time.Nanosecond), verificationPassBytes, neverYield))
+	if state() != "missing" {
+		t.Fatal("verification pass admitted before durable deadline", state())
+	}
+	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, due, verificationPassBytes, neverYield))
 	if state() != "verified" {
 		t.Fatal(state())
 	}
@@ -339,17 +334,17 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 	_, e = f.WriteAt([]byte{1}, size-1)
 	catMust(t, e)
 	catMust(t, f.Close())
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now.Add(48*time.Hour), verificationPassBytes, neverYield))
+	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, due.Add(24*time.Hour), verificationPassBytes, neverYield))
 	if state() != "mismatch" {
 		t.Fatal(state())
 	}
 }
 
-func TestCopiedRepairJournalAllowsCatalogueOnlyUpgrade(t *testing.T) {
+func TestCopiedRepairJournalRemainsHeldAfterRestart(t *testing.T) {
 	ctx := context.Background()
 	for _, approved := range []bool{false, true} {
 		t.Run(fmt.Sprintf("approved=%t", approved), func(t *testing.T) {
-			r, cfg, backup, path, data := missingRepairFixtureVersion(t, 3)
+			r, cfg, backup, path, data := missingRepairFixture(t)
 			p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
 			catMust(t, e)
 			if approved {
@@ -380,12 +375,11 @@ func TestCopiedRepairJournalAllowsCatalogueOnlyUpgrade(t *testing.T) {
 					stage := filepath.Join(target.MediaDir, archivePrivate, archiveStaging, v.stage)
 					repairBytes(t, stage, data)
 					catMust(t, rest.Close())
-					before, e := os.ReadFile(filepath.Join(target.ConfigDir, catalogueName))
-					catMust(t, e)
+
 					rest, _, e = openStartupArchive(ctx, target, false, false)
 					catMust(t, e)
 					defer rest.Close()
-					assertUpgradeBytes(t, filepath.Join(target.ConfigDir, "backups", catalogueUpgradeBackupV4, catalogueName), before)
+
 					for range 2 {
 						catMust(t, recoverAcquisitions(ctx, rest))
 						catalogueCount(t, rest.catalogue, "intents", 1)
@@ -445,15 +439,15 @@ func TestCompactCombinedPartialWitnessScope(t *testing.T) {
 	}
 }
 
-func TestCopiedPreviouslyHeldV3DeletionUpgrade(t *testing.T) {
+func TestCopiedPreviouslyHeldDeletionRestart(t *testing.T) {
 	ctx := context.Background()
-	r, config, media, id, gen := deletionFixtureVersion(t, 3)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	r, config, media, id, gen := deletionFixture(t)
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	catMust(t, beginDeletion(ctx, r, id, gen, 2))
 	p, e := loadDeletionPlan(ctx, r.catalogue, id)
 	catMust(t, e)
-	// A real temporary obstruction establishes the released operational hold.
+	// A real temporary obstruction establishes the operational hold.
 	foreign := filepath.Join(media, p.folder, "foreign.txt")
 	catMust(t, os.WriteFile(foreign, []byte("unowned synthetic bytes"), 0600))
 	if done, e := processDeletion(ctx, r, id, nil); done || !errors.Is(e, errAcquisitionHeld) {
@@ -482,12 +476,11 @@ func TestCopiedPreviouslyHeldV3DeletionUpgrade(t *testing.T) {
 				t.Fatal("copy restriction or evidence incorrect")
 			}
 			catMust(t, rest.Close())
-			before, e := os.ReadFile(filepath.Join(target.ConfigDir, catalogueName))
-			catMust(t, e)
+
 			rest, _, e = openStartupArchive(ctx, target, false, false)
 			catMust(t, e)
 			defer rest.Close()
-			assertUpgradeBytes(t, filepath.Join(target.ConfigDir, "backups", catalogueUpgradeBackupV4, catalogueName), before)
+
 			if done, e := processDeletion(ctx, rest, id, nil); done || !errors.Is(e, errAcquisitionHeld) {
 				t.Fatal(done, e)
 			}

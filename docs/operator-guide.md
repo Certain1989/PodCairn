@@ -1,6 +1,13 @@
 # PodCairn operator guide
 
-[Quick start](../README.md)
+[Quick start](../README.md) · [Release notes](releases/README.md)
+
+**Development documentation.** This guide describes the unreleased canonical
+schema-21 baseline, not the published v1.0.0 release. For v1.0.0 use the
+[guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+The current development version is experimental; earlier archive formats are
+not admitted. Do not initialize over existing data or attempt an implicit
+conversion. Preserve both roots and their backups.
 
 **Autonomous podcast archiving.**
 
@@ -8,7 +15,11 @@
 
 Derived from [Podstash by Lucas Roesler](https://github.com/lucasroesler/podstash), distributed under the original MIT licence.
 
-A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store them on disk. Media remains in ordinary files; the private catalogue is an embedded SQLite database.
+An autonomous original-first podcast archive. Subscribe to RSS feeds, acquire
+original qualified episodes and associated material, and distribute eligible
+history through optional authenticated RSS. Media remains in ordinary files;
+the private catalogue is embedded SQLite. There is no playback, listening-state
+synchronization or external scheduler.
 
 ## Features
 
@@ -18,7 +29,32 @@ A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store 
 - Skip patterns: regex filters to skip rebroadcasts or unwanted episodes
 - Server-rendered web UI for managing subscriptions
 - OPML export for portability
+- Private archive RSS, independent scoped consumer credentials and optional native management OIDC
+- Archive explorer, local labels, bulk actions, integrity inspection, activity and storage
+- Complete stopped backups and optional scheduled catalogue-only snapshots
 - Structured logging via `log/slog`
+
+## Management appearance and feedback
+
+Open **Tools & preferences** in the management header and use **Theme** to
+select System, Light or Dark and apply the preference. System follows the browser's OS color scheme.
+The preference is a validated, browser-local HTTPS cookie, not archive or
+account data; it is retained across navigation and sign-out. The form works
+without JavaScript. Theme changes return to a validated local document; a
+transient directory search or confirmation is not replayed. Browser cookie
+removal restores System.
+
+Pause and Resume express a specific desired acquisition state. Repeating the
+same state is harmless; a stale form that would reverse a newer acquisition
+decision is refused. Reload the archive before changing the state again.
+Skip rules retain stable identities rather than list positions. Script-enhanced
+saved actions and completed jobs refresh the currently selected read-only
+view, including its query filters. A draft section is kept intact with an
+explicit stale-view notice; reload after saving or discarding it. Without
+JavaScript, use ordinary form submissions and the returned job details.
+Recorded problem counts are not a live filesystem scan or a certificate of
+unobserved files. The Storage page links to authenticated operational status
+and the catalogue-backup policy.
 
 ## Running the archive writer
 
@@ -42,13 +78,40 @@ A wrong sentinel, missing catalogue, nonempty unrecognized root, or pending
 initialization/restore is an error, not a reason to initialize. The archive ID
 binds both roots. Never recreate a lock or sentinel to bypass a hold.
 
+The default `MEDIA_PERMISSION_PROFILE=private` requires both roots at 0700;
+published directories are 0700 and published files are 0600. To provide
+read-only filesystem access to a dedicated reader group, choose `shared`
+when provisioning empty roots, set `MEDIA_READER_GID` to the service's
+explicit numeric primary GID, and provision `/media` at 0750. Published
+directories/files are then 0750/0640. The config root, private media namespace,
+and protected originals remain 0700/0600. Do not rely on supplementary groups,
+setgid inheritance or extended ACLs for archive ownership. Use a dedicated
+non-root service UID and GID; Compose `user: "UID:GID"` or Docker `--user`
+selects that identity. Consumer filesystem mounts must be read-only and must
+independently mask `.podcairn-private` (e.g. a separate inaccessible mount);
+never mount `/config` into consumers. Use authenticated RSS where direct
+filesystem sharing is unnecessary.
+
+The selected profile and numeric owner are bound in the catalogue at
+initialization, not mutable management settings. Omitted profile/group
+settings on restart use that binding; explicit conflicting settings fail.
+The writer never recursively chmods/chowns existing archive files. Ordinary
+restore requires the bound owner and profile; explicit remapping during restore
+into separate empty roots is described below. Changing owner/profile in place
+is not supported.
+
 Configuration is persisted in private `/config/config.json`; set environment
 settings for explicit `init-archive` and `configure` operations. On normal
 startup, explicitly supplied deployment variables override saved settings;
-omitted variables preserve saved values. Validated non-secret changes are
-persisted atomically. Invalid values or conflicting settings refuse startup
-without changing the saved configuration or archive binding. With the writer
-stopped, `podcairn configure` can also apply a complete configuration. Paths to external
+omitted variables use the explicitly saved values. Runtime overrides are never
+written back, including by local management. Removing an override restores the
+saved value. Invalid values or conflicting settings refuse startup without
+changing the saved configuration or archive binding. With the writer stopped,
+`podcairn configure` explicitly replaces the saved configuration after
+validation. Back up the deployment environment separately; archive backups
+contain the saved configuration, not the current runtime overrides.
+Saved credential/TLS references must remain available and valid until the
+saved configuration is explicitly updated. Paths to external
 credential/TLS files must be absolute and are not automatically backed up.
 
 Management defaults to Basic Auth and fails closed without configuration.
@@ -77,7 +140,7 @@ unset password
 Use a protected, pre-existing directory; the new hash is exclusive and mode
 0600. A file-mode reset creates a new hash file and selects it on restart
 with `AUTH_HASH_FILE`, or via stopped `configure`. Explicitly selecting one
-credential source clears the saved reference to the other; two explicitly
+credential source clears the other reference for that invocation only; two explicitly
 configured sources are rejected. No password or derived verifier is persisted
 in the archive configuration.
 Basic Auth
@@ -110,6 +173,8 @@ without any management listener.
 |---|---|
 | `CONFIG_DIR` | `/config`, private configuration mount |
 | `MEDIA_DIR` | `/media`, separate media mount |
+| `MEDIA_PERMISSION_PROFILE` | `private` by default at initialization; `shared` for read-only group publication |
+| `MEDIA_READER_GID` | Required explicit primary service GID when initializing `shared`; not used in `private` |
 | `MANAGEMENT_MODE` | `basic`; alternatively `oidc`, `external` or `headless` |
 | `LISTEN_ADDR` | `127.0.0.1:8080` (or `PORT`); private/loopback or explicit `0.0.0.0`/`[::]` bind for proxy mode |
 | `PUBLIC_ORIGIN` | Required HTTPS origin, no path/query/fragment |
@@ -119,10 +184,63 @@ without any management listener.
 | `TRUSTED_PROXY_IP` | Exact trusted proxy IP; mutually exclusive with hostname |
 | `TRUSTED_PROXY_HOST` | Unique trusted private-network proxy hostname; mutually exclusive with IP |
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | Required for native TLS |
+| `DISK_RESERVE_BYTES` | Deployment-only; default and minimum 2147483648 (2 GiB) |
+| `DISK_RESERVE_PERCENT` | Deployment-only; default 5, integer 0–99 |
 | `POLL_INTERVAL` | `60m`, minimum `1m` |
 | `VERIFY_INTERVAL` | `off`; optional interval of at least `24h` |
-| `DOWNLOAD_WORKERS` | Legacy configuration field; accepted range 1–2, default 2. Does not change native scheduler concurrency. |
 | `LOG_FORMAT` | `text` or `json` |
+
+### Optional public directory lookup
+
+Direct RSS URL and OPML subscription remain available independently of every
+external directory. Directory lookup is disabled by default and is available
+only in authenticated browser management. Enable either or both providers:
+
+| Deployment variable | Meaning |
+|---|---|
+| `DIRECTORY_APPLE` | `true` enables Apple Podcasts iTunes Search; default off; no key |
+| `DIRECTORY_PODCAST_INDEX_KEY_FILE` | Absolute private file containing your Podcast Index API key |
+| `DIRECTORY_PODCAST_INDEX_SECRET_FILE` | Absolute private file containing your Podcast Index API secret |
+
+Supply both Podcast Index files, one credential per file, readable by the
+service identity with no group/other access. Use separately provisioned
+read-only mounts outside `/config`, `/media` and `/backup`. Do not put keys in
+Compose YAML, archives, snapshots, repository files or browser scripts. Invalid
+optional configuration disables the affected provider, with a fixed warning;
+it does not prevent archive startup, acquisition, restoration or RSS delivery.
+
+Use Add → Find a public podcast feed, choose a provider (or all enabled), and
+enter a **public show or publisher name**. For Apple, choose the two-letter
+storefront country (default US). Submitted search terms and the server's IP
+address go to the selected external services. Do not paste private subscription
+URLs, tokens or other secrets into a search. Podcast Index's current published
+terms state that API logs are retained for 90 days. PodCairn does not send the
+local catalogue, existing subscription information or grant credentials to a
+directory; it keeps no query history, directory mirror or remote artwork.
+
+Results identify their provider and whether an original public RSS locator was
+returned. Text is escaped and known private locator/credential components are
+filtered. A matching existing source URL is marked already subscribed; similar
+names are not merged. Provider results are untrusted hints, not feed authority.
+Select **Preview original RSS** to fetch and validate only the chosen feed
+using the normal checked HTTPS/RSS path, then explicitly **Confirm subscription**
+to queue the usual subscription job. It validates again at acquisition. Short-lived
+session-bound selection tokens expire after five minutes. No result or preview
+alone subscribes, acquires or changes archive state. Use direct RSS for private
+feeds or feeds not returned as usable public HTTPS locators.
+
+The adapters use fixed [Apple iTunes Search](https://performance-partners.apple.com/search-api)
+and [Podcast Index Search](https://podcastindex-org.github.io/docs-api/) endpoints,
+no redirects, no public proxy, no crawling, and no retry loop. At most 25 results
+per enabled provider, 512 KiB per response, seven seconds per search or preview,
+one concurrent lookup and at most one request per provider per six seconds.
+Temporary provider failure or rate admission is shown separately; a bounded
+provider Retry-After deadline also defers later explicit requests. No directory
+promotional images, previews or streaming media are used. Follow Apple's
+published API terms and the [current Podcast Index terms](https://github.com/Podcastindex-org/terms-of-service)
+when enabling these services; register your own Podcast Index credentials.
+Search results are attributed to the respective provider, not an endorsement.
+No external directory is required to maintain existing archives.
 
 ### Native OpenID Connect (OIDC)
 
@@ -213,6 +331,82 @@ restart with explicit Basic mode, a valid `AUTH_USER` and one supported
 password source, or use headless mode for offline maintenance. Do not edit the
 catalogue or disable TLS validation to regain access.
 
+### Stopped-writer administrator recovery
+
+Local control of the protected deployment and both bound archive roots is
+already administrator authority. There is no unauthenticated recovery HTTP
+route, extra user account, emergency token or database reset. Stop the writer,
+check the intended host mounts and use the existing service UID/GID and the
+same archive roots. Do not initialize, recreate, recursively change ownership
+of, or edit the archive database. Keep independent protected backups of the
+runtime environment, external password verifier, OIDC secret, TLS certificate
+and private key; a catalogue backup cannot recover omitted external credentials.
+
+For the Compose service named `podcairn`, the stopped-writer procedure is:
+
+```bash
+docker compose stop podcairn
+```
+
+Choose one recovery configuration. For a runtime Basic password, set a new
+protected deployment password and `MANAGEMENT_MODE=basic`, `AUTH_USER` and
+`AUTH_PASSWORD`; remove any conflicting hash-file override. For a file-backed
+password, remove `AUTH_PASSWORD` from the service environment entirely (not
+an empty value), and provision a separate protected directory temporarily
+mounted writable at `/run/podcairn-secrets` for the same non-root service UID.
+Create a new, unused verifier path; do not overwrite the old one:
+
+```bash
+read -rs password
+printf '%s\n' "$password" | docker compose run --rm --no-deps -T podcairn set-password /run/podcairn-secrets/recovery.hash
+unset password
+```
+
+Set `AUTH_HASH_FILE=/run/podcairn-secrets/recovery.hash`, restore the secret
+directory's read-only service mount, and retain the prior verifier safely if
+available. Both Basic modes require a valid HTTPS origin and either native
+TLS or an explicitly trusted TLS-terminating proxy. For native TLS, renew or
+replace the matching certificate and key outside the archive and set both
+`TLS_CERT_FILE` and `TLS_KEY_FILE`. Startup refuses missing, malformed,
+mismatched, expired or not-yet-valid leaf keypairs. The client must still
+verify hostname, certificate chain and trust; a running listener does not
+renew its own certificate. If TLS terminates at the proxy, correct its
+certificate there. To switch transport, explicitly clear both native TLS file
+references in proxy mode, or clear both proxy settings in native mode.
+Never disable certificate verification or trust arbitrary forwarded headers.
+
+When the provider or proxy is unavailable, an explicit Basic deployment
+configuration can recover management without contacting OIDC. Alternatively
+select `MANAGEMENT_MODE=headless`, remove any runtime `AUTH_PASSWORD`, and use
+protected local management with the writer stopped:
+
+```bash
+printf '%s\n' '{"action":"list"}' | docker compose run --rm --no-deps -T podcairn manage
+```
+
+Headless mode opens no listener (including RSS), and does not create an
+anonymous management gateway. Temporary environment overlays are sufficient
+for a recovery start. To replace the saved fallback intentionally, supply the
+**complete** valid deployment configuration (not merely the changed fields),
+then run the explicit protected command while the writer remains stopped:
+
+```bash
+docker compose run --rm --no-deps -T podcairn configure
+docker compose up -d --force-recreate podcairn
+```
+
+For a temporary override, omit the `configure` command and only recreate the
+service with the intended environment. Remove initialization flags. A second
+writer, missing required credential, ambiguous credential source or invalid
+listener configuration is refused. Recreating the service invalidates old
+management sessions; archive identity, stable episode paths and independent
+RSS grants are not reset by administrator or transport changes. The upstream
+subscription's credentials are separate: use the confirmed source rotation
+operation for the same archive, never delete and re-add to replace its
+locator. Private upstream locators must enter only through the protected
+management channel, not command arguments or logs. Rotating a distribution
+grant itself remains an explicit separate authorization change.
+
 The old `HTTP_TIMEOUT` setting is retired. Feed/cover/media deadlines are
 2m/1m/60m, respectively; DNS/connect and TLS 10s, header 15s, body idle 30s.
 Only HTTPS on 443 and globally reachable DNS results are allowed. Local and
@@ -222,7 +416,7 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 
 Bounds: 200 queued jobs (not a lifetime subscription limit); 25 feed refreshes and
 100 total network acquisition attempts per pass; 4 GiB transfer budget; 2 GiB per episode, 6 GiB
-worst-case disk reservation and reserve floor max(2 GiB, 5% capacity). Feed
+worst-case disk reservation and a default reserve floor max(2 GiB, 5% capacity). Feed
 10 MiB/10,000 items, OPML import 2 MiB/200 feeds, cover 5 MiB/4096 per dimension/16M
 pixels, XML depth 64/field 64 KiB/locator 8 KiB,
 metadata 128 KiB, up to 32 regex filters of 1024 bytes each. Management headers
@@ -236,9 +430,27 @@ evidence is held, never truncated. Metadata temporary writes
 and new archive directories share the disk reservation ledger. Management forms use
 short-lived authenticated session tokens and origin validation.
 
-The scheduler does not overlap passes; native feed and media passes walk the
-subscription registry in bounded keyset pages, and companion discovery yields
-between pages. Durable retry records are looked up on demand. Active scheduling
+Disk reserve is deployment-only: set `DISK_RESERVE_BYTES` to a decimal byte
+count of at least 2147483648 (2 GiB), and `DISK_RESERVE_PERCENT` to an integer
+from 0 to 99. Omitted values default independently to 2 GiB and 5. Empty,
+invalid or out-of-range values refuse startup. The effective reserve is the
+larger value on each actual device; a zero percentage cannot remove the
+absolute floor. These settings apply to service and stopped-writer commands,
+are not saved by `configure`, and are not written into the archive or restored
+from backups. Supply the intended environment when invoking either. Existing
+transaction, staging and recovery headroom reservations remain additional.
+Unknown capacity or insufficient headroom defers admission; existing work
+can retry when capacity returns. PodCairn never deletes or evicts archive
+material to satisfy the reserve.
+
+Native feed and media passes walk the subscription registry in bounded keyset
+pages; each class has one pass, and companion discovery yields between pages.
+One bounded acquisition worker processes a podcast turn while the coordinator
+can poll or execute queued work for other archives. Same-archive work waits
+for the worker; publication retains exclusive per-archive locking. A conflicting
+pause or settings request returns busy without changing durable settings; retry
+after the current operation finishes. Shutdown cancels and joins the worker
+before closing the archive roots. Durable retry records are looked up on demand. Active scheduling
 and status state still grows with the number of active subscriptions. Manual
 refresh/import/add queue bounded jobs and return status IDs. Pause and settings
 changes invalidate stale work.
@@ -270,10 +482,22 @@ exposed.
     writer.lock
     staging/
     recovery/
+    owned-<podcast-id>/      # protected originals and retained companion assets
   example-podcast/
     2026-01-01-episode-title.mp3
     2026-01-01-episode-title-2.mp3
+    cover.jpg
 ```
+
+The embedded catalogue is the sole authority for subscription metadata,
+identities, assigned relative paths, claims, digests and durable operation
+intents. No per-podcast metadata or episode index files are maintained. The
+media filesystem contains original publication bytes, retained external
+companion bytes, qualified cover artwork and private operation files. The
+archive ID sentinel binds the media root to its catalogue; neither the
+sentinel nor the lock files are disposable caches. Saved deployment settings
+are independent of catalogue metadata. Poll progress, reusable disclosure
+indexes and management sessions are transient, not alternate archive stores.
 
 New episodes use the UTC publication date (or `undated`), a sanitized title,
 and the qualified extension. A numeric suffix starting at `-2` is added only
@@ -305,7 +529,7 @@ context, recovery uses generic labels and permits only media whose independence
 from that missing context can be established. Incomplete historical evidence
 is not restored by obtaining a new URL. Files that cannot be safely qualified
 remain undistributed; existing archive paths and bytes are not changed.
-Legacy unknown-history flags remain recorded. Incomplete metadata history
+Unknown-history flags remain recorded. Incomplete metadata history
 selects generic output, not a subscription-wide work ban. Missing historical
 index or locator identity cannot be guessed from a replacement URL. A current
 accepted singleton that independently corroborates a known episode's original
@@ -334,9 +558,9 @@ Keep complete stopped backups of both mounts.
 ### Media qualification
 
 Native acquisitions preserve the qualified original byte-for-byte. MP3 tags
-are not synthesized or canonicalized. Previously owned media are unchanged;
-the historical MP3 normalization algorithm remains available for exact repair
-of an older normalized baseline, not ordinary acquisition.
+are not synthesized or canonicalized. The initial supported archive format
+does not include historical normalized MP3 baselines. Exact repair restores verified original bytes, not a
+reconstruction of an older tagging algorithm.
 
 | Format | Inspected variants |
 | --- | --- |
@@ -411,19 +635,24 @@ hybrid pairs using Python and libwavpack. Previously archived bases lacking
 this acquisition evidence remain unconfirmed rather than being guessed paired.
 Corrections use the same immutable version, integrity, exact backup repair,
 restore and confirmed deletion lifecycle as other companions, including
-file-backed retention above 10 MiB. They are never exposed as RSS audio or
+file-backed original retention. They are never exposed as RSS audio or
 consumer asset URLs. Recover original pairs through authorized private
 backup/restore, not from consumer projections.
 
 Publisher-declared artwork, chapter JSON, inline Podlove Simple Chapters, chapter images, transcripts and notes
-are retained with immutable digest evidence. Small originals and inline material
-(up to 10 MiB per asset) use the private SQLite catalogue. Larger UTF-8, BOM-qualified or explicitly charset-declared UTF-16, ISO-8859-1 and Windows-1252
-transcripts, chapter JSON and bounded JPEG/PNG/still WebP originals use ordinary files in
-`.podcairn-private/owned-<podcast>/`, with identity, size and digest claims in
-SQLite. Acquisition is streamed with a 256 MiB transfer bound and a ten-minute
-request deadline; chapter JSON is parsed one bounded member at a time (10 MiB
-per member, 10,000 entries). The raster dimension/pixel and JPEG derivative
-limits are unchanged. Large qualified plain-text transcripts with these encodings can be delivered as a complete UTF-8 projection, with byte ranges and a representation-specific digest. The projection is staged privately in bounded memory/anonymous temporary storage, with no persistent second copy. The same disclosure policy checks the decoded stream, including sensitive values crossing a processing window. Large JSON transcripts in supported encodings and chapter documents are projected record by record into the same bounded staging mechanism. All qualified segment times, speakers, text and chapter titles/notes/descriptions are retained in the consumer representation, with local chapter-image links, qualified chapter locations and supported descriptive extensions; unknown fields remain in the exact private original. Explicit, unambiguous publisher caption relationships are emitted for the qualified current transcript version, not inferred from its MIME type. A malformed timeline or late unsafe member cannot produce a partial successful response. Qualified SRT and WebVTT subtitles retain complete cue lines in UTF-8, including their line endings, ordered timestamps, supported cue settings and balanced inert markup, including supported WebVTT voice/language/class annotations, internal cue timestamps and region definitions/references (64 KiB maximum line); malformed, active or unsupported syntax remains private. Plain transcript proof checks complete text tokens, decoded percent escapes and ordinary qualified links in bounded overlapping windows. Qualified HTML/XHTML transcripts receive a bounded visible-text projection, excluding active/hidden elements and all attributes (1 MiB maximum token, 1 million tokens, depth 64). The original markup, formatting and metadata remain in the exact private original. Unsupported or unsafe presentation syntax is not served. The transcript encoding evidence is the publisher declaration, a Unicode BOM, or an explicit compatible HTTP Content-Type charset. Only supported, normalized representation types are recorded; unrelated header parameters are discarded. The feed declaration and original bytes remain unchanged. A changed interpretation of identical bytes is a distinct immutable version; a conflicting charset or changed encoding on a 304 requires a fresh complete response, not reinterpretation of the stored original. Other unlabelled legacy encodings are not guessed. Other large formats remain unqualified rather than
+are retained with immutable digest evidence. Inline publisher notes and supported
+inline Podlove Simple Chapters use the private SQLite catalogue (up to 10 MiB
+per inline asset). Downloaded external originals, including small ones, use the
+same file-backed retention lifecycle in `.podcairn-private/owned-<podcast>/`, with
+opaque owned object names and identity, length and digest claims in SQLite.
+Supported transcript encodings include UTF-8, BOM-qualified or explicitly
+charset-declared UTF-16, ISO-8859-1 and Windows-1252. Retained external objects
+include supported transcripts, chapter JSON and bounded raster originals.
+Acquisition is streamed with a 256 MiB transfer bound and a ten-minute request
+deadline; small chapter documents use bounded parsing, larger ones are parsed
+one bounded member at a time (10 MiB per member, 10,000 entries). The 10 MiB
+small-document parsing threshold is not a storage-selection threshold. The
+raster dimension/pixel and JPEG derivative limits remain applicable. Large qualified plain-text transcripts with these encodings can be delivered as a complete UTF-8 projection, with byte ranges and a representation-specific digest. The projection is staged privately in bounded memory/anonymous temporary storage, with no persistent second copy. The same disclosure policy checks the decoded stream, including sensitive values crossing a processing window. Large JSON transcripts in supported encodings and chapter documents are projected record by record into the same bounded staging mechanism. All qualified segment times, speakers, text and chapter titles/notes/descriptions are retained in the consumer representation, with local chapter-image links, qualified chapter locations and supported descriptive extensions; unknown fields remain in the exact private original. Explicit, unambiguous publisher caption relationships are emitted for the qualified current transcript version, not inferred from its MIME type. A malformed timeline or late unsafe member cannot produce a partial successful response. Qualified SRT and WebVTT subtitles retain complete cue lines in UTF-8, including their line endings, ordered timestamps, supported cue settings and balanced inert markup, including supported WebVTT voice/language/class annotations, internal cue timestamps and region definitions/references (64 KiB maximum line); malformed, active or unsupported syntax remains private. Plain transcript proof checks complete text tokens, decoded percent escapes and ordinary qualified links in bounded overlapping windows. Qualified HTML/XHTML transcripts receive a bounded visible-text projection, excluding active/hidden elements and all attributes (1 MiB maximum token, 1 million tokens, depth 64). The original markup, formatting and metadata remain in the exact private original. Unsupported or unsafe presentation syntax is not served. The transcript encoding evidence is the publisher declaration, a Unicode BOM, or an explicit compatible HTTP Content-Type charset. Only supported, normalized representation types are recorded; unrelated header parameters are discarded. The feed declaration and original bytes remain unchanged. A changed interpretation of identical bytes is a distinct immutable version; a conflicting charset or changed encoding on a 304 requires a fresh complete response, not reinterpretation of the stored original. Other unlabelled legacy encodings are not guessed. Other large formats remain unqualified rather than
 silently dropping content. There are at most 256 explicit chapter/transcript
 declarations per episode. These per-input limits do not impose a lifetime
 companion identity quota. Duplicate chapter/transcript declarations are counted once. RSS selects current companion representations in bounded catalogue pages, not a fixed lifetime reference quota. Ineligible rows and obsolete single-valued notes, chapters and artwork do not inflate the selected presentation. Older qualified candidates remain available as fallback. Response assembly has its own time and storage budgets (see private RSS delivery below); exhaustion fails the whole feed rather than truncating it. Pending
@@ -487,8 +716,21 @@ for the latter. A requeue is not a promise of acquisition success.
 
 With the writer stopped, use `podcairn backup /backup` into an empty private
 external directory. It contains both trees, a content/alias manifest, and
-`catalogue.jsonl` (versioned schema-bound JSON header, typed row records and
-end count; integers lossless, BLOBs base64). Keep this entire bundle private.
+`catalogue.jsonl` (portable encoding version 1, separate source schema version
+and exact schema fingerprint, typed row records and end count; integers
+lossless, BLOBs base64). The first supported bundle manifest is version 2,
+kind `v2`, and the first supported source schema is v21. These three identities
+are independent. The separately versioned saved deployment configuration is
+version 2; the former ineffective `DOWNLOAD_WORKERS` environment variable
+is refused. Acquisition scheduling is native.
+Earlier provisional bundles and unknown/newer versions are
+not supported. Restore reconstructs the verified source schema using embedded
+DDL before any supported forward transition; no backup-supplied SQL runs.
+Future releases must retain each admitted source schema and its complete table
+inventory, verify a private pre-transition database copy, and validate the
+exact destination schema and preserved records before committing. This development
+baseline registers no predecessor migration or hypothetical future schema.
+Keep this entire bundle private.
 `podcairn restore /backup` targets distinct empty config/media mounts and
 preflights the manifest, logical export, full SQLite integrity and reference
 files before copying. Inventory and manifest records are traversed incrementally;
@@ -500,7 +742,7 @@ alias topology, then checks the restored catalogue and settings before clearing 
 backup and rebuilds the initial schema from its bounded JSONL export on empty
 clone mounts instead of copying the database file. It is not a salvage command
 for a damaged or incomplete bundle. In-flight intent identities remain held
-on either restore path; no automatic rebinding. References inside config are
+on either restore path; no automatic intent rebinding. References inside config are
 mapped to the verified copied private files; external files must be securely
 provisioned separately with the exact backed-up content. Both operations
 reserve disk space on the destination devices before writing, including
@@ -511,9 +753,166 @@ the service; restart only to reopen and reconcile with the archive's writer
 locks held. Unknown staging files remain untouched
 and are reported as degraded health without exposing their names.
 
+### Restore to a different service identity or permission profile
+
+Use `podcairn restore --remap /backup` or `podcairn restore-logical --remap /backup`
+only for a deliberate new destination. Stop the destination writer and prepare
+separate empty config and media mounts for the new non-root service UID/GID.
+Explicitly select `MEDIA_PERMISSION_PROFILE=private` (both roots 0700) or
+`shared` (config 0700, media 0750); for shared specify `MEDIA_READER_GID`
+equal to the new service primary GID. Run the restore as that service, never
+as root. The command does not change ownership of existing files or mounts.
+
+Keep the original complete backup unchanged. Provision a separate private
+transport copy, owned by the new service UID/GID, preserving every relative
+path, byte, timestamp, file mode and in-tree hardlink relationship. The bundle
+root and its `config` and `media` directories must remain 0700. Do not edit the
+manifest or database, follow symlinks, or use a copy containing mixed original
+owners, ACLs or out-of-tree aliases. The trusted administrator may assign the
+new UID/GID to this disposable transport copy, not to the existing archive.
+External secrets still need separately provisioned exact content.
+
+The manifest and catalogue must agree on original ownership and profile; the
+transport copy must match their inventory after only the numeric owner mapping.
+New destination objects use the selected identity. If the binding changes,
+private files, protected originals, staging, recovery and in-flight hardlinks
+remain private; only exact qualified, owned published media and artwork are
+made readable by the shared reader group. Unknown or damaged bytes are retained
+privately. A symlink outside the private media namespace is refused when
+remapping to a shared profile rather than exposing its target text. Inspect
+recorded unresolved evidence before any further operation. Copied intent
+identities remain held and copied RSS grants require individual review, as in
+ordinary restore. Keep consumers disconnected until restore has completed and
+its private masks and read-only mounts are independently established.
+
+## Optional scheduled catalogue snapshots
+
+The native worker is disabled by default; the service does not require a backup
+volume. To enable it, provision a separate private, service-owned directory on
+qualified ext4/XFS storage and mount it at `/backup` (0700, correct non-root
+UID/GID, no extended ACLs). A suitably provisioned Docker named volume or bind
+mount is supported. Never share this mount with a consumer or expose it via RSS.
+For example, add to the writer's existing run arguments:
+
+```bash
+--mount type=bind,src=/path/to/private-backup,dst=/backup
+```
+
+In management, open **Storage → Catalogue backup policy and status**. Select
+days, a local clock time, an explicit IANA timezone and the number of copies to
+retain. The offered default is daily at 03:00 UTC, seven copies, initially
+disabled. Zero disables the schedule and never deletes copies. Manual **Backup
+now** is explicitly confirmed and works without enabling automatic snapshots;
+when disabled it never rotates copies. Missed runs coalesce into one attempt;
+nonexistent civil times are skipped, repeated times run once at their first
+occurrence. Settings cannot be changed during an admitted attempt. Cancellation
+stops copying and future pruning; a publication or individual deletion already
+admitted at a durable boundary may finish. Restart never invents success for an
+interrupted attempt.
+
+Each copy uses SQLite's online backup API, yielding between bounded page
+batches, with a separate read connection, elapsed-time and free-space admission.
+It is not a copy of a live database file. The worker checks the dedicated
+mount, distinct root identity and private task ownership; it never falls back
+into `/config`, `/media` or the container root. Failed or unconfigured backup
+storage is not a readiness failure. The archive's ordinary scheduler does not
+wait for snapshot work. A completed directory under `/backup/catalogue` contains
+`podcairn.sqlite` (the catalogue database) and `snapshot.json` with the exact
+schema and byte digest. Only verified owned copies can rotate after a newer
+verified durable publication; foreign, partially published and partially
+pruned entries remain held for operator investigation. A recorded success is
+not a guarantee that a copy has remained readable. Keep independent backups,
+protect the backup mount at rest, and do not manually edit this namespace.
+
+A snapshot contains private catalogue metadata, upstream credential evidence
+and consumer verifiers. It does **not** contain archived media, file-backed
+companions, deployment settings, external credentials or keys. Retain the
+complete stopped both-root backup, or independent consistent config/media
+copies, separately. A database-only snapshot is not a complete archive backup.
+If all catalogue copies are lost, ordinary archived files remain usable, but
+PodCairn cannot safely reconstruct complete identity, metadata, history and
+ownership from those files; do not initialize over them.
+
+### Explicit catalogue-only recovery
+
+Stop the writer, keep consumers disconnected, preserve all original evidence,
+and work only on separately retained copies of the config and media roots with
+their matching archive identity, stable lock files, original permission profile
+and non-root numeric owner. Preserve deployment settings and external secrets.
+Use an independently retained completed snapshot directory (its original
+`snapshot-…` name and both files intact), available privately to the same
+service identity. The destination config must not contain a catalogue, SQLite
+journal/WAL/SHM or pending restore marker. **Never remove a live catalogue** to
+make this command succeed. If any existing or interrupted state is present,
+retain it and use separate recovery copies. Run the same image and configured
+mounts/identity in a stopped-writer invocation:
+
+```bash
+podcairn restore-catalogue /backup/catalogue/snapshot-EXAMPLE
+```
+
+The executable verifies the snapshot, both root bindings and locks, current
+configuration, then the complete expected archived audio, sidecar artwork and
+file-backed companion inventory including digests, permissions and topology.
+An older snapshot may be used only when independently retained media matches
+that inventory exactly and no unfinished physical intent or unaccounted-for
+path exists. Newer unmatched media, missing or modified files, foreign names,
+and in-flight physical state cause conservative refusal rather than adoption,
+deletion or automatic reacquisition. Refusal before copy does not alter media
+or create a destination catalogue; an interruption after copy begins leaves a
+pending marker and refuses startup or another overwrite. Preserve all partial
+state and return to separate qualified recovery copies. The command does not
+remap identities; use full archive restore for explicitly remapped deployment.
+
+A successful restore pauses subscriptions, disables distribution and restores
+consumer grants for explicit individual review, disables the backup schedule
+and resets stale backup attempt evidence. Review upstream credentials and
+subscription state, check retained media, and re-enable only the intended
+operations and qualified consumer access. A stale snapshot cannot establish
+metadata or credentials changed since it was captured. Never assume unavailable
+upstream history can be downloaded again.
+
+## Operational monitoring
+
+Headless mode opens no HTTP listener: use the container/process state for
+liveness. With browser management enabled, the configured HTTPS origin offers
+minimal GET/HEAD probes `/livez` and `/readyz`. They still require the configured
+host and TLS/trusted-proxy transport, and are subject to request admission.
+They do not require a management credential and expose only a fixed status:
+`live`, `ready`, or `unavailable` (HTTP 503 for readiness failure). No archive
+identifiers, paths, credentials, or management session are returned. The
+readiness check validates the retained root objects, binding and active
+catalogue access, not all media bytes. Temporary catalogue contention can
+make readiness unavailable. Do not use readiness as a restart trigger.
+
+Authenticated GET `/status.json` supplies a bounded operational observation:
+coordinator state and last progress, scheduled verification configuration,
+per-device capacity and reservation observations, recorded incomplete work
+and faults, and catalogue backup configuration. `recorded: null` means the
+catalogue evidence could not be read, not an empty or healthy archive. The
+recorded flags are indexed existence observations; they do not prove absence
+of unobserved damage. Verification freshness uses the existing seven-day
+window. Missing measurements are unknown, not zero. Root roles sharing one
+underlying device are reported together. The last denied reservation, when
+present, is a transient per-device observation (requested bytes, reason and
+time), not a count of pending jobs. A later successful reservation at least
+as large clears it; restarting also clears it. The scheduler reports paused when
+all non-retired subscriptions are paused and the coordinator is idle. A
+stalled observation means the coordinator has missed its expected progress
+window (including a generous 90-minute active-work window); byte and state
+progress extend that window. It is advisory, never a request to restart.
+Verification can be disabled. The catalogue backup status is a recorded result,
+not a live mount or copy-integrity check. Existing authenticated `/healthz`
+retains its compact staging and catalogue-recovery indication. None of these
+reads downloads media, contacts an identity provider as part of the status
+operation, starts work or inventories the archive. Authentication itself
+continues to use the configured management trust boundary.
+
 ## Docker
 
-Build from the selected source checkout. Use the supplied non-root UID,
+Build from the selected source checkout on the matching native Linux
+amd64 or arm64 target; the decoder build is native, not a cross-compiled or
+emulated build. Use the supplied non-root UID,
 read-only root filesystem, dropped capabilities and no-new-privileges.
 For explicitly mounted empty directories owned by the service UID:
 
@@ -532,7 +931,7 @@ docker run --read-only --cap-drop ALL --security-opt no-new-privileges \
 
 For an explicitly approved fresh archive, the optional startup argument also
 works in Compose. Create both empty directories yourself, owned by the service
-UID (65534), with mode 0700 for config and 0750 for media. The following headless
+UID/GID (65534 by default), with mode 0700 for config and media in the default private profile. The following headless
 example uses an image built locally from the selected source. For a published
 image substitute its verified immutable registry digest.
 
@@ -570,6 +969,57 @@ two empty directories exist on a fallback host filesystem. Check actual host
 mounts before first start and remove `command: ["--init-if-empty"]` after
 successful provisioning to retain strict startup on future restarts. Never
 point this option at an existing archive from an older format.
+
+#### Shared filesystem consumer example
+
+For an explicitly provisioned **new** shared archive, choose dedicated non-root
+numeric identities. For example, give the service UID/GID `12345:23456`, create
+its empty config directory at 0700 and media directory at 0750 with that
+owner, and add these settings to the PodCairn service above:
+
+```yaml
+user: "12345:23456"
+environment:
+  MANAGEMENT_MODE: headless
+  MEDIA_PERMISSION_PROFILE: shared
+  MEDIA_READER_GID: "23456"
+```
+
+Merge these keys into the existing environment block; do not create duplicate
+YAML mappings. For a separate unprivileged consumer with a different primary
+UID/GID, use the following fragment in its service definition (adapt the
+container target to the consumer's actual media path):
+
+```yaml
+user: "34567:45678"
+group_add: ["23456"]
+read_only: true
+cap_drop: [ALL]
+security_opt: [no-new-privileges:true]
+volumes:
+  - type: bind
+    source: ./media
+    target: /media
+    read_only: true
+    bind:
+      create_host_path: false
+  - type: bind
+    source: ./consumer-private-mask
+    target: /media/.podcairn-private
+    read_only: true
+    bind:
+      create_host_path: false
+```
+
+Before starting the consumer, finish archive initialization and separately
+provision the mask as an empty root-owned directory at 0700, outside both
+archive roots. Ensure both bind mounts are present in the consumer's actual
+mount namespace. Do not mount the mask into PodCairn itself. Check that the
+consumer can read eligible files, cannot write media, and cannot traverse the
+masked private namespace. Do not run consumers with host root privileges or
+mount-management capabilities. No private configuration mount or supplementary
+writer authority is needed. The private permission profile is for RSS-only or
+owner-only access and does not permit designated group traversal.
 
 For browser management, supply a complete valid management configuration at
 initialization (proxy authentication requires a trusted proxy IP or hostname,
@@ -657,7 +1107,7 @@ Use a saved headless management configuration and the same two mounts.
 Actions are `list`, `show`, `add`, `refresh`, `verify`, `pause`, `resume`, `date`,
 `filter-add`, `filter-remove`, `rotate`, `new` and `export`. Use `archive`
 (the opaque ID from list), `locator`, `date` (YYYY-MM-DD or empty), `pattern`
-or zero-based `index` as applicable. `rotate`, `new`, and `export` require
+or opaque `rule` ID (from `show` → `rule_ids`) as applicable. `rotate`, `new`, and `export` require
 `confirm: true`. Supply private locators from protected stdin, not shell
 history or arguments. `podcairn manage import` reads OPML from stdin;
 confirmed export writes credential-bearing OPML to stdout and must be
@@ -823,10 +1273,11 @@ provenance. An upstream preview whose final bytes differ returns
 `missing-replacement` or `damaged-replacement` instead. These modes require
 separate explicit approval; they establish a new verified baseline while
 retaining the previous and candidate digests and provenance in repair history.
-New qualified tags are written deterministically; an older archived file may
-have different final bytes even if the upstream audio is unchanged. No existing
-media is retagged in place. The superseded damaged inode stays private until
-final bytes and durable repair history are proved.
+Qualified originals are retained byte for byte. The same decoded audio does not
+establish that an upstream candidate is byte-identical to the archived original;
+any different final bytes require separate replacement approval. PodCairn does
+not synthesize new tags or retag existing media in place. The superseded damaged
+inode stays private until final bytes and durable repair history are proved.
 
 Keep the same service UID and physical mount identities from preview through
 confirmation and recovery (including the container mount namespace). A
@@ -862,7 +1313,7 @@ with different bytes nor arbitrary paths/URLs are permitted.
 
 For catalogue BLOBs the backup database must match its unique manifest entry,
 archive binding and retained original digest. The candidate size comes from
-the verified backup because legacy BLOB claims have no separate original
+the verified backup because inline BLOB claims have no separate original
 length column. Preview bytes are private and bounded by the BLOB limit;
 restoration, verification, repair history and token consumption commit in one
 SQLite transaction. Copied restores invalidate pending BLOB approval tokens.
@@ -931,15 +1382,11 @@ is required until a complete snapshot can be accepted again. Stable root invento
 bounded batches, but retains owned, ambiguous and physically present names.
 Empty-only subscription removal does not delete the directory; its name remains
 reserved while present. Unrelated private scratch does not prohibit otherwise
-qualified operations. Schema upgrades preserve native journals whose recorded
-physical topology, namespace and authority can be positively verified, including
-interrupted acquisition, approved repair and deletion. The verified pre-upgrade
-backup retains every journal. A copied journal that is already held for
-unverified physical identity can also migrate without changing that hold or
-any file. Native journals without current physical proof migrate with their
-existing hold or a new reconciliation hold; only the upgraded writer may
-recheck their original authority. Unknown private scratch is reserved without granting ownership and does not
-block an otherwise safe catalogue-only migration. A restored acquisition that never created any file may be
+qualified operations. Startup preserves native journals and their recorded physical topology,
+namespace and authority, including interrupted acquisition, approved repair
+and deletion. Copied journals remain held until their original authority can
+be positively verified. Unknown private scratch is reserved without granting
+ownership and does not block unrelated qualified operations. A restored acquisition that never created any file may be
 abandoned after anchored absence checks; actual copied physical authority is
 not rebound by digest alone.
 No past observation alone authorizes a duplicate or replacement archive file.
@@ -1026,8 +1473,9 @@ MIT
 
 Pause is reversible. Unsubscribe stops acquisition, retains all media and
 metadata, and moves the subscription to **Unsubscribed archives**. Resubscribe
-explicitly restores it. OPML export contains current subscriptions (including
-paused ones); a full catalogue backup retains unsubscribed archives. Do not
+explicitly restores it. **Export sensitive OPML** under **Tools & preferences**
+exports private subscription URLs; store the file securely. OPML export contains
+current subscriptions (including paused ones); a full catalogue backup retains unsubscribed archives. Do not
 downgrade to an earlier writer that cannot recognize retirement.
 
 An explicitly confirmed, retired empty subscription can be removed from the
@@ -1035,7 +1483,7 @@ catalogue if its folder is empty and it has no path claims, held state,
 acquisition or repair intents. The directory and reserved name are retained;
 no filesystem objects are deleted.
 
-On catalogue version 3 or later, either an active or an unsubscribed archive can be
+Either an active or an unsubscribed archive can be
 deleted explicitly. Direct deletion of an active subscription commits retirement
 and the deletion plan together. The confirmation binds the current generation
 and owned episode count. Before unlinking anything, PodCairn records a durable
@@ -1070,52 +1518,39 @@ After all owned files are removed, PodCairn removes the verified empty
 podcast directory (never recursively), synchronizes the media root, and
 releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
-Artwork from older catalogues without recorded digest evidence blocks deletion.
+Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use catalogue version 18. Normal startup automatically upgrades
-an existing, valid version 2 through 17 catalogue in sequential steps under both exclusive archive locks,
-before scheduling or opening the management listener. A consistent, byte-for-byte
-verified version 2 database backup is retained in the private config directory
-at `backups/catalogue-v2-to-v3/podcairn.sqlite` and a verified version 3
-copy at `backups/catalogue-v3-to-v4/podcairn.sqlite`, plus a verified version 4 copy at `backups/catalogue-v4-to-v5/podcairn.sqlite` and verified copies for every subsequent step (for example `backups/catalogue-v7-to-v8/podcairn.sqlite`; 0600; directories 0700).
-The copy is independently checked for schema, archive binding and integrity. Version 5 adds independent companion observations; existing v4 originals start unchecked, with all baseline hashes unchanged. Version 6 separates external declarations from immutable retained versions, preserving all old asset IDs and bytes. Version 7 adds scoped companion-overflow evidence; older unscoped evidence is retained. Version 8 adds file-backed originals, their journal and independent file observations without rewriting existing BLOBs or their hashes. Version 9 adds companion exact repair evidence and journals. Version 10 adds explicit WavPack correction associations and structural evidence; the verified migration rebuilds companion tables without changing old rows, identities, or files. Version 11 adds normalized HTTP encoding evidence for immutable transcript originals and in-flight file journals. Version 12 records explicit companion clone reconciliation evidence. Version 13 preserves explicit HTTP transcript media types with or without a charset and supports additional registered character encodings without rewriting existing originals or interpretation records. Version 14 indexes publisher companion roles without changing retained original bytes or archive identities. Version 15 adds explicit, unambiguous publisher caption declarations separately from the retained transcript bytes; older observations do not imply a caption role until re-observed. Version 16 records standard RSS and iTunes show artwork declarations separately from retained original asset IDs; an ordinary full refresh re-observes the roles of older archives without guessing historical associations.
-Version 17 adds private administrative labels and assignments with foreign keys; the verified v16 backup is kept in `backups/catalogue-v16-to-v17/podcairn.sqlite`. Existing publisher metadata, archive identities and media are unchanged.
-Version 18 adds typed RSS grants and copied-restore review state, preserving existing Basic verifiers and settings. The verified v17 backup is kept in `backups/catalogue-v17-to-v18/podcairn.sqlite`.
-Each schema change runs in a transaction; all preexisting rows are compared
-by canonical row-stream digest before adding any necessary reconciliation
-holds, and the resulting catalogue is validated before service startup. No
-media, names, or deletion approvals change.
-Whole-catalogue backup and upgrade checks have no fixed ten-minute overall deadline; they are cancellable by service shutdown or interruption of the stopped-writer command. A sufficiently large catalogue can delay startup. Offline clone planning and confirmation independently verify the full backup; allow time for both scans and stop the command with SIGINT or SIGTERM if necessary. Per-object/network budgets remain in force. An exact existing backup may be reused after interruption; a conflicting or
-incomplete backup is preserved and startup refuses. Native and already
-restricted copied journals retain their records through migration. Native
-journals without current physical proof remain restricted until the upgraded
-writer can verify their original authority. Stable unknown staging entries are
-retained as scoped reservations (including newly inventoried names); neither
-migration nor recovery adopts or removes them. Foreign basenames outside the
-portable naming domain (including invalid UTF-8) are counted as opaque,
-non-openable evidence identified by their exact byte digest. They do not block
-unrelated archive work; a matching valid episode stem still prevents conflicting
-publication, and any unknown occupant prevents whole-folder deletion. A stable
-complete inventory releases obsolete reservations after external removal.
-An incomplete directory scan preserves prior reservations; exact journal checks
-remain mandatory and the affected folder cannot authorize work without a complete
-namespace check. The reserved recovery directory is left untouched. Unsafe or
-unstable archive roots still block the upgrade. Full offline tree backup requires
+Fresh archives use the canonical catalogue version 21. This baseline does not
+admit catalogues from previous schema versions or unknown future schemas.
+Startup refuses unsupported schemas rather than converting or resetting them.
+Do not use a different writer to change a refused catalogue. Retain the
+original archive and its backups. A future supported upgrade must verify an
+exact pre-upgrade database backup, preserve archive identities and retained
+state, and validate its destination schema and integrity in a transaction
+under both exclusive archive locks before scheduling or serving requests.
+A database-only migration backup is not a complete archive backup.
+
+Offline clone planning and confirmation independently verify the full backup;
+allow time for both scans and stop the command with SIGINT or SIGTERM if
+necessary. Per-object/network budgets remain in force. Stable unknown staging
+entries are retained as scoped reservations; recovery neither adopts nor
+removes them. Foreign basenames outside the portable naming domain (including
+invalid UTF-8) are counted as opaque, non-openable evidence identified by their
+exact byte digest. They do not block unrelated archive work; a matching valid
+episode stem still prevents conflicting publication, and any unknown occupant
+prevents whole-folder deletion. A stable complete inventory releases obsolete
+reservations after external removal. An incomplete directory scan preserves
+prior reservations; exact journal checks remain mandatory and the affected
+folder cannot authorize work without a complete namespace check. The reserved
+recovery directory is left untouched. Full offline tree backup requires
 representable names; a refused backup does not modify or omit foreign bytes.
-Check startup diagnostics and disk space if the upgrade fails. Do not run an
-older writer against an upgraded catalogue. Before any new writes, rollback requires
-a stopped writer and the verified pre-upgrade database with the matching media tree.
-After new writes, do not blindly restore an older database; reconcile the complete
-archive with the current writer. Retain independent verified backups
-of both roots; the automatic database-only backup is not a complete archive
-backup. The former offline `upgrade-catalogue --confirmed-backup` command
-remains available and now also creates or verifies the same database backup;
-it is not required during a normal update.
+Retain independent verified backups of both roots. Never blindly replace a
+catalogue with an older copy after new writes.
 
 Adding or refreshing a feed schedules acquisition promptly. The native
 coordinator drains eligible backlogs in fair bounded passes, continues pending
 work at one-minute intervals, and backs off failed podcasts without overlapping
-work. Feed polling still uses `POLL_INTERVAL`. The RSS enclosure size is advisory
+acquisition turns or same-archive writes. Feed polling still uses `POLL_INTERVAL`. The RSS enclosure size is advisory
 when an independently framed HTTP response is complete; discrepancies are
 logged, and incomplete transport, caps, identity conflicts and media validation
 still cause refusal. Artwork uses bounded safe local reencoding and no-clobber
@@ -1163,15 +1598,16 @@ Global and individual disable deny new admissions while retaining grants for
 deliberate later re-enablement. Already admitted transfers may finish within
 their bounded transfer time; previously downloaded bytes cannot be recalled.
 
-Schema 18 retains verifier-only grants and private labels in both backup
-formats. On copied restore, global and per-archive distribution are disabled
+Canonical schema 21 retains verifier-only grants and private labels in both
+full backup restore modes. On copied restore, global and per-archive distribution are disabled
 and every restored grant requires explicit individual review. Re-enabling
 distribution alone does not reactivate restored credentials. A backup may
 predate a later revocation or rotation: revoke or rotate any grant whose
 current trust is uncertain; explicitly reactivate only a known trusted grant.
-No backup can establish changes that happened after it was taken. Copied
-restores from earlier schemas continue to discard their old grants. The
-schema upgrade itself preserves existing grants and distribution settings.
+No backup can establish changes that happened after it was taken. Earlier
+provisional schemas and bundles are not admitted by this baseline. A future
+supported in-place forward transition must preserve the current archive's
+identities, grants and distribution state; that is distinct from copied restore.
 The archive OPML export contains only credential-free local feed addresses;
 it is distinct from sensitive upstream-subscription OPML.
 
@@ -1194,8 +1630,8 @@ credential rotation; private URL resource addresses necessarily change. Feeds
 include eligible archived history. Explicitly observed standard RSS and iTunes
 show-cover roles are delivered separately when their current retained originals
 qualify. Identical originals can share one asset identity. Absent or unqualified
-roles are omitted; legacy archives without role evidence can advertise a local
-cover without inventing an iTunes declaration. Physical namespace scans use bounded pages
+roles are omitted, including when role evidence is unavailable. The management
+JPEG sidecar is not an RSS resource. Physical namespace scans use bounded pages
 without a fixed lifetime directory-entry limit. The upstream input-window
 limits do not limit the accumulated history. XML is assembled in bounded
 episode batches and companion-reference pages, with no separate lifetime companion-reference
@@ -1288,3 +1724,20 @@ problem overview and bulk selection, including an unlabelled filter. They are
 included in private physical and logical backups and removed from assignments
 when an archive is deleted. They never alter publisher metadata, acquisition
 policy, archive paths or consumer RSS/OPML. Do not put credentials in labels.
+
+### Private visual verification for maintainers
+
+The existing browser-tagged tests use synthetic local archives and actual
+Chromium, including ordinary and script-enhanced forms. To save captioned
+browser captures for private review, create a new service-owned local directory
+with mode 0700 and set `PODCAIRN_PRIVATE_SCREENSHOTS` to its absolute path for
+an authorized local run of the browser tests. Each test family creates a new
+subdirectory with PNG files and a `captions.json` manifest; an existing family
+directory is refused. Use `BROWSER_BIN` to identify the authorized Chromium
+binary. Do not enable captures in public CI or use a production archive, real
+subscription locators, real credentials or shared storage. Captures are not
+uploaded by the test harness and are not a substitute for the browser checks.
+Public documentation screenshots must be separately selected synthetic captures,
+checked for exact source provenance, image integrity, visible sensitive content
+and embedded metadata. Never publish credential-bearing screens, raw capture
+archives, logs or real archive data.

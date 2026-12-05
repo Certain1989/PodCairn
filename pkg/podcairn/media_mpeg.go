@@ -3,8 +3,8 @@ package podcairn
 import "os"
 
 // MPEG Layer I and II use the same frame header as Layer III, but different
-// bitrate tables, frame sizes and sample counts. Preserve the legacy MP3
-// validator unchanged for reproduction of historical normalized baselines.
+// bitrate tables, frame sizes and sample counts. Layer III uses the same
+// structural frame validation in standalone and container-framed audio.
 func mpegFrameLength(h []byte, layer int) int {
 	if layer == 3 {
 		return mp3FrameLength(h)

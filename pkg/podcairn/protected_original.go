@@ -14,7 +14,7 @@ func protectedFolder(podcast string) string { return "owned-" + podcast }
 // adopted as episode files; the catalogue claim and existing acquisition
 // intent bind each publication to the prepared inode and digest.
 func protectedDirectory(ctx context.Context, r *archiveRoots, podcast string, create bool) (*os.File, error) {
-	if !validRootBinding(strings.TrimPrefix(podcast, "p-")) {
+	if !ownedPrivateDir(r.private) || !validRootBinding(strings.TrimPrefix(podcast, "p-")) {
 		return nil, errUnsafePath
 	}
 	name := protectedFolder(podcast)
@@ -35,5 +35,5 @@ func acquisitionDirectory(ctx context.Context, r *archiveRoots, v acquisitionInt
 	if v.protected {
 		return protectedDirectory(ctx, r, v.podcast, false)
 	}
-	return openChildDir(r.media, v.folder)
+	return r.openMediaDirectory(v.folder)
 }

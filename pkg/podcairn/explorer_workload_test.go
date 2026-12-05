@@ -38,7 +38,7 @@ func TestExplorerConcurrentRSSMaintenance(t *testing.T) {
 		if _, e := tx.Exec(`INSERT INTO folder_claims VALUES('second','Second',?,'owned')`, other); e != nil {
 			return e
 		}
-		_, e := tx.Exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,availability) SELECT printf('%032x',i+?),?,'2026-01-01T00:00:00Z','guid',printf('other-guid-%d',i),'Synthetic episode','Synthetic episode','2026-01-01T00:00:00Z','pending',i,'present' FROM seq`, pending, retained, other)
+		_, e := tx.Exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,availability) SELECT printf('%032x',i+?),?,1767225600000,'guid',printf('other-guid-%d',i),'Synthetic episode','Synthetic episode',1767225600000,'pending',i,'present' FROM seq`, pending, retained, other)
 		return e
 	}))
 	g := newRSSNativeTLS(t, r)

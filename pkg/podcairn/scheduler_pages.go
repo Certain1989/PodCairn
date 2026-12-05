@@ -93,12 +93,14 @@ func (w *schedulerWalk) exhausted() bool {
 
 // Native deletion is coordinated by the scheduler. Retire only that archive's
 // transient state rather than copying the entire registry on each poll.
-func (s *legacyScheduler) forgetNativePodcast(id string) {
+func (s *archiveScheduler) forgetNativePodcast(id string) {
 	delete(s.mediaReady, id)
 	delete(s.mediaAfter, id)
+	s.retryMu.Lock()
 	for _, states := range []map[string]retryState{s.retries, s.mediaRetries, s.coverRetries, s.serverRetries} {
 		delete(states, id)
 	}
+	s.retryMu.Unlock()
 	s.mu.Lock()
 	delete(s.mediaState, id)
 	s.mu.Unlock()
@@ -108,7 +110,7 @@ func (s *legacyScheduler) forgetNativePodcast(id string) {
 // Empty removal can complete in an HTTP handler. Only the coordinator
 // mutates scheduling state, so hand off the confirmed ID under its existing
 // queue mutex and wake it. The notification is not a deletion authority.
-func (s *legacyScheduler) noteNativeRemoval(id string) {
+func (s *archiveScheduler) noteNativeRemoval(id string) {
 	s.mu.Lock()
 	s.removed = append(s.removed, id)
 	s.mu.Unlock()
@@ -118,12 +120,18 @@ func (s *legacyScheduler) noteNativeRemoval(id string) {
 	}
 }
 
-func (s *legacyScheduler) drainNativeRemovals() {
+func (s *archiveScheduler) drainNativeRemovals() {
 	s.mu.Lock()
 	ids := s.removed
 	s.removed = nil
 	s.mu.Unlock()
 	for _, id := range ids {
+		if id == s.mediaActive {
+			s.mu.Lock()
+			s.removed = append(s.removed, id)
+			s.mu.Unlock()
+			continue
+		}
 		s.forgetNativePodcast(id)
 	}
 }

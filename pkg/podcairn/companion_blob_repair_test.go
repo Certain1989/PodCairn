@@ -16,7 +16,7 @@ func TestCompanionBlobExactBackupRepair(t *testing.T) {
 	r, media := companionPendingFixture(t, `<description>Original publisher note</description>`)
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	var asset, baseline string
 	var original []byte
@@ -155,7 +155,7 @@ func TestCompanionBlobExactBackupRepair(t *testing.T) {
 	base := t.TempDir()
 	restCfg := cfg
 	restCfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
-	restCfg.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+	restCfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), restCfg.MediaPermissionProfile)
 	catMust(t, restoreArchive(ctx, restCfg, repairedBackup, false))
 	rest, e := acquireArchiveRoots(ctx, restCfg.ConfigDir, restCfg.MediaDir, false)
 	catMust(t, e)

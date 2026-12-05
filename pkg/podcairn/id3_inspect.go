@@ -352,8 +352,3 @@ func id3String(enc byte, data []byte, terminal bool) (string, []byte, error) {
 	}
 	return s, rest, nil
 }
-
-func mp3AudioRange(f *os.File, size int64) (int64, int64, error) {
-	start, end, _, e := inspectMP3Tag(f, size)
-	return start, end, e
-}

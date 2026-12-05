@@ -26,6 +26,7 @@ type filterProposal struct {
 	generation                  uint64
 	patternSummary, dateSummary string
 	patterns                    []string
+	ruleIDs                     []string
 	cutoff                      *time.Time
 	expires                     time.Time
 }
@@ -84,7 +85,7 @@ func (s *filterPreviewStore) get(id, podcast, session string, consume bool) (fil
 
 func proposedFilters(r *http.Request, m PodcastMeta) (filterProposal, error) {
 	p := filterProposal{podcast: m.Slug, session: csrfToken(r), generation: m.Generation,
-		patterns: slices.Clone(m.SkipPatterns), cutoff: m.DownloadAfter}
+		patterns: slices.Clone(m.SkipPatterns), ruleIDs: slices.Clone(m.RuleIDs), cutoff: m.DownloadAfter}
 	generation, e := strconv.ParseUint(field(r, "generation"), 10, 64)
 	if e != nil || generation != m.Generation || m.Deleting || p.session == "" {
 		return p, errSettings
@@ -123,6 +124,11 @@ func proposedFilters(r *http.Request, m PodcastMeta) (filterProposal, error) {
 		if pattern == "" {
 			return p, errSettings
 		}
+		id, e := randomName("")
+		if e != nil {
+			return p, e
+		}
+		p.ruleIDs = append(p.ruleIDs, id)
 		p.patterns = append(p.patterns, pattern)
 	case "remove", "replace":
 		i, e := strconv.Atoi(field(r, "index"))
@@ -135,17 +141,23 @@ func proposedFilters(r *http.Request, m PodcastMeta) (filterProposal, error) {
 			}
 			p.patternSummary = fmt.Sprintf("Remove private pattern %d", i)
 			p.patterns = slices.Delete(p.patterns, i, i+1)
+			p.ruleIDs = slices.Delete(p.ruleIDs, i, i+1)
 		} else {
 			if pattern == "" {
 				return p, errSettings
 			}
 			p.patternSummary = fmt.Sprintf("Replace private pattern %d", i)
+			id, e := randomName("")
+			if e != nil {
+				return p, e
+			}
+			p.ruleIDs[i] = id
 			p.patterns[i] = pattern
 		}
 	default:
 		return p, errSettings
 	}
-	if !validFilters(p.patterns) {
+	if !validCatalogueRules(p.ruleIDs, p.patterns) {
 		return p, errSettings
 	}
 	p.id, e = randomName("")
@@ -257,17 +269,20 @@ func readFilterPreview(ctx context.Context, c *catalogue, p filterProposal, afte
 	old, proposed := CompileSkipPatterns(m.SkipPatterns), CompileSkipPatterns(p.patterns)
 	cursor := ""
 	for {
-		type observation struct{ id, title, description, date, phase, availability string }
+		type observation struct {
+			id, title, description, phase, availability string
+			date                                        publicationDate
+		}
 		var page []observation
 		if e := read(func(conn *sql.Conn) error {
-			rows, e := conn.QueryContext(ctx, `SELECT episode_id,title,description,coalesce(published,''),phase,availability FROM episodes WHERE podcast_id=? AND episode_id>? ORDER BY episode_id LIMIT 64`, p.podcast, cursor)
+			rows, e := conn.QueryContext(ctx, `SELECT episode_id,title,description,published,published_subms,phase,availability FROM episodes WHERE podcast_id=? AND episode_id>? ORDER BY episode_id LIMIT 64`, p.podcast, cursor)
 			if e != nil {
 				return e
 			}
 			defer rows.Close()
 			for rows.Next() {
 				var o observation
-				if e = rows.Scan(&o.id, &o.title, &o.description, &o.date, &o.phase, &o.availability); e != nil {
+				if e = rows.Scan(&o.id, &o.title, &o.description, &o.date.ms, &o.date.subms, &o.phase, &o.availability); e != nil {
 					return e
 				}
 				page = append(page, o)
@@ -281,7 +296,7 @@ func readFilterPreview(ctx context.Context, c *catalogue, p filterProposal, afte
 				return filterPreviewView{}, e
 			}
 			cursor = o.id
-			date, _ := time.Parse(time.RFC3339Nano, o.date)
+			date := o.date.Time()
 			title := publicTextContext(ctx, &m, o.title, "\x00")
 			description := publicTextContext(ctx, &m, o.description, "\x00")
 			titleKnown, descriptionKnown := title != "\x00", description != "\x00"
@@ -426,7 +441,7 @@ func (app *App) handleApplyFilterPreview(w http.ResponseWriter, r *http.Request)
 		if m.Generation != p.generation {
 			return false
 		}
-		m.SkipPatterns, m.DownloadAfter = slices.Clone(p.patterns), p.cutoff
+		m.SkipPatterns, m.RuleIDs, m.DownloadAfter = slices.Clone(p.patterns), slices.Clone(p.ruleIDs), p.cutoff
 		return true
 	})
 }

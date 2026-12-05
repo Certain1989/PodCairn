@@ -53,9 +53,11 @@ func inspectRepairTopology(ctx context.Context, r *archiveRoots, d *os.File, v r
 		return state, s, f, nil
 	}
 	candidate := func(a *intentFile, links uint64) bool {
-		return validRepairFile(ctx, a, v.stageID, v.hash, v.size, links)
+		return validRepairFile(ctx, a, v.stageID, v.hash, v.size, links, r.permissions.fileMode(v.protected))
 	}
-	damaged := func(a *intentFile) bool { return validRepairFile(ctx, a, v.old, v.oldHash, v.oldSize, 1) }
+	damaged := func(a *intentFile) bool {
+		return validRepairFile(ctx, a, v.old, v.oldHash, v.oldSize, 1, r.permissions.fileMode(v.protected))
+	}
 	if !repairDamaged(v.mode) {
 		if f == nil && candidate(s, 1) {
 			return proved("pre")
@@ -100,10 +102,10 @@ func commitExactRepair(ctx context.Context, r *archiveRoots, v repairIntent) err
 		mode, outcome, newOrigin, newRaw = "replacement", "replaced", "approved_replacement", v.raw
 	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=?,final_sha256=?,final_size=?,hash_origin=?,raw_sha256=?,tag_status=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=? AND hash_origin=? AND raw_sha256=?`, time.Now().UTC().Format(time.RFC3339Nano), v.hash, v.size, newOrigin, newRaw, v.tag, v.episode, v.expected, v.expectedSize, v.origin, v.oldRaw)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=?,final_sha256=?,final_size=?,hash_origin=?,raw_sha256=?,tag_status=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=? AND hash_origin=? AND raw_sha256=?`, time.Now().UnixMilli(), v.hash, v.size, newOrigin, newRaw, v.tag, v.episode, v.expected, v.expectedSize, v.origin, v.oldRaw)); e != nil {
 			return e
 		}
-		if r.catalogue.version >= 4 && repairReplacement(v.mode) && v.sourceKind == "upstream" {
+		if repairReplacement(v.mode) && v.sourceKind == "upstream" {
 			if _, e := tx.ExecContext(ctx, `DELETE FROM archived_alternate_sources WHERE episode_id=?`, v.episode); e != nil {
 				return e
 			}
@@ -111,7 +113,7 @@ func commitExactRepair(ctx context.Context, r *archiveRoots, v repairIntent) err
 				return e
 			}
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO repair_history(repair_id,txn_id,episode_id,mode,previous_sha256,previous_origin,previous_size,previous_raw_sha256,candidate_raw_sha256,candidate_sha256,candidate_size,source_kind,private_source_ref,damaged_sha256,damaged_size,outcome,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, rid, v.id, v.episode, mode, v.expected, v.origin, v.expectedSize, v.oldRaw, dbText(v.raw), v.hash, v.size, v.sourceKind, v.sourceRef, oldHash, oldSize, outcome, time.Now().UTC().Format(time.RFC3339Nano)); e != nil {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO repair_history(repair_id,txn_id,episode_id,mode,previous_sha256,previous_origin,previous_size,previous_raw_sha256,candidate_raw_sha256,candidate_sha256,candidate_size,source_kind,private_source_ref,damaged_sha256,damaged_size,outcome,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, rid, v.id, v.episode, mode, v.expected, v.origin, v.expectedSize, v.oldRaw, dbText(v.raw), v.hash, v.size, v.sourceKind, v.sourceRef, oldHash, oldSize, outcome, time.Now().UnixMilli()); e != nil {
 			return e
 		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='published_cleanup',final_mount=?,final_device=?,final_inode=? WHERE txn_id=? AND kind='repair' AND phase=? AND held_reason IS NULL`, v.stageID.mount, v.stageID.device, v.stageID.inode, v.id, v.phase))
@@ -171,7 +173,7 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 		return hold("repair-topology-uncertain")
 	}
 	stale := v.source != v.currentSource || v.generation != v.currentGeneration
-	abandoning := v.phase == "repair_abandon_cleanup" || (r.catalogue.version >= 4 && v.phase == "repair_approved" && state == "pre" && stale)
+	abandoning := v.phase == "repair_abandon_cleanup" || (v.phase == "repair_approved" && state == "pre" && stale)
 	if e = repairBaselineFor(ctx, r.catalogue, v, state == "post" || state == "cleaned" || abandoning); e != nil {
 		if errors.Is(e, errRepairHeld) {
 			return hold("repair-baseline-changed")
@@ -221,7 +223,7 @@ func finishExactRepair(ctx context.Context, r *archiveRoots, id string, qualify 
 			return exactlyOne(tx.ExecContext(ctx, `DELETE FROM intents WHERE txn_id=? AND kind='repair' AND phase='repair_abandon_cleanup' AND held_reason IS NULL`, id))
 		})
 	}
-	if damaged && (state == "pre" || r.catalogue.version < 4) && (qualify == nil || qualify(r.staging, d) != nil) {
+	if damaged && (state == "pre") && (qualify == nil || qualify(r.staging, d) != nil) {
 		return hold("repair-exchange-unqualified")
 	}
 	if v.phase == "repair_approved" {

@@ -36,7 +36,7 @@ func TestRecoveryRootInventoryProvenance(t *testing.T) {
 	defer r.Close()
 	catMust(t, os.Remove(filepath.Join(media, "TEMPORARY")))
 	s := newScheduler(ctx, &App{Roots: r, Heartbeat: NewPollHeartbeat()})
-	if pass := s.startPollV2(); pass == nil {
+	if pass := s.startPoll(); pass == nil {
 		t.Fatal("poll failed")
 	}
 	catalogueCount(t, r.catalogue, "folder_aliases", 0)

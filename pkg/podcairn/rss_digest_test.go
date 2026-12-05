@@ -22,7 +22,7 @@ func TestRSSDigestResumesAndInvalidates(t *testing.T) {
 	item := rssFile{name: name, size: int64(len(data)), hash: catalogueDigest(data)}
 	d := newRSSDelivery(ctx, nil, "https://example.invalid")
 	step := func(budget int64) error {
-		f, e := rssOpenAt(dfd, item)
+		f, e := rssOpenAt(dfd, item, sharedFileMode)
 		catMust(t, e)
 		defer f.close()
 		return d.verifyStep(ctx, f, item.hash, budget)
@@ -86,7 +86,7 @@ func TestRSSPartialDigestCacheBound(t *testing.T) {
 		name := string(rune('a'+i)) + ".mp3"
 		data := []byte("synthetic bytes")
 		catMust(t, os.WriteFile(filepath.Join(dir, name), data, 0640))
-		f, e := rssOpenAt(dfd, rssFile{name: name, size: int64(len(data))})
+		f, e := rssOpenAt(dfd, rssFile{name: name, size: int64(len(data))}, sharedFileMode)
 		catMust(t, e)
 		e = d.verifyStep(ctx, f, catalogueDigest(data), 1)
 		f.close()
@@ -129,7 +129,7 @@ func TestRSSInterleavedDigestProgress(t *testing.T) {
 		for feed, dir := range dirs {
 			complete := true
 			for _, item := range items[feed] {
-				f, e := rssOpenAt(dir, item)
+				f, e := rssOpenAt(dir, item, sharedFileMode)
 				catMust(t, e)
 				e = d.verifyStep(ctx, f, item.hash, 64<<10)
 				f.close()

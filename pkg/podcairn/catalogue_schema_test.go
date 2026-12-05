@@ -5,75 +5,295 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
-// Fingerprints independently recorded from the pre-existing migration definitions
-// using the locked SQLite implementation. This pins the actual schema, including
-// constraints, indices and triggers; do not rewrite older versions when adding
-// a new migration. The old schema identity is part of archive recovery.
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	want := map[int]string{
-		2:  "f315d4bf31f410470d8be417c4b19a6c9c65ae20bc0eb2e7c79f4df6d2d4b5bc",
-		3:  "24b1f46151f3a20f54312a7b929106b102e98a7c80095df2562f2f7e81e6c2fd",
-		4:  "e091905d62a181161f7771f39e804d99bc3555b0baebbf0b89885ede40cc2aa9",
-		5:  "9afa3b38c5837f4da62e40ac2bbc93649c92f2db8b4e6868d7bc2f72555b6167",
-		6:  "ababd7a78ac743242f47f32a1a471a65af8f7a66de834de442e88c7b5608c7d4",
-		7:  "bd0e9fd8e9ea48bf6f281bbedf19161c27c535aad5b4a333b2ebde522a6bef79",
-		8:  "7024ee1eb1faf230385588f778986d3c4515c2d9dd1e53012211b281161c199c",
-		9:  "7d6f82f008360af908ccc8d5ffd300be4dbbfed23b91f8f2662f52830b7cf948",
-		10: "9e8251947b3f32869b9299fe69de3c1eb2e1763be93d681562d2d0c721c147f2",
-		11: "e8e1654dbffc6144618c406881befb8fadd5020676f396473165e4e210fc451f",
-		12: "9f61f62155dbb868ca75a42f805614db3a43aca24868eff434e1e6d504c52328",
-		13: "3423c56f5212cf592a53bccf2aa32e15a05d87f8b18f7a4ecb04edda8989a7cf",
-		14: "c3dccca402c3f307b2acc423581c3f31ba884109bad888858ac19199468867da",
-		15: "8ee90938be0a3cc76c2fd1bd2560471b38803b611fd2cc4fd7c8ed14a1cc94df",
-		16: "5893d407a05e10b125cbd009d76be4c962fe974c806a438e85722079d6fdec6f",
-		17: "e51ae9d7fc4326ad19302de7a83c4a890fb84523161010a97a66c91c0da2b4c7",
-		18: "d1115c1063642fe40ea188ac01af11dbc5978ccf1b149477c5d5e75abe7caa67",
-	}
+	const want = "3a446aded4b7529a320c0223eb20514c6c5c022f20205c7586d047b205552f9d"
 	ctx := context.Background()
-	if len(want) != catalogueVersion-1 {
-		t.Fatal("schema fixture inventory does not cover every supported version")
+	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
+	catMust(t, err)
+	if got != want {
+		t.Fatalf("canonical schema identity changed: %s", got)
 	}
-	for version := 2; version <= catalogueVersion; version++ {
-		t.Run(fmt.Sprint(version), func(t *testing.T) {
-			got, err := buildExpectedSchemaDigest(ctx, version)
-			catMust(t, err)
-			if got != want[version] {
-				t.Fatalf("schema identity changed for version %d: %s", version, got)
-			}
-		})
-	}
-	// Verify the same initializer with the actual on-disk connection policy,
-	// rather than assuming the in-memory fingerprint construction suffices.
 	r, _, _ := syntheticArchive(t)
-	catMust(t, r.catalogue.read(ctx, func(conn *sql.Conn) error {
-		got, err := schemaDigest(ctx, conn)
-		if err != nil || got != want[catalogueVersion] {
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		got, err := schemaDigest(ctx, q)
+		if err != nil || got != want {
 			t.Fatalf("initialized schema differs: %s %v", got, err)
 		}
 		return nil
 	}))
 	catMust(t, r.catalogue.fullIntegrity(ctx))
-	for _, version := range []int{-1, 0, 1, catalogueVersion + 1} {
+	for _, version := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, catalogueVersion + 1} {
 		if _, err := buildExpectedSchemaDigest(ctx, version); !errors.Is(err, errCatalogue) {
 			t.Fatalf("unsupported schema %d: %v", version, err)
 		}
 		if err := applyCatalogueSchema(ctx, nil, version); !errors.Is(err, errCatalogue) {
 			t.Fatalf("unsupported initialization %d: %v", version, err)
 		}
-	}
-	for from := 2; from < catalogueVersion; from++ {
-		name, err := catalogueUpgradeBackupName(from)
-		catMust(t, err)
-		if name != fmt.Sprintf("catalogue-v%d-to-v%d", from, from+1) {
-			t.Fatalf("backup path changed for version %d", from)
-		}
-	}
-	for _, version := range []int{-1, 0, 1, catalogueVersion, catalogueVersion + 1} {
-		if _, err := catalogueUpgradeBackupName(version); !errors.Is(err, errUpgradeSchema) {
+		if _, err := catalogueUpgradeBackupName(version, version+1); !errors.Is(err, errUpgradeSchema) {
 			t.Fatalf("invalid upgrade source %d: %v", version, err)
 		}
 	}
+	name, err := catalogueUpgradeBackupName(catalogueVersion, catalogueVersion+1)
+	catMust(t, err)
+	if name != fmt.Sprintf("catalogue-v%d-to-v%d", catalogueVersion, catalogueVersion+1) {
+		t.Fatal(name)
+	}
+}
+
+func TestAcquisitionPolicySQLConstraints(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	// Exercise the actual SQL constraints, not only management validation.
+	const rule = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`INSERT INTO acquisition_rules VALUES(?,?,0,'synthetic')`, rule, testPodcastID)
+		return e
+	}))
+	for _, statement := range []string{
+		`UPDATE podcasts SET retired=1`,
+		`UPDATE podcasts SET strict_metadata=2`,
+		`UPDATE podcasts SET download_after=1`,
+		`INSERT INTO acquisition_rules VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','00000000000000000000000000000001',0,'duplicate position')`,
+		`INSERT INTO acquisition_rules VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','00000000000000000000000000000001',32,'out of bounds')`,
+		`INSERT INTO acquisition_rules VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','ffffffffffffffffffffffffffffffff',0,'orphan')`,
+		`INSERT INTO acquisition_rules VALUES('invalid','00000000000000000000000000000001',1,'invalid identifier')`,
+		`UPDATE acquisition_rules SET pattern=''`,
+	} {
+		catMust(t, r.catalogue.read(ctx, func(conn *sql.Conn) error {
+			tx, e := conn.BeginTx(ctx, nil)
+			if e != nil {
+				return e
+			}
+			defer tx.Rollback()
+			if _, e = tx.ExecContext(ctx, statement); e == nil {
+				t.Errorf("SQL accepted %s", statement)
+			}
+			return nil
+		}))
+	}
+	catalogueCount(t, r.catalogue, "acquisition_rules", 1)
+}
+
+func TestScopedArchiveRelationships(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	labelFixtureArchives(t, r.catalogue, 3, 3)
+	other := fmt.Sprintf("%032x", 3)
+	const asset = `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,storage_kind) VALUES(?1,?2,?3,?4,'https://example.invalid/art',CASE WHEN ?4='chapters' THEN 'application/json+chapters' ELSE 'image/png' END,'',?5,0,0,?6,?7,?8,CASE WHEN ?6='retained' THEN 'file' ELSE 'none' END)`
+	const declaration = `INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,current_id) VALUES(?1,'f'||substr(?1,2),?,?,?,'https://example.invalid/art','image/png','',?,0,0,?)`
+	id := func(n int) string { return fmt.Sprintf("%064x", n) }
+	hash := catalogueDigest([]byte("synthetic"))
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		tx, e := q.BeginTx(ctx, nil)
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback()
+		// Valid same-archive and show-level references remain admissible.
+		for _, args := range [][]any{{id(1), testPodcastID, testEpisodeID, "chapters", nil, "retained", nil, hash}, {id(2), testPodcastID, nil, "artwork", nil, "retained", nil, hash}, {id(3), other, nil, "artwork", nil, "pending", nil, nil}, {id(4), testPodcastID, testEpisodeID, "chapter-art", id(1), "pending", nil, nil}} {
+			if _, e = tx.Exec(asset, args...); e != nil {
+				return e
+			}
+		}
+		for _, n := range []int{1, 2} {
+			if _, e = tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,9)`, id(n)); e != nil {
+				return e
+			}
+		}
+		if _, e = tx.Exec(declaration, id(5), testPodcastID, nil, "artwork", nil, id(2)); e != nil {
+			return e
+		}
+		// Chapter art may be pending, but its parent must be an actual
+		// retained chapter document in the same scope.
+		if _, e = tx.Exec(declaration, id(13), testPodcastID, testEpisodeID, "chapter-art", id(1), nil); e != nil {
+			return e
+		}
+		for _, args := range [][]any{{id(14), testPodcastID, testEpisodeID, "chapters", nil, "retained", nil, hash}, {id(15), testPodcastID, testEpisodeID, "chapter-art", id(14), "retained", nil, hash}, {id(16), testPodcastID, testEpisodeID, "chapters", nil, "pending", nil, nil}} {
+			if _, e = tx.Exec(asset, args...); e != nil {
+				return e
+			}
+		}
+		for _, n := range []int{14, 15} {
+			if _, e = tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,9)`, id(n)); e != nil {
+				return e
+			}
+		}
+		if _, e = tx.Exec(declaration, id(17), testPodcastID, testEpisodeID, "chapter-art", id(14), id(15)); e != nil {
+			return e
+		}
+		for _, pair := range [][2]string{{id(5), id(2)}, {id(17), id(15)}} {
+			if e = recordCompanionObservation(ctx, tx, testPodcastID, pair[0], pair[1], "https://example.invalid/art", 0, 0); e != nil {
+				return e
+			}
+		}
+		// A same-scope retained asset can only become current after an
+		// explicit association; the deferred FK permits atomic import.
+		if _, e = tx.Exec(asset, id(26), testPodcastID, nil, "artwork", nil, "retained", nil, hash); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,9)`, id(26)); e != nil {
+			return e
+		}
+		// Independently exercise the genuine inline representation boundary.
+		if _, e = tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) VALUES(?,?,'notes','inline:synthetic','text/plain','',0,0,'retained','inline',?,?)`, id(28), testPodcastID, []byte("synthetic"), hash); e != nil {
+			return e
+		}
+		foreignKeys := func(want int) {
+			t.Helper()
+			var n int
+			catMust(t, tx.QueryRow(`SELECT count(*) FROM pragma_foreign_key_check`).Scan(&n))
+			if n != want {
+				t.Fatalf("foreign key violations: got %d want %d", n, want)
+			}
+		}
+		foreignKeys(0)
+		_, e = tx.Exec(`UPDATE companion_declarations SET current_id=? WHERE declaration_id=?`, id(26), id(5))
+		catMust(t, e)
+		foreignKeys(1)
+		catMust(t, recordCompanionObservation(ctx, tx, testPodcastID, id(5), id(26), "https://example.invalid/new", 0, 0))
+		foreignKeys(0)
+		// File-backed bytes are absent from the catalogue, not an empty BLOB.
+		_, e = tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,sha256) VALUES(?,?,'artwork','https://example.invalid/file','image/png','',0,0,'retained','file',?)`, id(27), testPodcastID, hash)
+		catMust(t, e)
+		foreignKeys(1)
+		_, e = tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,?)`, id(27), len("synthetic"))
+		catMust(t, e)
+		foreignKeys(0)
+		_, e = tx.Exec(`UPDATE companion_declarations SET current_id=? WHERE declaration_id=?`, id(2), id(5))
+		catMust(t, e)
+		_, e = tx.Exec(`UPDATE companion_assets SET mime='image/jpeg' WHERE asset_id=?`, id(26))
+		if e == nil {
+			t.Fatal("associated historical representation could be mutated")
+		}
+		for _, probe := range []struct {
+			name, sql string
+			args      []any
+		}{
+			{"zero file size", `UPDATE companion_files SET size=0 WHERE asset_id=?`, []any{id(27)}},
+			{"oversize file", `UPDATE companion_files SET size=268435457 WHERE asset_id=?`, []any{id(27)}},
+			{"file with empty BLOB sentinel", `UPDATE companion_assets SET body=x'' WHERE asset_id=?`, []any{id(27)}},
+			{"inline with absent bytes", `UPDATE companion_assets SET body=NULL WHERE asset_id=?`, []any{id(28)}},
+			{"file claim on inline asset", `INSERT INTO companion_files(asset_id,size) VALUES(?,10485761)`, []any{id(28)}},
+			{"unretained storage kind", `UPDATE companion_assets SET storage_kind='inline' WHERE asset_id=?`, []any{id(4)}},
+			{"wrong retained membership scope", `INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,?,podcast_id,role_scope,mime,language FROM companion_declarations WHERE declaration_id=?`, []any{id(1), id(5)}},
+			{"pending membership", `INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,?,podcast_id,role_scope,mime,language FROM companion_declarations WHERE declaration_id=?`, []any{id(4), id(13)}},
+			{"observation without membership", `INSERT INTO companion_versions VALUES(?,?,?,0,'https://example.invalid/art',0,0)`, []any{id(13), id(15), testPodcastID}},
+			{"foreign observation scope", `INSERT INTO companion_versions VALUES(?,?,?,0,'https://example.invalid/other',0,0)`, []any{id(5), id(2), other}},
+			{"empty observation locator", `INSERT INTO companion_versions VALUES(?,?,?,0,'',0,0)`, []any{id(5), id(2), testPodcastID}},
+			{"foreign episode", asset, []any{id(6), other, testEpisodeID, "artwork", nil, "pending", nil, nil}},
+			{"recognition used as identity", `UPDATE companion_declarations SET recognition_key=declaration_id WHERE declaration_id=?`, []any{id(5)}},
+			{"malformed recognition key", `UPDATE companion_declarations SET recognition_key='invalid' WHERE declaration_id=?`, []any{id(5)}},
+			{"duplicate recognition key", `UPDATE companion_declarations SET recognition_key=(SELECT recognition_key FROM companion_declarations WHERE declaration_id=?) WHERE declaration_id=?`, []any{id(5), id(13)}},
+			{"standalone recognition used as identity", `UPDATE companion_assets SET recognition_key=asset_id WHERE asset_id=?`, []any{id(1)}},
+			{"foreign parent", asset, []any{id(7), other, nil, "chapter-art", id(1), "pending", nil, nil}},
+			{"show child of episode chapter", asset, []any{id(18), testPodcastID, nil, "chapter-art", id(1), "pending", nil, nil}},
+			{"artwork parent", asset, []any{id(19), testPodcastID, nil, "chapter-art", id(2), "pending", nil, nil}},
+			{"pending parent", asset, []any{id(20), testPodcastID, testEpisodeID, "chapter-art", id(16), "pending", nil, nil}},
+			{"show declaration for episode parent", declaration, []any{id(21), testPodcastID, nil, "chapter-art", id(1), nil}},
+			{"episode declaration for show asset", declaration, []any{id(22), testPodcastID, testEpisodeID, "artwork", nil, id(2)}},
+			{"wrong current kind", declaration, []any{id(23), testPodcastID, testEpisodeID, "artwork", nil, id(1)}},
+			{"pending current", declaration, []any{id(24), testPodcastID, testEpisodeID, "chapter-art", id(1), id(4)}},
+			{"wrong current parent", declaration, []any{id(25), testPodcastID, testEpisodeID, "chapter-art", id(1), id(15)}},
+			{"reverse parent kind mutation", `UPDATE companion_assets SET kind='artwork' WHERE asset_id=?`, []any{id(1)}},
+			{"reverse parent scope mutation", `UPDATE companion_assets SET episode_id=NULL WHERE asset_id=?`, []any{id(1)}},
+			{"reverse retained state mutation", `UPDATE companion_assets SET state='pending',body=NULL,sha256=NULL,storage_kind='none' WHERE asset_id=?`, []any{id(1)}},
+			{"reverse current scope mutation", `UPDATE companion_assets SET episode_id=? WHERE asset_id=?`, []any{testEpisodeID, id(2)}},
+			{"null retained digest", asset, []any{id(8), testPodcastID, testEpisodeID, "artwork", nil, "retained", nil, nil}},
+			{"nonhex retained digest", asset, []any{id(9), testPodcastID, testEpisodeID, "artwork", nil, "retained", nil, fmt.Sprintf("%064s", "g")}},
+			{"foreign current asset", declaration, []any{id(10), other, nil, "artwork", nil, id(2)}},
+			{"foreign declaration episode", declaration, []any{id(11), other, testEpisodeID, "artwork", nil, nil}},
+			{"foreign declaration parent", declaration, []any{id(12), other, nil, "chapter-art", id(1), nil}},
+			{"foreign show artwork role", `INSERT INTO show_artwork_roles VALUES(?,'rss',0,?,?,0,0)`, []any{other, id(5), id(5)}},
+			{"foreign overflow episode", `INSERT INTO companion_overflow VALUES(?,?,0,?,'')`, []any{other, testEpisodeID, hash}},
+			{"foreign file intent declaration", `INSERT INTO companion_file_intents(podcast_id,declaration_id,stage,dir_mount,dir_device,dir_inode,source_generation,generation,effective,phase) VALUES(?,?,'stage','1','1','1',0,0,'https://example.invalid/art','receiving')`, []any{other, id(5)}},
+			{"prepared intent missing proof", `INSERT INTO companion_file_intents(podcast_id,declaration_id,stage,stage_mount,stage_device,stage_inode,dir_mount,dir_device,dir_inode,source_generation,generation,effective,phase) VALUES(?,?,'stage','1','1','1','1','1','1',0,0,'https://example.invalid/art','prepared')`, []any{testPodcastID, id(5)}},
+		} {
+			if _, e = tx.Exec(probe.sql, probe.args...); e == nil {
+				t.Errorf("direct SQL accepted %s", probe.name)
+			}
+		}
+		return nil
+	}))
+	catalogueCount(t, r.catalogue, "companion_assets", 0)
+}
+
+func TestPublicationDateSQLConstraints(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		tx, e := q.BeginTx(ctx, nil)
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback()
+		for _, statement := range []string{`UPDATE episodes SET published='2026-01-01T00:00:00Z'`, `UPDATE episodes SET published=253402300800000`, `UPDATE episodes SET published=-62167219200001`, `UPDATE episodes SET published=NULL,published_subms=1`, `UPDATE episodes SET first_published=NULL,first_published_subms=1`, `UPDATE episodes SET first_published=0,first_published_subms=1000000`, `UPDATE episodes SET published=0,published_subms=-1`} {
+			if _, e = tx.Exec(statement); e == nil {
+				t.Errorf("invalid date accepted: %s", statement)
+			}
+		}
+		return nil
+	}))
+}
+
+func TestOriginalOnlyMediaSQL(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	hash := catalogueDigest([]byte("synthetic original"))
+	other := catalogueDigest([]byte("synthetic transformed"))
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		tx, e := q.BeginTx(ctx, nil)
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback()
+		const archive = `UPDATE episodes SET phase='archived',format='mp3',ordinal=1,tag_status=?,raw_sha256=?,final_size=18,final_sha256=?,hash_origin='acquired_final' WHERE episode_id=?`
+		for _, probe := range [][]any{{"verified", hash, hash, testEpisodeID}, {"passthrough", hash, other, testEpisodeID}, {"passthrough", nil, hash, testEpisodeID}} {
+			if _, e = tx.Exec(archive, probe...); e == nil {
+				t.Fatal("SQL admitted a non-original archived baseline")
+			}
+		}
+		_, e = tx.Exec(archive, "passthrough", hash, hash, testEpisodeID)
+		return e
+	}))
+	if validQualifiedMedia("mp3", "verified", "example.mp3") || !validQualifiedMedia("mp3", "passthrough", "example.mp3") {
+		t.Fatal("runtime accepted an obsolete qualification")
+	}
+}
+
+// SQLite checks the generated child reference when the parent companion file
+// record is inserted. Keep the reverse foreign-key lookup indexed, including
+// when a complete logical restore inserts many assets before their files.
+func TestCompanionFileReferenceIndex(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, `EXPLAIN QUERY PLAN SELECT rowid FROM companion_assets WHERE file_asset_id=?`, strings.Repeat("a", 64))
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		found := false
+		for rows.Next() {
+			var id, parent, unused int
+			var plan string
+			if e = rows.Scan(&id, &parent, &unused, &plan); e != nil {
+				return e
+			}
+			if strings.Contains(plan, "SEARCH") && strings.Contains(plan, "companion_file_asset_ref") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("reverse file foreign key is not indexed")
+		}
+		return rows.Err()
+	}))
 }

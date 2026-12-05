@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	_ "embed"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,97 +24,29 @@ import (
 	"modernc.org/sqlite"
 )
 
-//go:embed catalogue_v2.sql
-var catalogueMigration string
-
-//go:embed catalogue_v3.sql
-var catalogueMigrationV3 string
-
 const catalogueName = "podcairn.sqlite"
+const catalogueVersion = 21
 
-//go:embed catalogue_v4.sql
-var catalogueMigrationV4 string
+//go:embed catalogue_v21.sql
+var catalogueBaseline string
 
-//go:embed catalogue_v5.sql
-var catalogueMigrationV5 string
-
-//go:embed catalogue_v6.sql
-var catalogueMigrationV6 string
-
-//go:embed catalogue_v7.sql
-var catalogueMigrationV7 string
-
-//go:embed catalogue_v8.sql
-var catalogueMigrationV8 string
-
-//go:embed catalogue_v9.sql
-var catalogueMigrationV9 string
-
-//go:embed catalogue_v10.sql
-var catalogueMigrationV10 string
-
-//go:embed catalogue_v11.sql
-var catalogueMigrationV11 string
-
-//go:embed catalogue_v12.sql
-var catalogueMigrationV12 string
-
-//go:embed catalogue_v13.sql
-var catalogueMigrationV13 string
-
-//go:embed catalogue_v14.sql
-var catalogueMigrationV14 string
-
-//go:embed catalogue_v15.sql
-var catalogueMigrationV15 string
-
-//go:embed catalogue_v16.sql
-var catalogueMigrationV16 string
-
-//go:embed catalogue_v17.sql
-var catalogueMigrationV17 string
-
-//go:embed catalogue_v18.sql
-var catalogueMigrationV18 string
-
-const catalogueVersion = 18
-
-// One ordered registry is authoritative for fresh initialization, expected
-// schema validation and backed-up upgrades. Existing version definitions
-// are immutable: changing one would change the identity of stored archives.
-var catalogueMigrations = [catalogueVersion + 1]string{
-	2:  catalogueMigration,
-	3:  catalogueMigrationV3,
-	4:  catalogueMigrationV4,
-	5:  catalogueMigrationV5,
-	6:  catalogueMigrationV6,
-	7:  catalogueMigrationV7,
-	8:  catalogueMigrationV8,
-	9:  catalogueMigrationV9,
-	10: catalogueMigrationV10,
-	11: catalogueMigrationV11,
-	12: catalogueMigrationV12,
-	13: catalogueMigrationV13,
-	14: catalogueMigrationV14,
-	15: catalogueMigrationV15,
-	16: catalogueMigrationV16,
-	17: catalogueMigrationV17,
-	18: catalogueMigrationV18,
+// Keep each admitted source schema frozen when a later schema is registered.
+func catalogueSchemaSQL(version int) string {
+	switch version {
+	case 21:
+		return catalogueBaseline
+	default:
+		return ""
+	}
 }
 
 func applyCatalogueSchema(ctx context.Context, exec func(context.Context, string, ...any) (sql.Result, error), version int) error {
-	if !supportedCatalogueVersion(version) {
+	ddl := catalogueSchemaSQL(version)
+	if ddl == "" {
 		return errCatalogue
 	}
-	for v := 2; v <= version; v++ {
-		if catalogueMigrations[v] == "" {
-			return errCatalogue
-		}
-		if _, err := exec(ctx, catalogueMigrations[v]); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := exec(ctx, ddl)
+	return err
 }
 
 var (
@@ -127,7 +60,7 @@ var (
 // the caller must reopen and reconcile actual durable state before mutation.
 // No callback may hold a transaction across network or filesystem work.
 type catalogue struct {
-	mu sync.Mutex
+	mu catalogueAdmission
 	// A live export retains its token. A new non-zero-sized allocation
 	// after a potentially relevant commit cannot equal a retained older token.
 	opmlEpoch          *byte // guarded by mu
@@ -139,6 +72,8 @@ type catalogue struct {
 	file               *os.File // retain the exact opened catalogue inode
 	archiveID          string
 	version            int
+	schemaCookie       int64 // validated schema, guarded by mu
+	scopeDisabled      bool  // an unclassified committed operation requires full checks until revalidation
 	readOnly           bool
 	recoveryOnce       sync.Once
 	poisoned           chan struct{}
@@ -179,11 +114,6 @@ func checkedCatalogueConn(ctx context.Context, db *sql.DB) (*sql.Conn, error) {
 	return c, nil
 }
 
-func privateRegular(f *os.File) bool {
-	var st unix.Stat_t
-	return unix.Fstat(int(f.Fd()), &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Mode&0777 == 0600 && st.Nlink == 1 && st.Uid == uint32(os.Geteuid())
-}
-
 func catalogueHeaderOK(f *os.File) bool {
 	var header [20]byte
 	if _, err := f.ReadAt(header[:], 0); err != nil {
@@ -192,6 +122,17 @@ func catalogueHeaderOK(f *os.File) bool {
 	// Refuse WAL before DSN journal_mode can alter it. Hot DELETE journals
 	// are handled by SQLite only after safe-file validation.
 	return string(header[:16]) == "SQLite format 3\x00" && header[18] == 1 && header[19] == 1
+}
+
+// Reject unsupported schemas before opening a writable SQLite connection,
+// including before SQLite can replay a journal belonging to an older writer.
+// This header is only an admission check, not a substitute for schema proof.
+func catalogueHeaderVersion(f *os.File) (int, error) {
+	var raw [4]byte
+	if _, err := f.ReadAt(raw[:], 60); err != nil {
+		return 0, errCatalogue
+	}
+	return int(binary.BigEndian.Uint32(raw[:])), nil
 }
 
 func catalogueJournalSafe(dir *os.File) bool {
@@ -242,8 +183,7 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 	if !validRootBinding(archiveID) || !catalogueJournalSafe(dir) || readOnly && pathExistsAt(dir, catalogueName+"-journal") {
 		return nil, errCatalogue
 	}
-	st, err := dir.Stat()
-	if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
+	if !ownedPrivateDir(dir) {
 		return nil, errCatalogue
 	}
 	flags, mode := unix.O_RDWR, "rw"
@@ -255,6 +195,11 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 		return nil, errCatalogue
 	}
 	if !privateRegular(f) || !catalogueHeaderOK(f) {
+		_ = f.Close()
+		return nil, errCatalogue
+	}
+	version, err := catalogueHeaderVersion(f)
+	if err != nil || !supportedCatalogueVersion(version) {
 		_ = f.Close()
 		return nil, errCatalogue
 	}
@@ -278,15 +223,17 @@ func openCatalogueMode(ctx context.Context, dir *os.File, archiveID string, allo
 // initCatalogue is called only during explicit empty-root initialization
 // or an explicit native logical restore. Creation is exclusive.
 // An interrupted creation leaves a pending/invalid database for reconciliation.
-func initCatalogue(ctx context.Context, dir *os.File, archiveID string) (*catalogue, error) {
-	return initCatalogueVersion(ctx, dir, archiveID, catalogueVersion)
+func initCatalogue(ctx context.Context, dir *os.File, archiveID string, permissions archivePermissions) (*catalogue, error) {
+	return initCatalogueVersion(ctx, dir, archiveID, permissions, catalogueVersion)
 }
-func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, version int) (*catalogue, error) {
-	if !supportedCatalogueVersion(version) || !validRootBinding(archiveID) || !catalogueJournalSafe(dir) {
+
+// Restore reconstructs the admitted source schema first, before any forward
+// transition. No version or DDL supplied by a bundle is executable authority.
+func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, permissions archivePermissions, version int) (*catalogue, error) {
+	if !supportedCatalogueVersion(version) || !permissions.valid() || !validRootBinding(archiveID) || !catalogueJournalSafe(dir) {
 		return nil, errCatalogue
 	}
-	st, err := dir.Stat()
-	if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
+	if !ownedPrivateDir(dir) {
 		return nil, errCatalogue
 	}
 	f, err := openRegularAt(dir, catalogueName, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0600)
@@ -310,7 +257,7 @@ func initCatalogueVersion(ctx context.Context, dir *os.File, archiveID string, v
 	if err == nil {
 		err = applyCatalogueSchema(ctx, tx.ExecContext, version)
 		if err == nil {
-			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state) VALUES(1,?,'pending')", archiveID)
+			_, err = tx.ExecContext(ctx, "INSERT INTO archive(singleton,archive_id,state,permission_profile,owner_uid,owner_gid) VALUES(1,?,'pending',?,?,?)", archiveID, permissions.profile, permissions.uid, permissions.gid)
 		}
 		if err == nil {
 			err = tx.Commit()
@@ -347,53 +294,83 @@ func (c *catalogue) Close() error {
 // the worker to yield after a bounded interval.
 type schedulerCatalogueContext struct{}
 
-// Scoped deletion and admitted export work can queue for the existing mutex
-// without occupying the poll coordinator. Use normal mutex waiter admission
-// instead of competing indefinitely with foreground TryLock calls. This
-// never extends ordinary scheduler or management wait budgets.
+// Already-admitted native coordinator/worker turns and bounded export work
+// can queue for the existing mutex. Use normal waiter admission instead of
+// competing indefinitely with foreground TryLock calls. Unadmitted HTTP and
+// synchronous scheduler callers retain their existing wait budgets.
 type catalogueQueuedContext struct{}
 
-func (c *catalogue) lockFor(ctx context.Context) bool {
-	if ctx.Value(catalogueQueuedContext{}) == true {
-		if ctx.Err() != nil {
-			return false
-		}
-		c.mu.Lock()
-		// Waiting is confined to separately admitted work. On cancellation, wait
-		// for the current catalogue holder to exit, then do no further work.
-		if ctx.Err() != nil {
-			c.mu.Unlock()
-			return false
-		}
+// A previously armed disclosure barrier must retain its observed context
+// and finish even if unrelated ordinary work temporarily owns the writer.
+// This is a bounded completion budget, not extra admission for new work.
+type catalogueProtectionCompletionContext struct{}
+
+const protectionCompletionTimeout = 5 * time.Second
+
+func protectionCompletionContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithValue(context.WithoutCancel(ctx), catalogueProtectionCompletionContext{}, true), protectionCompletionTimeout)
+}
+
+// A one-token channel gives admitted waiters a cancellable queue. Immediate
+// requests cannot repeatedly steal the token from a waiting protection
+// completion. The zero value is usable, including for recovery tests.
+type catalogueAdmission struct {
+	once  sync.Once
+	token chan struct{}
+}
+
+func (m *catalogueAdmission) channel() chan struct{} {
+	m.once.Do(func() { m.token = make(chan struct{}, 1) })
+	return m.token
+}
+func (m *catalogueAdmission) Lock()   { m.channel() <- struct{}{} }
+func (m *catalogueAdmission) Unlock() { <-m.channel() }
+func (m *catalogueAdmission) TryLock() bool {
+	select {
+	case m.channel() <- struct{}{}:
 		return true
-	}
-	if c.mu.TryLock() {
-		return true
-	}
-	if ctx.Value(schedulerCatalogueContext{}) != true {
+	default:
 		return false
 	}
-	deadline := time.NewTimer(250 * time.Millisecond)
-	defer deadline.Stop()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
+}
+func (m *catalogueAdmission) lock(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case m.channel() <- struct{}{}:
+		if ctx.Err() != nil {
+			m.Unlock()
 			return false
-		case <-deadline.C:
-			return false
-		case <-tick.C:
-			if c.mu.TryLock() {
-				return true
-			}
 		}
+		return true
 	}
 }
 
-// Read access also checks the file identity and per-connection settings. All
-// query cursors must be closed inside the callback; a second nested query on
-// the single connection while a cursor is live is prohibited.
+func (c *catalogue) lockFor(ctx context.Context) bool {
+	if ctx.Value(catalogueProtectionCompletionContext{}) == true {
+		// Already armed: the caller supplies the bounded independent completion
+		// context. Queue once instead of repeatedly racing ordinary work.
+		return c.mu.lock(ctx)
+	}
+	if ctx.Value(catalogueQueuedContext{}) == true {
+		return c.mu.lock(ctx)
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	if ctx.Value(schedulerCatalogueContext{}) == true {
+		wait, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		defer cancel()
+		return c.mu.lock(wait)
+	}
+	return c.mu.TryLock()
+}
+
+// Read access checks file identity and connection settings. Close all query
+// cursors before returning; do not nest a second catalogue read.
 func (c *catalogue) read(ctx context.Context, fn func(*sql.Conn) error) (result error) {
 	if c.recoveryRequired() {
 		return errCatalogueUncertain
@@ -445,7 +422,22 @@ func (c *catalogue) recoveryRequired() bool {
 	}
 }
 
-func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result error) {
+func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) error {
+	return c.writeTransaction(ctx, fn, checkCatalogueInvariants, true)
+}
+
+// Schema transitions use the same checked transaction, reservation, rollback
+// and poison-on-uncertainty mechanism as ordinary writes, but must validate
+// against the destination schema before committing. Only the stopped-writer
+// upgrade path supplies a different validator.
+func (c *catalogue) writeValidated(ctx context.Context, fn func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error) error {
+	return c.writeTransaction(ctx, fn, validate, false)
+}
+
+func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error, ordinary bool) (result error) {
+	if validate == nil {
+		return errCatalogue
+	}
 	if c.readOnly {
 		return errCatalogue
 	}
@@ -491,9 +483,17 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 	// connection, including trigger/FK actions, rather than relying on each
 	// caller to correctly declare its write scope. Unknown changes invalidate.
 	opmlActive, managementActive := c.opmlCaptures.Load() != 0, c.managementCaptures.Load() != 0
+	var mutation *catalogueMutation
+	if ordinary && c.version == catalogueVersion && !c.scopeDisabled {
+		var cookie int64
+		if conn.QueryRowContext(ctx, "PRAGMA schema_version").Scan(&cookie) != nil || cookie != c.schemaCookie {
+			return errCatalogue
+		}
+		mutation = newCatalogueMutation(ctx)
+	}
 	var changed func() (bool, bool)
-	if opmlActive || managementActive {
-		changed = observeCatalogueWrites(conn, c.version, opmlActive, managementActive)
+	if opmlActive || managementActive || mutation != nil {
+		changed = observeCatalogueWrites(conn, c.version, opmlActive, managementActive, mutation)
 	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -501,7 +501,11 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 	}
 	defer tx.Rollback()
 	if err = fn(tx); err == nil {
-		err = checkCatalogueInvariants(ctx, tx)
+		if mutation != nil {
+			err = mutation.validate(ctx, tx)
+		} else {
+			err = validate(ctx, tx)
+		}
 	}
 	if err != nil {
 		rollbackErr := tx.Rollback()
@@ -518,6 +522,11 @@ func (c *catalogue) write(ctx context.Context, fn func(*sql.Tx) error) (result e
 		c.poison()
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		return errCatalogueUncertain
+	}
+	if mutation != nil && mutation.full {
+		// The canonical dependency plan is not a proof about a modified schema.
+		// Retain the full checker on this handle after an unclassified commit.
+		c.scopeDisabled = true
 	}
 	opmlChanged, managementChanged := true, true
 	if changed != nil {
@@ -537,90 +546,104 @@ type catalogueQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// These are cross-table constraints, not just checks at the API boundary.
-// They are checked on open, in every mutating transaction and on restore.
-func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
-	checks := []string{
-		`SELECT EXISTS(SELECT 1 FROM podcasts WHERE coalesce(json_extract(filters,'$.retired'),0) NOT IN (0,1) OR (json_extract(filters,'$.retired')=1 AND paused!=1))`,
-		`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE (p.accepted_generation IS NOT NULL AND p.observed_item_count!=(SELECT count(*) FROM accepted_items a WHERE a.podcast_id=p.podcast_id)) OR (p.accepted_generation IS NULL AND EXISTS(SELECT 1 FROM accepted_items a WHERE a.podcast_id=p.podcast_id)))`,
-		`SELECT EXISTS(SELECT 1 FROM podcasts p LEFT JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE f.podcast_id IS NULL OR f.claim_key!=p.folder_claim_key OR f.exact_name!=p.folder_name)`,
-		`SELECT EXISTS(SELECT 1 FROM episodes e LEFT JOIN path_claims p ON p.podcast_id=e.podcast_id AND p.episode_id=e.episode_id WHERE e.phase='archived' AND p.episode_id IS NULL)`,
-		`SELECT EXISTS(SELECT 1 FROM episodes e LEFT JOIN intents i ON i.episode_id=e.episode_id WHERE (e.phase IN ('acquiring','prepared') AND (i.txn_id IS NULL OR i.kind!='acquire' OR i.phase!=e.phase)) OR (i.kind='acquire' AND i.phase='published_cleanup' AND e.phase!='archived') OR (i.kind='repair' AND e.phase!='archived') OR (i.kind='acquire' AND i.phase IN ('acquiring','prepared') AND e.phase!=i.phase AND e.phase!='held'))`,
-		`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id LEFT JOIN path_claims p ON p.podcast_id=e.podcast_id AND p.episode_id=e.episode_id WHERE i.final_name IS NOT NULL AND (p.episode_id IS NULL OR p.exact_name!=i.final_name))`,
-		`SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON e.podcast_id=p.podcast_id WHERE e.ordinal>=p.next_ordinal OR e.locator_source_generation>p.source_generation)`,
-		`SELECT EXISTS(SELECT 1 FROM path_claims p JOIN path_claims q ON p.podcast_id=q.podcast_id AND p.stem_key=q.stem_key AND p.claim_key!=q.claim_key WHERE p.reason='owned')`,
+// Canonical cross-table invariants. Lifecycle validation always checks the
+// complete set. Ordinary writes may prove that a predicate cannot change.
+func catalogueInvariantQueries() []catalogueInvariant {
+	checks := []catalogueInvariant{
+		acquisitionRuleInvariant(),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts WHERE /*affected*/ (retired NOT IN (0,1) OR (retired=1 AND paused!=1)))`, "podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE /*affected*/ ((p.accepted_generation IS NOT NULL AND p.observed_item_count!=(SELECT count(*) FROM accepted_items a WHERE a.podcast_id=p.podcast_id)) OR (p.accepted_generation IS NULL AND EXISTS(SELECT 1 FROM accepted_items a WHERE a.podcast_id=p.podcast_id))))`, "p.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts p LEFT JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE /*affected*/ (f.podcast_id IS NULL OR f.claim_key!=p.folder_claim_key OR f.exact_name!=p.folder_name))`, "p.podcast_id"),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM episodes e LEFT JOIN path_claims p ON p.podcast_id=e.podcast_id AND p.episode_id=e.episode_id WHERE /*affected*/ (e.phase='archived' AND p.episode_id IS NULL))`, "e.episode_id"),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM episodes e LEFT JOIN intents i ON i.episode_id=e.episode_id WHERE /*affected*/ ((e.phase IN ('acquiring','prepared') AND (i.txn_id IS NULL OR i.kind!='acquire' OR i.phase!=e.phase)) OR (i.kind='acquire' AND i.phase='published_cleanup' AND e.phase!='archived') OR (i.kind='repair' AND e.phase!='archived') OR (i.kind='acquire' AND i.phase IN ('acquiring','prepared') AND e.phase!=i.phase AND e.phase!='held')))`, "e.episode_id"),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id LEFT JOIN path_claims p ON p.podcast_id=e.podcast_id AND p.episode_id=e.episode_id WHERE /*affected*/ (i.final_name IS NOT NULL AND (p.episode_id IS NULL OR p.exact_name!=i.final_name)))`, "i.episode_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM episodes e JOIN podcasts p ON e.podcast_id=p.podcast_id WHERE /*affected*/ (e.ordinal>=p.next_ordinal OR e.locator_source_generation>p.source_generation))`, "e.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM path_claims p JOIN path_claims q ON p.podcast_id=q.podcast_id AND p.stem_key=q.stem_key AND p.claim_key!=q.claim_key WHERE /*affected*/ (p.reason='owned'))`, "p.podcast_id"),
 	}
+	checks = append(checks,
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_evidence a JOIN path_claims p ON p.podcast_id=a.podcast_id AND p.claim_key=a.claim_key WHERE /*affected*/ (p.reason!='sidecar' OR p.exact_name!='cover.jpg'))`, "a.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE /*affected*/ (p.held_reason='deletion-in-progress' AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id)))`, "p.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE /*affected*/ (p.generation!=d.generation OR p.paused!=1 OR p.retired!=1 OR p.held_reason IS NOT 'deletion-in-progress' OR EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id)))`, "d.podcast_id"),
+		globalInvariant(deletionClaimInvariant()),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN path_claims p ON p.podcast_id=d.podcast_id WHERE /*affected*/ (NOT EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.claim_key=p.claim_key)))`, "d.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM deletion_intents d WHERE /*affected*/ (d.phase='catalogue' AND EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.phase!='removed')))`, "d.podcast_id"),
+	)
+	checks = append(checks,
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id WHERE /*affected*/ (e.phase='archived' AND (substr(n.exact_name,-length(e.format)-1)!='.'||e.format OR NOT (e.format IS NOT NULL AND e.tag_status='passthrough' AND e.raw_sha256=e.final_sha256))))`, "e.episode_id"),
+		globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_assets a JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id!=e.podcast_id) OR EXISTS(SELECT 1 FROM companion_assets a JOIN companion_assets p ON p.asset_id=a.parent_id WHERE a.podcast_id!=p.podcast_id OR a.episode_id IS NOT p.episode_id OR p.kind!='chapters' OR a.kind!='chapter-art') OR EXISTS(SELECT 1 FROM companion_assets WHERE (kind='chapter-art')!=(parent_id IS NOT NULL))`),
+		globalInvariant(`SELECT EXISTS(SELECT 1 FROM repair_alternate_sources a JOIN intents i ON i.txn_id=a.txn_id WHERE i.kind<>'repair' OR i.repair_source_kind<>'upstream')`),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM archived_alternate_sources a JOIN episodes e ON e.episode_id=a.episode_id WHERE /*affected*/ (e.phase NOT IN ('prepared','archived','held')))`, "e.episode_id"),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id WHERE /*affected*/ (e.phase!='archived' OR e.final_size IS NOT i.size OR e.final_sha256 IS NOT i.sha256 OR EXISTS(SELECT 1 FROM intents a WHERE a.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id)))`, "e.episode_id"),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN path_claims n ON n.episode_id=e.episode_id WHERE /*affected*/ (n.reason IS NOT 'owned' OR e.phase NOT IN ('prepared','archived') OR (e.phase='archived' AND e.tag_status!='passthrough') OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id AND NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))))`, "e.episode_id"),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM intents i WHERE /*affected*/ (i.kind='repair' AND i.cancel_stage_mode IS NOT NULL AND ((i.prepared_sha256 IS NOT NULL OR i.phase='repair_preview') AND i.cancel_stage_mode != CASE WHEN EXISTS(SELECT 1 FROM protected_originals p WHERE p.episode_id=i.episode_id) THEN 384 ELSE (SELECT CASE permission_profile WHEN 'shared' THEN 416 ELSE 384 END FROM archive WHERE singleton=1) END OR (EXISTS(SELECT 1 FROM protected_originals p WHERE p.episode_id=i.episode_id) OR EXISTS(SELECT 1 FROM archive WHERE permission_profile='private')) AND i.cancel_stage_mode!=384)))`, "i.episode_id"),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE /*affected*/ (i.kind='repair' AND i.prepared_format IS NOT NULL AND (i.prepared_format IS NOT e.format OR i.prepared_tag_status IS NOT e.tag_status)))`, "i.episode_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_intents i JOIN path_claims p ON p.podcast_id=i.podcast_id AND p.claim_key=i.claim_key LEFT JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE /*affected*/ (p.reason!='sidecar' OR p.exact_name!='cover.jpg' OR (i.phase='published_cleanup' AND (a.sha256 IS NOT i.sha256 OR a.size IS NOT i.size)) OR (i.phase!='published_cleanup' AND a.sha256 IS NOT NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=i.podcast_id)))`, "i.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM rss_grants WHERE /*affected*/ 1 GROUP BY podcast_id HAVING count(*)>8)`, "podcast_id"),
+		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM capacity_revalidations v JOIN episodes e ON e.episode_id=v.episode_id WHERE /*affected*/ (e.podcast_id!=v.podcast_id))`, "e.episode_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM capacity_revalidations WHERE /*affected*/ 1 GROUP BY podcast_id HAVING count(*)>10000)`, "podcast_id"),
+	)
+	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_verifications v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.state!='retained' OR a.sha256 IS NOT v.baseline_sha256 OR v.checked_at IS NULL)`))
+	checks = append(checks,
+		globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_declarations d LEFT JOIN episodes e ON e.episode_id=d.episode_id LEFT JOIN companion_assets p ON p.asset_id=d.parent_id WHERE (d.episode_id IS NOT NULL AND e.podcast_id IS NOT d.podcast_id) OR (d.parent_id IS NOT NULL AND (p.podcast_id IS NOT d.podcast_id OR p.episode_id IS NOT d.episode_id OR p.kind!='chapters')) OR (d.current_id IS NULL AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=d.declaration_id AND a.state='pending')) OR (d.current_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=d.current_id)))`),
+		globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_versions v JOIN companion_declarations d ON d.declaration_id=v.declaration_id JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.state!='retained' OR a.podcast_id!=d.podcast_id OR a.episode_id IS NOT d.episode_id OR a.kind!=d.kind OR a.mime!=d.mime OR a.language!=d.language OR a.parent_id IS NOT d.parent_id)`),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_version_links l WHERE /*affected*/ (NOT EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=l.declaration_id AND v.asset_id=l.asset_id)))`, "l.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM companion_versions v JOIN companion_declarations d ON d.declaration_id=v.declaration_id WHERE /*affected*/ (v.podcast_id!=d.podcast_id OR v.source_generation>d.source_generation OR v.last_generation>d.generation))`, "v.podcast_id"),
+	)
+	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_overflow o JOIN episodes e ON e.episode_id=o.episode_id JOIN podcasts p ON p.podcast_id=o.podcast_id WHERE e.podcast_id!=o.podcast_id OR o.source_generation>p.source_generation)`))
+	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN deletion_intents d ON d.podcast_id=a.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files df WHERE df.podcast_id=d.podcast_id AND df.exact_name='companion-'||a.asset_id||'.asset') OR NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.state!='retained' OR a.storage_kind!='file' OR a.body IS NOT NULL OR EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=f.asset_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE a.storage_kind='file' AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.podcast_id!=i.podcast_id OR EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=i.podcast_id))`), assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_observations v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE /*affected*/ (v.checked_at IS NULL OR ((v.status IN ('verified','mismatch')) != (v.observed_sha256 IS NOT NULL)) OR (v.status='verified' AND v.observed_sha256 IS NOT a.sha256)))`, "v.asset_id"))
+	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_blob_repair_previews v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR v.expires_at IS NULL OR EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_blob_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR a.state!='retained' OR h.repaired_at IS NULL)`))
+	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_repairs v JOIN companion_assets a ON a.asset_id=v.asset_id JOIN companion_files f ON f.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR f.size!=v.size OR (v.phase!='receiving' AND v.expires_at IS NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=v.podcast_id))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_file_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id JOIN companion_files f ON f.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR f.size!=h.size OR h.repaired_at IS NULL)`))
+
+	checks = append(checks,
+		globalInvariant(`SELECT EXISTS(SELECT 1 FROM wavpack_correction_bindings b JOIN companion_declarations d ON d.declaration_id=b.declaration_id WHERE d.kind!='wavpack-correction' OR d.episode_id IS NULL OR b.source_generation>d.source_generation OR b.base_locator=d.locator)`),
+		globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.kind='wavpack-correction' AND (d.episode_id IS NULL OR d.mime!='audio/x-wavpack-correction' OR NOT EXISTS(SELECT 1 FROM wavpack_correction_bindings b WHERE b.declaration_id=d.declaration_id AND b.source_generation=d.source_generation)))`),
+		globalInvariant(`SELECT EXISTS(SELECT 1 FROM wavpack_correction_proofs w JOIN companion_assets a ON a.asset_id=w.asset_id WHERE a.kind!='wavpack-correction' OR a.state!='retained') OR EXISTS(SELECT 1 FROM companion_assets a WHERE a.kind='wavpack-correction' AND a.state='retained' AND NOT EXISTS(SELECT 1 FROM wavpack_correction_proofs w WHERE w.asset_id=a.asset_id))`))
+	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_representation_mimes m JOIN companion_assets a ON a.asset_id=m.asset_id WHERE a.kind!='transcript' OR a.state!='retained')`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_intent_mimes m JOIN companion_file_intents i ON i.podcast_id=m.podcast_id JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.kind!='transcript')`))
+	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_caption_declarations c JOIN companion_declarations d ON d.declaration_id=c.declaration_id WHERE d.kind!='transcript')`))
+	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM show_artwork_roles r JOIN podcasts p ON p.podcast_id=r.podcast_id LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id WHERE r.source_generation>p.source_generation OR r.last_generation>p.generation OR (r.declaration_id IS NOT NULL AND (d.podcast_id!=r.podcast_id OR d.kind!='artwork' OR d.episode_id IS NOT NULL OR d.parent_id IS NOT NULL)))`), globalInvariant(`SELECT EXISTS(SELECT 1 FROM show_artwork_roles GROUP BY podcast_id HAVING count(DISTINCT role)!=2 OR max(CASE WHEN role='rss' THEN last_generation END)!=max(CASE WHEN role='itunes' THEN last_generation END))`))
+	return checks
+}
+
+func checkCatalogueInvariantVersion(ctx context.Context, q catalogueQuery) error {
 	var version int
 	if q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || !supportedCatalogueVersion(version) {
 		return errCatalogue
 	}
-	if version >= 3 {
-		checks = append(checks,
-			`SELECT EXISTS(SELECT 1 FROM artwork_evidence a JOIN path_claims p ON p.podcast_id=a.podcast_id AND p.claim_key=a.claim_key WHERE p.reason!='sidecar' OR p.exact_name!='cover.jpg')`,
-			`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE p.held_reason='deletion-in-progress' AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id))`,
-			`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE p.generation!=d.generation OR p.paused!=1 OR coalesce(json_extract(p.filters,'$.retired'),0)!=1 OR p.held_reason IS NOT 'deletion-in-progress' OR EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=p.podcast_id))`,
-			deletionClaimInvariant(version),
-			`SELECT EXISTS(SELECT 1 FROM deletion_intents d JOIN path_claims p ON p.podcast_id=d.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.claim_key=p.claim_key))`,
-			`SELECT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.phase='catalogue' AND EXISTS(SELECT 1 FROM deletion_files f WHERE f.podcast_id=d.podcast_id AND f.phase!='removed'))`,
-		)
-	}
-	if version >= 4 {
-		checks = append(checks,
-			`SELECT EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id WHERE e.phase='archived' AND (substr(n.exact_name,-length(e.format)-1)!='.'||e.format OR NOT ((e.format='mp3' AND e.tag_status='verified') OR (e.format IS NOT NULL AND e.tag_status='passthrough' AND e.raw_sha256=e.final_sha256))))`,
-			`SELECT EXISTS(SELECT 1 FROM companion_assets a JOIN episodes e ON e.episode_id=a.episode_id WHERE a.podcast_id!=e.podcast_id) OR EXISTS(SELECT 1 FROM companion_assets a JOIN companion_assets p ON p.asset_id=a.parent_id WHERE a.podcast_id!=p.podcast_id OR a.episode_id IS NOT p.episode_id OR p.kind!='chapters' OR a.kind!='chapter-art') OR EXISTS(SELECT 1 FROM companion_assets WHERE (kind='chapter-art')!=(parent_id IS NOT NULL))`,
-			`SELECT EXISTS(SELECT 1 FROM repair_alternate_sources a JOIN intents i ON i.txn_id=a.txn_id WHERE i.kind<>'repair' OR i.repair_source_kind<>'upstream')`,
-			`SELECT EXISTS(SELECT 1 FROM archived_alternate_sources a JOIN episodes e ON e.episode_id=a.episode_id WHERE e.phase NOT IN ('prepared','archived','held'))`,
-			`SELECT EXISTS(SELECT 1 FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.phase!='archived' OR e.final_size IS NOT i.size OR e.final_sha256 IS NOT i.sha256 OR EXISTS(SELECT 1 FROM intents a WHERE a.episode_id=e.episode_id) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id))`,
-			`SELECT EXISTS(SELECT 1 FROM protected_originals pr JOIN episodes e ON e.episode_id=pr.episode_id LEFT JOIN path_claims n ON n.episode_id=e.episode_id WHERE n.reason IS NOT 'owned' OR e.phase NOT IN ('prepared','archived') OR (e.phase='archived' AND e.tag_status!='passthrough') OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id AND NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id)))`,
-			`SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE i.kind='repair' AND i.prepared_format IS NOT NULL AND (i.prepared_format IS NOT e.format OR (i.prepared_tag_status IS NOT e.tag_status AND NOT (e.format='mp3' AND e.tag_status='verified' AND i.prepared_tag_status='passthrough' AND i.repair_mode IN ('missing-replacement','damaged-replacement') AND i.phase!='published_cleanup'))))`,
-			`SELECT EXISTS(SELECT 1 FROM artwork_intents i JOIN path_claims p ON p.podcast_id=i.podcast_id AND p.claim_key=i.claim_key LEFT JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE p.reason!='sidecar' OR p.exact_name!='cover.jpg' OR (i.phase='published_cleanup' AND (a.sha256 IS NOT i.sha256 OR a.size IS NOT i.size)) OR (i.phase!='published_cleanup' AND a.sha256 IS NOT NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=i.podcast_id))`,
-			`SELECT EXISTS(SELECT 1 FROM rss_grants GROUP BY podcast_id HAVING count(*)>8)`,
-			`SELECT EXISTS(SELECT 1 FROM capacity_revalidations v JOIN episodes e ON e.episode_id=v.episode_id WHERE e.podcast_id!=v.podcast_id)`,
-			`SELECT EXISTS(SELECT 1 FROM capacity_revalidations GROUP BY podcast_id HAVING count(*)>10000)`,
-		)
-	}
-	if version >= 4 && version < 18 {
-		checks = append(checks, `SELECT (SELECT count(*) FROM rss_grants)>128`)
-	}
-	if version >= 5 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_verifications v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.state!='retained' OR a.sha256 IS NOT v.baseline_sha256 OR julianday(v.checked_at) IS NULL)`)
-	}
-	if version >= 6 {
-		checks = append(checks,
-			`SELECT EXISTS(SELECT 1 FROM companion_declarations d LEFT JOIN episodes e ON e.episode_id=d.episode_id LEFT JOIN companion_assets p ON p.asset_id=d.parent_id WHERE (d.episode_id IS NOT NULL AND e.podcast_id IS NOT d.podcast_id) OR (d.parent_id IS NOT NULL AND (p.podcast_id IS NOT d.podcast_id OR p.episode_id IS NOT d.episode_id OR p.kind!='chapters')) OR (d.current_id IS NULL AND NOT EXISTS(SELECT 1 FROM companion_assets a WHERE a.asset_id=d.declaration_id AND a.state='pending')) OR (d.current_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=d.current_id)))`,
-			`SELECT EXISTS(SELECT 1 FROM companion_versions v JOIN companion_declarations d ON d.declaration_id=v.declaration_id JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.state!='retained' OR a.podcast_id!=d.podcast_id OR a.episode_id IS NOT d.episode_id OR a.kind!=d.kind OR a.mime!=d.mime OR a.language!=d.language OR a.parent_id IS NOT d.parent_id)`,
-		)
-	}
-	if version >= 7 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_overflow o JOIN episodes e ON e.episode_id=o.episode_id JOIN podcasts p ON p.podcast_id=o.podcast_id WHERE e.podcast_id!=o.podcast_id OR o.source_generation>p.source_generation)`)
-	}
-	if version >= 8 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN deletion_intents d ON d.podcast_id=a.podcast_id WHERE NOT EXISTS(SELECT 1 FROM deletion_files df WHERE df.podcast_id=d.podcast_id AND df.exact_name='companion-'||a.asset_id||'.asset') OR NOT EXISTS(SELECT 1 FROM protected_deletion_dirs pd WHERE pd.podcast_id=d.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.state!='retained' OR length(a.body)!=0 OR EXISTS(SELECT 1 FROM companion_verifications v WHERE v.asset_id=f.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_assets a WHERE a.state='retained' AND length(a.body)=0 AND a.sha256!='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_intents i JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.podcast_id!=i.podcast_id OR EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=i.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_observations v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE julianday(v.checked_at) IS NULL OR (v.status='verified' AND v.observed_sha256 IS NOT a.sha256))`)
-	}
-	if version >= 9 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_blob_repair_previews v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR julianday(v.expires_at) IS NULL OR EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=a.asset_id))`, `SELECT EXISTS(SELECT 1 FROM companion_blob_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR a.state!='retained' OR julianday(h.repaired_at) IS NULL)`)
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_file_repairs v JOIN companion_assets a ON a.asset_id=v.asset_id JOIN companion_files f ON f.asset_id=v.asset_id WHERE a.podcast_id!=v.podcast_id OR a.state!='retained' OR a.sha256!=v.expected_sha256 OR f.size!=v.size OR (v.phase!='receiving' AND julianday(v.expires_at) IS NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=v.podcast_id))`, `SELECT EXISTS(SELECT 1 FROM companion_file_repair_history h JOIN companion_assets a ON a.asset_id=h.asset_id JOIN companion_files f ON f.asset_id=h.asset_id WHERE a.sha256!=h.expected_sha256 OR f.size!=h.size OR julianday(h.repaired_at) IS NULL)`)
+	return nil
+}
 
-	}
-	if version >= 10 {
-		checks = append(checks,
-			`SELECT EXISTS(SELECT 1 FROM wavpack_correction_bindings b JOIN companion_declarations d ON d.declaration_id=b.declaration_id WHERE d.kind!='wavpack-correction' OR d.episode_id IS NULL OR b.source_generation>d.source_generation OR b.base_locator=d.locator)`,
-			`SELECT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.kind='wavpack-correction' AND (d.episode_id IS NULL OR d.mime!='audio/x-wavpack-correction' OR NOT EXISTS(SELECT 1 FROM wavpack_correction_bindings b WHERE b.declaration_id=d.declaration_id AND b.source_generation=d.source_generation)))`,
-			`SELECT EXISTS(SELECT 1 FROM wavpack_correction_proofs w JOIN companion_assets a ON a.asset_id=w.asset_id WHERE a.kind!='wavpack-correction' OR a.state!='retained') OR EXISTS(SELECT 1 FROM companion_assets a WHERE a.kind='wavpack-correction' AND a.state='retained' AND NOT EXISTS(SELECT 1 FROM wavpack_correction_proofs w WHERE w.asset_id=a.asset_id))`)
-	}
-	if version >= 11 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_representation_mimes m JOIN companion_assets a ON a.asset_id=m.asset_id WHERE a.kind!='transcript' OR a.state!='retained')`, `SELECT EXISTS(SELECT 1 FROM companion_intent_mimes m JOIN companion_file_intents i ON i.podcast_id=m.podcast_id JOIN companion_declarations d ON d.declaration_id=i.declaration_id WHERE d.kind!='transcript')`)
-	}
-	if version >= 15 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM companion_caption_declarations c JOIN companion_declarations d ON d.declaration_id=c.declaration_id WHERE d.kind!='transcript')`)
-	}
-	if version >= 16 {
-		checks = append(checks, `SELECT EXISTS(SELECT 1 FROM show_artwork_roles r JOIN podcasts p ON p.podcast_id=r.podcast_id LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id WHERE r.source_generation>p.source_generation OR r.last_generation>p.generation OR (r.declaration_id IS NOT NULL AND (d.podcast_id!=r.podcast_id OR d.kind!='artwork' OR d.episode_id IS NOT NULL OR d.parent_id IS NOT NULL)))`, `SELECT EXISTS(SELECT 1 FROM show_artwork_roles GROUP BY podcast_id HAVING count(DISTINCT role)!=2 OR max(CASE WHEN role='rss' THEN last_generation END)!=max(CASE WHEN role='itunes' THEN last_generation END))`)
-	}
-	for _, query := range checks {
-		var bad bool
-		if err := q.QueryRowContext(ctx, query).Scan(&bad); err != nil || bad {
+func checkCatalogueInvariant(ctx context.Context, q catalogueQuery, check catalogueInvariant, query string, args ...any) error {
+	if check.rulePatterns {
+		rows, err := q.QueryContext(ctx, query, args...)
+		if err != nil {
 			return errCatalogue
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var pattern string
+			if rows.Scan(&pattern) != nil || pattern == "" || !validFilters([]string{pattern}) {
+				return errCatalogue
+			}
+		}
+		if rows.Err() != nil || rows.Close() != nil {
+			return errCatalogue
+		}
+		return nil
+	}
+	var bad bool
+	if err := q.QueryRowContext(ctx, query, args...).Scan(&bad); err != nil || bad {
+		return errCatalogue
+	}
+	return nil
+}
+
+func checkCatalogueInvariants(ctx context.Context, q catalogueQuery) error {
+	if e := checkCatalogueInvariantVersion(ctx, q); e != nil {
+		return e
+	}
+	for _, check := range catalogueInvariantQueries() {
+		if e := checkCatalogueInvariant(ctx, q, check, check.query); e != nil {
+			return e
 		}
 	}
 	return nil
@@ -647,11 +670,11 @@ func schemaDigest(ctx context.Context, q catalogueQuery) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// Compare the actual schema with the executable migration, not a hash stored
+// Compare the actual schema with the executable baseline, not a hash stored
 // in the potentially corrupt DB. This also detects missing triggers/indexes.
-func supportedCatalogueVersion(version int) bool { return version >= 2 && version <= catalogueVersion }
+func supportedCatalogueVersion(version int) bool { return catalogueSchemaSQL(version) != "" }
 
-// Only the expected schema, built from embedded executable migrations, is
+// Only the expected schema, built from embedded canonical SQL, is
 // immutable. Cache successful results per version for the process lifetime;
 // every actual catalogue still gets a fresh schema and integrity check.
 var expectedSchemaDigests sync.Map
@@ -688,19 +711,28 @@ func buildExpectedSchemaDigest(ctx context.Context, version int) (string, error)
 }
 
 func (c *catalogue) validate(ctx context.Context, allowPending bool) error {
-	return c.read(ctx, func(conn *sql.Conn) error { return validateCatalogueQuery(ctx, conn, c.archiveID, allowPending, false) })
+	return c.read(ctx, func(conn *sql.Conn) error {
+		if e := validateCatalogueQuery(ctx, conn, c.archiveID, allowPending, false); e != nil {
+			return e
+		}
+		if e := conn.QueryRowContext(ctx, "PRAGMA schema_version").Scan(&c.schemaCookie); e != nil {
+			return errCatalogue
+		}
+		c.scopeDisabled = false
+		return nil
+	})
 }
-func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID string, allowPending, full bool) error {
-	var version int
+
+// Check an exact, independently defined schema and binding, including SQLite
+// consistency and foreign keys. A migration must additionally prove that its
+// destination-specific application invariants and preserved data hold.
+func validateCatalogueStructure(ctx context.Context, conn catalogueQuery, archiveID string, allowPending, full bool, version int, want string) error {
+	var actual int
 	var id, state string
-	if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || !supportedCatalogueVersion(version) {
+	if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual) != nil || actual != version || want == "" {
 		return errCatalogue
 	}
 	got, err := schemaDigest(ctx, conn)
-	if err != nil {
-		return err
-	}
-	want, err := expectedSchemaDigest(ctx, version)
 	if err != nil || got != want {
 		return errCatalogue
 	}
@@ -724,35 +756,42 @@ func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID 
 	if bad || rows.Err() != nil || closeErr != nil {
 		return errCatalogue
 	}
+	return nil
+}
+
+func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID string, allowPending, full bool) error {
+	var version int
+	if conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || !supportedCatalogueVersion(version) {
+		return errCatalogue
+	}
+	want, err := expectedSchemaDigest(ctx, version)
+	if err != nil {
+		return err
+	}
+	if err := validateCatalogueStructure(ctx, conn, archiveID, allowPending, full, version, want); err != nil {
+		return err
+	}
 	if err := checkCatalogueInvariants(ctx, conn); err != nil {
 		return err
 	}
-	if version >= 17 {
-		if e := validateAdminLabels(ctx, conn); e != nil {
-			return e
-		}
+	if e := validateAdminLabels(ctx, conn); e != nil {
+		return e
 	}
-	if version >= 13 {
-		rows, e := conn.QueryContext(ctx, `SELECT mime FROM companion_representation_mimes UNION SELECT mime FROM companion_intent_mimes`)
-		if e != nil {
-			return errCatalogue
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var typ string
-			if e = rows.Scan(&typ); e != nil || !validTranscriptRepresentation(typ) {
-				return errCatalogue
-			}
-		}
-		if rows.Err() != nil || rows.Close() != nil {
+	rows, e := conn.QueryContext(ctx, `SELECT mime FROM companion_representation_mimes UNION SELECT mime FROM companion_intent_mimes`)
+	if e != nil {
+		return errCatalogue
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var typ string
+		if e = rows.Scan(&typ); e != nil || !validTranscriptRepresentation(typ) {
 			return errCatalogue
 		}
 	}
-	if full && version >= 4 {
-		query := `SELECT body,sha256 FROM companion_assets WHERE state='retained'`
-		if version >= 8 {
-			query += ` AND NOT EXISTS(SELECT 1 FROM companion_files f WHERE f.asset_id=companion_assets.asset_id)`
-		}
+	if rows.Err() != nil || rows.Close() != nil {
+		return errCatalogue
+	}
+	if full {
 		checkBodies := func(query string) error {
 			rows, e := conn.QueryContext(ctx, query)
 			if e != nil {
@@ -768,12 +807,10 @@ func validateCatalogueQuery(ctx context.Context, conn catalogueQuery, archiveID 
 			}
 			return rows.Err()
 		}
-		if e := checkBodies(query); e != nil {
+		if e := checkBodies(`SELECT body,sha256 FROM companion_assets WHERE state='retained' AND storage_kind='inline'`); e != nil {
 			return e
 		}
-		if version >= 9 {
-			return checkBodies(`SELECT candidate,expected_sha256 FROM companion_blob_repair_previews`)
-		}
+		return checkBodies(`SELECT candidate,expected_sha256 FROM companion_blob_repair_previews`)
 	}
 	return nil
 }
@@ -801,11 +838,8 @@ func (c *catalogue) fullIntegrity(ctx context.Context) error {
 	return c.read(ctx, func(conn *sql.Conn) error { return validateCatalogueQuery(ctx, conn, c.archiveID, false, true) })
 }
 
-func deletionClaimInvariant(version int) string {
+func deletionClaimInvariant() string {
 	query := `SELECT EXISTS(SELECT 1 FROM deletion_files f LEFT JOIN path_claims p ON p.podcast_id=f.podcast_id AND p.claim_key=f.claim_key LEFT JOIN episodes e ON e.episode_id=f.episode_id LEFT JOIN artwork_evidence a ON a.podcast_id=f.podcast_id AND a.claim_key=f.claim_key WHERE p.claim_key IS NULL OR p.exact_name!=f.exact_name OR p.episode_id IS NOT f.episode_id OR (f.episode_id IS NOT NULL AND (p.reason!='owned' OR e.phase!='archived' OR e.final_sha256 IS NOT f.sha256 OR e.final_size IS NOT f.size)) OR (f.episode_id IS NULL AND (p.reason!='sidecar' OR a.sha256 IS NOT f.sha256 OR a.size IS NOT f.size)))`
-	if version < 8 {
-		return query
-	}
 	query = strings.Replace(query, " WHERE p.claim_key IS NULL OR", " WHERE NOT EXISTS(SELECT 1 FROM companion_files cf JOIN companion_assets ca ON ca.asset_id=cf.asset_id WHERE ca.podcast_id=f.podcast_id AND f.exact_name='companion-'||ca.asset_id||'.asset' AND f.claim_key=f.exact_name AND f.episode_id IS NULL AND f.sha256=ca.sha256 AND f.size=cf.size) AND (p.claim_key IS NULL OR", 1)
 	return query + ")"
 }

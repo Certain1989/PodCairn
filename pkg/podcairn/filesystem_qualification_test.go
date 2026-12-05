@@ -44,7 +44,7 @@ func TestCompanionActualFilesystemRepair(t *testing.T) {
 			target := emptyRestoreTargets(t, cfg)
 			catMust(t, restoreArchive(ctx, target, backup, false))
 			path := companionRepairPath(target, asset)
-			catMust(t, os.WriteFile(path, []byte("Damaged synthetic transcript"), 0640))
+			catMust(t, os.WriteFile(path, []byte("Damaged synthetic transcript"), privateFileMode))
 			r, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
 			catMust(t, e)
 			req := localRequest{Companion: asset, RepairMode: "damaged-exact", Action: "companion-repair-preview"}

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -63,6 +64,25 @@ func TestNativeSubscriptionRegistryBeyondHistoricalLimit(t *testing.T) {
 	if got != ids[len(ids)-1] {
 		t.Fatal("late route resolution")
 	}
+	if publicID(got) != "p-"+got {
+		t.Fatal("route identity is not the stored opaque key")
+	}
+	for _, invalid := range []string{got, "p-" + strings.ToUpper(got), "p-" + strings.Repeat("f", 32), "p-folder-name", "p-" + got + "0"} {
+		if _, e := resolveCatalogue(ctx, r.catalogue, invalid); !errors.Is(e, errArchiveNotFound) {
+			t.Fatal("invalid or absent subscription resolved", e)
+		}
+	}
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var a, b, parent int
+		var plan string
+		if e := q.QueryRowContext(ctx, `EXPLAIN QUERY PLAN SELECT podcast_id FROM podcasts WHERE podcast_id=?`, got).Scan(&a, &b, &parent, &plan); e != nil {
+			return e
+		}
+		if !strings.Contains(plan, "SEARCH podcasts") || !strings.Contains(plan, "(podcast_id=?)") {
+			t.Fatal("route lookup does not use indexed equality", plan)
+		}
+		return nil
+	}))
 
 	// Real durable retry rows exceed the former 800-row startup ceiling.
 	now := time.Now().Truncate(time.Second)

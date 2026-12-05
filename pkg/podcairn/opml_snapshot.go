@@ -70,7 +70,7 @@ func opmlIrrelevantAction(action sqlite.AuthorizerActionCode, table, column, db 
 
 // Management views include verification, retries, labels, generation and
 // last activity. Do not reuse the OPML exemption list for them. The only
-// reviewed v18 write exemptions are HTTP validator maintenance and the
+// reviewed write exemptions are HTTP validator maintenance and the
 // scheduler's internal verification pass cursor/start and priority toggle.
 // A read-only transaction cannot change a view. Every other mutation,
 // including a trigger side effect or an unknown action, is relevant.
@@ -103,10 +103,10 @@ func managementIrrelevantAction(action sqlite.AuthorizerActionCode, table, colum
 // pool). Observe both active scopes with the same authorizer. Inactive scopes,
 // unsupported schemas and observation failures invalidate conservatively.
 // Consult only after successful commit; rollback cannot invalidate a capture.
-func observeCatalogueWrites(conn *sql.Conn, version int, opml, management bool) func() (bool, bool) {
-	opmlChanged := !opml || version != 18 && version != 17 && version != 16
-	managementChanged := !management || version != 18
-	if opmlChanged && managementChanged {
+func observeCatalogueWrites(conn *sql.Conn, version int, opml, management bool, mutation *catalogueMutation) func() (bool, bool) {
+	opmlChanged := !opml || version != catalogueVersion
+	managementChanged := !management || version != catalogueVersion
+	if opmlChanged && managementChanged && mutation == nil {
 		return func() (bool, bool) { return true, true }
 	}
 	e := conn.Raw(func(raw any) error {
@@ -114,7 +114,18 @@ func observeCatalogueWrites(conn *sql.Conn, version int, opml, management bool) 
 		if !ok {
 			return errCatalogue
 		}
+		if mutation != nil {
+			hooks, ok := raw.(sqlite.HookRegisterer)
+			if !ok {
+				mutation.full = true
+			} else {
+				hooks.RegisterPreUpdateHook(mutation.row)
+			}
+		}
 		return observer.RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, table, column, db, _ string) sqlite.AuthorizerReturnCode {
+			if mutation != nil {
+				mutation.statement(action, table, column, db)
+			}
 			if !opmlChanged && !opmlIrrelevantAction(action, table, column, db) {
 				opmlChanged = true
 			}
@@ -125,6 +136,9 @@ func observeCatalogueWrites(conn *sql.Conn, version int, opml, management bool) 
 		})
 	})
 	if e != nil {
+		if mutation != nil {
+			mutation.full = true
+		}
 		return func() (bool, bool) { return true, true }
 	}
 	return func() (bool, bool) { return opmlChanged, managementChanged }
@@ -267,12 +281,8 @@ func (s *opmlCapture) startRecord(ctx context.Context, c *catalogue, conn *sql.C
 	if origin != "" {
 		link = origin + "/archive/" + id + "/feed.xml"
 	}
-	if c.version < 4 || m.MetadataHistoryUnknown || m.MetadataContextRestricted {
-		if c.version < 4 {
-			if e = classifyCatalogue(ctx, conn, id, &m); e != nil {
-				return e
-			}
-		}
+	if m.MetadataHistoryUnknown || m.MetadataContextRestricted {
+
 		if e = w.WriteByte(0); e != nil {
 			return e
 		}

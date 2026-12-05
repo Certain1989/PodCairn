@@ -1,5 +1,11 @@
 # Maintenance and release procedure
 
+The development source version and catalogue schema are independent of
+publication. Consult the [release index](releases/README.md) and actual
+GitHub Releases records; a prepared notes file is not a release. The current
+schema-21 baseline deliberately refuses older provisional formats. Future
+supported upgrades and restore transitions must be qualified before distribution.
+
 ## Routine maintenance
 
 Dependabot proposes Go application module, Docker and GitHub Actions updates.
@@ -58,13 +64,19 @@ evidence must concern the same check. No logs are copied into issues. Dependabot
 
 A dependency update is not accepted until the complete candidate passes its
 required checks. Do not automatically merge or float dependency versions.
-Use synthetic data exclusively in tests and public reports.
+Use synthetic data exclusively in tests and public reports. Documentation and
+screenshot changes receive the same exact-revision validation as other PR
+changes. Repository screenshots are documentation assets, not embedded UI or
+runtime inputs. Admit only individual verified synthetic images that contain
+no credentials, private paths or other sensitive material.
 
 ## Release preparation
 
 Use Semantic Versioning, starting at 1.0.0: patch releases for compatible
 fixes and routine dependency maintenance, minor for compatible features, major
-for incompatible public interfaces or storage changes. The authoritative
+for incompatible public interfaces or storage changes. Resolve the release
+version against the actual compatibility boundary before tagging; a prepared
+VERSION value does not settle that decision. The authoritative
 application version is `pkg/podcairn/VERSION`; update it and add matching
 release notes at `docs/releases/vX.Y.Z.md` in a reviewed release PR.
 Git tags use `vX.Y.Z`; GHCR image tags use `X.Y.Z` without `v`. The application

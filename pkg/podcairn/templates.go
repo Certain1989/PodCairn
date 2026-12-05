@@ -55,8 +55,13 @@ var templateFuncs = template.FuncMap{
 	},
 }
 
-// loadTemplates parses page templates, each combined with the layout.
-// Returns a map of page name to template.
+// documentView carries only presentation metadata alongside the existing
+// page data. Templates are immutable and shared across all browser themes.
+type documentView struct {
+	Theme string
+	Data  any
+}
+
 func embeddedPageStyles() template.CSS {
 	// Both stylesheets are trusted, compile-time embedded application assets.
 	// Render them in every page so styles do not depend on extra authenticated
@@ -75,11 +80,17 @@ func embeddedPageStyles() template.CSS {
 func loadTemplates(oidcMode ...bool) map[string]*template.Template {
 	css := embeddedPageStyles()
 	oidcEnabled := len(oidcMode) > 0 && oidcMode[0]
-	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "episode.html", "explorer.html", "problems.html", "problem_detail.html", "storage.html", "activity.html", "labels.html", "bulk.html"}
+	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "episode.html", "explorer.html", "problems.html", "problem_detail.html", "storage.html", "backup.html", "activity.html", "labels.html", "bulk.html"}
 	templates := make(map[string]*template.Template)
 
 	for _, page := range pages {
-		t := template.New("").Funcs(templateFuncs).Funcs(template.FuncMap{"pageStyles": func() template.CSS { return css }, "oidcEnabled": func() bool { return oidcEnabled }})
+		nav := map[string]string{"home.html": "podcasts", "podcast.html": "podcasts", "repair.html": "podcasts", "requalify.html": "podcasts", "filter_preview.html": "podcasts", "episode.html": "explorer", "explorer.html": "explorer", "problems.html": "problems", "problem_detail.html": "problems", "activity.html": "activity", "storage.html": "storage", "backup.html": "storage", "bulk.html": "bulk", "labels.html": "labels", "add.html": "add", "distribution.html": "distribution"}[page]
+		measure := "workspace"
+		switch page {
+		case "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "backup.html", "labels.html":
+			measure = "reading"
+		}
+		t := template.New("").Funcs(templateFuncs).Funcs(template.FuncMap{"pageStyles": func() template.CSS { return css }, "oidcEnabled": func() bool { return oidcEnabled }, "activeNav": func() string { return nav }, "pageMeasure": func() string { return measure }})
 		t = template.Must(t.ParseFS(templateFiles, "templates/layout.html", "templates/integrity.html", "templates/"+page))
 		templates[page] = t
 	}

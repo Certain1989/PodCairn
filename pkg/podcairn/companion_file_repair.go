@@ -18,30 +18,31 @@ import (
 // is independently checked against the existing protected file claim.
 type companionFileRepair struct {
 	companionFileClaim
-	txn, mode, manifest, authority, token, expires, phase string
-	generation, source                                    int64
-	parent, stage, old                                    intentIdentity
-	oldHash                                               string
-	oldSize                                               int64
-	restored, held                                        bool
+	txn, mode, manifest, authority, token, phase string
+	expires                                      sql.NullInt64
+	generation, source                           int64
+	parent, stage, old                           intentIdentity
+	oldHash                                      string
+	oldSize                                      int64
+	restored, held                               bool
 }
 
 func companionRepairStage(txn string) string { return txn + ".companion-repair" }
 func companionFileRepairToken(v companionFileRepair, token string) string {
-	b, _ := json.Marshal([]string{v.txn, v.podcast, v.id, v.hash, strconv.FormatInt(v.size, 10), v.mode, v.manifest, v.authority, v.expires, strconv.FormatInt(v.generation, 10), strconv.FormatInt(v.source, 10), v.parent.mount, v.parent.device, v.parent.inode, v.stage.mount, v.stage.device, v.stage.inode, v.old.mount, v.old.device, v.old.inode, v.oldHash, strconv.FormatInt(v.oldSize, 10), token})
+	b, _ := json.Marshal([]string{v.txn, v.podcast, v.id, v.hash, strconv.FormatInt(v.size, 10), v.mode, v.manifest, v.authority, strconv.FormatInt(v.expires.Int64, 10), strconv.FormatInt(v.generation, 10), strconv.FormatInt(v.source, 10), v.parent.mount, v.parent.device, v.parent.inode, v.stage.mount, v.stage.device, v.stage.inode, v.old.mount, v.old.device, v.old.inode, v.oldHash, strconv.FormatInt(v.oldSize, 10), token})
 	return catalogueDigest(b)
 }
 func loadCompanionFileRepair(ctx context.Context, c *catalogue, txn string) (companionFileRepair, error) {
 	v := companionFileRepair{txn: txn}
 	e := c.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT asset_id,podcast_id,expected_sha256,size,mode,backup_manifest_sha256,authority,coalesce(token_sha256,''),coalesce(expires_at,''),phase,generation,source_generation,dir_mount,dir_device,dir_inode,coalesce(stage_mount,''),coalesce(stage_device,''),coalesce(stage_inode,''),coalesce(old_mount,''),coalesce(old_device,''),coalesce(old_inode,''),coalesce(old_sha256,''),coalesce(old_size,0),restored,held FROM companion_file_repairs WHERE txn_id=?`, txn).Scan(&v.id, &v.podcast, &v.hash, &v.size, &v.mode, &v.manifest, &v.authority, &v.token, &v.expires, &v.phase, &v.generation, &v.source, &v.parent.mount, &v.parent.device, &v.parent.inode, &v.stage.mount, &v.stage.device, &v.stage.inode, &v.old.mount, &v.old.device, &v.old.inode, &v.oldHash, &v.oldSize, &v.restored, &v.held)
+		return q.QueryRowContext(ctx, `SELECT asset_id,podcast_id,expected_sha256,size,mode,backup_manifest_sha256,authority,coalesce(token_sha256,''),expires_at,phase,generation,source_generation,dir_mount,dir_device,dir_inode,coalesce(stage_mount,''),coalesce(stage_device,''),coalesce(stage_inode,''),coalesce(old_mount,''),coalesce(old_device,''),coalesce(old_inode,''),coalesce(old_sha256,''),coalesce(old_size,0),restored,held FROM companion_file_repairs WHERE txn_id=?`, txn).Scan(&v.id, &v.podcast, &v.hash, &v.size, &v.mode, &v.manifest, &v.authority, &v.token, &v.expires, &v.phase, &v.generation, &v.source, &v.parent.mount, &v.parent.device, &v.parent.inode, &v.stage.mount, &v.stage.device, &v.stage.inode, &v.old.mount, &v.old.device, &v.old.inode, &v.oldHash, &v.oldSize, &v.restored, &v.held)
 	})
 	return v, e
 }
 func loadCompanionRepairClaim(ctx context.Context, q catalogueQuery, podcast, asset string) (companionFileRepair, error) {
 	v := companionFileRepair{companionFileClaim: companionFileClaim{podcast: podcast, id: asset}}
 	e := q.QueryRowContext(ctx, `SELECT a.sha256,f.size,p.generation,p.source_generation FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id JOIN podcasts p ON p.podcast_id=a.podcast_id WHERE a.podcast_id=? AND a.asset_id=? AND a.state='retained' AND p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=p.podcast_id)`, podcast, asset).Scan(&v.hash, &v.size, &v.generation, &v.source)
-	if e != nil || !validCompanionID(v.hash) || v.size <= maxCompanionBytes || v.size > maxLargeCompanionBytes {
+	if e != nil || !validCompanionID(v.hash) || v.size <= 0 || v.size > maxLargeCompanionBytes {
 		return v, errRepairHeld
 	}
 	return v, nil
@@ -73,7 +74,7 @@ func observeCompanionRepairFile(ctx context.Context, d *os.File, name string) (*
 		return f, "", e
 	}
 	fail := func() (*intentFile, string, error) { f.close(); return nil, "", errRepairHeld }
-	if f.links != 1 || f.mode != 0640 || f.size < 0 || f.size > maxLargeCompanionBytes {
+	if f.links != 1 || !privateRegular(f.file) || f.size < 0 || f.size > maxLargeCompanionBytes {
 		return fail()
 	}
 	var before, after unix.Stat_t
@@ -188,7 +189,7 @@ func previewCompanionFileRepair(ctx context.Context, r *archiveRoots, v companio
 	a, ea := stage.Stat()
 	b, eb := f.file.Stat()
 	v.stage = f.id
-	valid := ea == nil && eb == nil && os.SameFile(a, b) && f.mode == 0600 && f.links == 1
+	valid := ea == nil && eb == nil && os.SameFile(a, b) && privateRegular(f.file) && f.links == 1
 	f.close()
 	if !valid {
 		return report, errRepairHeld
@@ -205,10 +206,10 @@ func previewCompanionFileRepair(ctx context.Context, r *archiveRoots, v companio
 	if e != nil || h != v.hash {
 		return report, errRepairHeld
 	}
-	if stage.Chmod(0640) != nil || stage.Sync() != nil || stage.Close() != nil || r.staging.Sync() != nil {
+	if !privateRegular(stage) || stage.Sync() != nil || stage.Close() != nil || r.staging.Sync() != nil {
 		return report, errRepairHeld
 	}
-	v.expires = time.Now().UTC().Add(repairPreviewLifetime).Format(time.RFC3339Nano)
+	v.expires = sql.NullInt64{Int64: time.Now().Add(repairPreviewLifetime).UnixMilli(), Valid: true}
 	v.token = companionFileRepairToken(v, token)
 	if state, e := companionRepairTopology(ctx, r, d, v); e != nil || state != "pre" {
 		return report, errRepairHeld
@@ -222,7 +223,7 @@ func previewCompanionFileRepair(ctx context.Context, r *archiveRoots, v companio
 		return report, e
 	}
 	report.Token = token
-	report.Expires = v.expires
+	report.Expires = catalogueTime(v.expires).Format(time.RFC3339Nano)
 	report.Status = "awaiting-confirmation"
 	return report, nil
 }
@@ -308,11 +309,11 @@ func cancelCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 		return holdCompanionRepair(ctx, r, v)
 	}
 	if f != nil {
-		if !f.matches(v.stage) || f.links != 1 || f.size < 0 || f.size > v.size || f.mode != 0600 && f.mode != 0640 {
+		if !f.matches(v.stage) || f.links != 1 || f.size < 0 || f.size > v.size || !privateRegular(f.file) {
 			return holdCompanionRepair(ctx, r, v)
 		}
 		h, e := digestIntentFileBounded(ctx, f, maxLargeCompanionBytes)
-		if e != nil || v.phase != "receiving" && (h != v.hash || f.size != v.size || f.mode != 0640) {
+		if e != nil || v.phase != "receiving" && (h != v.hash || f.size != v.size) {
 			return holdCompanionRepair(ctx, r, v)
 		}
 		if v.phase == "preview" {
@@ -327,7 +328,7 @@ func cancelCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 		// private inode can be unlinked; no final path is involved.
 		check, e := inspectIntentFile(r.staging, name)
 		defer check.close()
-		if e != nil || !check.matches(v.stage) || check.links != 1 || check.mode != f.mode || check.size != f.size {
+		if e != nil || !check.matches(v.stage) || check.links != 1 || !privateRegular(check.file) || check.size != f.size {
 			return holdCompanionRepair(ctx, r, v)
 		}
 		if actual, e := digestIntentFileBounded(ctx, check, maxLargeCompanionBytes); e != nil || actual != h {
@@ -413,7 +414,7 @@ func finishCompanionFileRepair(ctx context.Context, r *archiveRoots, v companion
 		if state, e = companionRepairTopology(ctx, r, d, v); e != nil || state != "post" {
 			return holdCompanionRepair(ctx, r, v)
 		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
+		now := time.Now().UnixMilli()
 		e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			if e := exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_file_observations(asset_id,observed_sha256,status,checked_at) VALUES(?,?,'verified',?) ON CONFLICT(asset_id) DO UPDATE SET observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, v.id, v.hash, now)); e != nil {
 				return e
@@ -521,6 +522,13 @@ func runLocalCompanionFileRepair(ctx context.Context, r *archiveRoots, podcast s
 			return report, e
 		}
 		defer bd.Close()
+		source, e := inspectIntentFile(bd, companionFilename(v.id))
+		if e != nil || source == nil || !privateRegular(source.file) {
+			source.close()
+			report.Status = "exact-backup-unavailable"
+			return report, errRepairHeld
+		}
+		source.close()
 		v.manifest = manifest
 		if req.Action == "companion-repair-plan" {
 			h, e := hashInventoryFile(ctx, bd, companionFilename(v.id), bs, nil)
@@ -551,9 +559,7 @@ func runLocalCompanionFileRepair(ctx context.Context, r *archiveRoots, podcast s
 		if !req.Confirm || !validRootBinding(req.Token) || v.phase != "preview" || v.mode != mode || subtle.ConstantTimeCompare([]byte(v.token), []byte(companionFileRepairToken(v, req.Token))) != 1 {
 			return report, errRepairHeld
 		}
-		expiry, e := time.Parse(time.RFC3339Nano, v.expires)
-		now := time.Now().UTC()
-		if e != nil || !now.Before(expiry) || now.Before(expiry.Add(-repairPreviewLifetime)) {
+		if !repairExpiryValid(v.expires, time.Now()) {
 			return report, errRepairHeld
 		}
 		current, e := readCompanionRepairClaim(ctx, r.catalogue, podcast, v.id)
@@ -572,7 +578,7 @@ func runLocalCompanionFileRepair(ctx context.Context, r *archiveRoots, podcast s
 			return report, e
 		}
 		e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			if !time.Now().UTC().Before(expiry) {
+			if !repairExpiryValid(v.expires, time.Now()) {
 				return errRepairHeld
 			}
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_file_repairs SET phase='approved' WHERE txn_id=? AND phase='preview' AND token_sha256=? AND restored=0 AND held=0`, v.txn, v.token))
@@ -610,8 +616,8 @@ func reconcileCompanionFileRepair(ctx context.Context, r *archiveRoots, txn stri
 	case "receiving", "cancel_cleanup":
 		return cancelCompanionFileRepair(ctx, r, v)
 	case "preview":
-		expiry, e := time.Parse(time.RFC3339Nano, v.expires)
-		if e != nil {
+		expiry := catalogueTime(v.expires)
+		if !v.expires.Valid {
 			return holdCompanionRepair(ctx, r, v)
 		}
 		if !time.Now().UTC().Before(expiry) {
@@ -624,9 +630,7 @@ func reconcileCompanionFileRepair(ctx context.Context, r *archiveRoots, txn stri
 	return errRepairHeld
 }
 func recoverCompanionFileRepairs(ctx context.Context, r *archiveRoots) error {
-	if r.catalogue.version < 9 {
-		return nil
-	}
+
 	cursor := ""
 	for {
 		var txn, podcast string
@@ -654,14 +658,14 @@ func recoverCompanionFileRepairs(ctx context.Context, r *archiveRoots) error {
 		}
 	}
 }
-func (s *legacyScheduler) retryCompanionFileRepair(ctx context.Context) {
+func (s *archiveScheduler) retryCompanionFileRepair(ctx context.Context) {
 	r := s.app.Roots
-	if r.catalogue.version < 9 || r.catalogue.recoveryRequired() {
+	if r.catalogue.recoveryRequired() {
 		return
 	}
 	var txn, podcast string
 	e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT txn_id,podcast_id FROM companion_file_repairs WHERE restored=0 AND (phase!='preview' OR julianday(expires_at)<=julianday(?)) ORDER BY txn_id<=?,txn_id LIMIT 1`, time.Now().UTC().Format(time.RFC3339Nano), s.companionRepairCursor).Scan(&txn, &podcast)
+		return q.QueryRowContext(ctx, `SELECT txn_id,podcast_id FROM companion_file_repairs WHERE restored=0 AND (phase!='preview' OR expires_at<=?) ORDER BY txn_id<=?,txn_id LIMIT 1`, time.Now().UnixMilli(), s.companionRepairCursor).Scan(&txn, &podcast)
 	})
 	if e != nil {
 		return

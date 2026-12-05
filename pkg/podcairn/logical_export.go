@@ -12,63 +12,141 @@ import (
 	"strings"
 )
 
-// Versioned streaming JSON records. Column order comes from the verified
-// schema, never SQL from the input. INTEGER is lossless and BLOB is base64.
-var logicalTablesV2 = []string{"archive", "podcasts", "folder_claims", "folder_aliases", "episodes", "path_claims", "path_aliases", "observations", "accepted_items", "private_locators", "intents", "repair_history", "staging_holds"}
+// The portable encoding has its own version, independent of the source
+// schema and outer bundle. The schema identity selects executable-owned DDL
+// and column order, never SQL supplied by a backup. INTEGER is lossless and
+// BLOB is base64. Future schema transitions can retain this encoding.
+const logicalFormatVersion = 1
 
+// Source-version-specific order; never replace the v21 descriptor with a
+// later release's table list. A new schema needs its own complete inventory.
 func catalogueLogicalTables(version int) []string {
-	tables := append([]string{}, logicalTablesV2...)
-	if version >= 3 {
-		tables = append(tables, "artwork_evidence", "deletion_intents", "deletion_files")
+	if version != 21 {
+		return nil
 	}
-	if version >= 4 {
-		tables = append(tables, "artwork_intents", "protected_originals", "protected_promotions", "protected_deletion_dirs", "companion_assets", "companion_limits", "companion_scans", "audio_alternates", "archived_alternate_sources", "repair_alternate_sources", "rss_global", "rss_podcasts", "rss_grants", "media_context_restrictions", "requalification_retry", "upstream_retry", "identity_overflow", "locator_revalidations", "feed_capacity_limits", "capacity_revalidations")
+	return []string{
+		"archive",
+		"catalogue_backup_policy",
+		"podcasts",
+		"acquisition_rules",
+		"folder_claims",
+		"folder_aliases",
+		"episodes",
+		"path_claims",
+		"path_aliases",
+		"observations",
+		"accepted_items",
+		"private_locators",
+		"intents",
+		"repair_history",
+		"staging_holds",
+		"artwork_evidence",
+		"deletion_intents",
+		"deletion_files",
+		"artwork_intents",
+		"protected_originals",
+		"protected_promotions",
+		"protected_deletion_dirs",
+		"companion_assets",
+		"companion_limits",
+		"companion_scans",
+		"audio_alternates",
+		"archived_alternate_sources",
+		"repair_alternate_sources",
+		"rss_global",
+		"rss_podcasts",
+		"rss_grants",
+		"media_context_restrictions",
+		"requalification_retry",
+		"upstream_retry",
+		"identity_overflow",
+		"locator_revalidations",
+		"feed_capacity_limits",
+		"capacity_revalidations",
+		"companion_verifications",
+		"companion_verification_schedule",
+		"companion_declarations",
+		"companion_version_links",
+		"companion_versions",
+		"companion_overflow",
+		"companion_files",
+		"companion_file_intents",
+		"companion_file_observations",
+		"companion_blob_repair_previews",
+		"companion_blob_repair_history",
+		"companion_file_repairs",
+		"companion_file_repair_history",
+		"wavpack_correction_bindings",
+		"wavpack_base_proofs",
+		"wavpack_correction_proofs",
+		"companion_representation_mimes",
+		"companion_intent_mimes",
+		"companion_clone_rebindings",
+		"companion_caption_declarations",
+		"show_artwork_roles",
+		"admin_labels",
+		"admin_label_assignments",
 	}
-	if version >= 5 {
-		tables = append(tables, "companion_verifications", "companion_verification_schedule")
+}
+
+// Schema fingerprints prove the DDL; the inventory check independently
+// prevents a forgotten table from silently disappearing from a portable copy.
+func validateLogicalTableInventory(ctx context.Context, q catalogueQuery, tables []string) error {
+	if len(tables) == 0 {
+		return errCatalogue
 	}
-	if version >= 6 {
-		tables = append(tables, "companion_declarations", "companion_versions")
+	remaining := make(map[string]bool, len(tables))
+	for _, table := range tables {
+		if remaining[table] {
+			return errCatalogue
+		}
+		remaining[table] = true
 	}
-	if version >= 7 {
-		tables = append(tables, "companion_overflow")
+	rows, e := q.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='table' AND substr(name,1,7)!='sqlite_'`)
+	if e != nil {
+		return e
 	}
-	if version >= 8 {
-		tables = append(tables, "companion_files", "companion_file_intents", "companion_file_observations")
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if e = rows.Scan(&name); e != nil {
+			return e
+		}
+		if !remaining[name] {
+			return errCatalogue
+		}
+		delete(remaining, name)
 	}
-	if version >= 9 {
-		tables = append(tables, "companion_blob_repair_previews", "companion_blob_repair_history", "companion_file_repairs", "companion_file_repair_history")
+	if e = rows.Err(); e != nil {
+		return e
 	}
-	if version >= 10 {
-		tables = append(tables, "wavpack_correction_bindings", "wavpack_base_proofs", "wavpack_correction_proofs")
+	if len(remaining) != 0 {
+		return errCatalogue
 	}
-	if version >= 11 {
-		tables = append(tables, "companion_representation_mimes", "companion_intent_mimes")
-	}
-	if version >= 12 {
-		tables = append(tables, "companion_clone_rebindings")
-	}
-	if version >= 15 {
-		tables = append(tables, "companion_caption_declarations")
-	}
-	if version >= 16 {
-		tables = append(tables, "show_artwork_roles")
-	}
-	if version >= 17 {
-		tables = append(tables, "admin_labels", "admin_label_assignments")
-	}
-	return tables
+	return nil
 }
 
 type logicalRecord struct {
-	Kind    string            `json:"kind"`
-	Version int               `json:"version,omitempty"`
-	Schema  string            `json:"schema,omitempty"`
-	Table   string            `json:"table,omitempty"`
-	Values  []json.RawMessage `json:"values,omitempty"`
-	Count   int64             `json:"count,omitempty"`
+	Kind          string            `json:"kind"`
+	Version       int               `json:"version,omitempty"`
+	SchemaVersion int               `json:"schema_version,omitempty"`
+	Schema        string            `json:"schema,omitempty"`
+	Table         string            `json:"table,omitempty"`
+	Values        []json.RawMessage `json:"values,omitempty"`
+	Count         int64             `json:"count,omitempty"`
 }
 type logicalColumn struct{ name, typ string }
+
+func validateLogicalHeader(ctx context.Context, header logicalRecord) error {
+	if header.Kind != "header" || header.Version != logicalFormatVersion || !supportedCatalogueVersion(header.SchemaVersion) || len(catalogueLogicalTables(header.SchemaVersion)) == 0 || header.Table != "" || len(header.Values) != 0 || header.Count != 0 {
+		return errCatalogue
+	}
+	want, e := expectedSchemaDigest(ctx, header.SchemaVersion)
+	if e != nil || want != header.Schema {
+		return errCatalogue
+	}
+	return nil
+}
 
 func logicalColumns(ctx context.Context, q catalogueQuery, table string) ([]logicalColumn, error) {
 	rows, e := q.QueryContext(ctx, "PRAGMA table_info("+table+")")
@@ -107,11 +185,18 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 		return errCatalogue
 	}
 	logicalTables := catalogueLogicalTables(version)
-	enc := json.NewEncoder(w)
-	if e = enc.Encode(logicalRecord{Kind: "header", Version: version, Schema: schema}); e != nil {
+	if e = validateLogicalTableInventory(ctx, conn, logicalTables); e != nil {
 		return e
 	}
-	count, e := exportLogicalRows(ctx, conn, w, logicalTables, version)
+	enc := json.NewEncoder(w)
+	header := logicalRecord{Kind: "header", Version: logicalFormatVersion, SchemaVersion: version, Schema: schema}
+	if e = validateLogicalHeader(ctx, header); e != nil {
+		return e
+	}
+	if e = enc.Encode(header); e != nil {
+		return e
+	}
+	count, e := exportLogicalRows(ctx, conn, w, logicalTables)
 	if e != nil {
 		return e
 	}
@@ -119,28 +204,12 @@ func exportLogicalQuery(ctx context.Context, conn catalogueQuery, w io.Writer) e
 }
 
 // The row stream is also used to prove migration preserves every preexisting row.
-func exportLogicalRows(ctx context.Context, conn catalogueQuery, w io.Writer, tables []string, version int) (int64, error) {
+func exportLogicalRows(ctx context.Context, conn catalogueQuery, w io.Writer, tables []string) (int64, error) {
 	var count int64
 	for _, table := range tables {
 		cols, e := logicalColumns(ctx, conn, table)
 		if e != nil {
 			return 0, e
-		}
-		if table == "rss_grants" && version < 18 {
-			// Compare only preexisting columns when upgrading to typed grants.
-			oldNames := []string{"grant_id", "podcast_id", "salt", "verifier", "created_at", "client_label"}
-			if len(cols) != len(oldNames) && len(cols) != len(oldNames)+2 {
-				return 0, errCatalogue
-			}
-			for i, name := range oldNames {
-				if cols[i].name != name {
-					return 0, errCatalogue
-				}
-			}
-			if len(cols) > len(oldNames) && (cols[6].name != "credential_type" || cols[7].name != "restore_pending") {
-				return 0, errCatalogue
-			}
-			cols = cols[:len(oldNames)]
 		}
 		names := make([]string, len(cols))
 		for i, col := range cols {
@@ -218,15 +287,14 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 		return rec, nil
 	}
 	header, e := read()
-	if e != nil || header.Kind != "header" || header.Version != c.version {
+	if e != nil || header.SchemaVersion != c.version || validateLogicalHeader(ctx, header) != nil {
 		return errCatalogue
 	}
-	logicalTables := catalogueLogicalTables(c.version)
-	schema, e := expectedSchemaDigest(ctx, c.version)
-	if e != nil || schema != header.Schema {
-		return errCatalogue
-	}
-	return c.write(ctx, func(tx *sql.Tx) error {
+	logicalTables := catalogueLogicalTables(header.SchemaVersion)
+	return c.writeValidated(ctx, func(tx *sql.Tx) error {
+		if e := validateLogicalTableInventory(ctx, tx, logicalTables); e != nil {
+			return e
+		}
 		var pageSize, pages int64
 		if e := tx.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); e != nil || pageSize <= 0 || maxDatabaseBytes < pageSize {
 			return errBudget
@@ -258,13 +326,16 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 			if e != nil {
 				return e
 			}
+			if rec.Version != 0 || rec.SchemaVersion != 0 || rec.Schema != "" {
+				return errCatalogue
+			}
 			if rec.Kind == "end" {
-				if rec.Count != count || s.Scan() || s.Err() != nil {
+				if rec.Count != count || rec.Table != "" || len(rec.Values) != 0 || s.Scan() || s.Err() != nil {
 					return errCatalogue
 				}
 				break
 			}
-			if rec.Kind != "row" || count == math.MaxInt64 || ctx.Err() != nil {
+			if rec.Kind != "row" || rec.Count != 0 || count == math.MaxInt64 || ctx.Err() != nil {
 				return errCatalogue
 			}
 			count++
@@ -336,9 +407,6 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 		if tx.QueryRowContext(ctx, "SELECT archive_id FROM archive WHERE singleton=1").Scan(&id) != nil || id != c.archiveID {
 			return errCatalogue
 		}
-		if c.version >= 17 {
-			return validateAdminLabels(ctx, tx)
-		}
-		return nil
-	})
+		return validateAdminLabels(ctx, tx)
+	}, checkCatalogueInvariants)
 }

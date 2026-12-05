@@ -1,0 +1,542 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+)
+
+type catalogueSummary struct {
+	meta, presented                         PodcastMeta
+	total, archived, skipped, pending, held int
+	rows                                    []EpisodeView
+	next, previous                          string
+	first, last                             int
+	integrity                               archiveStatus
+	deletionBlock                           string
+	labels                                  []adminLabel
+}
+
+func summarizeCatalogue(ctx context.Context, c *catalogue, id string, detail bool) (catalogueSummary, error) {
+	return summarizeCataloguePage(ctx, c, id, detail, "")
+}
+
+const episodePageSize = 100
+
+func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail bool, after string) (catalogueSummary, error) {
+	var s catalogueSummary
+	if after != "" && (!detail || !validRootBinding(after)) {
+		return s, errSettings
+	}
+	e := c.read(ctx, func(conn *sql.Conn) error {
+		var e error
+		s.meta, e = catalogueMeta(ctx, conn, id)
+		if e != nil {
+			return e
+		}
+		if detail {
+			if e = classifyCatalogue(ctx, conn, id, &s.meta); e != nil {
+				return e
+			}
+			s.presented = publicMeta(s.meta)
+		} else {
+			s.presented, e = cataloguePublicMeta(ctx, conn, id, &s.meta)
+			if e != nil {
+				return e
+			}
+		}
+		now := time.Now().UTC()
+		s.integrity, e = readArchiveStatus(ctx, conn, id, now, s.meta.Invalid || (s.meta.MetadataHistoryUnknown && !s.meta.MetadataContextRestricted))
+		if e != nil {
+			return e
+		}
+		a := s.integrity
+		s.total = a.Total
+		s.archived = a.Owned
+		s.skipped = a.SelectionSkipped
+		s.pending = a.Pending
+		s.held = a.Held + a.Ambiguous + a.Unreadable
+		if !detail {
+
+			s.labels, e = labelsQuery(ctx, conn, id)
+			return e
+		}
+		s.deletionBlock, e = deletionEligibility(ctx, conn, id, s.meta.Invalid)
+		if e != nil {
+			return e
+		}
+		protectedReason := `coalesce((SELECT reason FROM protected_originals pr WHERE pr.episode_id=e.episode_id),'')`
+
+		query := `SELECT e.episode_id,e.title,e.published,e.published_subms,e.phase,coalesce(e.final_size,0),e.checked_at,coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket() + integrityFrom
+		args := []any{catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli(), id}
+		s.first = 1
+		if after != "" {
+			var date int64
+			if e := conn.QueryRowContext(ctx, `SELECT coalesce(published,-62167219200001) FROM episodes WHERE podcast_id=? AND episode_id=?`, id, after).Scan(&date); e != nil {
+				if errors.Is(e, sql.ErrNoRows) {
+					return errSettings
+				}
+				return e
+			}
+			// Count the current cursor's rank; navigation itself is keyset-based.
+			// Only a fixed page-sized offset is used to recover the prior cursor.
+			const before = ` FROM episodes WHERE podcast_id=? AND (coalesce(published,-62167219200001)>? OR (coalesce(published,-62167219200001)=? AND episode_id<=?))`
+			var preceding int
+			if e := conn.QueryRowContext(ctx, "SELECT count(*)"+before, id, date, date, after).Scan(&preceding); e != nil {
+				return e
+			}
+			s.first = preceding + 1
+			if preceding > episodePageSize {
+				if e := conn.QueryRowContext(ctx, "SELECT episode_id"+before+` ORDER BY coalesce(published,-62167219200001) ASC,episode_id DESC LIMIT 1 OFFSET ?`, id, date, date, after, episodePageSize).Scan(&s.previous); e != nil {
+					return e
+				}
+			}
+			query += ` AND (coalesce(e.published,-62167219200001)<? OR (coalesce(e.published,-62167219200001)=? AND e.episode_id>?))`
+			args = append(args, date, date, after)
+		}
+		query += ` ORDER BY coalesce(e.published,-62167219200001) DESC,e.episode_id LIMIT ?`
+		args = append(args, episodePageSize+1)
+		rows, e := conn.QueryContext(ctx, query, args...)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		var last string
+		for rows.Next() {
+			if len(s.rows) == episodePageSize {
+				s.next = last
+				break
+			}
+			var episode, title, phase, intent, hold, code, protection, bucket string
+			var checked sql.NullInt64
+			var date publicationDate
+			var size int64
+			if e = rows.Scan(&episode, &title, &date.ms, &date.subms, &phase, &size, &checked, &intent, &hold, &code, &protection, &bucket); e != nil {
+				return e
+			}
+			last = episode
+			t := date.Time()
+			c := catalogueTime(checked)
+			v := EpisodeView{InspectionID: episode, Title: episodeLabel(&s.meta, &EpisodeEntry{Title: title}), State: bucket, PubDate: t, FileSize: size, CheckedAt: c}
+			if phase == "held" && requalifiable(code) {
+				v.RequalifyID = episode
+				v.HoldReason = code
+			}
+			if phase == "archived" {
+				v.ID = episode
+				v.ProtectedReason = protection
+			}
+			switch intent {
+			case "repair_preview":
+				v.RepairState = "Repair preview"
+			case "repair_approved", "repair_exchanged":
+				v.RepairState = "Repair pending"
+			case "published_cleanup", "repair_cancel_cleanup", "repair_abandon_cleanup":
+				v.RepairState = "Cleanup pending"
+			case "acquiring", "prepared":
+				v.RepairState = "Acquisition incomplete"
+			}
+			if hold != "" {
+				v.RepairState += " (held)"
+			}
+			s.rows = append(s.rows, v)
+		}
+		s.last = s.first + len(s.rows) - 1
+		return rows.Err()
+	})
+	return s, e
+}
+func (app *App) catalogueHomePage(w http.ResponseWriter, r *http.Request) {
+	if !app.requireBoundCatalogue(w) {
+		return
+	}
+	app.catalogueHome(w, r)
+}
+func (app *App) catalogueHome(w http.ResponseWriter, r *http.Request) {
+	ctx, c := r.Context(), app.Roots.catalogue
+	label, err := parseLabelQuery(r)
+	if err != nil {
+		http.Error(w, "Invalid label filter", 400)
+		return
+	}
+	capture, releaseCapture := beginManagementCapture(c)
+	defer releaseCapture()
+	options, err := labelOptions(ctx, &capture, label)
+	if err != nil {
+		http.Error(w, "Labels unavailable", 409)
+		return
+	}
+	after := ""
+	if cursor := r.PathValue("after"); cursor != "" {
+		var e error
+		after, e = resolveCatalogue(ctx, c, cursor)
+		if e != nil {
+			http.Error(w, "archive page unavailable; return to first page", 409)
+			return
+		}
+	}
+	var ids []string
+	read := c.read
+	if label != "" {
+		read = capture.read
+	}
+	e := read(ctx, func(conn *sql.Conn) error {
+		var e error
+		ids, e = labelIDPage(ctx, conn, after, label, subscriptionPageSize+1)
+		return e
+	})
+	if e != nil {
+		http.Error(w, "archive unavailable", 503)
+		return
+	}
+	var next, first string
+	if len(ids) > subscriptionPageSize {
+		ids = ids[:subscriptionPageSize]
+		next = publicID(ids[len(ids)-1])
+	}
+	if after != "" {
+		first = labelURL("/", label)
+	}
+
+	var views, retired []PodcastView
+	last := ""
+	for _, id := range ids {
+		// Preserve time for rendering the completed page. Once at least one
+		// archive has been read, a slow next archive is a continuation, not a
+		// reason to discard all completed work or expose partial evidence.
+		rowCtx := ctx
+		cancel := func() {}
+		if deadline, ok := ctx.Deadline(); ok && last != "" {
+			end := deadline.Add(-time.Second)
+			if !time.Now().Before(end) {
+				next = publicID(last)
+				break
+			}
+			rowCtx, cancel = context.WithDeadline(ctx, end)
+		}
+		viewCtx, closeMetadata := withMetadataScope(rowCtx)
+		s, e := summarizeCatalogue(viewCtx, app.Roots.catalogue, id, false)
+		timedOut := rowCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+		closeMetadata()
+		cancel()
+		if e != nil {
+			if timedOut && last != "" {
+				next = publicID(last)
+				break
+			}
+			http.Error(w, "archive view incomplete", 503)
+			return
+		}
+		v := PodcastView{Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, Held: s.integrity.Health == "Degraded", Failed: app.Heartbeat.Failed(id), Integrity: &s.integrity}
+		v.Labels = s.labels
+		if label != "" && capture.check(ctx) != nil {
+			http.Error(w, "Archive changed; retry", 409)
+			return
+		}
+
+		if app.scheduler != nil {
+			v.Acquisition = app.scheduler.mediaStatus(id)
+		}
+		v.LastActivity, v.Polled = app.Heartbeat.LastPolled(id)
+		if !v.Polled {
+			v.LastActivity = s.meta.LastChangedAt
+		}
+		if s.meta.Retired {
+			if s.meta.Deleting {
+				v.Deletion = deletionStatus(r.Context(), app.Roots.catalogue, id)
+			}
+			retired = append(retired, v)
+		} else {
+			views = append(views, v)
+		}
+		last = id
+	}
+	app.render(w, r, "home.html", HomeData{CSRF: csrfToken(r), Podcasts: views, Retired: retired, Next: next, FirstPage: first, NextURL: labelURL("/subscriptions/after/"+next, label), Labels: options, Label: label})
+}
+func (app *App) catalogueDetailPage(w http.ResponseWriter, r *http.Request) {
+	if !app.requireBoundCatalogue(w) {
+		return
+	}
+	app.catalogueDetail(w, r)
+}
+func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
+	id, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	ctx, closeMetadata := withMetadataScope(r.Context())
+	defer closeMetadata()
+	s, e := summarizeCataloguePage(ctx, app.Roots.catalogue, id, true, r.PathValue("after"))
+	if errors.Is(e, errSettings) {
+		http.Error(w, "invalid episode cursor", 400)
+		return
+	}
+	if e != nil {
+		http.Error(w, "archive unavailable", 503)
+		return
+	}
+	v := PodcastDetailView{CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, FirstRow: s.first, LastRow: s.last, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock}
+	if app.scheduler != nil {
+		v.Acquisition = app.scheduler.mediaStatus(id)
+	}
+	if s.meta.Deleting {
+		v.Deletion = deletionStatus(r.Context(), app.Roots.catalogue, id)
+	}
+	app.render(w, r, "podcast.html", v)
+}
+
+func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, req localRequest, locators []string, out io.Writer) error {
+	encode := func(v any) error { return json.NewEncoder(out).Encode(v) }
+	budget := newPassBudget(anchorDir(r.media))
+	add := func(locator string) error {
+		if !budget.attempt() {
+			return errBudget
+		}
+		_, e := createCatalogueSubscription(ctx, r, scopedClient(ctx, client, budget), locator)
+		return e
+	}
+	if len(locators) > 0 {
+		for i, v := range locators {
+			if e := add(v); e != nil {
+				_ = encode(map[string]any{"completed": i, "requested": len(locators), "status": "partial"})
+				return e
+			}
+		}
+		return encode(map[string]any{"completed": len(locators), "status": "complete"})
+	}
+	summary := func(id string, detail bool) (localSummary, error) {
+		ctx, closeMetadata := withMetadataScope(ctx)
+		defer closeMetadata()
+		after := ""
+		if detail {
+			after = req.After
+		}
+		s, e := summarizeCataloguePage(ctx, r.catalogue, id, detail, after)
+		return localSummary{ID: publicID(id), Title: s.presented.Title, Paused: s.meta.Paused, Retired: s.meta.Retired, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), RuleIDs: s.meta.RuleIDs, DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Next: s.next, Integrity: &s.integrity}, e
+	}
+	switch req.Action {
+	case "list":
+		spool := &rssSpool{ctx: ctx, dir: r.config}
+		defer spool.close()
+		if _, e := io.WriteString(spool, "["); e != nil {
+			return e
+		}
+		first := true
+		enc := json.NewEncoder(spool)
+		e := visitCatalogueIDs(ctx, r.catalogue, func(id string) error {
+			v, e := summary(id, false)
+			if e != nil {
+				return e
+			}
+			if !first {
+				if _, e = io.WriteString(spool, ","); e != nil {
+					return e
+				}
+			}
+			first = false
+			return enc.Encode(v)
+		})
+		if e != nil {
+			return e
+		}
+		if _, e = io.WriteString(spool, "]\n"); e != nil {
+			return e
+		}
+		reader, e := spool.reader()
+		if e != nil {
+			return e
+		}
+		_, e = io.Copy(out, reader)
+		return e
+	case "export":
+		if !req.Confirm {
+			return errSettings
+		}
+		spool, e := stageCatalogueOPML(ctx, r.catalogue, "")
+		if e != nil {
+			return e
+		}
+		defer spool.close()
+		reader, e := spool.reader()
+		if e != nil {
+			return e
+		}
+		_, e = io.Copy(out, reader)
+		return e
+	case "add":
+		if e := add(req.Locator); e != nil {
+			return e
+		}
+		return encode(map[string]string{"status": "complete"})
+	}
+	id, e := resolveCatalogue(ctx, r.catalogue, req.Archive)
+	if e != nil {
+		return e
+	}
+	switch req.Action {
+	case "requalify-plan":
+		report, e := planRequalification(ctx, r, id, req.Episode)
+		if e != nil {
+			_ = encode(report)
+			return e
+		}
+		return encode(report)
+	case "requalify":
+		if !req.Confirm {
+			return errSettings
+		}
+		m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+		if e != nil {
+			return e
+		}
+		if e = requalifyEpisode(ctx, r, scopedClient(ctx, client, budget), schedulerJob{slug: id, episode: req.Episode, generation: m.Generation, sourceGeneration: m.SourceGeneration}); e != nil {
+			return e
+		}
+		return encode(map[string]string{"status": "pending"})
+	case "companion-list":
+		report, e := listRepairCompanions(ctx, r.catalogue, id, req.After)
+		if e != nil {
+			return e
+		}
+		return encode(report)
+	case "companion-clone-plan", "companion-clone-confirm":
+		report, e := runCompanionClone(ctx, r, id, req, qualifiedRepairExchange, nil)
+		if e != nil {
+			_ = encode(report)
+			return e
+		}
+		return encode(report)
+	case "companion-repair-plan", "companion-repair-preview", "companion-repair-confirm", "companion-repair-cancel":
+		report, e := runLocalCompanionRepair(ctx, r, id, req)
+		if e != nil {
+			_ = encode(report)
+			return e
+		}
+		return encode(report)
+	case "repair-plan", "repair-preview", "repair-confirm", "repair-cancel":
+		report, e := runLocalRepair(ctx, r, client, id, req)
+		if e != nil {
+			_ = encode(report)
+			return e
+		}
+		return encode(report)
+	case "verify":
+		report, e := verifyPodcast(ctx, r, id, req.Episode)
+		if e != nil {
+			_ = encode(report)
+			return e
+		}
+		return encode(report)
+	case "show":
+		v, e := summary(id, true)
+		if e != nil {
+			return e
+		}
+		return encode(v)
+	case "refresh":
+		if e = nativeRetryGate(ctx, r.catalogue, id, "feed", time.Now()); e != nil {
+			return e
+		}
+		e = refreshCatalogue(ctx, r, scopedClient(ctx, client, budget), id, nil)
+		if e = nativeUpstreamOutcome(ctx, r.catalogue, id, "feed", e, time.Now()); e != nil {
+			return e
+		}
+	case "pause", "resume":
+		if _, e = setCataloguePause(ctx, r, id, req.Action == "pause", nil); e != nil {
+			return e
+		}
+	case "unsubscribe", "resubscribe", "date", "filter-add", "filter-remove", "rotate", "new":
+		e = editCatalogueMeta(ctx, r, id, func(m *PodcastMeta) bool {
+			switch req.Action {
+			case "unsubscribe", "resubscribe":
+				return setRetirement(m, req.Action == "unsubscribe")
+			case "date":
+				if req.Date == "" {
+					m.DownloadAfter = nil
+					return true
+				}
+				date, e := time.Parse("2006-01-02", req.Date)
+				if e != nil {
+					return false
+				}
+				m.DownloadAfter = &date
+				return true
+			case "filter-add":
+				if req.Pattern == "" {
+					return false
+				}
+				return m.addRule(req.Pattern)
+			case "filter-remove":
+				return m.removeRule(req.Rule)
+			case "rotate":
+				return req.Confirm && rotateSource(m, req.Locator)
+			case "new":
+				if !req.Confirm || !validNewLocator(req.Locator) || req.Locator == m.FeedURL {
+					return false
+				}
+				m.Paused = true
+				return true
+			}
+			return false
+		})
+		if e != nil {
+			return e
+		}
+		if req.Action == "new" {
+			if e = add(req.Locator); e != nil {
+				return e
+			}
+		}
+	default:
+		return errSettings
+	}
+	return encode(map[string]string{"status": "complete"})
+}
+
+// Catalogue-only eligibility hints. The worker still checks the complete
+// namespace, identity, current generation/count and actual bytes before unlink.
+func deletionEligibility(ctx context.Context, q catalogueQuery, id string, held bool) (string, error) {
+
+	if held {
+		return "Archive held: reconcile the recorded archive or deletion hold before deleting.", nil
+	}
+	var folder, aliases, intents, artwork, claims bool
+	e := q.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM folder_claims f JOIN podcasts p ON p.podcast_id=f.podcast_id WHERE p.podcast_id=?1 AND f.reason='owned' AND f.exact_name=p.folder_name), EXISTS(SELECT 1 FROM folder_aliases a JOIN folder_claims f ON f.claim_key=a.claim_key WHERE f.podcast_id=?1) OR EXISTS(SELECT 1 FROM path_aliases WHERE podcast_id=?1), EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1), EXISTS(SELECT 1 FROM path_claims pc WHERE pc.podcast_id=?1 AND pc.reason='sidecar' AND NOT EXISTS(SELECT 1 FROM artwork_evidence a WHERE a.podcast_id=pc.podcast_id AND a.claim_key=pc.claim_key)), EXISTS(SELECT 1 FROM path_claims pc LEFT JOIN episodes e ON e.episode_id=pc.episode_id WHERE pc.podcast_id=?1 AND (pc.reason NOT IN ('owned','sidecar') OR (pc.reason='owned' AND (e.phase IS NOT 'archived' OR e.final_sha256 IS NULL))))`, id).Scan(&folder, &aliases, &intents, &artwork, &claims)
+	if e != nil {
+		return "", e
+	}
+
+	var pending bool
+	if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artwork_intents WHERE podcast_id=?1) OR EXISTS(SELECT 1 FROM protected_promotions i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1)`, id).Scan(&pending); e != nil {
+		return "", e
+	}
+	if pending {
+		return "An artwork or protected publication transaction remains unresolved; reconcile it before deleting.", nil
+	}
+
+	var repairPending bool
+	if e = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_file_repairs WHERE podcast_id=?)`, id).Scan(&repairPending); e != nil {
+		return "", e
+	}
+	if repairPending {
+		return "A companion repair transaction remains unresolved; complete or reconcile it first.", nil
+	}
+
+	switch {
+	case folder:
+		return "Folder ownership is not established; reconcile the archive first.", nil
+	case aliases:
+		return "Ambiguous folder or file names are recorded; resolve the conflict first.", nil
+	case intents:
+		return "An acquisition or repair transaction remains unresolved; complete or reconcile it first.", nil
+	case artwork:
+		return "Existing artwork lacks recorded digest evidence; preserve it and reconcile ownership before deletion.", nil
+	case claims:
+		return "Unverified or non-owned paths remain recorded; reconcile the affected paths before deletion.", nil
+	}
+	return "", nil
+}

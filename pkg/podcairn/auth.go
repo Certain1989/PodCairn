@@ -497,7 +497,7 @@ func (g *authGate) sessionToken(r *http.Request, ip netip.Addr, now time.Time) s
 // The successful HTML renderer, not the path, decides whether to issue it.
 // Asset/cover requests must not replace the cookie for a rendered form.
 func managementDocument(path string) bool {
-	return path == "/" || path == "/add" || path == "/distribution" || path == "/explorer" || path == "/problems" || path == "/storage" || path == "/activity" || path == "/bulk" || path == "/labels" || strings.HasPrefix(path, "/jobs/") || strings.HasPrefix(path, "/subscriptions/after/") ||
+	return path == "/" || path == "/add" || path == "/distribution" || path == "/explorer" || path == "/problems" || path == "/storage" || path == "/backup" || path == "/activity" || path == "/bulk" || path == "/labels" || strings.HasPrefix(path, "/jobs/") || strings.HasPrefix(path, "/subscriptions/after/") ||
 		(strings.HasPrefix(path, "/podcasts/") && !strings.HasSuffix(path, "/cover.jpg"))
 }
 
@@ -575,6 +575,10 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			http.Error(w, "busy", http.StatusTooManyRequests)
 			return
 		}
+		if minimalProbe(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if g.oidc != nil && g.oidc.earlyRoute(w, r, g, ip) {
 			return
 		}
@@ -620,6 +624,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 		if token != "" {
 			r = r.WithContext(context.WithValue(r.Context(), confirmationKey{}, g.sessionMAC("confirmation", token, ip)))
 		}
+		r = withBrowserTheme(r)
 		// All forwarded/credential headers terminate here; handlers never trust
 		// or echo them. Host/origin and identity were already checked.
 		for name := range r.Header {

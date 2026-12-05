@@ -88,7 +88,7 @@ func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
 			t.Fatal("scheduler did not stop")
 		}
 	}()
-	ids, e := s.enqueue([]legacyJob{{kind: "add", locator: "https://media.invalid/feed"}})
+	ids, e := s.enqueue([]schedulerJob{{kind: "add", locator: "https://media.invalid/feed"}})
 	catMust(t, e)
 	wait := func(want int) {
 		t.Helper()
@@ -127,7 +127,7 @@ func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
 	count.Store(4)
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	catMust(t, e)
-	_, e = s.enqueue([]legacyJob{{kind: "refresh", slug: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
+	_, e = s.enqueue([]schedulerJob{{kind: "refresh", slug: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 	catMust(t, e)
 	wait(4)
 	cancel()
@@ -178,7 +178,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 	now := time.Now()
 	s.retryClock = func() time.Time { return now }
 	app.scheduler = s
-	ids, e := s.enqueue([]legacyJob{{kind: "add", locator: "https://media.invalid/feed"}})
+	ids, e := s.enqueue([]schedulerJob{{kind: "add", locator: "https://media.invalid/feed"}})
 	catMust(t, e)
 	job, ok := s.pop()
 	if !ok {
@@ -188,7 +188,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 	if s.jobStatus(ids[0]) != "complete" {
 		t.Fatal("catalogue add failed")
 	}
-	s.acquireReadyV2(newPassBudget(app.DataDir))
+	s.acquireReady(newPassBudget(app.DataDir))
 	podcasts, e := catalogueIDs(ctx, r.catalogue)
 	catMust(t, e)
 	id := podcasts[0]
@@ -200,7 +200,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 		t.Fatal("transient failure not recorded")
 	}
 	// A 503 blocks other upstream operations until the shared deadline.
-	s.acquireReadyV2(newPassBudget(app.DataDir))
+	s.acquireReady(newPassBudget(app.DataDir))
 	n, e = nativeTestArchived(ctx, r)
 	catMust(t, e)
 	if n != 0 {
@@ -208,7 +208,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 	}
 	// Advance only the test clock; retain both durable retry records.
 	now = sharedRetry.next.Add(time.Second)
-	s.acquireReadyV2(newPassBudget(app.DataDir))
+	s.acquireReady(newPassBudget(app.DataDir))
 	n, e = nativeTestArchived(ctx, r)
 	catMust(t, e)
 	if n != 2 {
@@ -216,7 +216,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 	}
 	reject.Store(false)
 	now = now.Add(time.Hour + time.Second)
-	s.acquireReadyV2(newPassBudget(app.DataDir))
+	s.acquireReady(newPassBudget(app.DataDir))
 	n, e = nativeTestArchived(ctx, r)
 	catMust(t, e)
 	if n != 3 {

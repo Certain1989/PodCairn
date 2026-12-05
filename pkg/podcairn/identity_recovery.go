@@ -8,8 +8,8 @@ import (
 )
 
 func independentlyCorroborated(m matchedEpisode, ep EpisodeEntry, source int64) bool {
-	first, e := time.Parse(time.RFC3339Nano, m.firstPublished)
-	return e == nil && !first.IsZero() && first.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title && corroborateCatalogue(m, ep, source) && validNewLocator(ep.EnclosureURL)
+	first := m.firstPublished.Time()
+	return !first.IsZero() && first.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title && corroborateCatalogue(m, ep, source) && validNewLocator(ep.EnclosureURL)
 }
 
 // The current singleton and immutable first identity are stronger evidence
@@ -56,14 +56,12 @@ func clearMatchedObservationState(ctx context.Context, tx *sql.Tx, podcast strin
 	if !acceptMetadata {
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL`, phase, m.id, m.errorCode))
 	}
-	return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL,current_locator=?,locator_source_generation=?,title=?,description=?,published=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL`, phase, ep.EnclosureURL, source, ep.Title, ep.Description, dbTime(ep.PubDate), dbPositive(ep.EnclosureLength), m.id, m.errorCode))
+	return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,error_code=NULL,current_locator=?,locator_source_generation=?,title=?,description=?,published=?,published_subms=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('held','skipped','pending') AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL`, phase, ep.EnclosureURL, source, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength), m.id, m.errorCode))
 }
 
-// Use only internal constant aliases. V2/V3 do not have the proof table.
-func locatorEligibilitySQL(version int, episode, podcast string) string {
-	if version < 4 {
-		return episode + ".locator_history_unknown=0"
-	}
+// Use only internal constant aliases.
+func locatorEligibilitySQL(episode, podcast string) string {
+
 	return "((" + episode + ".locator_history_unknown=0 OR EXISTS(SELECT 1 FROM locator_revalidations l WHERE l.episode_id=" + episode + ".episode_id AND l.source_generation=" + podcast + ".source_generation AND l.generation=" + podcast + ".generation AND l.locator=" + episode + ".current_locator)) AND " + capacityEligibilitySQL(episode, podcast) + ")"
 }
 
@@ -332,9 +330,7 @@ func unallocatedOverflow(ctx context.Context, tx *sql.Tx, podcast string, ep Epi
 // A previous journal may have prevented identity clearance at snapshot commit.
 // Do not manufacture a new generation or observation on such a quiet poll.
 func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, scope feedScope, groups map[string][]catalogueObservation) error {
-	if c.version < 4 {
-		return nil
-	}
+
 	var pending bool
 	if e := c.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=? AND (e.locator_history_unknown=1 AND NOT EXISTS(SELECT 1 FROM locator_revalidations l JOIN podcasts p ON p.podcast_id=e.podcast_id WHERE l.episode_id=e.episode_id AND l.source_generation=p.source_generation AND l.generation=p.generation) OR e.error_code IN ('identity-conflict','identity-uncertain') OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict')) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id AND (i.kind!='repair' OR e.phase!='archived')))`, podcast).Scan(&pending)
@@ -363,7 +359,7 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 					return e
 				}
 				total += len(raw)
-				if len(raw) > maxAcceptedItem(c.version) || total > 4*maxFeedSize || len(feed.Channel.Items) >= maxFeedItems {
+				if len(raw) > maxAcceptedItem || total > 4*maxFeedSize || len(feed.Channel.Items) >= maxFeedItems {
 					return errBudget
 				}
 				var item RSSItem
@@ -383,10 +379,7 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 				return e
 			}
 		}
-		f, e := decodeCatalogueFilters(p.filters)
-		if e != nil {
-			return e
-		}
+		f := p.filters
 		filters := CompileSkipPatterns(f.SkipPatterns)
 		for _, variants := range groups {
 			if len(variants) != 1 {

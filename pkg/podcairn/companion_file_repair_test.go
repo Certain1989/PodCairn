@@ -20,13 +20,18 @@ func syntheticCompanionExchange(_, _ *os.File) error { return nil }
 
 func companionRepairFixture(t *testing.T) (Config, string, string, []byte) {
 	t.Helper()
+	return companionRepairFixtureBody(t, largeCompanionFixture())
+}
+
+func companionRepairFixtureBody(t *testing.T, original []byte) (Config, string, string, []byte) {
+	t.Helper()
 	ctx := context.Background()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
-	catMust(t, runCompanionBoundary(t, r, nil))
+	catMust(t, runCompanionBoundaryBody(t, r, original, nil))
 	var asset string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT asset_id FROM companion_files`).Scan(&asset)
@@ -34,14 +39,19 @@ func companionRepairFixture(t *testing.T) (Config, string, string, []byte) {
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
-	return cfg, backup, asset, largeCompanionFixture()
+	return cfg, backup, asset, original
 }
 func companionRepairPath(cfg Config, asset string) string {
 	return filepath.Join(cfg.MediaDir, archivePrivate, protectedFolder(testPodcastID), companionFilename(asset))
 }
 func TestCompanionFileRepairNative(t *testing.T) {
+	t.Run("large", func(t *testing.T) { testCompanionFileRepairNative(t, largeCompanionFixture()) })
+	t.Run("small", func(t *testing.T) { testCompanionFileRepairNative(t, []byte("Small synthetic transcript.")) })
+}
+
+func testCompanionFileRepairNative(t *testing.T, body []byte) {
 	ctx := context.Background()
-	cfg, backup, asset, original := companionRepairFixture(t)
+	cfg, backup, asset, original := companionRepairFixtureBody(t, body)
 	t.Setenv("REPAIR_BACKUP_DIR", backup)
 	path := companionRepairPath(cfg, asset)
 	catMust(t, os.Remove(path))
@@ -78,7 +88,7 @@ func TestCompanionFileRepairNative(t *testing.T) {
 	}
 	catMust(t, r.Close())
 	// A byte-equal foreign destination is not the prepared inode.
-	catMust(t, os.WriteFile(path, original, 0640))
+	catMust(t, os.WriteFile(path, original, privateFileMode))
 	before, e := os.Stat(path)
 	catMust(t, e)
 	if _, e = command("companion-repair-confirm"); e == nil {
@@ -179,7 +189,7 @@ func TestCompanionFileRepairInterruption(t *testing.T) {
 			if tc.mode == "missing-exact" {
 				catMust(t, os.Remove(path))
 			} else {
-				catMust(t, os.WriteFile(path, damaged, 0640))
+				catMust(t, os.WriteFile(path, damaged, privateFileMode))
 			}
 			r, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
 			catMust(t, e)
@@ -272,7 +282,7 @@ func TestCompanionFileRepairCopiedJournalHeld(t *testing.T) {
 	t.Setenv("REPAIR_BACKUP_DIR", backup)
 	path := companionRepairPath(cfg, asset)
 	damaged := []byte("Damaged synthetic transcript")
-	catMust(t, os.WriteFile(path, damaged, 0640))
+	catMust(t, os.WriteFile(path, damaged, privateFileMode))
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
 	req := localRequest{Action: "companion-repair-plan", Companion: asset, RepairMode: "damaged-exact"}

@@ -145,7 +145,7 @@ func TestResolvedAcquisitionFailureDoesNotStopWriter(t *testing.T) {
 func TestRestoreAdmissionIncludesFinalJournal(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	// Valid schema with retained free pages makes the native DB appreciably
@@ -163,7 +163,7 @@ func TestRestoreAdmissionIncludesFinalJournal(t *testing.T) {
 	m, e := readBackup(ctx, bd)
 	catMust(t, e)
 	defer m.close()
-	_, logicalBytes, e := preflightBackupConfig(ctx, bd, cfg, m)
+	_, logicalBytes, _, e := preflightBackupConfig(ctx, bd, cfg, m)
 	catMust(t, e)
 	for _, logical := range []bool{false, true} {
 		t.Run(fmt.Sprintf("logical=%t", logical), func(t *testing.T) {

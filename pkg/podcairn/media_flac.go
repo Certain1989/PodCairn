@@ -89,7 +89,6 @@ func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta)
 			if e != nil {
 				return e
 			}
-			p.flacChannels = stream.channels
 		case 1:
 			if len(bytes.Trim(data, "\x00")) != 0 {
 				return errMediaHeld
@@ -119,7 +118,7 @@ func inspectFLAC(ctx context.Context, f *os.File, size int64, meta *PodcastMeta)
 				seeks = append(seeks, flacSeek{sample, offset, block})
 			}
 		case 4:
-			rest, e := p.comments(data)
+			rest, e := p.comments(data, stream.channels)
 			if e != nil {
 				return e
 			}

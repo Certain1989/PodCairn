@@ -98,12 +98,12 @@ func TestApprovedRepairRecoversResolvedAlias(t *testing.T) {
 	assertExactHistory(t, r, p.Transaction, data, 1)
 }
 
-func TestUpgradeResolvedEmptyAcquisition(t *testing.T) {
+func TestRestartResolvedEmptyAcquisition(t *testing.T) {
 	ctx := context.Background()
-	cfg, _, _, historical := v2StartupFixture(t)
+	cfg, _, _, historical := currentStartupFixture(t)
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
-	catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV3))
+
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.Exec(`UPDATE episodes SET current_locator='https://example.invalid/audio',locator_source_generation=0`)
 		return e
@@ -118,20 +118,13 @@ func TestUpgradeResolvedEmptyAcquisition(t *testing.T) {
 	}
 	catMust(t, os.Rename(moved, folder))
 	catMust(t, r.Close())
-	before, e := os.ReadFile(filepath.Join(cfg.ConfigDir, catalogueName))
-	catMust(t, e)
-	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
-	catMust(t, e)
-	catMust(t, recoverAcquisitions(ctx, r))
-	catalogueCount(t, r.catalogue, "intents", 1)
-	catMust(t, r.Close())
 	r, _, e = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, e)
 	defer r.Close()
 	if r.catalogue.version != catalogueVersion {
 		t.Fatal("wrong version")
 	}
-	assertUpgradeBytes(t, filepath.Join(cfg.ConfigDir, "backups", catalogueUpgradeBackupV4, catalogueName), before)
+
 	catMust(t, recoverAcquisitions(ctx, r))
 	catalogueCount(t, r.catalogue, "intents", 0)
 	repairBytes(t, historical, []byte("synthetic archived bytes"))
@@ -174,7 +167,7 @@ func TestCapacityNeutralIdentitySnapshot(t *testing.T) {
 func TestRestoreNeverCreatedAcquisition(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	id := seedAcquisition(t, r, media)
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
@@ -205,11 +198,11 @@ func TestRestoreNeverCreatedAcquisition(t *testing.T) {
 	}
 }
 
-func TestUpgradeResolvedPreparedAcquisition(t *testing.T) {
+func TestRestartResolvedPreparedAcquisition(t *testing.T) {
 	for _, step := range []string{"before-link", "after-link", "after-archive-commit"} {
 		t.Run(step, func(t *testing.T) {
 			ctx := context.Background()
-			r, config, media := syntheticArchiveVersion(t, 3)
+			r, config, media := syntheticArchive(t)
 			id := seedAcquisition(t, r, media)
 			data := syntheticPrepared(t, r, id)
 			stop := errors.New("synthetic interruption")
@@ -227,18 +220,17 @@ func TestUpgradeResolvedPreparedAcquisition(t *testing.T) {
 				t.Fatal(e)
 			}
 			catMust(t, os.Rename(folder+"-temporary", folder))
-			// An unrelated unknown staging file must not block migration or replay.
+			// An unrelated unknown staging file must not block replay.
 			// It remains reserved and untouched, even during publication cleanup.
 			unknown := filepath.Join(media, archivePrivate, archiveStaging, "unknown")
 			catMust(t, os.WriteFile(unknown, []byte("unowned"), 0600))
 			unknownBefore, e := os.Stat(unknown)
 			catMust(t, e)
-			before, e := os.ReadFile(filepath.Join(config, catalogueName))
+			catMust(t, r.Close())
+			r, e = acquireArchiveRoots(ctx, config, media, false)
 			catMust(t, e)
-			catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV4))
+			defer r.Close()
 			catalogueCount(t, r.catalogue, "intents", 1)
-			catalogueCount(t, r.catalogue, "staging_holds", 1)
-			assertUpgradeBytes(t, filepath.Join(config, "backups", catalogueUpgradeBackupV4, catalogueName), before)
 			catMust(t, recoverAcquisitions(ctx, r))
 			catalogueCount(t, r.catalogue, "intents", 0)
 			catalogueCount(t, r.catalogue, "staging_holds", 1)
@@ -257,9 +249,9 @@ func TestUpgradeResolvedPreparedAcquisition(t *testing.T) {
 	}
 }
 
-func TestUpgradeResolvedApprovedRepair(t *testing.T) {
+func TestRestartResolvedApprovedRepair(t *testing.T) {
 	ctx := context.Background()
-	r, cfg, backup, path, data := missingRepairFixtureVersion(t, 3)
+	r, cfg, backup, path, data := missingRepairFixture(t)
 	p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
 	catMust(t, e)
 	stop := errors.New("synthetic interruption")
@@ -281,22 +273,22 @@ func TestUpgradeResolvedApprovedRepair(t *testing.T) {
 		t.Fatal(e)
 	}
 	catMust(t, os.Rename(folder+"-temporary", folder))
-	before, e := os.ReadFile(filepath.Join(cfg.ConfigDir, catalogueName))
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
-	catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV4))
+	defer r.Close()
 	catalogueCount(t, r.catalogue, "intents", 1)
 	repairAbsent(t, path)
-	assertUpgradeBytes(t, filepath.Join(cfg.ConfigDir, "backups", catalogueUpgradeBackupV4, catalogueName), before)
 	catMust(t, recoverAcquisitions(ctx, r))
 	repairBytes(t, path, data)
 	assertExactHistory(t, r, p.Transaction, data)
 }
 
-func TestUpgradeResolvedApprovedDeletion(t *testing.T) {
+func TestRestartResolvedApprovedDeletion(t *testing.T) {
 	for _, alreadyHeld := range []bool{false, true} {
 		t.Run(fmt.Sprintf("held=%t", alreadyHeld), func(t *testing.T) {
 			ctx := context.Background()
-			r, config, media, id, gen := deletionFixtureVersion(t, 3)
+			r, config, media, id, gen := deletionFixture(t)
 			catMust(t, beginDeletion(ctx, r, id, gen, 2))
 			p, e := loadDeletionPlan(ctx, r.catalogue, id)
 			catMust(t, e)
@@ -308,21 +300,20 @@ func TestUpgradeResolvedApprovedDeletion(t *testing.T) {
 					t.Fatal(done, e)
 				}
 			}
-			before, e := os.ReadFile(filepath.Join(config, catalogueName))
+			catMust(t, r.Close())
+			r, e = acquireArchiveRoots(ctx, config, media, false)
 			catMust(t, e)
-			catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV4))
-			assertUpgradeBytes(t, filepath.Join(config, "backups", catalogueUpgradeBackupV4, catalogueName), before)
+			defer r.Close()
 			catalogueCount(t, r.catalogue, "deletion_intents", 1)
-			// Migration preserves the held plan even while the obstruction exists.
-			// Neither migration nor reconciliation may remove any file in this state.
+			// Restart does not authorize removal while the obstruction exists.
+			done, e := processDeletion(ctx, r, id, nil)
+			if done || (!errors.Is(e, errAcquisitionHeld) && !errors.Is(e, errOccupied)) {
+				t.Fatal(done, e)
+			}
 			after, e := loadDeletionPlan(ctx, r.catalogue, id)
 			catMust(t, e)
 			if after.held != "identity-or-namespace-unverified" {
 				t.Fatal(after.held)
-			}
-			done, e := processDeletion(ctx, r, id, nil)
-			if done || (!errors.Is(e, errAcquisitionHeld) && !errors.Is(e, errOccupied)) {
-				t.Fatal(done, e)
 			}
 			repairBytes(t, foreign, []byte("unowned"))
 			catMust(t, p.each(ctx, true, func(f deletionFile) error { _, e := os.Stat(filepath.Join(media, p.folder, f.name)); return e }))
@@ -444,7 +435,7 @@ func TestManualRequalificationSharesRetryState(t *testing.T) {
 		_, e := tx.Exec(`UPDATE episodes SET phase='held',error_code='media-or-name-unqualified' WHERE episode_id=?`, j.id)
 		return e
 	}))
-	job := legacyJob{slug: testPodcastID, episode: j.id, generation: uint64(j.generation), sourceGeneration: uint64(j.source)}
+	job := schedulerJob{slug: testPodcastID, episode: j.id, generation: uint64(j.generation), sourceGeneration: uint64(j.source)}
 	calls := 0
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		calls++
@@ -505,7 +496,7 @@ func TestUpstreamRepairPreviewSharesRetryState(t *testing.T) {
 	catalogueCount(t, r.catalogue, "intents", 0)
 	catalogueCount(t, r.catalogue, "upstream_retry", 2)
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE upstream_retry SET retry_at=?`, time.Now().Add(-time.Minute).Unix())
+		_, e := tx.Exec(`UPDATE upstream_retry SET retry_at=?`, time.Now().Add(-time.Minute).UnixMilli())
 		return e
 	}))
 	p, e := preview(repairFixtureClient(t, item.Enclosure.URL, raw))

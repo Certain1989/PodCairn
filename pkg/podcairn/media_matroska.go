@@ -463,7 +463,7 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 		if !bytes.HasPrefix(ident, []byte("\x01vorbis")) || binary.LittleEndian.Uint32(ident[7:11]) != 0 || uint64(ident[11]) != ch || float64(binary.LittleEndian.Uint32(ident[12:16])) != rate || ident[28]&15 < 6 || ident[28]>>4 > 13 || ident[28]&15 > ident[28]>>4 || ident[29] != 1 || !bytes.HasPrefix(comment, []byte("\x03vorbis")) || !bytes.HasPrefix(setup, []byte("\x05vorbis")) {
 			return errMediaHeld
 		}
-		rest, er := p.p.comments(comment[7:])
+		rest, er := p.p.comments(comment[7:], 0)
 		if er != nil {
 			return er
 		}
@@ -968,7 +968,7 @@ func (p *ebmlInspector) matroskaFLACConfiguration(b []byte) (*oggFLACStream, err
 				return nil, errMediaMetadata
 			}
 		case 4:
-			rest, e := p.p.comments(d)
+			rest, e := p.p.comments(d, f.stream.channels)
 			if e != nil {
 				return nil, e
 			}

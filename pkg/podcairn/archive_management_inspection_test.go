@@ -23,7 +23,7 @@ func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
 		t.Fatal(status)
 	}
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`INSERT INTO upstream_retry VALUES(?,'feed',1,?)`, testPodcastID, time.Now().Add(time.Hour).Unix())
+		_, e := tx.Exec(`INSERT INTO upstream_retry VALUES(?,'feed',1,?)`, testPodcastID, time.Now().Add(time.Hour).UnixMilli())
 		return e
 	}))
 	app.Heartbeat.Fail(testPodcastID)
@@ -67,7 +67,7 @@ func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
 		t.Fatal(response.Code, response.Body.String())
 	}
 	// Restore the exact original on the synthetic test filesystem and verify it.
-	catMust(t, os.WriteFile(path, original, 0600))
+	catMust(t, os.WriteFile(path, original, os.FileMode(roots.permissions.fileMode(false))))
 	status, _, e = verifyCatalogueEpisode(ctx, roots, testPodcastID, episode, 1<<30)
 	catMust(t, e)
 	if status != "verified" {
@@ -102,7 +102,7 @@ func TestEpisodeInspectionMaterialEvidenceAndPrivacy(t *testing.T) {
 			if i == 2 {
 				body = private
 			}
-			if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,body,sha256) VALUES(?,?,?,'notes',?,'text/html','',0,0,'retained',?,?)`, fmt.Sprintf("%064x", i), testPodcastID, testEpisodeID, fmt.Sprintf("inline:notes:description:%d", i), body, catalogueDigest(body)); e != nil {
+			if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) VALUES(?,?,?,'notes',?,'text/html','',0,0,'retained','inline',?,?)`, fmt.Sprintf("%064x", i), testPodcastID, testEpisodeID, fmt.Sprintf("inline:notes:description:%d", i), body, catalogueDigest(body)); e != nil {
 				return e
 			}
 		}
@@ -129,6 +129,11 @@ func TestEpisodeInspectionMaterialEvidenceAndPrivacy(t *testing.T) {
 	if r.Code != 200 || !strings.Contains(r.Body.String(), "Music and history") || strings.Contains(r.Body.String(), "synthetic-secret") || strings.Contains(r.Body.String(), "unsafe-script") || strings.Contains(r.Body.String(), "damaged synthetic note") {
 		t.Fatal(r.Code, r.Body.String())
 	}
+	for _, text := range []string{`id="episode-evidence"`, `Identity and checksum evidence`, `Local episode identity`, testEpisodeID, `id="associated-material"`, `Associated material summary`} {
+		if !strings.Contains(r.Body.String(), text) {
+			t.Fatalf("inspection evidence missing %s", text)
+		}
+	}
 	catMust(t, exportLogical(ctx, c, &after))
 	if !bytes.Equal(before.Bytes(), after.Bytes()) || len(app.scheduler.queue) != 0 {
 		t.Fatal("inspection mutated archive")
@@ -153,7 +158,7 @@ func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
 			return e
 		}
 		for _, pair := range [][2]string{{secondEpisode, testPodcastID}, {otherEpisode, otherPodcast}} {
-			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,'Synthetic episode','pending')`, pair[0], pair[1], pair[0]); e != nil {
+			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase) VALUES(?,?,1767225600000,'guid',?,'Synthetic episode','pending')`, pair[0], pair[1], pair[0]); e != nil {
 				return e
 			}
 		}
@@ -169,7 +174,10 @@ func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
 				podcast, episode = otherPodcast, otherEpisode
 			}
 			body := []byte("Synthetic transcript")
-			if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,body,sha256) VALUES(?,?,?,'transcript',?,'text/plain','',0,0,'retained',?,?)`, asset(i), podcast, episode, locator, body, catalogueDigest(body)); e != nil {
+			if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,sha256) VALUES(?,?,?,'transcript',?,'text/plain','',0,0,'retained','file',?)`, asset(i), podcast, episode, locator, catalogueDigest(body)); e != nil {
+				return e
+			}
+			if _, e := tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,?)`, asset(i), len(body)); e != nil {
 				return e
 			}
 			if i <= 3 || i == 26 {
@@ -177,7 +185,7 @@ func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
 				if i == 1 || i == 26 {
 					observed, status, when = strings.Repeat("f", 64), "mismatch", checked
 				}
-				if _, e := tx.Exec(`INSERT INTO companion_verifications VALUES(?,?,?,?,?)`, asset(i), catalogueDigest(body), observed, status, when.Format(time.RFC3339Nano)); e != nil {
+				if _, e := tx.Exec(`INSERT INTO companion_file_observations VALUES(?,?,?,?)`, asset(i), observed, status, when.UnixMilli()); e != nil {
 					return e
 				}
 			}
@@ -249,7 +257,7 @@ func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
 		}
 	}
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`DELETE FROM companion_verifications WHERE asset_id=?`, asset(1))
+		_, e := tx.Exec(`DELETE FROM companion_file_observations WHERE asset_id=?`, asset(1))
 		return e
 	}))
 	resolved, e := readProblemDetail(ctx, app, slug, "companion-damaged", 0)

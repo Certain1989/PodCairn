@@ -186,7 +186,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 					if kind == rssURL {
 						v.CreatedURL = cred.base(app.rss.origin, id) + "/feed.xml"
 					}
-					_, e = tx.ExecContext(ctx, `INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label,credential_type) VALUES(?,?,?,?,?,?,?)`, v.CreatedUser, id, salt, cred.verifier(salt), time.Now().UTC().Format(time.RFC3339Nano), label, kind)
+					_, e = tx.ExecContext(ctx, `INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label,credential_type) VALUES(?,?,?,?,?,?,?)`, v.CreatedUser, id, salt, cred.verifier(salt), time.Now().UnixMilli(), label, kind)
 					if e != nil {
 						return e
 					}
@@ -270,13 +270,11 @@ func loadRSSManagementView(ctx context.Context, q catalogueQuery, id string, v *
 	defer rows.Close()
 	for rows.Next() {
 		var g rssGrantView
-		var created string
+		var created int64
 		if e = rows.Scan(&g.ID, &g.Label, &created, &g.Kind, &g.RestorePending); e != nil {
 			return e
 		}
-		if t, e := time.Parse(time.RFC3339Nano, created); e == nil {
-			g.Created = t.UTC().Format("2006-01-02 15:04 UTC")
-		}
+		g.Created = time.UnixMilli(created).UTC().Format("2006-01-02 15:04 UTC")
 		if !validClientLabel(g.Label) {
 			g.Label = ""
 		}

@@ -4,7 +4,9 @@ import (
 	"errors"
 	"math"
 	"os"
+	"strconv"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -17,6 +19,44 @@ const (
 )
 
 var errBudget = errors.New("acquisition resource budget exhausted")
+
+// A deployment can increase the absolute reserve and select a percentage,
+// including zero, but cannot eliminate the independent conservative floor.
+// This policy is set before any CLI or service operation, not stored in a
+// portable archive whose destination may have different storage constraints.
+type diskReservePolicy struct {
+	absolute, percent int64
+}
+
+func defaultDiskReserve() diskReservePolicy { return diskReservePolicy{maxEpisodeBytes, 5} }
+
+func parseDiskReserve(absolute, percent string) (diskReservePolicy, error) {
+	a, ae := strconv.ParseInt(absolute, 10, 64)
+	p, pe := strconv.ParseInt(percent, 10, 64)
+	if ae != nil || pe != nil || a < maxEpisodeBytes || p < 0 || p > 99 {
+		return diskReservePolicy{}, errBudget
+	}
+	return diskReservePolicy{a, p}, nil
+}
+
+func (p diskReservePolicy) effective() diskReservePolicy {
+	if p.absolute == 0 {
+		return defaultDiskReserve()
+	}
+	return p
+}
+
+func (p diskReservePolicy) floor(total int64) int64 {
+	p = p.effective()
+	// Split the product to avoid overflowing the signed byte count.
+	return max(p.absolute, total/100*p.percent+(total%100)*p.percent/100)
+}
+
+type diskDeferral struct {
+	Bytes    int64     `json:"requested_bytes"`
+	Reason   string    `json:"reason"`
+	Observed time.Time `json:"observed_at"`
+}
 
 // Accumulated archive sizes are limited by the actual filesystem and the
 // representable signed byte count, not a fixed archive capacity ceiling.
@@ -49,6 +89,8 @@ func newPassBudget(dataDir string) *passBudget { return &passBudget{dataDir: dat
 type diskLedger struct {
 	sync.Mutex
 	reserved map[uint64]int64
+	policy   diskReservePolicy
+	deferred map[uint64]diskDeferral
 }
 
 var sharedDisk diskLedger
@@ -61,8 +103,22 @@ func availableDisk(d *os.File) (int64, int64, error) {
 	return int64(fs.Bavail) * fs.Bsize, int64(fs.Blocks) * fs.Bsize, nil
 }
 func diskFits(avail, total, reserved, n int64) bool {
-	floor := max(maxEpisodeBytes, total/20)
-	return n > 0 && total >= avail && avail >= floor && reserved <= avail-floor && n <= avail-floor-reserved
+	return defaultDiskReserve().fits(avail, total, reserved, n)
+}
+func (p diskReservePolicy) fits(avail, total, reserved, n int64) bool {
+	floor := p.floor(total)
+	return n > 0 && reserved >= 0 && total >= avail && avail >= floor && reserved <= avail-floor && n <= avail-floor-reserved
+}
+
+func (l *diskLedger) setDeploymentPolicy(p diskReservePolicy) error {
+	l.Lock()
+	defer l.Unlock()
+	if len(l.reserved) != 0 {
+		return errBudget
+	}
+	l.policy = p
+	l.deferred = nil
+	return nil
 }
 func reserveSharedDisk(d *os.File, n int64) (func(), error) {
 	var st unix.Stat_t
@@ -80,8 +136,22 @@ func (l *diskLedger) reserveDevice(device uint64, space diskSpace, n int64) (fun
 	}
 	defer l.Unlock()
 	avail, total, err := space()
-	if err != nil || !diskFits(avail, total, l.reserved[device], n) {
+	if n <= 0 {
 		return nil, errBudget
+	}
+	if err != nil || !l.policy.fits(avail, total, l.reserved[device], n) {
+		reason := "insufficient-headroom"
+		if err != nil || avail < 0 || total < avail {
+			reason = "capacity-unknown"
+		}
+		if l.deferred == nil {
+			l.deferred = make(map[uint64]diskDeferral)
+		}
+		l.deferred[device] = diskDeferral{n, reason, time.Now().UTC()}
+		return nil, errBudget
+	}
+	if last, ok := l.deferred[device]; ok && n >= last.Bytes {
+		delete(l.deferred, device)
 	}
 	if l.reserved == nil {
 		l.reserved = make(map[uint64]int64)

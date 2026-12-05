@@ -40,16 +40,25 @@ func TestRealBrowserForms(t *testing.T) {
 	deletionFolder, e := catalogueFolder(appCtx, roots.catalogue, deletionID)
 	catMust(t, e)
 	deletionPath := "/podcasts/" + publicID(deletionID)
-	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2, coverSlots: make(chan struct{}, 2)}
+	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(appCtx, app)
 	g := testGate(t, app)
 	routes := app.routes()
 	var deletionJob atomic.Pointer[string]
 	var deletionPolls atomic.Int32
+	var contendedCover atomic.Bool
 	// The wrapper is inside the auth gate so it sees the validated form.
 	// Run only the explicit synthetic episode verification, without contacting
 	// the upstream locators used by the native fallback admission tests.
 	h := g.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The initial home document loads multiple covers in parallel. Make
+		// one actual authenticated cover read encounter catalogue contention.
+		if r.Method == http.MethodGet && r.URL.Path == "/podcasts/"+publicID(testPodcastID)+"/cover.jpg" && contendedCover.CompareAndSwap(false, true) {
+			roots.catalogue.mu.Lock()
+			defer roots.catalogue.mu.Unlock()
+			routes.ServeHTTP(w, r)
+			return
+		}
 		// Hold the actual catalogue mutex for the first status read after
 		// durable authorization. Let the next GET report progress, then run
 		// the real deletion pass. No simulated status or fake response.
@@ -67,34 +76,49 @@ func TestRealBrowserForms(t *testing.T) {
 			}
 		}
 		routes.ServeHTTP(w, r)
-		runVerify := strings.HasSuffix(r.URL.Path, "/verify") && r.PostForm.Get("episode") == episode
+		homeVerify := r.URL.Path == "/podcasts/"+publicID(testPodcastID)+"/verify" && r.PostForm.Get("from") == "home"
+		runVerify := strings.HasSuffix(r.URL.Path, "/verify") && (r.PostForm.Get("episode") == episode || homeVerify)
 		runLifecycle := r.URL.Path == deletionPath+"/refresh" || r.URL.Path == deletionPath+"/delete"
 		if r.Method == http.MethodPost && r.Header.Get("Accept") == "application/json" && (runVerify || runLifecycle) {
-			for {
-				job, ok := app.scheduler.pop()
-				if !ok {
+			// Only advance the explicitly exercised job. The fixture has no
+			// live coordinator: unrelated subscription admissions must stay
+			// queued, not be drained and marked failed by this test seam.
+			matches := func(job schedulerJob) bool {
+				return runVerify && job.kind == "verify" && job.slug == testPodcastID && (job.episode == episode || homeVerify && job.episode == "") || runLifecycle && job.slug == deletionID && job.kind == strings.TrimPrefix(r.URL.Path, deletionPath+"/")
+			}
+			app.scheduler.mu.Lock()
+			found := false
+			for i, job := range app.scheduler.queue {
+				if matches(job) {
+					copy(app.scheduler.queue[1:i+1], app.scheduler.queue[:i])
+					app.scheduler.queue[0] = job
+					found = true
 					break
 				}
-				if job.kind == "verify" && job.episode == episode || job.slug == deletionID && (job.kind == "refresh" || job.kind == "delete") {
-					if job.kind == "refresh" {
-						count.Store(2)
-					}
-					if job.kind == "delete" {
-						// Split the synthetic worker at a real journal boundary
-						// to exercise monitoring beyond the first pass.
-						if e := beginConfirmedDeletion(appCtx, roots, job.slug, job.generation, job.deleteOwned, job.deleteRetire); e != nil {
-							t.Error("synthetic deletion admission failed", e)
-							app.scheduler.finish(job, deletionRefusal(e))
-						} else {
-							app.scheduler.finish(job, "confirmed; deletion continues in bounded passes")
-							id := job.id
-							deletionJob.Store(&id)
-						}
+			}
+			app.scheduler.mu.Unlock()
+			if found {
+				job, ok := app.scheduler.pop()
+				if !ok || !matches(job) {
+					t.Error("synthetic browser job selection failed")
+					return
+				}
+				if job.kind == "refresh" {
+					count.Store(2)
+				}
+				if job.kind == "delete" {
+					// Split the synthetic worker at a real journal boundary
+					// to exercise monitoring beyond the first pass.
+					if e := beginConfirmedDeletion(appCtx, roots, job.slug, job.generation, job.deleteOwned, job.deleteRetire); e != nil {
+						t.Error("synthetic deletion admission failed", e)
+						app.scheduler.finish(job, deletionRefusal(e))
 					} else {
-						app.scheduler.runJob(job)
+						app.scheduler.finish(job, "confirmed; deletion continues in bounded passes")
+						id := job.id
+						deletionJob.Store(&id)
 					}
 				} else {
-					app.scheduler.finish(job, "failed")
+					app.scheduler.runJob(job)
 				}
 			}
 		}
@@ -153,9 +177,13 @@ func TestRealBrowserForms(t *testing.T) {
 	output, e := cmd.CombinedOutput()
 	t.Log(string(output))
 	catMust(t, e)
-	if posts.Load() != 27 || len(app.scheduler.queue) != 2 {
-		t.Fatalf("unexpected browser posts=%d queue=%d", posts.Load(), len(app.scheduler.queue))
+	if posts.Load() != 29 {
+		t.Fatalf("unexpected browser posts=%d", posts.Load())
 	}
+	if !contendedCover.Load() {
+		t.Fatal("browser did not exercise contended cover")
+	}
+	assertBrowserSubscriptionAdmissions(t, app.scheduler)
 	if deletionPolls.Load() < 3 {
 		t.Fatal("browser did not retry and observe durable deletion completion")
 	}
@@ -216,6 +244,52 @@ func TestRealBrowserRSSManagement(t *testing.T) {
 	}
 }
 
+// The actual backup management page uses ordinary browser forms, including
+// with scripts disabled. The fixture's isolated directory is deliberately not
+// the service's production backup mount.
+func TestRealBrowserBackup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	path := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
+	var app *App
+	g := newRSSNativeTLSConfigured(t, r, func(_ *httptest.Server, a *App) {
+		app = a
+		a.backup = newSnapshotScheduler(ctx, r, path, false)
+	})
+	defer func() { cancel(); app.backup.wg.Wait() }()
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	timeout, stop := context.WithTimeout(ctx, 55*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "backup")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	app.backup.wg.Wait()
+	state, e := loadSnapshotSchedule(ctx, r.catalogue)
+	catMust(t, e)
+	if state.Enabled || state.Keep != 0 || state.Zone != "Europe/Berlin" || state.Minute != 210 || state.Result != "success" || !state.Success.Valid {
+		t.Fatal("wrong durable browser policy or result", state)
+	}
+	entries, e := os.ReadDir(filepath.Join(path, catalogueSnapshotDir))
+	catMust(t, e)
+	copies := 0
+	for _, entry := range entries {
+		if snapshotCandidateName(entry.Name()) {
+			copies++
+		}
+	}
+	if copies != 1 {
+		t.Fatal("disabled policy unexpectedly pruned or created copies", copies)
+	}
+}
+
 // Real cross-site browser redirects and cookie handling, with a synthetic
 // signed OIDC provider. No injected cookies or authorization headers.
 func TestRealBrowserOIDC(t *testing.T) {
@@ -264,5 +338,124 @@ func TestRealBrowserOIDC(t *testing.T) {
 	defer g.oidc.mu.Unlock()
 	if len(g.oidc.sessions) != 0 {
 		t.Fatal("browser logout did not revoke session")
+	}
+}
+
+// Public directory fixtures are injected server-side; the actual browser never
+// contacts a directory or fetches a remote directory image.
+func TestRealBrowserDirectory(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	var app *App
+	var directoryCalls, feedCalls atomic.Int32
+	g := newRSSNativeTLSConfigured(t, r, func(_ *httptest.Server, a *App) {
+		app = a
+		a.scheduler = newScheduler(ctx, a)
+		a.directory = newDirectoryLookup(Config{DirectoryApple: "true"})
+		a.directory.client.Transport = directoryTestTransport(func(req *http.Request) (*http.Response, error) {
+			directoryCalls.Add(1)
+			if req.URL.Host != "itunes.apple.com" || req.URL.Query().Get("term") != "Field Notes" || req.URL.Query().Get("country") != "DE" {
+				t.Error("unexpected directory request")
+			}
+			return directoryTestResponse(req, 200, `{"results":[{"kind":"podcast","trackName":"Directory fixture title","feedUrl":"https://publisher.example/rss","artworkUrl100":"https://publisher.example/image.png"}]}`), nil
+		})
+		a.Client = fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+			feedCalls.Add(1)
+			if req.URL.String() != "https://publisher.example/rss" {
+				t.Error("unexpected preview request")
+			}
+			return syntheticResponse(req, []byte(`<rss><channel><title>Original publisher title</title><item><guid>new-guid</guid><title>Episode</title><enclosure url="https://publisher.example/audio.mp3" type="audio/mpeg"/></item></channel></rss>`), "application/rss+xml"), nil
+		})
+	})
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	timeout, stop := context.WithTimeout(ctx, 45*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "directory")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	if directoryCalls.Load() != 1 || feedCalls.Load() != 1 || len(app.scheduler.queue) != 1 || app.scheduler.queue[0].locator != "https://publisher.example/rss" {
+		t.Fatal("wrong browser directory/preview/confirmation work")
+	}
+	catalogueCount(t, r.catalogue, "podcasts", 1)
+}
+
+// Exercise the real filtered management view, the browser-owned theme cookie,
+// and a resolved missing-file problem using the native verification worker.
+func TestRealBrowserThemeAndScope(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, episode, path, _, original, _ := upstreamRepairFixture(t)
+	status, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, episode, 1<<30)
+	catMust(t, e)
+	if status != "missing" {
+		t.Fatal("fixture did not record missing file")
+	}
+	catMust(t, os.WriteFile(path, original, os.FileMode(r.permissions.fileMode(false))))
+	labelFixtureArchives(t, r.catalogue, 3, 3)
+	var app *App
+	var verifications atomic.Int32
+	detail := "/podcasts/" + publicID(testPodcastID)
+	g := newRSSNativeTLSConfigured(t, r, func(s *httptest.Server, a *App) {
+		app = a
+		a.scheduler = newScheduler(ctx, a)
+		next := s.Config.Handler
+		s.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			next.ServeHTTP(w, req)
+			if req.Method == http.MethodPost && req.URL.Path == detail+"/verify" && req.Header.Get("Accept") == "application/json" {
+				job, ok := a.scheduler.pop()
+				if !ok || job.kind != "verify" || job.slug != testPodcastID {
+					t.Error("unexpected verification job")
+					return
+				}
+				a.scheduler.runJob(job)
+				verifications.Add(1)
+			}
+		})
+	})
+	code, _, _ := g.exchange(t, "POST", "/labels", rssTestCredential{}, nil, url.Values{"action": {"create"}, "name": {"Synthetic scope"}})
+	if code != 303 {
+		t.Fatal("label creation failed", code)
+	}
+	labels := testAdminLabels(t, r.catalogue, "")
+	if len(labels) != 1 {
+		t.Fatal("unexpected labels")
+	}
+	label := labels[0].ID
+	code, _, _ = g.exchange(t, "POST", detail+"/labels", rssTestCredential{}, nil, url.Values{"action": {"assign"}, "label": {label}})
+	if code != 303 {
+		t.Fatal("label assignment failed", code)
+	}
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	timeout, stop := context.WithTimeout(ctx, 75*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", detail, episode, "", "theme", label)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	if verifications.Load() != 1 {
+		t.Fatal("verification not performed exactly once")
+	}
+	m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	if m.Paused {
+		t.Fatal("resume not persisted")
+	}
+	view, e := readProblemOverview(ctx, app, "missing", "", label)
+	catMust(t, e)
+	if view.Matching != 0 {
+		t.Fatal("problem remained after verification")
 	}
 }

@@ -274,7 +274,7 @@ func TestNativeUnsolicited304Heartbeat(t *testing.T) {
 	})
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()}
 	app.scheduler = newScheduler(ctx, app)
-	if app.scheduler.refreshV2(id, newPassBudget(media), nil) || !app.Heartbeat.Failed(id) || calls != 1 {
+	if app.scheduler.refreshArchive(id, newPassBudget(media), nil) || !app.Heartbeat.Failed(id) || calls != 1 {
 		t.Fatal("failed refresh reported successful")
 	}
 	if _, ok := app.Heartbeat.LastPolled(id); ok {

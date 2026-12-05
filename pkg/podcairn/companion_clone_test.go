@@ -32,7 +32,7 @@ func TestCompanionAcquisitionCloneReconciliation(t *testing.T) {
 			r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 			config, e := os.Readlink(anchorDir(r.config))
 			catMust(t, e)
-			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 			catMust(t, writeArchiveConfig(r, cfg, true))
 			e = runCompanionBoundary(t, r, func(s string) error {
 				if s == step {
@@ -82,7 +82,7 @@ func TestCompanionAcquisitionCloneReconciliation(t *testing.T) {
 				req.Token = report.Token
 				if step == "companion-prepared" { // Byte-equal unexpected destination must never be adopted.
 					name := companionRepairPath(target, v.asset)
-					catMust(t, os.WriteFile(name, largeCompanionFixture(), 0640))
+					catMust(t, os.WriteFile(name, largeCompanionFixture(), privateFileMode))
 					if _, e = cloneCommand(t, target, req); e == nil {
 						t.Fatal("unknown destination adopted")
 					}
@@ -124,7 +124,7 @@ func TestCompanionRepairCloneReconciliation(t *testing.T) {
 			cfg, backup, asset, original := companionRepairFixture(t)
 			t.Setenv("REPAIR_BACKUP_DIR", backup)
 			damaged := []byte("Damaged synthetic transcript")
-			catMust(t, os.WriteFile(companionRepairPath(cfg, asset), damaged, 0640))
+			catMust(t, os.WriteFile(companionRepairPath(cfg, asset), damaged, privateFileMode))
 			r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 			catMust(t, e)
 			req := localRequest{Action: "companion-repair-preview", Companion: asset, RepairMode: "damaged-exact"}
@@ -171,12 +171,12 @@ func TestCompanionRepairCloneReconciliation(t *testing.T) {
 				// A same-size altered file invalidates the plan before any mutation.
 				changed := append([]byte(nil), b...)
 				changed[0] ^= 1
-				catMust(t, os.WriteFile(scratch, changed, 0640))
+				catMust(t, os.WriteFile(scratch, changed, privateFileMode))
 				if _, e = runCompanionClone(ctx, rest, testPodcastID, clone, syntheticCompanionExchange, nil); e == nil {
 					t.Fatal("changed scratch accepted")
 				}
 				repairBytes(t, scratch, changed)
-				catMust(t, os.WriteFile(scratch, b, 0640))
+				catMust(t, os.WriteFile(scratch, b, privateFileMode))
 				p, e = runCompanionClone(ctx, rest, testPodcastID, clone, syntheticCompanionExchange, func(s string) error {
 					if s == "companion-clone-rebound" {
 						return stop

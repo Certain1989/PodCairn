@@ -35,20 +35,40 @@ type companionFileIntent struct {
 func loadCompanionFileIntent(ctx context.Context, c *catalogue, podcast string) (companionFileIntent, error) {
 	v := companionFileIntent{podcast: podcast}
 	e := c.read(ctx, func(q *sql.Conn) error {
-		if c.version >= 11 {
-			if e := q.QueryRowContext(ctx, `SELECT coalesce((SELECT mime FROM companion_intent_mimes WHERE podcast_id=?),'')`, podcast).Scan(&v.representation); e != nil {
-				return e
-			}
+
+		if e := q.QueryRowContext(ctx, `SELECT coalesce((SELECT mime FROM companion_intent_mimes WHERE podcast_id=?),'')`, podcast).Scan(&v.representation); e != nil {
+			return e
 		}
+
 		return q.QueryRowContext(ctx, `SELECT declaration_id,stage,coalesce(stage_mount,''),coalesce(stage_device,''),coalesce(stage_inode,''),dir_mount,dir_device,dir_inode,source_generation,generation,effective,coalesce(asset_id,''),coalesce(sha256,''),coalesce(size,0),phase,restored,etag,last_modified FROM companion_file_intents WHERE podcast_id=?`, podcast).Scan(&v.declaration, &v.stage, &v.stageID.mount, &v.stageID.device, &v.stageID.inode, &v.dirID.mount, &v.dirID.device, &v.dirID.inode, &v.source, &v.generation, &v.effective, &v.asset, &v.hash, &v.size, &v.phase, &v.restored, &v.validators.ETag, &v.validators.LastModified)
 	})
 	return v, e
 }
 
+// Preserve the bounded small-document parser independently of storage.
+// Large documents use the bounded streaming parser.
+func companionFileChapterReferences(ctx context.Context, f *intentFile) ([]chapterReferences, bool, error) {
+	if f.size <= 0 {
+		return nil, false, errMediaHeld
+	}
+	if f.size > maxCompanionBytes {
+		return largeChapterReferences(ctx, f)
+	}
+	b, e := io.ReadAll(backupContextReader{ctx, io.NewSectionReader(f.file, 0, f.size)})
+	if e != nil {
+		return nil, false, e
+	}
+	if int64(len(b)) != f.size {
+		return nil, false, errBodyRead
+	}
+	refs, e := declaredChapterReferences(b)
+	return refs, false, e
+}
+
 // Qualification of an original is separate from consumer presentation. This
 // path accepts qualified encoded transcript material and bounded raster
 // images and chapter JSON, not arbitrary opaque payloads.
-func qualifyLargeCompanion(ctx context.Context, f *intentFile, kind, mime string) error {
+func qualifyCompanionFileOriginal(ctx context.Context, f *intentFile, kind, mime string) error {
 	switch kind {
 	case wavPackCorrectionKind:
 		_, e := wavPackEnvelope(ctx, f.file, f.size, true)
@@ -56,7 +76,7 @@ func qualifyLargeCompanion(ctx context.Context, f *intentFile, kind, mime string
 	case "transcript":
 		return validateLargeTranscript(ctx, f, mime)
 	case "chapters":
-		_, _, e := largeChapterReferences(ctx, f)
+		_, _, e := companionFileChapterReferences(ctx, f)
 		return e
 	case "artwork", "chapter-art":
 		_, e := largeArtwork(ctx, f, false)
@@ -102,7 +122,7 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 
 // Caller holds the podcast lock. Reserve an intent before creating scratch;
 // an uncertain commit or a crash cannot authorize adopting unknown bytes.
-func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, closeBody func() error, validators FeedValidators, fault acquisitionFault) error {
+func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, closeBody func() error, validators FeedValidators, fault acquisitionFault) error {
 	if a.kind != "transcript" && a.kind != "artwork" && a.kind != "chapter-art" && a.kind != "chapters" && a.kind != wavPackCorrectionKind {
 		return errMediaHeld
 	}
@@ -139,6 +159,9 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 	if e = tripAcquisition(fault, "companion-intent"); e != nil {
 		return e
 	}
+	if e = ctx.Err(); e != nil {
+		return e
+	}
 	stage, e := openRegularAt(r.staging, stageName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
 	if e != nil {
 		return e
@@ -155,12 +178,12 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 	st, se := stage.Stat()
 	fs, fe := f.file.Stat()
 	identity := f.id
-	valid := se == nil && fe == nil && os.SameFile(st, fs) && f.links == 1 && f.mode == 0600
+	valid := se == nil && fe == nil && os.SameFile(st, fs) && f.links == 1 && privateRegular(f.file)
 	f.close()
 	if !valid {
 		return errAcquisitionHeld
 	}
-	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+	e = recordScratchIdentity(ctx, r.catalogue, func(ctx context.Context, tx *sql.Tx) error {
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_file_intents SET stage_mount=?,stage_device=?,stage_inode=? WHERE podcast_id=? AND phase='receiving' AND stage_inode IS NULL`, identity.mount, identity.device, identity.inode, a.podcast))
 	})
 	if e != nil {
@@ -169,26 +192,29 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 	if e = tripAcquisition(fault, "companion-identified"); e != nil {
 		return e
 	}
+	if e = ctx.Err(); e != nil {
+		return e
+	}
 	h := sha256.New()
 	n, we := io.CopyBuffer(io.MultiWriter(stage, h), io.LimitReader(backupContextReader{ctx, body}, maxLargeCompanionBytes+1), make([]byte, 64<<10))
 	if closeBody != nil {
 		we = errors.Join(we, closeBody())
 	}
-	if we != nil || n <= maxCompanionBytes || n > maxLargeCompanionBytes || length >= 0 && n != length {
+	if we != nil || n <= 0 || n > maxLargeCompanionBytes || length >= 0 && n != length {
 		stage.Close()
 		return errBodyRead
 	}
-	if stage.Chmod(0640) != nil || stage.Sync() != nil || stage.Close() != nil || r.staging.Sync() != nil {
+	if !privateRegular(stage) || stage.Sync() != nil || stage.Close() != nil || r.staging.Sync() != nil {
 		return errAcquisitionHeld
 	}
 	hash := fmt.Sprintf("%x", h.Sum(nil))
 	f, e = inspectIntentFile(r.staging, stageName)
-	if e != nil || !f.matches(identity) || f.links != 1 || f.mode != 0640 || f.size != n {
+	if e != nil || !f.matches(identity) || f.links != 1 || !privateRegular(f.file) || f.size != n {
 		f.close()
 		return errAcquisitionHeld
 	}
 	defer f.close()
-	if e = qualifyLargeCompanion(ctx, f, a.kind, a.representationMIME()); e != nil {
+	if e = qualifyCompanionFileOriginal(ctx, f, a.kind, a.representationMIME()); e != nil {
 		return e
 	}
 	if actual, e := digestIntentFileBounded(ctx, f, maxLargeCompanionBytes); e != nil || actual != hash {
@@ -197,12 +223,15 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 	if e = tripAcquisition(fault, "companion-staged"); e != nil {
 		return e
 	}
-	id := companionVersionID(a, hash, effective)
+	id, e := newCompanionID()
+	if e != nil {
+		return e
+	}
 	// Prefer an existing, owned exact representation. A damaged candidate is
 	// never replaced, and its original baseline stays immutable.
 	var existing string
 	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a JOIN companion_files f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.episode_id IS ? AND a.kind=? AND a.mime=? AND a.language=? AND a.parent_id IS ? AND a.sha256=? AND f.size=? AND (a.kind!='chapters' OR a.effective=?)`+companionRepresentationMatch(r.catalogue.version, "a")+` ORDER BY a.asset_id LIMIT 1`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent), hash, n, effective, a.representation).Scan(&existing)
+		return q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a JOIN companion_files f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.episode_id IS ? AND a.kind=? AND a.mime=? AND a.language=? AND a.parent_id IS ? AND a.sha256=? AND f.size=? AND (a.kind!='chapters' OR a.effective=?)`+companionRepresentationMatch("a")+` ORDER BY a.asset_id LIMIT 1`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent), hash, n, effective, a.representation).Scan(&existing)
 	})
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
@@ -211,6 +240,16 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 		id = existing
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if existing == "" {
+			// A random ID is a reservation candidate, never proof of ownership.
+			var collision bool
+			if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets WHERE asset_id=? UNION ALL SELECT 1 FROM companion_file_intents WHERE asset_id=?)`, id, id).Scan(&collision); e != nil {
+				return e
+			}
+			if collision {
+				return errAcquisitionHeld
+			}
+		}
 		now, e := loadFeedControl(ctx, tx, a.podcast)
 		if e != nil {
 			return e
@@ -236,7 +275,7 @@ func retainLargeCompanion(ctx context.Context, r *archiveRoots, a companionAsset
 }
 
 func exactCompanionFile(ctx context.Context, f *intentFile, size int64, hash string) bool {
-	if f == nil || f.links != 1 || f.mode != 0640 || f.size != size {
+	if f == nil || f.links != 1 || !privateRegular(f.file) || f.size != size {
 		return false
 	}
 	h, e := digestIntentFileBounded(ctx, f, maxLargeCompanionBytes)
@@ -270,7 +309,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	defer stage.close()
 	cancel := func() error {
 		if stage != nil {
-			if !stage.matches(v.stageID) || stage.links != 1 || (stage.mode != 0600 && stage.mode != 0640) || stage.size > maxLargeCompanionBytes+1 {
+			if !stage.matches(v.stageID) || stage.links != 1 || !privateRegular(stage.file) || stage.size > maxLargeCompanionBytes+1 {
 				return errAcquisitionHeld
 			}
 			if v.phase == "duplicate_cleanup" && !exactCompanionFile(ctx, stage, v.size, v.hash) {
@@ -315,7 +354,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	defer final.close()
 	var owned bool
 	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=? AND a.asset_id=? AND f.size=? AND a.sha256=?`+companionRepresentationMatch(r.catalogue.version, "a")+`)`, podcast, v.asset, v.size, v.hash, v.representation).Scan(&owned)
+		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=? AND a.asset_id=? AND f.size=? AND a.sha256=?`+companionRepresentationMatch("a")+`)`, podcast, v.asset, v.size, v.hash, v.representation).Scan(&owned)
 	})
 	if e != nil {
 		return e
@@ -363,7 +402,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	var refs []chapterReferences
 	var oversize bool
 	if kind == "chapters" {
-		refs, oversize, e = largeChapterReferences(ctx, published)
+		refs, oversize, e = companionFileChapterReferences(ctx, published)
 		if e != nil || !exactCompanionFile(ctx, published, v.size, v.hash) {
 			return errAcquisitionHeld
 		}
@@ -386,7 +425,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		if !owned {
-			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective) SELECT ?,podcast_id,episode_id,kind,locator,mime,language,parent_id,?,?,'retained',x'',?,? FROM companion_declarations WHERE declaration_id=?`, v.asset, v.source, v.generation, v.hash, v.effective, v.declaration); e != nil {
+			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective,storage_kind) SELECT ?,podcast_id,episode_id,kind,locator,mime,language,parent_id,?,?,'retained',NULL,?,?,'file' FROM companion_declarations WHERE declaration_id=?`, v.asset, v.source, v.generation, v.hash, v.effective, v.declaration); e != nil {
 				return e
 			}
 			if _, e := tx.ExecContext(ctx, `INSERT INTO companion_files VALUES(?,?)`, v.asset, v.size); e != nil {
@@ -398,7 +437,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 				}
 			}
 		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO companion_versions VALUES(?,?,?,?,?,?) ON CONFLICT(declaration_id,asset_id,source_generation,effective) DO UPDATE SET last_generation=max(last_generation,excluded.last_generation)`, v.declaration, v.asset, v.source, v.effective, v.generation, v.generation); e != nil {
+		if e := recordCompanionObservation(ctx, tx, podcast, v.declaration, v.asset, v.effective, v.source, v.generation); e != nil {
 			return e
 		}
 		if kind == wavPackCorrectionKind {
@@ -408,7 +447,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 		}
 		// An accepted original survives a later source edit; only the still-current
 		// declaration may be advanced. Do not revive stale validators or authority.
-		result, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?,next_at=?,retry_at=0,etag=?,last_modified=? WHERE declaration_id=? AND source_generation=? AND generation=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=companion_declarations.podcast_id AND p.source_generation=?)`, v.asset, time.Now().Add(companionRefreshInterval).Unix(), v.validators.ETag, v.validators.LastModified, v.declaration, v.source, v.generation, v.source)
+		result, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?,next_at=?,retry_at=0,etag=?,last_modified=? WHERE declaration_id=? AND source_generation=? AND generation=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=companion_declarations.podcast_id AND p.source_generation=?)`, v.asset, catalogueDeadline(time.Now().Add(companionRefreshInterval)), v.validators.ETag, v.validators.LastModified, v.declaration, v.source, v.generation, v.source)
 		if e != nil {
 			return e
 		}
@@ -417,7 +456,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 			return e
 		}
 		if len(refs) > 0 {
-			batch := newCompanionBatch(r.catalogue.version)
+			batch := newCompanionBatch()
 			batch.hint = v.hash
 			if oversize {
 				if e = restrictMediaContext(ctx, tx, podcast, "locator-capacity"); e != nil {
@@ -481,9 +520,7 @@ func finishCompanionFile(ctx context.Context, r *archiveRoots, podcast string, f
 }
 
 func recoverCompanionFiles(ctx context.Context, r *archiveRoots) error {
-	if r.catalogue.version < 8 {
-		return nil
-	}
+
 	cursor := ""
 	for {
 		var id string
@@ -506,9 +543,9 @@ func recoverCompanionFiles(ctx context.Context, r *archiveRoots) error {
 	}
 }
 
-func (s *legacyScheduler) retryCompanionFileIntent(ctx context.Context) {
+func (s *archiveScheduler) retryCompanionFileIntent(ctx context.Context) {
 	r := s.app.Roots
-	if r.catalogue.version < 8 || r.catalogue.recoveryRequired() {
+	if r.catalogue.recoveryRequired() {
 		return
 	}
 	var id string
@@ -560,7 +597,7 @@ func verifyCompanionFile(ctx context.Context, r *archiveRoots, v companionFileCl
 			status = "missing"
 		} else if e == nil {
 			defer f.close()
-			if f.links == 1 && f.mode == 0640 && f.size >= 0 && f.size <= maxLargeCompanionBytes {
+			if f.links == 1 && privateRegular(f.file) && f.size >= 0 && f.size <= maxLargeCompanionBytes {
 				if f.size > remaining {
 					return "", 0, errVerificationDeferred
 				}
@@ -579,7 +616,7 @@ func verifyCompanionFile(ctx context.Context, r *archiveRoots, v companionFileCl
 		return "", consumed, ctx.Err()
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_file_observations(asset_id,observed_sha256,status,checked_at) SELECT f.asset_id,?,?,? FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE f.asset_id=? AND f.size=? AND a.sha256=? AND a.podcast_id=? ON CONFLICT(asset_id) DO UPDATE SET observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, dbText(observed), status, time.Now().UTC().Format(time.RFC3339Nano), v.id, v.size, v.hash, v.podcast))
+		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_file_observations(asset_id,observed_sha256,status,checked_at) SELECT f.asset_id,?,?,? FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE f.asset_id=? AND f.size=? AND a.sha256=? AND a.podcast_id=? ON CONFLICT(asset_id) DO UPDATE SET observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, dbText(observed), status, time.Now().UnixMilli(), v.id, v.size, v.hash, v.podcast))
 	})
 	return status, consumed, e
 }
@@ -589,42 +626,46 @@ func verifyCompanionFile(ctx context.Context, r *archiveRoots, v companionFileCl
 // bytes happen to occupy the names. A deletion in progress explicitly records
 // which files have already been removed, so it remains backup-portable.
 func verifyCompanionInventory(ctx context.Context, c *catalogue, inv treeInventory) error {
-	if c.version < 8 {
-		return nil
-	}
-
 	return c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,a.sha256,f.size,coalesce(d.phase,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id LEFT JOIN deletion_files d ON d.podcast_id=a.podcast_id AND d.exact_name='companion-'||a.asset_id||'.asset' ORDER BY a.asset_id`)
+		p, e := readArchivePermissions(ctx, q)
 		if e != nil {
 			return e
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var v companionFileClaim
-			var phase string
-			if e = rows.Scan(&v.podcast, &v.id, &v.hash, &v.size, &phase); e != nil {
-				return e
+		return verifyCompanionInventoryQuery(ctx, q, inv, p)
+	})
+}
+
+func verifyCompanionInventoryQuery(ctx context.Context, q catalogueQuery, inv treeInventory, p archivePermissions) error {
+	rows, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,a.sha256,f.size,coalesce(d.phase,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id LEFT JOIN deletion_files d ON d.podcast_id=a.podcast_id AND d.exact_name='companion-'||a.asset_id||'.asset' ORDER BY a.asset_id`)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v companionFileClaim
+		var phase string
+		if e = rows.Scan(&v.podcast, &v.id, &v.hash, &v.size, &phase); e != nil {
+			return e
+		}
+		path := archivePrivate + "/" + protectedFolder(v.podcast) + "/" + companionFilename(v.id)
+		entry, exists, e := inv.entry(ctx, path)
+		if e != nil {
+			return e
+		}
+		if phase == "removed" || phase == "unlinking" && !exists {
+			if exists {
+				return errCatalogue
 			}
-			p := archivePrivate + "/" + protectedFolder(v.podcast) + "/" + companionFilename(v.id)
-			entry, exists, e := inv.entry(ctx, p)
-			if e != nil {
-				return e
-			}
-			if phase == "removed" || phase == "unlinking" && !exists {
-				if exists {
-					return errCatalogue
-				}
-				continue
-			}
-			if !exists || entry.Kind != "file" || entry.Size != v.size || entry.SHA256 != v.hash || entry.Mode != 0640 || entry.Links != 1 {
-				// A verified in-flight exact repair may still have the original
-				// damaged inode (or an absent final name). Preserve this state
-				// losslessly in backup; never change the expected baseline.
-				if c.version < 9 || !verifyCompanionRepairBackup(ctx, q, inv, v) {
-					return errCatalogue
-				}
+			continue
+		}
+		if !exists || entry.Kind != "file" || entry.Size != v.size || entry.SHA256 != v.hash || entry.Mode != privateFileMode || entry.UID != p.uid || entry.GID != p.gid || entry.Links != 1 {
+			// A verified in-flight exact repair may still have the original
+			// damaged inode (or an absent final name). Preserve this state
+			// losslessly in backup; never change the expected baseline.
+			if !verifyCompanionRepairBackup(ctx, q, inv, v, p) {
+				return errCatalogue
 			}
 		}
-		return rows.Err()
-	})
+	}
+	return rows.Err()
 }

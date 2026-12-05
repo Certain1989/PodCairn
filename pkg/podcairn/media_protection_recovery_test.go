@@ -30,10 +30,10 @@ func protectionRecoveryFixture(t *testing.T, repair bool) (*archiveRoots, Config
 	t.Helper()
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
-	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+	catMust(t, r.createMediaDirectory("Example"))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
@@ -159,7 +159,7 @@ func assertMediaProtectionOutputsHeld(t *testing.T, r *archiveRoots, cred rssTes
 	catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
 		return c.QueryRowContext(ctx, `SELECT episode_id FROM episodes WHERE podcast_id=? AND phase='archived' ORDER BY ordinal LIMIT 1`, testPodcastID).Scan(&archived)
 	}))
-	for _, path := range []string{base + "/feed.xml", base + "/media/" + archived, base + "/cover.jpg"} {
+	for _, path := range []string{base + "/feed.xml", base + "/media/" + archived, base + "/asset/" + strings.Repeat("a", 64)} {
 		code, _, b := g.exchange(t, "GET", path, cred, nil, nil)
 		if code != status || bytes.Contains(b, []byte(protectionSentinel)) {
 			t.Fatal("incomplete context admitted", code)
@@ -371,7 +371,7 @@ func TestMediaProtectionInterruptedBackupRestore(t *testing.T) {
 					rcfg := cfg
 					base := t.TempDir()
 					rcfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
-					rcfg.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+					rcfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), rcfg.MediaPermissionProfile)
 					catMust(t, restoreArchiveMode(ctx, rcfg, backup, false, logical))
 					rest, e := acquireArchiveRoots(ctx, rcfg.ConfigDir, rcfg.MediaDir, false)
 					catMust(t, e)

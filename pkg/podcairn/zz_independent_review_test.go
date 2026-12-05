@@ -168,10 +168,7 @@ func TestIndependentInlineChapterImageCache(t *testing.T) {
 				if !strings.Contains(first, "/asset/"+id) {
 					t.Fatal("positive control missing image", first)
 				}
-				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-					_, e := tx.Exec("UPDATE companion_assets SET body=? WHERE asset_id=?", bytes.Repeat([]byte("x"), len(art)), id)
-					return e
-				}))
+				catMust(t, os.WriteFile(testCompanionPath(t, r, id), bytes.Repeat([]byte("x"), len(art)), 0640))
 				code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/asset/"+id, cred, nil, nil)
 				if code != 404 {
 					t.Fatal("damaged child served", code)
@@ -225,6 +222,15 @@ func TestIndependentShowArtworkRoles(t *testing.T) {
 		_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 		catMust(t, e)
 	}
+	// A real management sidecar is available, but cannot substitute for a
+	// publisher role when the role observation is absent.
+	complete, e := acquireCatalogueCover(ctx, r, client, testPodcastID, newPassBudget(media))
+	catMust(t, e)
+	if !complete {
+		t.Fatal("sidecar acquisition incomplete")
+	}
+	_, e = catalogueCover(ctx, r, testPodcastID)
+	catMust(t, e)
 	var n int
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, "SELECT count(DISTINCT sha256) FROM companion_assets WHERE kind='artwork' AND episode_id IS NULL AND state='retained'").Scan(&n)
@@ -323,9 +329,17 @@ func TestIndependentShowArtworkRoles(t *testing.T) {
 	}
 	// Simulate older unclassified roles and re-observe the identical feed.
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM show_artwork_roles`); return e }))
-	if _, b := readRoles(); b != "" {
-		t.Fatal("legacy role invented")
+	if a, b := readRoles(); a != "" || b != "" {
+		t.Fatal("artwork role invented without publisher evidence", a, b)
 	}
+	if code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/cover.jpg", cred, nil, nil); code != 404 {
+		t.Fatal("obsolete cover resource admitted", code)
+	}
+	grant := issueURLGrant(t, g, testPodcastID, "")
+	if code, _, _ := fetchURLResource(t, g, rssURLPath(grant, testPodcastID, "/cover.jpg"), nil); code != 404 {
+		t.Fatal("obsolete URL-grant cover resource admitted", code)
+	}
+	g.action(t, path, "revoke", grant.id, 303)
 	refresh()
 	if a, b := readRoles(); a != standard || b != itunes {
 		t.Fatal("same snapshot did not recover roles", a, b)
@@ -364,7 +378,7 @@ func TestIndependentShowArtworkRoles(t *testing.T) {
 	// credentials are newly granted and the original asset IDs stay stable.
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	wantA, wantB := strings.TrimPrefix(standard, g.server.URL), strings.TrimPrefix(itunes, g.server.URL)
 	g.server.Close()
@@ -376,7 +390,7 @@ func TestIndependentShowArtworkRoles(t *testing.T) {
 		root := t.TempDir()
 		restCfg := cfg
 		restCfg.ConfigDir = privateTestDir(t, filepath.Join(root, "config"))
-		restCfg.MediaDir = privateTestDir(t, filepath.Join(root, "media"))
+		restCfg.MediaDir = testRestoreMediaDir(t, filepath.Join(root, "media"), restCfg.MediaPermissionProfile)
 		catMust(t, restoreArchiveMode(ctx, restCfg, backup, false, logical))
 		rest, e := acquireArchiveRoots(ctx, restCfg.ConfigDir, restCfg.MediaDir, false)
 		catMust(t, e)

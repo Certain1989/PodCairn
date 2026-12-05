@@ -32,7 +32,7 @@ func loadVerificationTarget(ctx context.Context, c *catalogue, podcast, episode 
 	v := verificationTarget{podcast: podcast, episode: episode}
 	err := c.read(ctx, func(conn *sql.Conn) error {
 		e := conn.QueryRowContext(ctx, `SELECT p.folder_name,coalesce(n.exact_name,''),coalesce(e.final_sha256,''),coalesce(e.hash_origin,''),coalesce(e.final_size,-1),p.generation,
-			(p.held_reason IS NOT NULL OR ((SELECT user_version FROM pragma_user_version)<4 AND (p.metadata_history_unknown!=0 OR p.index_history_unknown!=0)) OR `+mediaProtectionIncompleteSQL+` OR ((SELECT user_version FROM pragma_user_version)<4 AND e.locator_history_unknown!=0) OR e.error_code IS NOT NULL OR n.episode_id IS NULL OR
+			(p.held_reason IS NOT NULL OR `+mediaProtectionIncompleteSQL+` OR e.error_code IS NOT NULL OR n.episode_id IS NULL OR
 			EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') OR EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) OR
 			EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) OR
 			EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))),
@@ -42,13 +42,11 @@ func loadVerificationTarget(ctx context.Context, c *catalogue, podcast, episode 
 		if e != nil {
 			return e
 		}
-		if c.version >= 4 {
-			var pending bool
-			e = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=?1), EXISTS(SELECT 1 FROM protected_promotions WHERE episode_id=?1)`, v.episode).Scan(&v.protected, &pending)
-			v.held = v.held || pending
-			return e
-		}
-		return nil
+
+		var pending bool
+		e = conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=?1), EXISTS(SELECT 1 FROM protected_promotions WHERE episode_id=?1)`, v.episode).Scan(&v.protected, &pending)
+		v.held = v.held || pending
+		return e
 	})
 	return v, err
 }
@@ -75,7 +73,7 @@ func verificationError(err error) string {
 
 // Observe only; never modify or remove a media path. hook is a test seam for
 // changes during a read, not used by the scheduler or management commands.
-func observeVerification(ctx context.Context, root *os.File, v verificationTarget, remaining int64, hook func()) (status string, consumed int64, err error) {
+func observeVerification(ctx context.Context, root *os.File, v verificationTarget, remaining int64, hook func(), permissions archivePermissions) (status string, consumed int64, err error) {
 	if ctx.Err() != nil {
 		return "", 0, ctx.Err()
 	}
@@ -91,7 +89,7 @@ func observeVerification(ctx context.Context, root *os.File, v verificationTarge
 	}
 	defer d.Close()
 	var dirBefore unix.Stat_t
-	if unix.Fstat(int(d.Fd()), &dirBefore) != nil {
+	if unix.Fstat(int(d.Fd()), &dirBefore) != nil || v.protected && (!ownedPrivateDir(root) || !ownedPrivateDir(d)) || !v.protected && (!permissions.directory(root) || !permissions.directory(d)) {
 		return "unreadable", 0, nil
 	}
 	if e = checkFinalNames(ctx, d, v.name, true); e != nil {
@@ -136,8 +134,11 @@ func observeVerification(ctx context.Context, root *os.File, v verificationTarge
 	if unix.Fstat(int(f.Fd()), &before) != nil {
 		return "unreadable", 0, nil
 	}
-	if before.Mode&unix.S_IFMT != unix.S_IFREG || before.Nlink != 1 || before.Uid != uint32(os.Geteuid()) {
+	if before.Mode&unix.S_IFMT != unix.S_IFREG || before.Nlink != 1 || !serviceOwned(before) {
 		return "ambiguous", 0, nil
+	}
+	if before.Mode&07777 != permissions.fileMode(v.protected) || !noExtendedACL(int(f.Fd()), false) {
+		return "unreadable", 0, nil
 	}
 	if before.Size < 0 || before.Size > maxEpisodeBytes {
 		return "unsupported", 0, nil
@@ -246,7 +247,7 @@ func verifyCatalogueEpisodeCursor(ctx context.Context, r *archiveRoots, podcast,
 		return "", n, e
 	}
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=? WHERE episode_id=? AND podcast_id=? AND phase='archived' AND final_sha256=? AND hash_origin=? AND final_size=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.generation=?)`, status, time.Now().UTC().Format(time.RFC3339Nano), episode, podcast, v.hash, v.origin, v.size, v.generation)); err != nil {
+		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status=?,checked_at=? WHERE episode_id=? AND podcast_id=? AND phase='archived' AND final_sha256=? AND hash_origin=? AND final_size=? AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.generation=?)`, status, time.Now().UnixMilli(), episode, podcast, v.hash, v.origin, v.size, v.generation)); err != nil {
 			return err
 		}
 		if scheduled {
@@ -357,59 +358,9 @@ func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string
 	if err = ctx.Err(); err != nil {
 		return report, err
 	}
-	if r.catalogue.version >= 5 {
-		return verifyArchiveMaterial(ctx, r, podcast, episode)
-	}
-	report = verificationReport{Status: "complete"}
-	if episode != "" {
-		if !validRootBinding(episode) {
-			return report, errSettings
-		}
-		status, n, e := verifyCatalogueEpisode(ctx, r, podcast, episode, maxEpisodeBytes)
-		if e != nil {
-			return verificationReport{Status: "incomplete", Bytes: n}, e
-		}
-		report.recordAudio(status)
-		report.Bytes, report.Status = n, status
-		return report, nil
-	}
-	rows, e := verificationRows(ctx, r.catalogue, podcast, "")
-	if e != nil {
-		return report, e
-	}
-	if len(rows) > maxVerificationRows {
-		report.Status = "partial"
-	}
-	for _, row := range rows[:min(len(rows), maxVerificationRows)] {
-		remaining := verificationPassBytes - report.Bytes
-		status, n, e := verifyCatalogueEpisode(ctx, r, row.podcast, row.episode, remaining)
-		// An otherwise empty pass may verify one larger supported object.
-		// Do not split a digest across unstable reads or exceed the per-file
-		// bound. Retain oldest-first order instead of starving large files.
-		if errors.Is(e, errVerificationDeferred) && report.Bytes == 0 {
-			status, n, e = verifyCatalogueEpisode(ctx, r, row.podcast, row.episode, maxEpisodeBytes)
-		}
-		report.Bytes += n
-		if errors.Is(e, errVerificationDeferred) {
-			report.Status = "partial"
-			break
-		}
-		if e != nil {
-			report.Status = "incomplete"
-			return report, e
-		}
-		report.recordAudio(status)
-		if report.Bytes >= verificationPassBytes {
-			if report.Observed < len(rows) {
-				report.Status = "partial"
-			}
-			break
-		}
-	}
-	if report.Status == "complete" && report.AudioOutcomes["verified"] != report.Observed {
-		report.Status = "degraded"
-	}
-	return report, nil
+
+	return verifyArchiveMaterial(ctx, r, podcast, episode)
+
 }
 
 // One bounded native pass, after acquisition and only while the existing
@@ -432,7 +383,7 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 	if e != nil {
 		return e
 	}
-	if started.Valid && now.Before(time.Unix(started.Int64, 0).Add(interval)) {
+	if started.Valid && now.Before(time.UnixMilli(started.Int64).Add(interval)) {
 		return nil
 	}
 	if yield() {
@@ -456,7 +407,7 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 		return nil
 	}
 	companionFirst := len(rows) == 0
-	if len(rows) > 0 && len(companions) > 0 && r.catalogue.version >= 5 {
+	if len(rows) > 0 && len(companions) > 0 {
 		if e = r.catalogue.read(ctx, func(q *sql.Conn) error {
 			return q.QueryRowContext(ctx, `SELECT coalesce((SELECT companion_first FROM companion_verification_schedule WHERE singleton=1),0)`).Scan(&companionFirst)
 		}); e != nil {
@@ -466,10 +417,10 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 	// Compare the previously read state to guard against accidental concurrent
 	// admission even though there is one scheduler under the root writer lock.
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_started=? WHERE singleton=1 AND verification_started IS ? AND verification_cursor=?`, now.Unix(), started, cursor)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_started=? WHERE singleton=1 AND verification_started IS ? AND verification_cursor=?`, catalogueDeadline(now), started, cursor)); e != nil {
 			return e
 		}
-		if r.catalogue.version >= 5 && len(rows) > 0 && len(companions) > 0 {
+		if len(rows) > 0 && len(companions) > 0 {
 			return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verification_schedule VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET companion_first=excluded.companion_first`, !companionFirst))
 		}
 		return nil
@@ -532,7 +483,7 @@ func observeOwnedVerification(ctx context.Context, r *archiveRoots, v verificati
 		}
 		d.Close()
 		v.folder = protectedFolder(v.podcast)
-		return observeVerification(ctx, r.private, v, remaining, nil)
+		return observeVerification(ctx, r.private, v, remaining, nil, r.permissions)
 	}
-	return observeVerification(ctx, r.media, v, remaining, nil)
+	return observeVerification(ctx, r.media, v, remaining, nil, r.permissions)
 }

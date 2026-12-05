@@ -16,7 +16,7 @@ import (
 func TestLargeCompanionBackupRestore(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -27,7 +27,7 @@ func TestLargeCompanionBackupRestore(t *testing.T) {
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feed))
 	audio, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
-	// Exercise the new exact limit, including base64 expansion in logical backup.
+	// Exercise the former exact inline limit through the owned-file lifecycle.
 	line := []byte("Ordinary synthetic transcript text.\n")
 	original := bytes.Repeat(line, int(maxCompanionBytes)/len(line)+1)[:maxCompanionBytes]
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -48,18 +48,17 @@ func TestLargeCompanionBackupRestore(t *testing.T) {
 	if done {
 		t.Fatal("transcript not acquired")
 	}
-	check := func(c *catalogue) {
+	check := func(r *archiveRoots) {
 		t.Helper()
-		var body []byte
-		var hash, state string
-		catMust(t, c.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT body,sha256,state FROM companion_assets WHERE kind='transcript'`).Scan(&body, &hash, &state)
+		var id, hash, state string
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT asset_id,sha256,state FROM companion_assets WHERE kind='transcript' AND storage_kind='file'`).Scan(&id, &hash, &state)
 		}))
-		if state != "retained" || hash != catalogueDigest(original) || !bytes.Equal(body, original) {
+		if state != "retained" || hash != catalogueDigest(original) || !bytes.Equal(testCompanionOriginal(t, r, id), original) {
 			t.Fatal("companion lost or truncated")
 		}
 	}
-	check(r.catalogue)
+	check(r)
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
@@ -68,7 +67,7 @@ func TestLargeCompanionBackupRestore(t *testing.T) {
 		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
 		rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
 		catMust(t, e)
-		check(rest.catalogue)
+		check(rest)
 		catMust(t, rest.Close())
 	}
 }
@@ -83,7 +82,7 @@ func TestCompanionRetentionBeyondRSSWorkingSet(t *testing.T) {
 	body := []byte("Synthetic historical note")
 	latest := []byte("New show notes")
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?) INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,body,sha256) SELECT printf('%064x',n),?,?,'notes',printf('inline:synthetic-%d',n),'text/plain','',0,0,'retained',?,? FROM seq`, maxRSSCompanionRefs, testPodcastID, testEpisodeID, body, catalogueDigest(body))
+		_, e := tx.ExecContext(ctx, `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?) INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) SELECT printf('%064x',n),?,?,'notes',printf('inline:synthetic-%d',n),'text/plain','',0,0,'retained','inline',?,? FROM seq`, maxRSSCompanionRefs, testPodcastID, testEpisodeID, body, catalogueDigest(body))
 		if e != nil {
 			return e
 		}

@@ -221,7 +221,7 @@ func TestRSSURLCredentialLifecycle(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(previousLog) })
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	nativeIngestFixture(t, r, media, 1)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
@@ -416,7 +416,7 @@ func TestRSSURLCredentialLifecycle(t *testing.T) {
 			base := t.TempDir()
 			dest := cfg
 			dest.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
-			dest.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+			dest.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), dest.MediaPermissionProfile)
 			catMust(t, restoreArchiveMode(ctx, dest, backup, false, logicalRestore))
 			rr, e := acquireArchiveRoots(ctx, dest.ConfigDir, dest.MediaDir, false)
 			catMust(t, e)
@@ -451,9 +451,9 @@ func TestRSSURLCredentialLifecycle(t *testing.T) {
 	}
 }
 
-func TestRSSGrantV17UpgradeAndCapacity(t *testing.T) {
+func TestRSSGrantCapacity(t *testing.T) {
 	ctx := context.Background()
-	r, _, _ := syntheticArchiveVersion(t, 17)
+	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	id, e := rssRandom(16)
 	catMust(t, e)
@@ -462,11 +462,11 @@ func TestRSSGrantV17UpgradeAndCapacity(t *testing.T) {
 	salt, e := rssRandom(32)
 	catMust(t, e)
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label) VALUES(?,?,?,?,?,?)`, id, testPodcastID, salt, rssVerifier(salt, secret), time.Now().UTC().Format(time.RFC3339Nano), "Synthetic Basic")
+		_, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,client_label) VALUES(?,?,?,?,?,?)`, id, testPodcastID, salt, rssVerifier(salt, secret), time.Now().UnixMilli(), "Synthetic Basic")
 		return e
 	}))
-	catMust(t, upgradeLockedCatalogue(ctx, r))
-	if r.catalogue.version != 18 {
+
+	if r.catalogue.version != catalogueVersion {
 		t.Fatal("wrong schema")
 	}
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -477,7 +477,7 @@ func TestRSSGrantV17UpgradeAndCapacity(t *testing.T) {
 			return e
 		}
 		if typ != rssBasic || hash != rssVerifier(salt, secret) || pending {
-			t.Fatal("migration altered Basic grant")
+			t.Fatal("Basic grant defaults or verifier changed")
 		}
 		return nil
 	}))
@@ -487,7 +487,7 @@ func TestRSSGrantV17UpgradeAndCapacity(t *testing.T) {
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		for i := 3; i <= 132; i++ {
 			c := rssCredential{rssURL, fmt.Sprintf("%032x", i+1000), secret}
-			if _, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,credential_type) VALUES(?,?,?,?,?,?)`, c.id, fmt.Sprintf("%032x", i), salt, c.verifier(salt), time.Now().UTC().Format(time.RFC3339Nano), c.kind); e != nil {
+			if _, e := tx.Exec(`INSERT INTO rss_grants(grant_id,podcast_id,salt,verifier,created_at,credential_type) VALUES(?,?,?,?,?,?)`, c.id, fmt.Sprintf("%032x", i), salt, c.verifier(salt), time.Now().UnixMilli(), c.kind); e != nil {
 				return e
 			}
 		}

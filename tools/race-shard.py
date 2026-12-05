@@ -45,7 +45,7 @@ COST = {
     "TestDamagedRepairExchangeRestarts": 240,
     "TestMediaProtectionDurableRecovery": 220,
     "TestCompanionFileRepairInterruption": 205,
-    "TestUpgradeUnknownScratchScoped": 205,
+    "TestRestartUnknownScratchScoped": 205,
     "TestMissingRepairRestarts": 200,
     "TestOriginalPublicationVariants": 175,
     "TestAdditionalPublicationVariants": 70,
@@ -62,14 +62,14 @@ COST = {
     "TestUpstreamPreviewInterruption": 135,
     "TestCorruptCodecConfigurationNative": 115,
     "TestRepairRawRemovalUncertainEvidence": 110,
-    "TestCopiedRepairJournalAllowsCatalogueOnlyUpgrade": 105,
+    "TestCopiedRepairJournalRemainsHeldAfterRestart": 105,
     "TestFileBackedCompanionLifecycle": 100,
     "TestRepairCancellationRestartEvidence": 100,
     "TestMissingRepairRefusesChangedEvidence": 95,
     "TestCompanionBlobExactBackupRepair": 90,
     "TestCompanionFileIntentRecovery": 85,
     "TestDeletionInterruptionRecovery": 85,
-    "TestForeignScratchInventoryMigrationAndRecovery": 85,
+    "TestForeignScratchInventoryRestartAndRecovery": 85,
     "TestUnreadableOwnedStageScopedRecovery": 85,
     "TestCopiedReplacementRetainsDamagedOriginal": 80,
     "TestMediaProtectionInterruptedBackupRestore": 80,
@@ -99,11 +99,9 @@ COST = {
     "TestCompactWitnessOmissionRecovery": 60,
     "TestCompanionFileRepairNative": 60,
     "TestMissingRepairPreviewInterruptions": 60,
-    "TestV5CompanionVersionMigrationRestore": 60,
-    "TestAutomaticCatalogueUpgradeBackupRestore": 75,
+    "TestCompanionVersionRestartRestore": 60,
     "TestCapacityLimitedConflictRecovery": 55,
-    "TestAutomaticCatalogueUpgradeStartup": 50,
-    "TestCopiedPreviouslyHeldV3DeletionUpgrade": 50,
+    "TestCopiedPreviouslyHeldDeletionRestart": 50,
     "TestDeletionRestoreJournalHeld": 50,
     "TestNativePassthrough": 50,
     "TestPartialRepairCancelRestartAndCopiedHold": 50,
@@ -125,12 +123,12 @@ COST = {
     "TestRestoreNeverCreatedAcquisition": 40,
     "TestStartupInvalidInitialManagement": 40,
     "TestAlternateAudioFallbackNative": 35,
-    "TestAutomaticCatalogueUpgradeRollbackAndReuse": 35,
     "TestPlayableMP3Native": 35,
     "TestRestoreNativeAcquiredMedia": 35,
-    "TestV4CompanionVerificationMigration": 35,
-    "TestCatalogueV4RollbackAndRetry": 30,
+    "TestCompanionVerificationAfterRestart": 35,
     "TestCatalogueSchemaRegistry": 35,
+    "TestCatalogueSyntheticForwardTransition": 40,
+    "TestCatalogueUnsupportedVersionRefused": 30,
     "TestHeadlessManagementUsesSameState": 25,
     "TestCatalogueRefreshRedactionSurvivesRestart": 40,
     "TestNearCapLegacyPressureAndAdmission": 30,
@@ -139,10 +137,8 @@ COST = {
     "TestProtectedRouteInventory": 10,
     "TestProxyAndCSRF": 10,
     "TestCompactPartialWitnessRecovery": 30,
-    "TestExplicitCatalogueUpgradePreservesV2": 30,
     "TestFailedRepairPreviewsReleaseReservations": 30,
     "TestLargeEncodedCompanionTranscript": 30,
-    "TestLegacyNormalizedRepairOriginalReplacement": 30,
     "TestMediaProtectionGuardRetry": 30,
     "TestNativeSchedulerServicesOverduePollsAndQueuedWork": 70,
     "TestCombinedNativePressure": 55,
@@ -163,7 +159,7 @@ COST = {
     "TestPublicationFolderHoldBeforeLink": 30,
     "TestRSSPlayableArchiveTLSLifecycle": 75,
     "TestRSSURLCredentialLifecycle": 40,
-    "TestRSSGrantV17UpgradeAndCapacity": 12,
+    "TestRSSGrantCapacity": 12,
     "TestRSSURLRotationAdmission": 12,
     "TestRecoveryLegacyHistoryScope": 30,
     "TestRecoveryRetryStateRestart": 30,
@@ -172,7 +168,7 @@ COST = {
     "TestCompanionGIFCompleteFrames": 13,
     "TestRSSObsoleteNoteHistory": 90,
     "TestUpstreamRepairRejectsStaleAndUnavailable": 25,
-    "TestWavPackCorrectionSchemaUpgrade": 25,
+    "TestWavPackCompanionJournalRestart": 25,
     "TestCompanionRetentionBeyondRSSWorkingSet": 20,
     "TestNativePollPassKeepsBudgetAndActualCursor": 40,
     "TestSchedulerKeysetWalkMutationAndWrap": 5,
@@ -199,7 +195,6 @@ COST = {
     "TestRSSUnlinkedStaging": 5,
     "TestRSSAdaptiveLongAdmission": 8,
     "TestRSSSlowTLSStreamDeadlineAndDisconnect": 35,
-    "TestAutomaticCatalogueUpgradeRefusesInsufficientBackupBudget": 15,
     "TestCatalogueEpisodeContinuationAndEligibility": 15,
     "TestCompanionFileNoClobber": 15,
     # Independently measured podcast/staging cases took 191s/149s on a
@@ -213,12 +208,12 @@ COST = {
     "TestPausedAndRetiredNamespaceRecovery": 15,
     "TestPremiumLongBacklog": 15,
     "TestRSSManagementConfirmationScope": 15,
-    "TestRecoveryUpgradeStaleStagingHold": 30,
+    "TestRestartStaleStagingHold": 30,
     "TestScheduledVerificationRestartAndRestore": 15,
     "TestUnresolvedAcquisitionRequiresRestart": 15,
-    "TestUpgradeResolvedApprovedDeletion": 15,
-    "TestUpgradeResolvedEmptyAcquisition": 15,
-    "TestUpgradeResolvedPreparedAcquisition": 15,
+    "TestRestartResolvedApprovedDeletion": 15,
+    "TestRestartResolvedEmptyAcquisition": 15,
+    "TestRestartResolvedPreparedAcquisition": 15,
     "TestCompanionVersionRefresh": 10,
     "TestID3AdverseChapterGraphNative": 10,
     "TestNativeBacklogContinuesPastTransientFailure": 20,
@@ -388,6 +383,9 @@ DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
         "TestCollisionScansBeyondHistoricalDirectoryLimit", "TestRSSCurrentCompanionPages",
         "TestArchiveInventoryBeyondHistoricalLimits", "TestDeletionBeyondHistoricalDirectoryLimit"}
 SEPARATE = {
+    "TestMediaReaderQualification": "requires disposable distinct-UID reader qualification",
+    "TestCatalogueSnapshotMountQualification": "requires disposable mounted snapshot qualification",
+    "TestRestoreRemapIdentityQualification": "requires disposable distinct-UID restore qualification",
     "TestCompanionActualFilesystemRepair": "requires an isolated ext4 or XFS test mount",
     "TestRSSLargeAggregateProofProgress": "opt-in 24 long episode stress",
     "TestRSSLargeEpisodeHistory": "enable large physical-file history stress explicitly",
@@ -397,7 +395,13 @@ SEPARATE = {
 FILESYSTEM = {"TestWriterLockAndRoot", "TestAcquisitionProcessKill", "TestAcquisitionLinkCollisionAtSyscall",
               "TestCompanionFileNoClobber", "TestCompanionFileIntentRecovery", "TestCompanionActualFilesystemRepair",
               "TestCompanionMissingRepairCloneReconciliation", "TestArchiveInventoryBeyondHistoricalLimits",
-              "TestLargeCompanionBackupRestore", "TestDeletionInterruptionRecovery"}
+              "TestLargeCompanionBackupRestore", "TestDeletionInterruptionRecovery",
+              "TestRestoreProfileRemap", "TestRestoreRemapPreparedAlias", "TestRestoreRemapRefusalAndInterruption",
+              "TestRestoreForwardBaseline", "TestCatalogueSnapshotConcurrentWriter",
+              "TestCatalogueSnapshotPublicationRefusals", "TestCatalogueSnapshotEvidence",
+              "TestCatalogueSnapshotRetention", "TestCatalogueSnapshotPruneFaults",
+              "TestCatalogueSnapshotReserveFailure", "TestCatalogueSnapshotOfflineRecovery",
+              "TestCatalogueSnapshotOfflineRecoveryFaults", "TestCatalogueSnapshotOfflineRecoveryCompanionAndIntent"}
 # External decoder coverage is mandatory in source-check; a race worker
 # may lack a test-only tool, but no other unexpected skip is accepted.
 OPTIONAL_MEDIA = re.compile(r"(?:independent (?:ffmpeg|ffprobe|metaflac|iconv|HE-AAC encoder) not installed|optional independent libwavpack decoder not installed)\s*$")
@@ -445,6 +449,63 @@ def check_events(events, expected=None, deep=False, filesystem=False, allow_opti
     print(f"Test results: {len(started)} started; {len(skips)} skipped")
 
 
+def package_results(events, inventory):
+    started, terminal = set(), {}
+    for event in events:
+        package = event.get("Package")
+        require(package in inventory, "unexpected package in ordinary output")
+        if event.get("Test"):
+            require(package in started and package not in terminal, "test outside package execution")
+            continue
+        action = event.get("Action")
+        if action == "start":
+            require(package not in started, "duplicate package start")
+            started.add(package)
+        elif action in ("pass", "fail", "skip"):
+            require(package in started and package not in terminal, "invalid package terminal result")
+            terminal[package] = action
+    require(started == set(inventory) and set(terminal) == started, "incomplete package inventory")
+    # Go coverage can report a successful package with no test files as
+    # pass rather than skip. Only compiled no-test packages may skip.
+    require(all(terminal[p] == "pass" or (not has_tests and terminal[p] == "skip")
+                for p, has_tests in inventory.items()),
+            "unsuccessful package execution")
+
+
+def ordinary_inventory(packages, events):
+    inventory = {p["ImportPath"]: bool(p.get("TestGoFiles") or p.get("XTestGoFiles")) for p in packages}
+    require(inventory and len(inventory) == len(packages) and any(inventory.values()), "invalid ordinary package inventory")
+    package_results(events, inventory)
+    names = {p: set() for p in inventory}
+    for event in events:
+        require(not event.get("Test"), "unexpected execution in test listing")
+        if event.get("Action") != "output":
+            continue
+        name = event.get("Output", "").strip()
+        if TEST_NAME.fullmatch(name):
+            package = event["Package"]
+            require(inventory[package] and name not in names[package], "invalid ordinary test listing")
+            names[package].add(name)
+    require(all(bool(names[p]) == has_tests for p, has_tests in inventory.items()), "empty ordinary test listing")
+    return names
+
+
+def check_ordinary_events(events, inventory):
+    package_results(events, inventory)
+    for package, names in inventory.items():
+        selected = [e for e in events if e["Package"] == package]
+        if names:
+            check_events(selected, expected=names)
+        else:
+            require(not any(e.get("Test") for e in selected), "unexpected test in empty package")
+
+
+def discover_ordinary():
+    packages = list(json_stream(command("go", "list", "-json", "./...")))
+    listing = [json.loads(line) for line in command("go", "test", "-json", "-list", ".", "-count=1", "./...").splitlines()]
+    return ordinary_inventory(packages, listing)
+
+
 def run_package(package, binary, cwd, names, timeout):
     # Go normally executes from the package directory. Preserve that and its
     # JSON protocol, test flags, self-spawned helpers and fuzz seed execution.
@@ -477,6 +538,7 @@ def main():
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--producer-attempt")
     parser.add_argument("--check-events", type=Path)
+    parser.add_argument("--ordinary", action="store_true")
     parser.add_argument("--deep", action="store_true")
     parser.add_argument("--filesystem", action="store_true")
     parser.add_argument("--selector", choices=("deep", "filesystem"))
@@ -485,7 +547,12 @@ def main():
         print("^(" + "|".join(sorted(DEEP if args.selector == "deep" else FILESYSTEM)) + ")$")
         return
     if args.check_events:
-        check_events((json.loads(line) for line in args.check_events.read_text().splitlines()), deep=args.deep, filesystem=args.filesystem)
+        events = [json.loads(line) for line in args.check_events.read_text().splitlines()]
+        if args.ordinary:
+            require(not (args.deep or args.filesystem), "conflicting test accounting modes")
+            check_ordinary_events(events, discover_ordinary())
+        else:
+            check_events(events, deep=args.deep, filesystem=args.filesystem)
         return
     if args.build_bundle:
         build_bundle(args.build_bundle)

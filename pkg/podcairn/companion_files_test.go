@@ -27,7 +27,7 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	config := anchorDir(r.config)
 	config, e := os.Readlink(config)
 	catMust(t, e)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	line := []byte("Ordinary synthetic transcript. Café and other spoken words.\n")
 	original := bytes.Repeat(line, int(maxCompanionBytes)/len(line)+20000)
@@ -70,11 +70,13 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	catalogueCount(t, r.catalogue, "companion_files", 1)
 	catalogueCount(t, r.catalogue, "companion_file_intents", 0)
 	var id, hash string
-	var size, blobSize int64
+	var size int64
+	var storage string
+	var bodyAbsent bool
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT a.asset_id,a.sha256,f.size,length(a.body) FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id`).Scan(&id, &hash, &size, &blobSize)
+		return q.QueryRowContext(ctx, `SELECT a.asset_id,a.sha256,f.size,a.storage_kind,a.body IS NULL FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id`).Scan(&id, &hash, &size, &storage, &bodyAbsent)
 	}))
-	if hash != catalogueDigest(original) || size != int64(len(original)) || blobSize != 0 {
+	if hash != catalogueDigest(original) || size != int64(len(original)) || storage != "file" || !bodyAbsent {
 		t.Fatal("incorrect baseline or BLOB allocation")
 	}
 	name := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), companionFilename(id))
@@ -164,6 +166,18 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	if denied, _, _ := fetchURLResource(t, g, route, nil); denied != 401 {
 		t.Fatal("unauthenticated large transcript", denied)
 	}
+	// Permission changes also invalidate cached disclosure evidence, without
+	// requiring any change to the original bytes.
+	catMust(t, os.Chmod(name, 0640))
+	assertFeed(false)
+	if denied, _, _ := g.exchange(t, "GET", route, cred, nil, nil); denied != 404 {
+		t.Fatal("companion with unsafe permissions served", denied)
+	}
+	if denied, _, _ := fetchURLResource(t, g, urlRoute, nil); denied != 404 {
+		t.Fatal("companion with unsafe permissions served via URL", denied)
+	}
+	catMust(t, os.Chmod(name, privateFileMode))
+	assertFeed(true)
 	// A mutation invalidates both cached feed qualification and direct serving
 	// before a scheduled verification has recorded damage.
 	f, e := os.OpenFile(name, os.O_WRONLY, 0)
@@ -184,7 +198,7 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	if code, _, _ := fetchURLResource(t, g, urlRoute, nil); code != 404 {
 		t.Fatal("damaged asset served via private URL", code)
 	}
-	catMust(t, os.WriteFile(name, original, 0640))
+	catMust(t, os.WriteFile(name, original, privateFileMode))
 	st, _, e = verifyCompanion(ctx, r, testPodcastID, id, verificationPassBytes)
 	catMust(t, e)
 	if st != "verified" {
@@ -238,7 +252,16 @@ func largeCompanionFixture() []byte {
 
 func runCompanionBoundary(t *testing.T, r *archiveRoots, fault acquisitionFault) error {
 	t.Helper()
-	ctx := context.Background()
+	return runCompanionBoundaryBody(t, r, largeCompanionFixture(), fault)
+}
+
+func runCompanionBoundaryBody(t *testing.T, r *archiveRoots, b []byte, fault acquisitionFault) error {
+	t.Helper()
+	return runCompanionBoundaryBodyContext(context.Background(), t, r, b, fault)
+}
+
+func runCompanionBoundaryBodyContext(ctx context.Context, t *testing.T, r *archiveRoots, b []byte, fault acquisitionFault) error {
+	t.Helper()
 	var a companionAsset
 	a.podcast = testPodcastID
 	var p feedControl
@@ -250,8 +273,7 @@ func runCompanionBoundary(t *testing.T, r *archiveRoots, fault acquisitionFault)
 		}
 		return q.QueryRowContext(ctx, `SELECT declaration_id,coalesce(episode_id,''),kind,locator,mime,language,coalesce(parent_id,''),source_generation,generation,coalesce(current_id,'') FROM companion_declarations WHERE podcast_id=? LIMIT 1`, a.podcast).Scan(&a.id, &a.episode, &a.kind, &a.locator, &a.mime, &a.language, &a.parent, &a.source, &a.generation, &a.current)
 	}))
-	b := largeCompanionFixture()
-	return retainLargeCompanion(ctx, r, a, p, a.locator, bytes.NewReader(b), int64(len(b)), nil, FeedValidators{}, fault)
+	return retainCompanionFile(ctx, r, a, p, a.locator, bytes.NewReader(b), int64(len(b)), nil, FeedValidators{}, fault)
 }
 
 func TestCompanionFileKillHelper(t *testing.T) {
@@ -322,10 +344,15 @@ func TestCompanionFileIntentRecovery(t *testing.T) {
 }
 
 func TestCompanionFileNoClobber(t *testing.T) {
+	t.Run("large", func(t *testing.T) { testCompanionFileNoClobber(t, largeCompanionFixture()) })
+	t.Run("small", func(t *testing.T) { testCompanionFileNoClobber(t, []byte("Small synthetic transcript.")) })
+}
+
+func testCompanionFileNoClobber(t *testing.T, original []byte) {
 	ctx := context.Background()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	interrupted := errors.New("synthetic interruption")
-	e := runCompanionBoundary(t, r, func(s string) error {
+	e := runCompanionBoundaryBody(t, r, original, func(s string) error {
 		if s == "companion-prepared" {
 			return interrupted
 		}
@@ -336,10 +363,9 @@ func TestCompanionFileNoClobber(t *testing.T) {
 	}
 	v, e := loadCompanionFileIntent(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
-	original := largeCompanionFixture()
 	path := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), companionFilename(v.asset))
 	// Same bytes alone do not authorize adopting an unknown destination.
-	catMust(t, os.WriteFile(path, original, 0640))
+	catMust(t, os.WriteFile(path, original, privateFileMode))
 	before, e := os.Stat(path)
 	catMust(t, e)
 	if e = finishCompanionFile(ctx, r, testPodcastID, nil); e == nil {
@@ -359,7 +385,7 @@ func TestCompanionFileNoClobber(t *testing.T) {
 	catalogueCount(t, r.catalogue, "companion_files", 1)
 	// A second exact transfer may remove its own scratch only while the
 	// previously owned original is still present and verified.
-	e = runCompanionBoundary(t, r, func(s string) error {
+	e = runCompanionBoundaryBody(t, r, original, func(s string) error {
 		if s == "companion-committed" {
 			return interrupted
 		}
@@ -378,7 +404,7 @@ func TestCompanionFileNoClobber(t *testing.T) {
 		t.Fatal("last copy discarded")
 	}
 	repairBytes(t, filepath.Join(media, archivePrivate, archiveStaging, v.stage), original)
-	catMust(t, os.WriteFile(path, original, 0640))
+	catMust(t, os.WriteFile(path, original, privateFileMode))
 	catMust(t, finishCompanionFile(ctx, r, testPodcastID, nil))
 	catalogueCount(t, r.catalogue, "companion_file_intents", 0)
 }
@@ -567,4 +593,124 @@ func TestLargeCompanionPrivacyWindow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompanionCancellationDuringScratchOwnership(t *testing.T) {
+	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	config, e := os.Readlink(anchorDir(r.config))
+	catMust(t, e)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e = runCompanionBoundaryBodyContext(ctx, t, r, []byte("Small synthetic transcript."), func(step string) error {
+		if step == "companion-created" {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(e, context.Canceled) {
+		t.Fatal(e)
+	}
+	v, e := loadCompanionFileIntent(context.Background(), r.catalogue, testPodcastID)
+	catMust(t, e)
+	f, e := inspectIntentFile(r.staging, v.stage)
+	catMust(t, e)
+	if !f.matches(v.stageID) || f.size != 0 {
+		f.close()
+		t.Fatal("cancelled creation lost ownership or wrote bytes")
+	}
+	f.close()
+	catMust(t, r.Close())
+	rest, e := acquireArchiveRoots(context.Background(), config, media, false)
+	catMust(t, e)
+	defer rest.Close()
+	catMust(t, recoverAcquisitions(context.Background(), rest))
+	catalogueCount(t, rest.catalogue, "companion_file_intents", 0)
+	catalogueCount(t, rest.catalogue, "companion_files", 0)
+	catalogueCount(t, rest.catalogue, "staging_holds", 0)
+}
+
+// A small original should have the same disclosure policy as an inline
+// original, irrespective of how its bytes are retained.
+func TestSmallCompanionFilePresentation(t *testing.T) {
+	for _, tc := range []struct {
+		name, declaration, original, mime, want, absent string
+		denied                                          bool
+	}{
+		{"encoded", `<podcast:transcript url="https://example.invalid/transcript" type="text/plain; charset=iso-8859-1"/>`, "Caf\xe9 and ordinary speech.", "text/plain; charset=utf-8", "Café and ordinary speech.", "", false},
+		{"generic", `<podcast:transcript url="https://example.invalid/transcript" type="application/octet-stream"/>`, "Ordinary synthetic speech.", "text/plain; charset=utf-8", "Ordinary synthetic speech.", "", false},
+		{"html", `<podcast:transcript url="https://example.invalid/transcript" type="text/html"/>`, `<p>Ordinary speech.</p>`, "text/plain; charset=utf-8", "Ordinary speech.", "<p>", false},
+		{"subtitle", `<podcast:transcript url="https://example.invalid/transcript" type="text/vtt"/>`, "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nOrdinary speech.\n", "text/vtt", "Ordinary speech.", "", false},
+		{"json", `<podcast:transcript url="https://example.invalid/transcript" type="application/json"/>`, `{"version":"1.0.0","segments":[{"startTime":0,"endTime":1,"body":"Ordinary speech.","extension":"private unused field"}]}`, "application/json", "Ordinary speech.", "private unused field", false},
+		{"chapters", `<podcast:chapters url="https://example.invalid/chapters" type="application/json+chapters"/>`, `{"version":"1.2.0","chapters":[{"startTime":0,"title":"Introduction","privateExtension":"https://tracking.example/resource"}]}`, "application/json+chapters", "Introduction", "tracking.example", false},
+		{"private", `<podcast:transcript url="https://example.invalid/transcript" type="text/plain"/>`, "Private https://example.invalid/transcript", "", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			r, media := companionPendingFixture(t, tc.declaration)
+			catMust(t, runCompanionBoundaryBody(t, r, []byte(tc.original), nil))
+			var id string
+			catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+				return q.QueryRowContext(ctx, `SELECT asset_id FROM companion_files`).Scan(&id)
+			}))
+			name := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), companionFilename(id))
+			repairBytes(t, name, []byte(tc.original))
+			audio, e := os.ReadFile("testdata/media/plain.mp3")
+			catMust(t, e)
+			client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+				return syntheticResponse(req, audio, "audio/mpeg"), nil
+			})
+			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+			g := newRSSNativeTLS(t, r)
+			g.action(t, "/distribution", "enable", "", 303)
+			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+			g.action(t, path, "enable", "", 303)
+			cred := g.action(t, path, "create", "", 200)
+			route := "/archive/" + testPodcastID + "/asset/" + id
+			code, header, body := g.exchange(t, "GET", route, cred, nil, nil)
+			if tc.denied {
+				if code != 404 {
+					t.Fatal("private original disclosed", code)
+				}
+				return
+			}
+			if code != 200 || header.Get("Content-Type") != tc.mime || !bytes.Contains(body, []byte(tc.want)) || tc.absent != "" && bytes.Contains(body, []byte(tc.absent)) {
+				t.Fatalf("presentation %d %q %q", code, header.Get("Content-Type"), body)
+			}
+			if header.Get("ETag") != `"`+catalogueDigest(body)+`"` {
+				t.Fatal("invalid projection ETag")
+			}
+			code, _, ranged := g.exchange(t, "GET", route, cred, http.Header{"Range": {"bytes=0-3"}}, nil)
+			if code != 206 || !bytes.Equal(ranged, body[:4]) {
+				t.Fatal("projection range", code)
+			}
+			repairBytes(t, name, []byte(tc.original))
+		})
+	}
+}
+
+func testCompanionPath(t *testing.T, r *archiveRoots, id string) string {
+	t.Helper()
+	media, e := os.Readlink(anchorDir(r.media))
+	catMust(t, e)
+	return filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), companionFilename(id))
+}
+
+func testCompanionOriginal(t *testing.T, r *archiveRoots, id string) []byte {
+	t.Helper()
+	b, e := os.ReadFile(testCompanionPath(t, r, id))
+	catMust(t, e)
+	return b
+}
+
+func testFileCompanionContent(ctx context.Context, r *archiveRoots, id string) ([]byte, string, error) {
+	v, e := openCompanionFilePresentation(ctx, r, testPodcastID, id, nil)
+	if e != nil {
+		return nil, "", e
+	}
+	defer v.f.close()
+	d := newRSSDelivery(ctx, r, "https://example.invalid")
+	defer d.stopAndWait()
+	return d.qualifyCompanionFile(ctx, v, nil, "https://example.invalid/archive")
 }

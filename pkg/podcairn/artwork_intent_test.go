@@ -134,7 +134,7 @@ func TestArtworkIntentRecovery(t *testing.T) {
 							}
 							catMust(t, os.Remove(p))
 							s := newScheduler(ctx, &App{Roots: r, Client: client, Heartbeat: NewPollHeartbeat()})
-							s.pollV2()
+							s.pollArchive()
 						}
 					default:
 						repairBytes(t, path, expected)
@@ -184,11 +184,11 @@ func TestArtworkPreparedCollisionAndPausedRecovery(t *testing.T) {
 	catMust(t, editCatalogueMeta(ctx, r, id, func(m *PodcastMeta) bool { return setRetirement(m, true) }))
 	var calls int
 	s := newScheduler(ctx, &App{Roots: r, Client: fixtureHTTP(func(req *http.Request) (*http.Response, error) { calls++; return nil, errors.New("paused upstream") }), Heartbeat: NewPollHeartbeat()})
-	s.pollV2()
+	s.pollArchive()
 	repairBytes(t, alias, []byte("foreign"))
 	catalogueCount(t, r.catalogue, "artwork_intents", 1)
 	catMust(t, os.Remove(alias))
-	s.pollV2()
+	s.pollArchive()
 	catalogueCount(t, r.catalogue, "artwork_intents", 0)
 	catalogueCount(t, r.catalogue, "artwork_evidence", 1)
 	_, data := syntheticArtwork(t)

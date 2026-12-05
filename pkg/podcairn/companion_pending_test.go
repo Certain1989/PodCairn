@@ -97,14 +97,13 @@ func TestPrivateWebPOriginal(t *testing.T) {
 	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
 	var state, id, hash string
-	var body []byte
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT state,asset_id,sha256,body FROM companion_assets WHERE kind='artwork'`).Scan(&state, &id, &hash, &body)
+		return q.QueryRowContext(ctx, `SELECT state,asset_id,sha256 FROM companion_assets WHERE kind='artwork' AND storage_kind='file'`).Scan(&state, &id, &hash)
 	}))
-	if state != "retained" || hash != catalogueDigest(art) || !bytes.Equal(body, art) {
+	if state != "retained" || hash != catalogueDigest(art) || !bytes.Equal(testCompanionOriginal(t, r, id), art) {
 		t.Fatal("original WebP not preserved")
 	}
-	if _, _, e = companionContent(ctx, r, testPodcastID, id, "https://example.invalid/archive"); e == nil {
+	if _, _, e = testFileCompanionContent(ctx, r, id); e == nil {
 		t.Fatal("unqualified original exposed")
 	}
 	if qualifyCoverOriginal(art[:len(art)-1], maxCompanionBytes) == nil {
@@ -122,7 +121,7 @@ func TestRSSObsoleteNoteHistory(t *testing.T) {
 	catMust(t, ingestCatalogueEpisode(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) { return syntheticResponse(req, raw, "audio/mpeg"), nil }), j))
 	body := []byte("Synthetic older note")
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?) INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,body,sha256) SELECT printf('%064x',n),?,?,'notes',printf('inline:synthetic-%d',n),'text/plain','',0,0,'retained',?,? FROM seq`, maxRSSCompanionRefs+1, testPodcastID, j.id, body, catalogueDigest(body))
+		_, e := tx.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?) INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) SELECT printf('%064x',n),?,?,'notes',printf('inline:synthetic-%d',n),'text/plain','',0,0,'retained','inline',?,? FROM seq`, maxRSSCompanionRefs+1, testPodcastID, j.id, body, catalogueDigest(body))
 		return e
 	}))
 	refs, e := loadCompanionRSSRefs(ctx, r.catalogue, testPodcastID)

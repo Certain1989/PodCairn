@@ -199,7 +199,7 @@ func nativeBackupFixture(t *testing.T, reference string) (Config, string) {
 	t.Helper()
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	if reference != "" {
 		if reference == "internal" {
 			reference = filepath.Join(config, "auth-hash")
@@ -223,7 +223,7 @@ func emptyRestoreTargets(t *testing.T, cfg Config) Config {
 	t.Helper()
 	base := t.TempDir()
 	cfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
-	cfg.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+	cfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), cfg.MediaPermissionProfile)
 	return cfg
 }
 func assertEmptyRestoreTargets(t *testing.T, cfg Config) {
@@ -309,7 +309,7 @@ func TestBackupRestoreSpaceAdmission(t *testing.T) {
 func TestNativeRestorePreservesPreparedAliasAndHolds(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	id := seedAcquisition(t, r, media)
 	data := syntheticPrepared(t, r, id)
@@ -390,7 +390,7 @@ func TestInterruptedNativeRestoreKeepsMarker(t *testing.T) {
 func TestRestoreNativeAcquiredMedia(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	raw := nativeIngestFixture(t, r, media, 1)
 	catMust(t, runIngestBoundary(ctx, r, raw, nil))

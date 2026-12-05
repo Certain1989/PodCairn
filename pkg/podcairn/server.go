@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"embed"
 	"errors"
 	"fmt"
@@ -69,7 +70,12 @@ func managementTLSConfig(cfg Config) (*tls.Config, error) {
 		return nil, nil
 	}
 	pair, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
-	if err != nil {
+	if err != nil || len(pair.Certificate) == 0 {
+		return nil, errManagementConfig
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	now := time.Now()
+	if err != nil || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
 		return nil, errManagementConfig
 	}
 	return &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}, nil
@@ -89,7 +95,7 @@ func startupError(phase string, cause error) error {
 	category := "operation failed; state preserved or held"
 	switch {
 	case errors.Is(cause, errUpgradeBackup):
-		category = "catalogue upgrade backup failed; check free space and restricted config/backups/catalogue-v2-to-v3 or catalogue-v3-to-v4; preserve existing backup files"
+		category = "catalogue upgrade backup failed; check free space and the restricted config/backups directory; preserve existing backup files"
 	case errors.Is(cause, errUpgradeHeld):
 		category = "catalogue upgrade blocked by unresolved acquisition/repair/deletion or staging evidence; reconcile with the compatible writer before upgrading"
 	case errors.Is(cause, errUpgradeSchema):
@@ -158,12 +164,14 @@ func run(cfg Config, initIfEmpty bool) error {
 		return startupError("podcast inventory", err)
 	}
 
-	app := &App{Roots: root, DataDir: anchorDir(root.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(cfg.ManagementMode == "oidc"), DownloadWorkers: cfg.DownloadWorkers, Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
+	app := &App{Roots: root, DataDir: anchorDir(root.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(cfg.ManagementMode == "oidc"), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
+	app.backup = newSnapshotScheduler(ctx, root, catalogueSnapshotRoot, true)
 	app.scheduler.verifyInterval = cfg.VerifyInterval
 	var srv *http.Server
 	var listener net.Listener
 	if gate != nil {
+		app.directory = newDirectoryLookup(cfg)
 		app.rss = newRSSDelivery(ctx, root, cfg.PublicOrigin)
 		defer app.rss.stopAndWait()
 		gate.rss = app.rss
@@ -184,6 +192,7 @@ func run(cfg Config, initIfEmpty bool) error {
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); app.scheduler.run(cfg.PollInterval) }()
+	go app.backup.run()
 	failed := make(chan error, 1)
 	if srv != nil {
 		go func() {
@@ -216,6 +225,7 @@ func run(cfg Config, initIfEmpty bool) error {
 		gate.stopAndWait()
 	}
 	<-done
+	<-app.backup.done
 	if proxyDone != nil {
 		<-proxyDone
 	}
@@ -232,7 +242,11 @@ func (app *App) routes() http.Handler {
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
 	mux.HandleFunc("GET /{$}", app.expensivePage(app.catalogueHomePage))
 	mux.HandleFunc("GET /subscriptions/after/{after}", app.expensivePage(app.catalogueHomePage))
+	mux.HandleFunc("POST /theme", app.handleTheme)
 	mux.HandleFunc("GET /add", app.handleAddPage)
+	mux.HandleFunc("POST /add/search", app.handleDirectorySearch)
+	mux.HandleFunc("POST /add/preview", app.handleDirectoryPreview)
+	mux.HandleFunc("POST /add/confirm", app.handleDirectoryConfirm)
 	mux.HandleFunc("GET /labels", app.expensivePage(app.handleLabels))
 	mux.HandleFunc("POST /labels", app.handleLabels)
 	mux.HandleFunc("GET /podcasts/{slug}/labels", app.expensivePage(app.handleLabels))
@@ -242,6 +256,8 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("GET /explorer", app.expensivePage(app.handleArchiveExplorer))
 	mux.HandleFunc("GET /problems", app.expensivePage(app.handleProblemOverview))
 	mux.HandleFunc("GET /storage", app.expensivePage(app.handleStorageOverview))
+	mux.HandleFunc("GET /backup", app.handleSnapshotPolicy)
+	mux.HandleFunc("POST /backup", app.handleSnapshotPolicy)
 	mux.HandleFunc("GET /activity", app.expensivePage(app.handleActivity))
 	mux.HandleFunc("GET /activity/live", app.handleActivityLive)
 	mux.HandleFunc("GET /distribution", app.rssManagement)
@@ -260,10 +276,14 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /podcasts/{slug}/repair/{episode}/{action}", app.handleRepairAction)
 	mux.HandleFunc("POST /jobs/{id}/cancel", app.handleCancelVerify)
 	mux.HandleFunc("GET /healthz", app.handleHealthz)
+	mux.HandleFunc("GET /livez", app.handleLivez)
+	mux.HandleFunc("GET /readyz", app.handleReadyz)
+	mux.HandleFunc("GET /status.json", app.handleOperationalStatus)
 	mux.HandleFunc("POST /podcasts", app.handleAddPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/refresh", app.handleRefreshPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/verify", app.handleVerifyPodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/pause", app.handlePausePodcast)
+	mux.HandleFunc("POST /podcasts/{slug}/resume", app.handleResumePodcast)
 	mux.HandleFunc("POST /podcasts/{slug}/unsubscribe", app.handleUnsubscribe)
 	mux.HandleFunc("POST /podcasts/{slug}/resubscribe", app.handleResubscribe)
 	mux.HandleFunc("POST /podcasts/{slug}/remove-empty", app.handleRemoveEmpty)

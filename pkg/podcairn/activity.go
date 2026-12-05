@@ -32,6 +32,7 @@ type acquisitionActivity struct {
 	recent                           []acquisitionObservation
 	omitted                          int
 	nextTick, lastPass, finishedPass time.Time
+	coordinator                      schedulerObservation
 }
 type activityOperation struct {
 	owner   *acquisitionActivity
@@ -68,7 +69,11 @@ func (op *activityOperation) update(fn func(*acquisitionObservation)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if v, ok := a.active[op]; ok {
+		before := v
 		fn(&v)
+		if v.Bytes != before.Bytes || v.State != before.State || v.Attempt != before.Attempt {
+			a.coordinator.advance(time.Now())
+		}
 		a.active[op] = v
 	}
 }
@@ -249,7 +254,7 @@ func (app *App) activityLive(authority string) activityLive {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Active/queued jobs and the scheduler's bounded completion window.
-	// Never copy legacyJob objects (private locators) or repair reports.
+	// Never copy schedulerJob objects (private locators) or repair reports.
 	// Repair details and job IDs remain scoped to their original session.
 	job := func(id, state string) (activityJob, bool) {
 		info := s.navigation[id]
@@ -338,12 +343,12 @@ func readActivityOverview(ctx context.Context, app *App, after, authority string
 			row.State = "held"
 		}
 		e = s.read(ctx, func(q *sql.Conn) error {
-			cutoff := v.Observed.Add(-verificationFreshness).UTC().Format(time.RFC3339Nano)
-			until := v.Observed.Format(time.RFC3339Nano)
-			if e := q.QueryRowContext(ctx, `SELECT coalesce(sum(bucket='Pending'),0),coalesce(sum(bucket='Held'),0) FROM (SELECT `+integrityBucket(s.c.version)+` AS bucket`+integrityFrom+`)`, cutoff, until, id).Scan(&row.Pending, &row.Held); e != nil {
+			cutoff := catalogueDeadline(v.Observed.Add(-verificationFreshness))
+			until := v.Observed.UnixMilli()
+			if e := q.QueryRowContext(ctx, `SELECT coalesce(sum(bucket='Pending'),0),coalesce(sum(bucket='Held'),0) FROM (SELECT `+integrityBucket()+` AS bucket`+integrityFrom+`)`, cutoff, until, id).Scan(&row.Pending, &row.Held); e != nil {
 				return e
 			}
-			if e := q.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE a.state='pending'),count(*) FILTER(WHERE a.state='pending' AND a.retry_at>?1)+(SELECT count(*) FROM companion_declarations d WHERE d.podcast_id=?2 AND d.current_id IS NOT NULL AND d.retry_at>?1 AND d.source_generation=p.source_generation AND d.generation=p.generation) FROM podcasts p LEFT JOIN companion_assets a ON a.podcast_id=p.podcast_id AND a.source_generation=p.source_generation WHERE p.podcast_id=?2`, v.Observed.Unix(), id).Scan(&row.CompanionPending, &row.CompanionRetry); e != nil {
+			if e := q.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE a.state='pending'),count(*) FILTER(WHERE a.state='pending' AND a.retry_at>?1)+(SELECT count(*) FROM companion_declarations d WHERE d.podcast_id=?2 AND d.current_id IS NOT NULL AND d.retry_at>?1 AND d.source_generation=p.source_generation AND d.generation=p.generation) FROM podcasts p LEFT JOIN companion_assets a ON a.podcast_id=p.podcast_id AND a.source_generation=p.source_generation WHERE p.podcast_id=?2`, v.Observed.UnixMilli(), id).Scan(&row.CompanionPending, &row.CompanionRetry); e != nil {
 				return e
 			}
 			rows, e := q.QueryContext(ctx, `SELECT operation,retry_at,failures FROM upstream_retry WHERE podcast_id=? ORDER BY operation`, id)
@@ -357,7 +362,7 @@ func readActivityOverview(ctx context.Context, app *App, after, authority string
 				if e = rows.Scan(&r.Operation, &at, &r.Failures); e != nil {
 					return e
 				}
-				r.At = time.Unix(at, 0).UTC()
+				r.At = time.UnixMilli(at).UTC()
 				row.Retries = append(row.Retries, r)
 			}
 			return rows.Err()
@@ -377,7 +382,7 @@ func readActivityOverview(ctx context.Context, app *App, after, authority string
 	return v, nil
 }
 func (app *App) handleActivity(w http.ResponseWriter, r *http.Request) {
-	if app.Roots == nil || app.Roots.catalogue.version < 8 {
+	if app.Roots == nil {
 		http.NotFound(w, r)
 		return
 	}

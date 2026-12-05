@@ -1,9 +1,14 @@
+# Development
 
+This guide applies to the selected source revision, not necessarily a published
+release. Use a clean checkout and disposable synthetic archives. The development
+baseline uses schema 21 and does not convert earlier archives.
 
 ## Prerequisites
 
 - **Go 1.27.4** (the pinned development and CI toolchain)
-- **[Task](https://taskfile.dev)** — task runner (`go install github.com/go-task/task/v3/cmd/task@latest`)
+- **[Task](https://taskfile.dev)** — optional task runner; the Go commands below also work directly.
+- Native Linux amd64 or arm64 with Docker/Buildx for the complete service image and confined decoder. See [decoder build and qualification](tools/decoder/README.md).
 
 ## Common Tasks
 
@@ -18,10 +23,18 @@ task check
 
 ### Build and Run
 
-For synthetic development, create the two empty bind mounts once with
-`task docker:init`, then run `task docker:run` as a non-root host user.
-Initialization refuses occupied roots. This starts headless; for protected
-web management, follow the configuration instructions in docs/operator-guide.md.
+For synthetic development, run `task docker:init` once as a non-root host user
+from a clean checkout on qualified local storage. The helper creates missing
+`./temp/config` and `./temp/media` directories with mode 0700 for the default
+private profile and initializes them headlessly using the host user's numeric
+UID/GID. Existing directories are not chmodded or chowned; both roots must
+already satisfy the application's ownership, permissions and empty-root checks.
+If initialization refuses an existing root, preserve its contents and diagnose
+the refusal rather than automatically changing its permissions. Run
+`task docker:run` against the successfully initialized roots. Alternatively,
+follow the [fresh-archive Docker instructions](README.md#quick-start) for manual
+provisioning. Headless operation opens no web listener; use the
+[operator guide](docs/operator-guide.md) for protected management.
 
 
 ## Build & Development Commands
@@ -29,15 +42,15 @@ web management, follow the configuration instructions in docs/operator-guide.md.
 Uses [Task](https://taskfile.dev) as the build system:
 
 ```bash
-task check          # Run fmt + lint + test (full validation)
+task check          # Format source, lint and run ordinary Go tests (not full CI)
 task test           # Run all tests (no cache)
 task test:verbose   # Run tests with verbose output
 task lint           # go vet + gofmt check
 task fmt            # Format code
 task build          # Build binary
 task docker:build   # Build Docker image
-task docker:init    # Initialize empty development mounts once
-task docker:run     # Run the initialized archive
+task docker:init    # Provision missing private roots and initialize once
+task docker:run     # Run pre-provisioned compatible development mounts
 task clean          # Remove the binary; retain archive data
 ```
 
@@ -49,7 +62,7 @@ go test -run TestFunctionName ./pkg/podcairn/
 
 ### Code Standards
 
-- Run `task fmt` before committing — `gofmt` + `goimports`
+- Run `task fmt` before committing — `gofmt -s`
 - Run `task lint` to check for issues
 - Follow the patterns in `conventions/go.md` (logging, error handling)
 - Tests and linting must always pass, always fix issues that occur.
@@ -76,7 +89,14 @@ Ensure that the branch is up-to-date with `main` then open a Pull Request and in
 ## Build and publication safety
 
 Validation uses Go directly (formatting, vet, regression and race tests, and
-static builds for Linux amd64 and arm64). Container smoke tests run locally
+static builds for Linux amd64 and arm64). Required CI additionally covers
+actual browser tests on synthetic state, real ext4/XFS, independent format
+fixtures, confined decoder/native source evidence, and exact image qualification.
+The deep archive-scale job runs on integrated main and applicable full dispatches,
+not ordinary PRs. Local checks and a compile-only browser check do not replace
+these gates. Documentation-only PR changes also use the existing Validate
+workflow; old-head evidence does not establish exact new-head qualification.
+Container smoke tests run locally
 on the matching runner architecture with a read-only root filesystem and two
 temporary synthetic bind mounts, without network access outside the
 container. These builds do not log in to or publish to a package registry.
@@ -96,9 +116,10 @@ report generation alone does not mean the image has no vulnerabilities.
 
 ## Isolated dependency qualification
 
-The synthetic probes under `tools/dependency-probe` run in a separate Go
-module on native Linux amd64 and arm64. They qualify the same driver and password-hashing dependencies used by the
-application. The separate module pins the resolved versions and authenticated checksums.
+The synthetic probes under `tools/dependency-probe` run with the application
+module graph on native Linux amd64 and arm64. They exercise the same embedded
+SQLite and password-hashing dependencies used by the application, using the
+application's locked versions and authenticated checksums.
 All database paths and credentials in these tests are disposable fixtures.
 
 ## Candidate image artifacts

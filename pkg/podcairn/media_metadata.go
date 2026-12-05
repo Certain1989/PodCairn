@@ -16,13 +16,12 @@ import (
 // Passthrough cannot remove metadata. Admit only explicitly inspected text and
 // pictures, and fail closed when strict metadata policy would require rewriting.
 type passthroughMetadata struct {
-	ctx          context.Context
-	meta         *PodcastMeta
-	bytes        int64
-	pixels       int64
-	pictures     int
-	chapters     map[int]chapterComment
-	flacChannels int
+	ctx      context.Context
+	meta     *PodcastMeta
+	bytes    int64
+	pixels   int64
+	pictures int
+	chapters map[int]chapterComment
 }
 
 func (p *passthroughMetadata) budget(n int) error {
@@ -41,7 +40,7 @@ func (p *passthroughMetadata) text(s string) bool {
 	}
 	return utf8.ValidString(s) && p.meta.metadataClassified && p.meta.descriptiveMetadata && publicTextContext(p.ctx, p.meta, s, "") == s
 }
-func (p *passthroughMetadata) comment(key, value string) error {
+func (p *passthroughMetadata) comment(key, value string, flacChannels int) error {
 	if len(key) > 64 || !p.text(key) {
 		return errMediaMetadata
 	}
@@ -53,11 +52,11 @@ func (p *passthroughMetadata) comment(key, value string) error {
 	case "WAVEFORMATEXTENSIBLE_CHANNEL_MASK":
 		// FLAC's standardized WAVE speaker layout is technical metadata, not
 		// arbitrary descriptive text. Require a known, channel-consistent mask.
-		if p.flacChannels == 0 || !strings.HasPrefix(value, "0x") || len(value) < 3 || len(value) > 10 || strings.Trim(value[2:], "0123456789abcdefABCDEF") != "" {
+		if flacChannels == 0 || !strings.HasPrefix(value, "0x") || len(value) < 3 || len(value) > 10 || strings.Trim(value[2:], "0123456789abcdefABCDEF") != "" {
 			return errMediaMetadata
 		}
 		mask, e := strconv.ParseUint(value[2:], 16, 32)
-		if e != nil || mask & ^uint64(0x3ffff) != 0 || bits.OnesCount64(mask) != p.flacChannels {
+		if e != nil || mask & ^uint64(0x3ffff) != 0 || bits.OnesCount64(mask) != flacChannels {
 			return errMediaMetadata
 		}
 	case "METADATA_BLOCK_PICTURE":
@@ -88,7 +87,8 @@ func (p *passthroughMetadata) comment(key, value string) error {
 
 // Parse a bounded Vorbis-comment block, used by FLAC, Vorbis and Opus. No
 // uninspected suffix is returned to the caller (each container defines it).
-func (p *passthroughMetadata) comments(data []byte) ([]byte, error) {
+// Pass the validated channel count for this FLAC stream, or zero for other codecs.
+func (p *passthroughMetadata) comments(data []byte, flacChannels int) ([]byte, error) {
 	if e := p.budget(len(data)); e != nil {
 		return nil, e
 	}
@@ -129,7 +129,7 @@ func (p *passthroughMetadata) comments(data []byte) ([]byte, error) {
 		if p.meta.retentionOnly && !strings.HasPrefix(strings.ToUpper(k), "CHAPTER") {
 			continue
 		}
-		if e := p.comment(k, v); e != nil {
+		if e := p.comment(k, v, flacChannels); e != nil {
 			return nil, e
 		}
 	}

@@ -20,7 +20,7 @@ func browserDocumentApp(t *testing.T) *App {
 	seedCatalogue(t, roots.catalogue)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2, coverSlots: make(chan struct{}, 2)}
+	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	return app
 }
@@ -55,6 +55,16 @@ func TestManagementBrowserDocuments(t *testing.T) {
 		if !strings.Contains(w, `href="/static/favicon.svg"`) || !strings.Contains(w, "<style>") || !strings.Contains(w, ".add-panels") || !strings.Contains(w, ".archive-grid") || strings.Contains(w, `rel="stylesheet"`) {
 			t.Fatal("document lacks shared embedded styles")
 		}
+	}
+	for _, doc := range []string{home.Body.String(), add.Body.String()} {
+		for _, required := range []string{`<details class="header-tools" id="management-tools">`, `<summary>Tools &amp; preferences</summary>`, `method="POST" action="/opml/export"`, `aria-describedby="opml-export-warning"`, `Contains private subscription URLs`, `href="/backup"`, `href="#main-content"`} {
+			if !strings.Contains(doc, required) {
+				t.Fatalf("management navigation missing %s", required)
+			}
+		}
+	}
+	if !strings.Contains(home.Body.String(), `class="container app-main workspace"`) || !strings.Contains(add.Body.String(), `class="container app-main reading"`) {
+		t.Fatal("document measure does not match page purpose")
 	}
 	if home.Header().Get("Referrer-Policy") != "same-origin" || add.Header().Get("Referrer-Policy") != "same-origin" || add.Code != 200 || len(add.Result().Cookies()) != 0 || !strings.Contains(add.Body.String(), `<textarea class="feed-url"`) {
 		t.Fatal("add page policy/session/layout")

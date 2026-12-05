@@ -101,7 +101,7 @@ func TestSplitRefreshRedactionSurvivesRestart(t *testing.T) {
 func TestCatalogueRefreshRedactionSurvivesRestart(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	const token = "synthetic-artwork-private-value"
 	const oldArt = "https://artwork.invalid/old.jpg"

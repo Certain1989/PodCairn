@@ -1,28 +1,22 @@
 package podcairn
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
-	"os/signal"
-	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
-// Backup names are part of the existing recovery convention. A version
-// outside the supported upgrade range must not name or create a backup.
-func catalogueUpgradeBackupName(from int) (string, error) {
-	if !supportedCatalogueVersion(from) || from >= catalogueVersion {
+// Backup names are part of the existing recovery convention. Only an
+// explicitly selected adjacent transition may name or create a backup.
+func catalogueUpgradeBackupName(from, target int) (string, error) {
+	if !supportedCatalogueVersion(from) || target <= from || target-from != 1 {
 		return "", errUpgradeSchema
 	}
-	return fmt.Sprintf("catalogue-v%d-to-v%d", from, from+1), nil
+	return fmt.Sprintf("catalogue-v%d-to-v%d", from, target), nil
 }
 
 var (
@@ -30,22 +24,6 @@ var (
 	errUpgradeHeld   = errors.New("catalogue upgrade blocked by unresolved transaction or staging evidence")
 	errUpgradeSchema = errors.New("catalogue schema upgrade failed")
 )
-
-// The offline command is retained for compatibility. Normal startup uses the
-// same backed-up migration while holding both existing writer locks.
-func UpgradeCatalogue(cfg Config) error {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	return upgradeCatalogue(ctx, cfg, true)
-}
-func upgradeCatalogue(ctx context.Context, cfg Config, requireMount bool) error {
-	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, requireMount)
-	if e != nil {
-		return e
-	}
-	defer r.Close()
-	return upgradeLockedCatalogue(ctx, r)
-}
 
 // A known, visible backup location bounds retained copies to one per schema
 // step. Never overwrite or silently adopt an interrupted or unrelated backup.
@@ -88,8 +66,12 @@ func upgradeDBDigest(ctx context.Context, f *os.File, size int64) ([32]byte, err
 // checked file identity, full integrity check and absence of a DELETE journal
 // make a stopped-writer copy consistent. Open the copy independently read-only,
 // check its exact binding/schema/integrity and compare its bytes before SQL.
-func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
+func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error {
 	c := r.catalogue
+	name, e := catalogueUpgradeBackupName(c.version, target)
+	if e != nil {
+		return e
+	}
 	if c.checkFile() != nil || pathExistsAt(r.config, catalogueName+"-journal") || c.fullIntegrity(ctx) != nil || pathExistsAt(r.config, catalogueName+"-journal") {
 		return errUpgradeBackup
 	}
@@ -107,10 +89,6 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 		return e
 	}
 	defer backups.Close()
-	name, e := catalogueUpgradeBackupName(c.version)
-	if e != nil {
-		return e
-	}
 	d, e := upgradeBackupDir(backups, name)
 	if e != nil {
 		return e
@@ -157,472 +135,46 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots) error {
 	return nil
 }
 
+// The fresh supported baseline has no predecessor. Before a future release
+// admits a known predecessor, register its exact source schema and invoke the
+// backed-up transition below under both writer locks, before runtime access.
 func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
-	if !supportedCatalogueVersion(r.catalogue.version) {
-		return errCatalogue
-	}
-	// Backup and integrity checks are whole-catalogue operations, not
-	// individually timed network acquisitions. Honor the caller cancellation.
-	for r.catalogue.version < catalogueVersion {
-		from := r.catalogue.version
-		migration := catalogueMigrations[from+1]
-		if migration == "" {
-			return errUpgradeSchema
-		}
-		if e := upgradeCatalogueStep(ctx, r, migration); e != nil {
-			return e
-		}
-		slog.Info("catalogue schema upgraded", "from", from, "to", from+1)
+	if ctx.Err() != nil || r.catalogue == nil || r.catalogue.version != catalogueVersion {
+		return errUpgradeSchema
 	}
 	return nil
 }
 
-type upgradeJournalRestrictions struct{ index *sql.DB }
-
-func (r upgradeJournalRestrictions) close() {
-	if r.index != nil {
-		_ = r.index.Close()
+// commitCatalogueTransition is used only while both writer roots are held,
+// before the catalogue is exposed to normal runtime users. Each registered
+// transition supplies its preservation proof and exact destination validator.
+// A future schema is not admitted simply because this mechanism can test it.
+func commitCatalogueTransition(ctx context.Context, r *archiveRoots, target int, preflight func() error, change func(*sql.Tx) error, validate func(context.Context, catalogueQuery) error) error {
+	c := r.catalogue
+	if c == nil || c.readOnly || c.recoveryRequired() || target <= c.version || target-c.version != 1 || change == nil || validate == nil {
+		return errUpgradeSchema
 	}
-}
-
-// Read stable journal keys in bounded pages, release the catalogue reader
-// before checking physical evidence or opening another catalogue query.
-func upgradeKeys(ctx context.Context, c *catalogue, query string, fn func(string) error) error {
-	after := ""
-	for {
-		var keys []string
-		e := c.read(ctx, func(q *sql.Conn) error {
-			rows, e := q.QueryContext(ctx, query, after)
-			if e != nil {
-				return e
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var key string
-				if e = rows.Scan(&key); e != nil {
-					return e
-				}
-				keys = append(keys, key)
-			}
-			return rows.Err()
-		})
-		if e != nil {
+	if preflight != nil {
+		if e := preflight(); e != nil {
 			return e
 		}
-		if len(keys) == 0 {
-			return nil
-		}
-		for _, key := range keys {
-			if e = ctx.Err(); e != nil {
-				return e
-			}
-			if e = fn(key); e != nil {
-				return e
-			}
-		}
-		after = keys[len(keys)-1]
 	}
-}
-
-// Catalogue-only migration never grants physical authority. Keep all old
-// journal rows and record proposed restrictions in an independent scratch
-// index until the transaction proves byte-equivalent logical preservation.
-func upgradeJournalAllowance(ctx context.Context, r *archiveRoots, restricted *upgradeJournalRestrictions) (bool, error) {
-	db, e := newScratchIndex(ctx, `CREATE TABLE allowed(name TEXT PRIMARY KEY) WITHOUT ROWID; CREATE TABLE unknown(name TEXT PRIMARY KEY) WITHOUT ROWID; CREATE TABLE ih(id TEXT PRIMARY KEY,episode TEXT NOT NULL,kind TEXT NOT NULL,phase TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE dh(id TEXT PRIMARY KEY,generation INTEGER NOT NULL,phase TEXT NOT NULL) WITHOUT ROWID;`)
-	if e != nil {
-		return false, e
-	}
-	restricted.index = db
-	var before, after unix.Stat_t
-	if unix.Fstat(int(r.staging.Fd()), &before) != nil {
-		return false, nil
-	}
-	e = upgradeKeys(ctx, r.catalogue, `SELECT txn_id FROM intents WHERE txn_id>? ORDER BY txn_id LIMIT 256`, func(id string) error {
-		v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
-		if e != nil {
-			return e
-		}
-		if v.stage != v.id+".mp3" || !validRootBinding(v.id) {
-			return errUpgradeHeld
-		}
-		if v.stageID.inode != "" {
-			if _, e = db.ExecContext(ctx, `INSERT INTO allowed VALUES(?)`, v.stage); e != nil {
-				return e
-			}
-		}
-		if v.rawID.inode != "" {
-			if _, e = db.ExecContext(ctx, `INSERT INTO allowed VALUES(?)`, v.id+".raw"); e != nil {
-				return e
-			}
-		}
-		if v.hold == "restored-identity-unverified" {
-			return nil
-		}
-		if !replayableJournalHold(v.kind, v.hold) {
-			return errUpgradeHeld
-		}
-		var proved bool
-		switch v.kind {
-		case "acquire":
-			proved = proveUpgradeAcquisition(ctx, r, v)
-		case "repair":
-			proved = proveUpgradeRepair(ctx, r, v.id)
-		default:
-			return errUpgradeHeld
-		}
-		if !proved && v.hold == "" {
-			_, e = db.ExecContext(ctx, `INSERT INTO ih VALUES(?,?,?,?)`, v.id, v.episode, v.kind, v.phase)
-			return e
-		}
-		return nil
-	})
-	if errors.Is(e, errUpgradeHeld) {
-		return false, nil
-	}
-	if e != nil {
-		return false, e
-	}
-	if r.catalogue.version >= 3 {
-		e = upgradeKeys(ctx, r.catalogue, `SELECT podcast_id FROM deletion_intents WHERE podcast_id>? ORDER BY podcast_id LIMIT 256`, func(id string) error {
-			p, e := loadDeletionPlan(ctx, r.catalogue, id)
-			if e != nil {
-				return e
-			}
-			defer p.close()
-			if p.held == "restored-identity-unverified" {
-				return nil
-			}
-			if p.held != "" && p.held != "identity-or-namespace-unverified" {
-				return errUpgradeHeld
-			}
-			if proveDeletionTopology(ctx, r, p, true) != nil && p.held == "" {
-				_, e = db.ExecContext(ctx, `INSERT INTO dh VALUES(?,?,?)`, p.id, p.generation, p.phase)
-				return e
-			}
-			return nil
-		})
-		if errors.Is(e, errUpgradeHeld) {
-			return false, nil
-		}
-		if e != nil {
-			return false, e
-		}
-	}
-	d, e := openChildDir(r.private, archiveStaging)
-	if e != nil {
-		return false, nil
-	}
-	defer d.Close()
-	if unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
-		return false, nil
-	}
-	snap, e := snapshotDirectory(ctx, d)
-	if e != nil {
-		return false, e
-	}
-	defer snap.close()
-	e = snap.each(ctx, func(entry directoryRecord) error {
-		name := inventoryName(entry.Name())
-		var allowed bool
-		e := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM allowed WHERE name=?)`, name).Scan(&allowed)
-		if e != nil {
-			return e
-		}
-		if !allowed || !entry.Type().IsRegular() {
-			_, e = db.ExecContext(ctx, `INSERT INTO unknown VALUES(?) ON CONFLICT DO NOTHING`, name)
-			return e
-		}
-		return nil
-	})
-	if e != nil {
-		return false, e
-	}
-	if !snap.stable(d) || !snap.stable(r.staging) || unix.Fstat(int(d.Fd()), &after) != nil || !statStable(before, after) {
-		return false, nil
-	}
-	recovery, e := openChildDir(r.private, archiveRecovery)
-	if e != nil {
-		return false, nil
-	}
-	defer recovery.Close()
-	return unix.Fstat(int(r.recovery.Fd()), &before) == nil && unix.Fstat(int(recovery.Fd()), &after) == nil && statStable(before, after) && ctx.Err() == nil, nil
-}
-func (r upgradeJournalRestrictions) apply(ctx context.Context, tx *sql.Tx) error {
-	if r.index == nil {
-		return nil
-	}
-	rows, e := r.index.QueryContext(ctx, `SELECT name FROM unknown ORDER BY name`)
-	if e != nil {
+	if e := verifyUpgradeBackup(ctx, r, target); e != nil {
 		return e
 	}
-	for rows.Next() {
-		var name string
-		if e = rows.Scan(&name); e != nil {
-			rows.Close()
-			return e
-		}
-		if _, e = tx.ExecContext(ctx, `INSERT INTO staging_holds VALUES(?,'unknown-scratch') ON CONFLICT DO NOTHING`, name); e != nil {
-			rows.Close()
+	if preflight != nil {
+		if e := preflight(); e != nil {
 			return e
 		}
 	}
-	e = rows.Err()
-	rows.Close()
-	if e != nil {
-		return e
-	}
-	rows, e = r.index.QueryContext(ctx, `SELECT id,episode,kind,phase FROM ih ORDER BY id`)
-	if e != nil {
-		return e
-	}
-	for rows.Next() {
-		var id, episode, kind, phase string
-		if e = rows.Scan(&id, &episode, &kind, &phase); e != nil {
-			rows.Close()
-			return e
-		}
-		if e = exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET held_reason='reconciliation-incomplete' WHERE txn_id=? AND kind=? AND phase=? AND held_reason IS NULL`, id, kind, phase)); e != nil {
-			rows.Close()
-			return e
-		}
-		if kind == "acquire" {
-			if e = exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN phase='archived' THEN phase ELSE 'held' END,error_code=coalesce(error_code,'reconciliation-incomplete') WHERE episode_id=?`, episode)); e != nil {
-				rows.Close()
-				return e
-			}
-		}
-	}
-	e = rows.Err()
-	rows.Close()
-	if e != nil {
-		return e
-	}
-	rows, e = r.index.QueryContext(ctx, `SELECT id,generation,phase FROM dh ORDER BY id`)
-	if e != nil {
-		return e
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, phase string
-		var generation uint64
-		if e = rows.Scan(&id, &generation, &phase); e != nil {
-			return e
-		}
-		if e = exactlyOne(tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='identity-or-namespace-unverified' WHERE podcast_id=? AND generation=? AND phase=? AND held_reason IS NULL`, id, generation, phase)); e != nil {
-			return e
-		}
-	}
-	return rows.Err()
-}
-
-func proveUpgradeAcquisition(ctx context.Context, r *archiveRoots, v acquisitionIntent) bool {
-	if v.phase == "acquiring" && proveEmptyAcquisition(ctx, r, v) {
-		return true
-	}
-	if v.phase != "acquiring" && v.phase != "prepared" && v.phase != "published_cleanup" {
-		return false
-	}
-	if checkFolderName(ctx, r.media, v.folder) != nil {
-		return false
-	}
-	d, e := openChildDir(r.media, v.folder)
-	if e != nil {
-		return false
-	}
-	defer d.Close()
-	var before, after unix.Stat_t
-	if unix.Fstat(int(d.Fd()), &before) != nil {
-		return false
-	}
-	s, e := inspectIntentFile(r.staging, v.stage)
-	defer s.close()
-	if e != nil {
-		return false
-	}
-	raw, e := inspectIntentFile(r.staging, v.id+".raw")
-	defer raw.close()
-	if e != nil {
-		return false
-	}
-	var f *intentFile
-	if v.final != "" {
-		f, e = inspectIntentFile(d, v.final)
-		defer f.close()
-		if e != nil || checkFinalNames(ctx, d, v.final, f != nil) != nil {
-			return false
-		}
-	}
-	if v.phase == "acquiring" {
-		if f != nil || s != nil && (!s.matches(v.stageID) || s.links != 1 || s.mode != 0600 && s.mode != 0640 || s.size > maxEpisodeBytes) || raw != nil && (!raw.matches(v.rawID) || raw.links != 1 || raw.mode != 0600 || raw.size > maxEpisodeBytes+1) {
-			return false
-		}
-	} else {
-		if raw != nil || v.rawID.inode != "" || v.final == "" || v.phase == "published_cleanup" && f == nil {
-			return false
-		}
-		links := uint64(1)
-		if s != nil && f != nil {
-			links = 2
-		}
-		if s != nil && !validRepairFile(ctx, s, v.stageID, v.hash, v.size, links) || f != nil && !validRepairFile(ctx, f, v.stageID, v.hash, v.size, links) {
-			return false
-		}
-	}
-	current, e := openChildDir(r.media, v.folder)
-	if e != nil {
-		return false
-	}
-	defer current.Close()
-	return ctx.Err() == nil && checkFolderName(ctx, r.media, v.folder) == nil && unix.Fstat(int(current.Fd()), &after) == nil && statStable(before, after)
-}
-
-func proveUpgradeRepair(ctx context.Context, r *archiveRoots, id string) bool {
-	v, e := loadRepair(ctx, r.catalogue, id)
-	if e != nil || !validRepairAuthority(v.authority) || !validRepairMode(v.mode) || v.stage != id+".mp3" {
-		return false
-	}
-	if v.phase == "repair_preview" && !v.rawRemoval {
-		if v.approved != "" || v.fingerprint != "" {
-			return false
-		}
-		raw, e := inspectRepairScratch(ctx, r, id+".raw", v.rawID, true)
-		if e != nil || v.hash != "" && raw.hash != "" {
-			return false
-		}
-		s, e := inspectRepairScratch(ctx, r, v.stage, v.stageID, false)
-		return e == nil && s.size <= v.reserved && (v.hash == "" && v.token == "" && v.expires == "" || validRepairCandidate(v) && v.token != "" && s.hash == v.hash && s.size == v.size && s.mode == 0640)
-	}
-	if v.phase == "repair_cancel_cleanup" || v.phase == "repair_preview" && v.rawRemoval {
-		var stage, raw repairScratchProof
-		e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT coalesce(cancel_stage_sha256,''),coalesce(cancel_stage_size,0),coalesce(cancel_stage_mode,0),coalesce(cancel_stage_stamp,''),coalesce(cancel_raw_sha256,''),coalesce(cancel_raw_size,0),coalesce(cancel_raw_stamp,'') FROM intents WHERE txn_id=?`, id).Scan(&stage.hash, &stage.size, &stage.mode, &stage.stamp, &raw.hash, &raw.size, &raw.stamp)
-		})
-		if e != nil || v.approved != "" || v.fingerprint != "" {
-			return false
-		}
-		raw.mode = 0600
-		_, e = checkRepairScratch(ctx, r, repairScratch{v.stage, v.stageID, stage, false})
-		if e != nil {
-			return false
-		}
-		_, e = checkRepairScratch(ctx, r, repairScratch{id + ".raw", v.rawID, raw, true})
-		return e == nil
-	}
-	if !repairRawAbsent(r, v) || !validRepairCandidate(v) || v.approved != v.hash || v.fingerprint != v.token || v.token == "" {
-		return false
-	}
-	d, _, e := repairTargetDir(ctx, r, v.folder, v.parent)
-	if e != nil {
-		return false
-	}
-	defer d.Close()
-	state, stage, final, e := inspectRepairTopology(ctx, r, d, v)
-	defer stage.close()
-	defer final.close()
-	if e != nil {
-		return false
-	}
-	switch v.phase {
-	case "repair_approved":
-		return state == "pre" || state == "post"
-	case "repair_exchanged":
-		return repairDamaged(v.mode) && state == "post"
-	case "published_cleanup":
-		return state == "post" || state == "cleaned"
-	default:
-		return false
-	}
-}
-
-// The SQL argument is an internal seam for testing transaction rollback; the
-// only production caller uses the embedded, exact v2-to-v3 migration.
-func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string) error {
-	from := r.catalogue.version
-	if from < 2 || from >= catalogueVersion || r.catalogue.readOnly {
-		return errCatalogue
-	}
-	// Preserve every journal row through the verified backup and schema
-	// transaction. Preflight again after the backup; exclusive root writer
-	// locks exclude another application writer throughout this operation.
-	var restricted upgradeJournalRestrictions
-	defer func() { restricted.close() }()
-	check := func() error {
-		restricted.close()
-		restricted = upgradeJournalRestrictions{}
-		// v5 adds only observations; existing v4 journals retain their exact
-		// authority and topology for ordinary recovery after migration.
-		if from >= 4 {
-			return nil
-		}
-		allowed, e := upgradeJournalAllowance(ctx, r, &restricted)
-		if e != nil {
+	check := func(ctx context.Context, q catalogueQuery) error {
+		var actual int
+		if q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual) != nil || actual != target {
 			return errUpgradeSchema
 		}
-		if !allowed {
-			return errUpgradeHeld
-		}
-		return nil
+		return validate(ctx, q)
 	}
-	if e := check(); e != nil {
-		return e
-	}
-	if e := verifyUpgradeBackup(ctx, r); e != nil {
-		return e
-	}
-	if e := check(); e != nil {
-		return e
-	}
-	// v10 and v13 rebuild companion tables and v14 adds an index; reserve the additional database growth
-	// separately from the normal transaction rollback-journal reservation.
-	if from == 9 || from == 12 || from == 13 {
-		st, e := r.catalogue.file.Stat()
-		if e != nil || st.Size() < 0 {
-			return errUpgradeBackup
-		}
-		need, e := checkedArchiveBytes(st.Size(), st.Size(), 64<<20)
-		if e != nil {
-			return errUpgradeBackup
-		}
-		release, e := reserveSharedDisk(r.config, need)
-		if e != nil {
-			return e
-		}
-		defer release()
-	}
-	e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		before := sha256.New()
-		n, e := exportLogicalRows(ctx, tx, before, catalogueLogicalTables(from), from)
-		if e != nil {
-			return e
-		}
-		if _, e := tx.ExecContext(ctx, migration); e != nil {
-			return e
-		}
-		var v int
-		if e := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); e != nil || v != from+1 {
-			return errUpgradeSchema
-		}
-		after := sha256.New()
-		m, e := exportLogicalRows(ctx, tx, after, catalogueLogicalTables(from), from)
-		if e != nil || n != m || !bytes.Equal(before.Sum(nil), after.Sum(nil)) {
-			return errUpgradeSchema
-		}
-		if from == 17 {
-			var bad bool
-			if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rss_grants WHERE credential_type!='basic' OR restore_pending!=0)`).Scan(&bad); e != nil || bad {
-				return errUpgradeSchema
-			}
-		}
-		// First prove preservation of every old row above. Then restrict only
-		// previously unheld journals whose current physical proof failed.
-		// Their original phase, identities, digest and approval are untouched.
-		// Only after proving old rows were preserved, reconcile bounded
-		// namespace reservations; no physical operation is authorized.
-		if e = restricted.apply(ctx, tx); e != nil {
-			return e
-		}
-		return validateCatalogueQuery(ctx, tx, r.id, false, true)
-	})
+	e := c.writeValidated(ctx, change, check)
 	if e != nil {
 		if errors.Is(e, errCatalogueUncertain) {
 			return errCatalogueUncertain
@@ -632,24 +184,10 @@ func upgradeCatalogueStep(ctx context.Context, r *archiveRoots, migration string
 		}
 		return errUpgradeSchema
 	}
-	r.catalogue.version = from + 1
-	if r.config.Sync() != nil || r.catalogue.fullIntegrity(ctx) != nil {
+	c.version = target
+	if r.config.Sync() != nil || c.read(ctx, func(q *sql.Conn) error { return check(ctx, q) }) != nil {
+		c.poison()
 		return errCatalogueUncertain
 	}
 	return nil
-}
-
-func upgradeScratchEmpty(r *archiveRoots) bool {
-	for _, name := range []string{archiveStaging, archiveRecovery} {
-		d, e := openChildDir(r.private, name)
-		if e != nil {
-			return false
-		}
-		var before, after unix.Stat_t
-		ok := unix.Fstat(int(d.Fd()), &before) == nil && emptyDir(d) && unix.Fstat(int(d.Fd()), &after) == nil && statStable(before, after)
-		if d.Close() != nil || !ok {
-			return false
-		}
-	}
-	return true
 }

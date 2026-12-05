@@ -35,6 +35,17 @@ func rssScaleArchive(t *testing.T, episodes, representations int) (*archiveRoots
 	for i := 1; i <= episodes; i++ {
 		catMust(t, os.WriteFile(filepath.Join(media, "Example", fmt.Sprintf("synthetic-%d.mp3", i)), raw, 0640))
 	}
+	if representations > 0 {
+		d, e := protectedDirectory(ctx, r, testPodcastID, true)
+		catMust(t, e)
+		for i := 1; i <= episodes; i++ {
+			for n := 1; n <= representations; n++ {
+				body := []byte(fmt.Sprintf("Synthetic transcript representation number %d.\n", n))
+				catMust(t, os.WriteFile(filepath.Join(anchorDir(d), companionFilename(fmt.Sprintf("%064x", i*1000+n))), body, privateFileMode))
+			}
+		}
+		catMust(t, d.Close())
+	}
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		if _, e := tx.Exec(`DELETE FROM episodes`); e != nil {
 			return e
@@ -46,7 +57,7 @@ func rssScaleArchive(t *testing.T, episodes, representations int) (*archiveRoots
 			id := fmt.Sprintf("%032x", i)
 			name := fmt.Sprintf("synthetic-%d.mp3", i)
 			guid := strconv.Itoa(i)
-			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,tag_status,raw_sha256,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,'Synthetic episode','Synthetic episode','2026-01-01T00:00:00Z','archived',?,'mp3','passthrough',?,?,?,'acquired_final','verified')`, id, testPodcastID, guid, i, hash, len(raw), hash); e != nil {
+			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,tag_status,raw_sha256,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,1767225600000,'guid',?,'Synthetic episode','Synthetic episode',1767225600000,'archived',?,'mp3','passthrough',?,?,?,'acquired_final','verified')`, id, testPodcastID, guid, i, hash, len(raw), hash); e != nil {
 				return e
 			}
 			if _, e := tx.Exec(`INSERT INTO path_claims VALUES(?,?,?,?,?,'owned')`, testPodcastID, name, foldName(name), claimStem(name), id); e != nil {
@@ -71,13 +82,19 @@ func rssScaleArchive(t *testing.T, episodes, representations int) (*archiveRoots
 				return e
 			}
 		}
-		if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,body,sha256,effective) SELECT printf('%064x',e.ordinal*1000+r.n),e.podcast_id,e.episode_id,'transcript',r.locator,'text/plain','en',0,0,'retained',r.body,r.sha,r.locator FROM episodes e CROSS JOIN rss_scale_representations r WHERE e.podcast_id=?`, testPodcastID); e != nil {
+		if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,sha256,effective) SELECT printf('%064x',e.ordinal*1000+r.n),e.podcast_id,e.episode_id,'transcript',r.locator,'text/plain','en',0,0,'retained','file',r.sha,r.locator FROM episodes e CROSS JOIN rss_scale_representations r WHERE e.podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(`INSERT INTO companion_declarations(declaration_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,current_id) SELECT asset_id,podcast_id,episode_id,kind,locator,mime,language,0,0,asset_id FROM companion_assets WHERE podcast_id=?`, testPodcastID); e != nil {
+		if _, e := tx.Exec(`INSERT INTO companion_files(asset_id,size) SELECT a.asset_id,length(r.body) FROM companion_assets a JOIN rss_scale_representations r ON r.locator=a.locator WHERE a.podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(`INSERT INTO companion_versions SELECT declaration_id,current_id,source_generation,locator,generation,generation FROM companion_declarations WHERE podcast_id=?`, testPodcastID); e != nil {
+		if _, e := tx.Exec(`INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,current_id) SELECT 'b'||substr(asset_id,2),asset_id,podcast_id,episode_id,kind,locator,mime,language,0,0,asset_id FROM companion_assets WHERE podcast_id=?`, testPodcastID); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,current_id,podcast_id,role_scope,mime,language FROM companion_declarations WHERE podcast_id=?`, testPodcastID); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`INSERT INTO companion_versions SELECT declaration_id,current_id,podcast_id,source_generation,locator,generation,generation FROM companion_declarations WHERE podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
 		_, e := tx.Exec(`DROP TABLE rss_scale_representations`)
@@ -193,13 +210,13 @@ func TestRSSCurrentCompanionPages(t *testing.T) {
 	if episodes == 1150 && n <= maxRSSOutputBytes {
 		t.Fatal("stress did not exceed former output ceiling")
 	}
-	// A previously cached positive proof cannot hide a changed inline BLOB.
+	// A previously cached positive proof cannot hide changed original bytes.
 	// This is synthetic fault injection, not a supported write to an archive.
 	damaged := fmt.Sprintf("%064x", episodes*1000+representations)
-	catMust(t, r.catalogue.write(context.Background(), func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE companion_assets SET body=? WHERE asset_id=?`, []byte("Synthetic changed bytes"), damaged)
-		return e
-	}))
+	pathName := filepath.Join(anchorDir(r.private), protectedFolder(testPodcastID), companionFilename(damaged))
+	old, e := os.ReadFile(pathName)
+	catMust(t, e)
+	catMust(t, os.WriteFile(pathName, bytes.Repeat([]byte("x"), len(old)), privateFileMode))
 	readRSSScaleFeed(t, g, cred, episodes, representations, damaged)
 	g.action(t, path, "revoke", cred.user, 303)
 	code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)

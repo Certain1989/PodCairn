@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import subprocess
 
 import builder_pins
 
@@ -24,7 +25,42 @@ def unique(items):
     return result
 
 
-def validate(report, target, image_id, kind):
+def linked_inventory(info):
+    require(info.get("Path") == MAIN_MODULE and info.get("Main", {}).get("Path") == MAIN_MODULE,
+            "unexpected Go main module")
+    version = info["Main"].get("Version")
+    require(version == "(devel)", "unqualified Go main version representation")
+    require(not info["Main"].get("Replace"), "unqualified Go module replacement")
+    toolchain = info.get("GoVersion", "")
+    require(re.fullmatch(r"go[0-9]+\.[0-9]+\.[0-9]+", toolchain), "unqualified Go toolchain representation")
+    deps = info.get("Deps")
+    require(type(deps) is list and deps, "missing linked dependency inventory")
+    pairs = [(MAIN_MODULE, ""), ("stdlib", "v" + toolchain[2:])]
+    for dep in deps:
+        name, version = dep.get("Path"), dep.get("Version")
+        require(isinstance(name, str) and name and isinstance(version, str) and version.startswith("v")
+                and not dep.get("Replace"), "unqualified Go dependency representation")
+        pairs.append((name, version))
+    return unique(pairs)
+
+
+def check_runtime_sbom(sbom, expected):
+    components = sbom.get("components")
+    require(sbom.get("bomFormat") == "CycloneDX" and type(components) is list and components,
+            "missing runtime SBOM components")
+    modules = []
+    for component in components:
+        if component.get("purl", "").startswith("pkg:golang/"):
+            name = component.get("name")
+            version = component.get("version")
+            # Trivy serializes the local main module without a version.
+            if name == MAIN_MODULE and version is None:
+                version = ""
+            modules.append((name, version))
+    require(unique(modules) == expected, "runtime SBOM linked module inventory mismatch")
+
+
+def validate(report, target, image_id, kind, expected_runtime=None, sbom=None):
     require(kind in ("runtime", "builder") and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id),
             "invalid scan identity")
     require(report.get("SchemaVersion") == 2 and report.get("ArtifactType") == "container_image"
@@ -33,8 +69,10 @@ def validate(report, target, image_id, kind):
             "Trivy report does not identify expected image")
     results = report.get("Results")
     require(type(results) is list and results, "missing Trivy results")
-    expected = ({"modernc.org/sqlite", "golang.org/x/crypto"} if kind == "runtime" else
-                set(builder_pins.expected()))
+    if kind == "runtime":
+        require(expected_runtime and sbom is not None, "missing exact linked module or SBOM evidence")
+        check_runtime_sbom(sbom, expected_runtime)
+    expected = set(expected_runtime if kind == "runtime" else builder_pins.expected())
     found = False
     for result in results:
         name, cls, typ = (result.get(key) for key in ("Target", "Class", "Type"))
@@ -59,7 +97,15 @@ def validate(report, target, image_id, kind):
         require(not vulnerabilities, "Trivy vulnerability findings require review")
         if ((kind == "runtime" and cls == "lang-pkgs" and typ == "gobinary" and name.lstrip("/") == "podcairn")
                 or (kind == "builder" and cls == "os-pkgs" and typ == "alpine")):
-            if expected <= {p["Name"] for p in packages}:
+            if kind == "runtime":
+                require(not found, "duplicate runtime scan target")
+                actual = unique((p["Name"], p.get("Version", "")) for p in packages)
+                # Some scanner representations omit the versionless main module
+                # from vulnerability inventories; it is required in the SBOM.
+                require(actual == expected_runtime or actual == {k: v for k, v in expected_runtime.items() if k != MAIN_MODULE},
+                        "runtime scan linked module inventory mismatch")
+                found = True
+            elif expected <= {p["Name"] for p in packages}:
                 if kind == "builder":
                     # Confirm the scanner sees the exact locked package versions,
                     # not a clean report about different package bytes.
@@ -71,14 +117,24 @@ def validate(report, target, image_id, kind):
     print("Trivy exact image and expected component inventory verified; no reported vulnerabilities")
 
 
-def main(path, target, image_id, kind):
+def read_json(path):
     path = Path(path)
-    require(0 < path.stat().st_size <= LIMIT, "Trivy report size invalid")
-    validate(json.loads(path.read_bytes(), object_pairs_hook=unique), target, image_id, kind)
+    require(0 < path.stat().st_size <= LIMIT, "Trivy evidence size invalid")
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def main(path, target, image_id, kind, binary=None, sbom_path=None):
+    inventory = sbom = None
+    if kind == "runtime":
+        require(binary and sbom_path, "missing linked executable and SBOM")
+        info = subprocess.check_output(["go", "version", "-m", "-json", binary], timeout=30)
+        inventory = linked_inventory(json.loads(info, object_pairs_hook=unique))
+        sbom = read_json(sbom_path)
+    validate(read_json(path), target, image_id, kind, inventory, sbom)
 
 
 if __name__ == "__main__":
     try:
         main(*sys.argv[1:])
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
         raise SystemExit(f"Trivy report qualification failed: {e}") from None

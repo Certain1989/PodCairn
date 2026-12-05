@@ -171,6 +171,11 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 	})}}
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()}
 	s := newScheduler(ctx, app)
+	// All seeded feeds already have accepted snapshots and eligible media.
+	for _, id := range ids {
+		s.mediaReady[id] = true
+	}
+	s.mediaDue = true
 	app.scheduler = s
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); s.runNative(10*time.Millisecond, 10*time.Millisecond) }()
@@ -178,6 +183,9 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 		cancel()
 		select {
 		case <-stopped:
+			if app.activity.schedulerStatus(time.Now(), nil).State != "stopped" {
+				t.Error("coordinator stop not observed")
+			}
 		case <-time.After(10 * time.Second):
 			t.Fatal("scheduler did not stop")
 		}
@@ -209,14 +217,38 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 		return ""
 	}
 	seen := map[string]bool{waitFeed(0): true}
+	// Actual blocked transport, observed at current and simulated future
+	// times: no test sleep of the production stall threshold is necessary.
+	if app.activity.schedulerStatus(time.Now(), nil).State != "busy" || app.activity.schedulerStatus(time.Now().Add(2*schedulerBusyWindow), nil).State != "stalled" {
+		t.Fatal("blocked coordinator progress not distinguished")
+	}
 	// The startup deletion pass was deliberately busy. Only continuation
 	// scheduling can finish it after the first feed is released.
 	unlock()
 	unlock = nil
-	jobs := make([]legacyJob, len(ids))
-	for i, id := range ids {
-		jobs[i] = legacyJob{kind: "verify", slug: id}
+	// Seed one archive-wide and three episode-specific verification jobs per
+	// subscription. All refer to actual accepted episodes. Under race
+	// instrumentation a locally busy poll can yield more than one queue
+	// turn; keep enough distinct work to maintain the sustained fixture.
+	var jobs []schedulerJob
+	for _, id := range ids {
+		jobs = append(jobs, schedulerJob{kind: "verify", slug: id})
 	}
+	catMust(t, r.catalogue.read(context.WithValue(ctx, catalogueQueuedContext{}, true), func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, `SELECT podcast_id,episode_id FROM episodes WHERE phase='pending' ORDER BY podcast_id,ordinal`)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, episode string
+			if e = rows.Scan(&id, &episode); e != nil {
+				return e
+			}
+			jobs = append(jobs, schedulerJob{kind: "verify", slug: id, episode: episode})
+		}
+		return rows.Err()
+	}))
 	jobIDs, e := s.enqueue(jobs)
 	catMust(t, e)
 	for i := range 5 {
@@ -231,18 +263,40 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 			t.Fatal("poll pass restarted instead of preserving cursor")
 		}
 		seen[path] = true
-		if state := s.jobStatus(jobIDs[i]); state != "complete" {
-			t.Fatalf("queued verification starved: %s", state)
+		// A job for the active media archive may be deferred, but another
+		// queued job must have completed on each released coordinator turn.
+		complete := 0
+		for _, jobID := range jobIDs {
+			if s.jobStatus(jobID) == "complete" {
+				complete++
+			}
+		}
+		if complete < i+1 {
+			t.Fatalf("queued verification starved: %d completed after %d turns", complete, i+1)
 		}
 		if !s.hasQueued() {
 			t.Fatal("sustained queue fixture exhausted")
 		}
-		catalogueCount(t, r.catalogue, "deletion_intents", 0)
-		n, e := nativeTestArchived(ctx, r)
-		catMust(t, e)
-		if n < i+1 {
-			t.Fatalf("media continuation starved: %d episodes after %d turns", n, i+1)
+		// Unlike the old serial path, the next feed request may start before
+		// publication completes. Require publication while that request is
+		// still gated, without allowing it to consume another coordinator turn.
+		deadline := time.Now().Add(turnWatchdog)
+		for {
+			n, err := nativeTestArchived(context.WithValue(ctx, catalogueQueuedContext{}, true), r)
+			s.mu.Lock()
+			// Only the next gated feed should remain active; publication
+			// alone precedes the final intent cleanup and worker completion.
+			joined := len(s.active) == 1
+			s.mu.Unlock()
+			if err == nil && n >= i+1 && joined {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("media continuation starved: %d episodes after %d turns (%v)", n, i+1, err)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
+		catalogueCount(t, r.catalogue, "deletion_intents", 0)
 	}
 }
 
@@ -263,15 +317,15 @@ func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 	catMust(t, editCatalogueMeta(ctx, r, ids[0], func(m *PodcastMeta) bool { m.Paused = true; return true }))
 	fetched = nil
 	s := newScheduler(ctx, &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()})
-	p := s.startPollV2()
+	p := s.startPoll()
 	budget := p.budget
 	// The paused entry has a bounded local reconciliation turn, but may
 	// consume neither an upstream request nor the active-feed budget.
-	if done := s.stepPollV2(p); done || len(fetched) != 0 || p.budget != budget || budget.attempts != 0 || s.nativePollAfter != ids[0] {
+	if done := s.stepPoll(p); done || len(fetched) != 0 || p.budget != budget || budget.attempts != 0 || s.nativePollAfter != ids[0] {
 		t.Fatal("paused entry consumed the feed budget or skipped its cursor")
 	}
 	for i := 1; i <= 25; i++ {
-		done := s.stepPollV2(p)
+		done := s.stepPoll(p)
 		if len(fetched) != i || p.budget != budget || budget.attempts != i || done != (i == 25) {
 			t.Fatal("poll slice lost budget, work limit or cursor")
 		}
@@ -281,8 +335,8 @@ func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 	}
 	m, e := loadCatalogueMeta(ctx, r.catalogue, ids[26])
 	catMust(t, e)
-	next := s.startPollV2()
-	s.stepPollV2(next)
+	next := s.startPoll()
+	s.stepPoll(next)
 	if len(fetched) != 26 || fetched[25] != m.FeedURL {
 		t.Fatal("next poll did not resume at first unvisited entry")
 	}
@@ -315,13 +369,13 @@ func TestPausedAndRetiredNamespaceRecovery(t *testing.T) {
 			s := newScheduler(ctx, &App{Roots: r, Client: client, Heartbeat: NewPollHeartbeat()})
 			alias := filepath.Join(media, "EXAMPLE")
 			catMust(t, os.Mkdir(alias, 0750))
-			s.pollV2()
+			s.pollArchive()
 			code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
 			if code != 401 {
 				t.Fatalf("ambiguous namespace admitted: %d", code)
 			}
 			catMust(t, os.Remove(alias))
-			s.pollV2()
+			s.pollArchive()
 			g.feed(t, testPodcastID, cred, 1)
 			m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
 			catMust(t, e)

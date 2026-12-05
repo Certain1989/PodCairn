@@ -58,11 +58,10 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	current := func(locator string) (string, []byte) {
 		t.Helper()
 		var id string
-		var b []byte
 		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT a.asset_id,a.body FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.locator=?`, locator).Scan(&id, &b)
+			return q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.locator=? AND a.storage_kind='file'`, locator).Scan(&id)
 		}))
-		return id, b
+		return id, testCompanionOriginal(t, r, id)
 	}
 	refresh := func(title, declaration string) {
 		t.Helper()
@@ -81,13 +80,53 @@ func TestCompanionVersionRefresh(t *testing.T) {
 		}))
 	}
 	locator := "https://example.invalid/transcript.txt"
+	declaration := func() (string, string) {
+		t.Helper()
+		var id, key string
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT declaration_id,recognition_key FROM companion_declarations WHERE locator=?`, locator).Scan(&id, &key)
+		}))
+		return id, key
+	}
+	declarationID, key := declaration()
+	if declarationID == key || key != companionRecognitionKey(testPodcastID, j.id, "transcript", locator, "text/plain", "en", "") {
+		t.Fatal("recognition and declaration identities not separated")
+	}
+	// Recognition-key collision with an inconsistent publisher tuple must not
+	// mutate or silently adopt the existing declaration.
+	if e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		return recordExternalDeclaration(ctx, tx, key, companionAsset{podcast: testPodcastID, episode: j.id, kind: "transcript", locator: "https://example.invalid/other.txt", mime: "text/plain", language: "en"}, "collision")
+	}); e == nil {
+		t.Fatal("inconsistent recognition tuple accepted")
+	}
 	acquire()
 	first, firstBody := current(locator)
+	if first == declarationID || first == key {
+		t.Fatal("retained version reused declaration identity")
+	}
 	if !bytes.Equal(firstBody, content) {
 		t.Fatal("first body")
 	}
+	// Neither a membership without an observation nor an observation from
+	// a future generation is valid in a checked catalogue transaction.
+	for _, statement := range []string{
+		`DELETE FROM companion_versions WHERE declaration_id=?`,
+		`UPDATE companion_versions SET last_generation=last_generation+100 WHERE declaration_id=?`,
+		`UPDATE companion_versions SET source_generation=source_generation+100 WHERE declaration_id=?`,
+	} {
+		if e := r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.Exec(statement, declarationID)
+			return e
+		}); e == nil {
+			t.Fatalf("checked catalogue accepted %s", statement)
+		}
+	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
 	// An unchanged episode in a fresh feed is not immediately re-fetched.
 	refresh("Episode", decl)
+	if id, observedKey := declaration(); id != declarationID || observedKey != key {
+		t.Fatal("unchanged publisher tuple changed identity")
+	}
 	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
 	if !done || requests != 1 {
@@ -101,17 +140,16 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	refresh("Episode updated", decl)
 	acquire()
 	second, b := current(locator)
-	if first == second || !bytes.Equal(b, content) {
+	if first == second || second == declarationID || second == key || !bytes.Equal(b, content) {
 		t.Fatal("correction not retained")
 	}
 	catalogueCount(t, r.catalogue, "companion_assets", 2)
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		var b []byte
 		var h string
-		if e := q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=?`, first).Scan(&b, &h); e != nil {
+		if e := q.QueryRowContext(ctx, `SELECT sha256 FROM companion_assets WHERE asset_id=? AND storage_kind='file'`, first).Scan(&h); e != nil {
 			return e
 		}
-		if !bytes.Equal(b, firstBody) || h != catalogueDigest(firstBody) {
+		if !bytes.Equal(testCompanionOriginal(t, r, first), firstBody) || h != catalogueDigest(firstBody) {
 			t.Fatal("old baseline changed")
 		}
 		return nil
@@ -204,10 +242,7 @@ func TestCompanionVersionRefresh(t *testing.T) {
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 	// The old baseline remains usable even if a newer version is damaged.
-	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE companion_assets SET body=? WHERE asset_id=?`, []byte("damaged"), second)
-		return e
-	}))
+	catMust(t, os.WriteFile(testCompanionPath(t, r, second), []byte("damaged"), privateFileMode))
 	st, _, e := verifyCompanion(ctx, r, testPodcastID, second, maxCompanionBytes)
 	catMust(t, e)
 	if st != "mismatch" {
@@ -244,15 +279,15 @@ func TestCompanionRefreshUnsolicited304(t *testing.T) {
 	catalogueCount(t, r.catalogue, "companion_versions", 0)
 }
 
-func TestV5CompanionVersionMigrationRestore(t *testing.T) {
+func TestCompanionVersionRestartRestore(t *testing.T) {
 	ctx := context.Background()
-	r, config, media := syntheticArchiveVersion(t, 5)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	r, config, media := syntheticArchive(t)
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
-	xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Example</title><item><title>Episode</title><guid>migration-episode</guid><pubDate>Tue, 06 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/></item></channel></rss>`
+	xml := `<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Example</title><item><title>Episode</title><guid>restart-episode</guid><pubDate>Tue, 06 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/></item></channel></rss>`
 	f, e := ParseFeed([]byte(xml))
 	catMust(t, e)
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), f))
@@ -269,20 +304,23 @@ func TestV5CompanionVersionMigrationRestore(t *testing.T) {
 	})
 	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
-	var oldID string
+	var oldID, declarationID, recognitionKey string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT asset_id FROM companion_assets`).Scan(&oldID)
+		return q.QueryRowContext(ctx, `SELECT current_id,declaration_id,recognition_key FROM companion_declarations`).Scan(&oldID, &declarationID, &recognitionKey)
 	}))
 	catMust(t, r.Close())
-	before, e := os.ReadFile(filepath.Join(config, catalogueName))
-	catMust(t, e)
+
 	r, e = acquireArchiveRoots(ctx, config, media, false)
 	catMust(t, e)
 	defer r.Close()
-	catMust(t, upgradeLockedCatalogue(ctx, r))
-	assertUpgradeBytes(t, filepath.Join(config, "backups", catalogueUpgradeBackupV6, catalogueName), before)
+
 	catalogueCount(t, r.catalogue, "companion_versions", 1)
 	body = []byte("New synthetic transcript")
+	wantValidator = `"current"`
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.Exec(`UPDATE companion_declarations SET next_at=0,retry_at=0`)
+		return e
+	}))
 	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
 	catalogueCount(t, r.catalogue, "companion_assets", 2)
@@ -293,6 +331,7 @@ func TestV5CompanionVersionMigrationRestore(t *testing.T) {
 	catMust(t, e)
 	defer r.Close()
 	catMust(t, rotateCatalogueSource(ctx, r.catalogue, testPodcastID, "https://example.invalid/new-feed"))
+	wantValidator = ""
 	done, e := acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
 	if !done {
@@ -303,30 +342,31 @@ func TestV5CompanionVersionMigrationRestore(t *testing.T) {
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, feedScope{requested: "https://example.invalid/new-feed", effective: "https://example.invalid/new-feed", source: int64(m.SourceGeneration), generation: int64(m.Generation)}, f))
 	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
-	check := func(c *catalogue) {
+	check := func(r *archiveRoots) {
+		c := r.catalogue
 		t.Helper()
 		catalogueCount(t, c, "companion_assets", 2)
 		catalogueCount(t, c, "companion_versions", 3)
 		catMust(t, c.read(ctx, func(q *sql.Conn) error {
-			var b []byte
 			var h string
-			if e := q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=?`, oldID).Scan(&b, &h); e != nil {
+			if e := q.QueryRowContext(ctx, `SELECT sha256 FROM companion_assets WHERE asset_id=? AND storage_kind='file'`, oldID).Scan(&h); e != nil {
 				return e
 			}
-			if !bytes.Equal(b, original) || h != catalogueDigest(original) {
-				t.Fatal("migrated baseline changed")
+			if !bytes.Equal(testCompanionOriginal(t, r, oldID), original) || h != catalogueDigest(original) {
+				t.Fatal("retained baseline changed")
 			}
-			if e := q.QueryRowContext(ctx, `SELECT a.body,a.sha256 FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.source_generation=1`).Scan(&b, &h); e != nil {
+			var currentID, restoredID, restoredKey string
+			if e := q.QueryRowContext(ctx, `SELECT a.asset_id,a.sha256,d.declaration_id,d.recognition_key FROM companion_declarations d JOIN companion_assets a ON a.asset_id=d.current_id WHERE d.source_generation=1 AND a.storage_kind='file'`).Scan(&currentID, &h, &restoredID, &restoredKey); e != nil {
 				return e
 			}
-			if !bytes.Equal(b, body) || h != catalogueDigest(body) {
+			if !bytes.Equal(testCompanionOriginal(t, r, currentID), body) || h != catalogueDigest(body) || restoredID != declarationID || restoredKey != recognitionKey {
 				t.Fatal("current version changed")
 			}
 			return nil
 		}))
 		catMust(t, c.fullIntegrity(ctx))
 	}
-	check(r.catalogue)
+	check(r)
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
@@ -335,7 +375,7 @@ func TestV5CompanionVersionMigrationRestore(t *testing.T) {
 		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
 		rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
 		catMust(t, e)
-		check(rest.catalogue)
+		check(rest)
 		catMust(t, rest.Close())
 	}
 }

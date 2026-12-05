@@ -18,9 +18,11 @@ import (
 // expectation. The cache is in memory, so a policy change or restart starts
 // from no evidence. Keep four full feeds' evidence, independent of hash progress.
 type rssProofKey struct {
-	digest                           rssDigestKey
-	mime, published, tag, contextKey string
-	ordinal                          uint32
+	digest          rssDigestKey
+	mime            string
+	published       publicationDate
+	tag, contextKey string
+	ordinal         uint32
 }
 
 type rssProofEvidence struct {

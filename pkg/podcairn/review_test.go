@@ -414,7 +414,7 @@ func TestSessionContextsAndExpiry(t *testing.T) {
 	if w := request(h, postRequest(path, testSession{expired, oldToken}, nil)); w.Code != 403 {
 		t.Fatal("expired session accepted")
 	}
-	if w := request(h, postRequest(path, a, nil)); w.Code != 303 {
+	if w := request(h, postRequest(path, a, currentPauseForm(t, app.Roots.catalogue, id, nil))); w.Code != 303 {
 		t.Fatal("valid session rejected")
 	}
 }
@@ -422,7 +422,7 @@ func TestSessionContextsAndExpiry(t *testing.T) {
 func TestHeadlessManagementUsesSameState(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	const old = "https://example.invalid/feed?token=synthetic-secret"
 	const rotated = "https://rotated.invalid/feed?token=synthetic-new-secret"
@@ -581,7 +581,7 @@ func TestNearCapLegacyPressureAndAdmission(t *testing.T) {
 			t.Fatal("lightweight route blocked")
 		}
 	}
-	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/pause", sessionFor(t, g), nil)); w.Code != 303 {
+	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/pause", sessionFor(t, g), currentPauseForm(t, app.Roots.catalogue, id, nil))); w.Code != 303 {
 		t.Fatal("control blocked by page")
 	}
 	wg.Wait()
@@ -734,7 +734,7 @@ func TestNativeTLSSessionAndForm(t *testing.T) {
 	if token == "" || !bytes.Contains(body, []byte(token)) {
 		t.Fatal("native token missing")
 	}
-	values := url.Values{"csrf": {token}}
+	values := currentPauseForm(t, app.Roots.catalogue, id, url.Values{"csrf": {token}})
 	post, _ := http.NewRequest("POST", srv.URL+"/podcasts/"+publicID(id)+"/pause", strings.NewReader(values.Encode()))
 	post.Host = g.host
 	post.SetBasicAuth("test", "synthetic-password-long")

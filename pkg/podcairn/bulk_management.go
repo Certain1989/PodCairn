@@ -183,7 +183,7 @@ func (app *App) applyBulk(ctx context.Context, state bulkState) []bulkResult {
 			// Refresh rechecks both generations in the scheduler. Verification deliberately
 			// retains the existing identity-scoped, current-evidence semantics (including
 			// coalescing with single-target requests); generation is checked at admission.
-			ids, e := app.scheduler.enqueue([]legacyJob{{kind: state.Action, slug: t.ID, generation: t.Generation, sourceGeneration: t.Source}})
+			ids, e := app.scheduler.enqueue([]schedulerJob{{kind: state.Action, slug: t.ID, generation: t.Generation, sourceGeneration: t.Source}})
 			if e != nil {
 				r.Outcome = "Not admitted: scheduler capacity or service unavailable"
 			} else {
@@ -191,19 +191,15 @@ func (app *App) applyBulk(ctx context.Context, state bulkState) []bulkResult {
 				r.Outcome = "Admitted (existing matching work may be reused)"
 			}
 		case "pause", "resume":
-			e := editCatalogueMeta(ctx, app.Roots, t.ID, func(m *PodcastMeta) bool {
-				if bulkEligible(*m, t, state.Action) != "" {
-					return false
-				}
-				m.Paused = state.Action == "pause"
-				return true
-			})
+			changed, e := setCataloguePause(ctx, app.Roots, t.ID, state.Action == "pause", &t)
 			if e == nil {
-				app.scheduler.cancelSlug(t.ID)
-				if c, ok := app.Client.(*checkedClient); ok {
-					c.http.CloseIdleConnections()
+				if changed {
+					app.scheduler.cancelSlug(t.ID)
+					if c, ok := app.Client.(*checkedClient); ok {
+						c.http.CloseIdleConnections()
+					}
+					app.Heartbeat.Forget(t.ID)
 				}
-				app.Heartbeat.Forget(t.ID)
 				r.Outcome = "Settings saved"
 			} else {
 				if errors.Is(e, errMetadataUncertain) {

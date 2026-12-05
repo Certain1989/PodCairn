@@ -183,7 +183,7 @@ func oidcConfig(t *testing.T, f *oidcFixture) Config {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "oidc-secret")
 	catMust(t, os.WriteFile(p, []byte(syntheticOIDCSecret+"\n"), 0600))
-	return Config{ManagementMode: "oidc", PublicOrigin: "https://podcairn.invalid", TrustedProxyIP: "127.0.0.1", ListenAddr: "127.0.0.1:8080", OIDCIssuer: f.issuer(), OIDCClientID: syntheticOIDCClient, OIDCClientSecretFile: p, OIDCAllowedSubject: "synthetic-subject", OIDCRequiredGroup: "archive-admins", OIDCProviderName: "Synthetic <provider>", PollInterval: time.Hour, DownloadWorkers: 1, LogFormat: "text"}
+	return Config{ManagementMode: "oidc", PublicOrigin: "https://podcairn.invalid", TrustedProxyIP: "127.0.0.1", ListenAddr: "127.0.0.1:8080", OIDCIssuer: f.issuer(), OIDCClientID: syntheticOIDCClient, OIDCClientSecretFile: p, OIDCAllowedSubject: "synthetic-subject", OIDCRequiredGroup: "archive-admins", OIDCProviderName: "Synthetic <provider>", PollInterval: time.Hour, LogFormat: "text"}
 }
 func oidcGate(t *testing.T, cfg Config, f *oidcFixture) *authGate {
 	t.Helper()
@@ -262,6 +262,14 @@ func TestOIDCNativeLoginLifecycle(t *testing.T) {
 	page := request(h, oidcRequest("GET", "/", nil))
 	if page.Code != 401 || !strings.Contains(page.Body.String(), "Synthetic &lt;provider&gt;") || page.Header().Get("Referrer-Policy") != "no-referrer" || page.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("login page policy")
+	}
+	icon, err := staticFiles.ReadFile("static/favicon.svg")
+	catMust(t, err)
+	if !bytes.Contains(page.Body.Bytes(), icon) || strings.Contains(page.Body.String(), `src="/static/favicon.svg"`) {
+		t.Fatal("sign-in branding depends on an authenticated asset request")
+	}
+	if w := request(h, oidcRequest("GET", "/static/favicon.svg", nil)); w.Code != 401 {
+		t.Fatal("static asset authorization changed")
 	}
 	// Basic/external identity and arbitrary signed form sessions are not OIDC authorization.
 	fake := sessionFor(t, g)
@@ -485,6 +493,7 @@ func TestOIDCDeploymentConfigAndBackup(t *testing.T) {
 	catMust(t, os.Chmod(cfg.OIDCClientSecretFile, 0600))
 	cfg.ConfigDir = privateTestDir(t, filepath.Join(t.TempDir(), "config"))
 	cfg.MediaDir = privateTestDir(t, filepath.Join(t.TempDir(), "media"))
+	cfg.MediaPermissionProfile = "private"
 	ctx := context.Background()
 	f.offline.Store(true)
 	r, _, e := openStartupArchive(ctx, cfg, false, true)
@@ -529,6 +538,27 @@ func TestOIDCDeploymentConfigAndBackup(t *testing.T) {
 	}
 	catalogueCount(t, r.catalogue, "episodes", 1)
 	catMust(t, r.Close())
+	// Explicit Basic recovery must also work during provider outage, without
+	// persisting the temporary credential or relaxing the management gate.
+	recovery.ManagementMode = "basic"
+	recovery.AuthUser = "test"
+	recovery.AuthHashFile = filepath.Join(t.TempDir(), "recovery.hash")
+	catMust(t, SetPasswordFile(recovery.AuthHashFile, strings.NewReader(envPasswordReplacement)))
+	recovery.deploymentOverrides = map[string]bool{"MANAGEMENT_MODE": true, "AUTH_USER": true, "AUTH_HASH_FILE": true}
+	r, saved, e = openStartupArchive(ctx, recovery, false, false)
+	catMust(t, e)
+	if r.id != id || saved.ManagementMode != "basic" {
+		t.Fatal("Basic recovery changed binding")
+	}
+	catalogueCount(t, r.catalogue, "episodes", 1)
+	expectEnvironmentBasic(t, saved, envPasswordReplacement, 200)
+	expectEnvironmentBasic(t, saved, "", 401)
+	catMust(t, r.Close())
+	settings, e := os.ReadFile(filepath.Join(cfg.ConfigDir, archiveConfigName))
+	catMust(t, e)
+	if !bytes.Equal(settings, data) {
+		t.Fatal("temporary Basic recovery persisted settings")
+	}
 	if f.requests.Load() != before {
 		t.Fatal("offline startup/backup contacted provider")
 	}

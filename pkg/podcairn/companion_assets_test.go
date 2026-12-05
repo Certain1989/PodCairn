@@ -126,7 +126,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 		t.Fatal("retry did not fetch")
 	}
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE state='retained'`)
+		rows, e := q.QueryContext(ctx, `SELECT asset_id,storage_kind,body,sha256 FROM companion_assets WHERE state='retained'`)
 		if e != nil {
 			return e
 		}
@@ -134,9 +134,15 @@ func TestCompanionAssetsNative(t *testing.T) {
 		n := 0
 		for rows.Next() {
 			var b []byte
-			var h string
-			if e = rows.Scan(&b, &h); e != nil {
+			var id, storage, h string
+			if e = rows.Scan(&id, &storage, &b, &h); e != nil {
 				return e
+			}
+			if storage == "file" {
+				if b != nil {
+					t.Fatal("duplicated file bytes in catalogue")
+				}
+				b = testCompanionOriginal(t, r, id)
 			}
 			if catalogueDigest(b) != h {
 				t.Fatal("digest mismatch")
@@ -235,9 +241,9 @@ func TestCompanionAssetsNative(t *testing.T) {
 		t.Fatal("small HTML asset missing")
 	}
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		var original []byte
+		original := testCompanionOriginal(t, r, filepath.Base(htmlPath))
 		var hash string
-		if e := q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=?`, filepath.Base(htmlPath)).Scan(&original, &hash); e != nil {
+		if e := q.QueryRowContext(ctx, `SELECT sha256 FROM companion_assets WHERE asset_id=? AND storage_kind='file'`, filepath.Base(htmlPath)).Scan(&hash); e != nil {
 			return e
 		}
 		if !bytes.Equal(original, htmlTranscript) || hash != catalogueDigest(htmlTranscript) {
@@ -486,12 +492,11 @@ func TestExternalChapterRetentionWithoutTimeline(t *testing.T) {
 	}
 	var id string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		var body []byte
 		var hash string
-		if e := q.QueryRowContext(ctx, `SELECT asset_id,body,sha256 FROM companion_assets WHERE kind='chapters' AND state='retained'`).Scan(&id, &body, &hash); e != nil {
+		if e := q.QueryRowContext(ctx, `SELECT asset_id,sha256 FROM companion_assets WHERE kind='chapters' AND state='retained' AND storage_kind='file'`).Scan(&id, &hash); e != nil {
 			return e
 		}
-		if !bytes.Equal(body, chapters) || hash != catalogueDigest(chapters) {
+		if !bytes.Equal(testCompanionOriginal(t, r, id), chapters) || hash != catalogueDigest(chapters) {
 			t.Fatal("chapter original lost")
 		}
 		var n int

@@ -151,12 +151,12 @@ func TestActivityNativeAcquisitionAndPolling(t *testing.T) {
 			s := newScheduler(ctx, app)
 			app.scheduler = s
 			s.mediaReady[testPodcastID] = true
-			p := s.startMediaV2(newPassBudget(media))
+			p := s.startMedia(newPassBudget(media))
 			if p == nil {
 				t.Fatal("no native media pass")
 			}
 			stopped := make(chan struct{})
-			go func() { defer close(stopped); s.stepMediaV2(p) }()
+			go func() { defer close(stopped); s.stepMedia(p) }()
 			defer func() {
 				cancel()
 				unblock()
@@ -227,13 +227,13 @@ func TestActivityOverviewJobScopeAndRetry(t *testing.T) {
 		if _, e := tx.Exec(`UPDATE podcasts SET title='Example Publisher',paused=1,source_url='https://example.invalid/feed?key=synthetic-secret' WHERE podcast_id=?`, testPodcastID); e != nil {
 			return e
 		}
-		_, e := tx.Exec(`INSERT INTO upstream_retry VALUES(?,'media',2,?)`, testPodcastID, time.Now().Add(time.Hour).Unix())
+		_, e := tx.Exec(`INSERT INTO upstream_retry VALUES(?,'media',2,?)`, testPodcastID, time.Now().Add(time.Hour).UnixMilli())
 		return e
 	}))
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	one, two := sessionFor(t, g), sessionFor(t, g)
-	ids, e := app.scheduler.enqueue([]legacyJob{{kind: "verify", slug: testPodcastID}, {kind: "repair-plan", slug: testPodcastID, episode: testEpisodeID, repair: repairJobSpec{authority: browserRepairAuthority(one.token)}}})
+	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "verify", slug: testPodcastID}, {kind: "repair-plan", slug: testPodcastID, episode: testEpisodeID, repair: repairJobSpec{authority: browserRepairAuthority(one.token)}}})
 	catMust(t, e)
 	app.Heartbeat.Mark(testPodcastID, time.Now().UTC())
 	app.activity.tick(time.Now().Add(time.Hour))
@@ -312,7 +312,7 @@ func TestStorageOverviewRecordedOwnership(t *testing.T) {
 	v, e := readStorageOverview(ctx, r, "total", "", 0)
 	catMust(t, e)
 	a := v.Total
-	if a.Archived != 1 || a.Audio != int64(len(raw)) || a.Blob != int64(len(small)) || a.Files != int64(len(large)) || a.Assets != 2 || a.Logical != int64(len(raw)+len(small)+len(large)) || !v.Database.Known || v.Database.Length <= 0 || !v.Config.Known || !v.Media.Shared {
+	if a.Archived != 1 || a.Audio != int64(len(raw)) || a.Blob != 0 || a.Files != int64(len(small)+len(large)) || a.Assets != 2 || a.Logical != int64(len(raw)+len(small)+len(large)) || !v.Database.Known || v.Database.Length <= 0 || !v.Config.Known || !v.Media.Shared {
 		t.Fatalf("storage accounting: %+v", v)
 	}
 	// A foreign sparse file must not affect catalogue ownership totals.
@@ -458,7 +458,7 @@ func TestStorageOverviewPaginationAndLargeHistory(t *testing.T) {
 		if _, e := tx.Exec(`UPDATE podcasts SET next_ordinal=? WHERE podcast_id=?`, episodes+1, testPodcastID); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(`WITH RECURSIVE seq(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM seq WHERE i<?) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase,ordinal) SELECT printf('%032x',i+1000),?,'2026-01-01T00:00:00Z','guid',printf('episode-%d',i),'Episode','pending',i FROM seq`, episodes, testPodcastID); e != nil {
+		if _, e := tx.Exec(`WITH RECURSIVE seq(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM seq WHERE i<?) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase,ordinal) SELECT printf('%032x',i+1000),?,1767225600000,'guid',printf('episode-%d',i),'Episode','pending',i FROM seq`, episodes, testPodcastID); e != nil {
 			return e
 		}
 		for i := 2; i <= archives; i++ {

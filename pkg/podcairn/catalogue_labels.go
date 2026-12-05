@@ -10,17 +10,12 @@ import (
 // materializing an index for each archive on the page. Never mark the source
 // metadata generally classified: the result qualifies only these two values.
 func cataloguePublicMeta(ctx context.Context, q catalogueQuery, podcast string, m *PodcastMeta) (PodcastMeta, error) {
-	version, e := catalogueMetadataPolicy(ctx, q, podcast, m)
+	allowed, e := catalogueMetadataPolicy(ctx, q, podcast, m)
 	out := publicMeta(*m) // unclassified, so both labels start at their fallbacks
-	if e != nil || version == 0 {
+	if e != nil || !allowed {
 		return out, e
 	}
-	if version < 4 {
-		if e = classifyCatalogue(ctx, q, podcast, m); e != nil {
-			return out, e
-		}
-		return publicMeta(*m), nil
-	}
+
 	return nativePublicMeta(ctx, m, func(add func(string, bool) bool) (bool, error) {
 		return visitNativeEvidence(ctx, q, podcast, m, add)
 	})

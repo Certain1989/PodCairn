@@ -1,12 +1,14 @@
 {{define "title"}}{{.Category.Label}} — PodCairn{{end}}
 {{define "content"}}
-<p><a href="{{.Back}}">← Back to affected archives</a> · <a href="/podcasts/{{.Meta.Slug}}">{{.Meta.Title}}</a></p>
+<p class="page-links"><a href="{{.Back}}">← Back to affected archives</a> · <a href="/podcasts/{{.Meta.Slug}}">{{.Meta.Title}}</a></p>
 <h1>{{.Category.Label}}</h1>
+<div data-view-region="problems">
 <p>{{.Total}} {{.Category.Unit}} in this archive, as of {{formatTime .Observed}}. Recorded observations, not a live filesystem scan. An episode or asset may have multiple observations.</p>
 <div class="archive-actions">{{if not .Meta.Deleting}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Verify archive</button></form>{{end}}</div>
 {{range .Rows}}<section class="card management-panel"><h2>{{.Kind}} · {{.Reason}}</h2>
-{{if .Episode}}<p class="break-value">Episode: {{.Episode}}</p>{{else}}<p>Show-level or archive-level observation; no episode assigned.</p>{{end}}
-{{if .Asset}}<p class="break-value">Asset: {{.Asset}}</p>{{end}}
+{{if .Episode}}<p class="break-value">Episode: <span class="technical">{{.Episode}}</span></p>{{else}}<p>Show-level or archive-level observation; no episode assigned.</p>{{end}}
+{{if .Asset}}<p class="break-value">Asset: <span class="technical">{{.Asset}}</span></p>{{end}}
 <p><a href="{{.Link}}">{{if .Episode}}Inspect affected episode{{if .Asset}} and asset{{end}}{{else}}Inspect archive{{end}}</a></p></section>{{else}}<p>No observations on this page.</p>{{end}}
 <div class="archive-actions" role="navigation" aria-label="Problem detail pages">{{if .Previous}}<a href="{{.Previous}}">Previous page</a>{{end}}{{if .Next}}<a href="{{.Next}}">Next page →</a>{{end}}</div>
+</div>
 {{end}}

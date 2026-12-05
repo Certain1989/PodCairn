@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -19,9 +20,10 @@ import (
 func emptyStartupConfig(t *testing.T) Config {
 	t.Helper()
 	root := t.TempDir()
-	cfg := Config{ConfigDir: filepath.Join(root, "config"), MediaDir: filepath.Join(root, "media"), ManagementMode: "headless", ListenAddr: "127.0.0.1:8080", PollInterval: time.Hour, DownloadWorkers: 2, LogFormat: "json"}
+	cfg := Config{ConfigDir: filepath.Join(root, "config"), MediaDir: filepath.Join(root, "media"), ManagementMode: "headless", ListenAddr: "127.0.0.1:8080", PollInterval: time.Hour, LogFormat: "json", MediaPermissionProfile: "shared", MediaReaderGID: strconv.Itoa(os.Getegid())}
 	catMust(t, os.Mkdir(cfg.ConfigDir, 0700))
 	catMust(t, os.Mkdir(cfg.MediaDir, 0750))
+	catMust(t, os.Chmod(cfg.MediaDir, 0750))
 	return cfg
 }
 
@@ -224,11 +226,15 @@ func TestStartupInitializationConcurrent(t *testing.T) {
 // provisioned native TLS material. Never bind a listener in this unit test.
 func startupTLSFixture(t *testing.T) (string, string) {
 	t.Helper()
+	now := time.Now()
+	return startupTLSFixtureAt(t, now.Add(-time.Hour), now.Add(time.Hour))
+}
+func startupTLSFixtureAt(t *testing.T, before, after time.Time) (string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	catMust(t, err)
-	now := time.Now()
-	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), DNSNames: []string{"podcairn.invalid"}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: before, NotAfter: after, DNSNames: []string{"podcairn.invalid"}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
 	catMust(t, err)
 	keyDER, err := x509.MarshalECPrivateKey(key)

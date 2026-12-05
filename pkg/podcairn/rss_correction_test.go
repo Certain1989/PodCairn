@@ -24,7 +24,7 @@ func TestRSSRetainsEffectiveMediaProtection(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			r, config, media := syntheticArchive(t)
-			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 			catMust(t, writeArchiveConfig(r, cfg, true))
 			seedCatalogue(t, r.catalogue)
 			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -168,7 +168,7 @@ func TestRSSRetainsEffectiveMediaProtection(t *testing.T) {
 					rcfg := cfg
 					base := t.TempDir()
 					rcfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
-					rcfg.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+					rcfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), rcfg.MediaPermissionProfile)
 					catMust(t, restoreArchiveMode(ctx, rcfg, backup, false, logical))
 					rest, e := acquireArchiveRoots(ctx, rcfg.ConfigDir, rcfg.MediaDir, false)
 					catMust(t, e)
@@ -243,7 +243,7 @@ func TestRSSFeedDescriptorExhaustion(t *testing.T) {
 		if len(descriptors) == 0 {
 			t.Fatal("test lacks spare descriptors")
 		}
-		f, e := rssOpenAt(dir, item)
+		f, e := rssOpenAt(dir, item, sharedFileMode)
 		f.close()
 		inspection = e
 		catMust(t, unix.Close(descriptors[len(descriptors)-1]))

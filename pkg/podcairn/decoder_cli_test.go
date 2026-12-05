@@ -84,7 +84,7 @@ func checkDecoderNative(t *testing.T, name, mime string, positive, negative []by
 			ctx := context.Background()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
-			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+			catMust(t, r.createMediaDirectory("Example"))
 			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
 			item := sampleItem("synthetic-decoder", "Episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/"+name)
 			item.Enclosure.Type = mime

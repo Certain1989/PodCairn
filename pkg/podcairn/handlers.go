@@ -3,16 +3,13 @@ package podcairn
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,19 +17,20 @@ import (
 )
 
 type App struct {
-	rss             *rssDelivery
-	Roots           *archiveRoots
-	DataDir         string
-	Client          HTTPClient
-	Tmpl            map[string]*template.Template
-	DownloadWorkers int
-	Heartbeat       *PollHeartbeat
-	scheduler       *legacyScheduler
-	coverSlots      chan struct{}
-	pageBusy        atomic.Bool
-	filterPreviews  filterPreviewStore
-	activity        acquisitionActivity
-	bulk            bulkSessions
+	rss            *rssDelivery
+	Roots          *archiveRoots
+	DataDir        string
+	Client         HTTPClient
+	Tmpl           map[string]*template.Template
+	Heartbeat      *PollHeartbeat
+	scheduler      *archiveScheduler
+	backup         *snapshotScheduler
+	directory      *directoryLookup
+	coverSlots     chan struct{}
+	pageBusy       atomic.Bool
+	filterPreviews filterPreviewStore
+	activity       acquisitionActivity
+	bulk           bulkSessions
 }
 type PodcastView struct {
 	Meta                              PodcastMeta
@@ -90,14 +88,19 @@ type AcceptedData struct {
 	Cancellable      bool
 }
 type AddData struct {
-	CSRF, Error, Success string
-	Jobs                 []string
-	Cancellable          bool
+	DirectoryProviders, DirectoryUnavailable []string
+	DirectorySearched                        bool
+	DirectoryResults                         []directoryChoiceView
+	DirectoryPreview                         *directoryPreviewView
+	CSRF, Error, Success                     string
+	Jobs                                     []string
+	Cancellable                              bool
 }
 
-func publicID(slug string) string {
-	sum := sha256.Sum256([]byte(slug))
-	return "p-" + hex.EncodeToString(sum[:16])
+// Management routes use the persisted opaque subscription identity, not a
+// derivative that requires searching every subscription to resolve it.
+func publicID(id string) string {
+	return "p-" + id
 }
 func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
 	if !app.requireBoundCatalogue(w) {
@@ -115,8 +118,6 @@ func (app *App) resolve(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return slug, true
 	case errArchiveNotFound:
 		http.NotFound(w, r)
-	case errOccupied:
-		http.Error(w, "ambiguous archive held", 409)
 	default:
 		http.Error(w, "archive unavailable", 503)
 	}
@@ -185,13 +186,13 @@ func (w *opmlStreamWriter) WriteHeader(code int) {
 
 func publicMeta(m PodcastMeta) PodcastMeta {
 	author := publicText(&m, m.Author, "")
-	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns))}
+	return PodcastMeta{Slug: publicID(m.Slug), Title: podcastLabel(&m), Author: author, Paused: m.Paused, Retired: m.Retired, Deleting: m.Deleting, Generation: m.Generation, SourceGeneration: m.SourceGeneration, DownloadAfter: m.DownloadAfter, SkipPatterns: make([]string, len(m.SkipPatterns)), RuleIDs: append([]string(nil), m.RuleIDs...)}
 }
 
 func (app *App) handleAddPage(w http.ResponseWriter, r *http.Request) {
-	app.render(w, r, "add.html", AddData{CSRF: csrfToken(r)})
+	app.render(w, r, "add.html", app.directoryAddData(r))
 }
-func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob) {
+func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []schedulerJob) {
 	if !app.requireBoundManagement(w) {
 		return
 	}
@@ -227,7 +228,10 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []legacyJob
 		app.renderStatus(w, r, http.StatusAccepted, "accepted.html", AcceptedData{CSRF: csrfToken(r), Back: back, Kind: kind, Jobs: ids, Cancellable: jobs[0].kind == "verify"})
 		return
 	}
-	app.renderStatus(w, r, http.StatusAccepted, "add.html", AddData{CSRF: csrfToken(r), Success: "Jobs accepted; results are not yet known.", Jobs: ids})
+	data := app.directoryAddData(r)
+	data.Success = "Jobs accepted; results are not yet known."
+	data.Jobs = ids
+	app.renderStatus(w, r, http.StatusAccepted, "add.html", data)
 }
 func field(r *http.Request, key string) string {
 	v := r.PostForm[key]
@@ -247,7 +251,7 @@ func (app *App) handleAddPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid metadata privacy selection", http.StatusBadRequest)
 		return
 	}
-	app.enqueue(w, r, []legacyJob{{kind: "add", locator: u, strictMetadata: strictMetadata}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: u, strictMetadata: strictMetadata}})
 }
 func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil || app.scheduler == nil {
@@ -269,7 +273,7 @@ func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	app.enqueue(w, r, []legacyJob{{kind: "verify", slug: id, episode: episode}})
+	app.enqueue(w, r, []schedulerJob{{kind: "verify", slug: id, episode: episode}})
 }
 
 // Catalogue routes require the bound archive authority. An accidentally
@@ -306,9 +310,16 @@ func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive held or paused", 409)
 		return
 	}
-	app.enqueue(w, r, []legacyJob{{kind: "refresh", slug: slug, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
+	app.enqueue(w, r, []schedulerJob{{kind: "refresh", slug: slug, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 }
 func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*PodcastMeta) bool) {
+	app.applySettings(w, r, func(id string) (bool, error) {
+		e := editCatalogueMeta(r.Context(), app.Roots, id, change)
+		return e == nil, e
+	})
+}
+
+func (app *App) applySettings(w http.ResponseWriter, r *http.Request, change func(string) (bool, error)) {
 	if !app.requireBoundManagement(w) {
 		return
 	}
@@ -316,15 +327,19 @@ func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*Podcas
 	if !ok {
 		return
 	}
-	err := editCatalogueMeta(r.Context(), app.Roots, slug, change)
+	changed, err := change(slug)
 	if err != nil {
 		if errors.Is(err, errMetadataUncertain) {
 			app.scheduler.cancelSlug(slug)
 			app.Heartbeat.Forget(slug)
 		}
 		switch {
-		case errors.Is(err, errWriterBusy), errors.Is(err, errLegacyState), errors.Is(err, errAcquisitionHeld):
-			http.Error(w, "archive busy or held", 409)
+		case errors.Is(err, errWriterBusy):
+			http.Error(w, "archive busy; settings not changed; retry after current work finishes", 409)
+		case errors.Is(err, errLegacyState), errors.Is(err, errAcquisitionHeld):
+			http.Error(w, "archive held; settings not changed", 409)
+		case errors.Is(err, errStaleSettings):
+			http.Error(w, "archive settings changed; reload before retrying", 409)
 		case errors.Is(err, errSettings):
 			http.Error(w, "invalid settings", 400)
 		default:
@@ -332,38 +347,96 @@ func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*Podcas
 		}
 		return
 	}
-	app.scheduler.cancelSlug(slug)
-	if c, ok := app.Client.(*checkedClient); ok {
-		c.http.CloseIdleConnections()
+	if changed {
+		app.scheduler.cancelSlug(slug)
+		if c, ok := app.Client.(*checkedClient); ok {
+			c.http.CloseIdleConnections()
+		}
+		app.Heartbeat.Forget(slug)
 	}
-	app.Heartbeat.Forget(slug)
 	back := "/podcasts/" + publicID(slug)
 	if field(r, "from") == "home" {
 		back = "/"
 	}
 	actionSaved(w, r, back)
 }
-func (app *App) handlePausePodcast(w http.ResponseWriter, r *http.Request) {
-	app.edit(w, r, func(m *PodcastMeta) bool {
-		if m.Retired {
-			return false
+
+var errStaleSettings = errors.New("archive settings changed")
+
+// Consequential settings are bound to the generation displayed with the
+// form. Both values are required, even for an idempotent desired state.
+func expectedSettings(r *http.Request, id string) (bulkTarget, error) {
+	g, e := strconv.ParseUint(field(r, "generation"), 10, 64)
+	source, se := strconv.ParseUint(field(r, "source-generation"), 10, 64)
+	if e != nil || se != nil || len(r.PostForm["generation"]) != 1 || len(r.PostForm["source-generation"]) != 1 {
+		return bulkTarget{}, errSettings
+	}
+	return bulkTarget{id, g, source}, nil
+}
+
+func matchesSettings(m *PodcastMeta, expected bulkTarget) bool {
+	return m.Generation == expected.Generation && m.SourceGeneration == expected.Source
+}
+
+// The change function edits only the candidate metadata. A stale change is
+// refused under the same per-archive lock as the durable settings update.
+// A duplicate already-satisfied desired state causes no generation change.
+func (app *App) editExpected(w http.ResponseWriter, r *http.Request, change func(*PodcastMeta) (bool, error)) {
+	app.applySettings(w, r, func(id string) (bool, error) {
+		expected, e := expectedSettings(r, id)
+		if e != nil {
+			return false, e
 		}
-		m.Paused = !m.Paused
-		return true
+		return changeCatalogueMeta(r.Context(), app.Roots, id, func(m *PodcastMeta) (bool, error) {
+			matches := matchesSettings(m, expected)
+			changed, e := change(m)
+			if e != nil || !changed {
+				return false, e
+			}
+			if !matches {
+				return false, errStaleSettings
+			}
+			return true, nil
+		})
 	})
 }
+
+func (app *App) handleAcquisitionState(w http.ResponseWriter, r *http.Request, paused bool) {
+	app.applySettings(w, r, func(id string) (bool, error) {
+		expected, e := expectedSettings(r, id)
+		if e != nil {
+			return false, e
+		}
+		return setCataloguePauseExpected(r.Context(), app.Roots, id, paused, &expected, true)
+	})
+}
+func (app *App) handlePausePodcast(w http.ResponseWriter, r *http.Request) {
+	app.handleAcquisitionState(w, r, true)
+}
+func (app *App) handleResumePodcast(w http.ResponseWriter, r *http.Request) {
+	app.handleAcquisitionState(w, r, false)
+}
 func (app *App) handleSetDownloadAfter(w http.ResponseWriter, r *http.Request) {
-	app.edit(w, r, func(m *PodcastMeta) bool {
-		if field(r, "clear") == "1" {
+	app.editExpected(w, r, func(m *PodcastMeta) (bool, error) {
+		if _, supplied := r.PostForm["clear"]; supplied {
+			if field(r, "clear") != "1" {
+				return false, errSettings
+			}
+			if m.DownloadAfter == nil {
+				return false, nil
+			}
 			m.DownloadAfter = nil
-			return true
+			return true, nil
 		}
 		t, err := time.Parse("2006-01-02", field(r, "date"))
 		if err != nil {
-			return false
+			return false, errSettings
+		}
+		if m.DownloadAfter != nil && m.DownloadAfter.Equal(t) {
+			return false, nil
 		}
 		m.DownloadAfter = &t
-		return true
+		return true, nil
 	})
 }
 func (app *App) handleAddSkipPattern(w http.ResponseWriter, r *http.Request) {
@@ -372,18 +445,12 @@ func (app *App) handleAddSkipPattern(w http.ResponseWriter, r *http.Request) {
 		if p == "" {
 			return false
 		}
-		m.SkipPatterns = append(m.SkipPatterns, p)
-		return validFilters(m.SkipPatterns)
+		return m.addRule(p)
 	})
 }
 func (app *App) handleDeleteSkipPattern(w http.ResponseWriter, r *http.Request) {
 	app.edit(w, r, func(m *PodcastMeta) bool {
-		i, err := strconv.Atoi(field(r, "index"))
-		if err != nil || i < 0 || i >= len(m.SkipPatterns) {
-			return false
-		}
-		m.SkipPatterns = slices.Delete(m.SkipPatterns, i, i+1)
-		return true
+		return len(r.PostForm["rule"]) == 1 && m.removeRule(field(r, "rule"))
 	})
 }
 func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
@@ -396,7 +463,15 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if field(r, "mode") == "rotate" {
-		app.edit(w, r, func(m *PodcastMeta) bool { return rotateSource(m, locator) })
+		app.editExpected(w, r, func(m *PodcastMeta) (bool, error) {
+			if m.FeedURL == locator {
+				return false, nil
+			}
+			if !rotateSource(m, locator) {
+				return false, errSettings
+			}
+			return true, nil
+		})
 		return
 	}
 	if field(r, "mode") != "new" {
@@ -407,18 +482,30 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if e := editCatalogueMeta(r.Context(), app.Roots, slug, func(m *PodcastMeta) bool {
+	expected, e := expectedSettings(r, slug)
+	if e != nil {
+		http.Error(w, "invalid settings", 400)
+		return
+	}
+	if _, e = changeCatalogueMeta(r.Context(), app.Roots, slug, func(m *PodcastMeta) (bool, error) {
+		if !matchesSettings(m, expected) {
+			return false, errStaleSettings
+		}
 		if m.FeedURL == locator {
-			return false
+			return false, errSettings
 		}
 		m.Paused = true
-		return true
+		return true, nil
 	}); e != nil {
-		http.Error(w, "archive held or busy", 409)
+		if errors.Is(e, errStaleSettings) {
+			http.Error(w, "archive settings changed; reload before retrying", 409)
+		} else {
+			http.Error(w, "archive held or busy", 409)
+		}
 		return
 	}
 	app.scheduler.cancelSlug(slug)
-	app.enqueue(w, r, []legacyJob{{kind: "add", locator: locator}})
+	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: locator}})
 }
 func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
 	if r.MultipartForm == nil || len(r.MultipartForm.File["opml"]) != 1 {
@@ -436,13 +523,13 @@ func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid OPML", 400)
 		return
 	}
-	jobs := make([]legacyJob, 0, len(urls))
+	jobs := make([]schedulerJob, 0, len(urls))
 	for _, u := range urls {
 		if !validNewLocator(u) {
 			http.Error(w, "invalid HTTPS locator in OPML", 400)
 			return
 		}
-		jobs = append(jobs, legacyJob{kind: "add", locator: u})
+		jobs = append(jobs, schedulerJob{kind: "add", locator: u})
 	}
 	app.enqueue(w, r, jobs)
 }
@@ -547,9 +634,11 @@ func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	if !app.requireBoundCatalogue(w) {
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+	defer cancel()
 	var holds int
-	if e := app.Roots.catalogue.read(r.Context(), func(conn *sql.Conn) error {
-		return conn.QueryRowContext(r.Context(), `SELECT (SELECT count(*) FROM staging_holds) FROM archive WHERE state='active'`).Scan(&holds)
+	if e := app.Roots.catalogue.read(ctx, func(conn *sql.Conn) error {
+		return conn.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM staging_holds) FROM archive WHERE state='active'`).Scan(&holds)
 	}); e != nil {
 		if errors.Is(e, errCatalogueUncertain) {
 			http.Error(w, "recovery required", 503)
@@ -569,8 +658,18 @@ func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (app *App) handleServeCover(w http.ResponseWriter, r *http.Request) {
-	slug, ok := app.resolve(w, r)
-	if !ok {
+	if !app.requireBoundCatalogue(w) {
+		return
+	}
+	slug, err := resolveCatalogue(r.Context(), app.Roots.catalogue, r.PathValue("slug"))
+	if errors.Is(err, errArchiveNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		// Temporary uncertainty must not reveal or attempt to read artwork.
+		// A generic image keeps the authenticated management page usable.
+		app.fallbackCover(w)
 		return
 	}
 	select {
@@ -596,7 +695,7 @@ func (app *App) render(w http.ResponseWriter, r *http.Request, name string, data
 }
 func (app *App) renderStatus(w http.ResponseWriter, r *http.Request, status int, name string, data any) {
 	var buf bytes.Buffer
-	if err := app.Tmpl[name].ExecuteTemplate(&buf, "layout.html", data); err != nil {
+	if err := app.Tmpl[name].ExecuteTemplate(&buf, "layout.html", documentView{documentTheme(r), data}); err != nil {
 		http.Error(w, "page unavailable", 500)
 		return
 	}

@@ -58,8 +58,8 @@ func TestInlineManagementResponses(t *testing.T) {
 			}
 		}
 	}
-	for _, a := range []string{"pause", "pause", "unsubscribe", "resubscribe"} {
-		if q := inlineReply(t, inlinePost(h, base+"/"+a, s, url.Values{"from": {"home"}}), 200); q.State != "saved" || q.Back != "/" {
+	for _, a := range []string{"pause", "pause", "resume", "resume", "unsubscribe", "resubscribe"} {
+		if q := inlineReply(t, inlinePost(h, base+"/"+a, s, currentPauseForm(t, app.Roots.catalogue, testPodcastID, url.Values{"from": {"home"}})), 200); q.State != "saved" || q.Back != "/" {
 			t.Fatal(q)
 		}
 	}
@@ -90,7 +90,7 @@ func TestInlineManagementResponses(t *testing.T) {
 		t.Fatalf("unexpected queue length %d", len(app.scheduler.queue))
 	}
 	// Native non-JavaScript form stays on the landing page for pause.
-	w = request(h, postRequest(base+"/pause", s, url.Values{"from": {"home"}}))
+	w = request(h, postRequest(base+"/pause", s, currentPauseForm(t, app.Roots.catalogue, testPodcastID, url.Values{"from": {"home"}})))
 	if w.Code != 303 || w.Header().Get("Location") != "/" {
 		t.Fatal("home pause navigated away")
 	}
@@ -211,25 +211,24 @@ func TestDirectDeletionConfirmation(t *testing.T) {
 func TestDeletionEligibilityExplanation(t *testing.T) {
 	ctx := context.Background()
 	r, _, _, id, _ := deletionFixture(t)
-	check := func(version int, held bool, want string) {
+	check := func(held bool, want string) {
 		t.Helper()
 		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-			reason, e := deletionEligibility(ctx, q, version, id, held)
+			reason, e := deletionEligibility(ctx, q, id, held)
 			if e == nil && (want == "" && reason != "" || want != "" && !strings.Contains(reason, want)) {
 				t.Fatalf("reason=%q want=%q", reason, want)
 			}
 			return e
 		}))
 	}
-	check(2, false, "Catalogue version 2")
-	check(3, true, "Archive held")
-	check(3, false, "")
+	check(true, "Archive held")
+	check(false, "")
 	// The metadata-only eligibility hint must not qualify unproven artwork.
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.Exec(`DELETE FROM artwork_evidence WHERE podcast_id=?`, id)
 		return e
 	}))
-	check(3, false, "artwork lacks recorded digest evidence")
+	check(false, "artwork lacks recorded digest evidence")
 }
 
 // A readable terminal hold is different from an unavailable status; it must
@@ -241,7 +240,7 @@ func TestDeletionJobTerminalStatus(t *testing.T) {
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	h := testGate(t, app).middleware(app.routes())
-	_, e := app.scheduler.enqueue([]legacyJob{{kind: "delete", slug: id, generation: gen, deleteOwned: 2}})
+	_, e := app.scheduler.enqueue([]schedulerJob{{kind: "delete", slug: id, generation: gen, deleteOwned: 2}})
 	catMust(t, e)
 	job, ok := app.scheduler.pop()
 	if !ok {

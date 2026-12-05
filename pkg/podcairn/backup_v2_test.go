@@ -14,19 +14,37 @@ func privateTestDir(t *testing.T, p string) string {
 	catMust(t, os.Mkdir(p, 0700))
 	return p
 }
+func testRestoreMediaDir(t *testing.T, path, profile string) string {
+	t.Helper()
+	mode := os.FileMode(sharedDirMode)
+	if profile == "private" {
+		mode = privateDirMode
+	}
+	catMust(t, os.Mkdir(path, mode))
+	catMust(t, os.Chmod(path, mode))
+	return path
+}
 func TestLogicalCatalogueRoundtrip(t *testing.T) {
 	ctx := context.Background()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
+	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { return m.addRule("synthetic-rule") }))
+	before, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
 	var buf, again bytes.Buffer
 	catMust(t, exportLogical(ctx, r.catalogue, &buf))
 	d, e := openAbsoluteDir(privateTestDir(t, filepath.Join(t.TempDir(), "restore")))
 	catMust(t, e)
 	defer d.Close()
-	c, e := initCatalogue(ctx, d, r.id)
+	c, e := initCatalogue(ctx, d, r.id, r.permissions)
 	catMust(t, e)
 	defer c.Close()
 	catMust(t, importLogical(ctx, c, bytes.NewReader(buf.Bytes())))
+	after, e := loadCatalogueMeta(ctx, c, testPodcastID)
+	catMust(t, e)
+	if len(after.RuleIDs) != 1 || after.RuleIDs[0] != before.RuleIDs[0] || after.SkipPatterns[0] != "synthetic-rule" {
+		t.Fatal("logical restore lost rule identity")
+	}
 	catMust(t, exportLogical(ctx, c, &again))
 	if !bytes.Equal(buf.Bytes(), again.Bytes()) {
 		t.Fatal("logical roundtrip differs")
@@ -35,7 +53,7 @@ func TestLogicalCatalogueRoundtrip(t *testing.T) {
 func TestBackupRestoreArchive(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0700))
@@ -46,7 +64,7 @@ func TestBackupRestoreArchive(t *testing.T) {
 	backup := privateTestDir(t, filepath.Join(base, "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
 	cfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
-	cfg.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+	cfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), cfg.MediaPermissionProfile)
 	catMust(t, restoreArchive(ctx, cfg, backup, false))
 	rest, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)

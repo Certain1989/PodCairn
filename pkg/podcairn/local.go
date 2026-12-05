@@ -40,7 +40,7 @@ type localRequest struct {
 	RepairSource string `json:"repair_source,omitempty"`
 	Locator      string `json:"locator"`
 	Pattern      string `json:"pattern"`
-	Index        *int   `json:"index"`
+	Rule         string `json:"rule"`
 	Date         string `json:"date"`
 	Confirm      bool   `json:"confirm"`
 }
@@ -56,6 +56,7 @@ type localSummary struct {
 	Skipped       int            `json:"skipped"`
 	HeldRows      int            `json:"held_rows"`
 	FilterCount   int            `json:"filter_count"`
+	RuleIDs       []string       `json:"rule_ids,omitempty"`
 	DownloadAfter *time.Time     `json:"download_after,omitempty"`
 	Episodes      []EpisodeView  `json:"episodes,omitempty"`
 	Next          string         `json:"next,omitempty"`

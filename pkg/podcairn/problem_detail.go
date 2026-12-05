@@ -36,7 +36,7 @@ func problemDetailQuery(issue string) string {
 	case "companion-unchecked":
 		return companion(`'No recorded verification'`, `v.asset_id IS NULL`)
 	case "companion-stale":
-		return companion(`'Verification outside freshness window'`, `v.status='verified' AND (julianday(v.checked_at)<julianday(?2) OR julianday(v.checked_at)>julianday(?3))`)
+		return companion(`'Verification outside freshness window'`, `v.status='verified' AND (v.checked_at<?2 OR v.checked_at>?3)`)
 	case "conflict":
 		return `SELECT observation_id AS key,coalesce(episode_id,'') AS episode,'' AS asset,'identity' AS kind,'Conflicting or unresolved identity observation' AS reason FROM observations WHERE podcast_id=?1 AND kind IN ('conflict','unresolved') UNION ALL SELECT identity_sha256,'','','identity','Compact identity evidence; no individual episode assigned' FROM identity_overflow WHERE podcast_id=?1`
 	case "unknown":
@@ -96,9 +96,7 @@ func readProblemDetail(ctx context.Context, app *App, slug, issue string, offset
 	if e != nil {
 		return v, e
 	}
-	if c.version < 18 {
-		return v, errCatalogue
-	}
+
 	capture, releaseCapture := beginManagementCapture(c)
 	defer releaseCapture()
 	p, e := readProblemArchive(ctx, app, &capture, id, v.Observed)
@@ -106,7 +104,7 @@ func readProblemDetail(ctx context.Context, app *App, slug, issue string, offset
 		return v, e
 	}
 	v.Meta = p.Meta
-	args := []any{id, v.Observed.Add(-verificationFreshness).Format(time.RFC3339Nano), v.Observed.Format(time.RFC3339Nano)}
+	args := []any{id, catalogueDeadline(v.Observed.Add(-verificationFreshness)), v.Observed.UnixMilli()}
 	// The CTE binds consistent parameter positions for every branch.
 	base := `WITH bounds AS (SELECT ?1,?2,?3), detail AS (` + query + `) `
 	e = capture.read(ctx, func(q *sql.Conn) error {

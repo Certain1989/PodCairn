@@ -101,17 +101,17 @@ func TestPublisherMetadataRestrictions(t *testing.T) {
 			t.Fatal("unsafe notes admitted")
 		}
 	}
-	catMust(t, p.comment("CHAPTER001", "00:00:00.000"))
-	catMust(t, p.comment("CHAPTER001NAME", "First"))
-	if p.comment("chapter001", "00:00:01.000") == nil {
+	catMust(t, p.comment("CHAPTER001", "00:00:00.000", 0))
+	catMust(t, p.comment("CHAPTER001NAME", "First", 0))
+	if p.comment("chapter001", "00:00:01.000", 0) == nil {
 		t.Fatal("duplicate chapter accepted")
 	}
-	catMust(t, p.comment("CHAPTER002", "00:00:04.000"))
+	catMust(t, p.comment("CHAPTER002", "00:00:04.000", 0))
 	if p.validateChapters(3*48000, 48000) == nil {
 		t.Fatal("out of duration accepted")
 	}
 	p.chapters = nil
-	catMust(t, p.comment("CHAPTER001NAME", "Orphan"))
+	catMust(t, p.comment("CHAPTER001NAME", "Orphan", 0))
 	if p.validateChapters(3*48000, 48000) == nil {
 		t.Fatal("orphan accepted")
 	}

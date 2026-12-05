@@ -71,7 +71,7 @@ func TestPagedMetadataCaptureScopes(t *testing.T) {
 							_, e := tx.Exec(`INSERT INTO private_locators VALUES(?,?)`, testPodcastID, "https://example.invalid/zzzz?token=synthetic-new-credential")
 							return e
 						}
-						_, e := tx.Exec(`UPDATE episodes SET checked_at='2026-01-02T00:00:00Z' WHERE episode_id=?`, testEpisodeID)
+						_, e := tx.Exec(`UPDATE episodes SET checked_at=1767312000000 WHERE episode_id=?`, testEpisodeID)
 						return e
 					})
 				}()
@@ -88,8 +88,10 @@ func TestPagedMetadataCaptureScopes(t *testing.T) {
 				return
 			}
 			catMust(t, read(func(*sql.Conn) error { return ctx.Err() }))
-			if pages < 4 || podcastLabel(&m) != "Podcast" {
-				t.Fatal("late evidence not reflected in safe title")
+			// The initial metadata and first 64 locators share one read;
+			// more than two pages of evidence must still yield twice.
+			if pages != 3 || podcastLabel(&m) != "Podcast" {
+				t.Fatalf("late evidence not reflected in safe title or wrong read count: %d", pages)
 			}
 			if m.metadataClassified == tc.malformed {
 				t.Fatal("incomplete evidence classification mismatch")
@@ -130,8 +132,8 @@ func TestManagementCaptureWriteObservation(t *testing.T) {
 	check("HTTP validators", false, statement(`UPDATE podcasts SET etag='synthetic-validator',last_modified=NULL WHERE podcast_id=?`, testPodcastID))
 	check("scheduler cursor", false, statement(`UPDATE archive SET verification_started=42,verification_cursor=? WHERE singleton=1`, testEpisodeID))
 	check("scheduler priority", false, statement(`INSERT INTO companion_verification_schedule VALUES(1,1)`))
-	check("activity timestamp", true, statement(`UPDATE podcasts SET last_changed_at='2026-01-02T00:00:00Z' WHERE podcast_id=?`, testPodcastID))
-	check("verification outcome", true, statement(`UPDATE episodes SET checked_at='2026-01-02T00:00:00Z',verification_status='missing' WHERE episode_id=?`, testEpisodeID))
+	check("activity timestamp", true, statement(`UPDATE podcasts SET last_changed_at=1767312000000 WHERE podcast_id=?`, testPodcastID))
+	check("verification outcome", true, statement(`UPDATE episodes SET checked_at=1767312000000,verification_status='missing' WHERE episode_id=?`, testEpisodeID))
 	check("retry", true, statement(`INSERT INTO upstream_retry(podcast_id,operation,failures,retry_at) VALUES(?,'feed',1,42)`, testPodcastID))
 	check("private evidence", true, statement(`INSERT INTO private_locators VALUES(?,?)`, testPodcastID, "https://example.invalid/late?key=synthetic"))
 	check("mixed validator and title", true, statement(`UPDATE podcasts SET etag='different',title='Different publisher' WHERE podcast_id=?`, testPodcastID))

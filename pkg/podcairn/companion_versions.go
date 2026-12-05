@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -15,18 +14,36 @@ import (
 // refresh retains the old version and its independent retry delay.
 const companionRefreshInterval = 24 * time.Hour
 
-func recordExternalDeclaration(ctx context.Context, tx *sql.Tx, a companionAsset, hint string) error {
-	if _, e := tx.ExecContext(ctx, `INSERT INTO companion_declarations(declaration_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,hint) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(declaration_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,hint=excluded.hint,next_at=CASE WHEN companion_declarations.source_generation!=excluded.source_generation OR companion_declarations.hint!=excluded.hint THEN 0 ELSE companion_declarations.next_at END,retry_at=CASE WHEN companion_declarations.source_generation!=excluded.source_generation THEN 0 ELSE companion_declarations.retry_at END,etag=CASE WHEN companion_declarations.source_generation!=excluded.source_generation THEN '' ELSE companion_declarations.etag END,last_modified=CASE WHEN companion_declarations.source_generation!=excluded.source_generation THEN '' ELSE companion_declarations.last_modified END`, a.id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, hint); e != nil {
+func recordExternalDeclaration(ctx context.Context, tx *sql.Tx, key string, a companionAsset, hint string) error {
+	id, e := companionDeclarationID(ctx, tx, key)
+	if errors.Is(e, sql.ErrNoRows) {
+		id, e = newCompanionID()
+		if e != nil {
+			return e
+		}
+		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,hint) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, key, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, hint); e != nil {
+			return e
+		}
+		// A pending placeholder is not retained content. A collision with any
+		// previous asset fails rather than overwriting or adopting that asset.
+		_, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state) VALUES(?,?,?,?,?,?,?,?,?,?,'pending')`, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation)
+		return e
+	}
+	if e != nil {
+		return e
+	}
+	// Verify the exact publisher tuple, not just its recognition fingerprint.
+	if e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=CASE WHEN source_generation!=?1 OR hint!=?3 THEN 0 ELSE next_at END,retry_at=CASE WHEN source_generation!=?1 THEN 0 ELSE retry_at END,etag=CASE WHEN source_generation!=?1 THEN '' ELSE etag END,last_modified=CASE WHEN source_generation!=?1 THEN '' ELSE last_modified END,source_generation=?1,generation=?2,hint=?3 WHERE declaration_id=?4 AND podcast_id=?5 AND episode_id IS ?6 AND kind=?7 AND locator=?8 AND mime=?9 AND language=?10 AND parent_id IS ?11`, a.source, a.generation, hint, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent))); e != nil {
 		return e
 	}
 	var current string
-	if e := tx.QueryRowContext(ctx, `SELECT coalesce(current_id,'') FROM companion_declarations WHERE declaration_id=?`, a.id).Scan(&current); e != nil {
+	if e = tx.QueryRowContext(ctx, `SELECT coalesce(current_id,'') FROM companion_declarations WHERE declaration_id=?`, id).Scan(&current); e != nil {
 		return e
 	}
 	if current == "" {
-		_, e := tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state) VALUES(?,?,?,?,?,?,?,?,?,?,'pending') ON CONFLICT(asset_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,retry_at=CASE WHEN companion_assets.source_generation!=excluded.source_generation THEN 0 ELSE companion_assets.retry_at END WHERE companion_assets.state='pending'`, a.id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation)
-		return e
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET retry_at=CASE WHEN source_generation!=? THEN 0 ELSE retry_at END,source_generation=?,generation=? WHERE asset_id=? AND state='pending' AND podcast_id=? AND episode_id IS ? AND kind=? AND locator=? AND mime=? AND language=? AND parent_id IS ?`, a.source, a.source, a.generation, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent)))
 	}
+
 	// Merely observing a declaration again does not change content recency.
 	// The current pointer remains valid until a positive body/304 observation.
 	if a.kind == "chapters" {
@@ -45,74 +62,26 @@ func refreshChildDeclarations(ctx context.Context, tx *sql.Tx, parent string, so
 	return e
 }
 
-func companionJobSource(version int) string {
-	if version < 6 {
-		return `companion_assets a`
-	}
+func companionJobSource() string {
+
 	return `companion_declarations a LEFT JOIN companion_assets pending ON pending.asset_id=a.declaration_id AND pending.state='pending'`
 }
-func companionDueSQL(version int) string {
-	if version < 6 {
-		return `a.state='pending' AND a.retry_at<=?`
-	}
+func companionDueSQL() string {
+
 	// Only initial acquisition survives withdrawal. Revalidation requires the
 	// declaration to be present in the current accepted snapshot, including its
 	// chapter parent. Retired and stale source/generation are excluded outside.
 	return `((a.current_id IS NULL AND pending.retry_at<=?1) OR (a.current_id IS NOT NULL AND a.generation=p.generation AND a.next_at<=?1 AND a.retry_at<=?1 AND (a.parent_id IS NULL OR EXISTS(SELECT 1 FROM companion_declarations parent WHERE parent.current_id=a.parent_id AND parent.source_generation=p.source_generation AND parent.generation=p.generation) OR EXISTS(SELECT 1 FROM companion_assets parent WHERE parent.asset_id=a.parent_id AND parent.locator LIKE 'inline:%' AND parent.generation=p.generation))))`
 }
 
-// Reuse a previously retained, byte-identical version within the same
-// episode/representation. A chapter document also binds its effective base;
-// identical JSON under different bases can declare different images/links.
-// This query never treats a digest alone as authority to replace bytes.
-func retainCompanionVersion(ctx context.Context, tx *sql.Tx, version int, a companionAsset, body []byte, effective string, validators FeedValidators) (string, error) {
-	hash := catalogueDigest(body)
-	var id string
-	var previous []byte
-	e := tx.QueryRowContext(ctx, `SELECT asset_id,body FROM companion_assets a WHERE podcast_id=? AND episode_id IS ? AND kind=? AND mime=? AND language=? AND parent_id IS ? AND sha256=? AND state='retained' AND (kind!='chapters' OR effective=?)`+companionRepresentationMatch(version, "a")+` ORDER BY asset_id LIMIT 1`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent), hash, effective, a.representation).Scan(&id, &previous)
-	if e == nil && !bytes.Equal(body, previous) {
-		return "", errMediaHeld
+// A stable retained association may have several distinct effective locators
+// and source generations. Record both before advancing the current pointer.
+func recordCompanionObservation(ctx context.Context, tx *sql.Tx, podcast, declaration, asset, effective string, source, generation int64) error {
+	if _, e := tx.ExecContext(ctx, `INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,?,podcast_id,role_scope,mime,language FROM companion_declarations WHERE declaration_id=? AND podcast_id=? ON CONFLICT(declaration_id,asset_id) DO NOTHING`, asset, declaration, podcast); e != nil {
+		return e
 	}
-	if e != nil && !errors.Is(e, sql.ErrNoRows) {
-		return "", e
-	}
-	if errors.Is(e, sql.ErrNoRows) {
-		if a.current == "" {
-			id = a.id
-			if e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET body=?,sha256=?,effective=?,state='retained',retry_at=0 WHERE asset_id=? AND state='pending' AND generation=?`, body, hash, effective, id, a.generation)); e != nil {
-				return "", e
-			}
-		} else {
-			id = companionVersionID(a, hash, effective)
-			if _, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective) VALUES(?,?,?,?,?,?,?,?,?,?,'retained',?,?,?)`, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, body, hash, effective); e != nil {
-				return "", e
-			}
-		}
-		if a.representation != "" {
-			if _, e = tx.ExecContext(ctx, `INSERT INTO companion_representation_mimes VALUES(?,?)`, id, a.representation); e != nil {
-				return "", e
-			}
-		}
-	} else {
-		if a.current == "" && id != a.id {
-			// Only the never-retained placeholder may disappear. The declaration and
-			// all its observed effective locators remain in the version association.
-			if e = exactlyOne(tx.ExecContext(ctx, `DELETE FROM companion_assets WHERE asset_id=? AND state='pending'`, a.id)); e != nil {
-				return "", e
-			}
-		}
-		if _, e = tx.ExecContext(ctx, `UPDATE companion_assets SET generation=? WHERE asset_id=? AND generation<?`, a.generation, id, a.generation); e != nil {
-			return "", e
-		}
-	}
-	if _, e = tx.ExecContext(ctx, `INSERT INTO companion_versions VALUES(?,?,?,?,?,?) ON CONFLICT(declaration_id,asset_id,source_generation,effective) DO UPDATE SET last_generation=excluded.last_generation WHERE companion_versions.last_generation<excluded.last_generation`, a.id, id, a.source, effective, a.generation, a.generation); e != nil {
-		return "", e
-	}
-	if effective != a.locator {
-		validators = FeedValidators{}
-	}
-	e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET current_id=?,next_at=?,retry_at=0,etag=?,last_modified=? WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id IS ?`, id, time.Now().Add(companionRefreshInterval).Unix(), validators.ETag, validators.LastModified, a.id, a.source, a.generation, dbText(a.current)))
-	return id, e
+	_, e := tx.ExecContext(ctx, `INSERT INTO companion_versions(declaration_id,asset_id,podcast_id,source_generation,effective,first_generation,last_generation) VALUES(?,?,?,?,?,?,?) ON CONFLICT(declaration_id,asset_id,source_generation,effective) DO UPDATE SET last_generation=max(last_generation,excluded.last_generation)`, declaration, asset, podcast, source, effective, generation, generation)
+	return e
 }
 
 func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, resp *http.Response) error {
@@ -123,7 +92,7 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 	// A changed encoding header on a 304 is not evidence that the old body
 	// has that interpretation. Preserve the old version and require a fresh
 	// complete response instead of perpetuating the now ambiguous validator.
-	if c.version >= 11 && a.kind == "transcript" {
+	if a.kind == "transcript" {
 		header := resp.Header.Get("Content-Type")
 		// A type-only header may also change the recorded interpretation.
 		// An omitted header says nothing about the previous representation.
@@ -161,28 +130,28 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 	}
 	fileBacked := false
 	var baseline companionFileClaim
-	if c.version >= 8 {
-		v, e := companionClaim(ctx, c, a.podcast, a.current)
-		if e == nil {
-			fileBacked = true
-			baseline = v
-			d, e := protectedDirectory(ctx, r, a.podcast, false)
-			if e != nil {
-				return errAcquisitionHeld
-			}
-			defer d.Close()
-			f, e := inspectIntentFile(d, companionFilename(v.id))
-			if e != nil {
-				return e
-			}
-			defer f.close()
-			if !exactCompanionFile(ctx, f, v.size, v.hash) {
-				return errAcquisitionHeld
-			}
-		} else if !errors.Is(e, sql.ErrNoRows) {
+
+	v, e := companionClaim(ctx, c, a.podcast, a.current)
+	if e == nil {
+		fileBacked = true
+		baseline = v
+		d, e := protectedDirectory(ctx, r, a.podcast, false)
+		if e != nil {
+			return errAcquisitionHeld
+		}
+		defer d.Close()
+		f, e := inspectIntentFile(d, companionFilename(v.id))
+		if e != nil {
 			return e
 		}
+		defer f.close()
+		if !exactCompanionFile(ctx, f, v.size, v.hash) {
+			return errAcquisitionHeld
+		}
+	} else if !errors.Is(e, sql.ErrNoRows) {
+		return e
 	}
+
 	return c.write(ctx, func(tx *sql.Tx) error {
 		now, e := loadFeedControl(ctx, tx, a.podcast)
 		if e != nil {
@@ -193,11 +162,11 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 		}
 		// A 304 acknowledges only a verified retained baseline, not a new body.
 		var body []byte
-		var hash string
-		if e = tx.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets WHERE asset_id=? AND state='retained'`, a.current).Scan(&body, &hash); e != nil {
+		var hash, storage string
+		if e = tx.QueryRowContext(ctx, `SELECT body,sha256,storage_kind FROM companion_assets WHERE asset_id=? AND state='retained'`, a.current).Scan(&body, &hash, &storage); e != nil {
 			return e
 		}
-		if fileBacked && (hash != baseline.hash || len(body) != 0) || !fileBacked && catalogueDigest(body) != hash {
+		if fileBacked && (storage != "file" || hash != baseline.hash || body != nil) || !fileBacked && (storage != "inline" || catalogueDigest(body) != hash) {
 			return errAcquisitionHeld
 		}
 		if _, e = tx.ExecContext(ctx, `UPDATE companion_assets SET generation=? WHERE asset_id=? AND generation<?`, a.generation, a.current, a.generation); e != nil {
@@ -206,44 +175,41 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 		if _, e = tx.ExecContext(ctx, `UPDATE companion_versions SET last_generation=? WHERE declaration_id=? AND asset_id=? AND source_generation=? AND effective=? AND last_generation<?`, a.generation, a.id, a.current, a.source, a.locator, a.generation); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=?,retry_at=0 WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, time.Now().Add(companionRefreshInterval).Unix(), a.id, a.source, a.generation, a.current))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=?,retry_at=0 WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, catalogueDeadline(time.Now().Add(companionRefreshInterval)), a.id, a.source, a.generation, a.current))
 	})
 }
 
 // Chapter-local artwork is attached to a particular retained chapter version.
 // Prefer the declaration's current image, then older safe exact originals.
-func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, parent, declaration string) (string, error) {
+func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, parent, key string) (string, error) {
+	var declaration string
 	var id string
 	var previous string
 	for {
 		var body []byte
-		var hash string
+		var hash, storage string
 		e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-			if r.catalogue.version < 6 {
-				return q.QueryRowContext(ctx, `SELECT asset_id,body,sha256 FROM companion_assets a WHERE asset_id=? AND parent_id=? AND state='retained' AND `+companionIntegritySQL(r.catalogue.version, "a"), declaration, parent).Scan(&id, &body, &hash)
-			}
+
 			// Select metadata first to avoid sorting large image BLOBs.
 			if previous == "" {
-				e := q.QueryRowContext(ctx, `SELECT current_id FROM companion_declarations WHERE declaration_id=? AND podcast_id=? AND parent_id=? AND current_id IS NOT NULL`, declaration, podcast, parent).Scan(&id)
-				if errors.Is(e, sql.ErrNoRows) {
-					id = declaration
-				} else if e != nil {
+				if e := q.QueryRowContext(ctx, `SELECT declaration_id,coalesce(current_id,'') FROM companion_declarations WHERE recognition_key=? AND podcast_id=? AND parent_id=? AND kind='chapter-art'`, key, podcast, parent).Scan(&declaration, &id); e != nil {
 					return e
 				}
+
 			} else {
 				// Historical fallback is needed only if the preferred derivative cannot
 				// be qualified. Iterate by stable version identity, not body size.
-				e := q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a WHERE a.podcast_id=? AND a.parent_id=? AND a.state='retained' AND a.asset_id>? AND EXISTS(SELECT 1 FROM companion_versions v WHERE v.asset_id=a.asset_id AND v.declaration_id=?) AND NOT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.declaration_id=? AND d.current_id=a.asset_id) AND `+companionIntegritySQL(r.catalogue.version, "a")+` ORDER BY a.asset_id LIMIT 1`, podcast, parent, previous, declaration, declaration).Scan(&id)
+				e := q.QueryRowContext(ctx, `SELECT a.asset_id FROM companion_assets a WHERE a.podcast_id=? AND a.parent_id=? AND a.state='retained' AND a.asset_id>? AND EXISTS(SELECT 1 FROM companion_version_links v WHERE v.asset_id=a.asset_id AND v.declaration_id=?) AND NOT EXISTS(SELECT 1 FROM companion_declarations d WHERE d.declaration_id=? AND d.current_id=a.asset_id) AND `+companionIntegritySQL("a")+` ORDER BY a.asset_id LIMIT 1`, podcast, parent, previous, declaration, declaration).Scan(&id)
 				if e != nil {
 					return e
 				}
 			}
-			return q.QueryRowContext(ctx, `SELECT body,sha256 FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND parent_id=? AND state='retained' AND `+companionIntegritySQL(r.catalogue.version, "a"), id, podcast, parent).Scan(&body, &hash)
+			return q.QueryRowContext(ctx, `SELECT body,sha256,storage_kind FROM companion_assets a WHERE asset_id=? AND podcast_id=? AND parent_id=? AND state='retained' AND `+companionIntegritySQL("a"), id, podcast, parent).Scan(&body, &hash, &storage)
 		})
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return "", e
 		}
-		if e == nil && r.catalogue.version >= 8 && len(body) == 0 {
+		if e == nil && storage == "file" {
 			v, ce := companionClaim(ctx, r.catalogue, podcast, id)
 			if ce == nil {
 				d, ce := protectedDirectory(ctx, r, podcast, false)
@@ -267,14 +233,14 @@ func qualifiedChapterArtwork(ctx context.Context, r *archiveRoots, podcast, pare
 				return "", ce
 			}
 		}
-		if e == nil && catalogueDigest(body) == hash {
+		if e == nil && storage == "inline" && catalogueDigest(body) == hash {
 			if _, e = safeCoverBounded(body, maxCompanionBytes); e == nil {
 				return id, nil
 			} else if !errors.Is(e, errCover) {
 				return "", e
 			}
 		}
-		if r.catalogue.version < 6 || previous != "" && errors.Is(e, sql.ErrNoRows) {
+		if (declaration == "" || previous != "") && errors.Is(e, sql.ErrNoRows) {
 			return "", sql.ErrNoRows
 		}
 		if previous == "" {

@@ -150,36 +150,49 @@ type companionFilePresentation struct {
 	meta                                 PodcastMeta
 	stat                                 unix.Stat_t
 	key                                  string
-	encoding                             string
+	encoding, representation             string
 	skip                                 int
 	podcast, id, episode, effective, typ string
 }
 
+// A bounded RSS selection page already captures the current qualified asset
+// evidence under podcast exclusion. Direct resource/background requests
+// still load the live catalogue before opening a file.
+type companionFileEvidence struct {
+	kind, representation, hash, episode, effective string
+	size                                           int64
+}
+
 func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast, id string, classified *PodcastMeta) (v companionFilePresentation, e error) {
-	var kind, typ string
-	var size int64
-	v.podcast, v.id = podcast, id
+	var evidence companionFileEvidence
+	var meta PodcastMeta
 	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
 		if classified != nil {
-			v.meta = *classified
+			meta = *classified
 		} else {
 			var e error
-			v.meta, e = catalogueMeta(ctx, q, podcast)
+			meta, e = catalogueMeta(ctx, q, podcast)
 			if e != nil {
 				return e
 			}
-			if e = classifyCatalogue(ctx, q, podcast, &v.meta); e != nil {
+			if e = classifyCatalogue(ctx, q, podcast, &meta); e != nil {
 				return e
 			}
 		}
-		return q.QueryRowContext(ctx, `SELECT a.kind,`+companionRepresentationSQL(r.catalogue.version, "a")+`,a.sha256,f.size,coalesce(a.episode_id,''),coalesce(a.effective,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+companionIntegritySQL(r.catalogue.version, "a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&kind, &typ, &v.hash, &size, &v.episode, &v.effective)
+		return q.QueryRowContext(ctx, `SELECT a.kind,`+companionRepresentationSQL("a")+`,a.sha256,f.size,coalesce(a.episode_id,''),coalesce(a.effective,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&evidence.kind, &evidence.representation, &evidence.hash, &evidence.size, &evidence.episode, &evidence.effective)
 	})
 	if e != nil {
 		return v, e
 	}
+	return openCompanionFileEvidence(ctx, r, podcast, id, meta, evidence)
+}
+
+func openCompanionFileEvidence(ctx context.Context, r *archiveRoots, podcast, id string, meta PodcastMeta, evidence companionFileEvidence) (v companionFilePresentation, e error) {
+	v = companionFilePresentation{podcast: podcast, id: id, meta: meta, hash: evidence.hash, episode: evidence.episode, effective: evidence.effective}
+	kind, typ, size := evidence.kind, evidence.representation, evidence.size
 	mt, _, e := mime.ParseMediaType(typ)
-	v.typ = mt
-	if kind != "artwork" && kind != "chapter-art" && kind != "chapters" && (e != nil || kind != "transcript" || (mt != "text/plain" && mt != "application/json" && mt != "application/json+transcript" && !subtitleMIME(mt) && !htmlTranscriptMIME(mt))) {
+	v.typ, v.representation = mt, typ
+	if kind != "artwork" && kind != "chapter-art" && kind != "chapters" && (kind != "transcript" || size > maxCompanionBytes && (e != nil || (mt != "text/plain" && mt != "application/json" && mt != "application/json+transcript" && !subtitleMIME(mt) && !htmlTranscriptMIME(mt)))) {
 		return v, errMediaHeld
 	}
 	d, e := protectedDirectory(ctx, r, podcast, false)
@@ -188,7 +201,7 @@ func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast
 	}
 	defer d.Close()
 	f, e := inspectIntentFile(d, companionFilename(id))
-	if e != nil || f == nil || f.links != 1 || f.mode != 0640 || f.size != size || size > maxLargeCompanionBytes {
+	if e != nil || f == nil || f.links != 1 || !privateRegular(f.file) || f.size != size || size > maxLargeCompanionBytes {
 		f.close()
 		return v, errAcquisitionHeld
 	}
@@ -211,7 +224,7 @@ func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast
 	return v, nil
 }
 func (v companionFilePresentation) transformed() bool {
-	return v.kind == "chapters" || (v.kind == "transcript" && (v.typ != "text/plain" || v.encoding != "utf-8" || v.skip != 0))
+	return v.f.size > maxCompanionBytes && (v.kind == "chapters" || (v.kind == "transcript" && (v.typ != "text/plain" || v.encoding != "utf-8" || v.skip != 0)))
 }
 
 func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFilePresentation, dst io.Writer, base string) ([]byte, string, error) {
@@ -224,6 +237,17 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	if v.kind == "artwork" || v.kind == "chapter-art" {
 		data, e = largeArtwork(ctx, v.f, true)
 		mime = "image/jpeg"
+	} else if v.f.size <= maxCompanionBytes {
+		var original []byte
+		original, e = io.ReadAll(backupContextReader{ctx, io.NewSectionReader(v.f.file, 0, v.f.size)})
+		if e == nil {
+			if int64(len(original)) != v.f.size || catalogueDigest(original) != v.hash {
+				return nil, "", errAcquisitionHeld
+			}
+			ctx, closeMetadata := withMetadataScope(ctx)
+			defer closeMetadata()
+			data, mime, e = projectSmallCompanion(ctx, d.roots, v.podcast, v.id, base, false, companionAsset{kind: v.kind, mime: v.representation, episode: v.episode, effective: v.effective, body: original}, v.meta)
+		}
 	} else if v.kind == "chapters" || v.typ == "application/json" || v.typ == "application/json+transcript" {
 		if v.kind == "chapters" {
 			mime = "application/json+chapters"
@@ -253,11 +277,9 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 	}
 	return data, mime, nil
 }
-func companionFileFlag(version int, alias string) string {
-	if version < 8 {
-		return "0"
-	}
-	return "EXISTS(SELECT 1 FROM companion_files cf WHERE cf.asset_id=" + alias + ".asset_id)"
+func companionFileFlag(alias string) string {
+
+	return "coalesce(" + alias + ".storage_kind='file',0)"
 }
 
 // Stream the typed consumer representation to private staging (or discard

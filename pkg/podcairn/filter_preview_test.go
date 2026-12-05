@@ -53,11 +53,14 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE podcasts SET source_url='https://example.invalid/feed?token=synthetic-secret',filters='{"version":1,"skip_patterns":["old-rule"]}',title='Example' WHERE podcast_id=?`, testPodcastID)
+		_, e := tx.Exec(`UPDATE podcasts SET source_url='https://example.invalid/feed?token=synthetic-secret',title='Example' WHERE podcast_id=?`, testPodcastID)
+		if e == nil {
+			_, e = tx.Exec(`INSERT INTO acquisition_rules VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',?,0,'old-rule')`, testPodcastID)
+		}
 		if e != nil {
 			return e
 		}
-		_, e = tx.Exec(`UPDATE episodes SET title='Bonus episode',description='safe note',published='2026-01-02T00:00:00Z' WHERE episode_id=?`, testEpisodeID)
+		_, e = tx.Exec(`UPDATE episodes SET title='Bonus episode',description='safe note',published=1767312000000 WHERE episode_id=?`, testEpisodeID)
 		if e != nil {
 			return e
 		}
@@ -66,7 +69,8 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 			return e
 		}
 		for i := 3; i <= 55; i++ {
-			title, description, date := "Bonus", "ordinary", "2026-01-02T00:00:00Z"
+			title, description := "Bonus", "ordinary"
+			var date any = int64(1767312000000)
 			if i == 3 {
 				title = "Sensitive synthetic-secret"
 				description = "unqualified synthetic-secret"
@@ -74,9 +78,9 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 			if i == 4 {
 				title = "Ordinary"
 				description = "old-rule"
-				date = "2026-01-01T00:00:00Z"
+				date = int64(1767225600000)
 			}
-			if _, e = tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,?,?,?,?,'pending',?,'present')`, fmt.Sprintf("%032x", i), testPodcastID, fmt.Sprintf("synthetic-guid-%d", i), title, title, description, date, i); e != nil {
+			if _, e = tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) VALUES(?,?,1767225600000,'guid',?,?,?,?,?,'pending',?,'present')`, fmt.Sprintf("%032x", i), testPodcastID, fmt.Sprintf("synthetic-guid-%d", i), title, title, description, date, i); e != nil {
 				return e
 			}
 		}
@@ -132,7 +136,7 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 	}
 	meta, e := loadCatalogueMeta(ctx, c, testPodcastID)
 	catMust(t, e)
-	if meta.Generation != 1 || len(meta.SkipPatterns) != 1 || meta.SkipPatterns[0] != "(?i)bonus" || meta.DownloadAfter == nil || meta.DownloadAfter.Format("2006-01-02") != "2026-01-02" {
+	if meta.Generation != 1 || len(meta.RuleIDs) != 1 || meta.RuleIDs[0] == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || len(meta.SkipPatterns) != 1 || meta.SkipPatterns[0] != "(?i)bonus" || meta.DownloadAfter == nil || meta.DownloadAfter.Format("2006-01-02") != "2026-01-02" {
 		t.Fatal("incorrect applied settings")
 	}
 	if w = request(h, postRequest(path+"/apply", s, url.Values{"proposal": {id}})); w.Code != 409 {
@@ -173,7 +177,7 @@ func TestFilterPreviewLargeCatalogue(t *testing.T) {
 		if e != nil {
 			return e
 		}
-		_, e = tx.Exec(`WITH RECURSIVE seq(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM seq WHERE i<32770) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) SELECT printf('%032x',i),?,'2026-01-01T00:00:00Z','guid',printf('synthetic-%d',i),'Bonus','Bonus','ordinary','2026-01-02T00:00:00Z','pending',i,'present' FROM seq`, testPodcastID)
+		_, e = tx.Exec(`WITH RECURSIVE seq(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM seq WHERE i<32770) INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,description,published,phase,ordinal,availability) SELECT printf('%032x',i),?,1767225600000,'guid',printf('synthetic-%d',i),'Bonus','Bonus','ordinary',1767312000000,'pending',i,'present' FROM seq`, testPodcastID)
 		return e
 	}))
 	start := time.Now()

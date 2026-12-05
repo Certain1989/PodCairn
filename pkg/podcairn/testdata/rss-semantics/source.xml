@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:x="urn:example:synthetic">
+  <channel>
+    <title>Field Notes from an Imaginary Archive</title>
+    <link>https://publisher.example/show</link>
+    <description>Independent synthetic publication.</description>
+    <language>en-GB</language>
+    <itunes:author>Example Editorial Team</itunes:author>
+    <itunes:category text="History"/>
+    <image><url>https://assets.example/rss-cover.png</url><title>Field Notes</title><link>https://publisher.example/show</link></image>
+    <itunes:image href="https://assets.example/itunes-cover.png"/>
+    <podcast:funding url="https://publisher.example/support">Support the show</podcast:funding>
+    <x:privateExtension>preserve-only marker</x:privateExtension>
+    <item>
+      <title>Second survey</title>
+      <guid isPermaLink="false">publisher-survey-2</guid>
+      <pubDate>Tue, 10 Nov 2026 10:00:00 +0100</pubDate>
+      <description>Second survey notes.</description>
+      <content:encoded><![CDATA[<p>A <strong>longer</strong> description.</p>]]></content:encoded>
+      <enclosure url="https://media.example/survey-2.m4a?token=fixture-only-value" type="audio/mp4"/>
+      <itunes:duration>00:02:30</itunes:duration>
+      <itunes:episode>2</itunes:episode>
+      <itunes:season>1</itunes:season>
+      <itunes:image href="https://assets.example/episode.png"/>
+      <podcast:chapters url="https://assets.example/chapters.json" type="application/json+chapters"/>
+      <podcast:transcript url="https://assets.example/transcript.vtt" type="text/vtt" language="en-GB" rel="captions"/>
+      <podcast:person role="host" group="cast">Example Presenter</podcast:person>
+      <podcast:txt purpose="verify">private synthetic challenge</podcast:txt>
+      <x:extension>unknown episode metadata</x:extension>
+    </item>
+    <item>
+      <title>First survey</title>
+      <guid isPermaLink="false">publisher-survey-1</guid>
+      <pubDate>Mon, 09 Nov 2026 09:00:00 GMT</pubDate>
+      <description>First survey notes.</description>
+      <enclosure url="https://media.example/survey-1.mp3" type="audio/mpeg"/>
+      <podcast:transcript url="https://assets.example/missing.txt" type="text/plain"/>
+    </item>
+  </channel>
+</rss>

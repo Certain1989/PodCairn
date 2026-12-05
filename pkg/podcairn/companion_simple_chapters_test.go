@@ -49,10 +49,13 @@ func TestSimpleChaptersNative(t *testing.T) {
 		t.Fatal("chapter artwork not acquired")
 	}
 	var body []byte
-	var hash, id string
+	var hash, id, key string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT asset_id,body,sha256 FROM companion_assets WHERE kind='chapters' AND state='retained'`).Scan(&id, &body, &hash)
+		return q.QueryRowContext(ctx, `SELECT asset_id,body,sha256,recognition_key FROM companion_assets WHERE kind='chapters' AND state='retained'`).Scan(&id, &body, &hash, &key)
 	}))
+	if id == key || !validCompanionID(key) {
+		t.Fatal("inline chapter identity is not opaque")
+	}
 	if catalogueDigest(body) != hash || !bytes.Contains(body, []byte("synthetic-secret")) || !bytes.Contains(body, []byte("00:00:01.500")) || !bytes.Contains(body, []byte("not a chapter")) {
 		t.Fatal("inline declaration lost")
 	}

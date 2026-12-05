@@ -88,7 +88,7 @@ func (p *cloneProof) file(ctx context.Context, d *os.File, path, name string) (*
 		p.record(path, intentIdentity{}, intentIdentity{}, "")
 		return nil, intentIdentity{}, nil
 	}
-	if e.Kind != "file" || e.Alias != "" || e.Links != 1 || f == nil || f.links != 1 || f.size != e.Size || uint32(f.mode) != e.Mode || (e.Mode != 0600 && e.Mode != 0640) || f.size < 0 || f.size > maxLargeCompanionBytes+1 {
+	if e.Kind != "file" || e.Alias != "" || e.Links != 1 || f == nil || f.links != 1 || f.size != e.Size || uint32(f.mode) != e.Mode || e.Mode != privateFileMode || !privateRegular(f.file) || f.size < 0 || f.size > maxLargeCompanionBytes+1 {
 		return nil, intentIdentity{}, errRepairHeld
 	}
 	var st unix.Stat_t
@@ -103,7 +103,7 @@ func (p *cloneProof) file(ctx context.Context, d *os.File, path, name string) (*
 	return e, f.id, nil
 }
 func cloneExact(e *inventoryEntry, size int64, hash string) bool {
-	return e != nil && e.Mode == 0640 && e.Size == size && e.SHA256 == hash
+	return e != nil && e.Mode == privateFileMode && e.UID == uint32(os.Geteuid()) && e.GID == uint32(os.Getegid()) && e.Size == size && e.SHA256 == hash
 }
 func (p *cloneProof) owns(e *inventoryEntry, id intentIdentity) bool {
 	return e != nil && id.inode != "" && p.originalID(e) == id
@@ -117,7 +117,7 @@ func cloneProofDigest(p cloneProof, r *archiveRoots, kind, podcast, subject, pha
 func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req localRequest, qualify exchangeQualification, fault acquisitionFault) (report companionCloneReport, result error) {
 	kind := req.RepairMode
 	report = companionCloneReport{Kind: kind, Subject: req.Transaction, Status: "held"}
-	if r.catalogue.version < 12 || kind != "acquisition" && kind != "repair" {
+	if kind != "acquisition" && kind != "repair" {
 		return report, errSettings
 	}
 	unlock, ok := tryLockPodcast(podcast)
@@ -158,9 +158,7 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 		return report, e
 	}
 	defer original.Close()
-	if original.version < 8 {
-		return report, errRepairHeld
-	}
+
 	// Recheck the original database against its manifest entry, not simply
 	// a valid database opened at the same path after the inventory check.
 	dbEntry, e := manifestEntry(ctx, manifest.Trees["config"], catalogueName)
@@ -233,7 +231,7 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 			}
 			var owned bool
 			if e = r.catalogue.read(ctx, func(q *sql.Conn) error {
-				return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=? AND a.asset_id=? AND f.size=? AND a.sha256=?`+companionRepresentationMatch(r.catalogue.version, "a")+`)`, podcast, v.asset, v.size, v.hash, v.representation).Scan(&owned)
+				return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.podcast_id=? AND a.asset_id=? AND f.size=? AND a.sha256=?`+companionRepresentationMatch("a")+`)`, podcast, v.asset, v.size, v.hash, v.representation).Scan(&owned)
 			}); e != nil {
 				return report, e
 			}
@@ -383,7 +381,7 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 		if e := apply(tx); e != nil {
 			return e
 		}
-		_, e := tx.ExecContext(ctx, `INSERT INTO companion_clone_rebindings VALUES(?,?,?,?,?,?,?)`, token, podcast, kind, subject, proof.manifest, evidence, time.Now().UTC().Format(time.RFC3339Nano))
+		_, e := tx.ExecContext(ctx, `INSERT INTO companion_clone_rebindings VALUES(?,?,?,?,?,?,?)`, token, podcast, kind, subject, proof.manifest, evidence, time.Now().UnixMilli())
 		return e
 	}); e != nil {
 		return report, e
@@ -403,7 +401,7 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 
 // Validate the narrowly permitted prepublication topology in a backup's
 // original inventory. A copied, unverified journal is not proof of ownership.
-func verifyCompanionRepairBackup(ctx context.Context, q catalogueQuery, inv treeInventory, claim companionFileClaim) bool {
+func verifyCompanionRepairBackup(ctx context.Context, q catalogueQuery, inv treeInventory, claim companionFileClaim, p archivePermissions) bool {
 	var v companionFileRepair
 	v.companionFileClaim = claim
 	var restored bool
@@ -422,7 +420,7 @@ func verifyCompanionRepairBackup(ctx context.Context, q catalogueQuery, inv tree
 		return false
 	}
 	if exists {
-		if !proof.owns(&stage, v.stage) || stage.Kind != "file" || stage.Alias != "" || stage.Links != 1 || stage.Size < 0 || stage.Size > v.size || stage.Mode != 0600 && stage.Mode != 0640 {
+		if !proof.owns(&stage, v.stage) || stage.Kind != "file" || stage.Alias != "" || stage.Links != 1 || stage.Size < 0 || stage.Size > v.size || stage.Mode != privateFileMode || stage.UID != p.uid || stage.GID != p.gid {
 			return false
 		}
 		if v.phase != "receiving" && !cloneExact(&stage, v.size, v.hash) {

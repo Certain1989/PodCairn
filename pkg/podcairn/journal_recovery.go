@@ -42,7 +42,7 @@ func reopenJournal(ctx context.Context, c *catalogue, v acquisitionIntent) error
 		if v.kind == "repair" && v.phase == "repair_preview" {
 			var ready bool
 			var reserved int64
-			if e := tx.QueryRowContext(ctx, `SELECT coalesce(prepared_sha256 IS NOT NULL AND julianday(preview_expires_at)>julianday('now'),0),reserved_bytes FROM intents WHERE txn_id=?`, v.id).Scan(&ready, &reserved); e != nil {
+			if e := tx.QueryRowContext(ctx, `SELECT coalesce(prepared_sha256 IS NOT NULL AND preview_expires_at>?,0),reserved_bytes FROM intents WHERE txn_id=?`, time.Now().UnixMilli(), v.id).Scan(&ready, &reserved); e != nil {
 				return e
 			}
 			if ready {
@@ -80,7 +80,7 @@ func proveEmptyAcquisition(ctx context.Context, r *archiveRoots, v acquisitionIn
 	if checkFolderName(ctx, r.media, v.folder) != nil {
 		return false
 	}
-	d, e := openChildDir(r.media, v.folder)
+	d, e := r.openMediaDirectory(v.folder)
 	if e != nil {
 		return false
 	}
@@ -109,7 +109,7 @@ func proveEmptyAcquisition(ctx context.Context, r *archiveRoots, v acquisitionIn
 	if unix.Fstat(int(r.staging.Fd()), &after) != nil || !statStable(stageBefore, after) || unix.Fstat(int(d.Fd()), &after) != nil || !statStable(folderBefore, after) {
 		return false
 	}
-	current, e := openChildDir(r.media, v.folder)
+	current, e := r.openMediaDirectory(v.folder)
 	if e != nil {
 		return false
 	}
@@ -166,12 +166,12 @@ func reconcileJournal(ctx context.Context, r *archiveRoots, id string) error {
 			return e
 		}
 	}
-	if v.hold == "restored-identity-unverified" && r.catalogue.version >= 4 {
+	if v.hold == "restored-identity-unverified" {
 		return abandonRestoredEmptyAcquisition(ctx, r, v)
 	}
 	if v.hold != "" {
 		// Pre-v4 behavior stays compatible with the released catalogue.
-		if r.catalogue.version < 4 || !replayableJournalHold(v.kind, v.hold) {
+		if !replayableJournalHold(v.kind, v.hold) {
 			return nil
 		}
 		var code string
@@ -242,9 +242,7 @@ func reconcileJournal(ctx context.Context, r *archiveRoots, id string) error {
 	if current.hold != "" {
 		return nil
 	}
-	if r.catalogue.version < 4 {
-		return e
-	}
+
 	if current.kind == "repair" {
 		check = holdRepair(checkCtx, r, id, "reconciliation-incomplete")
 		if errors.Is(check, errRepairHeld) {
@@ -262,9 +260,9 @@ func reconcileJournal(ctx context.Context, r *archiveRoots, id string) error {
 // Recheck at most one unresolved journal per ordinary poll, independently of
 // feed eligibility and pauses. A persistent obstruction cannot block later
 // journals. Do not recover a live unexpired preview on each poll.
-func (s *legacyScheduler) retryHeldJournal(ctx context.Context) {
+func (s *archiveScheduler) retryHeldJournal(ctx context.Context) {
 	r := s.app.Roots
-	if r.catalogue.version < 4 || r.catalogue.recoveryRequired() {
+	if r.catalogue.recoveryRequired() {
 		return
 	}
 	var id, podcast string
@@ -289,7 +287,7 @@ func (s *legacyScheduler) retryHeldJournal(ctx context.Context) {
 // handle is healthy, persist the exact unresolved operation for a later
 // bounded recheck. Do not retry an uncertain syscall in the failing worker.
 func markOperationalJournal(ctx context.Context, r *archiveRoots, id string) bool {
-	if r.catalogue.version < 4 || r.catalogue.recoveryRequired() {
+	if r.catalogue.recoveryRequired() {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

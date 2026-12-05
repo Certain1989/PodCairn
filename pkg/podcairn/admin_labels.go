@@ -62,12 +62,7 @@ func labelsQuery(ctx context.Context, q catalogueQuery, podcast string) ([]admin
 	return out, rows.Err()
 }
 func labelOptions(ctx context.Context, s *managementCapture, selected string) (out []labelOption, e error) {
-	if s.c.version < 17 {
-		if selected != "" {
-			return nil, errSettings
-		}
-		return nil, nil
-	}
+
 	e = s.read(ctx, func(q *sql.Conn) error {
 		ls, e := labelsQuery(ctx, q, "")
 		if e != nil {
@@ -200,7 +195,7 @@ type labelsView struct {
 }
 
 func (app *App) handleLabels(w http.ResponseWriter, r *http.Request) {
-	if app.Roots == nil || app.Roots.catalogue.version < 17 {
+	if app.Roots == nil {
 		http.NotFound(w, r)
 		return
 	}

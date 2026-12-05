@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"time"
 )
 
 // A rejected snapshot is not a new accepted generation. At the hard
@@ -13,13 +12,6 @@ import (
 var errIdentityCapacity = fmt.Errorf("identity evidence capacity exhausted: %w", errBudget)
 
 func capacityLimited(ctx context.Context, q catalogueQuery, podcast string) (bool, error) {
-	var version int
-	if e := q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
-		return false, e
-	}
-	if version < 4 {
-		return false, nil
-	}
 	var limited bool
 	e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feed_capacity_limits WHERE podcast_id=?)`, podcast).Scan(&limited)
 	return limited, e
@@ -62,10 +54,7 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 			return e
 		}
 		budget := &observationBudget{}
-		f, e := decodeCatalogueFilters(p.filters)
-		if e != nil {
-			return e
-		}
+		f := p.filters
 		filters := CompileSkipPatterns(f.SkipPatterns)
 		for _, key := range order {
 			if !p.accepted(scope) {
@@ -97,11 +86,12 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 			// Resolve only this identity's operational conflict, using the
 			// original accepted metadata for selection. A rejected snapshot
 			// cannot update descriptive fields or override a user skip.
-			var title, description, published string
-			if e = tx.QueryRowContext(ctx, `SELECT title,description,coalesce(published,'') FROM episodes WHERE episode_id=?`, m.id).Scan(&title, &description, &published); e != nil {
+			var title, description string
+			var published publicationDate
+			if e = tx.QueryRowContext(ctx, `SELECT title,description,published,published_subms FROM episodes WHERE episode_id=?`, m.id).Scan(&title, &description, &published.ms, &published.subms); e != nil {
 				return e
 			}
-			date, _ := time.Parse(time.RFC3339Nano, published)
+			date := published.Time()
 			skip := m.phase == "skipped" || excludedByAcquisitionFilters(filters, f.DownloadAfter, title, description, date)
 			if e = clearMatchedObservationState(ctx, tx, podcast, m, ep, p.source, skip, false); e != nil {
 				return e

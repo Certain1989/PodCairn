@@ -110,9 +110,9 @@ func TestCombinedNativePressure(t *testing.T) {
 	pollDone := make(chan struct{})
 	go func() {
 		defer close(pollDone)
-		p := app.scheduler.startPollV2()
+		p := app.scheduler.startPoll()
 		if p != nil {
-			for !app.scheduler.stepPollV2(p) {
+			for !app.scheduler.stepPoll(p) {
 			}
 		}
 	}()
@@ -288,7 +288,7 @@ func TestConcurrentAddImportPauseDuringPoll(t *testing.T) {
 		t.Fatalf("overlapping jobs not coalesced: %d", queued)
 	}
 	start := time.Now()
-	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/pause", session, nil)); w.Code != 303 || time.Since(start) > 2*time.Second {
+	if w := request(h, postRequest("/podcasts/"+publicID(id)+"/pause", session, currentPauseForm(t, app.Roots.catalogue, id, nil))); w.Code != 303 || time.Since(start) > 2*time.Second {
 		t.Fatalf("pause not prompt: %d", w.Code)
 	}
 	select {
@@ -378,7 +378,7 @@ func TestSchedulerSIGTERMDuringMedia(t *testing.T) {
 			}
 		}))
 		defer srv.Close()
-		app := &App{Roots: r, DataDir: anchorDir(r.media), Client: fixtureCheckedClient(ctx, srv), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2}
+		app := &App{Roots: r, DataDir: anchorDir(r.media), Client: fixtureCheckedClient(ctx, srv), Heartbeat: NewPollHeartbeat()}
 		app.scheduler = newScheduler(ctx, app)
 		app.scheduler.run(time.Hour)
 		if ctx.Err() == nil {

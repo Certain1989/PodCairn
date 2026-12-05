@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -72,13 +71,13 @@ func holdRepairScratch(ctx context.Context, r *archiveRoots, id, reason string) 
 // Include stable mtime/ctime in scratch authority; ctime is not birth time.
 func repairScratchStamp(f *intentFile) (string, error) {
 	var st unix.Stat_t
-	if f == nil || unix.Fstat(int(f.file.Fd()), &st) != nil || st.Size != f.size || uint64(st.Nlink) != f.links || st.Mode&07777 != f.mode || st.Uid != uint32(os.Geteuid()) {
+	if f == nil || unix.Fstat(int(f.file.Fd()), &st) != nil || st.Size != f.size || uint64(st.Nlink) != f.links || st.Mode&07777 != f.mode || !serviceOwned(st) || !noExtendedACL(int(f.file.Fd()), false) {
 		return "", errRepairHeld
 	}
 	return fmt.Sprintf("%d:%d:%d:%d", st.Mtim.Sec, st.Mtim.Nsec, st.Ctim.Sec, st.Ctim.Nsec), nil
 }
 
-func inspectRepairScratch(ctx context.Context, r *archiveRoots, name string, id intentIdentity, raw bool) (repairScratchProof, error) {
+func inspectRepairScratch(ctx context.Context, r *archiveRoots, name string, id intentIdentity, raw bool, mode uint32) (repairScratchProof, error) {
 	var p repairScratchProof
 	f, e := inspectIntentFile(r.staging, name)
 	defer f.close()
@@ -92,7 +91,7 @@ func inspectRepairScratch(ctx context.Context, r *archiveRoots, name string, id 
 	if raw {
 		limit++
 	} // the checked input reader consumes at most one excess byte
-	if !f.matches(id) || f.links != 1 || (f.mode != 0600 && (raw || f.mode != 0640)) || f.size < 0 || f.size > limit {
+	if !f.matches(id) || f.links != 1 || (f.mode != privateFileMode && (raw || f.mode != mode)) || f.size < 0 || f.size > limit {
 		return p, errRepairHeld
 	}
 	stamp, e := repairScratchStamp(f)
@@ -170,12 +169,12 @@ func beginRepairCancellation(ctx context.Context, r *archiveRoots, v repairInten
 		}
 		return e
 	}
-	raw, e := inspectRepairScratch(ctx, r, v.id+".raw", v.rawID, true)
+	raw, e := inspectRepairScratch(ctx, r, v.id+".raw", v.rawID, true, privateFileMode)
 	if e != nil || (!partial && raw.hash != "") {
 		return holdRepairScratch(ctx, r, v.id, "repair-raw-uncertain")
 	}
-	stage, e := inspectRepairScratch(ctx, r, v.stage, v.stageID, false)
-	if e != nil || (v.hash != "" && (stage.hash != v.hash || stage.size != v.size || stage.mode != 0640)) || stage.size > v.reserved {
+	stage, e := inspectRepairScratch(ctx, r, v.stage, v.stageID, false, r.permissions.fileMode(v.protected))
+	if e != nil || (v.hash != "" && (stage.hash != v.hash || stage.size != v.size || stage.mode != r.permissions.fileMode(v.protected))) || stage.size > v.reserved {
 		return holdRepairScratch(ctx, r, v.id, "repair-preview-uncertain")
 	}
 	if e = r.staging.Sync(); e != nil {
@@ -342,21 +341,21 @@ func removeRepairRaw(ctx context.Context, r *archiveRoots, id, rawHash string, r
 	if e != nil {
 		return e
 	}
-	if v.phase != "repair_preview" || v.sourceKind != "upstream" || v.hold != "" || v.hash != "" || v.token != "" || v.expires != "" || v.approved != "" || v.fingerprint != "" || v.rawRemoval || !validRepairAuthority(v.authority) || v.stage != id+".mp3" || !validRootBinding(id) {
+	if v.phase != "repair_preview" || v.sourceKind != "upstream" || v.hold != "" || v.hash != "" || v.token != "" || v.expires.Valid || v.approved != "" || v.fingerprint != "" || v.rawRemoval || !validRepairAuthority(v.authority) || v.stage != id+".mp3" || !validRootBinding(id) {
 		return errRepairHeld
 	}
 	if e = repairScratchHeld(ctx, r, v); e != nil {
 		return e
 	}
-	raw, e := inspectRepairScratch(ctx, r, id+".raw", v.rawID, true)
+	raw, e := inspectRepairScratch(ctx, r, id+".raw", v.rawID, true, privateFileMode)
 	if e != nil || raw.hash != rawHash || raw.size != rawSize || raw.size <= 0 || raw.size > maxEpisodeBytes || raw.mode != 0600 {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return holdRepairScratch(ctx, r, id, "repair-raw-evidence-changed")
 	}
-	stage, e := inspectRepairScratch(ctx, r, v.stage, v.stageID, false)
-	if e != nil || stage.hash != stageHash || stage.size != stageSize || stage.size <= 0 || stage.size > v.reserved || stage.mode != 0640 {
+	stage, e := inspectRepairScratch(ctx, r, v.stage, v.stageID, false, r.permissions.fileMode(v.protected))
+	if e != nil || stage.hash != stageHash || stage.size != stageSize || stage.size <= 0 || stage.size > v.reserved || stage.mode != r.permissions.fileMode(v.protected) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

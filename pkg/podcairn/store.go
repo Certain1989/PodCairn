@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"golang.org/x/text/unicode/norm"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +49,7 @@ type PodcastMeta struct {
 	// description matches any pattern are recorded in the index but skipped
 	// for download. Useful for filtering rebroadcasts, "best of" reruns, etc.
 	SkipPatterns []string `json:"skip_patterns,omitzero"`
+	RuleIDs      []string `json:"-"` // opaque identifiers aligned with native acquisition rules
 
 	// DownloadAfter filters episodes by publish date. Episodes published
 	// before this date are recorded in the index but not downloaded.
@@ -238,6 +240,40 @@ func sanitizeName(s string, fallback string, maxLen int) string {
 // Slugify converts a title into a filesystem-safe kebab-case directory name.
 func Slugify(title string) string {
 	return sanitizeName(title, "podcast", maxSlugLen)
+}
+
+// IDs are independent of private expressions and are preserved across removals
+// and unrelated settings changes. Replacing an expression creates a new rule.
+func validCatalogueRules(ids, patterns []string) bool {
+	if len(ids) != len(patterns) || !validFilters(patterns) {
+		return false
+	}
+	seen := make(map[string]bool, len(ids))
+	for i, id := range ids {
+		if !validRootBinding(id) || seen[id] || patterns[i] == "" {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+func (m *PodcastMeta) addRule(pattern string) bool {
+	id, e := randomName("")
+	if e != nil {
+		return false
+	}
+	m.RuleIDs = append(m.RuleIDs, id)
+	m.SkipPatterns = append(m.SkipPatterns, pattern)
+	return validCatalogueRules(m.RuleIDs, m.SkipPatterns)
+}
+func (m *PodcastMeta) removeRule(id string) bool {
+	i := slices.Index(m.RuleIDs, id)
+	if i < 0 {
+		return false
+	}
+	m.RuleIDs = slices.Delete(m.RuleIDs, i, i+1)
+	m.SkipPatterns = slices.Delete(m.SkipPatterns, i, i+1)
+	return true
 }
 
 func validFilters(patterns []string) bool {

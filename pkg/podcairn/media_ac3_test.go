@@ -48,7 +48,7 @@ func TestConfinedDecoderAC3Retention(t *testing.T) {
 			}
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
-			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
+			catMust(t, r.createMediaDirectory("Example"))
 			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
 			item := sampleItem("ac3", "Audio publication", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/"+tc.name)
 			item.Enclosure.Type = tc.mime

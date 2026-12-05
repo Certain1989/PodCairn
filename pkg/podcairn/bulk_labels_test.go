@@ -174,7 +174,7 @@ func TestAdminLabelsBackupAndBounds(t *testing.T) {
 	r, config, media := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	// Real constraints: use one transaction to populate the complete allowed set.
@@ -223,7 +223,7 @@ func TestAdminLabelsBackupAndBounds(t *testing.T) {
 			dst := cfg
 			tmp := t.TempDir()
 			dst.ConfigDir = privateTestDir(t, filepath.Join(tmp, "config"))
-			dst.MediaDir = privateTestDir(t, filepath.Join(tmp, "media"))
+			dst.MediaDir = testRestoreMediaDir(t, filepath.Join(tmp, "media"), dst.MediaPermissionProfile)
 			catMust(t, restoreArchiveMode(ctx, dst, backup, false, mode))
 			rest, e := acquireArchiveRoots(ctx, dst.ConfigDir, dst.MediaDir, false)
 			catMust(t, e)
@@ -240,7 +240,7 @@ func TestAdminLabelsBackupAndBounds(t *testing.T) {
 	d, e := openAbsoluteDir(privateTestDir(t, filepath.Join(base, "bad")))
 	catMust(t, e)
 	defer d.Close()
-	bad, e := initCatalogue(ctx, d, r.id)
+	bad, e := initCatalogue(ctx, d, r.id, r.permissions)
 	catMust(t, e)
 	defer bad.Close()
 	changed := bytes.Replace(logical.Bytes(), []byte(`"synthetic label 000"`), []byte(`"wrong normalization"`), 1)
@@ -316,9 +316,9 @@ func TestBulkManagementSelectionAndOutcomes(t *testing.T) {
 		t.Fatal("stale preview applied")
 	}
 	// Saturate all but one of the real queue slots with distinct synthetic jobs.
-	jobs := make([]legacyJob, maxQueuedJobs-1)
+	jobs := make([]schedulerJob, maxQueuedJobs-1)
 	for i := range jobs {
-		jobs[i] = legacyJob{kind: "add", locator: fmt.Sprintf("https://example.invalid/queued-%d", i)}
+		jobs[i] = schedulerJob{kind: "add", locator: fmt.Sprintf("https://example.invalid/queued-%d", i)}
 	}
 	_, e = app.scheduler.enqueue(jobs)
 	catMust(t, e)

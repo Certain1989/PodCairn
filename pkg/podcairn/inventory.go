@@ -72,7 +72,7 @@ func hashInventoryFile(ctx context.Context, d *os.File, name string, before unix
 	}
 	defer f.Close()
 	var a, b unix.Stat_t
-	if unix.Fstat(int(f.Fd()), &a) != nil || !statStable(before, a) {
+	if unix.Fstat(int(f.Fd()), &a) != nil || !statStable(before, a) || !noExtendedACL(int(f.Fd()), false) {
 		return "", errAcquisitionHeld
 	}
 	h := sha256.New()
@@ -149,7 +149,7 @@ func inventoryTree(ctx context.Context, root *os.File) (out treeInventory, resul
 		}
 		defer fresh.Close()
 		var before, after unix.Stat_t
-		if unix.Fstat(int(fresh.Fd()), &before) != nil {
+		if unix.Fstat(int(fresh.Fd()), &before) != nil || !noExtendedACL(int(fresh.Fd()), true) {
 			return errUnsafePath
 		}
 		for {
@@ -260,7 +260,13 @@ func inventoryTree(ctx context.Context, root *os.File) (out treeInventory, resul
 
 // Compare portable content, names, metadata and alias topology, deliberately
 // excluding physical identity. This is restore evidence, not intent rebind.
+type inventoryMapping func(inventoryEntry) (inventoryEntry, error)
+
 func samePortableInventory(ctx context.Context, a, b treeInventory) bool {
+	return samePortableInventoryMapped(ctx, a, b, nil)
+}
+
+func samePortableInventoryMapped(ctx context.Context, a, b treeInventory, mapEntry inventoryMapping) bool {
 	na, e := a.count(ctx)
 	if e != nil {
 		return false
@@ -280,7 +286,16 @@ func samePortableInventory(ctx context.Context, a, b treeInventory) bool {
 	}
 	return a.each(ctx, false, func(v inventoryEntry) error {
 		w, ok, e := b.entry(ctx, v.Path)
-		if e != nil || !ok || norm(v) != norm(w) {
+		if e != nil || !ok {
+			return errCatalogue
+		}
+		if mapEntry != nil {
+			v, e = mapEntry(v)
+			if e != nil {
+				return e
+			}
+		}
+		if norm(v) != norm(w) {
 			return errCatalogue
 		}
 		return nil
@@ -323,12 +338,24 @@ func setInventoryOwnership(f *os.File, v inventoryEntry) error {
 // creation. Symlink targets are copied as text, never followed. Intentional
 // hardlinks are recreated inside the destination; all other aliases fail.
 func copyInventoryTree(ctx context.Context, source, dest *os.File, inventory treeInventory, preexisting map[string]bool) error {
+	return copyInventoryTreeMapped(ctx, source, dest, inventory, preexisting, nil)
+}
+
+func copyInventoryTreeMapped(ctx context.Context, source, dest *os.File, inventory treeInventory, preexisting map[string]bool, mapEntry inventoryMapping) error {
 	if e := inventory.each(ctx, false, func(v inventoryEntry) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if v.Mode&07000 != 0 {
 			return errUnsafePath
+		}
+		target := v
+		if mapEntry != nil {
+			var e error
+			target, e = mapEntry(v)
+			if e != nil {
+				return e
+			}
 		}
 		src, name, e := inventoryParent(source, v.Path)
 		if e != nil {
@@ -340,7 +367,7 @@ func copyInventoryTree(ctx context.Context, source, dest *os.File, inventory tre
 			return errUnsafePath
 		}
 		identity := inventoryStat(v.Path, v.Kind, before)
-		if identity.Device != v.Device || identity.Inode != v.Inode || identity.Size != v.Size || identity.MtimeSec != v.MtimeSec || identity.MtimeNsec != v.MtimeNsec || identity.Mode != v.Mode || identity.Links != v.Links {
+		if identity.Device != v.Device || identity.Inode != v.Inode || identity.Size != v.Size || identity.MtimeSec != v.MtimeSec || identity.MtimeNsec != v.MtimeNsec || identity.Mode != v.Mode || identity.UID != v.UID || identity.GID != v.GID || identity.Links != v.Links {
 			src.Close()
 			return errAcquisitionHeld
 		}
@@ -367,7 +394,7 @@ func copyInventoryTree(ctx context.Context, source, dest *os.File, inventory tre
 				if e := unix.Symlinkat(v.Target, int(dst.Fd()), name); e != nil {
 					return e
 				}
-				if e := unix.Fchownat(int(dst.Fd()), name, int(v.UID), int(v.GID), unix.AT_SYMLINK_NOFOLLOW); e != nil {
+				if e := unix.Fchownat(int(dst.Fd()), name, int(target.UID), int(target.GID), unix.AT_SYMLINK_NOFOLLOW); e != nil {
 					return e
 				}
 				return setInventoryTimes(dst, name, v)
@@ -388,7 +415,7 @@ func copyInventoryTree(ctx context.Context, source, dest *os.File, inventory tre
 					if e != nil || h != v.SHA256 {
 						return errAcquisitionHeld
 					}
-					if e = setInventoryOwnership(f, v); e != nil {
+					if e = setInventoryOwnership(f, target); e != nil {
 						return e
 					}
 					return setInventoryTimes(dst, name, v)
@@ -413,7 +440,7 @@ func copyInventoryTree(ctx context.Context, source, dest *os.File, inventory tre
 				if e != nil || h != v.SHA256 {
 					return errAcquisitionHeld
 				}
-				if e = setInventoryOwnership(f, v); e != nil {
+				if e = setInventoryOwnership(f, target); e != nil {
 					return e
 				}
 				if e = setInventoryTimes(dst, name, v); e != nil {
@@ -440,6 +467,14 @@ func copyInventoryTree(ctx context.Context, source, dest *os.File, inventory tre
 		if v.Kind != "dir" {
 			return nil
 		}
+		target := v
+		if mapEntry != nil {
+			var e error
+			target, e = mapEntry(v)
+			if e != nil {
+				return e
+			}
+		}
 		d, name, e := inventoryParent(dest, v.Path)
 		if e != nil {
 			return e
@@ -449,7 +484,7 @@ func copyInventoryTree(ctx context.Context, source, dest *os.File, inventory tre
 			d.Close()
 			return e
 		}
-		e = setInventoryOwnership(child, v)
+		e = setInventoryOwnership(child, target)
 		se := setInventoryTimes(d, name, v)
 		ce := errors.Join(child.Sync(), child.Close(), d.Sync(), d.Close())
 		if e != nil || se != nil || ce != nil {

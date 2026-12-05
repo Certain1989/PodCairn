@@ -148,7 +148,7 @@ func (g *rssTestGateway) feed(t *testing.T, id string, cred rssTestCredential, c
 func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	fixtures := []struct {
 		name, mime, format string
@@ -214,13 +214,13 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	}
 	sctx, cancel := context.WithCancel(ctx)
 	client := &checkedClient{ctx: sctx, http: &http.Client{Transport: transport, CheckRedirect: checkedRedirect}}
-	app := &App{Roots: r, DataDir: media, Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 1}
+	app := &App{Roots: r, DataDir: media, Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 	s := newScheduler(sctx, app)
 	app.scheduler = s
 	finished := make(chan struct{})
 	go func() { defer close(finished); s.run(time.Hour) }()
 	defer func() { cancel(); <-finished }()
-	_, e := s.enqueue([]legacyJob{{kind: "add", locator: "https://example.com/feed"}})
+	_, e := s.enqueue([]schedulerJob{{kind: "add", locator: "https://example.com/feed"}})
 	catMust(t, e)
 	wait := func(want int) {
 		t.Helper()
@@ -252,7 +252,7 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	available.Store(int32(len(fixtures)))
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	catMust(t, e)
-	_, e = s.enqueue([]legacyJob{{kind: "refresh", slug: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
+	_, e = s.enqueue([]schedulerJob{{kind: "refresh", slug: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 	catMust(t, e)
 	wait(len(fixtures))
 	cancel()
@@ -403,7 +403,7 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 			base := t.TempDir()
 			rcfg := cfg
 			rcfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
-			rcfg.MediaDir = privateTestDir(t, filepath.Join(base, "media"))
+			rcfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), rcfg.MediaPermissionProfile)
 			catMust(t, restoreArchiveMode(ctx, rcfg, backup, false, logical))
 			rest, e := acquireArchiveRoots(ctx, rcfg.ConfigDir, rcfg.MediaDir, false)
 			catMust(t, e)

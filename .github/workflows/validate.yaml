@@ -112,11 +112,11 @@ jobs:
         run: |
           set -euo pipefail
           CGO_ENABLED=0 GOPROXY=off go test -count=1 -timeout=600s -json -coverprofile="$RUNNER_TEMP/coverage.out" ./... | tee "$RUNNER_TEMP/source-tests.jsonl"
-          python3 -B tools/race-shard.py --check-events "$RUNNER_TEMP/source-tests.jsonl"
+          CGO_ENABLED=0 GOPROXY=off python3 -B tools/race-shard.py --ordinary --check-events "$RUNNER_TEMP/source-tests.jsonl"
           go tool cover -func="$RUNNER_TEMP/coverage.out"
       - name: Real browser management forms
         if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
-        timeout-minutes: 6
+        timeout-minutes: 11
         run: |
           set -euo pipefail
           export BROWSER_BIN="$(command -v google-chrome || command -v chromium)"
@@ -125,9 +125,12 @@ jobs:
           # Run every required browser family even if another fails; insist
           # on actual test start and terminal success, not an empty selector.
           failed=0
-          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC; do
+          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC TestRealBrowserBackup TestRealBrowserDirectory TestRealBrowserThemeAndScope; do
             limit=120s
             if [[ "$name" == TestRealBrowserOIDC ]]; then limit=90s; fi
+            if [[ "$name" == TestRealBrowserBackup ]]; then limit=65s; fi
+            if [[ "$name" == TestRealBrowserDirectory ]]; then limit=55s; fi
+            if [[ "$name" == TestRealBrowserThemeAndScope ]]; then limit=90s; fi
             log="$RUNNER_TEMP/browser-$name.jsonl"
             if GOPROXY=off go test -json -tags=browser -run "^$name$" -count=1 -timeout="$limit" ./pkg/podcairn | tee "$log"; then
               if ! python3 -B - "$name" "$log" <<'PY'
@@ -345,7 +348,7 @@ jobs:
           done
           dpkg-query -W e2fsprogs xfsprogs
           # Disposable regular file, never a pre-existing block device or archive.
-          scratch=$(mktemp -d "$RUNNER_TEMP/podcairn-fs.XXXXXXXX")
+          scratch=$(mktemp -d /tmp/podcairn-fs.XXXXXXXX)
           image="$scratch/image"
           mountpoint="$scratch/mount"
           mkdir "$mountpoint" "$scratch/go"
@@ -378,7 +381,16 @@ jobs:
           selector=$(python3 -B tools/race-shard.py --selector filesystem)
           (cd pkg/podcairn; GOTMPDIR="$TMPDIR" "$scratch/test2json" -t -p github.com/Certain1989/PodCairn/pkg/podcairn "$scratch/podcairn.test" -test.count=1 -test.v=test2json -test.paniconexit0 -test.timeout=8m -test.run "$selector") | tee "$scratch/fs-events.jsonl"
           python3 -B tools/race-shard.py --check-events "$scratch/fs-events.jsonl" --filesystem
-          sync -f "$mountpoint"
+          # Only the disposable qualification supervisor is privileged. It
+          # spawns the writer and reader under distinct unprivileged IDs and
+          # verifies a real read-only, independently masked consumer view.
+          chmod 0711 "$scratch"
+          sudo chmod 0711 "$mountpoint"
+          (cd pkg/podcairn; sudo env PODCAIRN_READER_TEST_ROOT="$mountpoint" PODCAIRN_REQUIRE_FILESYSTEM="$PODCAIRN_REQUIRE_FILESYSTEM" PODCAIRN_TEST_DECODER="$PODCAIRN_TEST_DECODER" "$scratch/podcairn.test" -test.count=1 -test.v -test.timeout=2m -test.run '^(TestMediaReaderQualification|TestRestoreRemapIdentityQualification|TestCatalogueSnapshotMountQualification)$') | tee "$scratch/reader.log"
+          grep -q '^--- PASS: TestMediaReaderQualification ' "$scratch/reader.log"
+          grep -q '^--- PASS: TestRestoreRemapIdentityQualification ' "$scratch/reader.log"
+          grep -q '^--- PASS: TestCatalogueSnapshotMountQualification ' "$scratch/reader.log"
+          sudo sync -f "$mountpoint"
 
   # Stable admission name; every required family must succeed.
   check:
@@ -688,11 +700,15 @@ jobs:
           cid=$(docker run -d "${auto[@]}" -e MANAGEMENT_MODE=headless -e POLL_INTERVAL=120m podcairn:candidate --init-if-empty)
           wait_worker
           test "$(sudo cat "$root/auto-media/.podcairn-private/archive-id")" = "$auto_id"
-          test "$(sudo jq -r .poll_interval "$root/auto-config/config.json")" = 2h0m0s
+          test "$(sudo sha256sum "$root/auto-config/config.json")" = "$settings"
           docker stop --time 15 "$cid" >/dev/null
           test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
           docker rm "$cid" >/dev/null
           cid=""
+          # Explicit stopped configuration, unlike a startup override, persists.
+          docker run --rm "${auto[@]}" -e MANAGEMENT_MODE=headless -e POLL_INTERVAL=120m podcairn:candidate configure
+          test "$(sudo jq -r .poll_interval "$root/auto-config/config.json")" = 2h0m0s
+          test "$(sudo cat "$root/auto-media/.podcairn-private/archive-id")" = "$auto_id"
           if docker run --rm "${base[@]}" --mount "type=bind,src=$root/auto-config,dst=/config" --mount "type=bind,src=$root/other,dst=/media" -e MANAGEMENT_MODE=headless podcairn:candidate --init-if-empty; then exit 1; fi
           sudo test -z "$(sudo ls -A "$root/other")"
           test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${auto[@]}" podcairn:candidate manage)" = '[]'
@@ -892,10 +908,12 @@ jobs:
             sbom="$RUNNER_TEMP/scan-evidence/$ARCH-$kind.cdx.json"
             "$trivy" image --image-src docker --skip-db-update --scanners vuln --list-all-pkgs --format json --output "$RUNNER_TEMP/$kind-vulns.json" "$target"
             jq '[.Results[]? | {Target, Type, Vulnerabilities: [(.Vulnerabilities // [])[] | {VulnerabilityID,PkgName,InstalledVersion,FixedVersion,Severity}]}]' "$RUNNER_TEMP/$kind-vulns.json"
-            python3 -B tools/check-trivy-report.py "$RUNNER_TEMP/$kind-vulns.json" "$target" "$(docker image inspect --format '{{.Id}}' "$target")" "$kind"
             "$trivy" image --image-src docker --skip-db-update --format cyclonedx --output "$sbom" "$target"
             sha256sum "$sbom"
             jq '[.components[]? | {name,version,purl}]' "$sbom"
+            scan_args=()
+            if [ "$kind" = runtime ]; then scan_args=("$RUNNER_TEMP/distributed" "$sbom"); fi
+            python3 -B tools/check-trivy-report.py "$RUNNER_TEMP/$kind-vulns.json" "$target" "$(docker image inspect --format '{{.Id}}' "$target")" "$kind" "${scan_args[@]}"
             if [ "$target" = "$builder" ]; then
               test "$(docker image inspect --format '{{.Id}}' "$builder")" = "$(cat "$RUNNER_TEMP/builder-id.txt")"
               python3 -B tools/builder_pins.py check-sbom "$sbom"

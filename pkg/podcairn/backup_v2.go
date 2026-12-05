@@ -19,6 +19,7 @@ import (
 	"strings"
 )
 
+const backupBundleVersion = 2
 const backupManifestName = "manifest.json"
 const logicalExportName = "catalogue.jsonl"
 const restoreMarker = ".restore-pending"
@@ -128,7 +129,11 @@ func mountPhysicalPath(id uint64, path string) (string, error) {
 	}
 	return "", errUnsafePath
 }
-func readBackup(ctx context.Context, d *os.File) (m backupManifest, result error) {
+func readBackup(ctx context.Context, d *os.File) (backupManifest, error) {
+	return readBackupMode(ctx, d, nil)
+}
+
+func readBackupMode(ctx context.Context, d *os.File, remap *restoreRemap) (m backupManifest, result error) {
 	m, digest, e := readBackupManifest(ctx, d)
 	if e != nil {
 		return m, e
@@ -138,17 +143,29 @@ func readBackup(ctx context.Context, d *os.File) (m backupManifest, result error
 			m.close()
 		}
 	}()
+	var transport inventoryMapping
+	if remap != nil {
+		remap.source, e = manifestSourcePermissions(m)
+		if e != nil {
+			return m, e
+		}
+		transport = remap.transport
+	}
 	for _, name := range []string{"config", "media"} {
 		child, e := openChildDir(d, name)
 		if e != nil {
 			return m, e
+		}
+		if remap != nil && !ownedPrivateDir(child) {
+			child.Close()
+			return m, errUnsafePath
 		}
 		got, e := inventoryTree(ctx, child)
 		child.Close()
 		if e != nil {
 			return m, e
 		}
-		same := samePortableInventory(ctx, m.Trees[name], got)
+		same := samePortableInventoryMapped(ctx, m.Trees[name], got, transport)
 		got.close()
 		if !same {
 			return m, errCatalogue
@@ -274,11 +291,45 @@ func mapBackupSettings(s archiveConfigFile, cfg Config, m backupManifest, config
 			}
 		}
 	}
-	settings, e := checkedSettings(s, cfg, m.ArchiveID)
+	// Validate saved credential references even when the effective deployment
+	// overrides them. They remain part of the backup contract.
+	if s.ManagementMode == "basic" && s.AuthHashFile != "" {
+		if _, e := readPasswordHash(s.AuthHashFile); e != nil {
+			return s, errManagementConfig
+		}
+	}
+	if s.TLSCertFile != "" || s.TLSKeyFile != "" {
+		if _, e := tls.LoadX509KeyPair(s.TLSCertFile, s.TLSKeyFile); e != nil {
+			return s, errManagementConfig
+		}
+	}
+	// During restore preflight, an explicitly supplied deployment path under
+	// the destination config root must be checked against its verified copy
+	// in the backup, not the as-yet empty destination. These paths are never
+	// written to the saved settings or added to the manifest.
+	for _, ref := range []struct {
+		key  string
+		path *string
+	}{{"AUTH_HASH_FILE", &cfg.AuthHashFile}, {"TLS_CERT_FILE", &cfg.TLSCertFile}, {"TLS_KEY_FILE", &cfg.TLSKeyFile}} {
+		if !cfg.deploymentOverrides[ref.key] || *ref.path == "" {
+			continue
+		}
+		if !filepath.IsAbs(*ref.path) || filepath.Clean(*ref.path) != *ref.path {
+			return s, errManagementConfig
+		}
+		if pathWithin(cfg.ConfigDir, *ref.path) {
+			rel, e := filepath.Rel(cfg.ConfigDir, *ref.path)
+			if e != nil || rel == "." {
+				return s, errManagementConfig
+			}
+			*ref.path = filepath.Join(configRoot, rel)
+		}
+	}
+	settings, e := effectiveDeploymentSettings(s, cfg, m.ArchiveID)
 	if e != nil {
 		return s, e
 	}
-	if settings.TLSCertFile != "" || settings.TLSKeyFile != "" {
+	if (settings.TLSCertFile != s.TLSCertFile || settings.TLSKeyFile != s.TLSKeyFile) && (settings.TLSCertFile != "" || settings.TLSKeyFile != "") {
 		if _, e = tls.LoadX509KeyPair(settings.TLSCertFile, settings.TLSKeyFile); e != nil {
 			return s, errManagementConfig
 		}
@@ -310,71 +361,96 @@ func readBackupSettings(d *os.File) (archiveConfigFile, error) {
 	}
 	return s, nil
 }
-func preflightBackupConfig(ctx context.Context, d *os.File, cfg Config, m backupManifest) (archiveConfigFile, int64, error) {
+func preflightBackupConfig(ctx context.Context, d *os.File, cfg Config, m backupManifest) (archiveConfigFile, int64, archivePermissions, error) {
+	return preflightBackupConfigMode(ctx, d, cfg, m, nil)
+}
+
+func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m backupManifest, remap *restoreRemap) (archiveConfigFile, int64, archivePermissions, error) {
 	var s archiveConfigFile
+	var permissions archivePermissions
 	n, e := verifyLogicalEvidence(ctx, d, m.LogicalSHA256)
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	c, e := openChildDir(d, "config")
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	defer c.Close()
 	if pathExistsAt(c, catalogueName+"-journal") || pathExistsAt(c, catalogueName+"-wal") || pathExistsAt(c, catalogueName+"-shm") || pathExistsAt(c, restoreMarker) {
-		return s, 0, errCatalogue
+		return s, 0, permissions, errCatalogue
 	}
 	// Open only the verified backup database read-only with no recovery
 	// journal permitted. A coherent backup must match its logical export.
 	f, e := openRegularAt(c, catalogueName, unix.O_RDONLY, 0)
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	defer f.Close()
 	if !privateRegular(f) || !catalogueHeaderOK(f) {
-		return s, 0, errCatalogue
+		return s, 0, permissions, errCatalogue
 	}
 	u := url.URL{Scheme: "file", Path: filepath.Join(anchorDir(c), catalogueName), RawQuery: "mode=ro&immutable=1"}
 	db, e := sql.Open("sqlite", u.String())
 	if e != nil {
-		return s, 0, errCatalogue
+		return s, 0, permissions, errCatalogue
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	if e = validateCatalogueQuery(ctx, db, m.ArchiveID, false, true); e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
+	}
+	permissions, e = readArchivePermissionRecord(ctx, db)
+	if e != nil {
+		return s, 0, permissions, e
+	}
+	if remap == nil {
+		if permissions.checkRequested(cfg) != nil {
+			return s, 0, permissions, errUnsafePath
+		}
+	} else {
+		if permissions != remap.source {
+			return s, 0, permissions, errUnsafePath
+		}
+		if e = verifyCompanionInventoryQuery(ctx, db, m.Trees["media"], permissions); e != nil {
+			return s, 0, permissions, e
+		}
+		permissions = remap.target
 	}
 	h := sha256.New()
 	counter := &boundedCounter{limit: n}
 	if e = exportLogicalQuery(ctx, db, io.MultiWriter(h, counter)); e != nil || counter.n != n || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
-		return s, 0, errCatalogue
+		return s, 0, permissions, errCatalogue
 	}
 	// Validate the independently stored media binding before target creation.
 	media, e := openChildDir(d, "media")
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	defer media.Close()
 	private, e := openChildDir(media, archivePrivate)
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	defer private.Close()
 	id, e := readArchiveID(private)
 	if e != nil || id != m.ArchiveID {
-		return s, 0, errCatalogue
+		return s, 0, permissions, errCatalogue
 	}
 
 	s, e = readBackupSettings(c)
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	root, e := os.Readlink(anchorDir(c))
 	if e != nil {
-		return s, 0, e
+		return s, 0, permissions, e
 	}
 	_, e = mapBackupSettings(s, cfg, m, root, true)
-	return s, n, e
+	if e == nil && remap != nil {
+		e = remap.plan(ctx, db, m)
+	}
+	return s, n, permissions, e
 }
 
 func backupArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
@@ -391,7 +467,7 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	if !emptyDir(d) {
 		return errOccupied
 	}
-	m := backupManifest{Version: 1, Kind: "v2", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
+	m := backupManifest{Version: backupBundleVersion, Kind: "v2", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
 	defer m.close()
 	if _, e = readArchiveConfig(r, cfg); e != nil {
 		return e
@@ -533,6 +609,31 @@ func restoreArchiveMode(ctx context.Context, cfg Config, dir string, requireMoun
 	return restoreArchiveWithFault(ctx, cfg, dir, requireMount, logical, nil)
 }
 func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requireMount, logical bool, fault acquisitionFault) error {
+	return restoreArchiveRemapMode(ctx, cfg, dir, requireMount, logical, false, fault)
+}
+
+func restoreArchiveRemapMode(ctx context.Context, cfg Config, dir string, requireMount, logical, remapping bool, fault acquisitionFault) error {
+	return restoreArchiveWithTransition(ctx, cfg, dir, requireMount, logical, remapping, fault, upgradeLockedCatalogue)
+}
+
+// The transition is executable-owned. Tests can exercise a synthetic successor
+// without registering a fictitious production schema or accepting backup SQL.
+func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, requireMount, logical, remapping bool, fault acquisitionFault, transition func(context.Context, *archiveRoots) error) error {
+	if transition == nil {
+		return errUpgradeSchema
+	}
+	var remap *restoreRemap
+	if remapping {
+		if cfg.MediaPermissionProfile == "" {
+			return errManagementConfig
+		}
+		p, e := requestedArchivePermissions(cfg)
+		if e != nil {
+			return e
+		}
+		remap = &restoreRemap{target: p}
+		defer remap.close()
+	}
 	r, e := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
 	if e != nil {
 		return e
@@ -543,7 +644,7 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		return e
 	}
 	defer d.Close()
-	m, e := readBackup(ctx, d)
+	m, e := readBackupMode(ctx, d, remap)
 	if e != nil {
 		return e
 	}
@@ -551,10 +652,14 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	if !emptyDir(r.config) || !emptyDir(r.media) {
 		return errOccupied
 	}
-	settings, logicalBytes, e := preflightBackupConfig(ctx, d, cfg, m)
+	settings, logicalBytes, permissions, e := preflightBackupConfigMode(ctx, d, cfg, m, remap)
 	if e != nil {
 		return e
 	}
+	if !permissions.directory(r.media) {
+		return errUnsafePath
+	}
+	r.permissions = permissions
 	a, b, rebuildLimit, e := restoreSpaceBudget(m, logicalBytes, logical)
 	if e != nil {
 		return e
@@ -595,14 +700,27 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			return e
 		}
 		inv, e := inventoryTree(ctx, src)
-		if e == nil && !samePortableInventory(ctx, m.Trees[name], inv) {
+		want := m.Trees[name]
+		var transport, destination inventoryMapping
+		if remap != nil {
+			transport = remap.transport
+			want = remap.trees[name]
+			destination = func(v inventoryEntry) (inventoryEntry, error) {
+				mapped, ok, e := want.entry(ctx, v.Path)
+				if e != nil || !ok {
+					return v, errCatalogue
+				}
+				return mapped, nil
+			}
+		}
+		if e == nil && !samePortableInventoryMapped(ctx, m.Trees[name], inv, transport) {
 			e = errCatalogue
 		}
 		if logical && name == "config" {
 			inv = inv.without(catalogueName)
 		}
 		if e == nil {
-			e = copyInventoryTree(ctx, src, root, inv, map[string]bool{archiveLock: true, archivePrivate: true, archivePrivate + "/" + archiveLock: true})
+			e = copyInventoryTreeMapped(ctx, src, root, inv, map[string]bool{archiveLock: true, archivePrivate: true, archivePrivate + "/" + archiveLock: true}, destination)
 		}
 		inv.close()
 		src.Close()
@@ -616,7 +734,6 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		if name == "config" {
 			got = got.without(restoreMarker)
 		}
-		want := m.Trees[name]
 		if logical && name == "config" {
 			want = want.without(catalogueName)
 		}
@@ -645,14 +762,14 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		}
 		defer rebuildRelease()
 		// Preflight has already matched the logical export against the verified
-		// backup DB. Initialize the same schema, not today's latest schema.
+		// backup DB. Only the supported canonical schema is admitted.
 		f, e := openRegularAt(d, logicalExportName, unix.O_RDONLY, 0)
 		if e != nil {
 			return e
 		}
 		header, he := bufio.NewReaderSize(f, 4096).ReadSlice('\n')
 		var rec logicalRecord
-		if he != nil || strictLegacyJSON(header, &rec) != nil || rec.Kind != "header" || !supportedCatalogueVersion(rec.Version) {
+		if he != nil || strictLegacyJSON(header, &rec) != nil || validateLogicalHeader(ctx, rec) != nil {
 			f.Close()
 			return errCatalogue
 		}
@@ -660,7 +777,7 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 			f.Close()
 			return e
 		}
-		r.catalogue, e = initCatalogueVersion(ctx, r.config, id, rec.Version)
+		r.catalogue, e = initCatalogueVersion(ctx, r.config, id, r.permissions, rec.SchemaVersion)
 		if e != nil {
 			f.Close()
 			return e
@@ -683,8 +800,10 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	if e = r.catalogue.fullIntegrity(ctx); e != nil {
 		return e
 	}
-	if e = verifyCompanionInventory(ctx, r.catalogue, m.Trees["media"]); e != nil {
-		return e
+	if remap == nil {
+		if e = verifyCompanionInventory(ctx, r.catalogue, m.Trees["media"]); e != nil {
+			return e
+		}
 	}
 	h := sha256.New()
 	if e = exportLogical(ctx, r.catalogue, h); e != nil || fmt.Sprintf("%x", h.Sum(nil)) != m.LogicalSHA256 {
@@ -695,41 +814,15 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		return errCatalogue
 	}
 
-	// Physical identities cannot survive a copied restore. Keep all original
-	// intents and claims, but require explicit reconciliation before mutation.
-	if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		if e := sealInterruptedMediaProtection(ctx, tx, true); e != nil {
+	if remap != nil {
+		if e = remap.bindDestination(ctx, r); e != nil {
 			return e
 		}
-		_, e := tx.ExecContext(ctx, `UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
-		if e == nil && r.catalogue.version >= 4 {
-			// A copied physical identity cannot be revalidated as an ordinary
-			// operational hold, even if it was already held before backup.
-			_, e = tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
-		} else if e == nil && r.catalogue.version == 3 {
-			e = restrictRestoredV3Deletions(ctx, tx, r.id)
-		}
-		if e == nil && r.catalogue.version >= 4 {
-			_, e = tx.ExecContext(ctx, `UPDATE artwork_intents SET restored=1;UPDATE protected_promotions SET restored=1;DELETE FROM rss_podcasts;DELETE FROM rss_global`)
-			if e == nil {
-				if r.catalogue.version >= 18 {
-					// A copied snapshot may predate a later revocation. Keep only the
-					// verifier and require explicit individual review after restore.
-					_, e = tx.ExecContext(ctx, `UPDATE rss_grants SET restore_pending=1`)
-				} else {
-					_, e = tx.ExecContext(ctx, `DELETE FROM rss_grants`)
-				}
-			}
-		}
-		if e == nil && r.catalogue.version >= 8 {
-			_, e = tx.ExecContext(ctx, `UPDATE companion_file_intents SET restored=1`)
-		}
-		if e == nil && r.catalogue.version >= 9 {
-			// A copied archive never inherits a pending approval token.
-			_, e = tx.ExecContext(ctx, `DELETE FROM companion_blob_repair_previews; UPDATE companion_file_repairs SET restored=1`)
-		}
+	}
+	if e = r.loadPermissions(ctx); e != nil {
 		return e
-	}); e != nil {
+	}
+	if e = sealRestoredCatalogue(ctx, r.catalogue, false); e != nil {
 		return e
 	}
 	mapped, e := mapBackupSettings(settings, cfg, m, cfg.ConfigDir, true)
@@ -737,15 +830,17 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 		return e
 	}
 	if mapped != settings {
-		checked, e := checkedSettings(mapped, cfg, id)
-		if e != nil {
-			return e
-		}
-		if e = writeArchiveConfig(r, checked, false); e != nil {
+		if e = writeArchiveSettings(r, mapped, false); e != nil {
 			return e
 		}
 	}
 	if _, e = readArchiveConfig(r, cfg); e != nil {
+		return e
+	}
+	// Seal copied identities and review-required credentials in the admitted
+	// source schema before transitioning. Do not execute source-version SQL
+	// against a successor schema. The pending marker and both locks remain.
+	if e = transition(ctx, r); e != nil {
 		return e
 	}
 	if e = tripAcquisition(fault, "restore-validated"); e != nil {
@@ -757,39 +852,6 @@ func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requir
 	return r.config.Sync()
 }
 
-// The released v3 trigger freezes even an operational hold. While the
-// restored archive is still marked pending and both roots exclusively locked,
-// strengthen copied deletion holds in the same transaction that restores the
-// exact trigger. No physical approval, phase, digest or name changes. The
-// original schema is checked before and after the transaction-local change.
-func restrictRestoredV3Deletions(ctx context.Context, tx *sql.Tx, id string) error {
-	var alreadyHeld bool
-	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deletion_intents WHERE held_reason IS NOT NULL AND held_reason!='restored-identity-unverified')`).Scan(&alreadyHeld); e != nil {
-		return e
-	}
-	if !alreadyHeld {
-		_, e := tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NULL`)
-		return e
-	}
-	if e := validateCatalogueQuery(ctx, tx, id, false, false); e != nil {
-		return e
-	}
-	var trigger string
-	if e := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='immutable_deletion_intent'`).Scan(&trigger); e != nil {
-		return e
-	}
-	if _, e := tx.ExecContext(ctx, `DROP TRIGGER immutable_deletion_intent`); e != nil {
-		return e
-	}
-	if _, e := tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`); e != nil {
-		return e
-	}
-	if _, e := tx.ExecContext(ctx, trigger); e != nil {
-		return e
-	}
-	return validateCatalogueQuery(ctx, tx, id, false, false)
-}
-
 func BackupArchive(cfg Config, dir string) error {
 	return backupArchive(context.Background(), cfg, dir, true)
 }
@@ -799,4 +861,42 @@ func RestoreArchive(cfg Config, dir string) error {
 
 func RestoreLogicalArchive(cfg Config, dir string) error {
 	return restoreArchiveMode(context.Background(), cfg, dir, true, true)
+}
+
+// Both full and catalogue-only restores disable stale distribution authority.
+// Catalogue-only recovery also pauses acquisition until operator review.
+func sealRestoredCatalogue(ctx context.Context, c *catalogue, pause bool) error {
+	return c.write(ctx, func(tx *sql.Tx) error {
+		if e := sealInterruptedMediaProtection(ctx, tx, true); e != nil {
+			return e
+		}
+		// A restored schedule cannot assert current ownership of its old backup
+		// destination or an active attempt. Preserve the selected policy, but
+		// require explicit re-enablement on the restored installation.
+		_, e := tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET enabled=0,next_due=NULL,last_attempt=NULL,last_success=NULL,result='never'; UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
+		if e == nil {
+			// A copied physical identity cannot be revalidated as an ordinary
+			// operational hold, even if it was already held before backup.
+			_, e = tx.ExecContext(ctx, `UPDATE deletion_intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
+		}
+		if e == nil {
+			_, e = tx.ExecContext(ctx, `UPDATE artwork_intents SET restored=1;UPDATE protected_promotions SET restored=1;DELETE FROM rss_podcasts;DELETE FROM rss_global`)
+			if e == nil {
+				// A copied snapshot may predate a later revocation. Keep only the
+				// verifier and require explicit individual review after restore.
+				_, e = tx.ExecContext(ctx, `UPDATE rss_grants SET restore_pending=1`)
+			}
+		}
+		if e == nil {
+			_, e = tx.ExecContext(ctx, `UPDATE companion_file_intents SET restored=1`)
+		}
+		if e == nil {
+			// A copied archive never inherits a pending approval token.
+			_, e = tx.ExecContext(ctx, `DELETE FROM companion_blob_repair_previews; UPDATE companion_file_repairs SET restored=1`)
+		}
+		if e == nil && pause {
+			_, e = tx.ExecContext(ctx, `UPDATE podcasts SET paused=1`)
+		}
+		return e
+	})
 }

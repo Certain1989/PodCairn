@@ -9,14 +9,14 @@ import (
 	"time"
 )
 
-func (s *legacyScheduler) retryNow() time.Time {
+func (s *archiveScheduler) retryNow() time.Time {
 	if s.retryClock != nil {
 		return s.retryClock()
 	}
 	return time.Now()
 }
 
-func (s *legacyScheduler) retryMap(operation string) map[string]retryState {
+func (s *archiveScheduler) retryMap(operation string) map[string]retryState {
 	switch operation {
 	case "feed":
 		return s.retries
@@ -49,11 +49,17 @@ func clampRetryState(v retryState, now time.Time) retryState {
 	return v
 }
 
-func (s *legacyScheduler) retryBlocked(id, operation string, now time.Time) bool {
+func (s *archiveScheduler) retryBlocked(id, operation string, now time.Time) bool {
+	return s.retryBlockedContext(s.turnContext(), id, operation, now)
+}
+
+func (s *archiveScheduler) retryBlockedContext(ctx context.Context, id, operation string, now time.Time) bool {
+	s.retryMu.Lock()
+	defer s.retryMu.Unlock()
 	states := s.retryMap(operation)
 	state, shared := states[id], s.serverRetries[id]
-	if s.app.Roots != nil && s.app.Roots.catalogue.version >= 4 {
-		durable, global, e := nativeRetryPair(s.ctx, s.app.Roots.catalogue, id, operation, now)
+	if s.app.Roots != nil {
+		durable, global, e := nativeRetryPair(ctx, s.app.Roots.catalogue, id, operation, now)
 		if e != nil {
 			return true
 		}
@@ -78,14 +84,17 @@ func writeRetry(ctx context.Context, tx *sql.Tx, id, operation string, state ret
 		_, e := tx.ExecContext(ctx, `DELETE FROM upstream_retry WHERE podcast_id=? AND operation=?`, id, operation)
 		return e
 	}
-	at := state.next.Unix()
-	if state.next.Nanosecond() != 0 {
-		at++
-	}
+	at := catalogueDeadline(state.next)
 	_, e := tx.ExecContext(ctx, `INSERT INTO upstream_retry VALUES(?,?,?,?) ON CONFLICT(podcast_id,operation) DO UPDATE SET failures=excluded.failures,retry_at=excluded.retry_at`, id, operation, state.failures, at)
 	return e
 }
-func (s *legacyScheduler) recordRetry(id, operation string, e error) {
+func (s *archiveScheduler) recordRetry(id, operation string, e error) {
+	s.recordRetryContext(s.turnContext(), id, operation, e)
+}
+
+func (s *archiveScheduler) recordRetryContext(ctx context.Context, id, operation string, e error) {
+	s.retryMu.Lock()
+	defer s.retryMu.Unlock()
 	states := s.retryMap(operation)
 	now := s.retryNow()
 	var failure *mediaHTTPFailure
@@ -106,8 +115,8 @@ func (s *legacyScheduler) recordRetry(id, operation string, e error) {
 		return state, shared
 	}
 	state, shared := next()
-	if s.app.Roots != nil && s.app.Roots.catalogue.version >= 4 {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
+	if s.app.Roots != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		// Persist both restrictions atomically. No crash window between the
 		// per-operation and subscription-wide upstream deadlines.
@@ -142,10 +151,16 @@ func (s *legacyScheduler) recordRetry(id, operation string, e error) {
 	}
 }
 
-func (s *legacyScheduler) clearRetry(id, operation string) {
+func (s *archiveScheduler) clearRetry(id, operation string) {
+	s.clearRetryContext(s.turnContext(), id, operation)
+}
+
+func (s *archiveScheduler) clearRetryContext(ctx context.Context, id, operation string) {
+	s.retryMu.Lock()
+	defer s.retryMu.Unlock()
 	states := s.retryMap(operation)
-	if s.app.Roots != nil && s.app.Roots.catalogue.version >= 4 {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
+	if s.app.Roots != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		// Avoid a write transaction when no durable retry exists. Recheck the
 		// deadline in the write transaction: successful work cannot cancel a
@@ -168,7 +183,7 @@ func (s *legacyScheduler) clearRetry(id, operation string) {
 		}
 		if durable.failures != 0 {
 			if e := s.app.Roots.catalogue.write(ctx, func(tx *sql.Tx) error {
-				_, e := tx.ExecContext(ctx, `DELETE FROM upstream_retry WHERE podcast_id=? AND operation=? AND retry_at<=?`, id, operation, now.Unix())
+				_, e := tx.ExecContext(ctx, `DELETE FROM upstream_retry WHERE podcast_id=? AND operation=? AND retry_at<=?`, id, operation, now.UnixMilli())
 				return e
 			}); e != nil {
 				slog.Warn("retry state cleanup incomplete", "reason", failureReason(e))
@@ -197,7 +212,7 @@ func readNativeRetryPair(ctx context.Context, q catalogueQuery, id, operation st
 		if err = rows.Scan(&op, &v.failures, &at); err != nil {
 			return state, shared, err
 		}
-		v.next = time.Unix(at, 0)
+		v.next = time.UnixMilli(at).UTC()
 		if op == "server" {
 			shared = v
 		} else {
@@ -208,9 +223,7 @@ func readNativeRetryPair(ctx context.Context, q catalogueQuery, id, operation st
 }
 
 func nativeRetryPair(ctx context.Context, c *catalogue, id, operation string, now time.Time) (state, shared retryState, err error) {
-	if c.version < 4 {
-		return
-	}
+
 	err = c.read(ctx, func(q *sql.Conn) error {
 		var e error
 		state, shared, e = readNativeRetryPair(ctx, q, id, operation)
@@ -221,8 +234,8 @@ func nativeRetryPair(ctx context.Context, c *catalogue, id, operation string, no
 	}
 	// Persist the clamp once, rather than recalculating a sliding one-hour
 	// deadline forever when the wall clock moved backwards across a restart.
-	limit := now.Add(time.Hour).Unix()
-	if state.next.Unix() > limit || shared.next.Unix() > limit {
+	limit := catalogueDeadline(now.Add(time.Hour))
+	if state.next.After(time.UnixMilli(limit)) || shared.next.After(time.UnixMilli(limit)) {
 		err = c.write(ctx, func(tx *sql.Tx) error {
 			_, e := tx.ExecContext(ctx, `UPDATE upstream_retry SET retry_at=? WHERE podcast_id=? AND operation IN (?,'server') AND retry_at>?`, limit, id, operation, limit)
 			return e
@@ -230,11 +243,11 @@ func nativeRetryPair(ctx context.Context, c *catalogue, id, operation string, no
 		if err != nil {
 			return
 		}
-		if state.next.Unix() > limit {
-			state.next = time.Unix(limit, 0)
+		if state.next.After(time.UnixMilli(limit)) {
+			state.next = time.UnixMilli(limit).UTC()
 		}
-		if shared.next.Unix() > limit {
-			shared.next = time.Unix(limit, 0)
+		if shared.next.After(time.UnixMilli(limit)) {
+			shared.next = time.UnixMilli(limit).UTC()
 		}
 	}
 	return
@@ -255,9 +268,7 @@ func nativeRetryGate(ctx context.Context, c *catalogue, id, operation string, no
 // cancellation. Preserve the previous shared deadline if a different request
 // observed a rate limit before this completion.
 func nativeUpstreamOutcome(ctx context.Context, c *catalogue, id, operation string, result error, now time.Time) error {
-	if c.version < 4 {
-		return result
-	}
+
 	if result != nil && !errors.Is(result, errOutboundFetch) && !errors.Is(result, errBodyRead) && !errors.Is(result, context.DeadlineExceeded) {
 		return result
 	}

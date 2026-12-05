@@ -385,7 +385,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 						return mediaGeneric, e
 					}
 				} else if family == mediaSpeex {
-					rest, e = p.comments(packet)
+					rest, e = p.comments(packet, 0)
 					if e != nil || len(rest) != 0 {
 						return mediaGeneric, errMediaHeld
 					}
@@ -393,7 +393,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					if !bytes.HasPrefix(packet, []byte("OpusTags")) {
 						return mediaGeneric, errMediaHeld
 					}
-					rest, e = p.comments(packet[8:])
+					rest, e = p.comments(packet[8:], 0)
 					if e != nil || len(bytes.Trim(rest, "\x00")) != 0 {
 						return mediaGeneric, errMediaHeld
 					}
@@ -401,7 +401,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 					if !bytes.HasPrefix(packet, []byte("\x03vorbis")) {
 						return mediaGeneric, errMediaHeld
 					}
-					rest, e = p.comments(packet[7:])
+					rest, e = p.comments(packet[7:], 0)
 					if e != nil || !bytes.Equal(rest, []byte{1}) {
 						return mediaGeneric, errMediaHeld
 					}

@@ -16,13 +16,9 @@ import (
 // media or actual deployment data are involved.
 func missingRepairFixture(t *testing.T) (*archiveRoots, Config, string, string, []byte) {
 	t.Helper()
-	return missingRepairFixtureVersion(t, catalogueVersion)
-}
-func missingRepairFixtureVersion(t *testing.T, version int) (*archiveRoots, Config, string, string, []byte) {
-	t.Helper()
 	ctx := context.Background()
-	r, config, media := syntheticArchiveVersion(t, version)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	r, config, media := syntheticArchive(t)
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	id := seedAcquisition(t, r, media)
 	data := syntheticPrepared(t, r, id)
@@ -69,13 +65,14 @@ func assertExactHistory(t *testing.T, r *archiveRoots, id string, data []byte, e
 			t.Fatal("owned claim changed")
 		}
 
-		var prev, origin, next, mode, source, status, currentOrigin, currentHash, checked string
+		var prev, origin, next, mode, source, status, currentOrigin, currentHash string
+		var checked sql.NullInt64
 		var before, after int64
-		e := c.QueryRowContext(context.Background(), `SELECT h.previous_sha256,h.previous_origin,h.candidate_sha256,h.mode,h.source_kind,h.previous_size,h.candidate_size,e.verification_status,e.hash_origin,e.final_sha256,coalesce(e.checked_at,'') FROM repair_history h JOIN episodes e ON e.episode_id=h.episode_id WHERE h.txn_id=?`, id).Scan(&prev, &origin, &next, &mode, &source, &before, &after, &status, &currentOrigin, &currentHash, &checked)
+		e := c.QueryRowContext(context.Background(), `SELECT h.previous_sha256,h.previous_origin,h.candidate_sha256,h.mode,h.source_kind,h.previous_size,h.candidate_size,e.verification_status,e.hash_origin,e.final_sha256,e.checked_at FROM repair_history h JOIN episodes e ON e.episode_id=h.episode_id WHERE h.txn_id=?`, id).Scan(&prev, &origin, &next, &mode, &source, &before, &after, &status, &currentOrigin, &currentHash, &checked)
 		if e != nil {
 			return e
 		}
-		if prev != catalogueDigest(data) || next != prev || currentHash != prev || origin != "acquired_final" || currentOrigin != origin || mode != "exact" || source != "backup" || before != int64(len(data)) || after != before || status != "verified" || checked == "" {
+		if prev != catalogueDigest(data) || next != prev || currentHash != prev || origin != "acquired_final" || currentOrigin != origin || mode != "exact" || source != "backup" || before != int64(len(data)) || after != before || status != "verified" || !checked.Valid {
 			t.Fatal("incorrect durable repair provenance")
 		}
 		return nil
@@ -199,7 +196,7 @@ func TestMissingRepairRefusesChangedEvidence(t *testing.T) {
 				}))
 			case "expiry":
 				catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-					return exactlyOne(tx.Exec(`UPDATE intents SET preview_expires_at='2000-01-01T00:00:00Z' WHERE txn_id=?`, p.Transaction))
+					return exactlyOne(tx.Exec(`UPDATE intents SET preview_expires_at=946684800000 WHERE txn_id=?`, p.Transaction))
 				}))
 			case "cancel":
 				catMust(t, cancelRepairPreview(ctx, r, v))
@@ -283,7 +280,7 @@ func TestMissingRepairCopiedIntentHeld(t *testing.T) {
 			catMust(t, backupArchive(ctx, cfg, snapshot, false))
 			target := t.TempDir()
 			cfg.ConfigDir = privateTestDir(t, filepath.Join(target, "config"))
-			cfg.MediaDir = privateTestDir(t, filepath.Join(target, "media"))
+			cfg.MediaDir = testRestoreMediaDir(t, filepath.Join(target, "media"), cfg.MediaPermissionProfile)
 			catMust(t, restoreArchiveMode(ctx, cfg, snapshot, false, logical))
 			reopened, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 			catMust(t, e)

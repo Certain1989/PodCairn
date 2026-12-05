@@ -27,24 +27,18 @@ func catMust(t *testing.T, err error) {
 }
 func syntheticArchive(t *testing.T) (*archiveRoots, string, string) {
 	t.Helper()
-	return syntheticArchiveVersion(t, catalogueVersion)
+	return syntheticArchiveWithProfile(t, "shared")
 }
-func syntheticArchiveVersion(t *testing.T, version int) (*archiveRoots, string, string) {
+func syntheticArchiveWithProfile(t *testing.T, profile string) (*archiveRoots, string, string) {
 	t.Helper()
+	p := currentArchivePermissions(profile)
 	root := t.TempDir()
 	config, media := filepath.Join(root, "config"), filepath.Join(root, "media")
 	catMust(t, os.Mkdir(config, 0700))
-	catMust(t, os.Mkdir(media, 0750))
-	r, err := initializeEmptyArchive(context.Background(), config, media, false)
+	catMust(t, os.Mkdir(media, os.FileMode(p.dirMode())))
+	catMust(t, os.Chmod(media, os.FileMode(p.dirMode())))
+	r, err := initializeEmptyArchive(context.Background(), config, media, false, p)
 	catMust(t, err)
-	if version != catalogueVersion {
-		catMust(t, r.catalogue.Close())
-		r.catalogue = nil
-		catMust(t, os.Remove(filepath.Join(config, catalogueName)))
-		r.catalogue, err = initCatalogueVersion(context.Background(), r.config, r.id, version)
-		catMust(t, err)
-		catMust(t, r.catalogue.write(context.Background(), func(tx *sql.Tx) error { _, e := tx.Exec(`UPDATE archive SET state='active'`); return e }))
-	}
 	t.Cleanup(func() { _ = r.Close() })
 	return r, config, media
 }
@@ -58,7 +52,7 @@ func seedCatalogue(t *testing.T, c *catalogue) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO folder_claims VALUES('example','Example',?,'owned')`, testPodcastID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase,ordinal) VALUES(?,?,'2026-01-01T00:00:00Z','guid','synthetic-guid','Example','pending',1)`, testEpisodeID, testPodcastID)
+		_, err := tx.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase,ordinal) VALUES(?,?,1767225600000,'guid','synthetic-guid','Example','pending',1)`, testEpisodeID, testPodcastID)
 		return err
 	}))
 }
@@ -90,7 +84,7 @@ func TestCatalogueRootBindingAndNoImplicitCreate(t *testing.T) {
 	if _, err := acquireArchiveRoots(ctx, config, media, true); err == nil {
 		t.Fatal("plain directory accepted as mount")
 	}
-	if _, err := initializeEmptyArchive(ctx, config, media, false); err == nil {
+	if _, err := initializeEmptyArchive(ctx, config, media, false, currentArchivePermissions("shared")); err == nil {
 		t.Fatal("reinitialized occupied roots")
 	}
 	if _, err := openDistinctRoots(config, config, false); err == nil {
@@ -133,7 +127,7 @@ func TestFreshInitializationRefusesExistingRoots(t *testing.T) {
 			catMust(t, os.WriteFile(path, data, 0600))
 			before, e := os.Stat(path)
 			catMust(t, e)
-			if _, e = initializeEmptyArchive(ctx, config, media, false); !errors.Is(e, errOccupied) {
+			if _, e = initializeEmptyArchive(ctx, config, media, false, currentArchivePermissions("shared")); !errors.Is(e, errOccupied) {
 				t.Fatalf("init of occupied root: %v", e)
 			}
 			if _, e = acquireArchiveRoots(ctx, config, media, false); e == nil {
@@ -194,7 +188,7 @@ func TestCatalogueSchemaConstraintsAndReconnect(t *testing.T) {
 		`UPDATE podcasts SET next_ordinal=1`,
 		`DELETE FROM folder_claims`,
 		`INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,reason,episode_id) VALUES('00000000000000000000000000000001','x.mp3','x.mp3','x','owned','bad')`,
-		`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase) VALUES('00000000000000000000000000000004','00000000000000000000000000000001','now','guid','synthetic-guid','dup','pending')`,
+		`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,phase) VALUES('00000000000000000000000000000004','00000000000000000000000000000001',1767225600000,'guid','synthetic-guid','dup','pending')`,
 	}
 	for _, query := range queries {
 		err := c.write(ctx, func(tx *sql.Tx) error { _, err := tx.ExecContext(ctx, query); return err })

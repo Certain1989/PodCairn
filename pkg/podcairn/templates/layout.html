@@ -1,33 +1,45 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="{{.Theme}}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
-  <title>{{block "title" .}}PodCairn{{end}}</title>
+  <title>{{block "title" .Data}}PodCairn{{end}}</title>
   <link rel="icon" type="image/svg+xml" sizes="any" href="/static/favicon.svg">
   <style>{{pageStyles}}</style>
   <script src="/static/oat.min.js" defer></script>
   <script src="/static/management.js" defer></script>
 </head>
 <body>
-  <nav data-topnav>
-    <a href="/" class="brand">PodCairn</a>
-    <a href="/">Podcasts</a>
-    <a href="/explorer">Explorer</a>
-    <a href="/problems">Problems</a>
-    <a href="/activity">Activity</a>
-    <a href="/storage">Storage</a>
-    <a href="/bulk">Bulk actions</a>
-    <a href="/labels">Labels</a>
-    <a href="/add">Add</a>
-    <a href="/distribution">Private RSS</a>
-    <form method="POST" action="/opml/export"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" title="Contains private subscription URLs; store securely">Export sensitive OPML</button></form>
-    {{if oidcEnabled}}<form method="POST" action="/auth/oidc/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" data-variant="secondary">Sign out</button></form>{{end}}
-  </nav>
-  <main class="container mt-6">
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="app-header">
+    <div class="container app-header-row">
+      <a href="/" class="brand"><img src="/static/favicon.svg" width="32" height="32" alt="">PodCairn</a>
+      <details class="header-tools" id="management-tools">
+        <summary>Tools &amp; preferences</summary>
+        <div class="header-tools-panel">
+          <form class="theme-form" method="POST" action="/theme"><input type="hidden" name="csrf" value="{{.Data.CSRF}}"><label for="theme-preference">Theme</label><select id="theme-preference" name="theme"><option value="system"{{if eq .Theme "system"}} selected{{end}}>System</option><option value="light"{{if eq .Theme "light"}} selected{{end}}>Light</option><option value="dark"{{if eq .Theme "dark"}} selected{{end}}>Dark</option></select><button type="submit" data-variant="secondary">Apply</button></form>
+          <a href="/backup">Catalogue backups</a>
+          {{if oidcEnabled}}<form method="POST" action="/auth/oidc/logout"><input type="hidden" name="csrf" value="{{.Data.CSRF}}"><button type="submit" data-variant="secondary">Sign out</button></form>{{end}}
+          <form class="export-form" method="POST" action="/opml/export"><input type="hidden" name="csrf" value="{{.Data.CSRF}}"><p id="opml-export-warning">Contains private subscription URLs; store securely.</p><button type="submit" data-variant="secondary" aria-describedby="opml-export-warning">Export sensitive OPML</button></form>
+        </div>
+      </details>
+    </div>
+    <nav class="container" data-topnav aria-label="Management">
+      <a href="/"{{if eq activeNav "podcasts"}} aria-current="page"{{end}}>Podcasts</a>
+      <a href="/explorer"{{if eq activeNav "explorer"}} aria-current="page"{{end}}>Explorer</a>
+      <a href="/problems"{{if eq activeNav "problems"}} aria-current="page"{{end}}>Problems</a>
+      <a href="/activity"{{if eq activeNav "activity"}} aria-current="page"{{end}}>Activity</a>
+      <a href="/storage"{{if eq activeNav "storage"}} aria-current="page"{{end}}>Storage</a>
+      <a href="/bulk"{{if eq activeNav "bulk"}} aria-current="page"{{end}}>Bulk actions</a>
+      <a href="/labels"{{if eq activeNav "labels"}} aria-current="page"{{end}}>Labels</a>
+      <a href="/add"{{if eq activeNav "add"}} aria-current="page"{{end}}>Add</a>
+      <a href="/distribution"{{if eq activeNav "distribution"}} aria-current="page"{{end}}>Private RSS</a>
+    </nav>
+  </header>
+  <main id="main-content" class="container app-main {{pageMeasure}}">
     <div id="management-feedback" aria-live="polite" aria-atomic="false"></div>
-    {{block "content" .}}{{end}}
+    {{block "content" .Data}}{{end}}
   </main>
   <footer class="container app-version"><small>PodCairn {{appVersion}}</small></footer>
 </body>

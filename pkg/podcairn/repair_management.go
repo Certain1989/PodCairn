@@ -20,20 +20,20 @@ type repairJobView struct {
 	report                      repairReport
 }
 
-func (j legacyJob) isRepair() bool { return j.repair.authority != "" }
-func (j legacyJob) repairKey() string {
+func (j schedulerJob) isRepair() bool { return j.repair.authority != "" }
+func (j schedulerJob) repairKey() string {
 	return "repair:" + j.kind + ":" + j.slug + ":" + j.episode + ":" + j.repair.authority + ":" + j.repair.source + ":" + j.repair.mode + ":" + j.repair.prior
 }
-func (s *legacyScheduler) repairView(id string) (repairJobView, string, bool) {
+func (s *archiveScheduler) repairView(id string) (repairJobView, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, ok := s.repairViews[id]
 	return v, s.status[id], ok
 }
-func (s *legacyScheduler) runRepairJob(job legacyJob) {
+func (s *archiveScheduler) runRepairJob(job schedulerJob) {
 	ctx := job.verifyCtx
 	if ctx == nil {
-		ctx = s.ctx
+		ctx = s.turnContext()
 	}
 	ctx, cancel := context.WithTimeout(ctx, verificationTimeout)
 	defer cancel()
@@ -81,7 +81,7 @@ func (s *legacyScheduler) runRepairJob(job legacyJob) {
 	}
 	s.finishLocked(job, state)
 }
-func executeRepairJob(ctx context.Context, app *App, job legacyJob) (repairReport, error) {
+func executeRepairJob(ctx context.Context, app *App, job schedulerJob) (repairReport, error) {
 	r := app.Roots
 	if r == nil || !validRepairAuthority(job.repair.authority) {
 		return repairReport{}, errRepairHeld
@@ -232,7 +232,7 @@ func (app *App) handleRepairAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ids, e := app.scheduler.enqueue([]legacyJob{{kind: "repair-" + action, slug: podcast, episode: episode, repair: spec}})
+	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "repair-" + action, slug: podcast, episode: episode, repair: spec}})
 	if e != nil {
 		http.Error(w, "repair queue busy", 503)
 		return

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func testApp(t *testing.T) (*App, string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	app := &App{DataDir: dir, Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2, coverSlots: make(chan struct{}, 2)}
+	app := &App{DataDir: dir, Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	return app, dir
 }
@@ -46,7 +47,7 @@ func nativeManagementAppWithPrivacy(t *testing.T, feed string, strict bool) (*Ap
 	})
 	id, e := createCatalogueSubscriptionWithPrivacy(ctx, r, client, "https://example.invalid/feed?token=synthetic-secret", strict)
 	catMust(t, e)
-	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), DownloadWorkers: 2, coverSlots: make(chan struct{}, 2)}
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	return app, id
 }
@@ -140,7 +141,7 @@ func TestProtectedRouteInventory(t *testing.T) {
 			t.Fatalf("anonymous %s: %d", path, w.Code)
 		}
 	}
-	for _, path := range []string{"/podcasts", p + "/pause", p + "/refresh", p + "/download-after", p + "/skip", p + "/skip/delete", p + "/source", "/opml/import", "/opml/export", p + "/delete", p + "/unsubscribe", p + "/resubscribe", p + "/remove-empty"} {
+	for _, path := range []string{"/podcasts", p + "/pause", p + "/resume", p + "/refresh", p + "/download-after", p + "/skip", p + "/skip/delete", p + "/source", "/opml/import", "/opml/export", p + "/delete", p + "/unsubscribe", p + "/resubscribe", p + "/remove-empty"} {
 		r := protectedRequest("POST", path, nil)
 		r.Header.Del("Authorization")
 		if w := request(h, r); w.Code != 401 {
@@ -184,8 +185,19 @@ func TestProxyAndCSRF(t *testing.T) {
 	session := sessionFor(t, g)
 	h := g.middleware(app.routes())
 	p := "/podcasts/" + publicID(id) + "/pause"
+	// Both server-rendered forms must carry the actual source generation,
+	// including after source rotation; testing only constructed POSTs can miss
+	// a lost generation in the presentation projection.
+	for _, route := range []string{"/", "/podcasts/" + publicID(id)} {
+		doc := testDocument(t, h, session, route)
+		for name, value := range pauseForm(before, nil) {
+			if doc.Code != 200 || !strings.Contains(doc.Body.String(), `name="`+name+`" value="`+value[0]+`"`) {
+				t.Fatalf("rendered form omitted generation %s", name)
+			}
+		}
+	}
 	for _, modify := range []func(*http.Request){func(r *http.Request) { r.RemoteAddr = "192.0.2.2:1234" }, func(r *http.Request) { r.Host = "other.invalid" }, func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "http") }, func(r *http.Request) { r.Header.Set("Origin", "https://other.invalid") }, func(r *http.Request) { r.Header.Add("X-Forwarded-For", "192.0.2.2") }} {
-		r := postRequest(p, session, nil)
+		r := postRequest(p, session, pauseForm(before, nil))
 		modify(r)
 		if w := request(h, r); w.Code != 403 {
 			t.Fatalf("bad boundary accepted: %d", w.Code)
@@ -194,13 +206,43 @@ func TestProxyAndCSRF(t *testing.T) {
 	if w := request(h, postRequest(p, testSession{session.cookie, "wrong"}, nil)); w.Code != 403 {
 		t.Fatal("CSRF accepted")
 	}
-	if w := request(h, postRequest(p, session, nil)); w.Code != 303 {
+	if w := request(h, postRequest(p, session, pauseForm(before, nil))); w.Code != 303 {
 		t.Fatalf("pause: %d", w.Code)
 	}
 	m, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
 	catMust(t, e)
 	if !m.Paused || m.Generation != before.Generation+1 {
 		t.Fatal("pause not durable")
+	}
+	// Replaying a submitted desired-state form must not reverse the state or
+	// invalidate its generation. Resume is a separate authenticated action.
+	if w := request(h, postRequest(p, session, pauseForm(before, nil))); w.Code != 303 {
+		t.Fatalf("repeated pause: %d", w.Code)
+	}
+	paused, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	catMust(t, e)
+	if !paused.Paused || paused.Generation != m.Generation {
+		t.Fatal("repeated pause changed state or generation")
+	}
+	resume := "/podcasts/" + publicID(id) + "/resume"
+	if w := request(h, postRequest(resume, testSession{session.cookie, "wrong"}, nil)); w.Code != 403 {
+		t.Fatal("resume accepted wrong CSRF")
+	}
+	for range 2 {
+		if w := request(h, postRequest(resume, session, pauseForm(paused, nil))); w.Code != 303 {
+			t.Fatalf("resume: %d", w.Code)
+		}
+	}
+	resumed, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	catMust(t, e)
+	if resumed.Paused || resumed.Generation != m.Generation+1 {
+		t.Fatal("resume not idempotent")
+	}
+	if w := request(h, postRequest(p, session, pauseForm(before, nil))); w.Code != 409 {
+		t.Fatal("stale conflicting pause accepted", w.Code)
+	}
+	if w := request(h, postRequest(p, session, nil)); w.Code != 400 {
+		t.Fatal("unbound pause accepted", w.Code)
 	}
 	r := protectedRequest("POST", p, strings.NewReader(strings.Repeat("x", maxFormBytes+1)))
 	r.AddCookie(session.cookie)
@@ -214,6 +256,45 @@ func TestProxyAndCSRF(t *testing.T) {
 		t.Fatal("oversize header accepted")
 	}
 }
+func TestAcquisitionRuleIdentityAcrossStaleForms(t *testing.T) {
+	ctx := context.Background()
+	app := browserDocumentApp(t)
+	g := testGate(t, app)
+	session := sessionFor(t, g)
+	h := g.middleware(app.routes())
+	path := "/podcasts/" + publicID(testPodcastID)
+	for _, pattern := range []string{"first-synthetic", "second-synthetic", "third-synthetic"} {
+		if w := request(h, postRequest(path+"/skip", session, url.Values{"pattern": {pattern}})); w.Code != 303 {
+			t.Fatal("add rule", w.Code)
+		}
+	}
+	before, e := loadCatalogueMeta(ctx, app.Roots.catalogue, testPodcastID)
+	catMust(t, e)
+	if len(before.RuleIDs) != 3 {
+		t.Fatal("missing identifiers")
+	}
+	remove := func(rule string) int {
+		return request(h, postRequest(path+"/skip/delete", session, url.Values{"rule": {rule}})).Code
+	}
+	if remove(before.RuleIDs[0]) != 303 || remove(before.RuleIDs[0]) != 400 {
+		t.Fatal("removed identifier can be replayed")
+	}
+	if remove(before.RuleIDs[1]) != 303 {
+		t.Fatal("stale position prevented deletion of intended rule")
+	}
+	after, e := loadCatalogueMeta(ctx, app.Roots.catalogue, testPodcastID)
+	catMust(t, e)
+	if len(after.RuleIDs) != 1 || after.RuleIDs[0] != before.RuleIDs[2] || after.SkipPatterns[0] != "third-synthetic" || after.Generation != before.Generation+2 {
+		t.Fatal("wrong rule removed or generation changed")
+	}
+	req := protectedRequest("GET", path, nil)
+	req.AddCookie(session.cookie)
+	page := request(h, req)
+	if page.Code != 200 || strings.Contains(page.Body.String(), "third-synthetic") || !strings.Contains(page.Body.String(), `name="rule" value="`+after.RuleIDs[0]+`"`) {
+		t.Fatal("rule form failed to preserve identity or disclosed expression")
+	}
+}
+
 func TestQueuedManagementAndRotation(t *testing.T) {
 	ctx := context.Background()
 	r, _, _ := syntheticArchive(t)
@@ -241,7 +322,7 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	if w := request(h, postRequest(p+"/refresh", session, nil)); w.Code != 202 || len(app.scheduler.queue) != 1 {
 		t.Fatal("refresh not coalesced")
 	}
-	if w := request(h, postRequest(p+"/source", session, url.Values{"url": {"https://new.invalid/feed"}, "confirm": {"yes"}, "mode": {"rotate"}})); w.Code != 303 {
+	if w := request(h, postRequest(p+"/source", session, currentPauseForm(t, r.catalogue, id, url.Values{"url": {"https://new.invalid/feed"}, "confirm": {"yes"}, "mode": {"rotate"}}))); w.Code != 303 {
 		t.Fatalf("rotate: %d", w.Code)
 	}
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
@@ -260,15 +341,17 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	if w := request(h, postRequest(p+"/skip", session, url.Values{"pattern": {"(?i)trailer"}})); w.Code != 303 {
 		t.Fatal("valid filter rejected")
 	}
-	if w := request(h, postRequest(p+"/skip/delete", session, url.Values{"index": {"0"}})); w.Code != 303 {
+	m, e = loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	if w := request(h, postRequest(p+"/skip/delete", session, url.Values{"rule": {m.RuleIDs[0]}})); w.Code != 303 {
 		t.Fatal("remove filter failed")
 	}
-	if w := request(h, postRequest(p+"/download-after", session, url.Values{"date": {"2025-01-01"}})); w.Code != 303 {
+	if w := request(h, postRequest(p+"/download-after", session, currentPauseForm(t, r.catalogue, id, url.Values{"date": {"2025-01-01"}}))); w.Code != 303 {
 		t.Fatal("date failed")
 	}
 	unlock := lockPodcast(id)
 	defer unlock()
-	if w := request(h, postRequest(p+"/pause", session, nil)); w.Code != 409 {
+	if w := request(h, postRequest(p+"/pause", session, currentPauseForm(t, app.Roots.catalogue, id, nil))); w.Code != 409 {
 		t.Fatal("busy edit did not return promptly")
 	}
 }
@@ -281,7 +364,7 @@ func TestUnboundSchedulerCannotMutate(t *testing.T) {
 		t.Fatal("unbound job contacted upstream")
 		return nil, nil
 	})
-	ids, e := app.scheduler.enqueue([]legacyJob{{kind: "add", locator: "https://example.invalid/feed"}, {kind: "refresh", slug: "synthetic"}})
+	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "add", locator: "https://example.invalid/feed"}, {kind: "refresh", slug: "synthetic"}})
 	catMust(t, e)
 	for _, id := range ids {
 		j, ok := app.scheduler.pop()
@@ -321,6 +404,7 @@ func TestUnboundHTTPManagementCannotMutate(t *testing.T) {
 		values url.Values
 	}{
 		{p + "/pause", nil},
+		{p + "/resume", nil},
 		{p + "/refresh", nil},
 		{p + "/download-after", url.Values{"date": {"2025-01-01"}}},
 		{p + "/skip", url.Values{"pattern": {"trailer"}}},
@@ -398,5 +482,131 @@ func TestExternalIdentity(t *testing.T) {
 	r.RemoteAddr = "192.0.2.2:1234"
 	if w := request(h, r); w.Code != 403 {
 		t.Fatal("untrusted external identity accepted")
+	}
+}
+
+func pauseForm(m PodcastMeta, v url.Values) url.Values {
+	if v == nil {
+		v = url.Values{}
+	}
+	v.Set("generation", strconv.FormatUint(m.Generation, 10))
+	v.Set("source-generation", strconv.FormatUint(m.SourceGeneration, 10))
+	return v
+}
+func currentPauseForm(t *testing.T, c *catalogue, id string, v url.Values) url.Values {
+	t.Helper()
+	m, e := loadCatalogueMeta(context.Background(), c, id)
+	catMust(t, e)
+	return pauseForm(m, v)
+}
+
+func TestConsequentialSettingsRejectStaleForms(t *testing.T) {
+	for _, group := range []string{"retirement", "cutoff", "source"} {
+		t.Run(group, func(t *testing.T) {
+			app, id := nativeManagementApp(t, nativeManagementFeed)
+			g := testGate(t, app)
+			h := g.middleware(app.routes())
+			session := sessionFor(t, g)
+			ctx := context.Background()
+			base := "/podcasts/" + publicID(id)
+			meta := func() PodcastMeta { m, e := loadCatalogueMeta(ctx, app.Roots.catalogue, id); catMust(t, e); return m }
+			form := func(action string, values url.Values) url.Values {
+				t.Helper()
+				m := meta()
+				for _, page := range []string{base, "/"} {
+					// Home renders retirement controls; detail renders the remaining settings.
+					if page == "/" && action != "unsubscribe" && action != "resubscribe" {
+						continue
+					}
+					w := request(h, protectedRequest("GET", page, nil))
+					if w.Code != 200 {
+						t.Fatal("GET", page, w.Code)
+					}
+					body := w.Body.String()
+					i := strings.Index(body, `action="`+base+"/"+action+`"`)
+					if i < 0 {
+						t.Fatal("missing action", action, page)
+					}
+					body = body[i:]
+					end := strings.Index(body, "</form>")
+					if end < 0 {
+						t.Fatal("missing form end")
+					}
+					body = body[:end]
+					if !strings.Contains(body, `name="generation" value="`+strconv.FormatUint(m.Generation, 10)+`"`) || !strings.Contains(body, `name="source-generation" value="`+strconv.FormatUint(m.SourceGeneration, 10)+`"`) {
+						t.Fatal("missing expected state", action, page)
+					}
+				}
+				return pauseForm(m, values)
+			}
+			post := func(action string, v url.Values, want int) {
+				t.Helper()
+				w := request(h, postRequest(base+"/"+action, session, v))
+				if w.Code != want {
+					t.Fatalf("%s status %d want %d: %s", action, w.Code, want, w.Body.String())
+				}
+			}
+			switch group {
+			case "retirement":
+				post("unsubscribe", nil, 400)
+				retire := form("unsubscribe", nil)
+				post("unsubscribe", retire, 303)
+				before := meta()
+				post("unsubscribe", retire, 303)
+				if m := meta(); m.Generation != before.Generation || !m.Retired || !m.Paused {
+					t.Fatal("duplicate retirement changed state")
+				}
+				oldResume := form("resubscribe", nil)
+				post("resubscribe", oldResume, 303)
+				post("unsubscribe", form("unsubscribe", nil), 303)
+				before = meta()
+				post("resubscribe", oldResume, 409)
+				if m := meta(); !m.Retired || !m.Paused || m.Generation != before.Generation {
+					t.Fatal("stale resubscribe changed state")
+				}
+				post("resubscribe", form("resubscribe", nil), 303)
+			case "cutoff":
+				staleCutoff := form("download-after", url.Values{"date": {"2020-01-01"}})
+				newCutoff := form("download-after", url.Values{"date": {"2026-01-01"}})
+				post("download-after", newCutoff, 303)
+				before := meta()
+				post("download-after", newCutoff, 303)
+				post("download-after", staleCutoff, 409)
+				if m := meta(); m.Generation != before.Generation || m.DownloadAfter == nil || m.DownloadAfter.Format("2006-01-02") != "2026-01-01" {
+					t.Fatal("stale or duplicate cutoff changed state")
+				}
+				staleClear := form("download-after", url.Values{"clear": {"1"}})
+				post("download-after", form("download-after", url.Values{"date": {"2026-02-01"}}), 303)
+				post("download-after", staleClear, 409)
+				clear := form("download-after", url.Values{"clear": {"1"}})
+				post("download-after", clear, 303)
+				before = meta()
+				post("download-after", clear, 303)
+				if m := meta(); m.DownloadAfter != nil || m.Generation != before.Generation {
+					t.Fatal("clear duplicate changed state")
+				}
+			case "source":
+				source := func(locator, mode string) url.Values {
+					return form("source", url.Values{"url": {locator}, "mode": {mode}, "confirm": {"yes"}})
+				}
+				staleSource := source("https://old.example.invalid/feed", "rotate")
+				staleNew := source("https://new-subscription.example.invalid/feed", "new")
+				rotation := source("https://new.example.invalid/feed", "rotate")
+				post("source", rotation, 303)
+				before := meta()
+				post("source", rotation, 303)
+				post("source", staleSource, 409)
+				post("source", staleNew, 409)
+				if m := meta(); m.FeedURL != before.FeedURL || m.Generation != before.Generation || m.SourceGeneration != before.SourceGeneration || m.Paused || len(app.scheduler.queue) != 0 {
+					t.Fatal("stale source changed archive or queued subscription")
+				}
+				freshNew := source("https://new-subscription.example.invalid/feed", "new")
+				post("source", freshNew, 202)
+				post("source", freshNew, 409)
+				if m := meta(); !m.Paused || m.FeedURL != before.FeedURL || len(app.scheduler.queue) != 1 {
+					t.Fatal("confirmed distinct subscription not queued exactly once")
+				}
+			}
+		})
 	}
 }

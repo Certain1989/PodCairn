@@ -2,8 +2,8 @@
 // package installation or network dependency; test credentials/data only.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {readFile, mkdir} from 'node:fs/promises';
-import {join} from 'node:path';
+import {readFile, mkdir, lstat, writeFile} from 'node:fs/promises';
+import {join, isAbsolute} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
 const [browser, origin, scratch, opml, detail, episode, deletionPath, mode, provider] = process.argv.slice(2);
@@ -166,10 +166,44 @@ try {
     await settle();
     const result = await page('Page.navigate', {url: origin + path});
     if (result.errorText) throw new Error(`navigation failed: ${result.errorText}`);
-    await waitFor(`location.pathname === ${JSON.stringify(path)} && document.readyState === 'complete' && document.querySelector('h1')?.textContent.trim() === ${JSON.stringify(title)}`, title);
+    await waitFor(`location.pathname+location.search === ${JSON.stringify(path)} && document.readyState === 'complete' && document.querySelector('h1')?.textContent.trim() === ${JSON.stringify(title)}`, title);
   }
   async function viewport(width) {
     await page('Emulation.setDeviceMetricsOverride', {width, height: 900, deviceScaleFactor: 1, mobile: false});
+  }
+  // Opt-in captures are local files only, from this synthetic fixture. Never
+  // enable them in a public CI workflow or point them at a shared directory.
+  const captureRoot = process.env.PODCAIRN_PRIVATE_SCREENSHOTS;
+  let captureDir, captureIndex = 0;
+  const captions = [];
+  if (captureRoot) {
+    assert(!process.env.CI && isAbsolute(captureRoot), 'private capture requires a local absolute directory');
+    const info = await lstat(captureRoot);
+    assert(info.isDirectory() && info.uid === process.getuid() && (info.mode & 0o777) === 0o700, 'private capture directory must be owned and mode 0700');
+    captureDir = join(captureRoot, mode || 'forms');
+    await mkdir(captureDir, {mode:0o700});
+  }
+  async function capture(label) {
+    if (!captureDir) return;
+    await waitFor(`location.origin===${JSON.stringify(origin)} && document.readyState==='complete' && [...document.images].every(img=>img.complete)`, 'private fixture capture ready');
+    // Capture the named interaction, not merely the top of a long document.
+    // These are synthetic fixture selectors; preserve the operator's viewport.
+    const target = label.startsWith('Deletion confirmation before approval') ? '#delete-confirmation summary' :
+      label.startsWith('Episode inspection and associated material') ? '#associated-material h2' :
+      label === 'directory results mobile' ? '#directory-results' :
+      label === 'directory preview mobile' ? '#directory-preview h3' : null;
+    const scroll = target ? await evaluate(`({x:scrollX,y:scrollY})`) : null;
+    if (target) {
+      assert(await evaluate(`(() => {const e=document.querySelector(${JSON.stringify(target)});if(!e)return false;e.scrollIntoView({block:'start'});return true;})()`), `${label}: capture target absent`);
+      await waitFor(`(() => {const e=document.querySelector(${JSON.stringify(target)});const r=e.getBoundingClientRect();return r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1&&e.contains(document.elementFromPoint(r.left+r.width/2,r.top+Math.min(r.height/2,8)));})()`, `${label}: capture target unobscured`);
+    }
+    const view = await evaluate(`({theme:document.documentElement.dataset.theme||'system',scheme:matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light',width:innerWidth,height:innerHeight})`);
+    const name=String(++captureIndex).padStart(3,'0')+'.png';
+    const screenshot=await page('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+    await writeFile(join(captureDir,name),Buffer.from(screenshot.data,'base64'),{flag:'wx',mode:0o600});
+    if (scroll) await evaluate(`scrollTo(${scroll.x},${scroll.y}); true`);
+    captions.push({file:name,caption:label,...view});
+    await writeFile(join(captureDir,'captions.json'),JSON.stringify(captions,null,2)+'\n',{mode:0o600});
   }
   await viewport(1440);
   if (mode === 'oidc') {
@@ -181,6 +215,8 @@ try {
       for (const width of [1440,375]) {
         await viewport(width);
         assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1 && !!document.querySelector('a[href="/auth/oidc/login"]')`),'OIDC sign-in layout');
+        assert(await evaluate(`(() => {const icon=document.querySelector('.sign-in-panel .brand-icon svg');const r=icon?.getBoundingClientRect();return !!icon&&r.width===32&&r.height===32&&!!icon.querySelector('path')&&!document.querySelector('.sign-in-panel .brand img');})()`), 'sign-in uses visible embedded branding without authentication');
+        await capture(`OIDC sign-in ${scheme} ${width}`);
       }
     }
     await settle();
@@ -190,14 +226,18 @@ try {
     await evaluate(`document.querySelector('input[name=name]').value='Synthetic OIDC browser'; document.querySelector('input[name=action][value=create]').form.requestSubmit(); true`);
     await waitFor(`document.body.innerText.includes('Synthetic OIDC browser')`, 'OIDC authorized native form');
     await settle();
-    await evaluate(`document.querySelector('form[action="/auth/oidc/logout"]').requestSubmit(); true`);
-    await waitFor(`location.pathname==='/auth/oidc/sign-in' && !!document.querySelector('a[href="/auth/oidc/login"]')`, 'OIDC signed out');
+    await evaluate(`document.getElementById('management-tools').open=true; document.querySelector('#theme-preference').value='dark'; document.querySelector('form[action="/theme"]').requestSubmit(); true`);
+    await waitFor(`location.pathname==='/labels' && document.documentElement.dataset.theme==='dark' && document.readyState==='complete'`, 'OIDC theme selection');
+    await settle();
+    await evaluate(`document.getElementById('management-tools').open=true; document.querySelector('form[action="/auth/oidc/logout"]').requestSubmit(); true`);
+    await waitFor(`location.pathname==='/auth/oidc/sign-in' && document.documentElement.dataset.theme==='dark' && !!document.querySelector('a[href="/auth/oidc/login"]')`, 'OIDC signed out with theme retained');
     await navigate('/', 'PodCairn');
     console.log('Real browser: cross-site OIDC sign-in, native authenticated form, responsive login, and logout passed.');
   } else {
   await navigate('/', 'Podcasts');
   const family = await evaluate('getComputedStyle(document.body).fontFamily');
   assert(!family.toLowerCase().includes('times new roman'), 'landing styles absent');
+  assert(await evaluate(`(() => {const ctx=document.createElement('canvas').getContext('2d');ctx.font='16px '+getComputedStyle(document.body).fontFamily;return ctx.measureText('WWWWWW').width > ctx.measureText('iiiiii').width*1.5;})()`), 'body font must be proportional');
   async function typography(label) {
     const result = await evaluate(`(() => {const controls=[...document.querySelectorAll('button,input:not([type=hidden]),textarea,select')]; const file=document.querySelector('input[type=file]'); const overflow=document.documentElement.scrollWidth>innerWidth+1; const innerOverflow=[]; const textOverflow=[]; if(overflow){ for(const e of document.querySelectorAll('body *')) {if(e.clientWidth>0 && e.scrollWidth>e.clientWidth+1 && innerOverflow.length<12) innerOverflow.push([e.tagName,e.clientWidth,e.scrollWidth,getComputedStyle(e).overflowX]);} const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT); const range=document.createRange(); for(let n; (n=walker.nextNode())&&textOverflow.length<12;){if(!n.parentElement || ['STYLE','SCRIPT'].includes(n.parentElement.tagName))continue; range.selectNodeContents(n); for(const r of range.getClientRects()){if(r.width>0 && (r.right>innerWidth+1 || r.left< -1)){textOverflow.push([n.parentElement.tagName,Math.round(r.left),Math.round(r.right)]);break;}}}} return {font:getComputedStyle(document.body).fontFamily,controls:controls.filter(e=>e.getClientRects().length).map(e=>getComputedStyle(e).fontFamily),exportFont:getComputedStyle(document.querySelector('form[action="/opml/export"] button')).fontFamily,fileFont:file?getComputedStyle(file,'::file-selector-button').fontFamily:null,overflow,innerOverflow,textOverflow,viewport:[innerWidth,document.documentElement.scrollWidth],offenders:[...document.querySelectorAll("body *")].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&(r.right>innerWidth+1||r.left< -1)}).slice(0,12).map(e=>{const r=e.getBoundingClientRect();return [e.tagName,Math.round(r.left),Math.round(r.right)]}),icon:document.querySelector('link[rel=icon]')?.getAttribute('href')}})()`);
     assert.equal(result.font, family, `${label}: inconsistent document font`);
@@ -206,8 +246,137 @@ try {
     if (result.fileFont) assert.equal(result.fileFont, family, `${label}: file selector font differs`);
     assert.equal(result.icon, '/static/favicon.svg');
     assert(!result.overflow, `${label}: horizontal overflow ${JSON.stringify({viewport:result.viewport,offenders:result.offenders,innerOverflow:result.innerOverflow,textOverflow:result.textOverflow})}`);
+    // A native disclosure separates deliberate sensitive export from routine navigation.
+    assert(await evaluate(`(() => {const tools=document.getElementById('management-tools');return !tools.open && !tools.querySelector('form[action="/opml/export"] button').getClientRects().length;})()`), `${label}: sensitive export must not occupy the default header`);
+    await evaluate(`document.querySelector('#management-tools summary').click(); true`);
+    assert(await evaluate(`(() => {
+      const button = document.querySelector('form[action="/opml/export"] button');
+      const warning = document.getElementById(button.getAttribute('aria-describedby'));
+      if (!warning || button.hasAttribute('data-tooltip') || button.hasAttribute('title')) return false;
+      const box = warning.getBoundingClientRect();
+      return warning.textContent.includes('private subscription URLs') &&
+        getComputedStyle(warning).visibility === 'visible' && box.width > 0 && box.height > 0 &&
+        box.left >= 0 && box.right <= innerWidth && warning.scrollWidth <= warning.clientWidth + 1;
+    })()`), `${label}: sensitive export warning must remain visible and within the viewport`);
+    assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), `${label}: open tools overflow`);
+    await evaluate(`document.querySelector('#management-tools summary').click(); true`);
+    await capture(label);
   }
-  if (mode === 'rss') {
+  if (mode === 'theme') {
+    assert.match(provider, /^[a-f0-9]{32}$/);
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    const choose = async (choice, path) => {
+      await settle();
+      await evaluate(`document.getElementById('management-tools').open=true; document.querySelector('#theme-preference').value=${JSON.stringify(choice)}; document.querySelector('form[action="/theme"]').requestSubmit(); true`);
+      await waitFor(`document.readyState==='complete' && document.documentElement.dataset.theme===${JSON.stringify(choice)} && location.pathname+location.search===${JSON.stringify(path)}`, `theme ${choice}`);
+    };
+    // Native details must remain keyboard-operable when scripts are disabled.
+    await evaluate(`document.querySelector('#management-tools summary').focus(); true`);
+    const enter = {key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13};
+    for (const open of [true,false]) {
+      await page('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r',unmodifiedText:'\r'});
+      await page('Input.dispatchKeyEvent',{type:'keyUp',...enter});
+      await waitFor(`document.getElementById('management-tools').open===${open}`, 'native tools disclosure');
+    }
+    const background = () => evaluate('getComputedStyle(document.body).backgroundColor');
+    const storage = '/storage?sort=audio';
+    await navigate(storage, 'Archive storage');
+    assert.equal(await evaluate('document.documentElement.dataset.theme'), 'system');
+    const dark = await background();
+    await choose('light', storage);
+    const light = await background();
+    assert.notEqual(light,dark,'explicit light must override dark OS');
+    await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
+    await choose('dark',storage);
+    assert.equal(await background(),dark,'explicit dark must override light OS');
+    await navigate(storage,'Archive storage');
+    assert.equal(await evaluate('document.documentElement.dataset.theme'),'dark','preference not persisted after navigation');
+    await choose('system',storage);
+    assert.equal(await background(),light,'system must follow light OS');
+    await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
+    assert.equal(await background(),dark,'system must follow dark OS');
+    // Resolve real CSS tokens in the browser, including their light-dark()
+    // branches. Use actual opaque foreground/background pairs.
+    const contrast = async () => {
+      const pairs = await evaluate(`(() => {const e=document.createElement('span');document.body.append(e);const result=[];for(const [fg,bg] of [['foreground','background'],['foreground','card'],['primary','card'],['primary','accent'],['primary-foreground','primary'],['secondary-foreground','secondary'],['muted-foreground','muted'],['danger','card'],['success','card'],['warning','card'],['danger-foreground','danger'],['success-foreground','success'],['warning-foreground','warning']]){e.style.color='var(--'+fg+')';e.style.backgroundColor='var(--'+bg+')';const style=getComputedStyle(e);result.push([fg,bg,style.color,style.backgroundColor]);}e.remove();for(const kind of ['success','warning','danger']){const badge=document.createElement('span');badge.className='badge '+kind;document.body.append(badge);const style=getComputedStyle(badge);result.push([kind,'badge',style.color,style.backgroundColor]);badge.remove();}const button=document.createElement('button');document.body.append(button);const style=getComputedStyle(button);const probe=document.createElement('span');probe.style.backgroundColor='var(--_hov)';button.append(probe);result.push(['primary-foreground','button hover',style.color,getComputedStyle(probe).backgroundColor]);button.remove();return result})()`);
+      const luminance = color => {
+        const m = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+        assert(m,'non-opaque palette color');
+        const c = m.slice(1).map(v=>Number(v)/255).map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4);
+        return c[0]*0.2126+c[1]*0.7152+c[2]*0.0722;
+      };
+      for(const [fg,bg,a,b] of pairs){const x=luminance(a),y=luminance(b);assert((Math.max(x,y)+0.05)/(Math.min(x,y)+0.05)>=4.5,`contrast: ${fg} on ${bg}`);}
+      const boundaries = await evaluate(`(() => {const e=document.createElement('span');document.body.append(e);const result=[];for(const [fg,bg] of [['input','card'],['input','background'],['ring','card'],['ring','background']]){e.style.color='var(--'+fg+')';e.style.backgroundColor='var(--'+bg+')';const style=getComputedStyle(e);result.push([fg,bg,style.color,style.backgroundColor]);}e.remove();return result;})()`);
+      for(const [fg,bg,a,b] of boundaries){const x=luminance(a),y=luminance(b);assert((Math.max(x,y)+0.05)/(Math.min(x,y)+0.05)>=3,`control boundary contrast: ${fg} on ${bg}`);}
+    };
+    const home = '/?label='+provider;
+    await navigate(home,'Podcasts');
+    for (const scheme of ['light','dark']) {
+      await choose(scheme,home);
+      await contrast();
+      for(const width of [1440,375]) {await viewport(width);await typography(`filtered home ${scheme} ${width}`);}
+      await page('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+      await page('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+      assert(await evaluate(`document.activeElement!==document.body && document.activeElement.matches(':focus-visible') && parseFloat(getComputedStyle(document.activeElement).outlineWidth)>=2`),'keyboard focus outline missing');
+    }
+    await page('Emulation.setScriptExecutionDisabled',{value:false});
+    await navigate(home,'Podcasts');
+    const exactScope = `location.search===${JSON.stringify('?label='+provider)} && document.querySelectorAll('[data-podcast]').length===1 && document.querySelector('[data-podcast]')?.dataset.podcast===${JSON.stringify(detail.split('/').pop())}`;
+    const action = suffix => `document.querySelector('form[action="'+${JSON.stringify(detail)}+${JSON.stringify(suffix)}+'"]')`;
+    assert(await evaluate(exactScope),'initial scope not filtered');
+    await settle();
+    await evaluate(`${action('/pause')}.requestSubmit(); true`);
+    await waitFor(`${exactScope} && !!${action('/resume')}`,'filtered inline pause');
+    await settle();
+    await evaluate(`${action('/resume')}.requestSubmit(); true`);
+    await waitFor(`${exactScope} && !!${action('/pause')}`,'filtered inline resume');
+    const problems='/problems?issue=missing&label='+provider;
+    await navigate(problems,'Current problems');
+    assert(await evaluate(`!!${action('/verify')}`),'missing-audio problem not listed');
+    await settle();
+    await evaluate(`${action('/verify')}.requestSubmit(); true`);
+    await waitFor(`location.pathname+location.search===${JSON.stringify(problems)} && document.querySelector('[data-view-region=problems]')?.innerText.includes('No affected archives in this view.')`,'resolved problem refreshed in scope');
+    console.log('Real browser: explicit and system themes, palette contrast, no-script preference, filtered pause/resume and resolved problem refresh passed.');
+  } else if (mode === 'backup') {
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    await navigate('/backup', 'Catalogue backups');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) { await viewport(width); await typography(`backup ${scheme} ${width}`); }
+    }
+    await settle();
+    await evaluate(`document.querySelector('#backup-zone').value='Europe/Berlin'; document.querySelector('#backup-clock').value='03:30'; document.querySelector('#backup-keep').value='0'; document.querySelector('input[name=enabled]').checked=true; document.querySelector('input[name=action][value=settings]').form.requestSubmit(); true`);
+    await waitFor(`document.readyState==='complete' && document.querySelector('#backup-zone')?.defaultValue==='Europe/Berlin' && document.querySelector('#backup-keep')?.defaultValue==='0' && !document.querySelector('input[name=enabled]').checked`, 'native zero-retention policy');
+    await settle();
+    await evaluate(`document.querySelector('input[name=confirm]').checked=true; document.querySelector('input[name=action][value=now]').form.requestSubmit(); true`);
+    await waitFor(`document.readyState==='complete' && location.pathname==='/backup' && ['running','success'].includes(document.querySelector('#backup-result')?.textContent.trim())`, 'native manual backup accepted');
+    for(let i=0;i<8;i++) {
+      if(await evaluate(`document.querySelector('#backup-result')?.textContent.trim()==='success'`))break;
+      await navigate('/backup', 'Catalogue backups');
+    }
+    assert(await evaluate(`document.querySelector('#backup-result')?.textContent.trim()==='success'`),'manual backup completion not observed');
+    console.log('Real browser: backup policy, zero retention, manual publication, responsive forms and no-script operation passed.');
+  } else if (mode === 'directory') {
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    await navigate('/add', 'Add Podcast');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) { await viewport(width); await typography(`directory ${scheme} ${width}`); }
+    }
+    await settle();
+    await evaluate(`document.querySelector('#directory-query').value='Field Notes'; document.querySelector('#directory-country').value='DE'; document.querySelector('form[action="/add/search"]').requestSubmit(); true`);
+    await waitFor(`location.pathname==='/add/search' && document.readyState==='complete' && document.body.innerText.includes('Directory fixture title') && !!document.querySelector('form[action="/add/preview"]')`, 'directory search result');
+    assert(await evaluate(`!document.documentElement.outerHTML.includes('https://publisher.example/rss')`),'raw directory locator exposed');
+    await typography('directory results mobile');
+    await settle();
+    await evaluate(`document.querySelector('form[action="/add/preview"]').requestSubmit(); true`);
+    await waitFor(`location.pathname==='/add/preview' && document.readyState==='complete' && document.body.innerText.includes('Original publisher title') && !!document.querySelector('form[action="/add/confirm"]')`, 'independent original feed preview');
+    await typography('directory preview mobile');
+    await settle();
+    await evaluate(`document.querySelector('form[action="/add/confirm"]').requestSubmit(); true`);
+    await waitFor(`location.pathname==='/add/confirm' && document.readyState==='complete' && document.body.innerText.includes('Jobs accepted; results are not yet known.')`, 'explicit subscription confirmation');
+    console.log('Real browser: directory results, independent feed preview, confirmation, responsive forms and no-script operation passed.');
+  } else if (mode === 'rss') {
     const dist = detail + '/distribution';
     const click = async (selector, condition, label) => {
       await settle();
@@ -322,6 +491,7 @@ try {
     await click('form[action$="/'+episode+'"] button[type=submit]',text('Episode recheck accepted'),'episode recheck admission');
     console.log('Real browser: scoped RSS lifecycle, clipboard, keyboard/no-JS, light/dark, responsive controls and recheck admission passed.');
   } else {
+  await waitFor(`(() => { const covers=[...document.querySelectorAll('img[src$="/cover.jpg"]')]; return covers.length >= 2 && covers.every(img=>img.complete && img.naturalWidth>0); })()`, 'parallel home covers rendered');
   for (const width of [1440,390]) { await viewport(width); await typography(`home at ${width}`); }
   await viewport(1440);
   await navigate(detail, 'Example');
@@ -391,7 +561,7 @@ try {
   await waitFor(`location.pathname === '/opml/import' && document.readyState === 'complete' && document.body.innerText.includes('Jobs accepted')`, 'OPML import acceptance');
   await typography('accepted OPML');
   await settle();
-  await evaluate(`document.querySelector('form[action="/opml/export"]').requestSubmit(); true`);
+  await evaluate(`document.querySelector('#management-tools summary').click(); document.querySelector('form[action="/opml/export"] button').click(); true`);
   let exported = '';
   for (let i = 0; i < 80; i++) {
     try { exported = await readFile(join(downloads, 'podcairn-subscriptions.opml'), 'utf8'); if (exported.includes('</opml>')) break; } catch (err) { if (err.code !== 'ENOENT') throw err; }
@@ -422,12 +592,14 @@ try {
     return evaluate(`(() => { const f=[...document.querySelectorAll('form[data-inline]')].find(x=>x.getAttribute('action').endsWith(${JSON.stringify(suffix)})); if(!f) throw Error('inline form missing'); const button=f.querySelector(${JSON.stringify(selector)}); if(!button || button.disabled) throw Error('inline submit unavailable'); f.requestSubmit(button); return true; })()`);
   };
   const pausePath = detail + '/pause';
+  const resumePath = detail + '/resume';
   const pauseButton = `document.querySelector('form[action="'+${JSON.stringify(pausePath)}+'"] button')`;
+  const resumeButton = `document.querySelector('form[action="'+${JSON.stringify(resumePath)}+'"] button')`;
   assert(await evaluate(`${pauseButton}?.textContent.trim()==='Pause'`), 'home pause fixture must start active');
   await inline(pausePath);
-  await waitFor(`location.pathname==='/' && ${pauseButton}?.textContent.trim()==='Resume' && ${feedbackText('saved')}`, 'inline home pause');
+  await waitFor(`location.pathname==='/' && ${resumeButton}?.textContent.trim()==='Resume' && ${feedbackText('saved')}`, 'inline home pause');
   await waitFor(`[...document.images].every(img=>img.complete)`, 'home pause updated artwork settled');
-  await inline(pausePath);
+  await inline(resumePath);
   await waitFor(`location.pathname==='/' && ${pauseButton}?.textContent.trim()==='Pause' && ${feedbackText('saved')}`, 'inline home resume');
   await waitFor(`[...document.images].every(img=>img.complete)`, 'home resume updated artwork settled');
   await navigate(detail, 'Example');
@@ -457,6 +629,15 @@ try {
   await navigate(deletionPath, 'Synthetic archive');
   assert(await evaluate(`document.querySelectorAll('.episode-table tbody tr').length===1 && document.querySelector('.episode-table tbody tr').cells[1].textContent.trim()==='2026-01-01'`), 'refresh fixture must start with one episode');
   await inline('/refresh');
+  // An existing completion notice must not cover an open destructive warning.
+  // Use the real refresh notice and confirmation at a narrow viewport.
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('feed refreshed')} && document.querySelectorAll('.episode-table tbody tr').length===2`, 'refreshed deletion confirmation ready');
+  const deletionView = await evaluate(`({width:innerWidth,x:scrollX,y:scrollY})`);
+  await viewport(375);
+  assert(await evaluate(`(() => {const d=document.getElementById('delete-confirmation'),f=document.getElementById('management-feedback');if(!d||!f.children.length||getComputedStyle(f).position!=='sticky')return false;d.open=true;const s=d.querySelector('summary');s.scrollIntoView({block:'start'});const r=s.getBoundingClientRect();return getComputedStyle(f).position==='static'&&r.top>=-1&&r.bottom<=innerHeight+1&&s.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));})()`), 'destructive confirmation unobscured by completion notice');
+  await evaluate(`document.getElementById('delete-confirmation').open=false; true`);
+  await viewport(deletionView.width);
+  await evaluate(`scrollTo(${deletionView.x},${deletionView.y}); true`);
   // Ordinary numeric path components must not suppress episode titles.
   await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('feed refreshed')}`, 'refresh completes without navigation');
   await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && (()=>{const rows=[...document.querySelectorAll('.episode-table tbody tr')];return rows.length===2 && rows[0].cells[0].textContent.trim()==='Episode 2' && rows[0].cells[1].textContent.trim()==='2026-01-02' && rows[0].cells[2].textContent.trim()==='Pending' && rows[1].cells[1].textContent.trim()==='2026-01-01'})()`, 'refreshed view contains new pending episode with descriptive title');
@@ -482,6 +663,10 @@ try {
   await evaluate(`document.querySelector('form[action="/podcasts"] input[name=csrf]').value='wrong'; document.querySelector('#url').value='https://denied.invalid/feed'; true`);
   await inline('/podcasts');
   await waitFor(`location.pathname==='/add' && ${feedbackText('CSRF denied')}`, 'inline protected denial');
+  await navigate('/explorer?phase=pending', 'Archive explorer');
+  assert(await evaluate(`document.getElementById('explorer-advanced').open && document.querySelector('select[name=phase]').value==='pending'`), 'applied advanced filter must be visible');
+  await navigate('/explorer', 'Archive explorer');
+  assert(await evaluate(`!document.getElementById('explorer-advanced').open`), 'unused advanced filters should remain compact');
   // The preview is a real server-rendered form, not a second acquisition path.
   await navigate(detail + '/filters', 'Acquisition filter preview');
   await evaluate(`document.querySelector('#pattern-mode').value='add'; document.querySelector('#preview-pattern').value='synthetic-preview-pattern'; document.querySelector('form[action$="/filters"]').requestSubmit(); true`);
@@ -495,6 +680,9 @@ try {
   await waitFor(`location.pathname==='/explorer' && location.search.includes('q=') && !!document.querySelector('a[href^="${detail}/episode/${episode}"]')`, 'explorer search results');
   await evaluate(`document.querySelector('a[href^="${detail}/episode/${episode}"]').click(); true`);
   await waitFor(`location.pathname===${JSON.stringify(detail+'/episode/'+episode)} && document.body.innerText.includes('Associated material')`, 'episode inspection');
+  await evaluate(`document.querySelector('[data-view-region="episode"]').dataset.beforeVerify='yes'; true`);
+  await inline('/verify');
+  await waitFor(`location.pathname===${JSON.stringify(detail+'/episode/'+episode)} && ${feedbackText('missing')} && document.querySelector('[data-view-region="episode"]')?.dataset.beforeVerify===undefined && document.querySelector('[data-view-region="episode"]').innerText.includes('Missing')`, 'completed verification refreshes episode evidence');
   await viewport(375);
   assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`), 'narrow inspection overflows document');
   await evaluate(`Array.from(document.links).find(a=>a.textContent.includes('Back to explorer results')).click(); true`);
@@ -546,6 +734,13 @@ try {
   await evaluate(`document.querySelector('input[name=operation][value=apply]').form.requestSubmit(); true`);
   await waitFor(`document.body.innerText.includes('Settings saved') && document.body.innerText.includes('Results for pause')`, 'bulk pause outcome');
   await page('Emulation.setScriptExecutionDisabled',{value:false});
+  await navigate('/', 'Podcasts');
+  await evaluate(`(() => {const filter=document.querySelector('select[name=label]');filter.value=${JSON.stringify(labelID)};filter.dispatchEvent(new Event('change',{bubbles:true}));filter.focus();document.querySelector('[data-view-region="home"]').dataset.beforeVerify='yes';return true;})()`);
+  await inline(detail+'/verify');
+  await waitFor(`location.pathname==='/' && !location.search && ${feedbackText('missing')} && document.querySelector('[data-view-region="home"]')?.dataset.beforeVerify===undefined && document.querySelector('select[name=label]').value===${JSON.stringify(labelID)} && document.activeElement===document.querySelector('select[name=label]')`, 'unapplied label and focus survive home refresh');
+  await evaluate(`document.querySelector('select[name=label]').form.requestSubmit(); true`);
+  await waitFor(`location.search.includes('label='+${JSON.stringify(labelID)}) && document.querySelector('select[name=label]').value===${JSON.stringify(labelID)}`, 'preserved label filter applied');
+  await navigate('/bulk', 'Bulk non-destructive actions');
   for (const scheme of ['dark','light']) {
     await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
     for (const width of [1440,375]) { await viewport(width); await typography(`bulk ${scheme} ${width}`); }

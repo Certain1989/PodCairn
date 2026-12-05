@@ -102,7 +102,7 @@ func TestOfflineVerifyNeverRecoversPublication(t *testing.T) {
 	}
 	t.Run("pending acquisition and journal", func(t *testing.T) {
 		r, config, media := syntheticArchive(t)
-		cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+		cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 		catMust(t, writeArchiveConfig(r, cfg, true))
 		id := seedAcquisition(t, r, media)
 		data := syntheticPrepared(t, r, id)
@@ -216,7 +216,7 @@ func TestFailedRepairPreviewsReleaseReservations(t *testing.T) {
 			t.Fatalf("expected retry deferral: %v", e)
 		}
 		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			_, e := tx.Exec(`UPDATE upstream_retry SET retry_at=? WHERE podcast_id=?`, time.Now().Add(-time.Minute).Unix(), testPodcastID)
+			_, e := tx.Exec(`UPDATE upstream_retry SET retry_at=? WHERE podcast_id=?`, time.Now().Add(-time.Minute).UnixMilli(), testPodcastID)
 			return e
 		}))
 	}
@@ -429,7 +429,7 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 		for i := 0; i < n; i++ {
 			id := fmt.Sprintf("%032x", 100+i)
 			name := fmt.Sprintf("synthetic-%d.mp3", i)
-			var date any = "2026-01-01T00:00:00Z"
+			var date any = int64(1767225600000)
 			status := "unknown"
 			size := int64(1)
 			if i >= n-3 {
@@ -445,7 +445,7 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 				size = verificationPassBytes + 1
 			}
 			hash := catalogueDigest([]byte("a"))
-			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,tag_status,raw_sha256,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,'2026-01-01T00:00:00Z','guid',?,?,?,?,'archived',?,'mp3','verified',?,?,?,'acquired_final',?)`, id, testPodcastID, id, "Synthetic episode", "Synthetic episode", date, i+2, hash, size, hash, status); e != nil {
+			if _, e := tx.Exec(`INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,first_title,title,published,phase,ordinal,format,tag_status,raw_sha256,final_size,final_sha256,hash_origin,verification_status) VALUES(?,?,1767225600000,'guid',?,?,?,?,'archived',?,'mp3','passthrough',?,?,?,'acquired_final',?)`, id, testPodcastID, id, "Synthetic episode", "Synthetic episode", date, i+2, hash, size, hash, status); e != nil {
 				return e
 			}
 			if _, e := tx.Exec(`INSERT INTO path_claims VALUES(?,?,?,?,?,'owned')`, testPodcastID, name, foldName(name), claimStem(name), id); e != nil {

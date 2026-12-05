@@ -51,7 +51,7 @@ func TestNativeVerificationObservations(t *testing.T) {
 				hook = func() { catMust(t, os.Rename(path, path+".saved")); catMust(t, os.WriteFile(path, data, 0640)) }
 				want = "unstable"
 			}
-			status, _, e := observeVerification(runctx, r.media, v, remaining, hook)
+			status, _, e := observeVerification(runctx, r.media, v, remaining, hook, r.permissions)
 			switch kind {
 			case "cancelled":
 				if !errors.Is(e, context.Canceled) {
@@ -88,11 +88,12 @@ func TestNativeVerificationObservations(t *testing.T) {
 					t.Fatalf("incorrect episode result: %+v", report)
 				}
 				catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
-					var hash, origin, obs, checked string
+					var hash, origin, obs string
+					var checked sql.NullInt64
 					if e := c.QueryRowContext(ctx, `SELECT final_sha256,hash_origin,verification_status,checked_at FROM episodes WHERE episode_id=?`, testEpisodeID).Scan(&hash, &origin, &obs, &checked); e != nil {
 						return e
 					}
-					if hash != catalogueDigest(data) || origin != "acquired_final" || obs != want || checked == "" {
+					if hash != catalogueDigest(data) || origin != "acquired_final" || obs != want || !checked.Valid {
 						t.Fatal("baseline or observation incorrect")
 					}
 					return nil
@@ -105,7 +106,7 @@ func TestNativeVerificationObservations(t *testing.T) {
 func TestScheduledVerificationRestartAndRestore(t *testing.T) {
 	ctx := context.Background()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour, VerifyInterval: 24 * time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour, VerifyInterval: 24 * time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	raw := nativeIngestFixture(t, r, media, 3)
 	for range 3 {
@@ -147,7 +148,7 @@ func TestScheduledVerificationRestartAndRestore(t *testing.T) {
 	if count(r) != 1 {
 		t.Fatal("cap failed")
 	}
-	if ts, cursor := state(r); ts != now.Unix() || cursor != rows[0].episode {
+	if ts, cursor := state(r); ts != now.UnixMilli() || cursor != rows[0].episode {
 		t.Fatal("cursor not recorded")
 	}
 	catMust(t, r.Close())
@@ -226,7 +227,7 @@ func TestVerificationManagementAndStatus(t *testing.T) {
 	}
 	check("Verified")
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE episodes SET checked_at='2020-01-01T00:00:00Z'`)
+		_, e := tx.Exec(`UPDATE episodes SET checked_at=1577836800000`)
 		return e
 	}))
 	check("Stale")
@@ -249,13 +250,13 @@ func TestVerificationManagementAndStatus(t *testing.T) {
 		t.Fatalf("card %d %s", w.Code, w.Body.String())
 	}
 	catMust(t, os.WriteFile(filepath.Join(media, "Example", testFinalName), data, 0640))
-	ids, e := app.scheduler.enqueue([]legacyJob{{kind: "verify", slug: testPodcastID, episode: testEpisodeID}})
+	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "verify", slug: testPodcastID, episode: testEpisodeID}})
 	catMust(t, e)
 	if !app.scheduler.cancelVerify(ids[0]) || app.scheduler.jobStatus(ids[0]) != "cancelled" {
 		t.Fatal("queue cancellation")
 	}
 	check("Missing")
-	ids, e = app.scheduler.enqueue([]legacyJob{{kind: "verify", slug: testPodcastID, episode: testEpisodeID}})
+	ids, e = app.scheduler.enqueue([]schedulerJob{{kind: "verify", slug: testPodcastID, episode: testEpisodeID}})
 	catMust(t, e)
 	job, ok = app.scheduler.pop()
 	if !ok || !app.scheduler.cancelVerify(ids[0]) {

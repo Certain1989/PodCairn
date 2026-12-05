@@ -37,7 +37,7 @@ func promotionDirs(ctx context.Context, r *archiveRoots, v protectedPromotion) (
 	if e != nil {
 		return nil, nil, e
 	}
-	public, e = openChildDir(r.media, v.folder)
+	public, e = r.openMediaDirectory(v.folder)
 	if e != nil {
 		private.Close()
 		return nil, nil, e
@@ -62,8 +62,8 @@ func promotionDirs(ctx context.Context, r *archiveRoots, v protectedPromotion) (
 	return private, public, nil
 }
 
-func promotionMatches(ctx context.Context, f *intentFile, v protectedPromotion) error {
-	if !f.matches(v.fileID) || f.links != 1 || f.mode != 0640 || f.size != v.size {
+func promotionMatches(ctx context.Context, f *intentFile, v protectedPromotion, mode uint32) error {
+	if !f.matches(v.fileID) || f.links != 1 || f.mode != mode || f.size != v.size {
 		return errAcquisitionHeld
 	}
 	h, e := digestIntentFile(ctx, f)
@@ -123,9 +123,7 @@ func promotionQualified(ctx context.Context, r *archiveRoots, v protectedPromoti
 // The caller holds the podcast lock. No intent is created for a persistent
 // policy failure, a missing/damaged original, or an occupied destination.
 func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, episode string, fault acquisitionFault) error {
-	if r.catalogue.version < 4 {
-		return nil
-	}
+
 	v0, e := loadRepairTarget(ctx, r.catalogue, podcast, episode)
 	if e != nil {
 		return e
@@ -155,7 +153,7 @@ func beginProtectedPromotion(ctx context.Context, r *archiveRoots, podcast, epis
 		return errAcquisitionHeld
 	}
 	v.fileID = f.id
-	if e = promotionMatches(ctx, f, v); e != nil {
+	if e = promotionMatches(ctx, f, v, privateFileMode); e != nil {
 		return e
 	}
 	ok, e := promotionQualified(ctx, r, v, f)
@@ -222,7 +220,7 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 	}
 	defer b.close()
 	if a != nil {
-		if e = promotionMatches(ctx, a, v); e != nil {
+		if e = promotionMatches(ctx, a, v, privateFileMode); e != nil {
 			return e
 		}
 		if e = checkFinalNames(ctx, private, v.name, true); e != nil {
@@ -268,7 +266,13 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 	} else if b == nil {
 		return errAcquisitionHeld
 	}
-	if e = promotionMatches(ctx, b, v); e != nil {
+	// The durable intent binds the inode and both namespaces. Before the
+	// move only 0600 is admissible; after the move recovery may observe
+	// either the private mode or the completed reader-mode transition.
+	if b == nil || (b.mode != privateFileMode && b.mode != r.permissions.fileMode(false)) {
+		return errAcquisitionHeld
+	}
+	if e = promotionMatches(ctx, b, v, b.mode); e != nil {
 		return e
 	}
 	if e = checkFinalNames(ctx, private, v.name, false); e != nil {
@@ -283,6 +287,36 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 	}
 	ap.Close()
 	bp.Close()
+	if b.mode != r.permissions.fileMode(false) {
+		ok, e := promotionQualified(ctx, r, v, b)
+		if e != nil {
+			return e
+		}
+		if !ok {
+			return errAcquisitionHeld
+		}
+		if e = tripAcquisition(fault, "promotion-before-chmod"); e != nil {
+			return e
+		}
+		if b.file.Chmod(os.FileMode(r.permissions.fileMode(false))) != nil {
+			return errAcquisitionHeld
+		}
+		if e = tripAcquisition(fault, "promotion-chmod"); e != nil {
+			return e
+		}
+	}
+	if e = b.file.Sync(); e != nil {
+		return e
+	}
+	if e = tripAcquisition(fault, "promotion-file-synced"); e != nil {
+		return e
+	}
+	current, e := inspectIntentFile(public, v.name)
+	if e != nil || promotionMatches(ctx, current, v, r.permissions.fileMode(false)) != nil {
+		current.close()
+		return errAcquisitionHeld
+	}
+	current.close()
 	if e = public.Sync(); e != nil {
 		return e
 	}
@@ -302,7 +336,7 @@ func finishProtectedPromotion(ctx context.Context, r *archiveRoots, episode stri
 		if e := exactlyOne(tx.ExecContext(ctx, `DELETE FROM protected_originals WHERE episode_id=?`, episode)); e != nil {
 			return e
 		}
-		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=?`, time.Now().UTC().Format(time.RFC3339Nano), episode, v.hash, v.size)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET verification_status='verified',checked_at=? WHERE episode_id=? AND phase='archived' AND final_sha256=? AND final_size=?`, time.Now().UnixMilli(), episode, v.hash, v.size)); e != nil {
 			return e
 		}
 		return tripAcquisition(fault, "promotion-before-commit")
@@ -315,9 +349,7 @@ func cancelProtectedPromotion(ctx context.Context, r *archiveRoots, v protectedP
 }
 
 func recoverProtectedPromotions(ctx context.Context, r *archiveRoots) error {
-	if r.catalogue.version < 4 {
-		return nil
-	}
+
 	cursor := ""
 	for {
 		var id string
@@ -340,9 +372,9 @@ func recoverProtectedPromotions(ctx context.Context, r *archiveRoots) error {
 	}
 }
 
-func (s *legacyScheduler) retryProtectedPromotion(ctx context.Context) {
+func (s *archiveScheduler) retryProtectedPromotion(ctx context.Context) {
 	r := s.app.Roots
-	if r.catalogue.version < 4 || r.catalogue.recoveryRequired() {
+	if r.catalogue.recoveryRequired() {
 		return
 	}
 	var episode, podcast string

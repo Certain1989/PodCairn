@@ -118,7 +118,7 @@ func TestHeldRequalificationRotatedSource(t *testing.T) {
 			client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: tc.status, Request: req, ContentLength: int64(len(data)), Header: http.Header{"Content-Type": {"application/rss+xml"}}, Body: io.NopCloser(bytes.NewReader(data))}, nil
 			})
-			e = requalifyEpisode(ctx, r, client, legacyJob{slug: testPodcastID, episode: j.id, generation: uint64(generation), sourceGeneration: uint64(source)})
+			e = requalifyEpisode(ctx, r, client, schedulerJob{slug: testPodcastID, episode: j.id, generation: uint64(generation), sourceGeneration: uint64(source)})
 			if (e == nil) != tc.allow {
 				t.Fatalf("requalify: %v", e)
 			}

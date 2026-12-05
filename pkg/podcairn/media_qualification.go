@@ -211,7 +211,7 @@ func mediaForFormat(format string) qualifiedMedia {
 }
 func validQualifiedMedia(format, tag, name string) bool {
 	q := mediaForFormat(format)
-	return q.format != "" && (q.tagStatus == tag || format == "mp3" && tag == "verified") && filepath.Ext(name) == q.extension
+	return q.format != "" && q.tagStatus == tag && filepath.Ext(name) == q.extension
 }
 func compatibleDeclaration(declared, actual mediaFamily) bool {
 	return declared == mediaGeneric || declared == actual || declared == mediaMPEG && (actual == mediaMP1 || actual == mediaMP2 || actual == mediaMP3) || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus || actual == mediaOggFLAC || actual == mediaSpeex)
@@ -435,16 +435,6 @@ func inspectCatalogueMedia(ctx context.Context, src *os.File, size int64, declar
 }
 
 func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, declared mediaFamily, j catalogueJob, fault acquisitionFault) (qualifiedMedia, error) {
-	// The historical writer is available only for legacy schemas or reconstruction
-	// of the exact digest of an already-normalized archive.
-	if j.legacyMP3 && (declared == mediaGeneric || declared == mediaMP3 || declared == mediaMPEG) {
-		if e := writeQualifiedMP3WithFault(ctx, dst, src, size, &j.meta, &j.ep, j.ordinal, j.publisher, fault); e != nil {
-			return qualifiedMedia{}, e
-		}
-		q := mediaForFormat("mp3")
-		q.tagStatus = "verified"
-		return q, nil
-	}
 	q, e := inspectCatalogueMedia(ctx, src, size, declared, j)
 	if errors.Is(e, errMediaHeld) && j.allowProtected && ctx.Err() == nil {
 		reason := failureReason(e)

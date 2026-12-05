@@ -86,7 +86,7 @@ func TestWavPackCorrectionNative(t *testing.T) {
 	catMust(t, os.WriteFile(input+"c", correction, 0600))
 	verifyIndependentWavPackPair(t, input, "24000", "24000 02ff6d22a97d0e2653d4067e0e800acb6dec1d12c422b67cf23f1c596c8d9dd3\n24000 118eb4da90b0dd9493cba9dedc9441842fda306fbc42e3e4169602be7d7373b1\n")
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -112,11 +112,10 @@ func TestWavPackCorrectionNative(t *testing.T) {
 	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
 	var asset, hash string
-	var body []byte
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT asset_id,sha256,body FROM companion_assets WHERE kind='wavpack-correction' AND state='retained'`).Scan(&asset, &hash, &body)
+		return q.QueryRowContext(ctx, `SELECT asset_id,sha256 FROM companion_assets WHERE kind='wavpack-correction' AND state='retained' AND storage_kind='file'`).Scan(&asset, &hash)
 	}))
-	if baseRequests != 0 || correctionRequests != 1 || hash != catalogueDigest(correction) || !bytes.Equal(body, correction) {
+	if baseRequests != 0 || correctionRequests != 1 || hash != catalogueDigest(correction) || !bytes.Equal(testCompanionOriginal(t, r, asset), correction) {
 		t.Fatal("correction retention depended on audio or changed bytes")
 	}
 	unmatched := func(want int) {
@@ -142,7 +141,7 @@ func TestWavPackCorrectionNative(t *testing.T) {
 	}
 	// The private correction is not advertised, and is never an audio enclosure
 	// or a public raw companion. Consumer playback of the base is unchanged.
-	if _, _, e = companionContent(ctx, r, testPodcastID, asset, "https://example.invalid/archive"); e == nil {
+	if _, _, e = testFileCompanionContent(ctx, r, asset); e == nil {
 		t.Fatal("correction exposed")
 	}
 	// Persist the pair and exact backup-based repair across restart and restore.
@@ -153,26 +152,35 @@ func TestWavPackCorrectionNative(t *testing.T) {
 	r, e = acquireArchiveRoots(ctx, config, media, false)
 	catMust(t, e)
 	unmatched(0)
-	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`UPDATE companion_assets SET body=? WHERE asset_id=?`, []byte("synthetic damage"), asset)
-		return e
-	}))
+	catMust(t, os.WriteFile(testCompanionPath(t, r, asset), []byte("synthetic damage"), privateFileMode))
 	req := localRequest{Archive: publicID(testPodcastID), Companion: asset, RepairMode: "damaged-exact", Action: "companion-repair-preview"}
-	preview, e := runLocalCompanionRepair(ctx, r, testPodcastID, req)
+	repair := func(req localRequest) (companionRepairReport, error) {
+		return runLocalCompanionRepair(ctx, r, testPodcastID, req)
+	}
+	preview, e := repair(req)
+	if errors.Is(e, errRepairUnsupported) {
+		if preview.Status != "exchange-unqualified" {
+			t.Fatal(preview, e)
+		}
+		// The production qualification refuses non-ext4/XFS mounts. Exercise
+		// the journal on the synthetic test filesystem without changing it.
+		t.Log("production exchange correctly refused; using synthetic exchange qualification")
+		repair = func(req localRequest) (companionRepairReport, error) {
+			return runLocalCompanionFileRepair(ctx, r, testPodcastID, req, syntheticCompanionExchange, nil)
+		}
+		preview, e = repair(req)
+	}
 	catMust(t, e)
 	req.Action = "companion-repair-confirm"
 	req.Transaction = preview.Transaction
 	req.Token = preview.Token
 	req.Confirm = true
-	report, e := runLocalCompanionRepair(ctx, r, testPodcastID, req)
+	report, e := repair(req)
 	catMust(t, e)
 	if report.Status != "restored" {
 		t.Fatal(report)
 	}
-	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, `SELECT body FROM companion_assets WHERE asset_id=?`, asset).Scan(&body)
-	}))
-	if !bytes.Equal(body, correction) {
+	if !bytes.Equal(testCompanionOriginal(t, r, asset), correction) {
 		t.Fatal("repair changed correction")
 	}
 	unmatched(0)
@@ -184,16 +192,13 @@ func TestWavPackCorrectionNative(t *testing.T) {
 		catMust(t, e)
 		unmatched(0)
 		catMust(t, r.catalogue.fullIntegrity(ctx))
-		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT body FROM companion_assets WHERE asset_id=?`, asset).Scan(&body)
-		}))
-		if !bytes.Equal(body, correction) {
+		if !bytes.Equal(testCompanionOriginal(t, r, asset), correction) {
 			t.Fatal("restored correction changed")
 		}
 		catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { return setRetirement(m, true) }))
 		meta, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
 		catMust(t, e)
-		catMust(t, beginConfirmedDeletion(ctx, r, testPodcastID, meta.Generation, 1, false, 0))
+		catMust(t, beginConfirmedDeletion(ctx, r, testPodcastID, meta.Generation, 1, false, 1))
 		done, e := processDeletion(ctx, r, testPodcastID, nil)
 		catMust(t, e)
 		if !done {
@@ -265,9 +270,9 @@ func TestWavPackCorrectionNegative(t *testing.T) {
 
 // A v9 rebuild preserves existing BLOBs, file claims and an interrupted
 // publication journal, including its original physical authority.
-func TestWavPackCorrectionSchemaUpgrade(t *testing.T) {
+func TestWavPackCompanionJournalRestart(t *testing.T) {
 	ctx := context.Background()
-	r, config, media := syntheticArchiveVersion(t, 9)
+	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
@@ -295,18 +300,16 @@ func TestWavPackCorrectionSchemaUpgrade(t *testing.T) {
 	}
 	before, e := loadCompanionFileIntent(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
-	catMust(t, upgradeCatalogueStep(ctx, r, catalogueMigrationV10))
-	if r.catalogue.version != 10 {
-		t.Fatal("wrong version")
-	}
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
 	after, e := loadCompanionFileIntent(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
 	if before != after {
 		t.Fatal("journal authority changed")
 	}
-	if _, e = os.Stat(filepath.Join(config, "backups", catalogueUpgradeBackupV10, catalogueName)); e != nil {
-		t.Fatal(e)
-	}
+
 	catMust(t, finishCompanionFile(ctx, r, testPodcastID, nil))
 	repairBytes(t, path, largeCompanionFixture())
 	catalogueCount(t, r.catalogue, "companion_files", 1)
@@ -316,7 +319,7 @@ func TestWavPackCorrectionSchemaUpgrade(t *testing.T) {
 		return q.QueryRowContext(ctx, `SELECT body FROM companion_assets WHERE kind='notes'`).Scan(&note)
 	}))
 	if string(note) != "Immutable note" {
-		t.Fatal("old note changed")
+		t.Fatal("retained note changed")
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 }
@@ -358,7 +361,7 @@ func TestLargeWavPackCorrectionNative(t *testing.T) {
 	catMust(t, os.WriteFile(name+"c", correction, 0600))
 	verifyIndependentWavPackPair(t, name, "19992000", "19992000 01a9e166319f3158797f174819ba55eb50cae3cbb4df1c8e91c9cfc8abbacedb\n19992000 3f72b0e60a4e4309224b82a12f8a33fea058367eda2302f991315a532ea3f23b\n")
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", DownloadWorkers: 1, PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -421,6 +424,7 @@ func TestLargeWavPackCorrectionNative(t *testing.T) {
 	refresh(smallCorrection, 1)
 	refresh(correction, 0)
 	catalogueCount(t, r.catalogue, "wavpack_correction_proofs", 2)
+	catalogueCount(t, r.catalogue, "companion_files", 2)
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
@@ -452,7 +456,7 @@ func TestLargeWavPackCorrectionNative(t *testing.T) {
 	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { return setRetirement(m, true) }))
 	meta, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
 	catMust(t, e)
-	catMust(t, beginConfirmedDeletion(ctx, r, testPodcastID, meta.Generation, 1, false, 1))
+	catMust(t, beginConfirmedDeletion(ctx, r, testPodcastID, meta.Generation, 1, false, 2))
 	done, e := processDeletion(ctx, r, testPodcastID, nil)
 	catMust(t, e)
 	if !done {
