@@ -183,6 +183,12 @@ COST = {
     # lifecycle regressions; retain headroom for runner variation.
     "TestRSSSemanticFixtureDelivery": 65,
     "TestMediaRSSArtworkRolesRestore": 30,
+    # Populated physical/logical/remapped restore took 70s in a complete
+    # race run and was still active after 78s on a timed-out shard.
+    # Account for the full matrix instead of the default two seconds.
+    "TestTrustedNetworkPopulatedRestore": 100,
+    # Measured 8.56s for the deletion rollback/restart regression.
+    "TestDeletionDeclarationCascadeRollback": 12,
     "TestMalformedAdvisoryLengthDoesNotStarveFeed": 30,
     "TestFeedPrivacyBeforeAllocation": 15,
     "TestFeedRelativeNoteScopeArchive": 12,
