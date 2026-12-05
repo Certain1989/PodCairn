@@ -5,6 +5,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,10 @@ func TestRealBrowserForms(t *testing.T) {
 	deletionFolder, e := catalogueFolder(appCtx, roots.catalogue, deletionID)
 	catMust(t, e)
 	deletionPath := "/podcasts/" + publicID(deletionID)
+	// Separate pending history for the pagination regression; neither the
+	// one-episode repair fixture nor the deletion authorization is changed.
+	paginationID := browserPaginationArchive(t, appCtx, roots)
+	paginationPath := "/podcasts/" + publicID(paginationID)
 	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(appCtx, app)
 	g := testGate(t, app)
@@ -171,7 +176,7 @@ func TestRealBrowserForms(t *testing.T) {
 	if browser == "" {
 		t.Fatal("BROWSER_BIN required for actual browser regression")
 	}
-	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, scratch, opml, "/podcasts/"+publicID(testPodcastID), episode, deletionPath)
+	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, scratch, opml, "/podcasts/"+publicID(testPodcastID), episode, deletionPath, "", paginationPath)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()
@@ -187,10 +192,46 @@ func TestRealBrowserForms(t *testing.T) {
 	if deletionPolls.Load() < 3 {
 		t.Fatal("browser did not retry and observe durable deletion completion")
 	}
-	catalogueCount(t, app.Roots.catalogue, "podcasts", 1)
+	catalogueCount(t, app.Roots.catalogue, "podcasts", 2)
+	catMust(t, roots.catalogue.read(appCtx, func(q *sql.Conn) error {
+		var count int
+		if e := q.QueryRowContext(appCtx, `SELECT count(*) FROM episodes WHERE podcast_id=?`, paginationID).Scan(&count); e != nil {
+			return e
+		}
+		if count != 2*episodePageSize+5 {
+			t.Fatalf("pagination fixture changed: %d episodes", count)
+		}
+		return nil
+	}))
 	if _, e = os.Lstat(filepath.Join(anchorDir(roots.media), deletionFolder)); !os.IsNotExist(e) {
 		t.Fatal("confirmed deletion retained podcast directory", e)
 	}
+}
+
+// Populate the separate archive through ordinary feed admission. Include a
+// date tie spanning one page and an undated group; all media stays pending.
+func browserPaginationArchive(t *testing.T, ctx context.Context, r *archiveRoots) string {
+	t.Helper()
+	const source = "https://pagination.invalid/feed"
+	var feed strings.Builder
+	feed.WriteString(`<rss><channel><title>Pagination example</title>`)
+	for i := 1; i <= 2*episodePageSize+5; i++ {
+		fmt.Fprintf(&feed, `<item><title>Pagination item %03d</title><guid>page-item-%03d</guid><enclosure url="https://pagination.invalid/audio-%03d.mp3" type="audio/mpeg"/>`, i, i, i)
+		if i <= episodePageSize+5 {
+			feed.WriteString(`<pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate>`)
+		}
+		feed.WriteString(`</item>`)
+	}
+	feed.WriteString(`</channel></rss>`)
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != source {
+			t.Fatal("unexpected pagination fixture request")
+		}
+		return syntheticResponse(req, []byte(feed.String()), "application/rss+xml"), nil
+	})
+	id, e := createCatalogueSubscription(ctx, r, client, source)
+	catMust(t, e)
+	return id
 }
 
 // Exercise the actual management routes with browser forms, not reconstructed HTML.

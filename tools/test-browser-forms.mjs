@@ -190,6 +190,7 @@ try {
     // These are synthetic fixture selectors; preserve the operator's viewport.
     const target = label.startsWith('Deletion confirmation before approval') ? '#delete-confirmation summary' :
       label.startsWith('Episode inspection and associated material') ? '#associated-material h2' :
+      label.startsWith('Episode pagination') ? '.episode-pagination' :
       label === 'directory results mobile' ? '#directory-results' :
       label === 'directory preview mobile' ? '#directory-preview h3' :
       label.startsWith('network edit') ? '.network-rule details[open] summary' : null;
@@ -778,6 +779,49 @@ try {
     for (const width of [1440,375]) { await viewport(width); await typography(`labels ${scheme} ${width}`); }
     await navigate('/bulk', 'Bulk non-destructive actions');
   }
+  // The ordinary native navigation must traverse the complete history in
+  // both directions, including a date tie and undated records across pages.
+  assert.match(provider, /^\/podcasts\/p-[a-f0-9]{32}$/);
+  await page('Emulation.setScriptExecutionDisabled',{value:true});
+  await navigate(provider, 'Pagination example');
+  const pageIDs = () => evaluate(`[...document.querySelectorAll('.episode-table tbody tr td:first-child a')].map(a=>a.getAttribute('href'))`);
+  async function episodePage(count, links, label) {
+    const expected = 'Showing '+count+' of 205 episodes';
+    const state = await evaluate(`(() => {const navs=[...document.querySelectorAll('.episode-pagination')];return {navs:navs.map(n=>({label:n.querySelector('span').textContent.trim(),links:[...n.querySelectorAll('a')].map(a=>a.textContent.trim())})),rows:document.querySelectorAll('.episode-table tbody tr').length};})()`);
+    assert.equal(state.rows,count,label+' row count');
+    assert.equal(state.navs.length,2,label+' navigation count');
+    for (const n of state.navs) {assert.equal(n.label,expected);assert.deepEqual(n.links,links);}
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) {
+        await viewport(width);
+        assert(await evaluate(`(() => {const nav=document.querySelector('.episode-pagination');return document.documentElement.scrollWidth<=innerWidth+1&&[...nav.children].every(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth+1;});})()`), label+' pagination overflows at '+width);
+        await capture(`Episode pagination ${label} ${scheme} ${width}`);
+      }
+    }
+    return pageIDs();
+  }
+  async function turnEpisodePage(label, count) {
+    const target = await evaluate(`(() => {const a=[...document.querySelector('.episode-pagination').querySelectorAll('a')].find(a=>a.textContent.trim()===${JSON.stringify(label)});return a&&new URL(a.href).pathname;})()`);
+    assert(target,label+' link missing');
+    await settle();
+    await evaluate(`([...document.querySelector('.episode-pagination').querySelectorAll('a')].find(a=>a.textContent.trim()===${JSON.stringify(label)})).click(); true`);
+    await waitFor(`location.pathname===${JSON.stringify(target)} && location.hash==='#episodes' && document.readyState==='complete' && document.querySelectorAll('.episode-table tbody tr').length===${count}`, label+' episode page');
+  }
+  const latest = await episodePage(100,['Older episodes'],'latest');
+  await turnEpisodePage('Older episodes',100);
+  const middle = await episodePage(100,['Newer episodes','Latest','Older episodes'],'middle');
+  await turnEpisodePage('Older episodes',5);
+  const oldest = await episodePage(5,['Newer episodes','Latest'],'oldest');
+  assert.equal(new Set([...latest,...middle,...oldest]).size,205,'episode history overlaps or is incomplete');
+  await turnEpisodePage('Newer episodes',100);
+  assert.deepEqual(await pageIDs(),middle,'reverse middle page differs');
+  await turnEpisodePage('Newer episodes',100);
+  assert.deepEqual(await pageIDs(),latest,'reverse latest page differs');
+  await turnEpisodePage('Older episodes',100);
+  await turnEpisodePage('Latest',100);
+  assert.deepEqual(await pageIDs(),latest,'latest link differs');
+  console.log('Real browser: all episode pages, exact row counts, reverse navigation, latest link and responsive no-script pagination passed.');
   await viewport(1440);
   console.log('Real browser: native fallback plus in-place pause, settings, verification, cancellation, subscription and import, with preserved drafts and authentication denials.');
   console.log('Real browser: responsive typography, native RSS and OPML forms, authenticated download, and session/origin/CSRF denials passed.');
