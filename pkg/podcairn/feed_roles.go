@@ -22,6 +22,7 @@ func canonicalFeedName(n xml.Name) xml.Name {
 
 type feedRole struct {
 	value    string
+	noteBase string
 	conflict bool
 	keep     bool
 	raw      []publisherElement
@@ -97,7 +98,7 @@ func (r *feedRoles) scalar(d *xml.Decoder, start xml.StartElement, scope feedBas
 	return r.add(dst, value, el, keep)
 }
 
-func (r *feedRoles) note(d *xml.Decoder, start xml.StartElement, scope feedBase, dst *string) error {
+func (r *feedRoles) note(d *xml.Decoder, start xml.StartElement, scope feedBase, dst, baseDst *string) error {
 	var value string
 	if e := decodePublisherNote(d, &start, &value); e != nil {
 		return e
@@ -111,7 +112,29 @@ func (r *feedRoles) note(d *xml.Decoder, start xml.StartElement, scope feedBase,
 			return e
 		}
 	}
-	return r.add(dst, value, el, len(el.Attr) > 0 || len(scope.declared) > 0)
+	var base string
+	if !scope.invalid && scope.url != nil && noteNeedsBase(value) {
+		base = scope.value()
+		if e := scope.charge(len(base)); e != nil {
+			return e
+		}
+	}
+	key := canonicalFeedName(start.Name)
+	prior := r.roles[key]
+	if e := r.add(dst, value, el, len(el.Attr) > 0 || len(scope.declared) > 0); e != nil {
+		return e
+	}
+	role := r.roles[key]
+	if prior != nil && role.noteBase != base {
+		role.conflict = true
+		*dst = ""
+	}
+	role.noteBase = base
+	*baseDst = base
+	if role.conflict {
+		*baseDst = ""
+	}
+	return nil
 }
 
 func (r *feedRoles) image(d *xml.Decoder, start xml.StartElement, scope feedBase, dst *string) error {

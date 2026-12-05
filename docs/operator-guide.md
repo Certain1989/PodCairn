@@ -461,8 +461,13 @@ only the resolved acquisition locator reaches the checked transport. An
 unresolved or policy-ineligible relative acquisition reference rejects the
 snapshot rather than falling back to another origin. Equivalent enclosure
 URLs can share a resource only after this resolution; distinct candidates
-remain ambiguous. Relative publisher-note links are retained as private
-context, not automatically fetched or emitted as archive-relative links.
+remain ambiguous. Relative publisher-note hyperlinks can be projected only under their
+retained publisher reference scope and the existing safe-link qualification.
+The original note body is unchanged; scope is bound to the retained note
+identity, including when identical bytes occur under different bases.
+Invalid or ambiguous bases and unqualified links provide no relative-link
+authority. HTML base elements, embeds and images are not fetched or used to
+change scope. No note link is emitted relative to the archive URL.
 
 Publication dates accept full-input RFC-style dates with explicit supported
 zones (including numeric colon offsets, English full month and weekday names,

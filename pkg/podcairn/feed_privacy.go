@@ -168,7 +168,10 @@ func (r *feedReferenceEvidence) markupLinks(text string, base feedBase) {
 			if depth > 1 {
 				parent = scopes[depth-2]
 			}
-			scopes[depth-1] = parent.child(t.Attr)
+			scopes[depth-1] = noteChildBase(parent, t.Attr)
+			if scopes[depth-1].invalid {
+				r.incomplete = true
+			}
 			r.element(t, scopes[depth-1])
 		case xml.EndElement:
 			depth--
@@ -250,7 +253,23 @@ func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferen
 	for _, raw := range []string{requested, effective, feed.Channel.Image.URL, feed.Channel.ITunesImage} {
 		r.protect(effective, raw, feedLocator)
 	}
+	// Synthetic typed feeds may not have the XML evidence pass. Protect
+	// the same scoped note references before any descriptive path decision.
+	protectNotes := func(scopes publisherNoteBases, description, summary, encoded string) {
+		for _, n := range []struct{ base, body string }{{scopes.Description, description}, {scopes.Summary, summary}, {scopes.Encoded, encoded}} {
+			if n.base != "" {
+				r.protect(effective, n.base, feedLocator)
+				r.markupLinks(n.body, documentFeedBase(n.base))
+			}
+		}
+	}
+	if feed.privateRefs == nil {
+		protectNotes(feed.Channel.NoteBases, feed.Channel.Description, feed.Channel.ITunesSummary, feed.Channel.ContentEncoded)
+	}
 	for _, item := range feed.Channel.Items {
+		if feed.privateRefs == nil {
+			protectNotes(item.NoteBases, item.Description, item.ITunesSummary, item.ContentEncoded)
+		}
 		r.protect(effective, item.GUID, feedGUID)
 		r.protect(effective, item.RawBlankGUID, feedGUID)
 		r.protect(effective, item.Enclosure.URL, feedLocator)

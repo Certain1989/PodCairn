@@ -144,9 +144,10 @@ func validatedFeedObservations(feed *RSSFeed) (map[string][]catalogueObservation
 	snapshot := struct {
 		Title, Author, Description, Image, ITunesImage   string
 		Items                                            []RSSItem
-		ContentEncoded, ITunesSummary, PublisherMetadata string `json:",omitempty"`
-		ReferenceDigest                                  string `json:",omitempty"`
-	}{feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.Items, feed.Channel.ContentEncoded, feed.Channel.ITunesSummary, feed.Channel.PublisherMetadata, feed.privateRefs.digest()}
+		ContentEncoded, ITunesSummary, PublisherMetadata string             `json:",omitempty"`
+		ReferenceDigest                                  string             `json:",omitempty"`
+		NoteBases                                        publisherNoteBases `json:",omitzero"`
+	}{feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.Items, feed.Channel.ContentEncoded, feed.Channel.ITunesSummary, feed.Channel.PublisherMetadata, feed.privateRefs.digest(), feed.Channel.NoteBases}
 	raw, e := json.Marshal(snapshot)
 	if e != nil || len(raw) > 4*maxFeedSize {
 		return nil, nil, "", errXMLBounds
@@ -210,6 +211,7 @@ func insertFeedObservationBounded(ctx context.Context, tx *sql.Tx, podcast, epis
 		// item; all locators are protected separately before commit.
 		v.Description = ""
 		v.ContentEncoded = ""
+		v.NoteBases = publisherNoteBases{}
 		v.ITunesSummary = ""
 		v.ITunesImage.Href = ""
 		v.CompanionJSON = ""

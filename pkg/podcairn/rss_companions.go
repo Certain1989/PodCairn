@@ -280,13 +280,15 @@ const rssNoteCacheBytes = 16 << 20
 const rssCompanionProofLimit = 2 * maxRSSCompanionRefs
 
 func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, a companionRSSRef, meta *PodcastMeta, contextKey string) (companionProof, error) {
+	physicalKey := ""
 	if !a.file {
 		// The recorded digest is a baseline, not evidence that the current
 		// BLOB still matches it. Read the bounded inline note/chapter body
 		// before reusing a proof.
 		var body []byte
+		var locator, effective string
 		e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT CASE WHEN length(a.body) BETWEEN 1 AND ? THEN a.body END FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.sha256=? AND a.state='retained' AND a.storage_kind='inline' AND `+companionIntegritySQL("a"), maxCompanionBytes, a.id, podcast, a.hash).Scan(&body)
+			return q.QueryRowContext(ctx, `SELECT CASE WHEN length(a.body) BETWEEN 1 AND ? THEN a.body END,a.locator,coalesce(a.effective,'') FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.sha256=? AND a.state='retained' AND a.storage_kind='inline' AND `+companionIntegritySQL("a"), maxCompanionBytes, a.id, podcast, a.hash).Scan(&body, &locator, &effective)
 		})
 		if errors.Is(e, sql.ErrNoRows) {
 			return companionProof{}, nil
@@ -296,6 +298,14 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		}
 		if len(body) == 0 || catalogueDigest(body) != a.hash {
 			return companionProof{}, nil
+		}
+		if a.kind == "notes" {
+			if !validNoteScope(locator, effective, a.hash) {
+				return companionProof{}, nil
+			}
+			// Relative links are qualified under the retained base, never
+			// the consumer URL or a later publisher response URI.
+			physicalKey = locator
 		}
 	}
 	// Inline chapter XML contains child artwork links, unlike a proof that
@@ -317,7 +327,6 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 	// Cached/background proof work never receives a credential-bearing base.
 	base = d.origin + "/archive/" + podcast
-	physicalKey := ""
 	var current companionFilePresentation
 	if a.file {
 		var e error

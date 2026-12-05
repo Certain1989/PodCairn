@@ -30,6 +30,7 @@ type companionDeclaration struct {
 	Kind, URL, MIME, Language string
 	Inline                    string `json:",omitempty"`
 	NoteRole                  string `json:",omitempty"`
+	NoteBase                  string `json:",omitempty"`
 	Relation                  string `json:",omitempty"`
 }
 type companionAsset struct {
@@ -167,6 +168,13 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 			switch d.NoteRole {
 			case "description", "summary", "encoded", "metadata":
 				locator = "inline:notes:" + d.NoteRole + ":" + digest.(string)
+				if d.NoteBase != "" {
+					if d.NoteRole == "metadata" || documentFeedBase(d.NoteBase).url == nil {
+						return errXMLBounds
+					}
+					locator = scopedNoteLocator(d.NoteRole, digest.(string), d.NoteBase)
+					effective = d.NoteBase
+				}
 			default:
 				return errXMLBounds
 			}
@@ -320,7 +328,7 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 	if e := recordPublisherMetadata(ctx, tx, batch, podcast, episode, source, generation, base, item.PublisherMetadata); e != nil {
 		return e
 	}
-	return recordPublisherNotes(ctx, tx, batch, podcast, episode, source, generation, base, item.Description, item.ITunesSummary, item.ContentEncoded)
+	return recordPublisherNotes(ctx, tx, batch, podcast, episode, source, generation, base, item.Description, item.ITunesSummary, item.ContentEncoded, item.NoteBases)
 }
 func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast string, source, generation int64, base string, ch RSSChannel) error {
 
@@ -353,12 +361,12 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 	if e := recordPublisherMetadata(ctx, tx, batch, podcast, "", source, generation, base, ch.PublisherMetadata); e != nil {
 		return e
 	}
-	return recordPublisherNotes(ctx, tx, batch, podcast, "", source, generation, base, ch.Description, ch.ITunesSummary, ch.ContentEncoded)
+	return recordPublisherNotes(ctx, tx, batch, podcast, "", source, generation, base, ch.Description, ch.ITunesSummary, ch.ContentEncoded, ch.NoteBases)
 }
 
-func recordPublisherNotes(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base, description, summary, encoded string) error {
-	for _, note := range []struct{ body, typ, role string }{{description, "text/plain", "description"}, {summary, "text/plain", "summary"}, {encoded, "text/html", "encoded"}} {
-		if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, companionDeclaration{Kind: "notes", MIME: note.typ, NoteRole: note.role}, "", []byte(note.body)); e != nil {
+func recordPublisherNotes(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base, description, summary, encoded string, scopes publisherNoteBases) error {
+	for _, note := range []struct{ body, typ, role, scope string }{{description, "text/plain", "description", scopes.Description}, {summary, "text/plain", "summary", scopes.Summary}, {encoded, "text/html", "encoded", scopes.Encoded}} {
+		if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, companionDeclaration{Kind: "notes", MIME: note.typ, NoteRole: note.role, NoteBase: note.scope}, "", []byte(note.body)); e != nil {
 			return e
 		}
 	}
@@ -768,6 +776,9 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 		}
 		return body, "text/plain; charset=utf-8", nil
 	case "notes":
+		if !validNoteScope(a.locator, a.effective, a.hash) {
+			return nil, "", errMediaHeld
+		}
 		if a.mime == publisherMetadataMIME {
 			if !formatted || meta.MetadataContextRestricted {
 				return nil, "", errMediaHeld
@@ -776,7 +787,7 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 			return b, publisherMetadataMIME, e
 		}
 		if formatted {
-			text, e := publisherNoteHTML(&p, a.body)
+			text, e := publisherNoteHTMLScoped(&p, a.body, a.effective)
 			return []byte(text), "text/plain; charset=utf-8", e
 		}
 		text, e := publisherNoteText(ctx, a.body)

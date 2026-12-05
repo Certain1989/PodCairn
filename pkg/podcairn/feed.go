@@ -108,18 +108,19 @@ const contentNS = "http://purl.org/rss/1.0/modules/content/"
 const itunesNS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 
 type RSSChannel struct {
-	PublisherMetadata string    `xml:"-" json:",omitempty"`
-	Title             string    `xml:"title"`
-	Link              string    `xml:"link"`
-	Description       string    `xml:"description"`
-	ContentEncoded    string    `xml:"-" json:",omitempty"`
-	ITunesSummary     string    `xml:"-" json:",omitempty"`
-	Language          string    `xml:"language"`
-	LastBuildDate     string    `xml:"lastBuildDate"`
-	Image             RSSImage  `xml:"-"`
-	ITunesAuthor      string    `xml:"-"`
-	ITunesImage       string    `xml:"-"`
-	Items             []RSSItem `xml:"-"`
+	PublisherMetadata string             `xml:"-" json:",omitempty"`
+	NoteBases         publisherNoteBases `xml:"-" json:",omitzero"`
+	Title             string             `xml:"title"`
+	Link              string             `xml:"link"`
+	Description       string             `xml:"description"`
+	ContentEncoded    string             `xml:"-" json:",omitempty"`
+	ITunesSummary     string             `xml:"-" json:",omitempty"`
+	Language          string             `xml:"language"`
+	LastBuildDate     string             `xml:"lastBuildDate"`
+	Image             RSSImage           `xml:"-"`
+	ITunesAuthor      string             `xml:"-"`
+	ITunesImage       string             `xml:"-"`
+	Items             []RSSItem          `xml:"-"`
 }
 
 // RSS publishers normally escape HTML or put it in CDATA, but some supply
@@ -225,15 +226,15 @@ func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, paren
 					return e
 				}
 			case t.Name.Space == contentNS && t.Name.Local == "encoded":
-				if err := roles.note(d, t, scope, &ch.ContentEncoded); err != nil {
+				if err := roles.note(d, t, scope, &ch.ContentEncoded, &ch.NoteBases.Encoded); err != nil {
 					return err
 				}
 			case name.Space == itunesNS && t.Name.Local == "summary":
-				if err := roles.note(d, t, scope, &ch.ITunesSummary); err != nil {
+				if err := roles.note(d, t, scope, &ch.ITunesSummary, &ch.NoteBases.Summary); err != nil {
 					return err
 				}
 			case t.Name.Space == "" && t.Name.Local == "description":
-				if err := roles.note(d, t, scope, &ch.Description); err != nil {
+				if err := roles.note(d, t, scope, &ch.Description, &ch.NoteBases.Description); err != nil {
 					return err
 				}
 			case t.Name.Space == "" && t.Name.Local == "language":
@@ -271,25 +272,26 @@ type RSSITunesImage struct {
 }
 
 type RSSItem struct {
-	PublisherMetadata        string         `xml:"-" json:",omitempty"`
-	AlternateJSON            string         `xml:"-" json:",omitempty"`
-	AlternateOverflow        bool           `xml:"-" json:",omitempty"`
-	CompanionOverflow        bool           `xml:"-" json:",omitempty"`
-	CompanionOverflowUnknown bool           `xml:"-" json:",omitempty"`
-	CompanionOmitted         string         `xml:"-" json:",omitempty"`
-	CompanionJSON            string         `xml:"-" json:",omitempty"`
-	Title                    string         `xml:"title"`
-	Description              string         `xml:"description"`
-	ContentEncoded           string         `xml:"-" json:",omitempty"`
-	ITunesSummary            string         `xml:"-" json:",omitempty"`
-	Enclosure                RSSEnclosure   `xml:"enclosure"`
-	StandardEnclosuresJSON   string         `xml:"-" json:",omitempty"`
-	FallbackEnclosuresJSON   string         `xml:"-" json:",omitempty"`
-	GUID                     string         `xml:"guid"`
-	RawBlankGUID             string         `xml:"-" json:",omitempty"`
-	PubDate                  string         `xml:"pubDate"`
-	ITunesDuration           string         `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd duration"`
-	ITunesImage              RSSITunesImage `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd image"`
+	PublisherMetadata        string             `xml:"-" json:",omitempty"`
+	NoteBases                publisherNoteBases `xml:"-" json:",omitzero"`
+	AlternateJSON            string             `xml:"-" json:",omitempty"`
+	AlternateOverflow        bool               `xml:"-" json:",omitempty"`
+	CompanionOverflow        bool               `xml:"-" json:",omitempty"`
+	CompanionOverflowUnknown bool               `xml:"-" json:",omitempty"`
+	CompanionOmitted         string             `xml:"-" json:",omitempty"`
+	CompanionJSON            string             `xml:"-" json:",omitempty"`
+	Title                    string             `xml:"title"`
+	Description              string             `xml:"description"`
+	ContentEncoded           string             `xml:"-" json:",omitempty"`
+	ITunesSummary            string             `xml:"-" json:",omitempty"`
+	Enclosure                RSSEnclosure       `xml:"enclosure"`
+	StandardEnclosuresJSON   string             `xml:"-" json:",omitempty"`
+	FallbackEnclosuresJSON   string             `xml:"-" json:",omitempty"`
+	GUID                     string             `xml:"guid"`
+	RawBlankGUID             string             `xml:"-" json:",omitempty"`
+	PubDate                  string             `xml:"pubDate"`
+	ITunesDuration           string             `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd duration"`
+	ITunesImage              RSSITunesImage     `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd image"`
 }
 
 type RSSEnclosure struct {
@@ -544,17 +546,17 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				}
 				continue
 			case t.Name.Space == contentNS && t.Name.Local == "encoded":
-				if e := roles.note(d, t, scope, &item.ContentEncoded); e != nil {
+				if e := roles.note(d, t, scope, &item.ContentEncoded, &item.NoteBases.Encoded); e != nil {
 					return e
 				}
 				continue
 			case name.Space == itunesNS && t.Name.Local == "summary":
-				if e := roles.note(d, t, scope, &item.ITunesSummary); e != nil {
+				if e := roles.note(d, t, scope, &item.ITunesSummary, &item.NoteBases.Summary); e != nil {
 					return e
 				}
 				continue
 			case t.Name.Space == "" && t.Name.Local == "description":
-				if e := roles.note(d, t, scope, &item.Description); e != nil {
+				if e := roles.note(d, t, scope, &item.Description, &item.NoteBases.Description); e != nil {
 					return e
 				}
 				continue
