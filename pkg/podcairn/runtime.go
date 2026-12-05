@@ -40,7 +40,7 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 		resp, e = client.Do(req)
 	}
 	if e != nil {
-		return nil, "", FeedValidators{}, errOutboundFetch
+		return nil, "", FeedValidators{}, safeFetchFailure(e)
 	}
 	defer resp.Body.Close()
 	effective := locator

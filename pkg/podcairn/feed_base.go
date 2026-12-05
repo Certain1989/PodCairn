@@ -104,7 +104,7 @@ func (b feedBase) acquisition(raw string) (string, error) {
 		return "", errXMLBounds
 	}
 	u = b.url.ResolveReference(u)
-	if validateLocator(u) != nil {
+	if validateAcquisitionLocator(u) != nil {
 		return "", errXMLBounds
 	}
 	loc := u.String()

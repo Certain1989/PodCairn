@@ -409,9 +409,17 @@ grant itself remains an explicit separate authorization change.
 
 The old `HTTP_TIMEOUT` setting is retired. Feed/cover/media deadlines are
 2m/1m/60m, respectively; DNS/connect and TLS 10s, header 15s, body idle 30s.
-Only HTTPS on 443 and globally reachable DNS results are allowed. Local and
-special-purpose addresses, literal IPs, userinfo and downgrade redirects
-are denied. Deploy independent egress filtering. No proxy environment trust.
+By default acquisition allows only HTTPS on port 443 to globally reachable
+DNS results. Explicit enabled trusted network rules may authorize narrowly
+scoped private IPv4, ULA IPv6 or CGNAT destinations and explicit HTTPS ports.
+All resolved addresses must be authorized; rules match address, optional exact
+hostname and port together. Other special-purpose ranges, literal IP URLs,
+userinfo and downgrade redirects remain denied. Ordinary TLS chain and hostname
+verification apply. Directory provider traffic is always public-only.
+Acquisition uses a fresh HTTP/1 connection for every request and redirect;
+a bounded request admitted before a policy change may finish, but later
+requests and hops check the current policy. Deploy independent egress
+filtering. No proxy environment trust.
 Feed validators are used only for a durably accepted direct resource scope. Redirects strip conditionals; unknown and rotated scopes require full responses.
 
 Bounds: 200 queued jobs (not a lifetime subscription limit); 25 feed refreshes and

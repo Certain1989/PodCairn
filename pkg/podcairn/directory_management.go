@@ -42,7 +42,7 @@ func (d *directoryLookup) clearSession(session string) {
 	}
 }
 func (d *directoryLookup) putChoice(session, locator string, confirm bool) (string, error) {
-	if session == "" || !validNewLocator(locator) || directoryPrivateLocator(locator) || directoryContainsSecret(locator, d.providerSecrets()...) {
+	if session == "" || !validPublicLocator(locator) || directoryPrivateLocator(locator) || directoryContainsSecret(locator, d.providerSecrets()...) {
 		return "", errDirectory
 	}
 	id, e := randomName("")

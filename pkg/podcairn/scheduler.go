@@ -278,6 +278,11 @@ func (s *archiveScheduler) begin(slug string) (context.Context, func()) {
 
 func validNewLocator(raw string) bool {
 	u, err := url.Parse(raw)
+	return err == nil && validateAcquisitionLocator(u) == nil
+}
+
+func validPublicLocator(raw string) bool {
+	u, err := url.Parse(raw)
 	return err == nil && validateLocator(u) == nil
 }
 

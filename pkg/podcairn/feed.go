@@ -739,7 +739,7 @@ func FetchFeedConditional(client HTTPClient, url string, prev FeedValidators) (*
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, FeedValidators{}, errOutboundFetch
+		return nil, FeedValidators{}, safeFetchFailure(err)
 	}
 	defer resp.Body.Close()
 

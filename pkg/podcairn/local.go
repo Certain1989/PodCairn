@@ -106,7 +106,7 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	// Observation-only commands never perform inventory or publication recovery.
 	// Verification may record its own observation but cannot replay a journal.
 	if req.Action == "repair-plan" || req.Action == "verify" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" {
-		return runCatalogueLocal(ctx, root, newCheckedClient(ctx), req, locators, out)
+		return runCatalogueLocal(ctx, root, newCatalogueCheckedClient(ctx, root.catalogue), req, locators, out)
 	}
 	if err = inventoryRootClaims(ctx, root); err != nil && !errors.Is(err, errDirectoryInventoryBudget) {
 		return err
@@ -114,5 +114,5 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	if err = recoverAcquisitions(ctx, root); err != nil {
 		return err
 	}
-	return runCatalogueLocal(ctx, root, newCheckedClient(ctx), req, locators, out)
+	return runCatalogueLocal(ctx, root, newCatalogueCheckedClient(ctx, root.catalogue), req, locators, out)
 }
