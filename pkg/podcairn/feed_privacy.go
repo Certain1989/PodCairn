@@ -20,10 +20,57 @@ const maxFeedContextEntries = 200000
 type feedReferenceKind uint8
 
 const (
-	feedLink    feedReferenceKind = 1 << iota // a potentially sensitive link
-	feedLocator                               // explicit resource declaration
-	feedGUID                                  // publisher identity declaration
+	feedLink      feedReferenceKind = 1 << iota // a potentially sensitive link
+	feedLocator                                 // explicit resource declaration
+	feedGUID                                    // publisher identity declaration
+	feedKnownLink                               // an understood presentation reference
 )
+
+// The presentation rules identify understood reference fields; the broader
+// evidence-only names also protect unprojected resource and extension roles.
+// None of this inventory grants acquisition authority.
+func feedAttributeReferenceKind(element, attribute xml.Name) feedReferenceKind {
+	kind := feedLink
+	switch strings.ToLower(attribute.Local) {
+	case "url", "href", "uri", "src", "img", "image", "poster", "link":
+		switch element.Local {
+		case "enclosure", "alternateEnclosure", "source", "image", "thumbnail", "transcript", "chapters", "content":
+			kind = feedLocator
+		case "chapter":
+			if attribute.Local == "image" || attribute.Local == "img" {
+				kind = feedLocator
+			}
+		}
+	default:
+		kind = 0
+	}
+	if attribute.Space == "" && publisherLinkAttribute(attribute.Local) {
+		_, attributes, _, _ := publisherMetadataRule(element, false)
+		for _, name := range attributes {
+			if name == attribute.Local {
+				kind |= feedLink | feedKnownLink
+				break
+			}
+		}
+	}
+	return kind
+}
+
+func feedTextReferenceKind(name xml.Name) feedReferenceKind {
+	if name == (xml.Name{Local: "guid"}) {
+		return feedGUID
+	}
+	if _, _, _, link := publisherMetadataRule(name, false); link {
+		return feedLink | feedKnownLink
+	}
+	switch name.Local {
+	case "url":
+		return feedLocator
+	case "link", "uri":
+		return feedLink
+	}
+	return 0
+}
 
 type feedReferenceEvidence struct {
 	documentBase    feedBase
@@ -97,8 +144,7 @@ func (r *feedReferenceEvidence) element(start xml.StartElement, base feedBase) {
 		if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
 			continue
 		}
-		kind := feedLink
-		if a.Name.Space == "http://www.w3.org/XML/1998/namespace" && a.Name.Local == "base" {
+		if a.Name.Space == xmlNamespaceURI && a.Name.Local == "base" {
 			r.add(a.Value, feedLocator)
 			if base.invalid {
 				r.incomplete = true
@@ -107,16 +153,7 @@ func (r *feedReferenceEvidence) element(start xml.StartElement, base feedBase) {
 			}
 			continue
 		}
-		switch strings.ToLower(a.Name.Local) {
-		case "url", "href", "uri", "src", "img", "image", "poster", "link":
-			switch start.Name.Local {
-			case "enclosure", "alternateEnclosure", "source", "image", "thumbnail", "transcript", "chapters", "content":
-				kind = feedLocator
-			case "chapter":
-				if a.Name.Local == "image" || a.Name.Local == "img" {
-					kind = feedLocator
-				}
-			}
+		if kind := feedAttributeReferenceKind(start.Name, a.Name); kind != 0 {
 			r.scopedReference(base, a.Value, kind)
 		}
 		r.links(a.Value)
@@ -124,15 +161,10 @@ func (r *feedReferenceEvidence) element(start xml.StartElement, base feedBase) {
 }
 
 func (r *feedReferenceEvidence) text(name xml.Name, text string, base feedBase) {
-	switch name.Local {
-	case "guid":
-		if name.Space == "" {
-			r.add(text, feedGUID)
-		}
-	case "url":
-		r.scopedReference(base, text, feedLocator)
-	case "link", "uri":
-		r.scopedReference(base, text, feedLink)
+	if kind := feedTextReferenceKind(name); kind == feedGUID {
+		r.add(text, kind)
+	} else if kind != 0 {
+		r.scopedReference(base, text, kind)
 	}
 	r.links(text)
 	// The same bounded inert HTML token model used for note projection
@@ -228,7 +260,15 @@ func (r *feedReferenceEvidence) protect(base, raw string, kind feedReferenceKind
 	}
 	u := chapterLink(base, strings.TrimSpace(raw))
 	if u == nil {
-		if kind&feedLocator != 0 || strings.ContainsAny(raw, "?#") || strings.Contains(raw, "://") {
+		// A malformed understood link is incomplete evidence even if it
+		// lacks the usual URL punctuation. A syntactically valid non-web
+		// identifier (for example a taxonomy URN) is not a web reference.
+		unresolved := false
+		if kind&feedKnownLink != 0 {
+			parsed, err := url.Parse(strings.TrimSpace(raw))
+			unresolved = err != nil || !parsed.IsAbs() || parsed.Scheme == "http" || parsed.Scheme == "https"
+		}
+		if kind&feedLocator != 0 || unresolved || strings.ContainsAny(raw, "?#") || strings.Contains(raw, "://") {
 			r.add(raw, feedLocator)
 			r.incomplete = true
 		}
@@ -240,13 +280,75 @@ func (r *feedReferenceEvidence) protect(base, raw string, kind feedReferenceKind
 	}
 }
 
-func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferenceEvidence {
-	r := &feedReferenceEvidence{}
-	if feed.privateRefs != nil {
-		r.incomplete = feed.privateRefs.incomplete
-		for raw, kind := range feed.privateRefs.refs {
-			r.protect(effective, raw, kind)
+// Typed callers without the XML preflight must collect the same evidence
+// before any name or accepted generation is allocated. The private metadata
+// JSON is bounded and retains expanded names and inherited scope evidence.
+func (r *feedReferenceEvidence) publisherMetadata(raw string) {
+	if raw == "" {
+		return
+	}
+	var elements []publisherElement
+	if len(raw) > maxPublisherMetadata || json.Unmarshal([]byte(raw), &elements) != nil {
+		r.incomplete = true
+		return
+	}
+	var visit func(publisherElement, feedBase, int)
+	visit = func(el publisherElement, parent feedBase, depth int) {
+		if depth > maxXMLDepth || len(el.Attr) > 64 {
+			r.incomplete = true
+			return
 		}
+		scope := parent.child(el.Attr)
+		if el.ReferenceBase != "" || len(el.BaseDeclarations) > 0 {
+			scope = documentFeedBase(el.ReferenceBase)
+			if el.ReferenceBase == "" {
+				scope.invalid = true
+			}
+			for _, declaration := range el.BaseDeclarations {
+				r.add(declaration, feedLocator)
+			}
+			r.add(scope.value(), feedLocator)
+		}
+		if scope.invalid {
+			r.incomplete = true
+		}
+		r.element(xml.StartElement{Name: el.Name, Attr: el.Attr}, scope)
+		var text strings.Builder
+		for _, part := range el.Parts {
+			if part.Element != nil {
+				if feedTextReferenceKind(el.Name)&feedKnownLink != 0 {
+					r.incomplete = true
+				}
+				visit(*part.Element, scope, depth+1)
+			} else {
+				if len(part.Text) > maxXMLField-text.Len() {
+					r.incomplete = true
+					return
+				}
+				r.links(part.Text)
+				text.WriteString(part.Text)
+			}
+		}
+		r.text(el.Name, text.String(), scope)
+	}
+	for _, el := range elements {
+		visit(el, r.documentBase, 1)
+	}
+}
+
+func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferenceEvidence {
+	refs := feed.privateRefs
+	if refs == nil {
+		refs = &feedReferenceEvidence{documentBase: documentFeedBase(effective)}
+		refs.scopedReference(refs.documentBase, feed.Channel.Link, feedLink|feedKnownLink)
+		refs.publisherMetadata(feed.Channel.PublisherMetadata)
+		for _, item := range feed.Channel.Items {
+			refs.publisherMetadata(item.PublisherMetadata)
+		}
+	}
+	r := &feedReferenceEvidence{incomplete: refs.incomplete}
+	for raw, kind := range refs.refs {
+		r.protect(effective, raw, kind)
 	}
 	// The typed representation supplies current resolved primary locators,
 	// including callers constructing a synthetic feed without an XML pass.

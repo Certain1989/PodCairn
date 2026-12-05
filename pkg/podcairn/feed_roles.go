@@ -161,8 +161,7 @@ func (r *feedRoles) image(d *xml.Decoder, start xml.StartElement, scope feedBase
 func preservePublisherScope(el *publisherElement, scope feedBase) error {
 	keep := len(scope.declared) > 0
 	for _, a := range el.Attr {
-		switch a.Name.Local {
-		case "url", "href", "domain":
+		if publisherLinkAttribute(a.Name.Local) {
 			keep = keep || scope.link(a.Value) != a.Value
 		}
 	}

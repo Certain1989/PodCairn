@@ -108,6 +108,12 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 				parent := refs.documentBase
 				if depth > 1 {
 					parent = scopes[depth-2]
+					// An understood scalar reference with nested markup is not
+					// complete link evidence. Never qualify descriptive names
+					// from the remaining text alone.
+					if feedTextReferenceKind(names[depth-2])&feedKnownLink != 0 {
+						refs.incomplete = true
+					}
 				}
 				scopes[depth-1] = parent.child(v.Attr)
 				refs.element(v, scopes[depth-1])
@@ -132,6 +138,9 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 					return errXMLBounds
 				}
 				if refs != nil {
+					// Preserve links in individual mixed-content parts as well as
+					// complete scalar values assembled at the closing element.
+					refs.links(string(v))
 					texts[depth-1].Write(v)
 				}
 			}

@@ -73,6 +73,20 @@ func publisherMetadataJSON(elements []publisherElement) (string, error) {
 	return string(b), nil
 }
 
+func validatePublisherMetadataDepth(ctx context.Context, el publisherElement, depth int) error {
+	if depth > maxXMLDepth {
+		return errXMLBounds
+	}
+	for _, part := range el.Parts {
+		if part.Element != nil {
+			if e := validatePublisherMetadataDepth(ctx, *part.Element, depth+1); e != nil {
+				return e
+			}
+		}
+	}
+	return ctx.Err()
+}
+
 func recordPublisherMetadata(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base, raw string) error {
 	if raw == "" {
 		return nil
@@ -81,46 +95,21 @@ func recordPublisherMetadata(ctx context.Context, tx *sql.Tx, batch *companionBa
 	if len(raw) > maxPublisherMetadata || json.Unmarshal([]byte(raw), &elements) != nil {
 		return errXMLBounds
 	}
-	// Remember sensitive explicit links even from fields that have no public
-	// projection. They are disclosure evidence, never authority to fetch.
-	var remember func(publisherElement, feedBase, int) error
-	remember = func(el publisherElement, parent feedBase, depth int) error {
-		if depth > 64 {
-			return errXMLBounds
-		}
-		scope := parent.child(el.Attr)
-		if el.ReferenceBase != "" || len(el.BaseDeclarations) > 0 {
-			scope = documentFeedBase(el.ReferenceBase)
-		}
-		for _, a := range el.Attr {
-			switch strings.ToLower(a.Name.Local) {
-			case "href", "url", "uri", "src", "img", "image":
-				if e := rememberChapterLink(ctx, tx, batch, podcast, scope.value(), a.Value); e != nil {
-					return e
-				}
-			}
-		}
-		for _, part := range el.Parts {
-			if part.Element != nil {
-				if e := remember(*part.Element, scope, depth+1); e != nil {
-					return e
-				}
-			} else {
-				for _, link := range noteLink.FindAllString(part.Text, -1) {
-					if e := rememberChapterLink(ctx, tx, batch, podcast, scope.value(), link); e != nil {
-						return e
-					}
-				}
-			}
-		}
-		return ctx.Err()
-	}
 	for _, el := range elements {
-		if e := remember(el, documentFeedBase(base), 1); e != nil {
+		if e := validatePublisherMetadataDepth(ctx, el, 1); e != nil {
 			return e
 		}
 	}
+	// Disclosure evidence has already been collected before allocation and
+	// retained in the enclosing accepted-snapshot transaction. Store the
+	// original publisher representation independently of its public view.
 	return recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, companionDeclaration{Kind: "notes", MIME: publisherMetadataMIME, NoteRole: "metadata"}, "", []byte(raw))
+}
+
+// Only attributes admitted by publisherMetadataRule may be projected.
+// Keep their reference interpretation shared with pre-allocation evidence.
+func publisherLinkAttribute(name string) bool {
+	return name == "href" || name == "url" || name == "domain"
 }
 
 // Only understood metadata fields have a public representation. Unknown
@@ -394,7 +383,7 @@ func qualifyPublisherMetadata(p *passthroughMetadata, raw []byte, show bool) ([]
 						return publisherElement{}, false
 					}
 					seen[name] = true
-					if name == "href" || name == "url" || name == "domain" {
+					if publisherLinkAttribute(name) {
 						value := publisherScopedLink(el, a.Value)
 						if !safePublisherHref(p, value) {
 							continue
