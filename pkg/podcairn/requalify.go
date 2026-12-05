@@ -196,7 +196,7 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job schedule
 	seen := false
 	for _, variants := range groups {
 		v := variants[0].ep
-		if t.m.kind == "guid" && v.GUID != t.guid || t.m.kind == "guidless" && (v.GUID != "" || v.EnclosureURL != t.m.firstLocator) {
+		if t.m.kind == "guid" && v.GUID != t.guid || t.m.kind == "guidless" && (v.IdentityKind != "locator" || v.EnclosureURL != t.m.firstLocator) {
 			continue
 		}
 		if seen || len(variants) != 1 || v.EnclosureURL != t.m.currentLocator || !independentlyCorroborated(t.m, v, scope.source) {

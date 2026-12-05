@@ -404,6 +404,9 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 	if !validNewLocator(scope.requested) || !validNewLocator(scope.effective) {
 		return errOutboundPolicy
 	}
+	if e := prepareBlankGUIDs(ctx, c, podcast, feed, create != nil); e != nil {
+		return e
+	}
 	groups, order, hash, e := validatedFeedObservations(feed)
 	if e != nil {
 		return e

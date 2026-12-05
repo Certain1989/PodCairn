@@ -184,6 +184,10 @@ func (app *App) handleDirectoryPreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "original public RSS feed unavailable", 422)
 		return
 	}
+	if e = prepareBlankGUIDs(ctx, nil, "", feed, true); e != nil {
+		http.Error(w, "original RSS feed invalid", 422)
+		return
+	}
 	if _, _, _, e = validatedFeedObservations(feed); e != nil {
 		http.Error(w, "original RSS feed invalid", 422)
 		return

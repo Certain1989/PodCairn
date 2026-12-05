@@ -259,6 +259,7 @@ type RSSItem struct {
 	ITunesSummary            string         `xml:"-" json:",omitempty"`
 	Enclosure                RSSEnclosure   `xml:"enclosure"`
 	GUID                     string         `xml:"guid"`
+	RawBlankGUID             string         `xml:"-" json:",omitempty"`
 	PubDate                  string         `xml:"pubDate"`
 	ITunesDuration           string         `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd duration"`
 	ITunesImage              RSSITunesImage `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd image"`

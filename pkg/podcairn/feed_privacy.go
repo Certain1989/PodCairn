@@ -216,6 +216,7 @@ func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferen
 	}
 	for _, item := range feed.Channel.Items {
 		r.protect(effective, item.GUID, feedGUID)
+		r.protect(effective, item.RawBlankGUID, feedGUID)
 		r.protect(effective, item.Enclosure.URL, feedLocator)
 		r.protect(effective, item.ITunesImage.Href, feedLocator)
 		if item.AlternateOverflow || item.CompanionOverflow {

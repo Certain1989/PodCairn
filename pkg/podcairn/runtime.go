@@ -328,6 +328,9 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 	if e != nil {
 		return "", e
 	}
+	if e = prepareBlankGUIDs(ctx, nil, "", feed, true); e != nil {
+		return "", e
+	}
 	if _, _, _, e = validatedFeedObservations(feed); e != nil {
 		return "", e
 	}
