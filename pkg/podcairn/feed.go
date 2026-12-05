@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -258,6 +259,7 @@ type RSSItem struct {
 	ContentEncoded           string         `xml:"-" json:",omitempty"`
 	ITunesSummary            string         `xml:"-" json:",omitempty"`
 	Enclosure                RSSEnclosure   `xml:"enclosure"`
+	StandardEnclosuresJSON   string         `xml:"-" json:",omitempty"`
 	GUID                     string         `xml:"guid"`
 	RawBlankGUID             string         `xml:"-" json:",omitempty"`
 	PubDate                  string         `xml:"pubDate"`
@@ -338,7 +340,7 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 		companionSeen[key] = len(companions)
 		companions = append(companions, v)
 	}
-	var alternates []RSSEnclosure
+	var alternates, standard []RSSEnclosure
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -349,14 +351,19 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 			var dst any
 			switch {
 			case t.Name.Space == "" && t.Name.Local == "enclosure":
-				var v RSSEnclosure
-				if err := d.DecodeElement(&v, &t); err != nil {
-					return err
+				v, e := decodeStandardEnclosure(d, t)
+				if e != nil {
+					return e
 				}
-				if seen && item.Enclosure != v {
-					return errAmbiguousEnclosure
+				if !seen {
+					item.Enclosure, seen = v, true
 				}
-				item.Enclosure, seen = v, true
+				if !slices.Contains(standard, v) {
+					if len(standard) >= maxStandardEnclosureDeclarations {
+						return errXMLBounds
+					}
+					standard = append(standard, v)
+				}
 				continue
 			case t.Name.Space == podcastNamespace && t.Name.Local == "alternateEnclosure":
 				// A unique audio alternative is usable when no standard
@@ -497,6 +504,17 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 			item.PublisherMetadata, e = publisherMetadataJSON(metadata)
 			if e != nil {
 				return e
+			}
+			if len(standard) > 1 {
+				item.Enclosure, _, e = equivalentStandardEnclosures(standard)
+				if e != nil {
+					return e
+				}
+				b, e := json.Marshal(standard)
+				if e != nil || len(b) > maxPrivateObservation {
+					return errXMLBounds
+				}
+				item.StandardEnclosuresJSON = string(b)
 			}
 			if len(alternates) > 0 {
 				b, e := json.Marshal(alternates)
@@ -772,7 +790,10 @@ func advisoryEnclosureLength(raw string) (int64, bool) {
 }
 
 func observe(item RSSItem) (EpisodeEntry, error) {
-	length, _ := advisoryEnclosureLength(item.Enclosure.Length)
+	length, _, e := itemAdvisoryLength(item)
+	if e != nil {
+		return EpisodeEntry{}, e
+	}
 	guid, kind := item.GUID, "guid"
 	if guid == "" {
 		guid, kind = item.Enclosure.URL, "locator"

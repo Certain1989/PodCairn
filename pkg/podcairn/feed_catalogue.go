@@ -519,7 +519,10 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				}
 				// Update the advisory observation, never the acquired byte identity,
 				// only when the exact accepted identity is independently corroborated.
-				_, validLength := advisoryEnclosureLength(variants[0].item.Enclosure.Length)
+				_, validLength, e := itemAdvisoryLength(variants[0].item)
+				if e != nil {
+					return e
+				}
 				if validLength && stableAdvisoryIdentity(m, ep, p.source) {
 					if _, e = tx.ExecContext(ctx, `UPDATE episodes SET advisory_length=? WHERE episode_id=? AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id)`, dbPositive(ep.EnclosureLength), m.id); e != nil {
 						return e
