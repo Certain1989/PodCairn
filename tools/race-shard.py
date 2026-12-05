@@ -175,6 +175,22 @@ COST = {
     "TestNativeRetryLazyFailedPersistence": 5,
     "TestDueCompanionDiscoveryAcrossPages": 40,
     # Measured scale regressions; keep exhaustive inventory and timeouts.
+    # The mixed 1000/10000-item transaction test took 353s under race.
+    # Reserve essentially one existing shard using a conservative relative
+    # scheduling weight; the actual per-package deadline stays eight minutes.
+    "TestMixedScopedCatalogueScale": 530,
+    # Measured 53s / 23s / 24s for the semantic, artwork and advisory
+    # lifecycle regressions; retain headroom for runner variation.
+    "TestRSSSemanticFixtureDelivery": 65,
+    "TestMediaRSSArtworkRolesRestore": 30,
+    "TestMalformedAdvisoryLengthDoesNotStarveFeed": 30,
+    "TestFeedPrivacyBeforeAllocation": 15,
+    "TestFeedRelativeNoteScopeArchive": 12,
+    "TestRepeatedItemAdvisoryLifecycle": 10,
+    "TestMediaRSSArchiveLifecycle": 10,
+    "TestMalformedAdvisoryUnknownTransport": 9,
+    "TestFeedScopedBaseArchiveLifecycle": 6,
+    "TestEquivalentStandardEnclosureArchiveLifecycle": 6,
     "TestCompactIdentityBeyondHistoricalLimit": 70,
     "TestPrivateLocatorRetentionBeyondHistoricalLimits": 190,
     "TestCatalogueLabelProjectionMatchesFull": 8,
