@@ -30,6 +30,7 @@ func snapshotRecoveryCopy(t *testing.T, r *archiveRoots) string {
 	m, e := s.publish(context.Background(), time.Now(), nil)
 	s.close()
 	catMust(t, e)
+	assertVisibleOwnedTree(t, root)
 	return filepath.Join(root, catalogueSnapshotDir, m.name())
 }
 func snapshotRemoveSyntheticDB(t *testing.T, r *archiveRoots, cfg Config) {
@@ -119,6 +120,8 @@ func TestCatalogueSnapshotOfflineRecovery(t *testing.T) {
 			repairBytes(t, audio, data)
 			repairBytes(t, filepath.Join(path, catalogueSnapshotManifest), manifest)
 			repairBytes(t, filepath.Join(path, catalogueName), original)
+			assertVisibleOwnedTree(t, cfg.ConfigDir)
+			assertVisibleOwnedTree(t, cfg.MediaDir)
 		})
 	}
 }
@@ -145,6 +148,8 @@ func TestCatalogueSnapshotOfflineRecoveryFaults(t *testing.T) {
 				t.Fatal(e)
 			}
 			assertUpgradeBytes(t, filepath.Join(config, restoreMarker), []byte(id))
+			assertVisibleOwnedTree(t, config)
+			assertVisibleOwnedTree(t, media)
 			if acquired, e := acquireArchiveRoots(ctx, config, media, false); e == nil {
 				acquired.Close()
 				t.Fatal("interrupted restore admitted")
@@ -187,4 +192,6 @@ func TestCatalogueSnapshotOfflineRecoveryCompanionAndIntent(t *testing.T) {
 	catMust(t, e)
 	defer dst.Close()
 	catalogueCount(t, dst.catalogue, "companion_files", 1)
+	assertVisibleOwnedTree(t, cfg.ConfigDir)
+	assertVisibleOwnedTree(t, cfg.MediaDir)
 }

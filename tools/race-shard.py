@@ -401,7 +401,11 @@ FILESYSTEM = {"TestWriterLockAndRoot", "TestAcquisitionProcessKill", "TestAcquis
               "TestCatalogueSnapshotPublicationRefusals", "TestCatalogueSnapshotEvidence",
               "TestCatalogueSnapshotRetention", "TestCatalogueSnapshotPruneFaults",
               "TestCatalogueSnapshotReserveFailure", "TestCatalogueSnapshotOfflineRecovery",
-              "TestCatalogueSnapshotOfflineRecoveryFaults", "TestCatalogueSnapshotOfflineRecoveryCompanionAndIntent"}
+              "TestCatalogueSnapshotOfflineRecoveryFaults", "TestCatalogueSnapshotOfflineRecoveryCompanionAndIntent",
+              "TestVisibleStorageNamespace", "TestVisibleStorageRefusesMixedNamespace",
+              "TestVisibleNamespacePreservesForeignHiddenFiles", "TestVisibleNamespaceTransientFiles",
+              "TestVisibleNamespaceRejectsOwnedHiddenPaths", "TestVisibleNamespaceProvisionalMarkers",
+              "TestProtectedOriginalAndCompanionBackupDeletion"}
 # External decoder coverage is mandatory in source-check; a race worker
 # may lack a test-only tool, but no other unexpected skip is accepted.
 OPTIONAL_MEDIA = re.compile(r"(?:independent (?:ffmpeg|ffprobe|metaflac|iconv|HE-AAC encoder) not installed|optional independent libwavpack decoder not installed)\s*$")
