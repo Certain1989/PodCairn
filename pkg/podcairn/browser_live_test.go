@@ -71,31 +71,45 @@ func TestRealBrowserForms(t *testing.T) {
 		runVerify := strings.HasSuffix(r.URL.Path, "/verify") && (r.PostForm.Get("episode") == episode || homeVerify)
 		runLifecycle := r.URL.Path == deletionPath+"/refresh" || r.URL.Path == deletionPath+"/delete"
 		if r.Method == http.MethodPost && r.Header.Get("Accept") == "application/json" && (runVerify || runLifecycle) {
-			for {
-				job, ok := app.scheduler.pop()
-				if !ok {
+			// Only advance the explicitly exercised job. The fixture has no
+			// live coordinator: unrelated subscription admissions must stay
+			// queued, not be drained and marked failed by this test seam.
+			matches := func(job schedulerJob) bool {
+				return runVerify && job.kind == "verify" && job.slug == testPodcastID && (job.episode == episode || homeVerify && job.episode == "") || runLifecycle && job.slug == deletionID && job.kind == strings.TrimPrefix(r.URL.Path, deletionPath+"/")
+			}
+			app.scheduler.mu.Lock()
+			found := false
+			for i, job := range app.scheduler.queue {
+				if matches(job) {
+					copy(app.scheduler.queue[1:i+1], app.scheduler.queue[:i])
+					app.scheduler.queue[0] = job
+					found = true
 					break
 				}
-				if job.kind == "verify" && (job.episode == episode || homeVerify && job.slug == testPodcastID && job.episode == "") || job.slug == deletionID && (job.kind == "refresh" || job.kind == "delete") {
-					if job.kind == "refresh" {
-						count.Store(2)
-					}
-					if job.kind == "delete" {
-						// Split the synthetic worker at a real journal boundary
-						// to exercise monitoring beyond the first pass.
-						if e := beginConfirmedDeletion(appCtx, roots, job.slug, job.generation, job.deleteOwned, job.deleteRetire); e != nil {
-							t.Error("synthetic deletion admission failed", e)
-							app.scheduler.finish(job, deletionRefusal(e))
-						} else {
-							app.scheduler.finish(job, "confirmed; deletion continues in bounded passes")
-							id := job.id
-							deletionJob.Store(&id)
-						}
+			}
+			app.scheduler.mu.Unlock()
+			if found {
+				job, ok := app.scheduler.pop()
+				if !ok || !matches(job) {
+					t.Error("synthetic browser job selection failed")
+					return
+				}
+				if job.kind == "refresh" {
+					count.Store(2)
+				}
+				if job.kind == "delete" {
+					// Split the synthetic worker at a real journal boundary
+					// to exercise monitoring beyond the first pass.
+					if e := beginConfirmedDeletion(appCtx, roots, job.slug, job.generation, job.deleteOwned, job.deleteRetire); e != nil {
+						t.Error("synthetic deletion admission failed", e)
+						app.scheduler.finish(job, deletionRefusal(e))
 					} else {
-						app.scheduler.runJob(job)
+						app.scheduler.finish(job, "confirmed; deletion continues in bounded passes")
+						id := job.id
+						deletionJob.Store(&id)
 					}
 				} else {
-					app.scheduler.finish(job, "failed")
+					app.scheduler.runJob(job)
 				}
 			}
 		}
@@ -154,8 +168,16 @@ func TestRealBrowserForms(t *testing.T) {
 	output, e := cmd.CombinedOutput()
 	t.Log(string(output))
 	catMust(t, e)
-	if posts.Load() != 29 || len(app.scheduler.queue) != 2 {
-		t.Fatalf("unexpected browser posts=%d queue=%d", posts.Load(), len(app.scheduler.queue))
+	app.scheduler.mu.Lock()
+	queued := len(app.scheduler.queue)
+	for _, job := range app.scheduler.queue {
+		if job.kind != "add" || app.scheduler.status[job.id] != "queued" {
+			t.Error("unrelated subscription admission not retained")
+		}
+	}
+	app.scheduler.mu.Unlock()
+	if posts.Load() != 29 || queued != 2 {
+		t.Fatalf("unexpected browser posts=%d queue=%d", posts.Load(), queued)
 	}
 	if deletionPolls.Load() < 3 {
 		t.Fatal("browser did not retry and observe durable deletion completion")
