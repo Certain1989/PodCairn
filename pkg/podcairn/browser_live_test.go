@@ -46,10 +46,19 @@ func TestRealBrowserForms(t *testing.T) {
 	routes := app.routes()
 	var deletionJob atomic.Pointer[string]
 	var deletionPolls atomic.Int32
+	var contendedCover atomic.Bool
 	// The wrapper is inside the auth gate so it sees the validated form.
 	// Run only the explicit synthetic episode verification, without contacting
 	// the upstream locators used by the native fallback admission tests.
 	h := g.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The initial home document loads multiple covers in parallel. Make
+		// one actual authenticated cover read encounter catalogue contention.
+		if r.Method == http.MethodGet && r.URL.Path == "/podcasts/"+publicID(testPodcastID)+"/cover.jpg" && contendedCover.CompareAndSwap(false, true) {
+			roots.catalogue.mu.Lock()
+			defer roots.catalogue.mu.Unlock()
+			routes.ServeHTTP(w, r)
+			return
+		}
 		// Hold the actual catalogue mutex for the first status read after
 		// durable authorization. Let the next GET report progress, then run
 		// the real deletion pass. No simulated status or fake response.
@@ -170,6 +179,9 @@ func TestRealBrowserForms(t *testing.T) {
 	catMust(t, e)
 	if posts.Load() != 29 {
 		t.Fatalf("unexpected browser posts=%d", posts.Load())
+	}
+	if !contendedCover.Load() {
+		t.Fatal("browser did not exercise contended cover")
 	}
 	assertBrowserSubscriptionAdmissions(t, app.scheduler)
 	if deletionPolls.Load() < 3 {

@@ -50,7 +50,7 @@ func (f *oggFLACStream) metadata(p *passthroughMetadata, b []byte, packet int) e
 		}
 		return p.budget(len(b))
 	case 4:
-		rest, e := p.comments(b)
+		rest, e := p.comments(b, f.stream.channels)
 		if e != nil {
 			return e
 		}

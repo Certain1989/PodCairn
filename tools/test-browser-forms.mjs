@@ -462,6 +462,7 @@ try {
     await click('form[action$="/'+episode+'"] button[type=submit]',text('Episode recheck accepted'),'episode recheck admission');
     console.log('Real browser: scoped RSS lifecycle, clipboard, keyboard/no-JS, light/dark, responsive controls and recheck admission passed.');
   } else {
+  await waitFor(`(() => { const covers=[...document.querySelectorAll('img[src$="/cover.jpg"]')]; return covers.length >= 2 && covers.every(img=>img.complete && img.naturalWidth>0); })()`, 'parallel home covers rendered');
   for (const width of [1440,390]) { await viewport(width); await typography(`home at ${width}`); }
   await viewport(1440);
   await navigate(detail, 'Example');

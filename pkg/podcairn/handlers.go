@@ -658,8 +658,18 @@ func (app *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (app *App) handleServeCover(w http.ResponseWriter, r *http.Request) {
-	slug, ok := app.resolve(w, r)
-	if !ok {
+	if !app.requireBoundCatalogue(w) {
+		return
+	}
+	slug, err := resolveCatalogue(r.Context(), app.Roots.catalogue, r.PathValue("slug"))
+	if errors.Is(err, errArchiveNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		// Temporary uncertainty must not reveal or attempt to read artwork.
+		// A generic image keeps the authenticated management page usable.
+		app.fallbackCover(w)
 		return
 	}
 	select {

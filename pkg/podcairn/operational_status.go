@@ -257,15 +257,17 @@ type operationalStatus struct {
 }
 
 func (app *App) operationalStatus(ctx context.Context, now time.Time) operationalStatus {
-	v := operationalStatus{ObservedAt: now.UTC(), Readiness: "unavailable", Backup: "not-configured"}
+	v := operationalStatus{ObservedAt: now.UTC(), Readiness: "unavailable", Backup: "unknown"}
 	if archiveReady(ctx, app.Roots) {
 		v.Recorded = readOperationalRecorded(ctx, app.Roots, now)
-		if b, e := loadSnapshotSchedule(ctx, app.Roots.catalogue); e != nil {
-			v.Backup = "unknown"
-		} else if b.Configured {
-			v.Backup = b.Result
-			if b.Result == "never" && !b.Enabled {
-				v.Backup = "disabled"
+		if b, e := loadSnapshotSchedule(ctx, app.Roots.catalogue); e == nil {
+			if !b.Configured {
+				v.Backup = "not-configured"
+			} else {
+				v.Backup = b.Result
+				if b.Result == "never" && !b.Enabled {
+					v.Backup = "disabled"
+				}
 			}
 		}
 		if v.Recorded != nil {
