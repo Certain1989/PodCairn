@@ -60,6 +60,7 @@ type catalogueInvariant struct {
 	domain       invariantDomain
 	anchor       string
 	rulePatterns bool
+	networkRules bool
 }
 
 func globalInvariant(query string) catalogueInvariant {

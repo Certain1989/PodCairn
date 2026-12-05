@@ -3,7 +3,7 @@
 [Quick start](../README.md) · [Release notes](releases/README.md)
 
 **Development documentation.** This guide describes the unreleased canonical
-schema-23 baseline, not the published v1.0.0 release. For v1.0.0 use the
+schema-24 baseline, not the published v1.0.0 release. For v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 The current development version is experimental; earlier archive formats are
 not admitted. Do not initialize over existing data or attempt an implicit
@@ -814,7 +814,7 @@ external directory. It contains both trees, a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
 lossless, BLOBs base64). The first supported bundle manifest is version 3,
-kind `v3`, and the first supported source schema is v23. These three identities
+kind `v3`, and the first supported source schema is v24. These three identities
 are independent. The separately versioned saved deployment configuration is
 version 2; the former ineffective `DOWNLOAD_WORKERS` environment variable
 is refused. Acquisition scheduling is native.
@@ -1615,7 +1615,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 23. This baseline does not
+Fresh archives use the canonical catalogue version 24. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the
@@ -1693,7 +1693,7 @@ Global and individual disable deny new admissions while retaining grants for
 deliberate later re-enablement. Already admitted transfers may finish within
 their bounded transfer time; previously downloaded bytes cannot be recalled.
 
-Canonical schema 23 retains verifier-only grants and private labels in both
+Canonical schema 24 retains verifier-only grants and private labels in both
 full backup restore modes. On copied restore, global and per-archive distribution are disabled
 and every restored grant requires explicit individual review. Re-enabling
 distribution alone does not reactivate restored credentials. A backup may

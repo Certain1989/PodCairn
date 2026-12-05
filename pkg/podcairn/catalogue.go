@@ -25,15 +25,15 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 23
+const catalogueVersion = 24
 
-//go:embed catalogue_v23.sql
+//go:embed catalogue_v24.sql
 var catalogueBaseline string
 
 // Keep each admitted source schema frozen when a later schema is registered.
 func catalogueSchemaSQL(version int) string {
 	switch version {
-	case 23:
+	case 24:
 		return catalogueBaseline
 	default:
 		return ""
@@ -551,6 +551,7 @@ type catalogueQuery interface {
 func catalogueInvariantQueries() []catalogueInvariant {
 	checks := []catalogueInvariant{
 		acquisitionRuleInvariant(),
+		{query: trustedNetworkRows, networkRules: true},
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts WHERE /*affected*/ (retired NOT IN (0,1) OR (retired=1 AND paused!=1)))`, "podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE /*affected*/ ((p.accepted_generation IS NOT NULL AND p.observed_item_count!=(SELECT count(*) FROM accepted_items a WHERE a.podcast_id=p.podcast_id)) OR (p.accepted_generation IS NULL AND EXISTS(SELECT 1 FROM accepted_items a WHERE a.podcast_id=p.podcast_id))))`, "p.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts p LEFT JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE /*affected*/ (f.podcast_id IS NULL OR f.claim_key!=p.folder_claim_key OR f.exact_name!=p.folder_name))`, "p.podcast_id"),
@@ -615,6 +616,14 @@ func checkCatalogueInvariantVersion(ctx context.Context, q catalogueQuery) error
 }
 
 func checkCatalogueInvariant(ctx context.Context, q catalogueQuery, check catalogueInvariant, query string, args ...any) error {
+	if check.networkRules {
+		rows, e := q.QueryContext(ctx, query, args...)
+		if e != nil {
+			return errCatalogue
+		}
+		_, e = readTrustedNetworkRules(rows)
+		return e
+	}
 	if check.rulePatterns {
 		rows, err := q.QueryContext(ctx, query, args...)
 		if err != nil {

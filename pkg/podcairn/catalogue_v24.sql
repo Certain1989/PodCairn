@@ -1,4 +1,4 @@
--- Canonical fresh catalogue schema (v23).
+-- Canonical fresh catalogue schema (v24).
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
@@ -6,6 +6,7 @@ CREATE TABLE archive (
     permission_profile TEXT NOT NULL CHECK(permission_profile IN ('private','shared')),
     owner_uid INTEGER NOT NULL CHECK(owner_uid BETWEEN 0 AND 4294967294),
     owner_gid INTEGER NOT NULL CHECK(owner_gid BETWEEN 0 AND 4294967294),
+    network_review_required INTEGER NOT NULL DEFAULT 0 CHECK(network_review_required IN (0,1)),
     verification_started INTEGER CHECK(verification_started BETWEEN 0 AND 253402300799999),
     verification_cursor TEXT NOT NULL DEFAULT '' CHECK(verification_cursor='' OR (length(verification_cursor)=32 AND verification_cursor NOT GLOB '*[^0-9a-f]*'))
 ) STRICT;
@@ -13,6 +14,17 @@ CREATE TABLE archive (
 CREATE TRIGGER immutable_archive_permissions BEFORE UPDATE OF permission_profile,owner_uid,owner_gid ON archive
 WHEN OLD.permission_profile!=NEW.permission_profile OR OLD.owner_uid!=NEW.owner_uid OR OLD.owner_gid!=NEW.owner_gid
 BEGIN SELECT RAISE(ABORT,'immutable archive permissions'); END;
+
+-- Global operator-reviewed private acquisition rules; no per-feed grants.
+CREATE TABLE trusted_network_rules (
+    rule_id TEXT PRIMARY KEY CHECK(length(rule_id)=32 AND rule_id NOT GLOB '*[^0-9a-f]*'),
+    name TEXT NOT NULL CHECK(length(CAST(name AS BLOB))<=128),
+    cidr TEXT NOT NULL CHECK(length(CAST(cidr AS BLOB)) BETWEEN 1 AND 64),
+    hostname TEXT NOT NULL CHECK(length(CAST(hostname AS BLOB))<=253 AND hostname=lower(hostname)),
+    ports TEXT NOT NULL CHECK(length(CAST(ports AS BLOB)) BETWEEN 1 AND 95),
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    UNIQUE(cidr,hostname,ports)
+) STRICT;
 
 CREATE TABLE podcasts (
     podcast_id TEXT PRIMARY KEY CHECK(length(podcast_id)=32 AND podcast_id NOT GLOB '*[^0-9a-f]*'),
@@ -865,7 +877,7 @@ CREATE TRIGGER admin_label_limit BEFORE INSERT ON admin_labels WHEN (SELECT coun
 
 CREATE TRIGGER admin_label_assignment_limit BEFORE INSERT ON admin_label_assignments WHEN (SELECT count(*) FROM admin_label_assignments WHERE podcast_id=NEW.podcast_id)>=32 BEGIN SELECT RAISE(ABORT,'assignment limit'); END;
 
-PRAGMA user_version=23;
+PRAGMA user_version=24;
 
 -- Existence probes for operational status never enumerate a complete archive.
 CREATE INDEX podcast_operational_active ON podcasts(podcast_id) WHERE paused=0 AND retired=0;
