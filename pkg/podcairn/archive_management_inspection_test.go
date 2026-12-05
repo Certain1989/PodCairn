@@ -129,6 +129,11 @@ func TestEpisodeInspectionMaterialEvidenceAndPrivacy(t *testing.T) {
 	if r.Code != 200 || !strings.Contains(r.Body.String(), "Music and history") || strings.Contains(r.Body.String(), "synthetic-secret") || strings.Contains(r.Body.String(), "unsafe-script") || strings.Contains(r.Body.String(), "damaged synthetic note") {
 		t.Fatal(r.Code, r.Body.String())
 	}
+	for _, text := range []string{`id="episode-evidence"`, `Identity and checksum evidence`, `Local episode identity`, testEpisodeID, `id="associated-material"`, `Associated material summary`} {
+		if !strings.Contains(r.Body.String(), text) {
+			t.Fatalf("inspection evidence missing %s", text)
+		}
+	}
 	catMust(t, exportLogical(ctx, c, &after))
 	if !bytes.Equal(before.Bytes(), after.Bytes()) || len(app.scheduler.queue) != 0 {
 		t.Fatal("inspection mutated archive")

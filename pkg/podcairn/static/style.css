@@ -34,28 +34,57 @@ a.card-link {
   text-decoration: none;
   display: block;
 }
-a.card-link .card {
-  transition: border-color 0.15s;
-}
-a.card-link:hover .card {
-  border-color: var(--primary);
-}
+a.card-link:hover h3 { text-decoration: underline; text-underline-offset: .15em; }
 
 /* Compact inline forms in action rows */
 .hstack form {
   margin: 0;
 }
 
-.archive-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 320px),1fr)); gap: 1rem; }
-.archive-card { min-width: 0; display: flex; flex-direction: column; gap: .75rem; }
-.archive-card-heading { min-height: 5rem; overflow-wrap: anywhere; }
-.archive-integrity { overflow-wrap: anywhere; }
+/* Everyday archive views: compact cards with clear title, status and actions. */
+.page-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: 1rem; }
+.page-heading h1 { margin: 0; }
+.filter-bar { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem .85rem; margin-block: 0 1rem; }
+.filter-bar > label:has(select,input) { flex: 0 1 17rem; min-width: 0; }
+.filter-bar > select { width: auto; margin: 0; }
+.filter-bar > a { align-self: center; }
+.archive-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%, 22rem),1fr)); gap: 1rem; }
+.archive-card { min-width: 0; display: flex; flex-direction: column; gap: .65rem; }
+.archive-card-heading { overflow-wrap: anywhere; }
+.archive-heading-row, .podcast-heading { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: start; gap: .85rem; }
+.archive-cover { display: block; width: 4rem; height: 4rem; object-fit: cover; background: var(--muted); border-radius: .45rem; }
+.detail-cover { width: clamp(4.5rem, 12vw, 7.5rem); height: auto; aspect-ratio: 1; }
+.archive-heading-text { min-width: 0; }
+.archive-card-heading h3, .podcast-heading h1 { margin: 0 0 .35rem; }
+.archive-heading-status, .archive-labels { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; margin-block: .2rem; }
+.archive-labels { font-size: .875rem; }
+.archive-overview { margin-bottom: 1.25rem; }
+.archive-overview .archive-integrity { margin-block: 1rem; max-width: 75ch; }
+.archive-integrity { overflow-wrap: anywhere; font-size: .925rem; }
 .archive-integrity p { margin: .35rem 0; }
-.archive-counts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .4rem; }
-.archive-counts span { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: .4rem; padding: .5rem; }
-.archive-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-top: auto; }
+.archive-health strong { font-size: 1.05rem; }
+.archive-counts { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 0; margin-block: .65rem; background: var(--muted); border: 1px solid var(--border); border-radius: .4rem; font-size: .85rem; }
+.archive-counts span { display: flex; flex-direction: column; padding: .5rem .6rem; min-width: 0; }
+.archive-counts span + span { border-inline-start: 1px solid var(--border); }
+.archive-counts strong { font-size: 1.25rem; font-weight: 650; color: var(--foreground); }
+.archive-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-block: .65rem .15rem; }
+.archive-card > .archive-actions { margin-top: auto; }
 .archive-actions form { margin: 0; }
+.archive-secondary { margin-top: .25rem; }
+.archive-secondary summary { font-size: .9rem; padding: .55rem .7rem; }
+.archive-secondary .archive-actions { margin: .65rem; }
+.lifecycle-actions { border-top: 1px solid var(--border); padding-top: .65rem; }
+.archive-actions .action-link.danger-link { color: var(--danger); background: transparent; border-color: var(--danger); }
 .archive-actions a:focus-visible, .archive-actions button:focus-visible, a.card-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.observation-note, .result-summary { color: var(--muted-foreground); }
+.result-summary strong { color: var(--foreground); }
+.empty-state { padding: .85rem 1rem; border: 1px dashed var(--border); border-radius: .4rem; color: var(--muted-foreground); }
+@media (max-width: 480px) {
+  .archive-counts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .archive-counts span:nth-child(3) { border-inline-start: 0; }
+  .archive-counts span:nth-child(n+3) { border-top: 1px solid var(--border); }
+  .filter-bar > label:has(select,input) { flex-basis: 100%; }
+}
 
 .repair-digest { overflow-wrap: anywhere; word-break: break-word; }
 .repair-page form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; min-width: 0; margin-block: .75rem; }
@@ -74,10 +103,12 @@ nav[data-topnav] { flex-wrap: wrap; }
 .podcast-heading { overflow-wrap: anywhere; }
 .episode-table { min-width: 0; max-width: 100%; overflow-x: auto; }
 .episode-table table { min-width: 320px; }
+.episode-table table:has(thead tr th:nth-child(5)) { min-width: 42rem; }
+.episode-table :is(th,td) { vertical-align: top; padding: .65rem .65rem; font-variant-numeric: tabular-nums; }
+.episode-table thead th { background: var(--muted); color: var(--foreground); font-weight: 600; }
+.episode-table tbody tr:has([aria-current=page]) { background: var(--accent); }
 .episode-table:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 label > input[type=checkbox] { flex-shrink: 0; }
-.archive-card-heading h3 { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.archive-card-heading .badge { flex-shrink: 0; }
 
 /* All management controls use the same readable application typography. */
 button, input, select, textarea {
@@ -90,9 +121,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   outline-offset: 3px;
 }
 .add-panels { display: grid; gap: 1rem; }
-.add-panel { min-width: 0; padding: clamp(.75rem, 2vw, 1.5rem); }
-.add-panel form { display: flex; flex-direction: column; align-items: stretch; gap: .6rem; }
-.add-panel button { align-self: flex-start; }
+.add-panel { min-width: 0; margin: 0; }
+.add-panel form, .stacked-form { display: flex; flex-direction: column; align-items: stretch; gap: .6rem; }
+.add-panel button, .stacked-form button { align-self: flex-start; }
+.directory-results { list-style: none; padding: 0; margin: .75rem 0; }
+.directory-results li { border-top: 1px solid var(--border); padding: .7rem 0; }
+.directory-results li form { margin-top: .5rem; }
+.directory-preview { margin-top: 1rem; padding: .85rem; background: var(--muted); border-radius: .4rem; }
 .add-panel input[type=file] { max-width: 100%; }
 .feed-url { box-sizing: border-box; width: 100%; min-height: 7rem; font: inherit; line-height: 1.5; resize: vertical; overflow-wrap: anywhere; }
 .form-hint { font-size: .95rem; margin: 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
@@ -151,8 +186,20 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .management-panel code, .management-page code { white-space: normal; overflow-wrap: anywhere; user-select: text; }
 .page-links { margin-block: 0 1rem; }
 .section-label { margin-bottom: .15rem; color: var(--muted-foreground); }
-.status-list { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .65rem; align-items: center; margin-block: 1rem; }
-.status-list dt, .status-list dd { margin: 0; }
+/* Definition lists give recorded data aligned labels without hiding evidence. */
+.management-panel dl, .status-list { display: grid; grid-template-columns: minmax(0, 16rem) minmax(0, 1fr); gap: .5rem 1rem; align-items: start; margin-block: .8rem; }
+.management-panel dt, .status-list dt { color: var(--muted-foreground); font-size: .9rem; font-weight: 600; }
+.management-panel dd, .status-list dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.technical { font-family: var(--font-mono); font-size: .875em; overflow-wrap: anywhere; }
+.evidence-details { margin: .8rem 0; }
+.evidence-details summary { padding: .65rem .8rem; }
+.record-row { padding-block: .75rem; border-top: 1px solid var(--border); }
+.record-row h3 { margin-top: 0; }
+.attention-panel { border-inline-start: .25rem solid var(--warning); }
+@media (max-width: 520px) {
+  .management-panel dl, .status-list { grid-template-columns: minmax(0, 1fr); gap: .15rem; }
+  .management-panel dd, .status-list dd { margin-bottom: .55rem; }
+}
 .credential-list { display: grid; margin-block: 1rem; }
 .credential-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; border-top: 1px solid var(--border); padding-block: .85rem; min-width: 0; }
 .credential-row > div { min-width: 0; flex: 1 1 16rem; }
@@ -168,11 +215,20 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .break-value { overflow-wrap: anywhere; }
 .explorer-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; align-items: end; }
 .explorer-filters label { min-width: 0; }
+.primary-filters { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.advanced-filters { margin-top: .8rem; }
+.advanced-filters summary { padding: .6rem .8rem; }
+@media (max-width: 560px) { .primary-filters { grid-template-columns: minmax(0, 1fr); } }
 
 /* Explicit archive identities wrap on narrow management documents. */
 .bulk-identity { overflow-wrap: anywhere; }
 .local-label, .management-panel fieldset label, .management-panel h2 { overflow-wrap: anywhere; min-width: 0; }
 .local-label { white-space: normal; max-width: 100%; }
+.choice-list label { display: flex; align-items: start; gap: .6rem; padding: .45rem 0; }
+.choice-list label + label { border-top: 1px solid var(--border); }
+.choice-list label > input { flex: 0 0 auto; margin-top: .2rem; }
+.choice-list label > span { min-width: 0; }
+.choice-list .bulk-identity { display: block; }
 
 /* Copper and cream from the existing favicon, on warm and slate-green surfaces.
    Oat's light-dark() tokens follow the resolved native color scheme. */

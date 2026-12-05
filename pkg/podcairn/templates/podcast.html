@@ -7,19 +7,19 @@
 {{define "title"}}{{.Meta.Title}} — PodCairn{{end}}
 
 {{define "content"}}
-<a href="/podcasts/{{.Meta.Slug}}/labels">Edit local labels</a>
-<section data-view-region="overview">
-<div class="hstack gap-4 items-start mb-4 podcast-heading">
-  <img src="/podcasts/{{.Meta.Slug}}/cover.jpg" alt="{{.Meta.Title}} cover" style="width:120px;height:120px;object-fit:cover;border-radius:6px;flex-shrink:0">
-  <div style="min-width:0">
-    <h1 style="margin-top:0">{{.Meta.Title}}</h1>
-    <p class="text-light" style="margin-top:0">
+<p class="page-links"><a href="/">← All podcasts</a> · <a href="/podcasts/{{.Meta.Slug}}/labels">Edit local labels</a></p>
+<section data-view-region="overview" class="archive-overview">
+<div class="podcast-heading">
+  <img src="/podcasts/{{.Meta.Slug}}/cover.jpg" alt="{{.Meta.Title}} cover" class="archive-cover detail-cover" width="120" height="120">
+  <div class="archive-heading-text">
+    <h1>{{.Meta.Title}}</h1>
+    <p class="archive-heading-status">
       {{if .Meta.Author}}<strong>{{.Meta.Author}}</strong> · {{end}}
       {{if not .Integrity}}{{.TotalEpisodes}} episodes · {{.DownloadedEpisodes}} recorded (unverified){{if .SkippedEpisodes}} · {{.SkippedEpisodes}} skipped{{end}}{{end}}
       {{if .Meta.Retired}} · <span class="badge warning">Unsubscribed</span>{{else if .Meta.Paused}} · <span class="badge warning">Paused</span>{{else}} · <span class="badge success">Active</span>{{end}}
     </p>
     {{if .Meta.MetadataContextRestricted}}<p>Historical metadata context incomplete. Acquisition may continue with generic labels; private RSS excludes unqualified files.</p>{{end}}
-    {{if .Meta.Description}}<p class="text-lighter">{{truncate .Meta.Description 300}}</p>{{end}}
+    {{if .Meta.Description}}<p class="form-hint">{{truncate .Meta.Description 300}}</p>{{end}}
   </div>
 </div>
 
@@ -27,7 +27,7 @@
 {{if .Acquisition}}<p role="status">Last acquisition: {{.Acquisition}}</p>{{end}}
 {{if .Deletion}}<p role="status">{{.Deletion}}</p>{{end}}
 {{if not .Meta.Deleting}}
-<div class="archive-actions mt-4 mb-2">
+<div class="archive-actions overview-actions">
   <a class="action-link" href="/podcasts/{{.Meta.Slug}}/distribution">Private RSS</a>
   {{if not .Meta.Retired}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button type="submit" data-variant="secondary">Refresh feed</button>

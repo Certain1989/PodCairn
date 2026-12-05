@@ -16,10 +16,10 @@
 {{end}}
 
 {{if .DirectoryProviders}}
-<section class="card" aria-labelledby="directory-heading">
+<section class="card management-panel" aria-labelledby="directory-heading">
   <h2 id="directory-heading">Find a public podcast feed</h2>
   <p>Search only for public show names. Your search terms and server IP address are sent to the selected external directories. No archive information is sent. <a href="https://performance-partners.apple.com/search-api" rel="noreferrer">Apple Podcasts API terms</a> · <a href="https://github.com/Podcastindex-org/terms-of-service" rel="noreferrer">Podcast Index terms</a>.</p>
-  <form method="POST" action="/add/search">
+  <form method="POST" action="/add/search" class="stacked-form">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label for="directory-query">Show or publisher</label>
     <input id="directory-query" name="query" maxlength="200" autocomplete="off" required>
@@ -31,7 +31,7 @@
   </form>
   {{if .DirectorySearched}}
     {{range .DirectoryUnavailable}}<p role="status">{{.}} unavailable or rate limited. Try again later.</p>{{end}}
-    {{if .DirectoryResults}}<ul>{{range .DirectoryResults}}<li>
+    {{if .DirectoryResults}}<h3 id="directory-results">Directory results</h3><ul class="directory-results">{{range .DirectoryResults}}<li>
       <strong>{{.Title}}</strong>{{if .Author}} — {{.Author}}{{end}} <small>Provided by {{.Provider}}</small>
       {{if .Existing}}<p>Already subscribed</p>{{else if .Token}}
       <form method="POST" action="/add/preview"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="choice" value="{{.Token}}"><button type="submit" data-variant="secondary">Preview original RSS</button></form>
@@ -39,14 +39,14 @@
     </li>{{end}}</ul>{{else}}<p>No results available.</p>{{end}}
   {{end}}
   {{with .DirectoryPreview}}
-    <h3>Original RSS preview</h3>
+    <div class="directory-preview" id="directory-preview"><h3>Original RSS preview</h3>
     <p><strong>{{.Title}}</strong>{{if .Author}} — {{.Author}}{{end}} ({{.Episodes}} feed items)</p>
-    <form method="POST" action="/add/confirm"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="choice" value="{{.Token}}"><input type="hidden" name="confirm" value="yes"><button type="submit">Confirm subscription</button></form>
+    <form method="POST" action="/add/confirm"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="choice" value="{{.Token}}"><input type="hidden" name="confirm" value="yes"><button type="submit">Confirm subscription</button></form></div>
   {{end}}
 </section>
 {{end}}
 <div class="add-panels">
-  <section class="card add-panel" aria-labelledby="rss-heading">
+  <section class="card management-panel add-panel" aria-labelledby="rss-heading">
     <h2 id="rss-heading">Add by RSS URL</h2>
     <form data-inline method="POST" action="/podcasts">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -58,7 +58,7 @@
       <button type="submit">Add Podcast</button>
     </form>
   </section>
-  <section class="card add-panel" aria-labelledby="opml-heading">
+  <section class="card management-panel add-panel" aria-labelledby="opml-heading">
     <h2 id="opml-heading">Import OPML</h2>
     <form data-inline method="POST" action="/opml/import" enctype="multipart/form-data">
       <input type="hidden" name="csrf" value="{{.CSRF}}">

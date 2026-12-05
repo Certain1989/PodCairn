@@ -85,6 +85,13 @@ func TestArchiveExplorerSafeSearchAndPagination(t *testing.T) {
 	if response.Code != 200 || !strings.Contains(response.Body.String(), "66 matching episodes") || strings.Contains(response.Body.String(), "synthetic-secret") {
 		t.Fatal("explorer document", response.Code, response.Body.String())
 	}
+	if !strings.Contains(response.Body.String(), `id="explorer-advanced" open`) || !strings.Contains(response.Body.String(), `name="from" value="2026-01-02"`) || !strings.Contains(response.Body.String(), `value="pending" selected`) {
+		t.Fatal("applied advanced filters are not visibly retained")
+	}
+	unfiltered := request(h, protectedRequest("GET", "/explorer", nil))
+	if unfiltered.Code != 200 || !strings.Contains(unfiltered.Body.String(), `id="explorer-advanced">`) {
+		t.Fatal("unfiltered explorer should start with compact controls")
+	}
 	r = protectedRequest("GET", v.Rows[0].Detail, nil)
 	r.AddCookie(s.cookie)
 	response = request(h, r)
