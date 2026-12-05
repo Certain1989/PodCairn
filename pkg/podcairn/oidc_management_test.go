@@ -263,6 +263,14 @@ func TestOIDCNativeLoginLifecycle(t *testing.T) {
 	if page.Code != 401 || !strings.Contains(page.Body.String(), "Synthetic &lt;provider&gt;") || page.Header().Get("Referrer-Policy") != "no-referrer" || page.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("login page policy")
 	}
+	icon, err := staticFiles.ReadFile("static/favicon.svg")
+	catMust(t, err)
+	if !bytes.Contains(page.Body.Bytes(), icon) || strings.Contains(page.Body.String(), `src="/static/favicon.svg"`) {
+		t.Fatal("sign-in branding depends on an authenticated asset request")
+	}
+	if w := request(h, oidcRequest("GET", "/static/favicon.svg", nil)); w.Code != 401 {
+		t.Fatal("static asset authorization changed")
+	}
 	// Basic/external identity and arbitrary signed form sessions are not OIDC authorization.
 	fake := sessionFor(t, g)
 	r := protectedRequest("GET", "/", nil)

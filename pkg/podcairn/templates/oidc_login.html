@@ -11,7 +11,7 @@
 <body>
   <main class="container sign-in-page">
     <section class="card sign-in-panel">
-    <h1 class="brand"><img src="/static/favicon.svg" width="32" height="32" alt="">PodCairn</h1>
+    <h1 class="brand"><span class="brand-icon" aria-hidden="true">{{brandIcon}}</span>PodCairn</h1>
     <p class="sign-in-heading">Administrator sign-in</p>
     {{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
     <p><a href="/auth/oidc/login" role="button">Sign in with {{.Provider}}</a></p>

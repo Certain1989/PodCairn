@@ -165,6 +165,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 /* Inline, bounded management feedback remains available while scrolling. */
 #management-feedback:not(:empty) { position: sticky; top: .5rem; z-index: 2; max-height: min(32vh, 16rem); overflow-y: auto; display: grid; gap: .35rem; margin-bottom: 1rem; }
+/* An open destructive confirmation must never sit behind the feedback panel.
+   Keep notices in normal flow (and in the live region) until it closes. */
+.app-main:has(#delete-confirmation[open]) #management-feedback:not(:empty) { position: static; }
 .management-notice { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; padding: .65rem; background: var(--background); border: 1px solid var(--border); border-radius: .35rem; overflow-wrap: anywhere; }
 .management-notice[data-warning=yes] { border-inline-start: .3rem solid var(--warning, currentColor); }
 .management-notice-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
@@ -265,7 +268,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .app-header { background: var(--card); border-bottom: 1px solid var(--border); }
 .app-header-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; padding-block: .6rem .25rem; }
 .brand { display: inline-flex; gap: .55rem; align-items: center; font-weight: 700; color: var(--foreground); font-size: 1.25rem; text-decoration: none; letter-spacing: -.025em; }
-.brand img { flex: 0 0 32px; }
+.brand img, .brand-icon { flex: 0 0 32px; }
+.brand-icon svg { display: block; width: 32px; height: 32px; }
 .header-tools { min-width: 0; max-width: 100%; margin: 0; border: 0; overflow: visible; }
 .header-tools summary { padding: .45rem .65rem; border: 1px solid var(--input); border-radius: .35rem; font-size: .9rem; min-height: 2.5rem; }
 .header-tools[open] { flex: 1 1 100%; }

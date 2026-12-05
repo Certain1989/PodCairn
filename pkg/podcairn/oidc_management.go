@@ -180,7 +180,17 @@ func newOIDCManagement(cfg Config) (*oidcManagement, error) {
 	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext, TLSHandshakeTimeout: 2 * time.Second, ResponseHeaderTimeout: 3 * time.Second, MaxResponseHeaderBytes: 32 << 10, MaxIdleConns: 2, MaxIdleConnsPerHost: 2, MaxConnsPerHost: 2, IdleConnTimeout: 30 * time.Second, ForceAttemptHTTP2: true}
 	client := &http.Client{Transport: &oidcTransport{base: transport, slots: make(chan struct{}, 2)}, Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	css := embeddedPageStyles()
-	page := template.Must(template.New("oidc_login.html").Funcs(template.FuncMap{"pageStyles": func() template.CSS { return css }}).ParseFS(templateFiles, "templates/oidc_login.html"))
+	// The sign-in page has no management session. Embed the trusted, fixed
+	// application icon just as we embed its styles; keep all static routes
+	// subject to their existing authorization policy.
+	icon, err := staticFiles.ReadFile("static/favicon.svg")
+	if err != nil {
+		return nil, err
+	}
+	page := template.Must(template.New("oidc_login.html").Funcs(template.FuncMap{
+		"pageStyles": func() template.CSS { return css },
+		"brandIcon":  func() template.HTML { return template.HTML(icon) },
+	}).ParseFS(templateFiles, "templates/oidc_login.html"))
 	return &oidcManagement{issuer: cfg.OIDCIssuer, clientID: cfg.OIDCClientID, secret: secret, subject: cfg.OIDCAllowedSubject, groupClaim: groupClaim, group: cfg.OIDCRequiredGroup, name: name, origin: cfg.PublicOrigin, scopes: scopes, auto: cfg.OIDCAutoLogin == "true", client: client, page: page, flows: make(map[[32]byte]oidcFlow), sessions: make(map[[32]byte]time.Time), slots: make(chan struct{}, 2)}, nil
 }
 func oidcRandom() (string, error) {

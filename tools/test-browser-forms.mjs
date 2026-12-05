@@ -195,7 +195,7 @@ try {
     const scroll = target ? await evaluate(`({x:scrollX,y:scrollY})`) : null;
     if (target) {
       assert(await evaluate(`(() => {const e=document.querySelector(${JSON.stringify(target)});if(!e)return false;e.scrollIntoView({block:'start'});return true;})()`), `${label}: capture target absent`);
-      await waitFor(`(() => {const r=document.querySelector(${JSON.stringify(target)}).getBoundingClientRect();return r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1;})()`, `${label}: capture target visible`);
+      await waitFor(`(() => {const e=document.querySelector(${JSON.stringify(target)});const r=e.getBoundingClientRect();return r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1&&e.contains(document.elementFromPoint(r.left+r.width/2,r.top+Math.min(r.height/2,8)));})()`, `${label}: capture target unobscured`);
     }
     const view = await evaluate(`({theme:document.documentElement.dataset.theme||'system',scheme:matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light',width:innerWidth,height:innerHeight})`);
     const name=String(++captureIndex).padStart(3,'0')+'.png';
@@ -215,6 +215,7 @@ try {
       for (const width of [1440,375]) {
         await viewport(width);
         assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1 && !!document.querySelector('a[href="/auth/oidc/login"]')`),'OIDC sign-in layout');
+        assert(await evaluate(`(() => {const icon=document.querySelector('.sign-in-panel .brand-icon svg');const r=icon?.getBoundingClientRect();return !!icon&&r.width===32&&r.height===32&&!!icon.querySelector('path')&&!document.querySelector('.sign-in-panel .brand img');})()`), 'sign-in uses visible embedded branding without authentication');
         await capture(`OIDC sign-in ${scheme} ${width}`);
       }
     }
@@ -628,6 +629,15 @@ try {
   await navigate(deletionPath, 'Synthetic archive');
   assert(await evaluate(`document.querySelectorAll('.episode-table tbody tr').length===1 && document.querySelector('.episode-table tbody tr').cells[1].textContent.trim()==='2026-01-01'`), 'refresh fixture must start with one episode');
   await inline('/refresh');
+  // An existing completion notice must not cover an open destructive warning.
+  // Use the real refresh notice and confirmation at a narrow viewport.
+  await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('feed refreshed')} && document.querySelectorAll('.episode-table tbody tr').length===2`, 'refreshed deletion confirmation ready');
+  const deletionView = await evaluate(`({width:innerWidth,x:scrollX,y:scrollY})`);
+  await viewport(375);
+  assert(await evaluate(`(() => {const d=document.getElementById('delete-confirmation'),f=document.getElementById('management-feedback');if(!d||!f.children.length||getComputedStyle(f).position!=='sticky')return false;d.open=true;const s=d.querySelector('summary');s.scrollIntoView({block:'start'});const r=s.getBoundingClientRect();return getComputedStyle(f).position==='static'&&r.top>=-1&&r.bottom<=innerHeight+1&&s.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));})()`), 'destructive confirmation unobscured by completion notice');
+  await evaluate(`document.getElementById('delete-confirmation').open=false; true`);
+  await viewport(deletionView.width);
+  await evaluate(`scrollTo(${deletionView.x},${deletionView.y}); true`);
   // Ordinary numeric path components must not suppress episode titles.
   await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && ${feedbackText('feed refreshed')}`, 'refresh completes without navigation');
   await waitFor(`location.pathname===${JSON.stringify(deletionPath)} && (()=>{const rows=[...document.querySelectorAll('.episode-table tbody tr')];return rows.length===2 && rows[0].cells[0].textContent.trim()==='Episode 2' && rows[0].cells[1].textContent.trim()==='2026-01-02' && rows[0].cells[2].textContent.trim()==='Pending' && rows[1].cells[1].textContent.trim()==='2026-01-01'})()`, 'refreshed view contains new pending episode with descriptive title');
