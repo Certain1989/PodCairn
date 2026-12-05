@@ -806,6 +806,9 @@ func publicationZone(zone string) string {
 	case "PDT":
 		return "-0700"
 	}
+	if len(zone) == 6 && zone[3] == ':' {
+		zone = zone[:3] + zone[4:]
+	}
 	if len(zone) != 5 || zone[0] != '+' && zone[0] != '-' {
 		return ""
 	}
@@ -820,24 +823,55 @@ func publicationZone(zone string) string {
 	return zone
 }
 
+// Keep the admitted forms explicit. time.Parse alone accepts surplus fractional
+// digits (truncating them) and does not check the declared weekday.
+var publicationISO = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]{1,9})?)(Z|[+-][0-9]{2}:?[0-9]{2})?$`)
+var publicationClock = regexp.MustCompile(`^[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,9})?)?$`)
+var publicationDay = regexp.MustCompile(`^[0-9]{1,2}$`)
+var publicationYear = regexp.MustCompile(`^(?:[0-9]{2}|[0-9]{4})$`)
+
+func publicationMonth(raw string) string {
+	for m := time.January; m <= time.December; m++ {
+		name := m.String()
+		if strings.EqualFold(raw, name) || strings.EqualFold(raw, name[:3]) {
+			return name[:3]
+		}
+	}
+	if strings.EqualFold(raw, "Sept") {
+		return "Sep"
+	}
+	return ""
+}
+
+func publicationWeekday(raw string, t time.Time) bool {
+	name := t.Weekday().String()
+	return strings.EqualFold(raw, name+",") || strings.EqualFold(raw, name[:3]+",")
+}
+
 // ParsePubDate preserves an unambiguous publisher instant. Keep the existing
-// explicit UTC convention for the legacy ISO-like layout without a zone;
-// malformed or unknown RFC-style zones instead remain undated.
+// explicit UTC convention only for the legacy space-separated ISO-like
+// layout; other missing or unknown zones remain undated.
 func ParsePubDate(s string) time.Time {
 	s = strings.TrimSpace(s)
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		if !strings.HasSuffix(s, "Z") {
-			if len(s) < 6 || s[len(s)-3] != ':' || publicationZone(s[len(s)-6:len(s)-3]+s[len(s)-2:]) == "" {
+	if m := publicationISO.FindStringSubmatch(s); m != nil {
+		zone := m[3]
+		if zone == "" {
+			if s[10] != ' ' {
 				return time.Time{}
 			}
+			zone = "Z"
 		}
-		if t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
+		if zone != "Z" {
+			zone = publicationZone(zone)
+			if zone == "" {
+				return time.Time{}
+			}
+			zone = zone[:3] + ":" + zone[3:]
+		}
+		if t, err := time.Parse(time.RFC3339, m[1]+"T"+m[2]+zone); err == nil && t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
 			return t.UTC()
 		}
 		return time.Time{}
-	}
-	if t, err := time.Parse("2006-01-02 15:04:05", s); err == nil {
-		return t.UTC()
 	}
 	// The previously accepted explicit UTC comment is redundant, not a zone
 	// authority. RFC-style dates may omit the weekday or seconds.
@@ -845,29 +879,31 @@ func ParsePubDate(s string) time.Time {
 		s = strings.TrimSuffix(s, " (UTC)")
 	}
 	parts := strings.Fields(s)
-	if len(parts) != 5 && len(parts) != 6 {
+	weekday := ""
+	if len(parts) == 6 {
+		weekday, parts = parts[0], parts[1:]
+	}
+	if len(parts) != 5 || !publicationDay.MatchString(parts[0]) || !publicationYear.MatchString(parts[2]) || !publicationClock.MatchString(parts[3]) {
 		return time.Time{}
 	}
-	zone := publicationZone(parts[len(parts)-1])
-	if zone == "" {
+	parts[1] = publicationMonth(parts[1])
+	parts[4] = publicationZone(parts[4])
+	if parts[1] == "" || parts[4] == "" {
 		return time.Time{}
 	}
-	parts[len(parts)-1] = zone
 	// RFC 5322 obsolete two-digit years use 1950–2049, not Go's pivot.
-	i := len(parts) - 3
-	if len(parts[i]) == 2 && parts[i][0] >= '0' && parts[i][0] <= '9' && parts[i][1] >= '0' && parts[i][1] <= '9' {
-		if parts[i] >= "50" {
-			parts[i] = "19" + parts[i]
+	if len(parts[2]) == 2 {
+		if parts[2] >= "50" {
+			parts[2] = "19" + parts[2]
 		} else {
-			parts[i] = "20" + parts[i]
+			parts[2] = "20" + parts[2]
 		}
 	}
-	prefix := ""
-	if len(parts) == 6 {
-		prefix = "Mon, "
-	}
 	for _, layout := range []string{"2 Jan 2006 15:04:05 -0700", "2 Jan 2006 15:04 -0700"} {
-		if t, err := time.Parse(prefix+layout, strings.Join(parts, " ")); err == nil && t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
+		if t, err := time.Parse(layout, strings.Join(parts, " ")); err == nil && t.UTC().Year() >= 0 && t.UTC().Year() <= 9999 {
+			if weekday != "" && !publicationWeekday(weekday, t) {
+				return time.Time{}
+			}
 			return t.UTC()
 		}
 	}

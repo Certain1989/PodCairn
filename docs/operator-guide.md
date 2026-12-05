@@ -464,6 +464,17 @@ URLs can share a resource only after this resolution; distinct candidates
 remain ambiguous. Relative publisher-note links are retained as private
 context, not automatically fetched or emitted as archive-relative links.
 
+Publication dates accept full-input RFC-style dates with explicit supported
+zones (including numeric colon offsets, English full month and weekday names,
+and Sept), and ISO-style instants with explicit numeric offsets or Z. Up to
+nine fractional digits are preserved; surplus precision, invalid calendar
+values, inconsistent weekdays and unknown zones remain undated. Future dates
+are not suppressed. The existing space-separated legacy timestamp without a
+zone retains its UTC convention; other missing zones are not inferred. Dublin
+Core dates are private provenance, never publication, filter or identity
+witnesses. The raw publication declaration is retained separately from its
+parsed instant; the first accepted identity date is immutable.
+
 Disk reserve is deployment-only: set `DISK_RESERVE_BYTES` to a decimal byte
 count of at least 2147483648 (2 GiB), and `DISK_RESERVE_PERCENT` to an integer
 from 0 to 99. Omitted values default independently to 2 GiB and 5. Empty,

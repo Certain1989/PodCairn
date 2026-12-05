@@ -140,9 +140,10 @@ func publisherMetadataRule(n xml.Name, show bool) (tag string, attributes []stri
 	case dublinCoreNS:
 		// Descriptive Dublin Core literals use the same disclosure policy as
 		// publisher prose. Resource identifiers/relations are not blindly
-		// promoted to public links.
+		// promoted to public links. DC date remains private provenance:
+		// it may describe an event other than publication.
 		switch n.Local {
-		case "creator", "contributor", "publisher", "subject", "title", "description", "date", "type", "format", "language", "coverage", "rights":
+		case "creator", "contributor", "publisher", "subject", "title", "description", "type", "format", "language", "coverage", "rights":
 			return "dc:" + n.Local, nil, false, false
 		}
 	case itunesNS:
