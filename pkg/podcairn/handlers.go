@@ -60,7 +60,6 @@ type PodcastDetailView struct {
 	TotalEpisodes, DownloadedEpisodes, SkippedEpisodes int
 	Episodes                                           []EpisodeView
 	Next, Previous                                     string
-	FirstRow, LastRow                                  int
 	Acquisition                                        string
 	OlderPage                                          bool
 	CanDelete                                          bool

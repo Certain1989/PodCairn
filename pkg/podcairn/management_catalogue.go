@@ -15,7 +15,6 @@ type catalogueSummary struct {
 	total, archived, skipped, pending, held int
 	rows                                    []EpisodeView
 	next, previous                          string
-	first, last                             int
 	integrity                               archiveStatus
 	deletionBlock                           string
 	labels                                  []adminLabel
@@ -73,83 +72,119 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 
 		query := `SELECT e.episode_id,e.title,e.published,e.published_subms,e.phase,coalesce(e.final_size,0),e.checked_at,coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket() + integrityFrom
 		args := []any{catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli(), id}
-		s.first = 1
-		if after != "" {
-			var date int64
-			if e := conn.QueryRowContext(ctx, `SELECT coalesce(published,-62167219200001) FROM episodes WHERE podcast_id=? AND episode_id=?`, id, after).Scan(&date); e != nil {
-				if errors.Is(e, sql.ErrNoRows) {
-					return errSettings
+		const order = ` ORDER BY coalesce(e.published,-62167219200001) DESC,e.episode_id`
+		var last string
+		readPage := func(predicate, ordering string, bounds ...any) error {
+			params := append(append([]any(nil), args...), bounds...)
+			params = append(params, episodePageSize+1-len(s.rows))
+			rows, e := conn.QueryContext(ctx, query+predicate+ordering+` LIMIT ?`, params...)
+			if e != nil {
+				return e
+			}
+			defer rows.Close()
+			for rows.Next() {
+				if len(s.rows) == episodePageSize {
+					s.next = last
+					break
 				}
-				return e
-			}
-			// Count the current cursor's rank; navigation itself is keyset-based.
-			// Only a fixed page-sized offset is used to recover the prior cursor.
-			const before = ` FROM episodes WHERE podcast_id=? AND (coalesce(published,-62167219200001)>? OR (coalesce(published,-62167219200001)=? AND episode_id<=?))`
-			var preceding int
-			if e := conn.QueryRowContext(ctx, "SELECT count(*)"+before, id, date, date, after).Scan(&preceding); e != nil {
-				return e
-			}
-			s.first = preceding + 1
-			if preceding > episodePageSize {
-				if e := conn.QueryRowContext(ctx, "SELECT episode_id"+before+` ORDER BY coalesce(published,-62167219200001) ASC,episode_id DESC LIMIT 1 OFFSET ?`, id, date, date, after, episodePageSize).Scan(&s.previous); e != nil {
+				var episode, title, phase, intent, hold, code, protection, bucket string
+				var checked sql.NullInt64
+				var date publicationDate
+				var size int64
+				if e = rows.Scan(&episode, &title, &date.ms, &date.subms, &phase, &size, &checked, &intent, &hold, &code, &protection, &bucket); e != nil {
 					return e
 				}
+				last = episode
+				t := date.Time()
+				c := catalogueTime(checked)
+				v := EpisodeView{InspectionID: episode, Title: episodeLabel(&s.meta, &EpisodeEntry{Title: title}), State: bucket, PubDate: t, FileSize: size, CheckedAt: c}
+				if phase == "held" && requalifiable(code) {
+					v.RequalifyID = episode
+					v.HoldReason = code
+				}
+				if phase == "archived" {
+					v.ID = episode
+					v.ProtectedReason = protection
+				}
+				switch intent {
+				case "repair_preview":
+					v.RepairState = "Repair preview"
+				case "repair_approved", "repair_exchanged":
+					v.RepairState = "Repair pending"
+				case "published_cleanup", "repair_cancel_cleanup", "repair_abandon_cleanup":
+					v.RepairState = "Cleanup pending"
+				case "acquiring", "prepared":
+					v.RepairState = "Acquisition incomplete"
+				}
+				if hold != "" {
+					v.RepairState += " (held)"
+				}
+				s.rows = append(s.rows, v)
 			}
-			query += ` AND (coalesce(e.published,-62167219200001)<? OR (coalesce(e.published,-62167219200001)=? AND e.episode_id>?))`
-			args = append(args, date, date, after)
+			return rows.Err()
 		}
-		query += ` ORDER BY coalesce(e.published,-62167219200001) DESC,e.episode_id LIMIT ?`
-		args = append(args, episodePageSize+1)
-		rows, e := conn.QueryContext(ctx, query, args...)
+		if after == "" {
+			return readPage("", order)
+		}
+		var date int64
+		if e = conn.QueryRowContext(ctx, `SELECT coalesce(published,-62167219200001) FROM episodes WHERE podcast_id=? AND episode_id=?`, id, after).Scan(&date); e != nil {
+			if errors.Is(e, sql.ErrNoRows) {
+				return errSettings
+			}
+			return e
+		}
+		s.previous, e = previousEpisodeCursor(ctx, conn, id, date, after)
+		if e != nil {
+			return e
+		}
+		// Seek the remaining equal-date IDs first, then the strictly older
+		// dates. Each range can seek directly in episode_detail, including
+		// long runs of equal or missing publication dates.
+		if e = readPage(` AND coalesce(e.published,-62167219200001)=? AND e.episode_id>?`, ` ORDER BY e.episode_id`, date, after); e != nil || s.next != "" {
+			return e
+		}
+		return readPage(` AND coalesce(e.published,-62167219200001)<?`, order, date)
+	})
+	return s, e
+}
+
+// The cursor is the final row of the previous page. Walk backwards from
+// it (inclusive) for at most a page plus one to find the preceding cursor.
+// A short prefix means that the previous page is the latest page.
+func previousEpisodeCursor(ctx context.Context, conn *sql.Conn, id string, date int64, after string) (string, error) {
+	const base = `SELECT episode_id FROM episodes WHERE podcast_id=? AND `
+	const order = ` ORDER BY coalesce(published,-62167219200001) ASC,episode_id DESC`
+	remaining := episodePageSize + 1
+	var cursor string
+	read := func(predicate, ordering string, args ...any) error {
+		params := append([]any{id}, args...)
+		rows, e := conn.QueryContext(ctx, base+predicate+ordering+` LIMIT ?`, append(params, remaining)...)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
-		var last string
 		for rows.Next() {
-			if len(s.rows) == episodePageSize {
-				s.next = last
-				break
-			}
-			var episode, title, phase, intent, hold, code, protection, bucket string
-			var checked sql.NullInt64
-			var date publicationDate
-			var size int64
-			if e = rows.Scan(&episode, &title, &date.ms, &date.subms, &phase, &size, &checked, &intent, &hold, &code, &protection, &bucket); e != nil {
+			if e = rows.Scan(&cursor); e != nil {
 				return e
 			}
-			last = episode
-			t := date.Time()
-			c := catalogueTime(checked)
-			v := EpisodeView{InspectionID: episode, Title: episodeLabel(&s.meta, &EpisodeEntry{Title: title}), State: bucket, PubDate: t, FileSize: size, CheckedAt: c}
-			if phase == "held" && requalifiable(code) {
-				v.RequalifyID = episode
-				v.HoldReason = code
-			}
-			if phase == "archived" {
-				v.ID = episode
-				v.ProtectedReason = protection
-			}
-			switch intent {
-			case "repair_preview":
-				v.RepairState = "Repair preview"
-			case "repair_approved", "repair_exchanged":
-				v.RepairState = "Repair pending"
-			case "published_cleanup", "repair_cancel_cleanup", "repair_abandon_cleanup":
-				v.RepairState = "Cleanup pending"
-			case "acquiring", "prepared":
-				v.RepairState = "Acquisition incomplete"
-			}
-			if hold != "" {
-				v.RepairState += " (held)"
-			}
-			s.rows = append(s.rows, v)
+			remaining--
 		}
-		s.last = s.first + len(s.rows) - 1
 		return rows.Err()
-	})
-	return s, e
+	}
+	if e := read(`coalesce(published,-62167219200001)=? AND episode_id<=?`, ` ORDER BY episode_id DESC`, date, after); e != nil {
+		return "", e
+	}
+	if remaining > 0 {
+		if e := read(`coalesce(published,-62167219200001)>?`, order, date); e != nil {
+			return "", e
+		}
+	}
+	if remaining > 0 {
+		return "", nil
+	}
+	return cursor, nil
 }
+
 func (app *App) catalogueHomePage(w http.ResponseWriter, r *http.Request) {
 	if !app.requireBoundCatalogue(w) {
 		return
@@ -279,7 +314,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive unavailable", 503)
 		return
 	}
-	v := PodcastDetailView{CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, FirstRow: s.first, LastRow: s.last, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock}
+	v := PodcastDetailView{CSRF: csrfToken(r), Meta: s.presented, TotalEpisodes: s.total, DownloadedEpisodes: s.archived, SkippedEpisodes: s.skipped, Episodes: s.rows, Next: s.next, Previous: s.previous, OlderPage: r.PathValue("after") != "", Integrity: &s.integrity, CanDelete: s.deletionBlock == "", CatalogueVersion: app.Roots.catalogue.version, DeletionBlock: s.deletionBlock}
 	if app.scheduler != nil {
 		v.Acquisition = app.scheduler.mediaStatus(id)
 	}
