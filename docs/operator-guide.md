@@ -1,6 +1,13 @@
 # PodCairn operator guide
 
-[Quick start](../README.md)
+[Quick start](../README.md) · [Release notes](releases/README.md)
+
+**Development documentation.** This guide describes the unreleased canonical
+schema-21 baseline, not the published v1.0.0 release. For v1.0.0 use the
+[guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+The current development version is experimental; earlier archive formats are
+not admitted. Do not initialize over existing data or attempt an implicit
+conversion. Preserve both roots and their backups.
 
 **Autonomous podcast archiving.**
 
@@ -8,7 +15,11 @@
 
 Derived from [Podstash by Lucas Roesler](https://github.com/lucasroesler/podstash), distributed under the original MIT licence.
 
-A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store them on disk. Media remains in ordinary files; the private catalogue is an embedded SQLite database.
+An autonomous original-first podcast archive. Subscribe to RSS feeds, acquire
+original qualified episodes and associated material, and distribute eligible
+history through optional authenticated RSS. Media remains in ordinary files;
+the private catalogue is embedded SQLite. There is no playback, listening-state
+synchronization or external scheduler.
 
 ## Features
 
@@ -18,6 +29,9 @@ A simple podcast archiver. Subscribe to RSS feeds, download episodes, and store 
 - Skip patterns: regex filters to skip rebroadcasts or unwanted episodes
 - Server-rendered web UI for managing subscriptions
 - OPML export for portability
+- Private archive RSS, independent scoped consumer credentials and optional native management OIDC
+- Archive explorer, local labels, bulk actions, integrity inspection, activity and storage
+- Complete stopped backups and optional scheduled catalogue-only snapshots
 - Structured logging via `log/slog`
 
 ## Management appearance and feedback
@@ -515,7 +529,7 @@ context, recovery uses generic labels and permits only media whose independence
 from that missing context can be established. Incomplete historical evidence
 is not restored by obtaining a new URL. Files that cannot be safely qualified
 remain undistributed; existing archive paths and bytes are not changed.
-Legacy unknown-history flags remain recorded. Incomplete metadata history
+Unknown-history flags remain recorded. Incomplete metadata history
 selects generic output, not a subscription-wide work ban. Missing historical
 index or locator identity cannot be guessed from a replacement URL. A current
 accepted singleton that independently corroborates a known episode's original
@@ -621,19 +635,24 @@ hybrid pairs using Python and libwavpack. Previously archived bases lacking
 this acquisition evidence remain unconfirmed rather than being guessed paired.
 Corrections use the same immutable version, integrity, exact backup repair,
 restore and confirmed deletion lifecycle as other companions, including
-file-backed retention above 10 MiB. They are never exposed as RSS audio or
+file-backed original retention. They are never exposed as RSS audio or
 consumer asset URLs. Recover original pairs through authorized private
 backup/restore, not from consumer projections.
 
 Publisher-declared artwork, chapter JSON, inline Podlove Simple Chapters, chapter images, transcripts and notes
-are retained with immutable digest evidence. Small originals and inline material
-(up to 10 MiB per asset) use the private SQLite catalogue. Larger UTF-8, BOM-qualified or explicitly charset-declared UTF-16, ISO-8859-1 and Windows-1252
-transcripts, chapter JSON and bounded JPEG/PNG/still WebP originals use ordinary files in
-`.podcairn-private/owned-<podcast>/`, with identity, size and digest claims in
-SQLite. Acquisition is streamed with a 256 MiB transfer bound and a ten-minute
-request deadline; chapter JSON is parsed one bounded member at a time (10 MiB
-per member, 10,000 entries). The raster dimension/pixel and JPEG derivative
-limits are unchanged. Large qualified plain-text transcripts with these encodings can be delivered as a complete UTF-8 projection, with byte ranges and a representation-specific digest. The projection is staged privately in bounded memory/anonymous temporary storage, with no persistent second copy. The same disclosure policy checks the decoded stream, including sensitive values crossing a processing window. Large JSON transcripts in supported encodings and chapter documents are projected record by record into the same bounded staging mechanism. All qualified segment times, speakers, text and chapter titles/notes/descriptions are retained in the consumer representation, with local chapter-image links, qualified chapter locations and supported descriptive extensions; unknown fields remain in the exact private original. Explicit, unambiguous publisher caption relationships are emitted for the qualified current transcript version, not inferred from its MIME type. A malformed timeline or late unsafe member cannot produce a partial successful response. Qualified SRT and WebVTT subtitles retain complete cue lines in UTF-8, including their line endings, ordered timestamps, supported cue settings and balanced inert markup, including supported WebVTT voice/language/class annotations, internal cue timestamps and region definitions/references (64 KiB maximum line); malformed, active or unsupported syntax remains private. Plain transcript proof checks complete text tokens, decoded percent escapes and ordinary qualified links in bounded overlapping windows. Qualified HTML/XHTML transcripts receive a bounded visible-text projection, excluding active/hidden elements and all attributes (1 MiB maximum token, 1 million tokens, depth 64). The original markup, formatting and metadata remain in the exact private original. Unsupported or unsafe presentation syntax is not served. The transcript encoding evidence is the publisher declaration, a Unicode BOM, or an explicit compatible HTTP Content-Type charset. Only supported, normalized representation types are recorded; unrelated header parameters are discarded. The feed declaration and original bytes remain unchanged. A changed interpretation of identical bytes is a distinct immutable version; a conflicting charset or changed encoding on a 304 requires a fresh complete response, not reinterpretation of the stored original. Other unlabelled legacy encodings are not guessed. Other large formats remain unqualified rather than
+are retained with immutable digest evidence. Inline publisher notes and supported
+inline Podlove Simple Chapters use the private SQLite catalogue (up to 10 MiB
+per inline asset). Downloaded external originals, including small ones, use the
+same file-backed retention lifecycle in `.podcairn-private/owned-<podcast>/`, with
+opaque owned object names and identity, length and digest claims in SQLite.
+Supported transcript encodings include UTF-8, BOM-qualified or explicitly
+charset-declared UTF-16, ISO-8859-1 and Windows-1252. Retained external objects
+include supported transcripts, chapter JSON and bounded raster originals.
+Acquisition is streamed with a 256 MiB transfer bound and a ten-minute request
+deadline; small chapter documents use bounded parsing, larger ones are parsed
+one bounded member at a time (10 MiB per member, 10,000 entries). The 10 MiB
+small-document parsing threshold is not a storage-selection threshold. The
+raster dimension/pixel and JPEG derivative limits remain applicable. Large qualified plain-text transcripts with these encodings can be delivered as a complete UTF-8 projection, with byte ranges and a representation-specific digest. The projection is staged privately in bounded memory/anonymous temporary storage, with no persistent second copy. The same disclosure policy checks the decoded stream, including sensitive values crossing a processing window. Large JSON transcripts in supported encodings and chapter documents are projected record by record into the same bounded staging mechanism. All qualified segment times, speakers, text and chapter titles/notes/descriptions are retained in the consumer representation, with local chapter-image links, qualified chapter locations and supported descriptive extensions; unknown fields remain in the exact private original. Explicit, unambiguous publisher caption relationships are emitted for the qualified current transcript version, not inferred from its MIME type. A malformed timeline or late unsafe member cannot produce a partial successful response. Qualified SRT and WebVTT subtitles retain complete cue lines in UTF-8, including their line endings, ordered timestamps, supported cue settings and balanced inert markup, including supported WebVTT voice/language/class annotations, internal cue timestamps and region definitions/references (64 KiB maximum line); malformed, active or unsupported syntax remains private. Plain transcript proof checks complete text tokens, decoded percent escapes and ordinary qualified links in bounded overlapping windows. Qualified HTML/XHTML transcripts receive a bounded visible-text projection, excluding active/hidden elements and all attributes (1 MiB maximum token, 1 million tokens, depth 64). The original markup, formatting and metadata remain in the exact private original. Unsupported or unsafe presentation syntax is not served. The transcript encoding evidence is the publisher declaration, a Unicode BOM, or an explicit compatible HTTP Content-Type charset. Only supported, normalized representation types are recorded; unrelated header parameters are discarded. The feed declaration and original bytes remain unchanged. A changed interpretation of identical bytes is a distinct immutable version; a conflicting charset or changed encoding on a 304 requires a fresh complete response, not reinterpretation of the stored original. Other unlabelled legacy encodings are not guessed. Other large formats remain unqualified rather than
 silently dropping content. There are at most 256 explicit chapter/transcript
 declarations per episode. These per-input limits do not impose a lifetime
 companion identity quota. Duplicate chapter/transcript declarations are counted once. RSS selects current companion representations in bounded catalogue pages, not a fixed lifetime reference quota. Ineligible rows and obsolete single-valued notes, chapters and artwork do not inflate the selected presentation. Older qualified candidates remain available as fallback. Response assembly has its own time and storage budgets (see private RSS delivery below); exhaustion fails the whole feed rather than truncating it. Pending
@@ -709,8 +728,8 @@ not supported. Restore reconstructs the verified source schema using embedded
 DDL before any supported forward transition; no backup-supplied SQL runs.
 Future releases must retain each admitted source schema and its complete table
 inventory, verify a private pre-transition database copy, and validate the
-exact destination schema and preserved records before committing. The current
-release registers no predecessor migration or hypothetical future schema.
+exact destination schema and preserved records before committing. This development
+baseline registers no predecessor migration or hypothetical future schema.
 Keep this entire bundle private.
 `podcairn restore /backup` targets distinct empty config/media mounts and
 preflights the manifest, logical export, full SQLite integrity and reference
@@ -891,7 +910,9 @@ continues to use the configured management trust boundary.
 
 ## Docker
 
-Build from the selected source checkout. Use the supplied non-root UID,
+Build from the selected source checkout on the matching native Linux
+amd64 or arm64 target; the decoder build is native, not a cross-compiled or
+emulated build. Use the supplied non-root UID,
 read-only root filesystem, dropped capabilities and no-new-privileges.
 For explicitly mounted empty directories owned by the service UID:
 
@@ -1497,7 +1518,7 @@ After all owned files are removed, PodCairn removes the verified empty
 podcast directory (never recursively), synchronizes the media root, and
 releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
-Artwork from older catalogues without recorded digest evidence blocks deletion.
+Artwork without recorded digest evidence blocks deletion.
 
 Fresh archives use the canonical catalogue version 21. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
@@ -1577,15 +1598,16 @@ Global and individual disable deny new admissions while retaining grants for
 deliberate later re-enablement. Already admitted transfers may finish within
 their bounded transfer time; previously downloaded bytes cannot be recalled.
 
-Schema 18 retains verifier-only grants and private labels in both backup
-formats. On copied restore, global and per-archive distribution are disabled
+Canonical schema 21 retains verifier-only grants and private labels in both
+full backup restore modes. On copied restore, global and per-archive distribution are disabled
 and every restored grant requires explicit individual review. Re-enabling
 distribution alone does not reactivate restored credentials. A backup may
 predate a later revocation or rotation: revoke or rotate any grant whose
 current trust is uncertain; explicitly reactivate only a known trusted grant.
-No backup can establish changes that happened after it was taken. Copied
-restores from earlier schemas continue to discard their old grants. The
-schema upgrade itself preserves existing grants and distribution settings.
+No backup can establish changes that happened after it was taken. Earlier
+provisional schemas and bundles are not admitted by this baseline. A future
+supported in-place forward transition must preserve the current archive's
+identities, grants and distribution state; that is distinct from copied restore.
 The archive OPML export contains only credential-free local feed addresses;
 it is distinct from sensitive upstream-subscription OPML.
 
@@ -1715,3 +1737,7 @@ directory is refused. Use `BROWSER_BIN` to identify the authorized Chromium
 binary. Do not enable captures in public CI or use a production archive, real
 subscription locators, real credentials or shared storage. Captures are not
 uploaded by the test harness and are not a substitute for the browser checks.
+Public documentation screenshots must be separately selected synthetic captures,
+checked for exact source provenance, image integrity, visible sensitive content
+and embedded metadata. Never publish credential-bearing screens, raw capture
+archives, logs or real archive data.

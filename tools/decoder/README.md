@@ -120,7 +120,7 @@ Source artifacts request ten-day retention and actual expiry must outlive the
 seven-day binary artifacts. The combined candidate repeats the retention check.
 These are CI test artifacts, not durable release distribution.
 
-For released images, the matching `ffmpeg-amd64-source.tar.gz`,
+For decoder-bearing released images, the matching `ffmpeg-amd64-source.tar.gz`,
 `ffmpeg-arm64-source.tar.gz`, `native-runtime-source.tar`, source/advisory
 receipts and `native-source-binding.json` are versioned assets at
 https://github.com/Certain1989/PodCairn/releases. The exact build scripts and
