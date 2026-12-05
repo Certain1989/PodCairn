@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -66,12 +67,18 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 	}
 	cert, roots := trustedNetworkTLS(t)
 	var requests atomic.Int32
+	var redirectAssets atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		requests.Add(1)
 		v, ok := resources[req.Host+req.URL.Path]
 		if !ok || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" {
 			t.Error("unexpected synthetic publisher request")
 			w.WriteHeader(404)
+			return
+		}
+		mode := redirectAssets.Load()
+		if req.Host == "assets.example:8443" && (mode == 1 || mode == 2 && req.URL.Path == "/chapter.png") {
+			http.Redirect(w, req, "https://denied.example:8443/other?token=synthetic-denial", http.StatusFound)
 			return
 		}
 		w.Header().Set("Content-Type", v.typ)
@@ -106,26 +113,136 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 	}
 	p, e := loadTrustedNetworkPolicy(ctx, r.catalogue)
 	catMust(t, e)
-	catMust(t, changeTrustedNetworkRule(ctx, r.catalogue, p.revision(), "add", trustedNetworkRule{CIDR: "10.0.0.1", Ports: "8443", Enabled: true}))
+	catMust(t, changeTrustedNetworkRule(ctx, r.catalogue, p.revision(), "add", trustedNetworkRule{CIDR: "10.0.0.1", Ports: "443,8443", Enabled: true}))
 	p, e = loadTrustedNetworkPolicy(ctx, r.catalogue)
 	catMust(t, e)
-	client := clientFor(r.catalogue)
-	id, e := createCatalogueSubscription(ctx, r, client, source)
+	// The public directory transport uses the public-only checked dialer,
+	// even when the acquisition policy permits the same private DNS answer.
+	// Substitute only DNS and connection attempts; no live directory request.
+	if !p.allows("itunes.apple.com", "443", netip.MustParseAddr("10.0.0.1")) {
+		t.Fatal("directory negative control does not have acquisition authority")
+	}
+	directory := newDirectoryLookup(Config{DirectoryApple: "true"})
+	directory.client.Transport.(*http.Transport).DialContext = checkedDial(func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		if host != "itunes.apple.com." {
+			t.Error("unexpected directory resolver target")
+		}
+		return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
+	}, func(context.Context, string, string) (net.Conn, error) {
+		t.Error("directory dialed private address permitted only for acquisition")
+		return nil, errOutboundPolicy
+	})
+	report, e := directory.search(ctx, "Synthetic recording", "DE", "all")
 	catMust(t, e)
+	if len(report.Results) != 0 || !reflect.DeepEqual(report.Unavailable, []string{"Apple Podcasts"}) {
+		t.Fatal("directory private answer not refused")
+	}
+	// An authenticated OPML import queues ordinary subscription work. One
+	// allowed and one denied source must not introduce additional trust.
+	client := clientFor(r.catalogue)
+	app := &App{Roots: r, DataDir: media, Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
+	app.scheduler = newScheduler(ctx, app)
+	gate := testGate(t, app)
+	beforeImport := requests.Load()
+	const deniedSource = "https://denied.example:8443/feed?token=synthetic-import"
+	w := request(gate.middleware(app.routes()), importRequest(t, sessionFor(t, gate), source, deniedSource))
+	if w.Code != 202 || requests.Load() != beforeImport {
+		t.Fatal("unexpected OPML admission", w.Code)
+	}
+	for _, want := range []struct{ locator, state string }{{source, "complete"}, {deniedSource, "failed"}} {
+		job, ok := app.scheduler.pop()
+		if !ok || job.locator != want.locator {
+			t.Fatal("missing import job")
+		}
+		app.scheduler.runJob(job)
+		if app.scheduler.jobStatus(job.id) != want.state {
+			t.Fatal("wrong import outcome", want.state)
+		}
+	}
+	if requests.Load() != beforeImport+1 {
+		t.Fatal("OPML contacted unauthorized source")
+	}
+	saved, e := loadTrustedNetworkPolicy(ctx, r.catalogue)
+	catMust(t, e)
+	if saved.revision() != p.revision() {
+		t.Fatal("directory or import changed network authority")
+	}
+	ids, e := catalogueIDs(ctx, r.catalogue)
+	catMust(t, e)
+	if len(ids) != 1 {
+		t.Fatal("OPML retained wrong subscription count")
+	}
+	id := ids[0]
 	j, e := nextCatalogueJob(ctx, r.catalogue, id)
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+	// Even an intentionally global rule cannot authorize another address.
+	// Exercise denial at the redirect hop for each original companion role,
+	// and prove that only retry state, not retained objects, is published.
+	assertDenied := func(e error, before int32) {
+		t.Helper()
+		if !errors.Is(e, errOutboundPolicy) || e.Error() != errOutboundPolicy.Error() || requests.Load() != before+1 {
+			t.Fatal("companion redirect denial lost or disclosed context", e)
+		}
+		catalogueCount(t, r.catalogue, "companion_file_intents", 0)
+		catalogueCount(t, r.catalogue, "artwork_intents", 0)
+	}
+	advancePending := func(want int) {
+		t.Helper()
+		// Simulate expiry of the already recorded deadline, without waiting
+		// five minutes or bypassing the actual refusal/retry transaction.
+		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			var n int
+			if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM companion_assets WHERE podcast_id=? AND state='pending' AND retry_at>? AND storage_kind='none'`, id, time.Now().UnixMilli()).Scan(&n); e != nil {
+				return e
+			}
+			if n != want {
+				return fmt.Errorf("pending retry roles=%d, want %d", n, want)
+			}
+			_, e := tx.ExecContext(ctx, `UPDATE companion_assets SET retry_at=0 WHERE podcast_id=? AND state='pending'`, id)
+			return e
+		}))
+	}
+	redirectAssets.Store(1)
+	count := requests.Load()
+	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+	assertDenied(e, count)
+	for range 5 {
+		count = requests.Load()
+		_, e = acquireCompanion(ctx, r, client, id, newPassBudget(media))
+		assertDenied(e, count)
+	}
+	count = requests.Load()
+	done, e := acquireCompanion(ctx, r, client, id, newPassBudget(media))
+	catMust(t, e)
+	if !done || requests.Load() != count {
+		t.Fatal("denied companions retried before deadline")
+	}
+	advancePending(5)
+	redirectAssets.Store(2)
 	_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
 	catMust(t, e)
+	chapterDenied := false
 	for i := 0; ; i++ {
 		if i == 16 {
 			t.Fatal("companion queue did not converge")
 		}
+		count = requests.Load()
 		done, e := acquireCompanion(ctx, r, client, id, newPassBudget(media))
+		if errors.Is(e, errOutboundPolicy) && !chapterDenied {
+			assertDenied(e, count)
+			chapterDenied = true
+			advancePending(1)
+			redirectAssets.Store(0)
+			continue
+		}
 		catMust(t, e)
 		if done {
 			break
 		}
+	}
+	if !chapterDenied {
+		t.Fatal("chapter image denial was not exercised")
 	}
 	v, e := loadVerificationTarget(ctx, r.catalogue, id, j.id)
 	catMust(t, e)
@@ -327,6 +444,90 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 			checkRestore(t, dst, rr)
 		})
 	}
+	for _, logical := range []bool{false, true} {
+		t.Run(fmt.Sprintf("remap-logical=%t", logical), func(t *testing.T) {
+			dst := emptyRestoreTargets(t, remapConfig("", "", "private"))
+			catMust(t, restoreArchiveRemapMode(ctx, dst, backup, false, logical, true, nil))
+			rr, e := acquireArchiveRoots(ctx, dst.ConfigDir, dst.MediaDir, false)
+			catMust(t, e)
+			if rr.permissions.profile != "private" {
+				t.Fatal("restore did not remap profile")
+			}
+			st, e := os.Stat(filepath.Join(dst.MediaDir, v.folder, v.name))
+			catMust(t, e)
+			if st.Mode().Perm() != privateFileMode {
+				t.Fatal("remapped audio permissions changed unexpectedly")
+			}
+			checkRestore(t, dst, rr)
+		})
+		t.Run(fmt.Sprintf("interrupted-remap-logical=%t", logical), func(t *testing.T) {
+			dst := emptyRestoreTargets(t, remapConfig("", "", "private"))
+			stop := errors.New("synthetic interruption")
+			e := restoreArchiveRemapMode(ctx, dst, backup, false, logical, true, func(step string) error {
+				if step == "restore-validated" {
+					return stop
+				}
+				return nil
+			})
+			if !errors.Is(e, stop) {
+				t.Fatal("remap interruption not exercised", e)
+			}
+			if _, e = os.Stat(filepath.Join(dst.ConfigDir, restoreMarker)); e != nil {
+				t.Fatal("missing restore marker", e)
+			}
+			if opened, e := acquireArchiveRoots(ctx, dst.ConfigDir, dst.MediaDir, false); e == nil {
+				opened.Close()
+				t.Fatal("interrupted remap started acquisition")
+			}
+			if e = restoreArchiveRemapMode(ctx, dst, backup, false, logical, true, nil); e == nil {
+				t.Fatal("interrupted remap overwritten")
+			}
+			assertUpgradeBytes(t, filepath.Join(dst.MediaDir, v.folder, v.name), audio)
+			assertVisibleOwnedTree(t, dst.ConfigDir)
+			assertVisibleOwnedTree(t, dst.MediaDir)
+		})
+	}
+	t.Run("interrupted-catalogue-only", func(t *testing.T) {
+		dst := emptyRestoreTargets(t, cfg)
+		catMust(t, restoreArchiveMode(ctx, dst, backup, false, false))
+		rr, e := acquireArchiveRoots(ctx, dst.ConfigDir, dst.MediaDir, false)
+		catMust(t, e)
+		binding := rr.id
+		snapshotRemoveSyntheticDB(t, rr, dst)
+		// A foreign hidden file is evidence, not an owned path that recovery
+		// may ignore, adopt, or remove to make the snapshot fit.
+		foreign := filepath.Join(dst.MediaDir, ".foreign")
+		catMust(t, os.WriteFile(foreign, []byte("synthetic foreign evidence"), 0600))
+		if e = restoreCatalogueSnapshot(ctx, dst, snapshot, false, nil); !errors.Is(e, errSnapshotMediaMismatch) {
+			t.Fatal("foreign path admitted to catalogue-only recovery", e)
+		}
+		assertUpgradeBytes(t, foreign, []byte("synthetic foreign evidence"))
+		if _, e = os.Stat(filepath.Join(dst.ConfigDir, restoreMarker)); !errors.Is(e, os.ErrNotExist) {
+			t.Fatal("failed snapshot preflight wrote a marker", e)
+		}
+		catMust(t, os.Rename(foreign, filepath.Join(t.TempDir(), "foreign-evidence")))
+		stop := errors.New("synthetic interruption")
+		e = restoreCatalogueSnapshot(ctx, dst, snapshot, false, func(step string) error {
+			if step == "snapshot-restore-sealed" {
+				return stop
+			}
+			return nil
+		})
+		if !errors.Is(e, stop) {
+			t.Fatal("snapshot interruption not exercised", e)
+		}
+		assertUpgradeBytes(t, filepath.Join(dst.ConfigDir, restoreMarker), []byte(binding))
+		if opened, e := acquireArchiveRoots(ctx, dst.ConfigDir, dst.MediaDir, false); e == nil {
+			opened.Close()
+			t.Fatal("interrupted snapshot started acquisition")
+		}
+		if e = restoreCatalogueSnapshot(ctx, dst, snapshot, false, nil); e == nil {
+			t.Fatal("interrupted snapshot overwritten")
+		}
+		assertUpgradeBytes(t, filepath.Join(dst.MediaDir, v.folder, v.name), audio)
+		assertVisibleOwnedTree(t, dst.ConfigDir)
+		assertVisibleOwnedTree(t, dst.MediaDir)
+	})
 	t.Run("catalogue-only", func(t *testing.T) {
 		rr, e := acquireArchiveRoots(ctx, config, media, false)
 		catMust(t, e)

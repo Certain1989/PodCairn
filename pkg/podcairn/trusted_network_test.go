@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTrustedNetworkRuleCanonical(t *testing.T) {
@@ -158,6 +161,54 @@ func TestTrustedNetworkRuleBound(t *testing.T) {
 		t.Fatal("rule count cap bypassed")
 	}
 	catalogueCount(t, r.catalogue, "trusted_network_rules", maxTrustedNetworkRules)
+	// The maximum legal rule table is also the maximum work of a policy
+	// load. Record the real query plan and exercise the full resolver bound
+	// with one coherent read per answer set, not one read per address.
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, "EXPLAIN QUERY PLAN "+trustedNetworkRows)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if e = rows.Scan(&id, &parent, &unused, &detail); e != nil {
+				return e
+			}
+			t.Logf("bounded policy plan: %s", detail)
+		}
+		return rows.Err()
+	}))
+	var ips []netip.Addr
+	for i := 0; i < maxTrustedNetworkRules; i++ {
+		ips = append(ips, netip.AddrFrom4([4]byte{10, 0, 0, byte(i)}))
+	}
+	loads, dials := 0, 0
+	d := checkedPolicyDial(func(context.Context, string, string) ([]netip.Addr, error) {
+		return ips, nil
+	}, func(_ context.Context, _, address string) (net.Conn, error) {
+		dials++
+		peer := netip.MustParseAddrPort(address)
+		c, other := net.Pipe()
+		other.Close()
+		return fixturePeer{c, net.TCPAddrFromAddrPort(peer)}, nil
+	}, func(ctx context.Context) (trustedNetworkPolicy, error) {
+		loads++
+		return loadTrustedNetworkPolicy(ctx, r.catalogue)
+	})
+	const samples = 100
+	start := time.Now()
+	for range samples {
+		conn, e := d(ctx, "tcp", "media.example:443")
+		catMust(t, e)
+		conn.Close()
+	}
+	if loads != samples || dials != samples {
+		t.Fatal("policy load or checked dial not bounded per answer set", loads, dials)
+	}
+	// Informational only: qualification must not depend on host timing.
+	t.Logf("%d rules, %d answers: %d checked admissions in %s (mean %s)", maxTrustedNetworkRules, len(ips), samples, time.Since(start), time.Since(start)/samples)
 }
 
 func TestTrustedNetworkRestoreReview(t *testing.T) {
@@ -224,5 +275,43 @@ func TestTrustedNetworkRestoreReview(t *testing.T) {
 		defer rr.Close()
 		check(rr)
 		assertVisibleOwnedTree(t, cfg.ConfigDir)
+	})
+	t.Run("foreign-full-remap", func(t *testing.T) {
+		rr, e := acquireArchiveRoots(ctx, config, media, false)
+		catMust(t, e)
+		foreign := filepath.Join(media, ".foreign")
+		catMust(t, os.Mkdir(foreign, privateDirMode))
+		catMust(t, os.WriteFile(filepath.Join(foreign, ".original"), []byte("synthetic foreign"), privateFileMode))
+		catMust(t, inventoryRootClaims(ctx, rr))
+		catMust(t, rr.Close())
+		copy := privateTestDir(t, filepath.Join(t.TempDir(), "bundle"))
+		catMust(t, backupArchive(ctx, cfg, copy, false))
+		for _, logical := range []bool{false, true} {
+			target := emptyRestoreTargets(t, remapConfig("", "", "private"))
+			catMust(t, restoreArchiveRemapMode(ctx, target, copy, false, logical, true, nil))
+			restored, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+			catMust(t, e)
+			check(restored)
+			catMust(t, restored.catalogue.read(ctx, func(q *sql.Conn) error {
+				var reason string
+				if e := q.QueryRowContext(ctx, `SELECT reason FROM folder_claims WHERE exact_name='.foreign'`).Scan(&reason); e != nil {
+					return e
+				}
+				if reason != "unknown" {
+					return fmt.Errorf("foreign evidence reclassified: %s", reason)
+				}
+				return nil
+			}))
+			assertUpgradeBytes(t, filepath.Join(target.MediaDir, ".foreign", ".original"), []byte("synthetic foreign"))
+			st, e := os.Stat(filepath.Join(target.MediaDir, ".foreign", ".original"))
+			catMust(t, e)
+			if st.Mode().Perm() != privateFileMode {
+				t.Fatal("foreign evidence permissions broadened")
+			}
+			assertVisibleOwnedTree(t, target.ConfigDir)
+			assertVisibleOwnedTree(t, filepath.Join(target.MediaDir, archivePrivate))
+			catMust(t, restored.Close())
+		}
+		assertUpgradeBytes(t, filepath.Join(foreign, ".original"), []byte("synthetic foreign"))
 	})
 }

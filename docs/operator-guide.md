@@ -424,8 +424,11 @@ filtering. No proxy environment trust.
 Open **Tools & preferences → Network settings** to inspect saved rules and
 add, edit, disable or remove an exception. Choose an exact address and hostname
 where possible; the name is optional, the HTTPS port list defaults to 443, and
-new rules start disabled unless explicitly enabled. All subscriptions share
-the rules. A wider range or a rule with no hostname requires an additional
+new rules start disabled unless explicitly enabled. The catalogue permits up to
+64 rules, each with at most 16 ports. Resolution accepts at most 64 addresses
+per answer set. All subscriptions share the rules, including sources added
+through OPML; importing a subscription does not create network exceptions.
+A wider range or a rule with no hostname requires an additional
 acknowledgement because any publisher may induce requests to authorized
 services, including other virtual hosts on a shared proxy. Saving requires
 confirmation and checks the current saved revision; a concurrent change
@@ -435,14 +438,18 @@ routing work through the deployment resolver and OS routes, but are not
 independent authorization. A policy-denied request is distinct from other
 network or upstream failures; check the rule and normal resolver/routing/TLS
 configuration. The native scheduled or manual retry path recovers once the
-destination is allowed and reachable. No archive recreation is needed.
+destination is allowed and reachable, subject to recorded retry deadlines;
+changing settings does not bypass backoff. Feed, audio (including an alternate
+source or upstream repair), artwork and associated resource requests all use
+the checked acquisition policy. No archive recreation is needed.
 
-Ordinary restarts preserve the saved rules. Restored rules remain saved but
-are not effective for private acquisition until explicitly reviewed on the
-newly opened archive; the review hold cannot be cleared by an ordinary edit.
-This includes catalogue-only restoration because a copied catalogue cannot
-prove that its network environment or current operator authorization still
-matches. Review each enabled rule, disable or remove obsolete exceptions, and
+Ordinary restarts preserve the saved rules in SQLite. Physical and portable
+logical backups, including permission-remapped recovery, and catalogue-only
+snapshots preserve these rules. Restored rules are not effective for private
+acquisition until explicitly reviewed on the newly opened archive; the review
+hold cannot be cleared by an ordinary edit. This includes catalogue-only
+restoration because a copied catalogue cannot prove that its network
+environment or current operator authorization still matches. Review each enabled rule, disable or remove obsolete exceptions, and
 confirm the restored policy (including broader-trust acknowledgement where
 applicable). Public acquisition and qualified local RSS/media remain
 independent of this review. Network settings are private management data.
@@ -995,9 +1002,11 @@ state and return to separate qualified recovery copies. The command does not
 remap identities; use full archive restore for explicitly remapped deployment.
 
 A successful restore pauses subscriptions, disables distribution and restores
-consumer grants for explicit individual review, disables the backup schedule
-and resets stale backup attempt evidence. Review upstream credentials and
-subscription state, check retained media, and re-enable only the intended
+consumer grants for explicit individual review, requires review of any copied
+trusted network rules, disables the backup schedule and resets stale backup
+attempt evidence. Network policy review and consumer-grant review are separate.
+Review upstream credentials and subscription state, check retained media, and
+re-enable only the intended
 operations and qualified consumer access. A stale snapshot cannot establish
 metadata or credentials changed since it was captured. Never assume unavailable
 upstream history can be downloaded again.
