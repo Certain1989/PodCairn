@@ -75,12 +75,19 @@ func equivalentStandardEnclosures(ds []RSSEnclosure) (RSSEnclosure, bool, error)
 }
 
 func itemAdvisoryLength(item RSSItem) (int64, bool, error) {
-	if item.StandardEnclosuresJSON == "" {
+	raw := item.StandardEnclosuresJSON
+	if item.FallbackEnclosuresJSON != "" {
+		if raw != "" {
+			return 0, false, errXMLBounds
+		}
+		raw = item.FallbackEnclosuresJSON
+	}
+	if raw == "" {
 		n, ok := advisoryEnclosureLength(item.Enclosure.Length)
 		return n, ok, nil
 	}
 	var ds []RSSEnclosure
-	if len(item.StandardEnclosuresJSON) > maxPrivateObservation || json.Unmarshal([]byte(item.StandardEnclosuresJSON), &ds) != nil {
+	if len(raw) > maxPrivateObservation || json.Unmarshal([]byte(raw), &ds) != nil {
 		return 0, false, errXMLBounds
 	}
 	enc, ok, e := equivalentStandardEnclosures(ds)

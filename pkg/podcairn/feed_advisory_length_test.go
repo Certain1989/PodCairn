@@ -101,6 +101,11 @@ func TestMalformedAdvisoryLengthDoesNotStarveFeed(t *testing.T) {
 		assertUpgradeBytes(t, filepath.Join(media, v.folder, v.name), raw)
 	}
 	check(r, "not-a-size")
+	repair, _, e := loadUpstreamRepairJob(ctx, r.catalogue, id, j.id)
+	catMust(t, e)
+	if repair.ep.EnclosureLength != int64(len(raw)) {
+		t.Fatal("repair lost retained advisory witness")
+	}
 	catMust(t, r.Close())
 	r, e = acquireArchiveRoots(ctx, config, media, false)
 	catMust(t, e)

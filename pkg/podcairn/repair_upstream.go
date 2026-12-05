@@ -61,6 +61,19 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 			if e != nil || !validNewLocator(ep.EnclosureURL) || ep.EnclosureLength > maxEpisodeBytes || !corroborateCatalogue(m, ep, p.source) || locatorUnknown && !independentlyCorroborated(m, ep, p.source) {
 				return errRepairHeld
 			}
+			// An invalid advisory declaration cannot discard a retained
+			// positive size witness for the same accepted locator and scope.
+			// Do not transplant that witness onto a rotated resource.
+			_, validLength, e := itemAdvisoryLength(item)
+			if e != nil {
+				return errRepairHeld
+			}
+			if !validLength && m.length > 0 && m.currentLocator == ep.EnclosureURL && m.source.Valid && m.source.Int64 == p.source {
+				if m.length > maxEpisodeBytes {
+					return errRepairHeld
+				}
+				ep.EnclosureLength = m.length
+			}
 			if seen && chosen != item {
 				return errRepairHeld
 			}

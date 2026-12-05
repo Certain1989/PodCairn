@@ -487,6 +487,18 @@ separate. Previously qualified historical material is retained, not erased
 or replaced by contradictory current declarations. Explicitly scoped safe
 metadata hyperlinks can be resolved for projection without acquiring them.
 
+Item-scoped Media RSS content with an explicit audio medium or audio MIME
+can supply an enclosure when no standard enclosure was declared. Direct
+content and direct content within a media group are recognized; a unique
+exact checked resolved locator must agree with other audio declarations.
+The publisher's default-edition flag never selects a resource. Duplicate
+advisory sizes are reconciled without inventing a positive witness; a
+contradictory candidate set rejects the refresh and preserves prior history.
+The normal media transport, completeness, decoding and disclosure checks
+still apply. Group associations, original Media RSS attributes, descriptions
+and thumbnails remain private publisher evidence; they do not override the
+canonical notes or artwork roles. No general media or video crawler is used.
+
 Disk reserve is deployment-only: set `DISK_RESERVE_BYTES` to a decimal byte
 count of at least 2147483648 (2 GiB), and `DISK_RESERVE_PERCENT` to an integer
 from 0 to 99. Omitted values default independently to 2 GiB and 5. Empty,

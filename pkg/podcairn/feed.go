@@ -284,6 +284,7 @@ type RSSItem struct {
 	ITunesSummary            string         `xml:"-" json:",omitempty"`
 	Enclosure                RSSEnclosure   `xml:"enclosure"`
 	StandardEnclosuresJSON   string         `xml:"-" json:",omitempty"`
+	FallbackEnclosuresJSON   string         `xml:"-" json:",omitempty"`
 	GUID                     string         `xml:"guid"`
 	RawBlankGUID             string         `xml:"-" json:",omitempty"`
 	PubDate                  string         `xml:"pubDate"`
@@ -371,6 +372,7 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 		companions = append(companions, v)
 	}
 	var alternates, standard []RSSEnclosure
+	var mediaAudio mediaRSSAudio
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -574,6 +576,9 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				if e := preservePublisherScope(&el, scope); e != nil {
 					return e
 				}
+				if e := mediaAudio.observe(&el, scope); e != nil {
+					return e
+				}
 				metadata = append(metadata, el)
 				continue
 			}
@@ -601,7 +606,11 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				}
 				item.AlternateJSON = string(b)
 			}
-			if !seen && !item.AlternateOverflow {
+			if !seen && mediaAudio.seen {
+				if e := mediaAudio.selectFallback(item, alternates); e != nil {
+					return e
+				}
+			} else if !seen && !item.AlternateOverflow {
 				var candidate RSSEnclosure
 				ambiguous := false
 				for _, v := range alternates {
