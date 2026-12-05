@@ -785,7 +785,8 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 		return []byte(text), "text/plain; charset=utf-8", nil
 	case "chapters":
 		var doc podcastChapters
-		if a.mime == simpleChaptersMIME && strings.HasPrefix(a.locator, "inline:") {
+		inline := a.mime == simpleChaptersMIME && strings.HasPrefix(a.locator, "inline:")
+		if inline {
 			doc, e = parseSimpleChapterSource(a.body)
 		} else {
 			doc, e = parsePodcastChapters(a.body)
@@ -801,7 +802,7 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 				return nil, "", e
 			}
 		}
-		if formatted && a.mime == simpleChaptersMIME {
+		if formatted && inline {
 			inline, e := projectSimpleChapters(a.body, doc, &p)
 			if e != nil {
 				return nil, "", e
@@ -809,7 +810,7 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 			b, e := json.Marshal(inline)
 			return b, "application/json+chapters", e
 		}
-		if a.mime != simpleChaptersMIME {
+		if !inline {
 			b, e := chapterDocumentProjection(&p, doc, a.body)
 			return b, "application/json+chapters", e
 		}

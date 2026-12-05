@@ -147,18 +147,26 @@ func TestCatalogueRejectsEmptyRetainedInlineBody(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
-	insert := func(kind string, body []byte) error {
+	insert := func(id, kind, mime, locator string, body []byte) error {
 		return c.write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) VALUES(?,?,?,?,'inline:synthetic','text/plain','',0,0,'retained','inline',?,?)`, strings.Repeat("c", 64), testPodcastID, testEpisodeID, kind, body, catalogueDigest(body))
+			_, err := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) VALUES(?,?,?,?,?,?,'',0,0,'retained','inline',?,?)`, strings.Repeat(id, 64), testPodcastID, testEpisodeID, kind, locator, mime, body, catalogueDigest(body))
 			return err
 		})
 	}
-	if err := insert("artwork", []byte{}); err == nil {
-		t.Fatal("empty inline artwork admitted")
+	for _, bad := range []struct{ kind, mime, locator, body string }{
+		{"artwork", "image/png", "inline:synthetic", ""},
+		{"artwork", "image/png", "inline:synthetic", "not an inline role"},
+		{"transcript", "text/plain", "inline:synthetic", "External transcript"},
+		{"chapters", "application/json+chapters", "inline:synthetic", `{"chapters":[]}`},
+		{"chapters", simpleChaptersMIME, "https://example.invalid/chapters", `{"chapters":[]}`},
+		{"notes", "text/plain", "inline:synthetic", ""},
+		{"notes", "image/png", "inline:synthetic", "not a note"},
+	} {
+		if err := insert("c", bad.kind, bad.mime, bad.locator, []byte(bad.body)); err == nil {
+			t.Fatalf("unsupported inline role admitted: %s %s", bad.kind, bad.mime)
+		}
 	}
-	if err := insert("notes", []byte{}); err == nil {
-		t.Fatal("empty retained note admitted")
-	}
-	catMust(t, insert("notes", []byte("Synthetic note")))
+	catMust(t, insert("c", "notes", "text/plain", "inline:synthetic", []byte("Synthetic note")))
+	catMust(t, insert("d", "chapters", simpleChaptersMIME, "inline:synthetic-chapters", []byte(`{"chapters":[{"start":"00:00","title":"Synthetic chapter"}]}`)))
 	catMust(t, c.fullIntegrity(ctx))
 }

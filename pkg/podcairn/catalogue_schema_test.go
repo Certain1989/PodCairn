@@ -5,11 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "00547c5442a6ca2941edb7d8d29c8555bcbd4421028436eeff0529aad8460849"
+	const want = "3a446aded4b7529a320c0223eb20514c6c5c022f20205c7586d047b205552f9d"
 	ctx := context.Background()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -25,7 +26,7 @@ func TestCatalogueSchemaRegistry(t *testing.T) {
 		return nil
 	}))
 	catMust(t, r.catalogue.fullIntegrity(ctx))
-	for _, version := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, catalogueVersion + 1} {
+	for _, version := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, catalogueVersion + 1} {
 		if _, err := buildExpectedSchemaDigest(ctx, version); !errors.Is(err, errCatalogue) {
 			t.Fatalf("unsupported schema %d: %v", version, err)
 		}
@@ -84,7 +85,7 @@ func TestScopedArchiveRelationships(t *testing.T) {
 	seedCatalogue(t, r.catalogue)
 	labelFixtureArchives(t, r.catalogue, 3, 3)
 	other := fmt.Sprintf("%032x", 3)
-	const asset = `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,storage_kind) VALUES(?1,?2,?3,?4,'https://example.invalid/art','image/png','',?5,0,0,?6,?7,?8,CASE WHEN ?6='retained' THEN 'inline' ELSE 'none' END)`
+	const asset = `INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,storage_kind) VALUES(?1,?2,?3,?4,'https://example.invalid/art',CASE WHEN ?4='chapters' THEN 'application/json+chapters' ELSE 'image/png' END,'',?5,0,0,?6,?7,?8,CASE WHEN ?6='retained' THEN 'file' ELSE 'none' END)`
 	const declaration = `INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,current_id) VALUES(?1,'f'||substr(?1,2),?,?,?,'https://example.invalid/art','image/png','',?,0,0,?)`
 	id := func(n int) string { return fmt.Sprintf("%064x", n) }
 	hash := catalogueDigest([]byte("synthetic"))
@@ -95,8 +96,13 @@ func TestScopedArchiveRelationships(t *testing.T) {
 		}
 		defer tx.Rollback()
 		// Valid same-archive and show-level references remain admissible.
-		for _, args := range [][]any{{id(1), testPodcastID, testEpisodeID, "chapters", nil, "retained", []byte("synthetic"), hash}, {id(2), testPodcastID, nil, "artwork", nil, "retained", []byte("synthetic"), hash}, {id(3), other, nil, "artwork", nil, "pending", nil, nil}, {id(4), testPodcastID, testEpisodeID, "chapter-art", id(1), "pending", nil, nil}} {
+		for _, args := range [][]any{{id(1), testPodcastID, testEpisodeID, "chapters", nil, "retained", nil, hash}, {id(2), testPodcastID, nil, "artwork", nil, "retained", nil, hash}, {id(3), other, nil, "artwork", nil, "pending", nil, nil}, {id(4), testPodcastID, testEpisodeID, "chapter-art", id(1), "pending", nil, nil}} {
 			if _, e = tx.Exec(asset, args...); e != nil {
+				return e
+			}
+		}
+		for _, n := range []int{1, 2} {
+			if _, e = tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,9)`, id(n)); e != nil {
 				return e
 			}
 		}
@@ -108,8 +114,13 @@ func TestScopedArchiveRelationships(t *testing.T) {
 		if _, e = tx.Exec(declaration, id(13), testPodcastID, testEpisodeID, "chapter-art", id(1), nil); e != nil {
 			return e
 		}
-		for _, args := range [][]any{{id(14), testPodcastID, testEpisodeID, "chapters", nil, "retained", []byte("synthetic"), hash}, {id(15), testPodcastID, testEpisodeID, "chapter-art", id(14), "retained", []byte("synthetic"), hash}, {id(16), testPodcastID, testEpisodeID, "chapters", nil, "pending", nil, nil}} {
+		for _, args := range [][]any{{id(14), testPodcastID, testEpisodeID, "chapters", nil, "retained", nil, hash}, {id(15), testPodcastID, testEpisodeID, "chapter-art", id(14), "retained", nil, hash}, {id(16), testPodcastID, testEpisodeID, "chapters", nil, "pending", nil, nil}} {
 			if _, e = tx.Exec(asset, args...); e != nil {
+				return e
+			}
+		}
+		for _, n := range []int{14, 15} {
+			if _, e = tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,9)`, id(n)); e != nil {
 				return e
 			}
 		}
@@ -123,7 +134,14 @@ func TestScopedArchiveRelationships(t *testing.T) {
 		}
 		// A same-scope retained asset can only become current after an
 		// explicit association; the deferred FK permits atomic import.
-		if _, e = tx.Exec(asset, id(26), testPodcastID, nil, "artwork", nil, "retained", []byte("synthetic"), hash); e != nil {
+		if _, e = tx.Exec(asset, id(26), testPodcastID, nil, "artwork", nil, "retained", nil, hash); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,9)`, id(26)); e != nil {
+			return e
+		}
+		// Independently exercise the genuine inline representation boundary.
+		if _, e = tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) VALUES(?,?,'notes','inline:synthetic','text/plain','',0,0,'retained','inline',?,?)`, id(28), testPodcastID, []byte("synthetic"), hash); e != nil {
 			return e
 		}
 		foreignKeys := func(want int) {
@@ -160,8 +178,8 @@ func TestScopedArchiveRelationships(t *testing.T) {
 			{"zero file size", `UPDATE companion_files SET size=0 WHERE asset_id=?`, []any{id(27)}},
 			{"oversize file", `UPDATE companion_files SET size=268435457 WHERE asset_id=?`, []any{id(27)}},
 			{"file with empty BLOB sentinel", `UPDATE companion_assets SET body=x'' WHERE asset_id=?`, []any{id(27)}},
-			{"inline with absent bytes", `UPDATE companion_assets SET body=NULL WHERE asset_id=?`, []any{id(26)}},
-			{"file claim on inline asset", `INSERT INTO companion_files(asset_id,size) VALUES(?,10485761)`, []any{id(26)}},
+			{"inline with absent bytes", `UPDATE companion_assets SET body=NULL WHERE asset_id=?`, []any{id(28)}},
+			{"file claim on inline asset", `INSERT INTO companion_files(asset_id,size) VALUES(?,10485761)`, []any{id(28)}},
 			{"unretained storage kind", `UPDATE companion_assets SET storage_kind='inline' WHERE asset_id=?`, []any{id(4)}},
 			{"wrong retained membership scope", `INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,?,podcast_id,role_scope,mime,language FROM companion_declarations WHERE declaration_id=?`, []any{id(1), id(5)}},
 			{"pending membership", `INSERT INTO companion_version_links(declaration_id,asset_id,podcast_id,role_scope,mime,language) SELECT declaration_id,?,podcast_id,role_scope,mime,language FROM companion_declarations WHERE declaration_id=?`, []any{id(4), id(13)}},
@@ -186,8 +204,8 @@ func TestScopedArchiveRelationships(t *testing.T) {
 			{"reverse parent scope mutation", `UPDATE companion_assets SET episode_id=NULL WHERE asset_id=?`, []any{id(1)}},
 			{"reverse retained state mutation", `UPDATE companion_assets SET state='pending',body=NULL,sha256=NULL,storage_kind='none' WHERE asset_id=?`, []any{id(1)}},
 			{"reverse current scope mutation", `UPDATE companion_assets SET episode_id=? WHERE asset_id=?`, []any{testEpisodeID, id(2)}},
-			{"null retained digest", asset, []any{id(8), testPodcastID, testEpisodeID, "artwork", nil, "retained", []byte("synthetic"), nil}},
-			{"nonhex retained digest", asset, []any{id(9), testPodcastID, testEpisodeID, "artwork", nil, "retained", []byte("synthetic"), fmt.Sprintf("%064s", "g")}},
+			{"null retained digest", asset, []any{id(8), testPodcastID, testEpisodeID, "artwork", nil, "retained", nil, nil}},
+			{"nonhex retained digest", asset, []any{id(9), testPodcastID, testEpisodeID, "artwork", nil, "retained", nil, fmt.Sprintf("%064s", "g")}},
 			{"foreign current asset", declaration, []any{id(10), other, nil, "artwork", nil, id(2)}},
 			{"foreign declaration episode", declaration, []any{id(11), other, testEpisodeID, "artwork", nil, nil}},
 			{"foreign declaration parent", declaration, []any{id(12), other, nil, "chapter-art", id(1), nil}},
@@ -248,4 +266,34 @@ func TestOriginalOnlyMediaSQL(t *testing.T) {
 	if validQualifiedMedia("mp3", "verified", "example.mp3") || !validQualifiedMedia("mp3", "passthrough", "example.mp3") {
 		t.Fatal("runtime accepted an obsolete qualification")
 	}
+}
+
+// SQLite checks the generated child reference when the parent companion file
+// record is inserted. Keep the reverse foreign-key lookup indexed, including
+// when a complete logical restore inserts many assets before their files.
+func TestCompanionFileReferenceIndex(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, `EXPLAIN QUERY PLAN SELECT rowid FROM companion_assets WHERE file_asset_id=?`, strings.Repeat("a", 64))
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		found := false
+		for rows.Next() {
+			var id, parent, unused int
+			var plan string
+			if e = rows.Scan(&id, &parent, &unused, &plan); e != nil {
+				return e
+			}
+			if strings.Contains(plan, "SEARCH") && strings.Contains(plan, "companion_file_asset_ref") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("reverse file foreign key is not indexed")
+		}
+		return rows.Err()
+	}))
 }

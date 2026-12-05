@@ -169,7 +169,10 @@ func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
 				podcast, episode = otherPodcast, otherEpisode
 			}
 			body := []byte("Synthetic transcript")
-			if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) VALUES(?,?,?,'transcript',?,'text/plain','',0,0,'retained','inline',?,?)`, asset(i), podcast, episode, locator, body, catalogueDigest(body)); e != nil {
+			if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,sha256) VALUES(?,?,?,'transcript',?,'text/plain','',0,0,'retained','file',?)`, asset(i), podcast, episode, locator, catalogueDigest(body)); e != nil {
+				return e
+			}
+			if _, e := tx.Exec(`INSERT INTO companion_files(asset_id,size) VALUES(?,?)`, asset(i), len(body)); e != nil {
 				return e
 			}
 			if i <= 3 || i == 26 {
@@ -177,7 +180,7 @@ func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
 				if i == 1 || i == 26 {
 					observed, status, when = strings.Repeat("f", 64), "mismatch", checked
 				}
-				if _, e := tx.Exec(`INSERT INTO companion_verifications VALUES(?,?,?,?,?)`, asset(i), catalogueDigest(body), observed, status, when.UnixMilli()); e != nil {
+				if _, e := tx.Exec(`INSERT INTO companion_file_observations VALUES(?,?,?,?)`, asset(i), observed, status, when.UnixMilli()); e != nil {
 					return e
 				}
 			}
@@ -249,7 +252,7 @@ func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
 		}
 	}
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.Exec(`DELETE FROM companion_verifications WHERE asset_id=?`, asset(1))
+		_, e := tx.Exec(`DELETE FROM companion_file_observations WHERE asset_id=?`, asset(1))
 		return e
 	}))
 	resolved, e := readProblemDetail(ctx, app, slug, "companion-damaged", 0)

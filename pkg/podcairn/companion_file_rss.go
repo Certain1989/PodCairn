@@ -155,28 +155,41 @@ type companionFilePresentation struct {
 	podcast, id, episode, effective, typ string
 }
 
+// A bounded RSS selection page already captures the current qualified asset
+// evidence under podcast exclusion. Direct resource/background requests
+// still load the live catalogue before opening a file.
+type companionFileEvidence struct {
+	kind, representation, hash, episode, effective string
+	size                                           int64
+}
+
 func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast, id string, classified *PodcastMeta) (v companionFilePresentation, e error) {
-	var kind, typ string
-	var size int64
-	v.podcast, v.id = podcast, id
+	var evidence companionFileEvidence
+	var meta PodcastMeta
 	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
 		if classified != nil {
-			v.meta = *classified
+			meta = *classified
 		} else {
 			var e error
-			v.meta, e = catalogueMeta(ctx, q, podcast)
+			meta, e = catalogueMeta(ctx, q, podcast)
 			if e != nil {
 				return e
 			}
-			if e = classifyCatalogue(ctx, q, podcast, &v.meta); e != nil {
+			if e = classifyCatalogue(ctx, q, podcast, &meta); e != nil {
 				return e
 			}
 		}
-		return q.QueryRowContext(ctx, `SELECT a.kind,`+companionRepresentationSQL("a")+`,a.sha256,f.size,coalesce(a.episode_id,''),coalesce(a.effective,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&kind, &typ, &v.hash, &size, &v.episode, &v.effective)
+		return q.QueryRowContext(ctx, `SELECT a.kind,`+companionRepresentationSQL("a")+`,a.sha256,f.size,coalesce(a.episode_id,''),coalesce(a.effective,'') FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&evidence.kind, &evidence.representation, &evidence.hash, &evidence.size, &evidence.episode, &evidence.effective)
 	})
 	if e != nil {
 		return v, e
 	}
+	return openCompanionFileEvidence(ctx, r, podcast, id, meta, evidence)
+}
+
+func openCompanionFileEvidence(ctx context.Context, r *archiveRoots, podcast, id string, meta PodcastMeta, evidence companionFileEvidence) (v companionFilePresentation, e error) {
+	v = companionFilePresentation{podcast: podcast, id: id, meta: meta, hash: evidence.hash, episode: evidence.episode, effective: evidence.effective}
+	kind, typ, size := evidence.kind, evidence.representation, evidence.size
 	mt, _, e := mime.ParseMediaType(typ)
 	v.typ, v.representation = mt, typ
 	if kind != "artwork" && kind != "chapter-art" && kind != "chapters" && (kind != "transcript" || size > maxCompanionBytes && (e != nil || (mt != "text/plain" && mt != "application/json" && mt != "application/json+transcript" && !subtitleMIME(mt) && !htmlTranscriptMIME(mt)))) {

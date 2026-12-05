@@ -136,7 +136,10 @@ func TestArchiveExplorerLargeCatalogue(t *testing.T) {
 		// One retained declaration per episode, with one recorded retry.
 		// Exercise the indexed relationship as well as a large audio history.
 		body := []byte("Synthetic transcript")
-		if _, e = tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) SELECT 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'||episode_id,podcast_id,episode_id,'transcript','https://example.invalid/text','text/plain','',0,0,'retained','inline',?,? FROM episodes WHERE ordinal>=3`, body, catalogueDigest(body)); e != nil {
+		if _, e = tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,sha256) SELECT 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'||episode_id,podcast_id,episode_id,'transcript','https://example.invalid/text','text/plain','',0,0,'retained','file',? FROM episodes WHERE ordinal>=3`, catalogueDigest(body)); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO companion_files(asset_id,size) SELECT asset_id,? FROM companion_assets WHERE storage_kind='file'`, len(body)); e != nil {
 			return e
 		}
 		if _, e = tx.Exec(`INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,current_id,retry_at) SELECT 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'||episode_id,'cccccccccccccccccccccccccccccccc'||episode_id,podcast_id,episode_id,kind,locator,mime,language,0,0,asset_id,CASE WHEN episode_id=printf('%032x',3) THEN 1 ELSE 0 END FROM companion_assets`); e != nil {

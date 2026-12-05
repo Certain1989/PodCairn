@@ -1,4 +1,4 @@
--- Canonical fresh catalogue schema (v20).
+-- Canonical fresh catalogue schema (v21).
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
@@ -567,7 +567,7 @@ CREATE TABLE companion_assets (
  FOREIGN KEY(podcast_id,parent_id,parent_scope,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
  CHECK((kind='chapter-art')=(parent_id IS NOT NULL)),
  FOREIGN KEY(file_asset_id) REFERENCES companion_files(asset_id) DEFERRABLE INITIALLY DEFERRED,
- CHECK((state='retained' AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND ((storage_kind='inline' AND body IS NOT NULL AND length(body) BETWEEN 1 AND 10485760) OR (storage_kind='file' AND body IS NULL))) OR (state!='retained' AND storage_kind='none' AND body IS NULL AND sha256 IS NULL))
+ CHECK((state='retained' AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND ((storage_kind='inline' AND body IS NOT NULL AND length(body) BETWEEN 1 AND 10485760 AND substr(locator,1,7)='inline:' AND ((kind='notes' AND mime IN ('text/plain','text/html','application/vnd.podcairn.publisher-metadata+json')) OR (kind='chapters' AND mime='application/vnd.podlove.simple-chapters+json' AND episode_id IS NOT NULL))) OR (storage_kind='file' AND body IS NULL AND kind!='notes' AND substr(locator,1,7)!='inline:'))) OR (state!='retained' AND storage_kind='none' AND body IS NULL AND sha256 IS NULL))
 ) STRICT;
 
 CREATE TABLE companion_verifications (
@@ -811,7 +811,8 @@ CREATE TABLE companion_intent_mimes (
  ))
 ) STRICT;
 
-CREATE INDEX companion_role_order ON companion_assets(podcast_id,episode_id,kind,(CASE WHEN kind='chapters' AND mime='application/vnd.podlove.simple-chapters+json' THEN 'inline' WHEN kind='chapters' THEN 'external' WHEN kind='notes' AND substr(locator,1,25)='inline:notes:description:' THEN 'description' WHEN kind='notes' AND substr(locator,1,21)='inline:notes:summary:' THEN 'summary' WHEN kind='notes' AND substr(locator,1,21)='inline:notes:encoded:' THEN 'encoded' WHEN kind='notes' AND substr(locator,1,22)='inline:notes:metadata:' THEN 'metadata' ELSE 'legacy' END),state,generation DESC,(CASE WHEN mime='text/html' THEN 0 ELSE 1 END),asset_id) WHERE kind IN ('notes','chapters');
+CREATE INDEX companion_file_asset_ref ON companion_assets(file_asset_id);
+CREATE INDEX companion_role_order ON companion_assets(podcast_id,episode_id,kind,(CASE WHEN kind='chapters' AND storage_kind='inline' AND mime='application/vnd.podlove.simple-chapters+json' THEN 'inline' WHEN kind='chapters' THEN 'external' WHEN kind='notes' AND substr(locator,1,25)='inline:notes:description:' THEN 'description' WHEN kind='notes' AND substr(locator,1,21)='inline:notes:summary:' THEN 'summary' WHEN kind='notes' AND substr(locator,1,21)='inline:notes:encoded:' THEN 'encoded' WHEN kind='notes' AND substr(locator,1,22)='inline:notes:metadata:' THEN 'metadata' ELSE 'legacy' END),state,generation DESC,(CASE WHEN mime='text/html' THEN 0 ELSE 1 END),asset_id) WHERE kind IN ('notes','chapters');
 
 CREATE TABLE companion_caption_declarations (
  declaration_id TEXT PRIMARY KEY REFERENCES companion_declarations(declaration_id) ON DELETE CASCADE
@@ -850,7 +851,7 @@ CREATE TRIGGER admin_label_limit BEFORE INSERT ON admin_labels WHEN (SELECT coun
 
 CREATE TRIGGER admin_label_assignment_limit BEFORE INSERT ON admin_label_assignments WHEN (SELECT count(*) FROM admin_label_assignments WHERE podcast_id=NEW.podcast_id)>=32 BEGIN SELECT RAISE(ABORT,'assignment limit'); END;
 
-PRAGMA user_version=20;
+PRAGMA user_version=21;
 
 -- Existence probes for operational status never enumerate a complete archive.
 CREATE INDEX podcast_operational_active ON podcasts(podcast_id) WHERE paused=0 AND retired=0;

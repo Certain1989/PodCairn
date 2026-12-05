@@ -17,14 +17,13 @@ type companionRSSRef struct {
 	preferred, damaged, file       bool
 	caption                        bool
 	transcriptRoot                 string
-	inlineBody                     []byte
+	evidence                       companionFileEvidence
 }
 
 // Historical working-set size, retained as an evidence-cache sizing unit and
 // regression-test threshold. It is not a limit on the delivered history.
 const maxRSSCompanionRefs = 50000
 const rssCompanionPageSize = 4096
-const rssCompanionInlineBytes = 1024
 
 func companionIntegritySQL(alias string) string {
 
@@ -48,7 +47,7 @@ func preferredCompanionSQL(alias string) string {
 // Legacy rows have no source-role evidence; keep the prior description view only
 // when no explicitly identified note role has been acquired.
 func companionRoleSQL(alias string) string {
-	return `CASE WHEN ` + alias + `.kind='chapters' AND ` + alias + `.mime='application/vnd.podlove.simple-chapters+json' THEN 'inline' WHEN ` + alias + `.kind='chapters' THEN 'external' WHEN ` + alias + `.kind='notes' AND substr(` + alias + `.locator,1,25)='inline:notes:description:' THEN 'description' WHEN ` + alias + `.kind='notes' AND substr(` + alias + `.locator,1,21)='inline:notes:summary:' THEN 'summary' WHEN ` + alias + `.kind='notes' AND substr(` + alias + `.locator,1,21)='inline:notes:encoded:' THEN 'encoded' WHEN ` + alias + `.kind='notes' AND substr(` + alias + `.locator,1,22)='inline:notes:metadata:' THEN 'metadata' ELSE 'legacy' END`
+	return `CASE WHEN ` + alias + `.kind='chapters' AND ` + alias + `.storage_kind='inline' AND ` + alias + `.mime='application/vnd.podlove.simple-chapters+json' THEN 'inline' WHEN ` + alias + `.kind='chapters' THEN 'external' WHEN ` + alias + `.kind='notes' AND substr(` + alias + `.locator,1,25)='inline:notes:description:' THEN 'description' WHEN ` + alias + `.kind='notes' AND substr(` + alias + `.locator,1,21)='inline:notes:summary:' THEN 'summary' WHEN ` + alias + `.kind='notes' AND substr(` + alias + `.locator,1,21)='inline:notes:encoded:' THEN 'encoded' WHEN ` + alias + `.kind='notes' AND substr(` + alias + `.locator,1,22)='inline:notes:metadata:' THEN 'metadata' ELSE 'legacy' END`
 }
 
 // A retained version can be shared by multiple declarations. Assert captions
@@ -154,7 +153,7 @@ func visitCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string, ep
 ), selected AS (
  SELECT e.episode,e.ordinal,a.asset_id FROM singles e JOIN companion_assets a ON a.asset_id=e.id WHERE ` + position + `
  UNION ALL SELECT e.episode,e.ordinal,a.asset_id FROM eligible e CROSS JOIN ` + assetSource + ` ON a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind='transcript' AND a.state='retained' AND ` + transcripts + ` WHERE ` + position + `
-) SELECT coalesce(s.episode,'') AS episode,s.ordinal,a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,NOT (` + companionIntegritySQL("a") + `),` + companionFileFlag("a") + `,CASE WHEN a.kind='transcript' AND ` + companionRepresentationSQL("a") + `='text/plain' AND length(a.body) BETWEEN 1 AND ` + strconv.Itoa(rssCompanionInlineBytes) + ` THEN a.body END,` + captionDeclarationSQL("a") + ` FROM selected s JOIN companion_assets a ON a.asset_id=s.asset_id` + selectedFilter + ` ORDER BY s.ordinal,episode,a.generation DESC,priority,a.asset_id LIMIT ` + strconv.Itoa(rssCompanionPageSize)
+) SELECT coalesce(s.episode,'') AS episode,s.ordinal,a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,NOT (` + companionIntegritySQL("a") + `),` + companionFileFlag("a") + `,coalesce(f.size,0),` + companionRepresentationSQL("a") + `,coalesce(a.effective,''),` + captionDeclarationSQL("a") + ` FROM selected s JOIN companion_assets a ON a.asset_id=s.asset_id LEFT JOIN companion_files f ON f.asset_id=a.asset_id` + selectedFilter + ` ORDER BY s.ordinal,episode,a.generation DESC,priority,a.asset_id LIMIT ` + strconv.Itoa(rssCompanionPageSize)
 	for {
 		if e := ctx.Err(); e != nil {
 			return e
@@ -170,9 +169,10 @@ func visitCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string, ep
 			for rows.Next() {
 				var row companionRSSRow
 				v := &row.ref
-				if e = rows.Scan(&row.episode, &row.ordinal, &v.id, &v.kind, &v.language, &v.hash, &v.role, &v.generation, &v.priority, &v.preferred, &v.damaged, &v.file, &v.inlineBody, &v.caption); e != nil {
+				if e = rows.Scan(&row.episode, &row.ordinal, &v.id, &v.kind, &v.language, &v.hash, &v.role, &v.generation, &v.priority, &v.preferred, &v.damaged, &v.file, &v.evidence.size, &v.evidence.representation, &v.evidence.effective, &v.caption); e != nil {
 					return e
 				}
+				v.evidence.kind, v.evidence.hash, v.evidence.episode = v.kind, v.hash, row.episode
 				if v.kind == "transcript" {
 					v.transcriptRoot = v.id
 				}
@@ -282,20 +282,17 @@ const rssCompanionProofLimit = 2 * maxRSSCompanionRefs
 func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, a companionRSSRef, meta *PodcastMeta, contextKey string) (companionProof, error) {
 	if !a.file {
 		// The recorded digest is a baseline, not evidence that the current
-		// BLOB still matches it. Small plain transcripts already carry their
-		// bytes in the selected page. Read other bodies individually, bounded
-		// by the existing per-original storage limit, before reusing a proof.
-		body := a.inlineBody
-		if len(body) == 0 {
-			e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
-				return q.QueryRowContext(ctx, `SELECT CASE WHEN length(a.body) BETWEEN 1 AND ? THEN a.body END FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.sha256=? AND a.state='retained' AND `+companionIntegritySQL("a"), maxCompanionBytes, a.id, podcast, a.hash).Scan(&body)
-			})
-			if errors.Is(e, sql.ErrNoRows) {
-				return companionProof{}, nil
-			}
-			if e != nil {
-				return companionProof{}, e
-			}
+		// BLOB still matches it. Read the bounded inline note/chapter body
+		// before reusing a proof.
+		var body []byte
+		e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT CASE WHEN length(a.body) BETWEEN 1 AND ? THEN a.body END FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.sha256=? AND a.state='retained' AND a.storage_kind='inline' AND `+companionIntegritySQL("a"), maxCompanionBytes, a.id, podcast, a.hash).Scan(&body)
+		})
+		if errors.Is(e, sql.ErrNoRows) {
+			return companionProof{}, nil
+		}
+		if e != nil {
+			return companionProof{}, e
 		}
 		if len(body) == 0 || catalogueDigest(body) != a.hash {
 			return companionProof{}, nil
@@ -321,23 +318,28 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	// Cached/background proof work never receives a credential-bearing base.
 	base = d.origin + "/archive/" + podcast
 	physicalKey := ""
+	var current companionFilePresentation
 	if a.file {
-		v, e := openCompanionFilePresentation(ctx, d.roots, podcast, a.id, meta)
+		var e error
+		// Feed assembly holds this podcast's exclusion for the entire
+		// selection and projection. The selected page contains live evidence;
+		// other callers and historical fallbacks still query by asset ID.
+		if a.evidence.size > 0 {
+			current, e = openCompanionFileEvidence(ctx, d.roots, podcast, a.id, *meta, a.evidence)
+		} else {
+			current, e = openCompanionFilePresentation(ctx, d.roots, podcast, a.id, meta)
+		}
 		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) {
 			return companionProof{}, nil
 		}
 		if e != nil {
 			return companionProof{}, e
 		}
-		physicalKey = v.key
-		v.f.close()
+		physicalKey = current.key
+		defer current.f.close()
 	}
 	key := companionProofKey{a.id, a.hash, contextKey + "\x00" + physicalKey}
-	if len(a.inlineBody) != 0 && !a.file {
-		// Exact plain text has no per-asset transformation or child links.
-		// Share its proof only after comparing the actual bytes above.
-		key.id = "plain-transcript"
-	}
+
 	zero := companionProof{key: key}
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
@@ -365,13 +367,21 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 	c.busy[key] = true
 	d.mu.Unlock()
-	qualify := func(work context.Context) (companionProof, error) {
+	qualify := func(work context.Context, foreground bool) (companionProof, error) {
 		p := zero
 		if a.file {
-			v, e := openCompanionFilePresentation(work, d.roots, podcast, a.id, meta)
+			v := current
+			var e error
+			if !foreground {
+				// The request may have released its podcast lock. Reopen
+				// against current catalogue and physical evidence.
+				v, e = openCompanionFilePresentation(work, d.roots, podcast, a.id, meta)
+				if e == nil {
+					defer v.f.close()
+				}
+			}
 			if e == nil {
-				defer v.f.close()
-				if v.key != physicalKey {
+				if v.key != physicalKey || v.hash != a.hash || v.representation != current.representation || v.episode != current.episode || v.effective != current.effective {
 					return p, errRSSProofIncomplete
 				}
 				_, p.mime, e = d.qualifyCompanionFile(work, v, nil, base)
@@ -388,12 +398,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			p.allowed = true
 			return p, nil
 		}
-		if len(a.inlineBody) != 0 && !a.file {
-			body, e := smallTranscript(work, a.inlineBody, "text/plain", true)
-			p.allowed = e == nil && (&passthroughMetadata{ctx: work, meta: meta}).notesBounded(string(body), int(maxCompanionBytes))
-			p.mime = "text/plain; charset=utf-8"
-			return p, work.Err()
-		}
+
 		b, m, e := companionContentMode(work, d.roots, podcast, a.id, base, (a.kind == "notes" && a.role != "legacy") || (a.kind == "chapters" && a.role == "inline"), meta)
 		if work.Err() != nil {
 			return p, work.Err()
@@ -430,7 +435,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		c.noteBytes += len(p.excerpt)
 		return p, nil
 	}
-	p, e := qualify(ctx)
+	p, e := qualify(ctx, true)
 	if !errors.Is(e, context.DeadlineExceeded) {
 		return finish(p, e)
 	}
@@ -461,7 +466,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		defer func() { d.mu.Lock(); c.workers--; d.mu.Unlock() }()
 		work, cancel := context.WithTimeout(d.ctx, 2*time.Minute)
 		defer cancel()
-		p, e := qualify(work)
+		p, e := qualify(work, false)
 		_, _ = finish(p, e)
 	}()
 	return zero, errRSSProofIncomplete
