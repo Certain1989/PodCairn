@@ -23,14 +23,18 @@ task check
 
 ### Build and Run
 
-For synthetic development, use the [fresh-archive Docker instructions](README.md#quick-start)
-with two empty service-owned directories. Default private roots both require
-0700; the current `task docker:init` helper creates a new media directory at
-0750 and is not suitable as-is for a fresh private-profile archive. Use the
-manual documented setup instead. Never change permissions of existing archive
-state to work around a refusal. Initialization refuses occupied roots. Headless
-operation opens no web listener; use the [operator guide](docs/operator-guide.md)
-for protected management.
+For synthetic development, run `task docker:init` once as a non-root host user
+from a clean checkout on qualified local storage. The helper creates missing
+`./temp/config` and `./temp/media` directories with mode 0700 for the default
+private profile and initializes them headlessly using the host user's numeric
+UID/GID. Existing directories are not chmodded or chowned; both roots must
+already satisfy the application's ownership, permissions and empty-root checks.
+If initialization refuses an existing root, preserve its contents and diagnose
+the refusal rather than automatically changing its permissions. Run
+`task docker:run` against the successfully initialized roots. Alternatively,
+follow the [fresh-archive Docker instructions](README.md#quick-start) for manual
+provisioning. Headless operation opens no web listener; use the
+[operator guide](docs/operator-guide.md) for protected management.
 
 
 ## Build & Development Commands
@@ -45,6 +49,7 @@ task lint           # go vet + gofmt check
 task fmt            # Format code
 task build          # Build binary
 task docker:build   # Build Docker image
+task docker:init    # Provision missing private roots and initialize once
 task docker:run     # Run pre-provisioned compatible development mounts
 task clean          # Remove the binary; retain archive data
 ```
