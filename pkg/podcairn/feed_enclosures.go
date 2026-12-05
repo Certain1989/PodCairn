@@ -11,7 +11,7 @@ const maxStandardEnclosureDeclarations = 64
 // encoding/xml's default attribute matcher accepts any namespace when no
 // namespace was specified in the tag. Core RSS acquisition attributes must
 // instead be unqualified and unique; extensions are never authority.
-func decodeStandardEnclosure(d *xml.Decoder, start xml.StartElement) (RSSEnclosure, error) {
+func decodeStandardEnclosure(start xml.StartElement) (RSSEnclosure, error) {
 	var v RSSEnclosure
 	seen := make(map[xml.Name]bool, len(start.Attr))
 	for _, a := range start.Attr {
@@ -31,7 +31,7 @@ func decodeStandardEnclosure(d *xml.Decoder, start xml.StartElement) (RSSEnclosu
 			v.Type = a.Value
 		}
 	}
-	return v, d.Skip()
+	return v, nil
 }
 
 // Only exact, checked absolute locators can be identified as one resource

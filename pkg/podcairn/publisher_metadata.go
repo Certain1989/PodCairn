@@ -16,24 +16,31 @@ const maxPublisherMetadata = 1 << 20
 const dublinCoreNS = "http://purl.org/dc/elements/1.1/"
 
 type publisherElement struct {
-	Name  xml.Name
-	Attr  []xml.Attr      `json:",omitempty"`
-	Parts []publisherPart `json:",omitempty"`
+	Name             xml.Name
+	Attr             []xml.Attr      `json:",omitempty"`
+	Parts            []publisherPart `json:",omitempty"`
+	ReferenceBase    string          `json:",omitempty"`
+	BaseDeclarations []string        `json:",omitempty"`
 }
 type publisherPart struct {
 	Text    string            `json:",omitempty"`
 	Element *publisherElement `json:",omitempty"`
 }
 
+func publisherAttributes(attrs []xml.Attr) []xml.Attr {
+	var out []xml.Attr
+	for _, a := range attrs {
+		if a.Name.Space != "xmlns" && a.Name != (xml.Name{Local: "xmlns"}) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 func readPublisherElement(d *xml.Decoder, start xml.StartElement, depth int) (publisherElement, error) {
-	el := publisherElement{Name: start.Name}
+	el := publisherElement{Name: start.Name, Attr: publisherAttributes(start.Attr)}
 	if depth > 64 {
 		return el, errXMLBounds
-	}
-	for _, a := range start.Attr {
-		if a.Name.Space != "xmlns" && !(a.Name.Space == "" && a.Name.Local == "xmlns") {
-			el.Attr = append(el.Attr, a)
-		}
 	}
 	for {
 		tok, e := d.Token()

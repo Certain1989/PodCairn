@@ -48,6 +48,12 @@ func companionURL(base, raw string) string {
 	if e != nil {
 		return ""
 	}
+	if u.IsAbs() {
+		if validateLocator(u) != nil {
+			return ""
+		}
+		return raw
+	}
 	b, e := url.Parse(base)
 	if e != nil {
 		return ""
@@ -69,11 +75,13 @@ func chapterLink(base, raw string) *url.URL {
 	if e != nil {
 		return nil
 	}
-	b, e := url.Parse(base)
-	if e != nil {
-		return nil
+	if !u.IsAbs() {
+		b, e := url.Parse(base)
+		if e != nil {
+			return nil
+		}
+		u = b.ResolveReference(u)
 	}
-	u = b.ResolveReference(u)
 	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Opaque != "" {
 		return nil
 	}

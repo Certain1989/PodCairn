@@ -23,15 +23,17 @@ type simpleChapterSource struct {
 }
 
 type simpleChapterDeclaration struct {
-	Start string `xml:"start,attr"`
-	Title string `xml:"title,attr"`
-	Href  string `xml:"href,attr"`
-	Image string `xml:"image,attr"`
+	Start            string   `xml:"start,attr"`
+	Title            string   `xml:"title,attr"`
+	Href             string   `xml:"href,attr"`
+	Image            string   `xml:"image,attr"`
+	ReferenceBase    string   `json:",omitempty"`
+	BaseDeclarations []string `json:",omitempty"`
 }
 
 // Keep original inline XML and extension attributes, but do not let an
 // extension attribute masquerade as the unqualified chapter declaration.
-func decodeSimpleChapterSource(d *xml.Decoder, start xml.StartElement) (simpleChapterSource, error) {
+func decodeSimpleChapterSource(d *xml.Decoder, start xml.StartElement, base feedBase) (simpleChapterSource, error) {
 	var raw struct {
 		Attributes []xml.Attr `xml:",any,attr"`
 		InnerXML   string     `xml:",innerxml"`
@@ -51,12 +53,24 @@ func decodeSimpleChapterSource(d *xml.Decoder, start xml.StartElement) (simpleCh
 		}
 	}
 	for _, c := range raw.Chapters {
-		out.Chapters = append(out.Chapters, simpleChapterDeclaration{
-			Start: unqualifiedAttribute(c.Attributes, "start"),
-			Title: unqualifiedAttribute(c.Attributes, "title"),
-			Href:  unqualifiedAttribute(c.Attributes, "href"),
-			Image: unqualifiedAttribute(c.Attributes, "image"),
-		})
+		child := base.child(c.Attributes)
+		href, image := unqualifiedAttribute(c.Attributes, "href"), unqualifiedAttribute(c.Attributes, "image")
+		loc, e := child.acquisition(image)
+		if e != nil {
+			return out, e
+		}
+		decl := simpleChapterDeclaration{Start: unqualifiedAttribute(c.Attributes, "start"), Title: unqualifiedAttribute(c.Attributes, "title"), Href: child.link(href), Image: loc}
+		if href != decl.Href || image != loc || len(child.declared) > 0 {
+			if e := child.chargeEvidence(); e != nil {
+				return out, e
+			}
+			if e := child.charge(len(decl.Href)); e != nil {
+				return out, e
+			}
+			decl.ReferenceBase = child.value()
+			decl.BaseDeclarations = child.declared
+		}
+		out.Chapters = append(out.Chapters, decl)
 	}
 	return out, nil
 }

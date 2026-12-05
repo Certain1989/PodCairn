@@ -30,6 +30,7 @@ func validateXML(data []byte, root string, countElement string, maxCount int) er
 func validateXMLWithReferences(data []byte, root string, countElement string, maxCount int, refs *feedReferenceEvidence) error {
 	d := xml.NewDecoder(bytes.NewReader(data))
 	var namespaces feedNamespaceStack
+	var scopes [maxXMLDepth]feedBase
 	var textSizes [maxXMLDepth]int
 	var names [maxXMLDepth]xml.Name
 	var texts [maxXMLDepth]strings.Builder
@@ -104,7 +105,12 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 				}
 			}
 			if refs != nil {
-				refs.element(v)
+				parent := refs.documentBase
+				if depth > 1 {
+					parent = scopes[depth-2]
+				}
+				scopes[depth-1] = parent.child(v.Attr)
+				refs.element(v, scopes[depth-1])
 			}
 		case xml.EndElement:
 			depth--
@@ -112,7 +118,7 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 				return errXMLBounds
 			}
 			if refs != nil {
-				refs.text(names[depth], texts[depth].String())
+				refs.text(names[depth], texts[depth].String(), scopes[depth])
 				texts[depth].Reset()
 			}
 		case xml.CharData:
@@ -141,7 +147,7 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 			if refs != nil {
 				refs.links(string(v.Inst))
 				if v.Target == "xml-stylesheet" {
-					refs.markupLinks("<instruction " + string(v.Inst) + "/>")
+					refs.markupLinks("<instruction "+string(v.Inst)+"/>", refs.documentBase)
 				}
 			}
 		case xml.Comment:

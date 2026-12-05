@@ -26,9 +26,12 @@ const (
 )
 
 type feedReferenceEvidence struct {
-	refs       map[string]feedReferenceKind
-	bytes      int
-	incomplete bool
+	documentBase    feedBase
+	scopedWork      int
+	scopedExhausted bool
+	refs            map[string]feedReferenceKind
+	bytes           int
+	incomplete      bool
 }
 
 func (r *feedReferenceEvidence) add(raw string, kind feedReferenceKind) {
@@ -68,17 +71,40 @@ func (r *feedReferenceEvidence) links(text string) {
 	}
 }
 
-func (r *feedReferenceEvidence) element(start xml.StartElement) {
+func (r *feedReferenceEvidence) scopedReference(base feedBase, raw string, kind feedReferenceKind) {
+	r.add(raw, kind)
+	if raw == "" {
+		return
+	}
+	if base.invalid {
+		r.incomplete = true
+		return
+	}
+	if base.url != nil && !r.scopedExhausted {
+		n := len(base.value()) + len(raw)
+		if n > maxFeedContextBytes-r.scopedWork {
+			r.scopedExhausted = true
+			r.incomplete = true
+			return
+		}
+		r.scopedWork += n
+		r.protect(base.value(), raw, kind)
+	}
+}
+
+func (r *feedReferenceEvidence) element(start xml.StartElement, base feedBase) {
 	for _, a := range start.Attr {
 		if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
 			continue
 		}
 		kind := feedLink
 		if a.Name.Space == "http://www.w3.org/XML/1998/namespace" && a.Name.Local == "base" {
-			// Until scoped base resolution is established, a relative link
-			// cannot establish complete disclosure context.
-			r.incomplete = true
 			r.add(a.Value, feedLocator)
+			if base.invalid {
+				r.incomplete = true
+			} else {
+				r.add(base.value(), feedLocator)
+			}
 			continue
 		}
 		switch strings.ToLower(a.Name.Local) {
@@ -91,37 +117,38 @@ func (r *feedReferenceEvidence) element(start xml.StartElement) {
 					kind = feedLocator
 				}
 			}
-			r.add(a.Value, kind)
+			r.scopedReference(base, a.Value, kind)
 		}
 		r.links(a.Value)
 	}
 }
 
-func (r *feedReferenceEvidence) text(name xml.Name, text string) {
+func (r *feedReferenceEvidence) text(name xml.Name, text string, base feedBase) {
 	switch name.Local {
 	case "guid":
 		if name.Space == "" {
 			r.add(text, feedGUID)
 		}
 	case "url":
-		r.add(text, feedLocator)
+		r.scopedReference(base, text, feedLocator)
 	case "link", "uri":
-		r.add(text, feedLink)
+		r.scopedReference(base, text, feedLink)
 	}
 	r.links(text)
 	// The same bounded inert HTML token model used for note projection
 	// recognizes relative links in CDATA/escaped publisher markup too.
 	if strings.Contains(text, "<") && strings.Contains(text, ">") {
-		r.markupLinks(text)
+		r.markupLinks(text, base)
 	}
 }
 
-func (r *feedReferenceEvidence) markupLinks(text string) {
+func (r *feedReferenceEvidence) markupLinks(text string, base feedBase) {
 	d := xml.NewDecoder(strings.NewReader("<note>" + text + "</note>"))
 	d.Strict = false
 	d.AutoClose = xml.HTMLAutoClose
 	d.Entity = xml.HTMLEntity
 	depth := 0
+	var scopes [maxXMLDepth]feedBase
 	for n := 0; n <= 65536; n++ {
 		tok, e := d.Token()
 		if e == io.EOF && depth == 0 {
@@ -137,9 +164,18 @@ func (r *feedReferenceEvidence) markupLinks(text string) {
 				r.incomplete = true
 				return
 			}
-			r.element(t)
+			parent := base
+			if depth > 1 {
+				parent = scopes[depth-2]
+			}
+			scopes[depth-1] = parent.child(t.Attr)
+			r.element(t, scopes[depth-1])
 		case xml.EndElement:
 			depth--
+			if depth < 0 {
+				r.incomplete = true
+				return
+			}
 		case xml.CharData:
 			r.links(string(t))
 		}

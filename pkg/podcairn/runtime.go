@@ -66,17 +66,9 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 	if e != nil {
 		return nil, "", FeedValidators{}, e
 	}
-	feed, e := parseFeedEncoded(raw, resp.Header)
+	feed, e := parseFeedScoped(raw, resp.Header, effective)
 	if e != nil {
 		return nil, "", FeedValidators{}, e
-	}
-	for i := range feed.Channel.Items {
-		item := &feed.Channel.Items[i]
-		if item.Enclosure.URL != "" && !validNewLocator(item.Enclosure.URL) {
-			if loc := companionURL(effective, item.Enclosure.URL); loc != "" {
-				item.Enclosure.URL = loc
-			}
-		}
 	}
 	return feed, effective, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil
 }

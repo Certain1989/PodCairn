@@ -451,6 +451,19 @@ entity is fetched or expanded. The raw transfer and decoded document are
 each bounded at 10 MiB. A malformed refresh preserves the prior accepted
 snapshot and archive.
 
+Relative RSS acquisition references are resolved under the final response URI
+and the inherited XML-namespace `xml:base` declarations. This applies to
+standard and alternate enclosures, show and episode artwork, chapter and
+transcript documents, and inline chapter images. The base itself is never
+fetched. Absolute locator spelling, including signed path and query escapes,
+is preserved. Lexical declarations and base context remain private evidence;
+only the resolved acquisition locator reaches the checked transport. An
+unresolved or policy-ineligible relative acquisition reference rejects the
+snapshot rather than falling back to another origin. Equivalent enclosure
+URLs can share a resource only after this resolution; distinct candidates
+remain ambiguous. Relative publisher-note links are retained as private
+context, not automatically fetched or emitted as archive-relative links.
+
 Disk reserve is deployment-only: set `DISK_RESERVE_BYTES` to a decimal byte
 count of at least 2147483648 (2 GiB), and `DISK_RESERVE_PERCENT` to an integer
 from 0 to 99. Omitted values default independently to 2 GiB and 5. Empty,
