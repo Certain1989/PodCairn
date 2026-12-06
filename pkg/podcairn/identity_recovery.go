@@ -24,7 +24,7 @@ func clearMatchedObservation(ctx context.Context, tx feedMutationQuery, podcast 
 // but cannot change its accepted metadata or locator.
 func clearMatchedObservationState(ctx context.Context, tx feedMutationQuery, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip, acceptMetadata bool) error {
 	var blocked bool
-	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE episode_id=? AND (kind!='repair' OR episodes.phase!='archived')) FROM episodes WHERE episode_id=?`, m.id, m.id).Scan(&blocked); e != nil {
+	if e := scanFeedRow(ctx, tx, `SELECT EXISTS(SELECT 1 FROM intents WHERE episode_id=? AND (kind!='repair' OR episodes.phase!='archived')) FROM episodes WHERE episode_id=?`, []any{m.id, m.id}, &blocked); e != nil {
 		return e
 	}
 	if blocked {

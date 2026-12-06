@@ -64,7 +64,7 @@ class Bundle(unittest.TestCase):
         self.assertEqual(len(shards), 27)
         for i, (name, timeout) in enumerate(race.ISOLATED):
             self.assertEqual(shards[i], [("app", name)])
-            self.assertEqual(timeout, "15m" if i == 0 else "8m")
+            self.assertEqual(timeout, ("15m", "8m", "12m")[i])
         self.assertEqual(sorted(t for shard in shards for t in shard), sorted(names))
         self.assertTrue(all(shards))
         with self.assertRaises(ValueError):

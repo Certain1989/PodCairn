@@ -16,12 +16,13 @@ from collections import defaultdict
 # Keep the existing 24 general shards and isolate the three expensive full
 # catalogue workloads. The 10k reconciliation test took 615s under race,
 # including all ten quiet refreshes, the cap refusal and reopen verification.
-# Only that exact test receives additional test-process time; application
-# deadlines, assertions and complete inventory accounting are unchanged.
+# The 5k test reached its second authenticated delivery at the 8m limit,
+# with ten quiet refreshes and reopen checks still due. Give those exact
+# workloads measured headroom; general shard and application limits remain.
 ISOLATED = (
     ("TestPublisherReconciliationScale10000", "15m"),
     ("TestMixedScopedCatalogueScale", "8m"),
-    ("TestPublisherReconciliationScale5000", "8m"),
+    ("TestPublisherReconciliationScale5000", "12m"),
 )
 SHARD_COUNT = 24 + len(ISOLATED)
 

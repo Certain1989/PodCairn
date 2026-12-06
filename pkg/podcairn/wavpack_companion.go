@@ -15,7 +15,7 @@ func isWavPackCorrection(typ string) bool { return typ == wavPackCorrectionMIME 
 // A typed correction source is supporting material, not another audio
 // edition. Require an unambiguous publisher-declared WavPack base in the
 // same accepted item. Do not construct a URL by changing a file suffix.
-func recordWavPackCorrections(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base string, item RSSItem) error {
+func recordWavPackCorrections(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast, episode string, source, generation int64, base string, item RSSItem) error {
 	if item.AlternateJSON == "" {
 		return nil
 	}

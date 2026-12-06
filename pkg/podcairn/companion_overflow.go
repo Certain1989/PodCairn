@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -40,7 +39,7 @@ func companionOverflowKey(value, base string) (string, string, error) {
 	}
 }
 
-func reconcileCompanionOverflow(ctx context.Context, tx *sql.Tx, podcast, episode string, source int64, base string, retained []companionDeclaration, omitted []string, corroborated bool) error {
+func reconcileCompanionOverflow(ctx context.Context, tx feedMutationQuery, podcast, episode string, source int64, base string, retained []companionDeclaration, omitted []string, corroborated bool) error {
 	if len(omitted) > maxCompanionOverflowEvidence {
 		return errXMLBounds
 	}
@@ -48,8 +47,12 @@ func reconcileCompanionOverflow(ctx context.Context, tx *sql.Tx, podcast, episod
 	// recordEpisodeCompanions is reached only for a matched singleton; delay
 	// clearing witnesses while its identity is still disputed.
 	var mayResolve bool
-	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_overflow WHERE podcast_id=?1 AND episode_id=?2 AND source_generation=?3) AND (?4 OR NOT EXISTS(SELECT 1 FROM observations WHERE podcast_id=?1 AND episode_id=?2 AND kind='conflict'))`, podcast, episode, source, corroborated).Scan(&mayResolve); e != nil {
-		return e
+	// Only retained declarations can remove a witness. With none, no
+	// history query is needed; omitted declarations are still retained below.
+	if len(retained) != 0 {
+		if e := scanFeedRow(ctx, tx, `SELECT EXISTS(SELECT 1 FROM companion_overflow WHERE podcast_id=?1 AND episode_id=?2 AND source_generation=?3) AND (?4 OR NOT EXISTS(SELECT 1 FROM observations WHERE podcast_id=?1 AND episode_id=?2 AND kind='conflict'))`, []any{podcast, episode, source, corroborated}, &mayResolve); e != nil {
+			return e
+		}
 	}
 	if mayResolve {
 		for _, d := range retained {

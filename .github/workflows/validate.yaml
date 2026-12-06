@@ -307,9 +307,9 @@ jobs:
     needs: [race-compile, qualification]
     if: needs.race-compile.result == 'success' && needs.qualification.result == 'success'
     runs-on: ubuntu-24.04
-    # Shard zero is the measured 10k reconciliation workload, isolated by
-    # race-shard.py with a 15m test-process budget; all others retain 12m.
-    timeout-minutes: ${{ matrix.shard == 0 && 20 || 12 }}
+    # Dedicated 10k and 5k reconciliation tests have measured 15m/12m
+    # test-process budgets plus artifact/setup headroom. Other jobs stay 12m.
+    timeout-minutes: ${{ matrix.shard == 0 && 20 || matrix.shard == 2 && 16 || 12 }}
     strategy:
       fail-fast: false
       matrix:

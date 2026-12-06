@@ -14,7 +14,7 @@ import (
 // refresh retains the old version and its independent retry delay.
 const companionRefreshInterval = 24 * time.Hour
 
-func recordExternalDeclaration(ctx context.Context, tx *sql.Tx, key string, a companionAsset, hint string, migration ...bool) error {
+func recordExternalDeclaration(ctx context.Context, tx feedMutationQuery, key string, a companionAsset, hint string, migration ...bool) error {
 	preserve := len(migration) > 0 && migration[0]
 	var deferMigration bool
 	if preserve && a.kind != "wavpack-correction" {
@@ -59,7 +59,7 @@ func recordExternalDeclaration(ctx context.Context, tx *sql.Tx, key string, a co
 	return nil
 }
 
-func refreshChildDeclarations(ctx context.Context, tx *sql.Tx, parent string, source, generation int64) error {
+func refreshChildDeclarations(ctx context.Context, tx feedMutationQuery, parent string, source, generation int64) error {
 	// An old chapter document is not new-source authority. Only fetching the
 	// actual document again may authorize its child locators in a new source.
 	if _, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET generation=? WHERE parent_id=? AND source_generation=?`, generation, parent, source); e != nil {

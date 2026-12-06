@@ -333,7 +333,7 @@ func deferredEvidenceAgrees(ctx context.Context, q *sql.Stmt, podcast string, en
 
 // Store only distinct evidence, not a poll journal. The cap is an atomic
 // admission refusal, not truncation or permission to forget an older hold.
-func retainPublisherDeferral(ctx context.Context, tx *sql.Tx, podcast string, source, generation int64, entry reconciliationEntry) error {
+func retainPublisherDeferral(ctx context.Context, tx feedMutationQuery, podcast string, source, generation int64, entry reconciliationEntry) error {
 	ep := entry.observation.ep
 	if _, err := tx.ExecContext(ctx, `INSERT INTO publisher_deferrals VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, podcast, entry.kind, entry.value, source, generation, entry.reason); err != nil {
 		return err
@@ -349,7 +349,7 @@ func retainPublisherDeferral(ctx context.Context, tx *sql.Tx, podcast string, so
 	digest := catalogueDigest(witness)
 	var count int
 	var exists bool
-	if err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(max(digest=?),0) FROM publisher_deferral_witnesses WHERE podcast_id=? AND kind=? AND value=?`, digest, podcast, entry.kind, entry.value).Scan(&count, &exists); err != nil {
+	if err = scanFeedRow(ctx, tx, `SELECT count(*),coalesce(max(digest=?),0) FROM publisher_deferral_witnesses WHERE podcast_id=? AND kind=? AND value=?`, []any{digest, podcast, entry.kind, entry.value}, &count, &exists); err != nil {
 		return err
 	}
 	if exists {

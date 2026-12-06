@@ -102,6 +102,7 @@ class Admission(unittest.TestCase):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
         indices = list(range(race.SHARD_COUNT))
         self.assertIn("shard: ${{ fromJSON(needs.race-compile.outputs.matrix) }}", workflow)
+        self.assertIn("timeout-minutes: ${{ matrix.shard == 0 && 20 || matrix.shard == 2 && 16 || 12 }}", workflow)
         self.assertIn('tools/race-shard.py --build-bundle', workflow)
         self.assertIn('tools/race-shard.py "$SHARD" --bundle', workflow)
         self.assertIn("race-compile", p.JOBS)

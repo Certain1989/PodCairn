@@ -431,7 +431,7 @@ type feedMutations struct {
 	statements map[string]*sql.Stmt
 }
 
-func (b *feedMutations) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+func (b *feedMutations) statement(ctx context.Context, query string) (*sql.Stmt, error) {
 	stmt := b.statements[query]
 	if stmt == nil {
 		var err error
@@ -441,7 +441,28 @@ func (b *feedMutations) ExecContext(ctx context.Context, query string, args ...a
 		}
 		b.statements[query] = stmt
 	}
+	return stmt, nil
+}
+
+func (b *feedMutations) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	stmt, err := b.statement(ctx, query)
+	if err != nil {
+		return nil, err
+	}
 	return stmt.ExecContext(ctx, args...)
+}
+
+// Repeated singleton reads share the same transaction-owned statements as
+// feed writes. Other checked query owners use the ordinary direct read.
+func scanFeedRow(ctx context.Context, q catalogueQuery, query string, args []any, dest ...any) error {
+	if batch, ok := q.(*feedMutations); ok {
+		stmt, err := batch.statement(ctx, query)
+		if err != nil {
+			return err
+		}
+		return stmt.QueryRowContext(ctx, args...).Scan(dest...)
+	}
+	return q.QueryRowContext(ctx, query, args...).Scan(dest...)
 }
 
 func (b *feedMutations) close() {
@@ -622,7 +643,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 					}
 					entry.kind, entry.value = reconciliationKey(variant.ep)
 					entry.observation = variant
-					if e = retainPublisherDeferral(ctx, tx, podcast, p.source, p.generation+1, entry); e != nil {
+					if e = retainPublisherDeferral(ctx, writes, podcast, p.source, p.generation+1, entry); e != nil {
 						return e
 					}
 				}
@@ -666,7 +687,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 						return e
 					}
 				}
-				if e = recordEpisodeCompanions(ctx, tx, companions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
+				if e = recordEpisodeCompanions(ctx, writes, companions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
 					return e
 				}
 
@@ -835,7 +856,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			}
 			companions.corroborated = true
 			companions.preserveHistorical = false
-			if e = recordEpisodeCompanions(ctx, tx, companions, podcast, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
+			if e = recordEpisodeCompanions(ctx, writes, companions, podcast, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 				return e
 			}
 
@@ -879,7 +900,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		}
 
 		companions.preserveHistorical = plan.bulk || confirmation != nil && (confirmation.original != scope.requested || confirmation.mappings)
-		if e = recordShowCompanions(ctx, tx, companions, podcast, p.source, p.generation+1, scope.effective, feed.Channel); e != nil {
+		if e = recordShowCompanions(ctx, writes, companions, podcast, p.source, p.generation+1, scope.effective, feed.Channel); e != nil {
 			return e
 		}
 		if e = retainPrivateLocators(ctx, tx, podcast, companions.locators); e != nil {
