@@ -26,6 +26,11 @@ func (t feedRedirectTransport) RoundTrip(req *http.Request) (*http.Response, err
 	default:
 		return resp, nil
 	}
+	if resp.StatusCode == http.StatusMovedPermanently || resp.StatusCode == http.StatusPermanentRedirect {
+		t.refs.redirectPermanent = true
+	} else {
+		t.refs.redirectTemporary = true
+	}
 	var hop feedReferenceEvidence
 	for _, raw := range resp.Header.Values("Location") {
 		hop.protect(req.URL.String(), raw, feedLocator)

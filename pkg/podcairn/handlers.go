@@ -17,20 +17,21 @@ import (
 )
 
 type App struct {
-	rss            *rssDelivery
-	Roots          *archiveRoots
-	DataDir        string
-	Client         HTTPClient
-	Tmpl           map[string]*template.Template
-	Heartbeat      *PollHeartbeat
-	scheduler      *archiveScheduler
-	backup         *snapshotScheduler
-	directory      *directoryLookup
-	coverSlots     chan struct{}
-	pageBusy       atomic.Bool
-	filterPreviews filterPreviewStore
-	activity       acquisitionActivity
-	bulk           bulkSessions
+	rss             *rssDelivery
+	Roots           *archiveRoots
+	DataDir         string
+	Client          HTTPClient
+	Tmpl            map[string]*template.Template
+	Heartbeat       *PollHeartbeat
+	scheduler       *archiveScheduler
+	backup          *snapshotScheduler
+	directory       *directoryLookup
+	coverSlots      chan struct{}
+	pageBusy        atomic.Bool
+	filterPreviews  filterPreviewStore
+	reconciliations reconciliationStore
+	activity        acquisitionActivity
+	bulk            bulkSessions
 }
 type PodcastView struct {
 	Meta                              PodcastMeta
@@ -55,6 +56,8 @@ type EpisodeView struct {
 	RepairState     string `json:",omitempty"`
 }
 type PodcastDetailView struct {
+	RelocationMessage                                  string
+	RelocationTarget                                   bool
 	CSRF                                               string
 	Meta                                               PodcastMeta
 	TotalEpisodes, DownloadedEpisodes, SkippedEpisodes int
@@ -462,15 +465,7 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if field(r, "mode") == "rotate" {
-		app.editExpected(w, r, func(m *PodcastMeta) (bool, error) {
-			if m.FeedURL == locator {
-				return false, nil
-			}
-			if !rotateSource(m, locator) {
-				return false, errSettings
-			}
-			return true, nil
-		})
+		app.previewReconciliation(w, r, locator)
 		return
 	}
 	if field(r, "mode") != "new" {

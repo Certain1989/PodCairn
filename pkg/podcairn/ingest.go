@@ -122,7 +122,7 @@ type nativeLocatorEvidence struct {
 // single connection. Export snapshots use a smaller page and release admission
 // between chunks, but classify exactly the same evidence as other consumers.
 func nativeEvidencePage(ctx context.Context, q catalogueQuery, podcast, after string, compact bool, limit int) ([]nativeLocatorEvidence, error) {
-	rows, e := q.QueryContext(ctx, `SELECT l.value, EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=l.podcast_id AND e.guid=l.value) OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=l.podcast_id AND o.identity_guid=l.value) FROM private_locators l WHERE l.podcast_id=? AND l.value>? ORDER BY l.value LIMIT ?`, podcast, after, limit)
+	rows, e := q.QueryContext(ctx, `SELECT l.value, EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=l.podcast_id AND e.guid=l.value) OR EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=l.podcast_id AND o.identity_guid=l.value) OR EXISTS(SELECT 1 FROM publisher_identity_links i WHERE i.podcast_id=l.podcast_id AND i.kind='guid' AND i.value=l.value) OR EXISTS(SELECT 1 FROM publisher_deferrals d WHERE d.podcast_id=l.podcast_id AND d.kind='guid' AND d.value=l.value) FROM private_locators l WHERE l.podcast_id=? AND l.value>? ORDER BY l.value LIMIT ?`, podcast, after, limit)
 	if e != nil {
 		return nil, e
 	}

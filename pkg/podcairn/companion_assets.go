@@ -526,7 +526,7 @@ func projectChapter(ctx context.Context, r *archiveRoots, p *passthroughMetadata
 // never authorize fetching the companion. Historical same-source declarations
 // remain useful when an episode disappears from the current snapshot.
 func companionEpisodeEligibilitySQL() string {
-	return `(a.episode_id IS NULL OR (e.ordinal IS NOT NULL AND e.phase IN ('pending','held','archived') AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND (e.phase='archived' OR (e.locator_source_generation=p.source_generation AND ` + locatorEligibilitySQL("e", "p") + `))))`
+	return `(a.episode_id IS NULL OR (e.ordinal IS NOT NULL AND e.phase IN ('pending','held','archived') AND ` + publisherWorkEligibilitySQL("e") + ` AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND (e.phase='archived' OR (e.locator_source_generation=p.source_generation AND ` + locatorEligibilitySQL("e", "p") + `))))`
 }
 
 // A held episode can still be selected, but a user filter must not become

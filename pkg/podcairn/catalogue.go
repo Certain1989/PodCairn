@@ -25,15 +25,15 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 24
+const catalogueVersion = 25
 
-//go:embed catalogue_v24.sql
+//go:embed catalogue_v25.sql
 var catalogueBaseline string
 
 // Keep each admitted source schema frozen when a later schema is registered.
 func catalogueSchemaSQL(version int) string {
 	switch version {
-	case 24:
+	case 25:
 		return catalogueBaseline
 	default:
 		return ""
@@ -551,6 +551,9 @@ type catalogueQuery interface {
 func catalogueInvariantQueries() []catalogueInvariant {
 	checks := []catalogueInvariant{
 		acquisitionRuleInvariant(),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM publisher_relocation_hints h JOIN podcasts p ON p.podcast_id=h.podcast_id WHERE /*affected*/ (h.source_generation>p.source_generation OR h.generation>p.generation))`, "h.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM publisher_identity_links l JOIN podcasts p ON p.podcast_id=l.podcast_id WHERE /*affected*/ (l.source_generation>p.source_generation OR l.generation>p.generation))`, "l.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM publisher_deferrals d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE /*affected*/ (d.source_generation>p.source_generation OR d.generation>p.generation OR NOT EXISTS(SELECT 1 FROM publisher_deferral_witnesses w WHERE w.podcast_id=d.podcast_id AND w.kind=d.kind AND w.value=d.value)))`, "d.podcast_id"),
 		{query: trustedNetworkRows, networkRules: true},
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts WHERE /*affected*/ (retired NOT IN (0,1) OR (retired=1 AND paused!=1)))`, "podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE /*affected*/ ((p.accepted_generation IS NOT NULL AND p.observed_item_count!=(SELECT count(*) FROM accepted_items a WHERE a.podcast_id=p.podcast_id)) OR (p.accepted_generation IS NULL AND EXISTS(SELECT 1 FROM accepted_items a WHERE a.podcast_id=p.podcast_id))))`, "p.podcast_id"),

@@ -1,4 +1,4 @@
--- Canonical fresh catalogue schema (v24).
+-- Canonical fresh catalogue schema (v25).
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
@@ -61,6 +61,15 @@ CREATE TABLE podcasts (
     held_reason TEXT,
     CHECK((accepted_source_generation IS NULL AND accepted_generation IS NULL AND snapshot_sha256 IS NULL AND validator_requested IS NULL AND validator_effective IS NULL AND validator_representation IS NULL AND validator_auth_generation IS NULL AND etag IS NULL AND last_modified IS NULL) OR
           (accepted_source_generation IS NOT NULL AND accepted_generation IS NOT NULL AND accepted_source_generation=source_generation AND accepted_generation BETWEEN 0 AND generation AND snapshot_sha256 IS NOT NULL AND validator_requested IS NOT NULL AND validator_effective IS NOT NULL AND validator_representation IS NOT NULL AND validator_auth_generation IS NOT NULL AND validator_auth_generation>=0))
+) STRICT;
+
+CREATE TABLE publisher_relocation_hints (
+    podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+    source_generation INTEGER NOT NULL CHECK(source_generation>=0),
+    generation INTEGER NOT NULL CHECK(generation>=source_generation),
+    status TEXT NOT NULL CHECK(status IN ('publisher','permanent','consistent','temporary','mixed','invalid','conflicting')),
+    target TEXT CHECK(length(CAST(target AS BLOB)) BETWEEN 1 AND 8192),
+    CHECK((target IS NOT NULL)=(status IN ('publisher','permanent','consistent')))
 ) STRICT;
 
 CREATE TABLE acquisition_rules (
@@ -217,6 +226,96 @@ BEGIN SELECT RAISE(ABORT,'preserve archived ownership'); END;
 
 CREATE TRIGGER preserve_locator_history BEFORE UPDATE ON episodes WHEN NEW.locator_history_unknown<OLD.locator_history_unknown
 BEGIN SELECT RAISE(ABORT,'sticky locator history'); END;
+
+-- First publisher evidence belongs to episodes. Additional publisher identities
+-- are explicit, immutable confirmations, never aliases to other aliases.
+CREATE TABLE publisher_identity_links (
+    podcast_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('guid','locator')),
+    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 8192),
+    source_generation INTEGER NOT NULL CHECK(source_generation>=0),
+    generation INTEGER NOT NULL CHECK(generation>=source_generation),
+    snapshot_sha256 TEXT NOT NULL CHECK(length(snapshot_sha256)=64 AND snapshot_sha256 NOT GLOB '*[^0-9a-f]*'),
+    locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+    evidence TEXT NOT NULL CHECK(evidence IN ('exact-locator','migration-metadata')),
+    item_sha256 TEXT NOT NULL CHECK(length(item_sha256)=64 AND item_sha256 NOT GLOB '*[^0-9a-f]*'),
+    advisory_length INTEGER CHECK(advisory_length>0),
+    confirmed_at INTEGER NOT NULL CHECK(confirmed_at BETWEEN 1 AND 253402300799999),
+    PRIMARY KEY(podcast_id,kind,value),
+    FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
+    CHECK(kind!='locator' OR value=locator)
+) STRICT;
+CREATE INDEX publisher_identity_episode ON publisher_identity_links(podcast_id,episode_id,locator);
+CREATE INDEX publisher_identity_locator ON publisher_identity_links(podcast_id,locator,episode_id);
+CREATE INDEX episode_reconciliation_date ON episodes(podcast_id,first_published,first_published_subms,first_title) WHERE first_published IS NOT NULL;
+CREATE INDEX episode_reconciliation_locator ON episodes(podcast_id,exact_locator);
+CREATE INDEX episode_reconciliation_current_locator ON episodes(podcast_id,current_locator);
+
+CREATE TRIGGER publisher_identity_distinct BEFORE INSERT ON publisher_identity_links WHEN
+    EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=NEW.podcast_id AND e.guid=NEW.value AND NEW.kind='guid') OR
+    EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=NEW.podcast_id AND e.identity_kind='guidless' AND e.exact_locator=NEW.value AND NEW.kind='locator')
+BEGIN SELECT RAISE(ABORT,'publisher identity already allocated'); END;
+CREATE TRIGGER publisher_identity_reserved BEFORE INSERT ON episodes WHEN
+    EXISTS(SELECT 1 FROM publisher_identity_links l WHERE l.podcast_id=NEW.podcast_id AND l.kind='guid' AND l.value=NEW.guid) OR
+    (NEW.identity_kind='guidless' AND EXISTS(SELECT 1 FROM publisher_identity_links l WHERE l.podcast_id=NEW.podcast_id AND l.kind='locator' AND l.value=NEW.exact_locator))
+BEGIN SELECT RAISE(ABORT,'publisher identity already confirmed'); END;
+CREATE TRIGGER publisher_identity_immutable BEFORE UPDATE ON publisher_identity_links
+BEGIN SELECT RAISE(ABORT,'immutable publisher confirmation'); END;
+CREATE TRIGGER immutable_first_publisher_evidence BEFORE UPDATE OF identity_kind,guid,exact_locator,first_title,first_published,first_published_subms ON episodes WHEN
+    NEW.identity_kind IS NOT OLD.identity_kind OR NEW.guid IS NOT OLD.guid OR NEW.exact_locator IS NOT OLD.exact_locator OR
+    NEW.first_title IS NOT OLD.first_title OR NEW.first_published IS NOT OLD.first_published OR NEW.first_published_subms IS NOT OLD.first_published_subms
+BEGIN SELECT RAISE(ABORT,'immutable first publisher evidence'); END;
+
+-- An unconfirmed publisher identity never allocates an episode or a path.
+-- Deferrals survive withdrawal; their bounded distinct witnesses also protect
+-- absent earlier work that could otherwise be selected from a stale locator.
+CREATE TABLE publisher_deferrals (
+    podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('guid','locator')),
+    value TEXT NOT NULL CHECK(length(CAST(value AS BLOB)) BETWEEN 1 AND 8192),
+    source_generation INTEGER NOT NULL CHECK(source_generation>=0),
+    generation INTEGER NOT NULL CHECK(generation>=source_generation),
+    reason TEXT NOT NULL CHECK(reason IN ('candidate','ambiguous','bulk-history')),
+    PRIMARY KEY(podcast_id,kind,value)
+) STRICT;
+CREATE TABLE publisher_deferral_witnesses (
+    podcast_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*'),
+    locator TEXT NOT NULL CHECK(length(CAST(locator AS BLOB)) BETWEEN 1 AND 8192),
+    title TEXT NOT NULL,
+    published INTEGER CHECK(published BETWEEN -62167219200000 AND 253402300799999),
+    published_subms INTEGER NOT NULL CHECK(published_subms BETWEEN 0 AND 999999 AND (published IS NOT NULL OR published_subms=0)),
+    advisory_length INTEGER CHECK(advisory_length>0),
+    PRIMARY KEY(podcast_id,kind,value,digest),
+    FOREIGN KEY(podcast_id,kind,value) REFERENCES publisher_deferrals(podcast_id,kind,value) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX publisher_deferral_reason ON publisher_deferrals(podcast_id,reason);
+CREATE INDEX publisher_deferral_locator ON publisher_deferral_witnesses(podcast_id,locator);
+CREATE INDEX publisher_deferral_date ON publisher_deferral_witnesses(podcast_id,published,published_subms,title) WHERE published IS NOT NULL;
+CREATE TRIGGER publisher_witness_limit BEFORE INSERT ON publisher_deferral_witnesses WHEN
+    NOT EXISTS(SELECT 1 FROM publisher_deferral_witnesses w WHERE w.podcast_id=NEW.podcast_id AND w.kind=NEW.kind AND w.value=NEW.value AND w.digest=NEW.digest)
+    AND (SELECT count(*) FROM publisher_deferral_witnesses w WHERE w.podcast_id=NEW.podcast_id AND w.kind=NEW.kind AND w.value=NEW.value)>=8
+BEGIN SELECT RAISE(ABORT,'publisher reconciliation witness capacity'); END;
+
+CREATE TRIGGER publisher_deferral_unallocated BEFORE INSERT ON publisher_deferrals WHEN
+    EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=NEW.podcast_id AND e.guid=NEW.value AND NEW.kind='guid') OR
+    EXISTS(SELECT 1 FROM episodes e WHERE e.podcast_id=NEW.podcast_id AND e.identity_kind='guidless' AND e.exact_locator=NEW.value AND NEW.kind='locator') OR
+    EXISTS(SELECT 1 FROM publisher_identity_links l WHERE l.podcast_id=NEW.podcast_id AND l.kind=NEW.kind AND l.value=NEW.value)
+BEGIN SELECT RAISE(ABORT,'publisher identity already allocated'); END;
+CREATE TRIGGER publisher_deferral_link_reserved BEFORE INSERT ON publisher_identity_links WHEN
+    EXISTS(SELECT 1 FROM publisher_deferrals d WHERE d.podcast_id=NEW.podcast_id AND d.kind=NEW.kind AND d.value=NEW.value)
+BEGIN SELECT RAISE(ABORT,'publisher identity still deferred'); END;
+CREATE TRIGGER publisher_deferral_episode_reserved BEFORE INSERT ON episodes WHEN
+    EXISTS(SELECT 1 FROM publisher_deferrals d WHERE d.podcast_id=NEW.podcast_id AND d.kind='guid' AND d.value=NEW.guid) OR
+    (NEW.identity_kind='guidless' AND EXISTS(SELECT 1 FROM publisher_deferrals d WHERE d.podcast_id=NEW.podcast_id AND d.kind='locator' AND d.value=NEW.exact_locator))
+BEGIN SELECT RAISE(ABORT,'publisher identity still deferred'); END;
+CREATE TRIGGER publisher_deferral_immutable BEFORE UPDATE ON publisher_deferrals
+BEGIN SELECT RAISE(ABORT,'immutable first deferral'); END;
+CREATE TRIGGER publisher_witness_immutable BEFORE UPDATE ON publisher_deferral_witnesses
+BEGIN SELECT RAISE(ABORT,'immutable deferral witness'); END;
 
 CREATE TABLE path_claims (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
@@ -877,7 +976,7 @@ CREATE TRIGGER admin_label_limit BEFORE INSERT ON admin_labels WHEN (SELECT coun
 
 CREATE TRIGGER admin_label_assignment_limit BEFORE INSERT ON admin_label_assignments WHEN (SELECT count(*) FROM admin_label_assignments WHERE podcast_id=NEW.podcast_id)>=32 BEGIN SELECT RAISE(ABORT,'assignment limit'); END;
 
-PRAGMA user_version=24;
+PRAGMA user_version=25;
 
 -- Existence probes for operational status never enumerate a complete archive.
 CREATE INDEX podcast_operational_active ON podcasts(podcast_id) WHERE paused=0 AND retired=0;

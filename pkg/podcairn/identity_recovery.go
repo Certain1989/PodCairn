@@ -31,7 +31,7 @@ func clearMatchedObservationState(ctx context.Context, tx *sql.Tx, podcast strin
 		_, e := tx.ExecContext(ctx, `UPDATE episodes SET availability='present' WHERE episode_id=?`, m.id)
 		return e
 	}
-	if _, e := tx.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id=? AND ((kind='conflict' AND reason IN ('identity-conflict','identity-uncertain')) OR (kind='unresolved' AND reason='retained-historic-locator')) AND (identity_guid IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=observations.episode_id AND e.guid=observations.identity_guid))`, podcast, m.id); e != nil {
+	if _, e := tx.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id=? AND ((kind='conflict' AND reason IN ('identity-conflict','identity-uncertain')) OR (kind='unresolved' AND reason='retained-historic-locator')) AND (identity_guid IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=observations.episode_id AND (e.guid=observations.identity_guid OR EXISTS(SELECT 1 FROM publisher_identity_links l WHERE l.podcast_id=e.podcast_id AND l.episode_id=e.episode_id AND l.kind='guid' AND l.value=observations.identity_guid))))`, podcast, m.id); e != nil {
 		return e
 	}
 	if m.errorCode != "identity-conflict" && m.errorCode != "identity-uncertain" {
@@ -55,7 +55,7 @@ func clearMatchedObservationState(ctx context.Context, tx *sql.Tx, podcast strin
 // Use only internal constant aliases.
 func locatorEligibilitySQL(episode, podcast string) string {
 
-	return "((" + episode + ".locator_history_unknown=0 OR EXISTS(SELECT 1 FROM locator_revalidations l WHERE l.episode_id=" + episode + ".episode_id AND l.source_generation=" + podcast + ".source_generation AND l.generation=" + podcast + ".generation AND l.locator=" + episode + ".current_locator)) AND " + capacityEligibilitySQL(episode, podcast) + ")"
+	return "((" + episode + ".locator_history_unknown=0 OR EXISTS(SELECT 1 FROM locator_revalidations l WHERE l.episode_id=" + episode + ".episode_id AND l.source_generation=" + podcast + ".source_generation AND l.generation=" + podcast + ".generation AND l.locator=" + episode + ".current_locator)) AND " + capacityEligibilitySQL(episode, podcast) + " AND " + publisherWorkEligibilitySQL(episode) + ")"
 }
 
 // Called only for a unique independently corroborated current item, in the
@@ -374,16 +374,21 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 		}
 		f := p.filters
 		filters := CompileSkipPatterns(f.SkipPatterns)
-		for _, variants := range groups {
+		order := make([]string, 0, len(groups))
+		for key := range groups {
+			order = append(order, key)
+		}
+		matches, competing, e := currentPublisherMatches(ctx, tx, podcast, groups, order)
+		if e != nil {
+			return e
+		}
+		for key, variants := range groups {
 			if len(variants) != 1 {
 				continue
 			}
 			ep := variants[0].ep
-			found, e := lookupFeedIdentity(ctx, tx, podcast, ep)
-			if e != nil {
-				return e
-			}
-			if len(found) != 1 || !independentlyCorroborated(found[0], ep, p.source) {
+			found := matches[key]
+			if len(found) != 1 || competing[found[0].id] > 1 || !independentlyCorroborated(found[0], ep, p.source) {
 				continue
 			}
 			m := found[0]

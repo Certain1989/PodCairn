@@ -1,0 +1,20 @@
+{{define "title"}}Publisher reconciliation — PodCairn{{end}}
+{{define "content"}}
+<div class="management-page">
+<h1>Publisher identity reconciliation</h1>
+<p><a href="/podcasts/{{.Slug}}#settings">Back to subscription</a></p>
+<p>{{if .Preview.Rotating}}Prospective source change. The original source remains active until confirmation.{{else}}Current source preview.{{end}} No recording is replaced, and a proposed correspondence is not proof of byte equality.</p>
+<section class="card management-panel">
+<h2>Preview summary</h2>
+<dl><dt>Existing identities</dt><dd>{{.Preview.Known}}</dd><dt>Proposed one-to-one mappings</dt><dd>{{.Preview.Proposed}}</dd><dt>Unresolved observations</dt><dd>{{.Preview.Ambiguous}}</dd><dt>New identities</dt><dd>{{.Preview.New}}</dd><dt>Established episodes absent by exact identity</dt><dd>{{.Preview.Absent}}</dd><dt>Previously deferred identities</dt><dd>{{.Preview.Deferred}}</dd></dl>
+<p>Historical recording availability is independent of this preview. Confirmation checks the publisher representation and local authority again. Ambiguous entries are not included in the mapping action.</p>
+<form method="POST" action="/podcasts/{{.Slug}}/reconciliation/{{.Token}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><label><input type="checkbox" name="confirm" value="yes" required> Confirm the proposed correspondence and accept this feed</label><button name="action" value="apply" type="submit">{{if .Preview.Rotating}}Confirm source and eligible mappings{{else}}Confirm eligible mappings{{end}}</button></form>
+{{if .Preview.Ambiguous}}<form method="POST" action="/podcasts/{{.Slug}}/reconciliation/{{.Token}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><label><input type="checkbox" name="confirm" value="yes" required> Acquire all eligible unresolved observations as distinct publications, potentially duplicating media</label><button name="action" value="distinct-all" type="submit" data-variant="secondary">Authorize distinct acquisition</button></form>{{end}}
+<form method="POST" action="/podcasts/{{.Slug}}/reconciliation/{{.Token}}"><input type="hidden" name="csrf" value="{{.CSRF}}"><button name="action" value="cancel" type="submit" data-variant="secondary">Cancel preview</button></form>
+</section>
+<h2>Proposed mappings and exceptions</h2>
+<p>Publisher item numbers refer to the current feed order. Private identifiers and locators are not displayed.</p>
+{{if .Rows}}<div class="table episode-table" role="region" aria-label="Publisher reconciliation detail" tabindex="0"><table><thead><tr><th>Feed item</th><th>Observed date</th><th>Existing episode</th><th>Evidence</th><th>Distinct publication</th></tr></thead><tbody>{{range .Rows}}<tr><td>{{.Position}}</td><td>{{formatDate .Date}}</td><td>{{if .LocalID}}<a href="/podcasts/{{$.Slug}}/episode/{{.LocalID}}">Existing episode</a>{{else}}—{{end}}</td><td>{{.Evidence}}</td><td>{{if .Distinct}}<form method="POST" action="/podcasts/{{$.Slug}}/reconciliation/{{$.Token}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="entry" value="{{.ID}}"><label><input type="checkbox" name="confirm" value="yes" required> Separate publication</label><button name="action" value="distinct" type="submit" data-variant="secondary">Authorize</button></form>{{else}}Further evidence needed{{end}}</td></tr>{{end}}</tbody></table></div>{{else}}<p>No proposed mappings or deferred exceptions in this representation.</p>{{end}}
+<div class="archive-actions">{{if .Previous}}<a href="?page={{.Previous}}">Previous page</a>{{end}}{{if .Next}}<a href="?page={{.Next}}">Next page</a>{{end}}</div>
+</div>
+{{end}}

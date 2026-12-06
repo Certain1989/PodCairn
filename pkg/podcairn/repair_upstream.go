@@ -32,6 +32,12 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 		if m.errorCode != "" || availability != "present" || count <= 0 || count > maxFeedItems || (m.kind != "guid" && m.kind != "guidless") {
 			return errRepairHeld
 		}
+		links, e := hasPublisherLinks(ctx, conn, podcast, episode)
+		if e != nil {
+			return e
+		}
+		var selected matchedEpisode
+		var selectedKey string
 		rows, e := conn.QueryContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=? ORDER BY item_ordinal LIMIT ?`, podcast, maxFeedItems+1)
 		if e != nil {
 			return e
@@ -53,9 +59,21 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 			if json.Unmarshal(raw, &item) != nil {
 				return errCatalogue
 			}
-			if m.kind == "guid" && item.GUID != guid || m.kind == "guidless" && (item.GUID != "" || item.Enclosure.URL != m.firstLocator) {
+			candidate, ok, e := publisherTarget(ctx, conn, podcast, m, guid, item, links)
+			if e != nil {
+				return e
+			}
+			if !ok {
 				continue
 			}
+			key := item.GUID
+			if key == "" {
+				key = "\x00" + item.Enclosure.URL
+			}
+			if len(variants) > 0 && key != selectedKey {
+				return errRepairHeld
+			}
+			selected, selectedKey = candidate, key
 			ep, e := observe(item)
 			if e != nil {
 				return errRepairHeld
@@ -76,6 +94,7 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 			return errRepairHeld
 		}
 		chosen, ep := variants[0].item, variants[0].ep
+		m = selected
 		if !validNewLocator(ep.EnclosureURL) || ep.EnclosureLength > maxEpisodeBytes || !corroborateCatalogue(m, ep, p.source) || locatorUnknown && !independentlyCorroborated(m, ep, p.source) {
 			return errRepairHeld
 		}

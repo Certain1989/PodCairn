@@ -109,6 +109,7 @@ const contentNS = "http://purl.org/rss/1.0/modules/content/"
 const itunesNS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 
 type RSSChannel struct {
+	relocation        relocationHint
 	MediaImage        string             `xml:"-" json:",omitempty"`
 	PublisherMetadata string             `xml:"-" json:",omitempty"`
 	NoteBases         publisherNoteBases `xml:"-" json:",omitzero"`
@@ -165,6 +166,16 @@ func (ch *RSSChannel) decodeScoped(d *xml.Decoder, start xml.StartElement, paren
 			scope := base.child(t.Attr)
 			name := canonicalFeedName(t.Name)
 			switch {
+			case name.Space == itunesNS && t.Name.Local == "new-feed-url":
+				el, e := readPublisherElement(d, t, 1)
+				if e != nil {
+					return e
+				}
+				if e = scope.evidence(&el); e != nil {
+					return e
+				}
+				ch.relocation.observe(el, scope)
+				metadata = append(metadata, el)
 			case name.Space == itunesNS && t.Name.Local == "image":
 				if e := roles.image(d, t, scope, &ch.ITunesImage); e != nil {
 					return e
