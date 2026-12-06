@@ -54,12 +54,13 @@ jobs:
           mode=full
           if [[ "$EVENT" == push || "$EVENT" == pull_request ]] &&
              [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
-             git diff --quiet --no-ext-diff --no-textconv --no-renames --ignore-submodules=none "$BASE" "$HEAD" -- .github/workflows/validate.yaml tools/qualification-mode.py; then
+             git diff --quiet --no-ext-diff --no-textconv --no-renames --ignore-submodules=none "$BASE" "$HEAD" -- .github/workflows/validate.yaml tools/qualification-mode.py tools/check-documentation.py; then
             mode=$(python3 -B tools/qualification-mode.py "$EVENT" "$BASE" "$HEAD")
           fi
           case "$mode" in
             documentation)
               git -c core.whitespace=-blank-at-eol diff --check --no-ext-diff --no-textconv --no-renames "$BASE" "$HEAD" -- >/dev/null
+              python3 -B tools/check-documentation.py
               echo 'Documentation-only change; not application or release qualification'
               ;;
             full) echo 'Existing event-specific application qualification required' ;;
@@ -580,6 +581,8 @@ jobs:
           python3 -B tools/test-publish-oci.py
           python3 -B tools/test-release-ci.py
           python3 -B tools/test-qualification-mode.py
+          python3 -B tools/test-check-documentation.py
+          python3 -B tools/check-documentation.py
           python3 -B tools/test-race-shard.py
           python3 -B tools/test-maintenance.py
           python3 -B tools/test-go-vulndb.py

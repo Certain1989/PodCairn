@@ -10,9 +10,7 @@ baseline uses schema 24 and does not convert earlier archives.
 - **[Task](https://taskfile.dev)** — optional task runner; the Go commands below also work directly.
 - Native Linux amd64 or arm64 with Docker/Buildx for the complete service image and confined decoder. See [decoder build and qualification](tools/decoder/README.md).
 
-## Common Tasks
-
-### Build and run
+## Build and run
 
 For synthetic development, run `task docker:init` once as a non-root host user
 from a clean checkout on qualified local storage. The helper creates missing
@@ -28,7 +26,7 @@ provisioning. Headless operation opens no web listener; use the
 [operator guide](docs/operator-guide.md) for protected management.
 
 
-## Build & Development Commands
+## Command reference
 
 Uses [Task](https://taskfile.dev) as the build system:
 
@@ -51,7 +49,7 @@ go test -run TestFunctionName ./pkg/podcairn/
 ```
 
 
-### Code Standards
+## Code standards
 
 - Run `task fmt` before committing — `gofmt -s`
 - Run `task lint` to check for issues
@@ -59,7 +57,7 @@ go test -run TestFunctionName ./pkg/podcairn/
 - Fix failing checks and add meaningful regression tests for changed behavior.
 
 
-## Development Flow
+## Contributing changes
 
 ### Commit Format
 

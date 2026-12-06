@@ -11,6 +11,7 @@ from unittest.mock import patch
 CLASSIFIER = Path(__file__).resolve().with_name("qualification-mode.py")
 classify = runpy.run_path(str(CLASSIFIER))["classify"]
 CLASSIFIER_SOURCE = CLASSIFIER.read_text()
+CHECKER_SOURCE = CLASSIFIER.with_name("check-documentation.py").read_text()
 WORKFLOW = (CLASSIFIER.parent.parent / ".github/workflows/validate.yaml").read_text()
 CLASSIFY_SCRIPT = textwrap.dedent(WORKFLOW.split("      - name: Determine exact revision qualification\n", 1)[1]
                                   .split("  source-check:\n", 1)[0].split("        run: |\n", 1)[1])
@@ -32,6 +33,7 @@ class QualificationMode(unittest.TestCase):
                      "pkg/podcairn/static/style.css", ".github/workflows/validate.yaml"):
             self.write(path, "before\n")
         self.write("tools/qualification-mode.py", CLASSIFIER_SOURCE)
+        self.write("tools/check-documentation.py", CHECKER_SOURCE)
         self.base = self.commit()
 
     def git(self, *args):
@@ -80,18 +82,66 @@ class QualificationMode(unittest.TestCase):
         self.write("tools/qualification-mode.py", 'print("documentation")\n')
         self.assertEqual(self.workflow_mode("push", self.base, self.commit()), "mode=full")
         self.git("reset", "--hard", self.base)
+        self.write("tools/check-documentation.py", "print(0)\n")
+        self.assertEqual(self.workflow_mode("push", self.base, self.commit()), "mode=full")
+        self.git("reset", "--hard", self.base)
         self.write(".github/workflows/validate.yaml", "changed\n")
         self.assertEqual(self.workflow_mode("pull_request", self.base, self.commit()), "mode=full")
 
     def test_mixed_and_unknown(self):
         for name in ("main.go", "THIRD_PARTY_NOTICES.md", "docs/releases/v1.0.0.md",
                      "pkg/podcairn/static/style.css", ".github/workflows/validate.yaml",
-                     "tools/new-test.py", "docs/unknown.md", "README.md\nmain.go"):
+                     "tools/new-test.py", "docs/unknown.md", "README.md\nmain.go",
+                     "docs/guides/license.md", "docs/guides/native-notices.md", "docs/guides/legal.md", "docs/guides/third-party.md",
+                     "docs/guides/nested/file.md", "docs/guides/.hidden.md",
+                     "docs/screenshots/a.svg", "docs/guides/tool.py", "docs/guides/README.md",
+                     "docs/screenshots/a.png\nmain.go"):
             with self.subTest(name=name):
                 self.git("reset", "--hard", self.base)
                 self.write("README.md", "after\n")
                 self.write(name, "after\n")
                 self.assertEqual(classify("pull_request", self.base, self.commit()), "full")
+
+    def test_structural_documentation(self):
+        self.write("docs/guides/storage.md", "# Storage\n")
+        self.write("docs/screenshots/network.png", "new synthetic image\n")
+        self.write("README.md", "[Storage](docs/guides/storage.md#storage)\n")
+        head = self.commit()
+        for event in ("push", "pull_request"):
+            self.assertEqual(classify(event, self.base, head), "documentation")
+            self.assertEqual(self.workflow_mode(event, self.base, head), "mode=documentation")
+        Path("docs/guides/storage.md").rename("docs/guides/media.md")
+        Path("docs/screenshots/activity.png").unlink()
+        self.write("README.md", "[Media](docs/guides/media.md#storage)\n")
+        next_head = self.commit()
+        self.assertEqual(classify("push", head, next_head), "documentation")
+        self.assertEqual(self.workflow_mode("push", head, next_head), "mode=documentation")
+        Path("docs/guides/media.md").unlink()
+        deleted = self.commit()
+        self.assertEqual(classify("push", next_head, deleted), "documentation")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.workflow_mode("push", next_head, deleted)
+
+    def test_nonregular_structural_changes(self):
+        self.write("docs/guides/guide.md", "# Guide\n")
+        base = self.commit()
+        for change in (lambda: Path("docs/guides/guide.md").chmod(0o755),
+                       lambda: self.write("docs/guides/script.md", "script"),
+                       lambda: Path("docs/guides/guide.md").rename("main-doc.md"),
+                       lambda: Path("docs/guides/alias.md").symlink_to("guide.md")):
+            with self.subTest(change=change):
+                self.git("reset", "--hard", base)
+                change()
+                if Path("docs/guides/script.md").exists():
+                    Path("docs/guides/script.md").chmod(0o755)
+                self.assertEqual(classify("push", base, self.commit()), "full")
+        self.git("reset", "--hard", base)
+        Path("docs/guides/guide.md").unlink()
+        Path("docs/guides/guide.md").symlink_to("../../main.go")
+        symlink = self.commit()
+        self.assertEqual(classify("push", base, symlink), "full")
+        Path("docs/guides/guide.md").unlink()
+        self.assertEqual(classify("push", symlink, self.commit()), "full")
 
     def test_deletion_rename_and_mode(self):
         for operation in (lambda: Path("README.md").unlink(),

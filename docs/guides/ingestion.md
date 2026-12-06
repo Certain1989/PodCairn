@@ -1,0 +1,166 @@
+# Feed ingestion reference
+
+[Operator guide](../operator-guide.md) · [Project overview](../../README.md)
+
+**Development baseline (schema 24).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+
+[Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
+
+## Feed compatibility and acquisition limits
+
+Feed validators are used only for a durably accepted direct resource scope. Redirects strip conditionals; unknown and rotated scopes require full responses.
+
+### Acquisition and interface limits
+
+| Resource | Bound |
+|---|---|
+| Management jobs | 200 queued jobs (not a lifetime subscription limit) |
+| Per acquisition pass | 25 feed refreshes, 100 total network attempts, 4 GiB transfer |
+| Episode | 2 GiB; worst-case disk reservation 6 GiB |
+| Default disk reserve | Greater of 2 GiB and 5% of capacity |
+| Feed | 10 MiB / 10,000 items |
+| OPML import | 2 MiB / 200 feeds |
+| Cover | 5 MiB, 4096 per dimension, 16 million pixels |
+| XML | Depth 64, field 64 KiB, locator 8 KiB, 1,048,576 tokens |
+| Metadata | 128 KiB |
+| Regex filters | Up to 32, each at most 1024 bytes |
+| Management input | Headers 16 KiB, ordinary form 32 KiB, OPML multipart 2 MiB + 32 KiB |
+| Management concurrency | 64 connections, 16 in-flight requests; one expensive view and one cover decode at a time |
+| Password hashing | Two Argon2id slots (64 MiB, 3 passes, 2 lanes) |
+| Rate limiting | Finite global/client limits, 256 client buckets |
+
+Hashes are cached only for a short bounded interval using process-keyed credential
+digests. Directory collision scans use bounded pages and are cancellable;
+incomplete namespace evidence is held, never truncated. Metadata temporary
+writes and new archive directories share the disk reservation ledger.
+Management forms use short-lived authenticated session tokens and origin validation.
+
+### Feed parsing and encoding
+
+Feed ingestion accepts unqualified RSS 2.0 and compatible RSS 0.91/0.92 or
+missing-version documents with one direct channel. Unknown namespace elements
+are private publisher metadata, not extra episodes or acquisition authority.
+The item limit counts direct unqualified channel items. Expanded attribute
+names must be unique; undeclared or reserved-prefix rebinding is refused.
+
+The feed body may use one identity or gzip content coding (ASCII
+case-insensitive). The bounded decoded XML is UTF-8, UTF-16LE/BE with a BOM
+or explicit endian declaration, or declared ISO-8859-1/Windows-1252. An
+explicit compatible HTTP charset may identify an encoding without an XML
+encoding declaration only for an XML media type. A generic UTF-16 label
+requires a BOM. BOM, declaration and HTTP charset must agree; unsupported
+charsets, malformed surrogates, undefined Windows-1252 bytes and invalid XML
+characters are refused. Both parser passes share the same bounded UTF-8
+stream, with no silent replacement or guessed legacy charset. XML 1.1 is
+accepted only in the XML 1.0-compatible subset. Processing instructions
+are inert; no stylesheet, DTD, external entity or arbitrary named HTML
+entity is fetched or expanded. The raw transfer and decoded document are
+each bounded at 10 MiB. A malformed refresh preserves the prior accepted
+snapshot and archive.
+
+### Relative locators and identity
+
+Relative RSS acquisition references are resolved under the final response URI
+and the inherited XML-namespace `xml:base` declarations. This applies to
+standard and alternate enclosures, show and episode artwork, chapter and
+transcript documents, and inline chapter images. The base itself is never
+fetched. Absolute locator spelling, including signed path and query escapes,
+is preserved. Lexical declarations and base context remain private evidence;
+only the resolved acquisition locator reaches the checked transport. An
+unresolved or policy-ineligible relative acquisition reference rejects the
+snapshot rather than falling back to another origin. Equivalent enclosure
+URLs can share a resource only after this resolution; distinct candidates
+remain ambiguous. Repeated items of the same identity may share advisory
+consensus only when all non-advisory fields and acquisition provenance agree.
+The accepted snapshot preserves every raw item. Repair and requalification
+use that same bounded consensus, not a first/last item choice. Differences
+in other metadata or alternative-source evidence remain identity conflicts.
+Relative publisher-note hyperlinks can be projected only under their retained
+publisher reference scope and the existing safe-link qualification.
+The original note body is unchanged; scope is bound to the retained note
+identity, including when identical bytes occur under different bases.
+Invalid or ambiguous bases and unqualified links provide no relative-link
+authority. HTML base elements, embeds and images are not fetched or used to
+change scope. No note link is emitted relative to the archive URL.
+
+Publication dates accept full-input RFC-style dates with explicit supported
+zones (including numeric colon offsets, English full month and weekday names,
+and Sept), and ISO-style instants with explicit numeric offsets or Z. Up to
+nine fractional digits are preserved; surplus precision, invalid calendar
+values, inconsistent weekdays and unknown zones remain undated. Future dates
+are not suppressed. The existing space-separated legacy timestamp without a
+zone retains its UTC convention; other missing zones are not inferred. Dublin
+Core dates are private provenance, never publication, filter or identity
+witnesses. The raw publication declaration is retained separately from its
+parsed instant; the first accepted identity date is immutable.
+
+The two supported historical extension namespace aliases are
+`http://www.itunes.com/DTDs/Podcast-1.0.dtd` and
+`https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md`.
+Their exact expanded names, not prefixes, determine the supported roles;
+raw namespace declarations are preserved privately and qualified RSS uses
+the canonical namespaces. Conflicting singleton title, author, artwork,
+notes and other metadata observations provide no new authoritative value.
+Independent repeatable roles (such as categories and contributors) remain
+separate. Previously qualified historical material is retained, not erased
+or replaced by contradictory current declarations. Explicitly scoped safe
+metadata hyperlinks can be resolved for projection without acquiring them.
+
+Item-scoped Media RSS content with an explicit audio medium or audio MIME
+can supply an enclosure when no standard enclosure was declared. Direct
+content and direct content within a media group are recognized; a unique
+exact checked resolved locator must agree with other audio declarations.
+The publisher's default-edition flag never selects a resource. Duplicate
+advisory sizes are reconciled without inventing a positive witness; a
+contradictory candidate set rejects the refresh and preserves prior history.
+The normal media transport, completeness, decoding and disclosure checks
+still apply. Direct, unambiguous untimed Media RSS thumbnails have separate
+show or episode artwork roles. Original image bytes are retained through the
+same qualified companion pipeline as other artwork, and only qualified local
+references are emitted as `media:thumbnail`. Distinct RSS and iTunes roles
+remain independent; identical originals may share a retained asset within the
+same scope. The management cover prefers iTunes, then RSS, then Media RSS.
+Explicit absence or contradiction suppresses that role, not the original bytes.
+Withdrawn episodes retain their last associated roles. Group/content and timed
+thumbnails remain private evidence rather than unrelated cover art. A safe,
+plain direct Media RSS description may be projected as its own element, never
+as a replacement for canonical notes. No general media or video crawler is used.
+
+Disk reserve is deployment-only: set `DISK_RESERVE_BYTES` to a decimal byte
+count of at least 2147483648 (2 GiB), and `DISK_RESERVE_PERCENT` to an integer
+from 0 to 99. Omitted values default independently to 2 GiB and 5. Empty,
+invalid or out-of-range values refuse startup. The effective reserve is the
+larger value on each actual device; a zero percentage cannot remove the
+absolute floor. These settings apply to service and stopped-writer commands,
+are not saved by `configure`, and are not written into the archive or restored
+from backups. Supply the intended environment when invoking either. Existing
+transaction, staging and recovery headroom reservations remain additional.
+Unknown capacity or insufficient headroom defers admission; existing work
+can retry when capacity returns. PodCairn never deletes or evicts archive
+material to satisfy the reserve.
+
+Native feed and media passes walk the subscription registry in bounded keyset
+pages; each class has one pass, and companion discovery yields between pages.
+One bounded acquisition worker processes a podcast turn while the coordinator
+can poll or execute queued work for other archives. Same-archive work waits
+for the worker; publication retains exclusive per-archive locking. A conflicting
+pause or settings request returns busy without changing durable settings; retry
+after the current operation finishes. Shutdown cancels and joins the worker
+before closing the archive roots. Durable retry records are looked up on demand. Active scheduling
+and status state still grows with the number of active subscriptions. Manual
+refresh/import/add queue bounded jobs and return status IDs. Pause and settings
+changes invalidate stale work.
+Source rotation explicitly retains the archive; a different subscription
+creates a new archive and pauses the old one. Rotation holds uncorroborated
+old locators, uses generic display/tag labels to avoid old credential leakage,
+and never rebinds archived files. A sticky index privacy flag suppresses
+new descriptive labels if known artwork or other locator history cannot be
+reconstructed, including when a refresh saves observations but fails to save
+metadata. Existing paths and bytes remain unchanged.
+Uncertain names and interrupted publications are held rather than adopted or
+redownloaded; no archive deletion. A pending publication commits its stable claim and exact prepared inode and digest before linking. A durable cleanup intent survives interruption. Do not remove the marker or reservation to force a retry;
+retain the affected archive for investigation. Portable-name aliases are held. New media is restricted to the structurally qualified profiles below.
+Ordinary publication additionally requires successful confined audio decoding.
+Neither structural inspection nor decoding establishes provenance. Every acquired episode has a
+final digest baseline; known metadata risks remain held rather than silently
+exposed.

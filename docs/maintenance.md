@@ -46,6 +46,8 @@ its documented mirror. The receipt binds the database and metadata hashes before
 and after scanning, refresh and download timestamps, and both report hashes;
 its seven-day content age policy remains in effect.
 
+### Dependency inventory and incident handling
+
 The weekly **Dependency maintenance inventory** workflow measures the embedded
 SQLite version using the native probe, reports the shared application/probe module pins,
 queries NVD for that exact version and compares fixes in SQLite's own advisory
@@ -62,21 +64,35 @@ qualification, weekly security qualification, advisory triage and incomplete
 monitoring. Unknown advisory results never close a prior finding; newer completed
 evidence must concern the same check. No logs are copied into issues. Dependabot proposal volume is capped per ecosystem.
 
+### Candidate admission
+
 A dependency update is not accepted until the complete candidate passes its
 required checks. Do not automatically merge or float dependency versions.
-Use synthetic data exclusively in tests and public reports. Validate classifies
-the complete exact-base-to-head Git tree diff on PRs and main pushes. Only
-regular-file content modifications to the explicit allowlist in
-`tools/qualification-mode.py` qualify for lightweight documentation acceptance
-(classification, diff hygiene and aggregate check). Added, deleted, renamed,
-mode-changed, unknown or mixed paths, unavailable history and non-ancestor bases
-require the existing full validation. Release notes and bundled notices are
-not allowlisted. Repository screenshots are documentation assets, not embedded
-UI or runtime inputs. Admit only individual verified synthetic images that
-contain no credentials, private paths or other sensitive material.
-Documentation acceptance is not application qualification and cannot authorize
-publication. Scheduled and exact-main manual validation remain unchanged; obtain
-fresh full exact-main validation before release even after a documentation edit.
+Use synthetic data exclusively in tests and public reports.
+
+Validate classifies the complete exact-base-to-head Git tree diff on PRs and
+main pushes. The lightweight route is a bounded documentation exception:
+
+| Change | Qualification |
+|---|---|
+| Existing regular root README, AGENTS, DEVELOPMENT, operator or maintenance guide content | Documentation |
+| Add, edit, delete or rename a regular lowercase slug `.md` in `docs/guides/` | Documentation |
+| Add, edit, delete or rename a regular lowercase slug `.png` in `docs/screenshots/` | Documentation |
+| Entry-point deletion, unknown paths, symlinks, executable files, mode/type changes, mixed deltas or uncertain history | Full |
+| Release notes, bundled licence/notice inputs, runtime/build/test files or qualification tools | Full |
+
+The guide and screenshot namespaces are flat and excluded from production build
+inputs. Licence, notice, copyright, attribution and copying filenames are reserved;
+do not move required legal material into these namespaces. A future functional
+consumer of these paths requires revisiting this classification. Renames are
+checked as deletion and addition, including both endpoints. Lightweight acceptance
+requires exact classification, diff hygiene, offline local documentation link and
+anchor checks, and the stable aggregate check. External URLs are not fetched.
+Admit only individual verified synthetic screenshots without credentials, private
+paths or other sensitive material.
+
+> [!IMPORTANT]
+> Documentation acceptance is not application qualification and cannot authorize publication. Scheduled and exact-main manual validation remain unchanged; obtain fresh full/deep exact-main validation before release even after a documentation edit.
 
 ## Release preparation
 
@@ -100,12 +116,16 @@ is not release evidence if jobs or artifacts come from different attempts.
 Dispatch Validate on exact main for a new nonpublishing qualification instead
 of making a dummy source commit; the dispatch requires the exact current revision. A successful main push does not itself authorize publication.
 
+### Immutable distribution and source obligations
+
 Use immutable version tags and digest-pinned deployments. Never republish or
 replace an existing release tag. Keep the validated original OCI archive and
 scan receipts, runtime and builder CycloneDX SBOMs and their binding records, and preserve the index through any registry transfer. Verify
 both platform manifests and the public pull by digest before considering the
 release complete. Review and publish the source-bearing GitHub release before any registry transfer.
 Keep its corresponding-source assets available for as long as its image is distributed. No mutable `latest` alias is assumed.
+
+### Manual recovery publication
 
 The existing interactive `tools/publish-oci.sh` remains available for explicit
 owner-controlled recovery and manual release, as described in Development.
