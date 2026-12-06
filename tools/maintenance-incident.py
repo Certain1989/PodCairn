@@ -81,14 +81,30 @@ def job_evidence(payload, run, key):
         j = matches[0]
         return j["conclusion"] if j["status"] == "completed" else None
     if key.startswith("validation"):
-        full = outcome("race-compile")
-        # Weekly runs have a deliberately skipped compiler. Full failures
-        # before a compiler result are not evidence of weekly qualification.
-        if key == "validation-security" and full != "skipped":
-            return None
-        if key == "validation" and full == "skipped":
-            return None
         status = outcome("check")
+        if status not in ("success", "failure"):
+            return None
+        # The classifier's display name is event-derived, not result-derived.
+        # A failed monthly classifier also skips race-compile, so the compiler
+        # result cannot distinguish the two schedules in current workflows.
+        witnesses = [j["name"] for j in jobs if j["name"] in ("classify", "classify-security")]
+        if len(witnesses) > 1:
+            raise ValueError("ambiguous validation schedule witness")
+        if witnesses:
+            category = "validation-security" if witnesses[0] == "classify-security" else "validation"
+        else:
+            # Historical runs before the classifier had an independent compiler
+            # job; only weekly runs deliberately skipped it. Do not infer a
+            # category from absent or ambiguous historical compiler evidence.
+            compiler = outcome("race-compile")
+            if compiler == "skipped":
+                category = "validation-security"
+            elif compiler in ("success", "failure", "cancelled"):
+                category = "validation"
+            else:
+                raise ValueError("missing validation schedule evidence")
+        if key != category:
+            return None
     else:
         status = outcome("advisory" if key == "inventory-advisory" else "availability")
     return {"success": "pass", "failure": "fail"}.get(status)

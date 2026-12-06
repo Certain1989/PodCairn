@@ -30,6 +30,8 @@ env:
 
 jobs:
   classify:
+    # Preserve the schedule kind in job metadata even if checkout/classification fails.
+    name: ${{ github.event_name == 'schedule' && github.event.schedule == '17 5 * * 1' && 'classify-security' || 'classify' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

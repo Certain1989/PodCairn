@@ -168,6 +168,58 @@ class Maintenance(unittest.TestCase):
         with self.assertRaises(ValueError):
             incident.job_evidence(weekly, dict(run, run_attempt=3), "validation")
 
+    def test_validation_schedule_witness(self):
+        older = {"id": 10, "run_attempt": 1, "run_number": 10, "event": "schedule",
+                 "head_branch": "main", "path": ".github/workflows/validate.yaml",
+                 "repository": {"id": incident.REPO_ID}, "head_repository": {"id": incident.REPO_ID},
+                 "head_sha": "1"*40}
+        newer = dict(older, id=11, run_number=11, status="completed", conclusion="failure")
+
+        def evidence(results):
+            jobs = [{"name": name, "id": i, "run_id": newer["id"],
+                     "run_attempt": newer["run_attempt"], "head_sha": newer["head_sha"],
+                     "status": "completed", "conclusion": result}
+                    for i, (name, result) in enumerate(results, 1)]
+            return {"jobs": jobs, "total_count": len(jobs)}
+
+        recent = {"total_count": 1, "workflow_runs": [newer]}
+        for marker, category in (("classify", "validation"), ("classify-security", "validation-security")):
+            other = "validation" if category == "validation-security" else "validation-security"
+            for classifier_result in ("success", "failure", "skipped", "cancelled"):
+                for aggregate in ("success", "failure"):
+                    # Monthly early failures and normal weekly runs can both
+                    # have a skipped compiler. The witness determines identity.
+                    compiler = ("success" if marker == "classify" and classifier_result == "success"
+                                else "skipped")
+                    payload = evidence([(marker, classifier_result), ("race-compile", compiler),
+                                        ("check", aggregate), ("maintenance-incident", "success")])
+                    with self.subTest(marker=marker, classifier=classifier_result, aggregate=aggregate):
+                        self.assertEqual(incident.job_evidence(payload, newer, category),
+                                         "pass" if aggregate == "success" else "fail")
+                        self.assertIsNone(incident.job_evidence(payload, newer, other))
+                        with patch.object(incident, "api", return_value=payload):
+                            self.assertFalse(incident.current_evidence(older, recent, category, "10", "1",
+                                                                       incident.relevant_run))
+                            self.assertTrue(incident.current_evidence(older, recent, other, "10", "1",
+                                                                      incident.relevant_run))
+        for markers in (["classify", "classify-security"], ["classify", "classify"], []):
+            payload = evidence([(name, "failure") for name in markers] + [("check", "failure")])
+            with patch.object(incident, "api", return_value=payload):
+                for key in ("validation", "validation-security"):
+                    with self.assertRaises(ValueError):
+                        incident.current_evidence(older, recent, key, "10", "1", incident.relevant_run)
+        for marker in ("classify", "classify-security"):
+            payload = evidence([(marker, "failure"), ("check", "cancelled")])
+            self.assertIsNone(incident.job_evidence(payload, newer, "validation"))
+            self.assertIsNone(incident.job_evidence(payload, newer, "validation-security"))
+        # Historical full/weekly evidence remains meaningful without a witness.
+        for compiler, category in (("success", "validation"), ("failure", "validation"),
+                                   ("cancelled", "validation"), ("skipped", "validation-security")):
+            payload = evidence([("race-compile", compiler), ("check", "failure")])
+            self.assertEqual(incident.job_evidence(payload, newer, category), "fail")
+        workflow = (Path(__file__).resolve().parent.parent / ".github/workflows/validate.yaml").read_text()
+        self.assertIn("name: ${{ github.event_name == 'schedule' && github.event.schedule == '17 5 * * 1' && 'classify-security' || 'classify' }}", workflow)
+
     def test_incident_order(self):
         run = {"id": 123, "run_attempt": 2, "run_number": 4, "event": "schedule", "head_branch": "main",
                "path": ".github/workflows/validate.yaml", "repository": {"id": incident.REPO_ID},
