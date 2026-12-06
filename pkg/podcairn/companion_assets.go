@@ -119,13 +119,13 @@ func newCompanionID() (string, error) {
 
 func companionDeclarationID(ctx context.Context, q catalogueQuery, key string) (string, error) {
 	var id string
-	err := scanFeedRow(ctx, q, `SELECT declaration_id FROM companion_declarations WHERE recognition_key=?`, []any{key}, &id)
+	err := scanCatalogueRow(ctx, q, `SELECT declaration_id FROM companion_declarations WHERE recognition_key=?`, []any{key}, &id)
 	return id, err
 }
 
 func standaloneCompanionID(ctx context.Context, q catalogueQuery, key string) (string, error) {
 	var id string
-	err := scanFeedRow(ctx, q, `SELECT asset_id FROM companion_assets WHERE recognition_key=?`, []any{key}, &id)
+	err := scanCatalogueRow(ctx, q, `SELECT asset_id FROM companion_assets WHERE recognition_key=?`, []any{key}, &id)
 	return id, err
 }
 
@@ -385,7 +385,7 @@ func recordShowCompanions(ctx context.Context, tx feedMutationQuery, batch *comp
 // association, not from a guessed replacement locator. The exact old role
 // generation is retained alongside the fallback asset.
 func priorArtworkRole(ctx context.Context, tx catalogueQuery, podcast, episode, role string) (asset string, generation, source int64, e error) {
-	e = scanFeedRow(ctx, tx, `SELECT coalesce(a.asset_id,''),`+artworkPresentationGenerationSQL+`,r.source_generation FROM (SELECT ?3 AS role) k`+currentArtworkJoin("?1", "?2"), []any{podcast, episode, role}, &asset, &generation, &source)
+	e = scanCatalogueRow(ctx, tx, `SELECT coalesce(a.asset_id,''),`+artworkPresentationGenerationSQL+`,r.source_generation FROM (SELECT ?3 AS role) k`+currentArtworkJoin("?1", "?2"), []any{podcast, episode, role}, &asset, &generation, &source)
 	if errors.Is(e, sql.ErrNoRows) {
 		e = nil
 	}

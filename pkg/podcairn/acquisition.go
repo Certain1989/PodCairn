@@ -964,8 +964,15 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) (result error) 
 	}
 	var count int64
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		batch := &transactionStatements{Tx: tx, statements: make(map[string]*sql.Stmt)}
+		defer batch.close()
+		lookupKnown, e := db.PrepareContext(ctx, `SELECT mount,device,inode,alt_mount,alt_device,alt_inode FROM known WHERE name=?`)
+		if e != nil {
+			return e
+		}
+		defer lookupKnown.Close()
 		if e := pruneDirectoryRecords(ctx, tx, snap, `SELECT basename FROM staging_holds WHERE basename>? ORDER BY basename LIMIT 512`, nil, false, func(name string) error {
-			_, e := tx.ExecContext(ctx, `DELETE FROM staging_holds WHERE basename=?`, name)
+			_, e := batch.ExecContext(ctx, `DELETE FROM staging_holds WHERE basename=?`, name)
 			return e
 		}); e != nil {
 			return e
@@ -973,7 +980,7 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) (result error) 
 		if e := snap.each(ctx, func(entry directoryRecord) error {
 			name := inventoryName(entry.Name())
 			var id, alt intentIdentity
-			e := db.QueryRowContext(ctx, `SELECT mount,device,inode,alt_mount,alt_device,alt_inode FROM known WHERE name=?`, name).Scan(&id.mount, &id.device, &id.inode, &alt.mount, &alt.device, &alt.inode)
+			e := lookupKnown.QueryRowContext(ctx, name).Scan(&id.mount, &id.device, &id.inode, &alt.mount, &alt.device, &alt.inode)
 			if e == nil {
 				f, ie := inspectIntentFile(r.staging, name)
 				matches := ie == nil && (f.matches(id) || f.matches(alt))
@@ -982,13 +989,13 @@ func inventoryStagingHolds(ctx context.Context, r *archiveRoots) (result error) 
 					return nil
 				}
 				if matches {
-					_, e = tx.ExecContext(ctx, `DELETE FROM staging_holds WHERE basename=?`, name)
+					_, e = batch.ExecContext(ctx, `DELETE FROM staging_holds WHERE basename=?`, name)
 					return e
 				}
 			} else if !errors.Is(e, sql.ErrNoRows) {
 				return e
 			}
-			_, e = tx.ExecContext(ctx, `INSERT INTO staging_holds VALUES(?,'unknown-scratch') ON CONFLICT DO NOTHING`, name)
+			_, e = batch.ExecContext(ctx, `INSERT INTO staging_holds VALUES(?,'unknown-scratch') ON CONFLICT DO NOTHING`, name)
 			return e
 		}); e != nil {
 			return e

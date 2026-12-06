@@ -418,20 +418,21 @@ func holdMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, sou
 	return nil
 }
 
-// Feed admission repeats a small fixed set of mutations for each accepted
-// item. Reuse prepared statements on the already checked transaction; no
-// statement or connection survives the transaction or changes its checks.
+// Repeated feed and inventory operations reuse a small fixed set of SQL
+// statements on the checked transaction. Prepare only on first actual use:
+// the catalogue authorizer observes preparation for mutation/capture scope.
+// Close statements before returning from the transaction callback.
 type feedMutationQuery interface {
 	catalogueQuery
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-type feedMutations struct {
+type transactionStatements struct {
 	*sql.Tx
 	statements map[string]*sql.Stmt
 }
 
-func (b *feedMutations) statement(ctx context.Context, query string) (*sql.Stmt, error) {
+func (b *transactionStatements) statement(ctx context.Context, query string) (*sql.Stmt, error) {
 	stmt := b.statements[query]
 	if stmt == nil {
 		var err error
@@ -444,7 +445,7 @@ func (b *feedMutations) statement(ctx context.Context, query string) (*sql.Stmt,
 	return stmt, nil
 }
 
-func (b *feedMutations) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+func (b *transactionStatements) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	stmt, err := b.statement(ctx, query)
 	if err != nil {
 		return nil, err
@@ -452,10 +453,10 @@ func (b *feedMutations) ExecContext(ctx context.Context, query string, args ...a
 	return stmt.ExecContext(ctx, args...)
 }
 
-// Repeated singleton reads share the same transaction-owned statements as
-// feed writes. Other checked query owners use the ordinary direct read.
-func scanFeedRow(ctx context.Context, q catalogueQuery, query string, args []any, dest ...any) error {
-	if batch, ok := q.(*feedMutations); ok {
+// Repeated singleton reads share the transaction-owned statement cache.
+// Other checked query owners use the ordinary direct read.
+func scanCatalogueRow(ctx context.Context, q catalogueQuery, query string, args []any, dest ...any) error {
+	if batch, ok := q.(*transactionStatements); ok {
 		stmt, err := batch.statement(ctx, query)
 		if err != nil {
 			return err
@@ -465,7 +466,7 @@ func scanFeedRow(ctx context.Context, q catalogueQuery, query string, args []any
 	return q.QueryRowContext(ctx, query, args...).Scan(dest...)
 }
 
-func (b *feedMutations) close() {
+func (b *transactionStatements) close() {
 	for _, stmt := range b.statements {
 		_ = stmt.Close()
 	}
@@ -630,7 +631,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				return e
 			}
 		}
-		writes := &feedMutations{Tx: tx, statements: make(map[string]*sql.Stmt)}
+		writes := &transactionStatements{Tx: tx, statements: make(map[string]*sql.Stmt)}
 		defer writes.close()
 		for _, key := range order {
 			variants := groups[key]
