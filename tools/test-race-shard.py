@@ -61,7 +61,7 @@ class Bundle(unittest.TestCase):
         names = [("app", name) for name, _ in race.ISOLATED]
         names += [("app", f"TestOrdinary{i}") for i in range(100)]
         shards = race.partition(names, race.SHARD_COUNT)
-        self.assertEqual(len(shards), 29)
+        self.assertEqual(len(shards), 37)
         for i, (name, timeout) in enumerate(race.ISOLATED):
             self.assertEqual(shards[i], [("app", name)])
             self.assertEqual(timeout, ("15m", "8m", "12m", "8m", "8m")[i])
