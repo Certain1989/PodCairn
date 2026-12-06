@@ -678,8 +678,10 @@ func TestRealBrowserNotifications(t *testing.T) {
 	}
 	var calls, openings, recoveries atomic.Int32
 	var worker *notificationWorker
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	defer stopWorker()
 	g := newRSSNativeTLSConfigured(t, r, func(server *httptest.Server, a *App) {
-		a.notifications = newNotificationWorker(ctx, a)
+		a.notifications = newNotificationWorker(workerCtx, a)
 		worker = a.notifications
 		if capture {
 			a.scheduler = newScheduler(ctx, a)
@@ -726,7 +728,7 @@ func TestRealBrowserNotifications(t *testing.T) {
 		}
 		go worker.run()
 	})
-	defer func() { cancel(); <-worker.done }()
+	defer func() { stopWorker(); <-worker.done }()
 	browser := os.Getenv("BROWSER_BIN")
 	if browser == "" {
 		t.Fatal("BROWSER_BIN required for actual browser regression")
@@ -743,6 +745,10 @@ func TestRealBrowserNotifications(t *testing.T) {
 	output, e := cmd.CombinedOutput()
 	t.Log(string(output))
 	catMust(t, e)
+	// The browser has finished. Join the sender before the final nonblocking
+	// catalogue read so a periodic reconciliation cannot contend with it.
+	stopWorker()
+	<-worker.done
 	s, e := loadNotificationSettings(ctx, r.catalogue)
 	catMust(t, e)
 	if capture && (openings.Load() != 1 || recoveries.Load() != 1) {
