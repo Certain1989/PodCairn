@@ -83,6 +83,7 @@ func testPublisherReconciliationScale(t *testing.T, n int) {
 	t.Logf("migration refresh: %s", time.Since(started))
 	catalogueCount(t, r.catalogue, "episodes", n+fresh)
 	catalogueCount(t, r.catalogue, "publisher_deferrals", n)
+	assertScaleNotificationProjection(t, r, id, true)
 	catalogueCount(t, r.catalogue, "publisher_identity_links", 0)
 	preview := func(locator string) string {
 		t.Helper()
@@ -110,6 +111,7 @@ func testPublisherReconciliationScale(t *testing.T, n int) {
 	t.Logf("confirmation: %s", time.Since(started))
 	catalogueCount(t, r.catalogue, "episodes", n+fresh)
 	catalogueCount(t, r.catalogue, "publisher_deferrals", ambiguous)
+	assertScaleNotificationProjection(t, r, id, true)
 	catalogueCount(t, r.catalogue, "publisher_identity_links", n-ambiguous)
 	if e := runLocalReconciliation(ctx, r.catalogue, client, id, localRequest{Action: "reconcile-confirm", Locator: rotated, Token: token, Confirm: true}, &bytes.Buffer{}); !errors.Is(e, errStaleReconciliation) {
 		t.Fatal("replay accepted", e)
@@ -302,6 +304,7 @@ func TestPublisherReconciliationAccumulatedHistory(t *testing.T) {
 	catalogueCount(t, r.catalogue, "publisher_identity_links", 5000)
 	catalogueCount(t, r.catalogue, "publisher_deferrals", 0)
 	catalogueCount(t, r.catalogue, "path_claims", 5*maxFeedItems)
+	assertScaleNotificationProjection(t, r, id, false)
 	for _, o := range old {
 		b, e := os.ReadFile(filepath.Join(media, folder, o.name))
 		catMust(t, e)
@@ -392,4 +395,48 @@ func verifyReconciledScaleRSS(t *testing.T, r *archiveRoots, id string, count in
 		}
 		t.Logf("complete authenticated archive feed: %d items in %s", count, time.Since(started))
 	}
+}
+
+// Exercise actual notification queries against the same large, qualified
+// history, without introducing any receiver or per-episode event queue.
+func assertScaleNotificationProjection(t *testing.T, r *archiveRoots, id string, impaired bool) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now()
+	c := r.catalogue
+	w := newNotificationWorker(ctx, &App{Roots: r})
+	start := time.Now()
+	catMust(t, w.reconcile(now, id))
+	firstDuration := time.Since(start)
+	var first string
+	check := func() {
+		t.Helper()
+		catMust(t, c.read(ctx, func(q *sql.Conn) error {
+			var n int
+			if e := q.QueryRowContext(ctx, `SELECT count(*) FROM notification_incidents WHERE scope=? AND rule='identity'`, id).Scan(&n); e != nil {
+				return e
+			}
+			if impaired != (n == 1) || n > 1 {
+				t.Fatalf("unexpected incident cardinality: %d", n)
+			}
+			if n == 1 {
+				var v string
+				if e := q.QueryRowContext(ctx, `SELECT occurrence FROM notification_incidents WHERE scope=? AND rule='identity'`, id).Scan(&v); e != nil {
+					return e
+				}
+				if first != "" && v != first {
+					t.Fatal("unstable occurrence")
+				}
+				first = v
+			}
+			return nil
+		}))
+	}
+	check()
+	start = time.Now()
+	for i := 0; i < 5; i++ {
+		catMust(t, w.reconcile(now.Add(time.Duration(i)*time.Second), id))
+	}
+	check()
+	t.Logf("notification projection first=%s five steady probes=%s identity=%t", firstDuration, time.Since(start), impaired)
 }

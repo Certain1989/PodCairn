@@ -290,7 +290,7 @@ func finishArtwork(ctx context.Context, r *archiveRoots, id string, fault acquis
 			if _, e := tx.ExecContext(ctx, `INSERT INTO artwork_evidence(podcast_id,claim_key,sha256,size) VALUES(?,?,?,?)`, id, foldName(coverFilename), v.hash, v.size); e != nil {
 				return e
 			}
-			if _, e := tx.ExecContext(ctx, `UPDATE podcasts SET cover_failed_at=NULL,cover_failures=0 WHERE podcast_id=?`, id); e != nil {
+			if _, e := tx.ExecContext(ctx, `UPDATE podcasts SET cover_failed_at=NULL,cover_failures=0,cover_failure_state='none' WHERE podcast_id=?`, id); e != nil {
 				return e
 			}
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE artwork_intents SET phase='published_cleanup' WHERE podcast_id=? AND phase='prepared' AND restored=0`, id))

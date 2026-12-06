@@ -617,7 +617,7 @@ func finishAcquisition(ctx context.Context, r *archiveRoots, id string, fault ac
 			return e
 		}
 		e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format=?,tag_status=?,raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='verified',error_code=NULL,acquisition_failed_at=NULL,acquisition_failures=0 WHERE episode_id=? AND phase='prepared' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.held_reason IS NULL)`, v.format, v.tag, v.raw, v.size, v.hash, v.episode)); e != nil {
+			if e := exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='archived',format=?,tag_status=?,raw_sha256=?,final_size=?,final_sha256=?,hash_origin='acquired_final',verification_status='verified',error_code=NULL,acquisition_failed_at=NULL,acquisition_failures=0,acquisition_failure_state='none' WHERE episode_id=? AND phase='prepared' AND EXISTS(SELECT 1 FROM podcasts p WHERE p.podcast_id=episodes.podcast_id AND p.held_reason IS NULL)`, v.format, v.tag, v.raw, v.size, v.hash, v.episode)); e != nil {
 				return e
 			}
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE intents SET phase='published_cleanup',final_mount=?,final_device=?,final_inode=? WHERE txn_id=? AND kind='acquire' AND phase='prepared'`, v.stageID.mount, v.stageID.device, v.stageID.inode, id))

@@ -161,3 +161,124 @@ func TestNotificationTestAndRestore(t *testing.T) {
 	}
 	catMust(t, c.fullIntegrity(ctx))
 }
+
+func TestNotificationReceiverWideBackoff(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	c := r.catalogue
+	seedCatalogue(t, c)
+	now := time.Now()
+	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "webhook", Endpoint: "https://notify.example.invalid/events", CredentialAction: "clear", Enabled: true, Recovery: true}))
+	s, e := loadNotificationSettings(ctx, c)
+	catMust(t, e)
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+		if e := observeNotification(ctx, tx, s, testPodcastID, "feed", notificationImpaired(1, 1), now); e != nil {
+			return e
+		}
+		return observeNotification(ctx, tx, s, testPodcastID, "media", notificationImpaired(1, 1), now.Add(time.Millisecond))
+	}))
+	var v notificationIncident
+	catMust(t, c.read(ctx, func(q *sql.Conn) error { var e error; v, e = nextNotification(ctx, q, s, now); return e }))
+	catMust(t, finishNotification(ctx, c, v, notificationResult{Status: "rate-limited", RetryAfter: 10 * time.Minute}, now))
+	s, e = loadNotificationSettings(ctx, c)
+	catMust(t, e)
+	if !s.BlockedUntil.Valid || s.BlockedUntil.Int64 != now.Add(10*time.Minute).UnixMilli() {
+		t.Fatal("missing receiver-wide deadline")
+	}
+	catMust(t, c.read(ctx, func(q *sql.Conn) error {
+		_, e := nextNotification(ctx, q, s, now.Add(time.Minute))
+		if !errors.Is(e, sql.ErrNoRows) {
+			t.Fatal("another incident bypassed receiver backoff", e)
+		}
+		return nil
+	}))
+	catMust(t, c.read(ctx, func(q *sql.Conn) error {
+		var e error
+		v, e = nextNotification(ctx, q, s, now.Add(10*time.Minute))
+		return e
+	}))
+	if v.rule != "media" {
+		t.Fatal("older eligible event did not receive fair turn", v.rule)
+	}
+	catMust(t, finishNotification(ctx, c, v, notificationResult{Status: "authentication-rejected"}, now.Add(10*time.Minute)))
+	s, e = loadNotificationSettings(ctx, c)
+	catMust(t, e)
+	if s.BlockedUntil.Int64 != now.Add(70*time.Minute).UnixMilli() {
+		t.Fatal("permanent rejection did not suspend receiver")
+	}
+}
+
+func TestNotificationStorageRequirementPersistence(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	c := r.catalogue
+	seedCatalogue(t, c)
+	now := time.Now()
+	available, reserved, floor := int64(100), int64(20), int64(50)
+	d := operationalDevice{Roots: []string{"config", "media"}, State: "available", AvailableBytes: &available, ReservedBytes: &reserved, ReserveBytes: &floor, LastDeferral: &diskDeferral{Bytes: 80, Reason: "insufficient-headroom", Observed: now}}
+	physical := storageNotificationSnapshot{[]operationalDevice{d}, true}
+	project := func(want string) {
+		t.Helper()
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+			s, e := readNotificationSettings(ctx, tx)
+			if e != nil {
+				return e
+			}
+			return readGlobalNotificationEvidence(ctx, tx, physical, notificationUnknown, false, func(scope, rule string, o notificationObservation) error {
+				if rule != "storage" {
+					return nil
+				}
+				if o.state != want {
+					t.Fatalf("storage state %s want %s", o.state, want)
+				}
+				if o.state == "active" && o.count != 1 {
+					t.Fatal("shared device counted twice")
+				}
+				return observeNotification(ctx, tx, s, scope, rule, o, now)
+			})
+		}))
+	}
+	project("active")
+	// Simulate lost in-memory ledger after restart; SQL is the authority for
+	// the previously denied size, not merely nonzero free space.
+	physical.devices[0].LastDeferral = nil
+	project("active")
+	physical.devices[0].State = "unknown"
+	project("uncertain")
+	physical.devices[0].State = "available"
+	available = 200
+	project("healthy")
+	catalogueCount(t, c, "notification_incidents", 0)
+}
+
+func TestNotificationSQLConstraints(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	c := r.catalogue
+	seedCatalogue(t, c)
+	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "webhook", Endpoint: "https://notify.example.invalid/events", CredentialAction: "clear", Enabled: true, Recovery: true}))
+	s, e := loadNotificationSettings(ctx, c)
+	catMust(t, e)
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+		return observeNotification(ctx, tx, s, testPodcastID, "feed", notificationImpaired(1, 1), time.Now())
+	}))
+	for _, stmt := range []string{`UPDATE notification_incidents SET scope=''`, `UPDATE notification_incidents SET occurrence=NULL`, `UPDATE notification_incidents SET storage_media_need=1`, `UPDATE notification_incidents SET pending='recovery'`, `UPDATE notification_settings SET blocked_until=1`, `UPDATE podcasts SET feed_failure_state='blocked'`, `UPDATE episodes SET acquisition_failures=2`} {
+		catMust(t, c.read(ctx, func(q *sql.Conn) error {
+			tx, e := q.BeginTx(ctx, nil)
+			if e != nil {
+				return e
+			}
+			defer tx.Rollback()
+			if _, e = tx.Exec(stmt); e == nil {
+				t.Errorf("accepted %s", stmt)
+			}
+			return nil
+		}))
+	}
+	for _, stmt := range []string{`UPDATE notification_incidents SET delivery_revision='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'`, `UPDATE notification_settings SET endpoint='https://user@notify.example.invalid/events'`} {
+		if e = c.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(stmt); return e }); e == nil {
+			t.Errorf("checked invariant accepted %s", stmt)
+		}
+	}
+	catMust(t, c.fullIntegrity(ctx))
+}

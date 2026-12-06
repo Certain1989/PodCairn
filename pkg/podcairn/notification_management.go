@@ -16,18 +16,20 @@ type notificationIncidentView struct {
 type notificationPage struct {
 	CSRF, Revision, Provider, Endpoint, Failure, TestResult            string
 	Enabled, Recovery, IncludeTitle, ReviewRequired, HasToken, CanTest bool
-	LastSuccess, LastFailure, TestAttempt                              time.Time
+	LastSuccess, LastFailure, TestAttempt, BlockedUntil                time.Time
 	Incidents                                                          []notificationIncidentView
 	More                                                               bool
 }
 
-func readNotificationViews(ctx context.Context, q catalogueQuery, globalOnly bool) ([]notificationIncidentView, bool, error) {
+func readNotificationViews(ctx context.Context, q catalogueQuery, scope string, all bool) ([]notificationIncidentView, bool, error) {
 	query := `SELECT ` + notificationIncidentColumns + ` FROM notification_incidents WHERE state!='resolved'`
-	if globalOnly {
-		query += ` AND scope=''`
+	var args []any
+	if !all {
+		query += ` AND scope=?`
+		args = append(args, scope)
 	}
 	query += ` ORDER BY scope,rule LIMIT 21`
-	rows, e := q.QueryContext(ctx, query)
+	rows, e := q.QueryContext(ctx, query, args...)
 	if e != nil {
 		return nil, false, e
 	}
@@ -72,8 +74,8 @@ func (app *App) handleNotifications(w http.ResponseWriter, r *http.Request) {
 				return e
 			}
 			_, testErr := normalizeNotificationDestination(s.Destination)
-			view = notificationPage{CSRF: csrfToken(r), Revision: s.Revision, Provider: s.Destination.Provider, Endpoint: s.Destination.Endpoint, Failure: s.Failure, TestResult: s.TestResult, Enabled: s.Enabled, Recovery: s.Recovery, IncludeTitle: s.IncludeTitle, ReviewRequired: s.ReviewRequired, HasToken: s.Destination.Token != "", CanTest: app.notifications != nil && app.notifications.ready.Load() && testErr == nil && !s.ReviewRequired, LastSuccess: catalogueTime(s.LastSuccess), LastFailure: catalogueTime(s.LastFailure), TestAttempt: catalogueTime(s.TestAttempt)}
-			view.Incidents, view.More, e = readNotificationViews(ctx, q, false)
+			view = notificationPage{CSRF: csrfToken(r), Revision: s.Revision, Provider: s.Destination.Provider, Endpoint: s.Destination.Endpoint, Failure: s.Failure, TestResult: s.TestResult, Enabled: s.Enabled, Recovery: s.Recovery, IncludeTitle: s.IncludeTitle, ReviewRequired: s.ReviewRequired, HasToken: s.Destination.Token != "", CanTest: app.notifications != nil && app.notifications.ready.Load() && testErr == nil && !s.ReviewRequired, LastSuccess: catalogueTime(s.LastSuccess), LastFailure: catalogueTime(s.LastFailure), TestAttempt: catalogueTime(s.TestAttempt), BlockedUntil: catalogueTime(s.BlockedUntil)}
+			view.Incidents, view.More, e = readNotificationViews(ctx, q, "", true)
 			return e
 		})
 		if e != nil {

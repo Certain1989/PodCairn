@@ -349,7 +349,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 		return e
 	}
 	if notificationActualFailure(err) {
-		if e = recordEpisodeNotificationFailure(ctx, r.catalogue, j, time.Now()); e != nil {
+		if e = recordEpisodeNotificationFailure(ctx, r.catalogue, j, err, time.Now()); e != nil {
 			return errors.Join(err, e)
 		}
 	}

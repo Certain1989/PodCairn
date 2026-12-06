@@ -56,11 +56,12 @@ const (
 )
 
 type catalogueInvariant struct {
-	query        string
-	domain       invariantDomain
-	anchor       string
-	rulePatterns bool
-	networkRules bool
+	query              string
+	domain             invariantDomain
+	anchor             string
+	rulePatterns       bool
+	networkRules       bool
+	notificationConfig bool
 }
 
 func globalInvariant(query string) catalogueInvariant {

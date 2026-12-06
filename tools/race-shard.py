@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from collections import defaultdict
 
-# Keep the existing 24 general shards and isolate the three expensive full
+# Keep the existing 24 general shards and isolate the expensive full
 # catalogue workloads. The 10k reconciliation test took 615s under race,
 # including all ten quiet refreshes, the cap refusal and reopen verification.
 # The 5k test reached its second authenticated delivery at the 8m limit,
@@ -23,6 +23,10 @@ ISOLATED = (
     ("TestPublisherReconciliationScale10000", "15m"),
     ("TestMixedScopedCatalogueScale", "8m"),
     ("TestPublisherReconciliationScale5000", "12m"),
+    # The 1k and subscription registry workloads exhausted complete general
+    # shard budgets on slow native runners. Run each alone within 8m.
+    ("TestPublisherReconciliationScale1000", "8m"),
+    ("TestNativeSubscriptionRegistryBeyondHistoricalLimit", "8m"),
 )
 SHARD_COUNT = 24 + len(ISOLATED)
 
@@ -186,9 +190,7 @@ COST = {
     "TestNativeRetryLazyFailedPersistence": 5,
     "TestDueCompanionDiscoveryAcrossPages": 40,
     # Measured scale regressions; keep exhaustive inventory and timeouts.
-    # The full-scale cases are isolated above; the remaining small scale case
-    # participates in ordinary weighted balancing.
-    "TestPublisherReconciliationScale1000": 80,
+    # Full reconciliation scale cases are isolated above.
     # Measured 53s / 23s / 24s for the semantic, artwork and advisory
     # lifecycle regressions; retain headroom for runner variation.
     "TestRSSSemanticFixtureDelivery": 65,
@@ -212,7 +214,7 @@ COST = {
     "TestCatalogueLabelProjectionMatchesFull": 8,
     "TestCatalogueOverviewResumesAtLastComplete": 5,
     "TestRSSLargeCompletePrivateEvidence": 45,
-    "TestNativeSubscriptionRegistryBeyondHistoricalLimit": 80,
+
     "TestCompanionOverflowWitnessHistory": 10,
     "TestDistinctCompanionOverflowRecovery": 8,
     "TestNativeOPMLAdmittedAssembly": 5,

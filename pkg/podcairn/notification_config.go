@@ -12,16 +12,18 @@ import (
 // copies retain the catalogue's existing private access controls. Every
 // restore clears the credential and disables the destination pending review.
 type notificationSettings struct {
-	Destination                                     notificationDestination
-	Revision                                        string
-	Enabled, Recovery, IncludeTitle, ReviewRequired bool
-	LastSuccess, LastFailure, TestAttempt           sql.NullInt64
-	Failure, TestResult                             string
+	Destination                                         notificationDestination
+	Revision                                            string
+	Enabled, Recovery, IncludeTitle, ReviewRequired     bool
+	LastSuccess, LastFailure, BlockedUntil, TestAttempt sql.NullInt64
+	Failure, TestResult                                 string
 }
+
+const notificationSettingsSQL = `SELECT revision,provider,endpoint,token,enabled,recovery,include_title,review_required,last_success,last_failure,coalesce(failure,''),blocked_until,test_attempt,coalesce(test_result,'') FROM notification_settings WHERE singleton=1`
 
 func readNotificationSettings(ctx context.Context, q catalogueQuery) (notificationSettings, error) {
 	s := notificationSettings{Recovery: true}
-	e := q.QueryRowContext(ctx, `SELECT revision,provider,endpoint,token,enabled,recovery,include_title,review_required,last_success,last_failure,coalesce(failure,''),test_attempt,coalesce(test_result,'') FROM notification_settings WHERE singleton=1`).Scan(&s.Revision, &s.Destination.Provider, &s.Destination.Endpoint, &s.Destination.Token, &s.Enabled, &s.Recovery, &s.IncludeTitle, &s.ReviewRequired, &s.LastSuccess, &s.LastFailure, &s.Failure, &s.TestAttempt, &s.TestResult)
+	e := q.QueryRowContext(ctx, notificationSettingsSQL).Scan(&s.Revision, &s.Destination.Provider, &s.Destination.Endpoint, &s.Destination.Token, &s.Enabled, &s.Recovery, &s.IncludeTitle, &s.ReviewRequired, &s.LastSuccess, &s.LastFailure, &s.Failure, &s.BlockedUntil, &s.TestAttempt, &s.TestResult)
 	if errors.Is(e, sql.ErrNoRows) {
 		return s, nil
 	}
@@ -90,7 +92,7 @@ func saveNotificationSettings(ctx context.Context, c *catalogue, change notifica
 		if e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, `INSERT INTO notification_settings(singleton,revision,provider,endpoint,token,enabled,recovery,include_title,review_required) VALUES(1,?,?,?,?,?,?,?,0) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,provider=excluded.provider,endpoint=excluded.endpoint,token=excluded.token,enabled=excluded.enabled,recovery=excluded.recovery,include_title=excluded.include_title,review_required=0,last_success=NULL,last_failure=NULL,failure=NULL,test_result=CASE WHEN test_attempt IS NULL THEN NULL ELSE 'superseded' END`, revision, d.Provider, d.Endpoint, d.Token, change.Enabled, change.Recovery, change.IncludeTitle); e != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO notification_settings(singleton,revision,provider,endpoint,token,enabled,recovery,include_title,review_required) VALUES(1,?,?,?,?,?,?,?,0) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,provider=excluded.provider,endpoint=excluded.endpoint,token=excluded.token,enabled=excluded.enabled,recovery=excluded.recovery,include_title=excluded.include_title,review_required=0,last_success=NULL,last_failure=NULL,failure=NULL,blocked_until=NULL,test_result=CASE WHEN test_attempt IS NULL THEN NULL ELSE 'superseded' END`, revision, d.Provider, d.Endpoint, d.Token, change.Enabled, change.Recovery, change.IncludeTitle); e != nil {
 			return e
 		}
 		return resetNotificationDelivery(ctx, tx)
@@ -110,7 +112,7 @@ func sealRestoredNotifications(ctx context.Context, tx *sql.Tx) error {
 	if e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET revision=?,enabled=0,review_required=1,token='',last_success=NULL,last_failure=NULL,failure=NULL,test_attempt=NULL,test_result=NULL`, revision); e != nil {
+	if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET revision=?,enabled=0,review_required=1,token='',last_success=NULL,last_failure=NULL,failure=NULL,blocked_until=NULL,test_attempt=NULL,test_result=NULL`, revision); e != nil {
 		return e
 	}
 	return resetNotificationDelivery(ctx, tx)
@@ -119,7 +121,9 @@ func sealRestoredNotifications(ctx context.Context, tx *sql.Tx) error {
 // A revision and the full exact endpoint/credential must still match at each
 // transport admission. Test attempts are explicit and may run disabled but
 // never on an unreviewed restored destination.
-func notificationAdmissionFor(c *catalogue, revision string, test bool) notificationAdmission {
+type notificationGuard func(context.Context, catalogueQuery) error
+
+func notificationAdmissionFor(c *catalogue, revision string, test bool, guards ...notificationGuard) notificationAdmission {
 	return func(ctx context.Context, d notificationDestination) (p trustedNetworkPolicy, e error) {
 		e = c.read(ctx, func(q *sql.Conn) error {
 			s, e := readNotificationSettings(ctx, q)
@@ -128,6 +132,11 @@ func notificationAdmissionFor(c *catalogue, revision string, test bool) notifica
 			}
 			if s.Revision != revision || s.Destination != d || s.ReviewRequired || !test && !s.Enabled {
 				return errOutboundPolicy
+			}
+			for _, guard := range guards {
+				if e := guard(ctx, q); e != nil {
+					return e
+				}
 			}
 			p, e = readTrustedNetworkPolicy(ctx, q)
 			return e

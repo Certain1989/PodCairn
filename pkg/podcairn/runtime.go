@@ -280,7 +280,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 	// Failure evidence begins only at an actual fetch, not at local admission.
 	defer func() {
 		if result != nil && notificationActualFailure(result) && ctx.Err() == nil {
-			result = errors.Join(result, recordSubscriptionFailure(ctx, r.catalogue, id, "feed", int64(p.SourceGeneration), time.Now()))
+			result = errors.Join(result, recordSubscriptionFailure(ctx, r.catalogue, id, "feed", int64(p.SourceGeneration), int64(p.Generation), result, time.Now()))
 		}
 	}()
 	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, r.catalogue, id, client, p.FeedURL, sent)

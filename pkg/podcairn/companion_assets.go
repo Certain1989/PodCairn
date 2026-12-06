@@ -687,11 +687,11 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			}
 			if notificationActualFailure(err) {
 				now := time.Now().UnixMilli()
-				query := `UPDATE companion_assets SET failed_at=CASE WHEN failed_at IS NULL OR failed_at>? THEN ? ELSE failed_at END,failures=CASE WHEN failed_at>? THEN 1 ELSE min(failures+1,2) END WHERE asset_id=? AND state='pending' AND generation=?`
+				query := `UPDATE companion_assets SET failed_at=CASE WHEN failure_state='stale' OR failed_at IS NULL OR failed_at>? THEN ? ELSE failed_at END,failures=CASE WHEN failure_state='stale' OR failed_at>? THEN 1 ELSE min(failures+1,2) END,failure_state=? WHERE asset_id=? AND state='pending' AND generation=?`
 				if a.current != "" {
-					query = `UPDATE companion_declarations SET failed_at=CASE WHEN failed_at IS NULL OR failed_at>? THEN ? ELSE failed_at END,failures=CASE WHEN failed_at>? THEN 1 ELSE min(failures+1,2) END WHERE declaration_id=? AND generation=? AND current_id IS NOT NULL`
+					query = `UPDATE companion_declarations SET failed_at=CASE WHEN failure_state='stale' OR failed_at IS NULL OR failed_at>? THEN ? ELSE failed_at END,failures=CASE WHEN failure_state='stale' OR failed_at>? THEN 1 ELSE min(failures+1,2) END,failure_state=? WHERE declaration_id=? AND generation=? AND current_id IS NOT NULL`
 				}
-				if e := exactlyOne(tx.ExecContext(ctx, query, now, now, now, a.id, a.generation)); e != nil {
+				if e := exactlyOne(tx.ExecContext(ctx, query, now, now, now, notificationFailureState(err), a.id, a.generation)); e != nil {
 					return e
 				}
 			}

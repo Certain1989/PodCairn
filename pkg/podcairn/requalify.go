@@ -150,7 +150,7 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 	}
 	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, r.catalogue, job.slug, client, p.locator, FeedValidators{})
 	if notificationActualFailure(e) && ctx.Err() == nil {
-		e = errors.Join(e, recordSubscriptionFailure(ctx, r.catalogue, job.slug, "feed", p.source, time.Now()))
+		e = errors.Join(e, recordSubscriptionFailure(ctx, r.catalogue, job.slug, "feed", p.source, p.generation, e, time.Now()))
 	}
 	e = nativeUpstreamOutcome(ctx, r.catalogue, job.slug, "feed", e, time.Now())
 	if e != nil {

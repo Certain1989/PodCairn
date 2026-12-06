@@ -32,6 +32,7 @@ var problemCategories = []problemCategory{
 	{"recovery", "Repair / cleanup / held intents", "observations", ""},
 	{"refresh", "Refresh failure or source retry", "archives", ""},
 	{"upstream", "Other upstream retry", "archives", ""},
+	{"actionable", "Actionable notification incidents", "incidents", ""},
 }
 
 type problemCounter struct {
@@ -44,6 +45,7 @@ type problemArchive struct {
 	Meta                                  PodcastMeta
 	Integrity                             archiveStatus
 	Issues                                []problemCounter
+	NotificationIncidents                 []notificationIncidentView
 	Failed, FeedRetry, OtherRetry, Polled bool
 	LastPoll, RetryUntil                  time.Time
 	State, NextAction                     string
@@ -63,6 +65,8 @@ type problemOverview struct {
 func (p problemArchive) count(key string) int {
 	a := p.Integrity
 	switch key {
+	case "actionable":
+		return len(p.NotificationIncidents)
 	case "degraded":
 		if a.Health == "Degraded" {
 			return 1
@@ -236,7 +240,8 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 		if retry > 0 {
 			p.RetryUntil = time.UnixMilli(retry).UTC()
 		}
-		return nil
+		p.NotificationIncidents, _, e = readNotificationViews(ctx, q, id, false)
+		return e
 	})
 	if e != nil {
 		return p, e
@@ -295,7 +300,7 @@ func (app *App) handleProblemOverview(w http.ResponseWriter, r *http.Request) {
 	v.CSRF = csrfToken(r)
 	if e = app.Roots.catalogue.read(r.Context(), func(q *sql.Conn) error {
 		var e error
-		v.NotificationIncidents, _, e = readNotificationViews(r.Context(), q, true)
+		v.NotificationIncidents, _, e = readNotificationViews(r.Context(), q, "", false)
 		return e
 	}); e != nil {
 		v.NotificationUnavailable = true

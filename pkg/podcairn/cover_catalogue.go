@@ -150,7 +150,7 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	}
 	defer func() {
 		if result != nil && notificationActualFailure(result) && ctx.Err() == nil {
-			result = errors.Join(result, recordSubscriptionFailure(ctx, r.catalogue, id, "cover", scope.source, time.Now()))
+			result = errors.Join(result, recordSubscriptionFailure(ctx, r.catalogue, id, "cover", scope.source, scope.generation, result, time.Now()))
 		}
 	}()
 	resp, e := fetchAncillary(ctx, r.catalogue, client, id, scope.image, time.Minute)

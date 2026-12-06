@@ -22,6 +22,8 @@ type notificationWorker struct {
 	cancel       context.CancelFunc
 	cursor       string
 	nextGlobal   time.Time
+	nextScopes   time.Time
+	nextAttempt  time.Time
 	ready        atomic.Bool
 	testRevision string
 	testAt       sql.NullInt64
@@ -63,8 +65,8 @@ func (w *notificationWorker) run() {
 		select {
 		case <-w.ctx.Done():
 			return
-		case now := <-ticker.C:
-			if e := w.step(now); e != nil && !errors.Is(e, errWriterBusy) && !errors.Is(e, context.Canceled) {
+		case <-ticker.C:
+			if e := w.step(time.Now()); e != nil && !errors.Is(e, errWriterBusy) && !errors.Is(e, context.Canceled) {
 				slog.Warn("notification reconciliation incomplete", "reason", failureReason(e))
 			}
 		}
@@ -76,7 +78,8 @@ func (w *notificationWorker) run() {
 func (w *notificationWorker) reconcile(now time.Time, scope string) error {
 	c := w.app.Roots.catalogue
 	ctx := w.ctx
-	var storage, scheduler notificationObservation
+	var storage storageNotificationSnapshot
+	var scheduler notificationObservation
 	if scope == "" {
 		storage, scheduler = w.globalObservations(now)
 	}
@@ -111,31 +114,17 @@ func (w *notificationWorker) reconcile(now time.Time, scope string) error {
 		})
 	})
 }
-func (w *notificationWorker) globalObservations(now time.Time) (notificationObservation, notificationObservation) {
-	storage := notificationHealthy
-	var damaged int64
-	unknown := false
-	for _, d := range operationalStorage(w.app.Roots) {
-		if d.State == "unknown" {
-			unknown = true
-			continue
-		}
-		if d.State == "reserve-reached" || d.LastDeferral != nil && d.LastDeferral.Reason == "insufficient-headroom" {
-			damaged++
-		}
-		if d.LastDeferral != nil && d.LastDeferral.Reason == "capacity-unknown" {
-			unknown = true
-		}
-	}
+
+// Read physical root evidence separately from catalogue authority. The
+// projection retains failed reservation sizes across process restart.
+type storageNotificationSnapshot struct {
+	devices   []operationalDevice
+	rootReady bool
+}
+
+func (w *notificationWorker) globalObservations(now time.Time) (storageNotificationSnapshot, notificationObservation) {
 	r := w.app.Roots
-	if !archiveRootBindingReady(r) {
-		damaged++
-	}
-	if damaged > 0 {
-		storage = notificationImpaired(2, damaged)
-	} else if unknown {
-		storage = notificationUnknown
-	}
+	storage := storageNotificationSnapshot{operationalStorage(r), archiveRootBindingReady(r)}
 	scheduler := notificationUnknown
 	switch w.app.activity.schedulerStatus(now, nil).State {
 	case "stalled":
@@ -156,41 +145,48 @@ func (w *notificationWorker) step(now time.Time) error {
 	}
 	// At most eight scopes per turn. Rotate the keyset without scanning the
 	// episode history; the pending delivery is rechecked just before admission.
-	var ids []string
-	if e := c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT podcast_id FROM podcasts WHERE podcast_id>? ORDER BY podcast_id LIMIT 8`, w.cursor)
-		if e != nil {
-			return e
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			if e = rows.Scan(&id); e != nil {
+	if !now.Before(w.nextScopes) {
+		var ids []string
+		if e := c.read(ctx, func(q *sql.Conn) error {
+			rows, e := q.QueryContext(ctx, `SELECT podcast_id FROM podcasts WHERE podcast_id>? ORDER BY podcast_id LIMIT 8`, w.cursor)
+			if e != nil {
 				return e
 			}
-			ids = append(ids, id)
-		}
-		return rows.Err()
-	}); e != nil {
-		return e
-	}
-	for _, id := range ids {
-		if e := w.reconcile(now, id); e != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id string
+				if e = rows.Scan(&id); e != nil {
+					return e
+				}
+				ids = append(ids, id)
+			}
+			return rows.Err()
+		}); e != nil {
 			return e
 		}
-		w.cursor = id
-	}
-	if len(ids) < 8 {
-		w.cursor = ""
+		for _, id := range ids {
+			if e := w.reconcile(now, id); e != nil {
+				return e
+			}
+			w.cursor = id
+		}
+		if len(ids) < 8 {
+			w.cursor = ""
+			w.nextScopes = now.Add(15 * time.Second)
+		}
 	}
 	s, e := loadNotificationSettings(ctx, c)
 	if e != nil {
 		return e
 	}
+	if now.Before(w.nextAttempt) {
+		return nil
+	}
 	if s.TestResult == "pending" && s.TestAttempt.Valid && !s.ReviewRequired {
 		event := notificationEvent{ID: catalogueDigest([]byte(s.Revision + "\x00test\x00" + catalogueTime(s.TestAttempt).String()))[:32], Category: "test", Transition: "test", Severity: "info", OccurredAt: catalogueTime(s.TestAttempt)}
 		if w.testRevision != s.Revision || w.testAt != s.TestAttempt {
 			w.testRevision, w.testAt = s.Revision, s.TestAttempt
+			w.nextAttempt = now.Add(time.Second)
 			w.testResult = w.attempt(s, event, true).Status
 		}
 		return finishNotificationTest(ctx, c, s.Revision, catalogueTime(s.TestAttempt), w.testResult)
@@ -236,14 +232,53 @@ func (w *notificationWorker) step(now time.Time) error {
 		release()
 		cancel()
 	}
-	result := w.attempt(s, event, false)
+	// Recheck source authority at each transport admission, including after
+	// DNS and TLS. No catalogue lock spans network I/O. If the event ceased
+	// to be actionable before transmission, leave it to the next projection.
+	var superseded atomic.Bool
+	guard := func(ctx context.Context, q catalogueQuery) error {
+		current, e := scanNotificationIncident(q.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule=?`, v.scope, v.rule))
+		if e != nil && !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+		if errors.Is(e, sql.ErrNoRows) || current.occurrence != v.occurrence || current.revision != v.revision || current.pending != v.pending || current.state == "uncertain" {
+			superseded.Store(true)
+			return errOutboundPolicy
+		}
+		eligible := false
+		apply := func(_, rule string, o notificationObservation) error {
+			if rule == v.rule {
+				eligible = v.pending == "recovery" && o.state == "healthy" || v.pending != "recovery" && o.state == "active"
+			}
+			return nil
+		}
+		if v.scope == "" {
+			storage, scheduler := w.globalObservations(time.Now())
+			e = readGlobalNotificationEvidence(ctx, q, storage, scheduler, w.app.scheduler != nil && w.app.scheduler.verifyInterval > 0, apply)
+		} else {
+			e = readPodcastNotificationEvidence(ctx, q, v.scope, time.Now(), apply)
+		}
+		if e != nil {
+			return e
+		}
+		if !eligible {
+			superseded.Store(true)
+			return errOutboundPolicy
+		}
+		return nil
+	}
+	w.nextAttempt = now.Add(time.Second)
+	result := w.attempt(s, event, false, guard)
+	if superseded.Load() {
+		return nil
+	}
 	return finishNotification(ctx, c, v, result, time.Now())
 }
-func (w *notificationWorker) attempt(s notificationSettings, event notificationEvent, test bool) notificationResult {
+func (w *notificationWorker) attempt(s notificationSettings, event notificationEvent, test bool, guards ...notificationGuard) notificationResult {
 	ctx, cancel := context.WithCancel(w.ctx)
 	w.mu.Lock()
 	w.cancel = cancel
 	w.mu.Unlock()
 	defer func() { cancel(); w.mu.Lock(); w.cancel = nil; w.mu.Unlock() }()
-	return w.send(ctx, s.Destination, event, notificationAdmissionFor(w.app.Roots.catalogue, s.Revision, test))
+	return w.send(ctx, s.Destination, event, notificationAdmissionFor(w.app.Roots.catalogue, s.Revision, test, guards...))
 }

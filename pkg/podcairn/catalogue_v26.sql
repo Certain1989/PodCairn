@@ -62,8 +62,10 @@ CREATE TABLE podcasts (
     held_reason TEXT,
     feed_failed_at INTEGER CHECK(feed_failed_at BETWEEN 0 AND 253402300799999),
     feed_failures INTEGER NOT NULL DEFAULT 0 CHECK(feed_failures BETWEEN 0 AND 2),
+    feed_failure_state TEXT NOT NULL DEFAULT 'none' CHECK(feed_failure_state IN ('none','retry','blocked','stale') AND (feed_failure_state='none')=(feed_failures=0)),
     cover_failed_at INTEGER CHECK(cover_failed_at BETWEEN 0 AND 253402300799999),
     cover_failures INTEGER NOT NULL DEFAULT 0 CHECK(cover_failures BETWEEN 0 AND 2),
+    cover_failure_state TEXT NOT NULL DEFAULT 'none' CHECK(cover_failure_state IN ('none','retry','blocked','stale') AND (cover_failure_state='none')=(cover_failures=0)),
     CHECK((feed_failed_at IS NULL)=(feed_failures=0)),
     CHECK((cover_failed_at IS NULL)=(cover_failures=0)),
     CHECK((accepted_source_generation IS NULL AND accepted_generation IS NULL AND snapshot_sha256 IS NULL AND validator_requested IS NULL AND validator_effective IS NULL AND validator_representation IS NULL AND validator_auth_generation IS NULL AND etag IS NULL AND last_modified IS NULL) OR
@@ -215,6 +217,7 @@ CREATE TABLE episodes (
     error_code TEXT,
     acquisition_failed_at INTEGER CHECK(acquisition_failed_at BETWEEN 0 AND 253402300799999),
     acquisition_failures INTEGER NOT NULL DEFAULT 0 CHECK(acquisition_failures BETWEEN 0 AND 2),
+    acquisition_failure_state TEXT NOT NULL DEFAULT 'none' CHECK(acquisition_failure_state IN ('none','retry','blocked','stale') AND (acquisition_failure_state='none')=(acquisition_failures=0)),
     CHECK((acquisition_failed_at IS NULL)=(acquisition_failures=0)),
     UNIQUE(podcast_id,episode_id),
     UNIQUE(podcast_id,guid),
@@ -699,6 +702,7 @@ CREATE TABLE companion_assets (
  retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
  failed_at INTEGER CHECK(failed_at BETWEEN 0 AND 253402300799999),
  failures INTEGER NOT NULL DEFAULT 0 CHECK(failures BETWEEN 0 AND 2),
+    failure_state TEXT NOT NULL DEFAULT 'none' CHECK(failure_state IN ('none','retry','blocked','stale') AND (failure_state='none')=(failures=0)),
  state TEXT NOT NULL CHECK(state IN ('pending','retained','unavailable')),
  body BLOB, sha256 TEXT, effective TEXT,
  storage_kind TEXT NOT NULL DEFAULT 'none' CHECK(storage_kind IN ('none','inline','file')),
@@ -743,6 +747,7 @@ CREATE TABLE companion_declarations (
  next_at INTEGER NOT NULL DEFAULT 0 CHECK(next_at BETWEEN 0 AND 253402300799999), retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
  failed_at INTEGER CHECK(failed_at BETWEEN 0 AND 253402300799999),
  failures INTEGER NOT NULL DEFAULT 0 CHECK(failures BETWEEN 0 AND 2),
+    failure_state TEXT NOT NULL DEFAULT 'none' CHECK(failure_state IN ('none','retry','blocked','stale') AND (failure_state='none')=(failures=0)),
  etag TEXT NOT NULL DEFAULT '', last_modified TEXT NOT NULL DEFAULT '',
  role_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':'||kind||':'||coalesce(parent_id,'')) VIRTUAL,
  parent_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':chapters:') VIRTUAL,
@@ -1072,10 +1077,12 @@ CREATE TABLE notification_settings (
     last_success INTEGER CHECK(last_success BETWEEN 0 AND 253402300799999),
     last_failure INTEGER CHECK(last_failure BETWEEN 0 AND 253402300799999),
     failure TEXT CHECK(failure IN ('invalid-configuration','invalid-event','destination-denied','cancelled','timeout','tls-rejected','connection-failed','response-incomplete','authentication-rejected','rate-limited','redirect-rejected','receiver-failed','request-rejected')),
+    blocked_until INTEGER CHECK(blocked_until BETWEEN 0 AND 253402300799999),
     test_attempt INTEGER CHECK(test_attempt BETWEEN 0 AND 253402300799999),
     test_result TEXT CHECK(test_result IN ('pending','accepted','interrupted','superseded','invalid-configuration','invalid-event','destination-denied','cancelled','timeout','tls-rejected','connection-failed','response-incomplete','authentication-rejected','rate-limited','redirect-rejected','receiver-failed','request-rejected')),
     CHECK(enabled=0 OR (review_required=0 AND (provider!='gotify' OR token!=''))),
     CHECK((last_failure IS NULL)=(failure IS NULL)),
+    CHECK(blocked_until IS NULL OR (last_failure IS NOT NULL AND blocked_until>=last_failure)),
     CHECK((test_attempt IS NULL)=(test_result IS NULL))
 ) STRICT;
 
@@ -1096,7 +1103,10 @@ CREATE TABLE notification_incidents (
     due_at INTEGER CHECK(due_at BETWEEN 0 AND 253402300799999),
     event_at INTEGER CHECK(event_at BETWEEN 0 AND 253402300799999),
     attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 7),
+    storage_config_need INTEGER NOT NULL DEFAULT 0 CHECK(storage_config_need>=0),
+    storage_media_need INTEGER NOT NULL DEFAULT 0 CHECK(storage_media_need>=0),
     PRIMARY KEY(scope,rule),
+    CHECK(rule='storage' OR (storage_config_need=0 AND storage_media_need=0)),
     CHECK((podcast_id IS NULL AND scope='' AND rule IN ('storage','scheduler','verification','snapshot')) OR
           (podcast_id IS NOT NULL AND scope=podcast_id AND rule IN ('feed','identity','media','cover','companion','repair','integrity'))),
     CHECK((pending='')=(due_at IS NULL) AND (pending='')=(event_at IS NULL)),
@@ -1111,10 +1121,23 @@ CREATE INDEX notification_due ON notification_incidents(delivery_revision,due_at
 CREATE INDEX notification_podcast ON notification_incidents(podcast_id) WHERE podcast_id IS NOT NULL;
 
 -- Notification probes walk only sparse fault evidence, not the episode history.
-CREATE INDEX notification_media_failure ON episodes(podcast_id,acquisition_failed_at) WHERE acquisition_failures>0 AND phase NOT IN ('archived','skipped');
+CREATE INDEX notification_media_failure ON episodes(podcast_id,acquisition_failed_at) WHERE acquisition_failures>0;
+CREATE INDEX notification_identity_conflict ON observations(podcast_id) WHERE kind='conflict';
 CREATE INDEX notification_held_episode ON episodes(podcast_id,error_code) WHERE phase='held';
 CREATE INDEX notification_audio_damage ON episodes(podcast_id,verification_status) WHERE phase='archived' AND verification_status IN ('missing','mismatch','unreadable');
 CREATE INDEX notification_audio_unknown ON episodes(podcast_id) WHERE phase='archived' AND verification_status NOT IN ('verified','missing','mismatch','unreadable');
 CREATE INDEX notification_companion_failure ON companion_assets(podcast_id,failed_at) WHERE failures>0 AND state='pending';
 CREATE INDEX notification_companion_refresh ON companion_declarations(podcast_id,failed_at) WHERE failures>0;
 CREATE INDEX notification_companion_deferred ON companion_declarations(podcast_id) WHERE migration_deferred=1;
+
+-- A changed locator or source is not proof of recovery, nor may old failed
+-- attempts count as attempts of the new source. Only actual success clears it.
+CREATE TRIGGER notification_episode_source_changed AFTER UPDATE OF current_locator,locator_source_generation ON episodes
+WHEN NEW.acquisition_failures>0 AND (NEW.current_locator IS NOT OLD.current_locator OR NEW.locator_source_generation IS NOT OLD.locator_source_generation)
+BEGIN UPDATE episodes SET acquisition_failure_state='stale' WHERE episode_id=NEW.episode_id; END;
+CREATE TRIGGER notification_asset_source_changed AFTER UPDATE OF source_generation ON companion_assets
+WHEN NEW.failures>0 AND NEW.source_generation!=OLD.source_generation
+BEGIN UPDATE companion_assets SET failure_state='stale' WHERE asset_id=NEW.asset_id; END;
+CREATE TRIGGER notification_declaration_source_changed AFTER UPDATE OF source_generation ON companion_declarations
+WHEN NEW.failures>0 AND NEW.source_generation!=OLD.source_generation
+BEGIN UPDATE companion_declarations SET failure_state='stale' WHERE declaration_id=NEW.declaration_id; END;

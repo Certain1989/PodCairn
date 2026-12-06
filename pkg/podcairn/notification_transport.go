@@ -93,7 +93,9 @@ var notificationDescriptions = map[string][2]string{
 	"test":         {"Administrator notification test", "No archive action required"},
 	"feed":         {"Feed refresh blocked", "Review the subscription in Problems"},
 	"identity":     {"Publisher identity reconciliation required", "Review the subscription in Problems"},
-	"acquisition":  {"New material cannot be safely acquired", "Review the subscription in Problems"},
+	"media":        {"Episode audio cannot be safely acquired", "Review the subscription in Problems"},
+	"cover":        {"Show artwork acquisition blocked", "Review the subscription in Problems"},
+	"companion":    {"Declared companion acquisition blocked", "Review the subscription in Problems"},
 	"repair":       {"Archive repair needs attention", "Review archive problems"},
 	"integrity":    {"Confirmed archive integrity problem", "Review archive problems"},
 	"storage":      {"Archive storage problem", "Review archive and host storage"},
@@ -306,10 +308,16 @@ func deliverNotificationWith(ctx context.Context, d notificationDestination, eve
 	defer resp.Body.Close()
 	n, e := io.Copy(io.Discard, io.LimitReader(resp.Body, notificationByteLimit+1))
 	if e != nil || n > notificationByteLimit {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return result("cancelled")
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return result("timeout")
+		}
 		return result("response-incomplete")
 	}
 	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+	case resp.StatusCode == http.StatusOK || d.Provider == "webhook" && resp.StatusCode >= 200 && resp.StatusCode < 300:
 		return result("accepted")
 	case resp.StatusCode == 401 || resp.StatusCode == 403:
 		return result("authentication-rejected")

@@ -476,7 +476,10 @@ Redirects are refused; attempts use fresh checked DNS and TLS admission.
 The native worker observes recorded actionable problems separately from archive
 work. Known identity conflicts and integrity damage can open incidents directly;
 transient acquisition failures require at least two recorded attempts and an
-hour of impairment. Ordinary successes, routine polls and intentionally paused
+hour of impairment. Explicit authorization or network-policy rejection can
+open immediately. Feed, audio, artwork and companion failures are evaluated
+separately, using current source and selection evidence. Affected counts are
+bounded counts of recorded evidence, not necessarily distinct episodes. Ordinary successes, routine polls and intentionally paused
 acquisition do not generate alerts. Repeated evidence is grouped by affected
 archive and rule, with an opening, at most one severity escalation, and optional
 recovery. Uncertain evidence stops dispatch rather than claiming recovery.
@@ -486,7 +489,10 @@ Inspect **Problems** for current detail and act there, not in the notification.
 even if operational delivery is disabled. Save changes first. Test status is
 separate from operational delivery status. Receiver acceptance does not prove
 phone delivery. Attempts have a 10-second deadline; operational failures retry
-with bounded backoff (up to one hour). Ambiguous acknowledgement can result in
+with bounded backoff (up to one hour); permanent receiver rejection and rate
+limiting defer the entire operational destination rather than cycling through
+other incidents. Denied disk allocation requirements survive a restart and
+are rechecked against available headroom. Ambiguous acknowledgement can result in
 repeat delivery with the same event ID. There is no unbounded message queue.
 Notification credentials are write-only in management; backups contain private
 catalogue data and must be protected. Restoring a backup clears the notification
