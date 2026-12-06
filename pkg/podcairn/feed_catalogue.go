@@ -808,6 +808,16 @@ func rotateCatalogueSource(ctx context.Context, c *catalogue, podcast, locator s
 		if p.source == math.MaxInt64 || p.generation == math.MaxInt64 || p.locator == locator {
 			return errSettings
 		}
+		// Check the exact requested source under the same serialized write as
+		// creation and rotation. Effective URLs and distinct signed URLs are
+		// not interchangeable subscription identities.
+		var occupied bool
+		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE source_url=? AND podcast_id!=?)`, locator, podcast).Scan(&occupied); e != nil {
+			return e
+		}
+		if occupied {
+			return errOccupied
+		}
 		var busy bool
 		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=? AND i.held_reason IS NULL)`, podcast).Scan(&busy); e != nil || busy {
 			return errAcquisitionHeld
