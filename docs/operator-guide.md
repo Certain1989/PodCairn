@@ -491,8 +491,12 @@ separate from operational delivery status. Receiver acceptance does not prove
 phone delivery. Attempts have a 10-second deadline; operational failures retry
 with bounded backoff (up to one hour); permanent receiver rejection and rate
 limiting defer the entire operational destination rather than cycling through
-other incidents. Denied disk allocation requirements survive a restart and
-are rechecked against available headroom. Ambiguous acknowledgement can result in
+other incidents. Confirmed denied archive-work allocations are recorded before returning when
+the catalogue can safely commit; the bounded requirement survives restart and
+is rechecked against available headroom. A failed catalogue reservation or
+unavailable catalogue can prevent recording; external monitoring is necessary.
+Known owned-cover faults remain visible even for paused archives. A qualified
+local verification, not merely a later feed refresh, can clear them. Ambiguous acknowledgement can result in
 repeat delivery with the same event ID. There is no unbounded message queue.
 Notification credentials are write-only in management; backups contain private
 catalogue data and must be protected. Restoring a backup clears the notification

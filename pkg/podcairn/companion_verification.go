@@ -57,7 +57,7 @@ func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string
 	return status, size, e
 }
 
-type companionVerificationRow struct{ podcast, asset string }
+type companionVerificationRow struct{ podcast, asset, kind string }
 
 // The canonical invariants prohibit an inline verification for a retained
 // file, and both observation tables have unique asset keys. Joining each
@@ -65,14 +65,16 @@ type companionVerificationRow struct{ podcast, asset string }
 func companionVerificationRows(ctx context.Context, c *catalogue, podcast, episode string, olderThan time.Time) ([]companionVerificationRow, error) {
 	var rows []companionVerificationRow
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rs, e := q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.state='retained' AND (?='' OR a.podcast_id=?) AND (?='' OR a.episode_id=?) AND (? IS NULL OR coalesce(v.checked_at,f.checked_at) IS NULL OR coalesce(v.checked_at,f.checked_at)<?) ORDER BY coalesce(v.checked_at,f.checked_at) IS NOT NULL,coalesce(v.checked_at,f.checked_at),a.asset_id LIMIT ?`, podcast, podcast, episode, episode, verificationCutoff(olderThan), verificationCutoff(olderThan), maxCompanionVerificationRows+1)
+		rs, e := q.QueryContext(ctx, `SELECT podcast_id,asset_id,kind FROM (
+			SELECT a.podcast_id,a.asset_id,'companion' AS kind,coalesce(v.checked_at,f.checked_at) AS checked_at FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.state='retained' AND (?1='' OR a.podcast_id=?1) AND (?2='' OR a.episode_id=?2) AND (?3 IS NULL OR coalesce(v.checked_at,f.checked_at) IS NULL OR coalesce(v.checked_at,f.checked_at)<?3)
+			UNION ALL SELECT a.podcast_id,a.podcast_id,'cover',a.checked_at FROM artwork_evidence a WHERE (?1='' OR a.podcast_id=?1) AND ?2='' AND (?3 IS NULL OR a.checked_at IS NULL OR a.checked_at<?3)) ORDER BY checked_at IS NOT NULL,checked_at,asset_id,kind LIMIT ?4`, podcast, episode, verificationCutoff(olderThan), maxCompanionVerificationRows+1)
 		if e != nil {
 			return e
 		}
 		defer rs.Close()
 		for rs.Next() {
 			var v companionVerificationRow
-			if e = rs.Scan(&v.podcast, &v.asset); e != nil {
+			if e = rs.Scan(&v.podcast, &v.asset, &v.kind); e != nil {
 				return e
 			}
 			rows = append(rows, v)
@@ -96,7 +98,14 @@ func verifyCompanionPass(ctx context.Context, r *archiveRoots, rows []companionV
 		if yield != nil && yield() {
 			return observed, damaged, consumed, true, nil
 		}
-		status, n, e := verifyCompanion(ctx, r, v.podcast, v.asset, remaining-consumed)
+		var status string
+		var n int64
+		var e error
+		if v.kind == "cover" {
+			status, n, e = verifyOwnedCover(ctx, r, v.podcast, remaining-consumed)
+		} else {
+			status, n, e = verifyCompanion(ctx, r, v.podcast, v.asset, remaining-consumed)
+		}
 		consumed += n
 		if errors.Is(e, errVerificationDeferred) {
 			return observed, damaged, consumed, true, nil
@@ -117,7 +126,7 @@ type mixedVerificationRow struct{ kind, id string }
 func mixedVerificationRows(ctx context.Context, c *catalogue, podcast, episode string) ([]mixedVerificationRow, error) {
 	var rows []mixedVerificationRow
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=? AND phase='archived' AND (?='' OR episode_id=?) UNION ALL SELECT 'companion',a.asset_id,coalesce(v.checked_at,f.checked_at) FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained' AND (?='' OR a.episode_id=?)) ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?`, podcast, episode, episode, podcast, episode, episode, maxVerificationRows+1)
+		rs, e := q.QueryContext(ctx, `SELECT kind,id FROM (SELECT 'audio' AS kind,episode_id AS id,checked_at FROM episodes WHERE podcast_id=? AND phase='archived' AND (?='' OR episode_id=?) UNION ALL SELECT 'companion',a.asset_id,coalesce(v.checked_at,f.checked_at) FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained' AND (?='' OR a.episode_id=?) UNION ALL SELECT 'cover',a.podcast_id,a.checked_at FROM artwork_evidence a WHERE a.podcast_id=? AND ?='') ORDER BY checked_at IS NOT NULL,checked_at,id,kind LIMIT ?`, podcast, episode, episode, podcast, episode, episode, podcast, episode, maxVerificationRows+1)
 		if e != nil {
 			return e
 		}
@@ -167,6 +176,11 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 				report.recordAudio(status)
 				audioStatus = status
 			}
+		} else if v.kind == "cover" {
+			status, n, e = verifyOwnedCover(ctx, r, podcast, remaining)
+			if e == nil {
+				report.CoverStatus = status
+			}
 		} else {
 			status, n, e = verifyCompanion(ctx, r, podcast, v.id, remaining)
 			if e == nil {
@@ -188,7 +202,7 @@ func verifyArchiveMaterial(ctx context.Context, r *archiveRoots, podcast, episod
 		}
 	}
 	if report.Status == "complete" {
-		if report.CompanionsDamaged > 0 {
+		if report.CompanionsDamaged > 0 || report.CoverStatus != "" && report.CoverStatus != "verified" {
 			report.Status = "degraded"
 		} else if episode != "" && audioStatus != "" {
 			report.Status = audioStatus

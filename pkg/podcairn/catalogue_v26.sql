@@ -439,6 +439,8 @@ CREATE TABLE artwork_evidence (
     claim_key TEXT NOT NULL,
     sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
     size INTEGER NOT NULL CHECK(size>0 AND size<=5242880),
+    verification_status TEXT NOT NULL DEFAULT 'verified' CHECK(verification_status IN ('verified','missing','mismatch','unreadable','ambiguous','unstable','unsupported','held')),
+    checked_at INTEGER CHECK(checked_at BETWEEN 0 AND 253402300799999),
     PRIMARY KEY(podcast_id,claim_key),
     FOREIGN KEY(podcast_id,claim_key) REFERENCES path_claims(podcast_id,claim_key)
 ) STRICT;

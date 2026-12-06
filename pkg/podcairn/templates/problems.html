@@ -14,6 +14,7 @@
 {{range .Rows}}<section class="card management-panel">
 <h3><a href="/podcasts/{{.Meta.Slug}}">{{.Meta.Title}}</a> · {{.State}}</h3>
 <p>{{.NextAction}}.</p>
+{{if .Integrity.CoverStatus}}<p>Owned cover: {{.Integrity.CoverStatus}}</p>{{end}}
 <div class="archive-actions"><a href="/explorer?archive={{.Meta.Slug}}">Inspect episodes</a>{{if .Integrity.CompanionIncomplete}}<a href="/explorer?archive={{.Meta.Slug}}&amp;material=incomplete">Episodes with companion issues</a>{{end}}{{if not .Meta.Deleting}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/verify"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Verify archive</button></form>{{end}}{{if and (not .Meta.Paused) (not .Meta.Retired) (not .Meta.Deleting)}}<form data-inline method="POST" action="/podcasts/{{.Meta.Slug}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" data-variant="secondary">Refresh feed</button></form>{{end}}</div>
 <ul>{{range .Issues}}<li><a href="{{.Link}}">{{.Label}}</a>: {{.Count}} {{.Unit}}</li>{{end}}</ul>
 {{if .NotificationIncidents}}<h4>Actionable incidents</h4><ul>{{range .NotificationIncidents}}<li>{{.Label}} — {{.Severity}}, {{.State}}; {{.Count}} affected; since {{formatTime .First}} UTC{{if .Pending}}; {{.Pending}} pending{{end}}</li>{{end}}</ul>{{end}}

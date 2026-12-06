@@ -16,7 +16,7 @@ type archiveStatus struct {
 	CompanionVerified, CompanionUnchecked, CompanionStale, CompanionDamaged, CompanionFiles, CompanionUnpaired                            int
 	Bytes                                                                                                                                 int64
 	LastVerification                                                                                                                      time.Time
-	Health                                                                                                                                string
+	Health, CoverStatus                                                                                                                   string
 }
 
 // The same exclusive bucket expression drives detail and aggregate status.
@@ -166,8 +166,11 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	if e != nil {
 		return a, e
 	}
+	if e = conn.QueryRowContext(ctx, `SELECT coalesce((SELECT verification_status FROM artwork_evidence WHERE podcast_id=?),'')`, id).Scan(&a.CoverStatus); e != nil {
+		return a, e
+	}
 	a.Health = "Unchecked"
-	if privacyHeld || a.Held+a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.Conflicts+a.UnknownPaths+a.IntentHeld+a.RepairPending+a.CleanupPending+a.CompanionIncomplete > 0 {
+	if privacyHeld || a.CoverStatus != "" && a.CoverStatus != "verified" || a.Held+a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.Conflicts+a.UnknownPaths+a.IntentHeld+a.RepairPending+a.CleanupPending+a.CompanionIncomplete > 0 {
 		a.Health = "Degraded"
 	} else if a.Owned > 0 && a.Verified == a.Owned && a.Pending == 0 && a.Preview == 0 && a.CompanionUnchecked == 0 && a.CompanionStale == 0 {
 		a.Health = "Healthy"

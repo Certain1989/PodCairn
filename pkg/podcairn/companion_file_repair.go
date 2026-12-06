@@ -488,7 +488,7 @@ func runLocalCompanionFileRepair(ctx context.Context, r *archiveRoots, podcast s
 		if e != nil {
 			return report, e
 		}
-		release, e := reserveSharedDisk(r.staging, v.size+8192)
+		release, e := reserveArchiveDisk(ctx, r, r.staging, v.size+8192)
 		if e != nil {
 			return report, e
 		}

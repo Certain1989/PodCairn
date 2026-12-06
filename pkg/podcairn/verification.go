@@ -303,6 +303,7 @@ type verificationReport struct {
 	Coverage           string         `json:"coverage"`
 	AudioOutcomes      map[string]int `json:"audio_outcomes,omitempty"`
 	CompanionOutcomes  map[string]int `json:"companion_outcomes,omitempty"`
+	CoverStatus        string         `json:"cover_status,omitempty"`
 }
 
 // Observed outcomes and completeness are independent: a complete pass can find damage.
@@ -325,6 +326,9 @@ func (r *verificationReport) recordCompanion(status string) {
 }
 func (r verificationReport) summary() string {
 	parts := []string{fmt.Sprintf("coverage: %s; audio checked: %d; companions checked: %d", r.Coverage, r.Observed, r.CompanionsObserved)}
+	if r.CoverStatus != "" {
+		parts = append(parts, "owned cover: "+r.CoverStatus)
+	}
 	for _, group := range []struct {
 		label  string
 		counts map[string]int
@@ -431,7 +435,14 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 	advanced := false
 	// Only an actual admitted pass can affect the persistent outcome.
 	defer func() {
-		if errors.Is(result, context.Canceled) || errors.Is(result, errWriterBusy) || yield() || result == nil && !advanced {
+		if errors.Is(result, context.Canceled) || errors.Is(result, errWriterBusy) {
+			return
+		}
+		// Queue arrival can interrupt further work but cannot erase an
+		// already attempted failure. Preserve the existing conservative
+		// positive-progress requirement for clearing a previous failure.
+		queued := yield()
+		if result == nil && (queued || !advanced) {
 			return
 		}
 		statusCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

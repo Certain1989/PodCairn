@@ -80,7 +80,7 @@ func readPodcastNotificationEvidence(ctx context.Context, q catalogueQuery, id s
 		var feedCount, coverCount int
 		var accepted, hasCover, retainedCover bool
 		var feedState, coverState string
-		if e = q.QueryRowContext(ctx, `SELECT feed_failed_at,feed_failures,feed_failure_state,cover_failed_at,cover_failures,cover_failure_state,coalesce(accepted_source_generation=source_generation AND accepted_generation=generation,0),image_url!='',EXISTS(SELECT 1 FROM artwork_evidence WHERE podcast_id=p.podcast_id) FROM podcasts p WHERE podcast_id=?`, id).Scan(&feedFirst, &feedCount, &feedState, &coverFirst, &coverCount, &coverState, &accepted, &hasCover, &retainedCover); e != nil {
+		if e = q.QueryRowContext(ctx, `SELECT feed_failed_at,feed_failures,feed_failure_state,cover_failed_at,cover_failures,cover_failure_state,coalesce(accepted_source_generation=source_generation AND accepted_generation=generation,0),image_url!='',EXISTS(SELECT 1 FROM artwork_evidence WHERE podcast_id=p.podcast_id AND verification_status='verified') FROM podcasts p WHERE podcast_id=?`, id).Scan(&feedFirst, &feedCount, &feedState, &coverFirst, &coverCount, &coverState, &accepted, &hasCover, &retainedCover); e != nil {
 			return e
 		}
 		for _, v := range []struct {
@@ -164,8 +164,8 @@ func readPodcastNotificationEvidence(ctx context.Context, q catalogueQuery, id s
 	// Local ownership and retained bytes remain relevant for paused archives.
 	var damage, unknown, repair, inFlight int64
 	e = q.QueryRowContext(ctx, `SELECT
-  (SELECT count(*) FROM episodes INDEXED BY notification_audio_damage WHERE podcast_id=?1 AND phase='archived' AND verification_status IN ('missing','mismatch','unreadable'))+(SELECT count(*) FROM companion_verifications v INDEXED BY companion_operational_fault CROSS JOIN companion_assets a ON a.asset_id=v.asset_id WHERE v.status!='verified' AND a.podcast_id=?1)+(SELECT count(*) FROM companion_file_observations v INDEXED BY companion_file_operational_fault CROSS JOIN companion_assets a ON a.asset_id=v.asset_id WHERE v.status!='verified' AND a.podcast_id=?1),
-  EXISTS(SELECT 1 FROM episodes INDEXED BY notification_audio_unknown WHERE podcast_id=?1 AND phase='archived' AND verification_status NOT IN ('verified','missing','mismatch','unreadable')),
+  (SELECT count(*) FROM episodes INDEXED BY notification_audio_damage WHERE podcast_id=?1 AND phase='archived' AND verification_status IN ('missing','mismatch','unreadable'))+(SELECT count(*) FROM artwork_evidence WHERE podcast_id=?1 AND verification_status IN ('missing','mismatch','unreadable'))+(SELECT count(*) FROM companion_verifications v INDEXED BY companion_operational_fault CROSS JOIN companion_assets a ON a.asset_id=v.asset_id WHERE v.status!='verified' AND a.podcast_id=?1)+(SELECT count(*) FROM companion_file_observations v INDEXED BY companion_file_operational_fault CROSS JOIN companion_assets a ON a.asset_id=v.asset_id WHERE v.status!='verified' AND a.podcast_id=?1),
+  (EXISTS(SELECT 1 FROM episodes INDEXED BY notification_audio_unknown WHERE podcast_id=?1 AND phase='archived' AND verification_status NOT IN ('verified','missing','mismatch','unreadable')) OR EXISTS(SELECT 1 FROM artwork_evidence WHERE podcast_id=?1 AND verification_status NOT IN ('verified','missing','mismatch','unreadable'))),
   EXISTS(SELECT 1 FROM intents i CROSS JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1 AND i.held_reason IS NOT NULL AND i.held_reason NOT IN `+mediaProtectionStatesSQL+`)+EXISTS(SELECT 1 FROM companion_file_repairs WHERE podcast_id=?1 AND held=1)+EXISTS(SELECT 1 FROM deletion_intents WHERE podcast_id=?1 AND held_reason IS NOT NULL), EXISTS(SELECT 1 FROM intents i CROSS JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=?1 AND i.held_reason IN `+mediaProtectionStatesSQL+`)`, id).Scan(&damage, &unknown, &repair, &inFlight)
 	if e != nil {
 		return e
@@ -240,7 +240,7 @@ func storageNotificationEvidence(snapshot storageNotificationSnapshot, configNee
 		}
 		if d.State == "unknown" || d.AvailableBytes == nil || d.ReservedBytes == nil || d.ReserveBytes == nil || d.LastDeferral != nil && d.LastDeferral.Reason == "capacity-unknown" {
 			unknown = true
-		} else if d.State == "reserve-reached" || d.LastDeferral != nil && d.LastDeferral.Reason == "insufficient-headroom" || need > max(int64(0), *d.AvailableBytes-*d.ReserveBytes-*d.ReservedBytes) {
+		} else if d.State == "reserve-reached" || need > max(int64(0), *d.AvailableBytes-*d.ReserveBytes-*d.ReservedBytes) {
 			damaged++
 		} else {
 			need = 0

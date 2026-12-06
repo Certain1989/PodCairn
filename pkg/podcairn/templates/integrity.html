@@ -1,6 +1,7 @@
 {{define "integrity"}}
 <div class="archive-integrity">
   <p class="archive-health"><strong>{{.Health}}</strong> · {{.Owned}} owned{{if .Protected}} ({{.Protected}} protected; not distributed){{end}} / {{.Eligible}} eligible of {{.Total}} catalogue episodes{{if eq .Eligible 0}} (no eligible episodes){{end}}{{if ne .SelectionSkipped .Skipped}} · {{.SelectionSkipped}} excluded by selection{{end}}{{if or .CompanionRetained .CompanionIncomplete}} · {{.CompanionRetained}} companion materials retained{{if .CompanionFiles}} ({{.CompanionFiles}} file-backed){{end}}, {{.CompanionIncomplete}} incomplete{{end}}</p>
+  {{if .CoverStatus}}<p>Owned cover: {{.CoverStatus}}</p>{{end}}
   {{if .CompanionRetained}}<p>Companion integrity: Verified {{.CompanionVerified}} · Unchecked {{.CompanionUnchecked}} · Stale {{.CompanionStale}} · Damaged, missing or unreadable {{.CompanionDamaged}}</p>{{end}}
   {{if .CompanionUnpaired}}<p>Unconfirmed WavPack correction associations: {{.CompanionUnpaired}} (retained privately)</p>{{end}}
   <div class="archive-counts">

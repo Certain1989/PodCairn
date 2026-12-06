@@ -336,7 +336,7 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 	if _, _, _, e = validatedFeedObservations(feed); e != nil {
 		return "", e
 	}
-	release, e := reserveSharedDisk(r.media, 64<<10)
+	release, e := reserveArchiveDisk(ctx, r, r.media, 64<<10)
 	if e != nil {
 		return "", e
 	}
@@ -844,7 +844,7 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		v.finished = true
 		return
 	}
-	release, e := reserveCatalogueJob(r)
+	release, e := reserveCatalogueJob(ctx, r)
 	if e != nil {
 		s.setMediaState(id, failureReason(e))
 		logAcquisitionFailure(id, "", e)

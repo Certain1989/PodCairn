@@ -17,6 +17,7 @@ var problemCategories = []problemCategory{
 	{"degraded", "Degraded archives", "archives", ""},
 	{"missing", "Missing audio", "episodes", "Missing"},
 	{"damaged", "Damaged audio", "episodes", "Damaged"},
+	{"cover", "Owned cover integrity", "archives", ""},
 	{"unreadable", "Unreadable audio", "episodes", "Unreadable"},
 	{"ambiguous", "Ambiguous or unstable audio", "episodes", "Ambiguous"},
 	{"held", "Held episodes", "episodes", "Held"},
@@ -75,6 +76,10 @@ func (p problemArchive) count(key string) int {
 		return a.Missing
 	case "damaged":
 		return a.Damaged
+	case "cover":
+		if a.CoverStatus != "" && a.CoverStatus != "verified" {
+			return 1
+		}
 	case "unreadable":
 		return a.Unreadable
 	case "ambiguous":
@@ -252,6 +257,8 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 		p.NextAction = "Inspect deletion recovery on the archive page"
 	case p.Integrity.RepairPending+p.Integrity.CleanupPending+p.Integrity.Preview+p.Integrity.IntentHeld > 0:
 		p.NextAction = "Inspect pending repair and recovery on the archive page"
+	case p.count("cover") > 0:
+		p.NextAction = "Inspect owned cover evidence or verify the archive"
 	case p.Integrity.Missing+p.Integrity.Damaged+p.Integrity.Unreadable+p.Integrity.Ambiguous+p.Integrity.Unchecked+p.Integrity.Stale+p.Integrity.CompanionDamaged+p.Integrity.CompanionStale+p.Integrity.CompanionUnchecked > 0:
 		p.NextAction = "Inspect affected episodes or verify the archive"
 	case p.Failed || p.FeedRetry || p.OtherRetry:

@@ -591,7 +591,7 @@ func companionSelected(f catalogueFilters, title, description string, published 
 // A failed fetch never changes an audio episode's phase or deletes a prior asset.
 func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, podcast string, budget *passBudget) (bool, error) {
 
-	release, e := reserveSharedDisk(r.config, 4*maxCompanionBytes+64<<20)
+	release, e := reserveArchiveDisk(ctx, r, r.config, 4*maxCompanionBytes+64<<20)
 	if e != nil {
 		return false, e
 	}
@@ -599,7 +599,8 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 
 	releaseMedia, err := reserveSharedDisk(r.media, maxLargeCompanionBytes+64<<20)
 	if err != nil {
-		return false, err
+		release()
+		return false, recordArchiveDiskError(ctx, r, err)
 	}
 	defer releaseMedia()
 

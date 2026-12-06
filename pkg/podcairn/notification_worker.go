@@ -78,14 +78,12 @@ func (w *notificationWorker) run() {
 func (w *notificationWorker) reconcile(now time.Time, scope string) error {
 	c := w.app.Roots.catalogue
 	ctx := w.ctx
-	var storage storageNotificationSnapshot
-	var scheduler notificationObservation
-	if scope == "" {
-		storage, scheduler = w.globalObservations(now)
-	}
 	verify := w.app.scheduler != nil && w.app.scheduler.verifyInterval > 0
 	read := func(q catalogueQuery, apply notificationObserver) error {
 		if scope == "" {
+			// Reobserve capacity when reselecting committed source evidence.
+			// A sample from before a newly recorded denial cannot clear it.
+			storage, scheduler := w.globalObservations(now)
 			return readGlobalNotificationEvidence(ctx, q, storage, scheduler, verify, apply)
 		}
 		return readPodcastNotificationEvidence(ctx, q, scope, now, apply)

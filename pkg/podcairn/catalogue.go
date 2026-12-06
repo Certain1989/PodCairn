@@ -466,6 +466,12 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 	}
 	release, err := reserveSharedDisk(c.dir, need)
 	if err != nil {
+		// The catalogue cannot reserve its own safe transaction. Never
+		// recursively write or bypass the reservation to record a denial.
+		var denied *diskReservationDenied
+		if ordinary && errors.As(err, &denied) {
+			return errors.Join(err, errStorageEvidenceUnavailable)
+		}
 		return err
 	}
 	defer release()

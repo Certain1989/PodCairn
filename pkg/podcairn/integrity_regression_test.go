@@ -259,7 +259,7 @@ func TestFailedRepairPreviewsReleaseReservations(t *testing.T) {
 	blockedClient := fixtureHTTP(func(*http.Request) (*http.Response, error) { return nil, errors.New("unexpected network work") })
 	go func() { _, e := preview(ctx, ids[2], blockedClient); results <- e }()
 	go func() {
-		done, e := reserveCatalogueJob(r)
+		done, e := reserveCatalogueJob(context.Background(), r)
 		if done != nil {
 			done()
 		}
