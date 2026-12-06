@@ -197,3 +197,84 @@ func TestPublisherReconciliationPreparedCompanion(t *testing.T) {
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 }
+
+// Competing accepted snapshots and confirmations cannot consume the same
+// generation or leave a stale proposal partially applied. Either serialized
+// writer may win; the losing proposal must be recomputed against durable state.
+func TestPublisherReconciliationConcurrentRefresh(t *testing.T) {
+	ctx := context.Background()
+	r, items := reconciliationFixture(t, 12)
+	migrated := regeneratedItems(items, "relocated", true)
+	proposal := feedWith(migrated...)
+	scope, _, confirm := reconciliationProposal(t, r, testPodcastID, "https://example.invalid/rotated", proposal)
+	// The ordinary refresh changes accepted metadata without changing identities.
+	refreshed := append([]RSSItem(nil), items...)
+	refreshed[0].Description = "New synthetic description"
+	refresh := feedWith(refreshed...)
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	go func() {
+		<-start
+		results <- commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, proposal, nil, confirm)
+	}()
+	go func() {
+		<-start
+		results <- mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), refresh)
+	}()
+	close(start)
+	successes := 0
+	for range 2 {
+		e := <-results
+		if e == nil {
+			successes++
+			continue
+		}
+		if !errors.Is(e, errStaleReconciliation) && !errors.Is(e, errAcquisitionHeld) && !errors.Is(e, errWriterBusy) {
+			t.Fatal("unexpected concurrent outcome", e)
+		}
+	}
+	if successes != 1 {
+		t.Fatal("same generation consumed more or less than once", successes)
+	}
+	meta, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	if meta.FeedURL == scope.requested {
+		catalogueCount(t, r.catalogue, "publisher_identity_links", 12)
+	} else {
+		catalogueCount(t, r.catalogue, "publisher_identity_links", 0)
+		if e = commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, proposal, nil, confirm); !errors.Is(e, errStaleReconciliation) {
+			t.Fatal("losing preview remained authoritative", e)
+		}
+		scope, _, confirm = reconciliationProposal(t, r, testPodcastID, "https://example.invalid/rotated", proposal)
+		catMust(t, commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, proposal, nil, confirm))
+	}
+	catalogueCount(t, r.catalogue, "episodes", 12)
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 12)
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+}
+
+// A confirmed alias can authorize a fresh exact-repair candidate, not an
+// assertion that the publisher's new response has the archived bytes.
+func TestPublisherReconciliationAliasRepair(t *testing.T) {
+	ctx := context.Background()
+	r, _, episode, path, raw, final, item := upstreamRepairFixture(t)
+	item.GUID = "synthetic-repair-alias"
+	feed := feedWith(item)
+	scope, plan, confirm := reconciliationProposal(t, r, testPodcastID, "https://example.invalid/rotated", feed)
+	if plan.proposed != 1 {
+		t.Fatal("missing repair identity proposal", plan.proposed)
+	}
+	catMust(t, commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm))
+	p, e := previewRepair(ctx, r, testPodcastID, episode, "", "missing-exact", "upstream", localRepairAuthority(), repairFixtureClient(t, item.Enclosure.URL, raw), qualifiedRepairExchange, nil)
+	catMust(t, e)
+	if p.Mode != "missing-exact" || p.Candidate != catalogueDigest(final) {
+		t.Fatal("alias repair did not prove exact bytes")
+	}
+	repairAbsent(t, path)
+	catMust(t, confirmExactRepair(ctx, r, testPodcastID, episode, p.Transaction, p.Token, p.Mode, qualifiedRepairExchange, nil))
+	repairBytes(t, path, final)
+	catalogueCount(t, r.catalogue, "episodes", 1)
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 1)
+	catalogueCount(t, r.catalogue, "intents", 0)
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+}

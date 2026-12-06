@@ -13,7 +13,17 @@ import sys
 from pathlib import Path
 from collections import defaultdict
 
-SHARD_COUNT = 24
+# Keep the existing 24 general shards and isolate the three expensive full
+# catalogue workloads. The 10k reconciliation test took 615s under race,
+# including all ten quiet refreshes, the cap refusal and reopen verification.
+# Only that exact test receives additional test-process time; application
+# deadlines, assertions and complete inventory accounting are unchanged.
+ISOLATED = (
+    ("TestPublisherReconciliationScale10000", "15m"),
+    ("TestMixedScopedCatalogueScale", "8m"),
+    ("TestPublisherReconciliationScale5000", "8m"),
+)
+SHARD_COUNT = 24 + len(ISOLATED)
 
 
 TEST_NAME = re.compile(r"(?:Test|Example|Fuzz)\w*\Z")
@@ -21,7 +31,7 @@ BENCH_NAME = re.compile(r"Benchmark\w*\Z")
 
 # Rounded durations of costly top-level tests on native race CI. These
 # are scheduling estimates only; every discovered test (including unknown
-# new names) is required, with no change to the package timeout. Keep the
+# new names) is required. Keep the
 # slow process-interruption and capacity tests on different workers.
 COST = {
     "TestCompanionAcquisitionCloneReconciliation": 110,
@@ -175,13 +185,9 @@ COST = {
     "TestNativeRetryLazyFailedPersistence": 5,
     "TestDueCompanionDiscoveryAcrossPages": 40,
     # Measured scale regressions; keep exhaustive inventory and timeouts.
-    # The mixed 1000/10000-item transaction test took 353s under race.
-    # Reserve essentially one existing shard using a conservative relative
-    # scheduling weight; the actual per-package deadline stays eight minutes.
-    "TestMixedScopedCatalogueScale": 530,
+    # The full-scale cases are isolated above; the remaining small scale case
+    # participates in ordinary weighted balancing.
     "TestPublisherReconciliationScale1000": 80,
-    "TestPublisherReconciliationScale5000": 300,
-    "TestPublisherReconciliationScale10000": 450,
     # Measured 53s / 23s / 24s for the semantic, artwork and advisory
     # lifecycle regressions; retain headroom for runner variation.
     "TestRSSSemanticFixtureDelivery": 65,
@@ -389,10 +395,18 @@ def read_bundle(directory, expected, producer_attempt=None):
 def partition(tests, count):
     if not 1 <= count <= len(tests):
         raise ValueError("invalid shard count")
+    if count <= len(ISOLATED):
+        raise ValueError("insufficient general race shards")
     shards = [[] for _ in range(count)]
     loads = [0] * count
-    for test in sorted(tests, key=lambda test: (-cost(test), test)):
-        i = min(range(count), key=lambda i: (loads[i], i))
+    remaining = set(tests)
+    for i, (name, _) in enumerate(ISOLATED):
+        matches = [test for test in remaining if test[1] == name]
+        require(len(matches) == 1, "missing or ambiguous isolated race workload")
+        shards[i].append(matches[0])
+        remaining.remove(matches[0])
+    for test in sorted(remaining, key=lambda test: (-cost(test), test)):
+        i = min(range(len(ISOLATED), count), key=lambda i: (loads[i], i))
         shards[i].append(test)
         loads[i] += cost(test)
     shards = [sorted(shard) for shard in shards]
@@ -602,7 +616,12 @@ def main():
     if not args.plan:
         for package, names in chosen.items():
             binary, cwd, _ = packages[package]
-            run_package(package, binary, cwd, names, args.timeout)
+            timeout = args.timeout
+            if args.shard < len(ISOLATED):
+                name, timeout = ISOLATED[args.shard]
+                require(names == [name] and len(chosen) == 1,
+                        "isolated race workload must execute alone")
+            run_package(package, binary, cwd, names, timeout)
 
 
 if __name__ == "__main__":
