@@ -1,0 +1,153 @@
+# Private archive RSS
+
+[Operator guide](../operator-guide.md) · [Project overview](../../README.md)
+
+**Development baseline (schema 24).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+
+[Optional private archive RSS](#optional-private-archive-rss)
+
+## Optional private archive RSS
+
+![Private RSS settings (synthetic browser capture).](../screenshots/private-rss.png)
+
+This feature is disabled globally and for every podcast on initialization and
+copied restore. Open **Private RSS** in management to enable distribution
+globally, then enable individual podcasts and create per-archive credentials.
+Choose HTTP Basic Auth (the default) or a private RSS access URL. Both can
+be used for the same archive, with separate grants per client.
+
+### Choose a credential type
+
+For Basic Auth, use the displayed HTTPS feed address and supply the generated
+username and password separately. For a client that cannot send Basic Auth
+on every request, choose Private RSS access URL and paste the complete HTTPS
+URL into the client. No username/password prompt, cookie or custom header is
+needed. The opaque capability is part of the archive path
+(`/archive/<archive-id>/url/<grant-id>.<secret>/feed.xml`); all locally served
+resources from that feed carry the same scoped capability. A dedicated path
+segment avoids query-parameter merging and ambiguous authentication; it is
+not protection against URL logging. Anyone possessing
+such an address can read the corresponding archive, not other archives or
+management. Prefer Basic Auth when the client supports it to avoid credentials
+in request URLs. Do not copy private URLs into messages, shared client exports,
+logs or other untrusted services. Clients may retain or sync URLs and history;
+PodCairn cannot control their handling of the secret.
+
+### Manage client credentials
+
+Store the password or private URL securely: the secret is shown once, stored
+only as a verifier, and excluded from ordinary exports. Copy the displayed
+value using the copy control or select it manually. Optionally name each
+credential for its client (up to 40 characters; no passwords or URLs). The
+credential ID distinguishes duplicate names. Up to eight independently
+managed grants per archive are supported; there is no aggregate archive-count
+limit imposed by credential issuance. Rotation preserves the type and client
+name but issues a new identifier and secret. Update the client's subscription
+and refresh its feed to obtain new resource addresses. Previously cached
+private URL resource addresses cease to authorize new requests after rotation.
+GUIDs, archive identities and retained files are unchanged. Revoke a grant
+or rotate it on the archive's management page, then confirm the selected
+archive, credential and action. Confirmation expires after ten minutes or
+when the selected credential or activation changes; Cancel makes no changes.
+Global and individual disable deny new admissions while retaining grants for
+deliberate later re-enablement. Already admitted transfers may finish within
+their bounded transfer time; previously downloaded bytes cannot be recalled.
+
+Canonical schema 24 retains verifier-only grants and private labels in both
+full backup restore modes. On copied restore, global and per-archive distribution are disabled
+and every restored grant requires explicit individual review. Re-enabling
+distribution alone does not reactivate restored credentials. A backup may
+predate a later revocation or rotation: revoke or rotate any grant whose
+current trust is uncertain; explicitly reactivate only a known trusted grant.
+No backup can establish changes that happened after it was taken. Earlier
+provisional schemas and bundles are not admitted by this baseline. A future
+supported in-place forward transition must preserve the current archive's
+identities, grants and distribution state; that is distinct from copied restore.
+The archive OPML export contains only credential-free local feed addresses;
+it is distinct from sensitive upstream-subscription OPML.
+
+Only the configured HTTPS host and existing trusted TLS/proxy boundary are
+accepted. A reverse proxy must allow the archive path to reach PodCairn's own
+authentication, forwarding Authorization for Basic Auth and passing private
+URL paths unchanged. Do not normalize, redirect or rewrite token-bearing
+paths. Disable access/error logging for these paths or redact the entire
+request target, including query strings and any original URI or referer
+headers. Review tracing, metrics and proxy diagnostics as well; do not log
+Authorization headers. Do not cache archive responses in shared proxies.
+The application uses private/no-store and no-referrer responses, refuses
+noncanonical or ambiguous archive credentials, and does not expose a static
+media directory. External-management mode must independently authenticate
+management paths and overwrite identity/TLS/client headers as documented.
+There is no unauthenticated distribution mode or insecure fallback.
+
+Local GUIDs and credential-free enclosure identities remain stable across
+credential rotation; private URL resource addresses necessarily change. Feeds
+include eligible archived history. Explicitly observed standard RSS and iTunes
+show-cover roles are delivered separately when their current retained originals
+qualify. Identical originals can share one asset identity. Absent or unqualified
+roles are omitted, including when role evidence is unavailable. The management
+JPEG sidecar is not an RSS resource. Physical namespace scans use bounded pages
+without a fixed lifetime directory-entry limit. The upstream input-window
+limits do not limit the accumulated history. XML is assembled in bounded
+episode batches and companion-reference pages, with no separate lifetime companion-reference
+ceiling. A complete response is staged before sending HTTP success: up to
+1 MiB in memory, then an anonymous, mode-0600 file in the existing protected
+media directory, subject to incremental shared disk reservations and checked
+size arithmetic. There is no fixed aggregate response-size ceiling on this
+staging path. Individual companion projections remain bounded. No named spool
+files containing staged response bytes or persistent duplicate archives are created.
+If O_TMPFILE is unavailable, the writer can create an exclusive empty inode in
+its anchored private directory, check its identity, and unlink it before writing
+any response bytes. An interruption before unlink can leave an empty unknown
+entry; do not adopt or automatically remove it. Only when anonymous and
+unlink-on-open staging are unsupported does the bounded 64 MiB memory fallback
+remain. Insufficient time, storage or incomplete inventory evidence fails the
+entire feed rather than silently truncating it. Missing, unowned, held,
+prepared, aliased, mismatched or unverified entries are omitted. Both feed
+and media admission check the owned file's size, inode, permissions and digest.
+An uncertain operational error opening or inspecting a file or cover fails
+the feed with 503 rather than silently omitting history.
+Bounded in-memory least-recently-used caches retain completed digest and
+metadata qualification evidence for four maximum-sized feed working sets.
+Evidence is keyed to the exact file identity, stat metadata and, for metadata
+qualification, the current disclosure context. This avoids rehashing or
+reinspecting unchanged files on refresh and range requests.
+Ordinary cold feed assembly has an eight-second budget. A feed with more
+than 512 eligible episodes, 8,192 retained transcript rows or 4,096 private
+locator records, or a large physical directory, can use one separate
+large-assembly slot, following ordinary authorization and admission. An authorized
+short assembly that exhausts its budget or requires an incomplete proof can
+also request this slot on a later retry, even below the count thresholds.
+Counts and hints are advisory: if the long slot is occupied, the request may
+still complete under its original ordinary budget. The long slot uses
+client/service cancellation rather than a fixed whole-feed deadline;
+per-object limits remain. A bounded in-memory hint is not authorization. It holds the podcast lock during assembly;
+authenticated management mutations for that podcast can request cancellation.
+Other work for that podcast may temporarily be busy. Large staged transfers
+share the existing stream slots and release the podcast lock before sending
+bytes; grant eligibility is checked again at admission. An incomplete feed
+returns 503 rather than partial history. Successfully verified entries and up to 16
+incomplete hash prefixes remain in memory for subsequent requests, so even
+a single slow file can make progress across deadlines while its identity and
+stat metadata remain unchanged. Concurrent requests for the same incomplete
+file may receive 503; cache eviction or a restart requires fresh verification.
+Interleaved cold feeds share these bounded caches and may delay progress;
+client retry behavior is not guaranteed. Repeated failures on large feeds
+can indicate insufficient free disk, unavailable anonymous-file staging,
+verification or assembly cost, or incomplete namespace evidence. Check storage
+and integrity status without modifying archived originals. Local archive
+access and previously known eligible authenticated media URLs remain available
+when their own admission checks pass; no complete RSS result is claimed if
+assembly exhausts its budget. Admission limits return HTTP 429
+with `Retry-After: 1`; callers should respect the hint rather than retry in a
+tight loop.
+External archive writers are
+unsupported. Read-only streaming supports GET, HEAD and one byte range,
+with two concurrent stream slots and a 10-second write-idle deadline. Individual
+media/asset requests retain their 15-minute total and 25-second verification
+caps; admitted complete feed transfers are idle-bounded rather than capped by
+an aggregate feed duration. A response admitted before
+revocation or deletion may finish within those bounds. No playback state,
+tracking or client sync is implemented. Paused and unsubscribed archives can
+remain available if explicitly enabled. Actual client interoperability must
+be verified on the target client before deployment.

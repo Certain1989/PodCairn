@@ -15,9 +15,9 @@
 </p>
 
 > [!WARNING]
-> **Experimental / beta — not ready for irreplaceable archives.** This documentation and the screenshots describe the unreleased development version. The published v1.0.0 release has a narrower, MP3-focused archive profile and does not provide the newer features described here. The development catalogue is incompatible with earlier formats. Do not initialize over an existing archive or upgrade one using these instructions.
+> **Experimental / beta — not ready for irreplaceable archives.** This documentation and the screenshots describe the unreleased development version. The published v1.0.0 release has a narrower, MP3-focused archive profile and does not provide the newer features described here. The development catalogue is a fresh, incompatible baseline (schema 24). Preserve existing archives and both-root backups; there is no automatic conversion from v1.0.0. Do not initialize over an existing archive or upgrade one using these instructions.
 
-<img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn catalogue with two example subscriptions, their recorded integrity and companion-material status, and refresh, verify and pause controls">
+<img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn catalogue with three example subscriptions, their recorded integrity and companion-material status, and refresh, verify and pause controls">
 
 *Development interface, using synthetic archives. Unchecked and incomplete material is deliberately visible in these examples.*
 
@@ -46,6 +46,10 @@ config/
   writer.lock
 media/
   podcairn-private/                 # protected originals, companions, recovery
+    archive-id
+    writer.lock
+    staging/
+    recovery/
   example-podcast/
     2026-01-05-the-first-episode.mp3
     2026-01-05-the-first-episode-2.mp3
@@ -54,31 +58,31 @@ media/
 
 The catalogue records ownership, identities, metadata, relative paths and integrity evidence. A filename is not an identity: duplicate names receive a collision suffix, and already assigned paths remain stable. External retained companion originals use privately owned files; inline publisher notes and supported inline chapters can reside in SQLite.
 
-Media qualification is format-aware. Supported profiles include MP3, other MPEG audio, audio-only MP4, FLAC, Ogg, WAV, raw AAC and several additional formats. The [format table](docs/operator-guide.md#media-qualification) specifies the actual variants and limits. PodCairn checks structure, completeness, metadata disclosure and full audio decoding using a confined standalone FFmpeg executable. It never stores a decoded replacement.
+Media qualification is format-aware. Supported profiles include MP3, other MPEG audio, audio-only MP4, FLAC, Ogg, WAV, raw AAC and several additional formats. The [format table](docs/guides/storage.md#media-qualification) specifies the actual variants and limits. PodCairn checks structure, completeness, metadata disclosure and full audio decoding using a confined standalone FFmpeg executable. It never stores a decoded replacement.
 
 **Preservation and exposure are different.** Some original files can be retained privately even when they cannot qualify for consumer access; for example, supported AC-3-family media are protected-only. Unknown or unqualified material may remain held or unavailable. Generated RSS uses qualified local resources and publisher semantics, not an unrestricted replay of upstream XML. When a complete response cannot be established, the service refuses it rather than silently presenting a truncated history.
 
 ## Screenshots
 
-These are actual browser captures of the development interface at source revision [a7357a1e](https://github.com/Certain1989/PodCairn/tree/a7357a1eed7683560020cdcc46d865f9cd775d9f). All visible archive data and artwork are synthetic test fixtures. They show a mixture of normal and deliberately incomplete archive states, not a production collection or the published v1.0.0 interface.
+These are actual browser captures of the development interface at source revision [f5b36f2](https://github.com/Certain1989/PodCairn/tree/f5b36f2c1a5fe7d09ad9c1bdaaca2b9d071ee4d9), whose application code is unchanged in this documentation update. All visible archive data and artwork are synthetic test fixtures. They show a mixture of normal and deliberately incomplete archive states, not a production collection or the published v1.0.0 interface.
 
-### Find episodes across the archive
+### Browse large archive histories
 
-Search safely displayable publisher text and filter by recorded state. The explorer distinguishes catalogue observations from live verification.
+An archive's episode table displays up to 100 entries per page with navigation in both directions. The example contains pending synthetic episodes; the total is a catalogue observation, not an archive-completeness claim.
 
-<img width="960" src="docs/screenshots/archive-explorer.png" alt="Light archive explorer with search and sort controls, a synthetic episode result, and separate acquisition, integrity, companion and RSS status columns">
+<img width="960" src="docs/screenshots/episode-pagination.png" alt="Light episode table with newer, latest and older navigation and 100 of 205 synthetic episodes">
 
-### Inspect associated material
+### Understand archive storage
 
-See the difference between publisher declarations, retained originals, historical versions and unresolved integrity evidence. A zero count is not proof that the publisher never included that material.
+Recorded archive ownership and live filesystem capacity are separate observations. Retained sizes do not prove that the corresponding files are currently intact.
 
-<img width="960" src="docs/screenshots/associated-material.png" alt="Light episode inspection showing publisher description and associated material inventory for artwork, chapters, chapter art, transcripts, notes and correction files">
+<img width="960" src="docs/screenshots/archive-storage.png" alt="Light archive storage view with recorded archive totals and filesystem capacity section">
 
 ### Deliver private RSS
 
 Global distribution is disabled until explicitly enabled. Each podcast and client grant has its own controls; ordinary archive-feed OPML does not include credentials.
 
-<img width="960" src="docs/screenshots/private-rss.png" alt="Dark private RSS settings showing disabled global distribution, independent podcast enablement and credential-free archive feed export">
+<img width="960" src="docs/screenshots/private-rss.png" alt="Dark private RSS settings showing global distribution enabled, archive access disabled, and Basic Auth feed address">
 
 ### Observe acquisition
 
@@ -91,6 +95,12 @@ Monitor scheduler and transfer observations alongside queued and completed manag
 Choose the days, local time, timezone and retention for private catalogue copies, or request a snapshot manually.
 
 <img width="960" src="docs/screenshots/catalogue-backups.png" alt="Light catalogue backups page showing disabled scheduling, recorded backup status, manual confirmation and schedule controls">
+
+### Review trusted network settings
+
+Private HTTPS access is opt-in. Restored rules must be reviewed before they can authorize private acquisition. See [network policy](docs/guides/authentication.md#acquisition-network-policy).
+
+<img width="960" src="docs/screenshots/network-settings.png" alt="Light network settings page showing restored rules awaiting review and explicit confirmation controls">
 
 ## Quick start
 
@@ -147,13 +157,13 @@ services:
 
 Check the underlying host mounts, then run `docker compose up -d`. After successful initialization, remove the `command: ["--init-if-empty"]` line for strict startup on future restarts. Never use initialization as a recovery or conversion tool. Normal startup refuses missing or incompatible archive state.
 
-For a different service UID/GID, provision the roots accordingly and specify the numeric `user:` in Compose. The optional shared media profile has separate, bound permission requirements; see [running the archive writer](docs/operator-guide.md#running-the-archive-writer) before enabling it. For stopped-writer headless subscription management, use the protected stdin commands in the operator guide; never run two writers against the same archive.
+For a different service UID/GID, provision the roots accordingly and specify the numeric `user:` in Compose. The optional shared media profile has separate, bound permission requirements; see [running the archive writer](docs/guides/installation.md#running-the-archive-writer) before enabling it. For stopped-writer headless subscription management, use the protected stdin commands in the operator guide; never run two writers against the same archive.
 
 ### Enable browser management and private RSS
 
-For interactive use, configure authenticated HTTPS management at initial provisioning, or deliberately reconfigure a stopped initialized archive. Follow the [complete Compose examples](docs/operator-guide.md#docker-compose) for a trusted TLS-terminating reverse proxy or the native TLS configuration. A Basic management password, trusted external identity or [native OpenID Connect](docs/operator-guide.md#native-openid-connect-oidc) authorizes administration; none is a consumer RSS credential.
+For interactive use, configure authenticated HTTPS management at initial provisioning, or deliberately reconfigure a stopped initialized archive. Follow the [complete Compose examples](docs/guides/installation.md#docker-compose) for a trusted TLS-terminating reverse proxy or the native TLS configuration. A Basic management password, trusted external identity or [native OpenID Connect](docs/guides/authentication.md#native-openid-connect-oidc) authorizes administration; none is a consumer RSS credential.
 
-Do not publish an unauthenticated backend port. Protect forwarding headers, upstream credentials, management settings and archive access URLs. Headless mode has no HTTP listener, including RSS. Once management is configured, open the HTTPS origin, add feeds, and enable [private archive RSS](docs/operator-guide.md#optional-private-archive-rss) only for the desired subscriptions. Test the actual podcast client's feed and resource authentication before relying on it.
+Do not publish an unauthenticated backend port. Protect forwarding headers, upstream credentials, management settings and archive access URLs. Headless mode has no HTTP listener, including RSS. Once management is configured, open the HTTPS origin, add feeds, and enable [private archive RSS](docs/guides/private-rss.md#optional-private-archive-rss) only for the desired subscriptions. Test the actual podcast client's feed and resource authentication before relying on it.
 
 ## Backups, limitations and safe operation
 
@@ -163,13 +173,13 @@ Do not publish an unauthenticated backend port. Protect forwarding headers, upst
 - For direct file consumers, use a qualified read-only shared mount with the private subtree independently masked. Never expose `/config`, protected originals or staging. Authenticated RSS does not require filesystem sharing.
 - The development schema is a fresh baseline, not a conversion from earlier releases. Do not attempt an in-place migration from a refused archive. Future releases must qualify supported forward upgrades and restore paths separately.
 
-See [backup and restore](docs/operator-guide.md#backup-and-restore), [operational monitoring](docs/operator-guide.md#operational-monitoring), [media qualification](docs/operator-guide.md#media-qualification) and [integrity verification](docs/operator-guide.md#integrity-verification) for details.
+See [backup and restore](docs/guides/backup-and-restore.md#backup-and-restore), [operational monitoring](docs/operator-guide.md#operational-monitoring), [media qualification](docs/guides/storage.md#media-qualification) and [integrity verification](docs/guides/recovery.md#integrity-verification) for details.
 
 ## Development, maintenance and licensing
 
 PodCairn is a hobby project, developed with substantial LLM-assisted implementation, testing and review. It is offered as-is under the applicable licences; neither automated qualification nor review certifies absence of defects. No support response time, maintenance schedule or universal client compatibility is promised. Share only synthetic reproductions in public reports; see [security reporting](SECURITY.md).
 
-- [Development](DEVELOPMENT.md) — building, tests and native qualification.
+- [Development](DEVELOPMENT.md) — building, tests and native qualification; [contributor conventions](AGENTS.md).
 - [Maintenance and release procedure](docs/maintenance.md) — dependency monitoring, evidence and source-first publication.
 - [Release notes](docs/releases/README.md) — published and unreleased changes.
 - [Standalone audio validation](tools/decoder/README.md) — confined decoder and corresponding-source obligations.

@@ -1,0 +1,252 @@
+# Archive storage and media qualification
+
+[Operator guide](../operator-guide.md) · [Project overview](../../README.md)
+
+**Development baseline (schema 24).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+
+[Data layout](#data-layout) · [Media qualification](#media-qualification)
+
+## Data layout
+
+```
+/config/                      # private, never shared
+  config.json
+  podcairn.sqlite
+  writer.lock
+/media/
+  podcairn-private/          # never scan or expose
+    archive-id
+    writer.lock
+    staging/
+    recovery/
+    owned-<podcast-id>/      # protected originals and retained companion assets
+  example-podcast/
+    2026-01-01-episode-title.mp3
+    2026-01-01-episode-title-2.mp3
+    cover.jpg
+```
+
+The embedded catalogue is the sole authority for subscription metadata,
+identities, assigned relative paths, claims, digests and durable operation
+intents. No per-podcast metadata or episode index files are maintained. The
+media filesystem contains original publication bytes, retained external
+companion bytes, qualified cover artwork and private operation files. The
+archive ID sentinel binds the media root to its catalogue; neither the
+sentinel nor the lock files are disposable caches. Saved deployment settings
+are independent of catalogue metadata. Poll progress, reusable disclosure
+indexes and management sessions are transient, not alternate archive stores.
+
+### Stable episode paths
+
+New episodes use the UTC publication date (or `undated`), a sanitized title,
+and the qualified extension. A numeric suffix starting at `-2` is added only
+when the name or stem is already occupied, including by an unrelated file.
+The full episode ID and exact assigned filename remain in the private
+catalogue; a reserved or archived filename never changes automatically.
+
+Public and premium subscriptions use descriptive podcast and episode titles by
+default, even when ordinary title slugs or episode numbers also appear in RSS
+or signed media URLs. URLs themselves stay private. Metadata redaction checks
+query credentials, userinfo, recognizable opaque path tokens and explicit
+credential path markers, including historical values; non-URL GUIDs are
+protected except ordinary numeric identifiers. This is a best-effort filter,
+not a guarantee against arbitrary unmarked path secrets or publisher text
+that reproduces them. Ordinary numeric non-credential query values do not
+suppress titles. Select **Conservative metadata redaction** on RSS Add for
+sensitive feeds requiring all URL path components to be treated as private;
+this can produce generic names. Unknown or unqualifiable protected contexts
+also fall back. Existing paths are not renamed. The choice persists when
+the subscription URL changes. Observed effective media redirect locators are
+retained as private protection history before following them, not as new
+acquisition authority. Before either acquisition or upstream repair makes its
+media request, a durable intent temporarily blocks distribution (503 for valid
+read credentials) and descriptive classification.
+Successful retention of all observed redirect context clears that marker.
+A proven pre-request interruption or retained-context interruption is recovered
+without a lasting restriction. If an interruption genuinely loses protection
+context, recovery uses generic labels and permits only media whose independence
+from that missing context can be established. Incomplete historical evidence
+is not restored by obtaining a new URL. Files that cannot be safely qualified
+remain undistributed; existing archive paths and bytes are not changed.
+Unknown-history flags remain recorded. Incomplete metadata history
+selects generic output, not a subscription-wide work ban. Missing historical
+index or locator identity cannot be guessed from a replacement URL. A current
+accepted singleton that independently corroborates a known episode's original
+identity can authorize its current enclosure, without clearing the historical
+flag. Owned archived bytes can be verified and exactly repaired independently
+of locator history; private RSS still requires safe generic file qualification.
+If historical index identities are genuinely missing, new unallocated items
+remain visibly unresolved until that evidence is restored; known episodes
+continue.
+Complete native locator history is retained without a fixed aggregate count or
+byte ceiling. Large disclosure contexts use a bounded-memory, anonymous private
+disk-backed index. Durable incomplete-history restrictions remain in force;
+a failed qualification cannot authorize disclosure. Rebuilding the reusable
+index takes time and scratch space. The native management overview and OPML
+labels compare just the requested title and author against the complete
+retained evidence without building a reusable index. Overview pages contain
+up to 64 subscriptions and may yield earlier, after a complete archive, to
+preserve the existing response budget. Follow the continuation link to see
+remaining archives. Individual archive details, complete exports and RSS
+still require sufficient time and resources for complete qualification.
+
+Use a read-only media consumer mount with the private subtree independently
+masked. Existing owned filenames are not renamed or retagged.
+Keep complete stopped backups of both mounts.
+
+### Media qualification
+
+Native acquisitions preserve the qualified original byte-for-byte. MP3 tags
+are not synthesized or canonicalized. The initial supported archive format
+does not include historical normalized MP3 baselines. Exact repair restores verified original bytes, not a
+reconstruction of an older tagging algorithm.
+
+| Format | Inspected variants |
+| --- | --- |
+| MPEG audio | MPEG Layer I/II/III with bounded ID3v2.2/2.3/2.4, chapters and TOCs |
+| Audio-only MP4 | AAC/ALAC/Opus/FLAC and supported MPEG-1/2 Layer III sample entries, self-contained fragmented audio, bounded chapter structures, indexed publisher metadata; up to two independently validated nonfragmented audio tracks without chapter structures, with complete nonoverlapping sample maps; self-contained fixed-frame 16-bit ISO PCM and audio-only version-zero mono/stereo QuickTime PCM; 3GP/3G2 AAC and single-channel AMR/AMR-WB samples in ordinary and self-contained fragmented files |
+| FLAC | Native FLAC, Vorbis comments, pictures and bounded CUESHEET |
+| Ogg | Vorbis/Opus/FLAC, Speex narrowband/wideband/ultrawideband and mono/stereo framing, supported multichannel mappings and sequential same-codec chains |
+| WAV | RIFF, RF64/BW64 PCM, IEEE float, MPEG Layer III, G.711, GSM WAV49, 64 kbit/s G.722 and IMA/MS ADPCM; Wave64 PCM and float |
+| Raw AAC | ADTS frames, including bounded ID3 prefix and metadata; single-program/single-layer LOAS/LATM AAC with supported version-0 configuration |
+| Raw AMR / AMR-WB | Single-channel file storage frames, including ordinary speech modes |
+| AC-3 / E-AC-3 | Protected retention only: raw AC-3 and independent-substream E-AC-3 with complete frame extents and CRCs; ordinary self-contained AC-3 in MP4 and Matroska with consistent codec configuration and sample/frame structure |
+| AIFF / AIFC | Bounded PCM, float and companded audio representations |
+| CAF | Bounded constant-packet PCM, float, companded audio and IMA4 ADPCM with complete packet extents; ALAC with consistent magic cookie and complete variable-packet accounting; mono/stereo Opus with fixed packet duration and checked packet table |
+| AU | Fixed-width PCM, float and G.711 |
+| TTA | Unencrypted TTA1, seek-table and frame CRCs |
+| Audio-only ASF / WMA | Single-stream WMA1/WMA2, fixed-size packets, bounded ordinary metadata, complete media-object extents; no encrypted streams, video or unqualified ASF extensions |
+| WavPack | Self-contained lossless and playable hybrid block streams, encoded-block checksums where present, bounded APEv2 tags; explicit correction companions retained privately, never guessed |
+| Audio-only Matroska / WebM | Single-track Opus/Vorbis; Matroska also AAC, FLAC, MPEG Layers I–III, mono/stereo ALAC, TTA with consistent sample clock and frame CRCs, ordinary 16-bit mono/stereo single-block lossless WavPack and bounded PCM/float tracks; unlaced, Xiph, fixed and EBML-laced blocks, inspected text tags |
+
+Ordinary inspected embedded JPEG/PNG artwork and publisher notes remain in
+original media, including independently tested ID3v2.3/v2.4 chapter-local
+pictures and comments. Bounded opaque metadata, including other picture representations
+and long notes, can be retained without being qualified for delivery. Where audio
+structure is qualified but decoding is unsuccessful or indeterminate, or
+metadata cannot be safely exposed, the original is retained once under `podcairn-private/owned-<id>`;
+its catalogue identity, digest, verification, exact repair and approved deletion
+remain available. Management displays the initial qualification reason, without
+source values. AC-3-family auxiliary and skip data are not yet qualified for
+consumer disclosure; even decodable originals remain protected rather than
+being discarded or transcoded. Protected files are not advertised by private RSS and must
+not be visible to read-only media consumers. Local reconciliation requalifies
+protected originals against the current metadata context, including paused and
+retired subscriptions without network requests. Eligible originals are published
+under the reserved name by a journaled no-replace rename, preserving bytes and
+digest. Unknown credential history, conflicting destinations and uncertain
+identity remain held. Copied in-flight promotion journals require reconciliation;
+copying files does not establish physical identity. No automatic rewrite of
+originals is performed. Metadata or container variants not yet structurally understood
+can still be held; an unrecognized representation is reported separately from
+failed structural qualification, not diagnosed as corruption. Diagnostics distinguish unrecognized representations, unqualified structure,
+codec configuration, publisher metadata, embedded artwork, disclosure, and
+inspection limits where the failure is established at that boundary. Some
+malformed or unsupported structures still share the general qualification hold;
+none of those diagnostics include source metadata values. Structural inspection and actual decoding establish different properties.
+The separately invoked, confined FFmpeg CLI checks the completed local audio
+bytes before ordinary acquisition, upstream repair or protected-original
+promotion. It discards decoded samples and never creates a derivative.
+The independent container and metadata inspectors still prove completeness,
+chapter relationships, and disclosure qualification; a successful decoder exit
+alone does not authorize distribution. Decoder failure or unavailability never
+qualifies an ordinary publication. A normal nonzero decoder exit cannot reliably
+distinguish malformed audio, unsupported features and resource failures. Such
+an exit is recorded as indeterminate in the sanitized service log and uses the
+general media qualification hold, not a codec-specific diagnosis. Observed
+decoder deadlines or CPU-limit signals retain the inspection-limit reason;
+other signals indicate interrupted execution without asserting a cause.
+Decoder unavailability has its own log outcome. None of these outcomes
+authorize ordinary delivery, and local requalification can retry the preserved
+original. Video, encryption and external media
+references remain outside the supported archive profile. FFprobe and the full
+independent FFmpeg test installation are not runtime dependencies.
+
+Publisher-declared WavPack correction material (`audio/x-wavpack-correction`)
+is a private companion, not playable alternate audio. An explicit supporting
+source must identify a unique typed WavPack base in the same item. Ambiguous
+associations remain incomplete; no guessed `.wvc` URL is requested. Qualified
+correction originals are retained independently, before the base arrives if
+necessary. A matching ordered block envelope is tied to the exact acquired
+base digest and source locator. This establishes structural association, not
+runtime proof of lossless decoding; the synthetic tests independently decode
+hybrid pairs using Python and libwavpack. Previously archived bases lacking
+this acquisition evidence remain unconfirmed rather than being guessed paired.
+Corrections use the same immutable version, integrity, exact backup repair,
+restore and confirmed deletion lifecycle as other companions, including
+file-backed original retention. They are never exposed as RSS audio or
+consumer asset URLs. Recover original pairs through authorized private
+backup/restore, not from consumer projections.
+
+Publisher-declared artwork, chapter JSON, inline Podlove Simple Chapters, chapter images, transcripts and notes
+are retained with immutable digest evidence. Inline publisher notes and supported
+inline Podlove Simple Chapters use the private SQLite catalogue (up to 10 MiB
+per inline asset). Downloaded external originals, including small ones, use the
+same file-backed retention lifecycle in `podcairn-private/owned-<podcast>/`, with
+opaque owned object names and identity, length and digest claims in SQLite.
+Supported transcript encodings include UTF-8, BOM-qualified or explicitly
+charset-declared UTF-16, ISO-8859-1 and Windows-1252. Retained external objects
+include supported transcripts, chapter JSON and bounded raster originals.
+Acquisition is streamed with a 256 MiB transfer bound and a ten-minute request
+deadline; small chapter documents use bounded parsing, larger ones are parsed
+one bounded member at a time (10 MiB per member, 10,000 entries). The 10 MiB
+small-document parsing threshold is not a storage-selection threshold. The
+raster dimension/pixel and JPEG derivative limits remain applicable. Large qualified plain-text transcripts with these encodings can be delivered as a complete UTF-8 projection, with byte ranges and a representation-specific digest. The projection is staged privately in bounded memory/anonymous temporary storage, with no persistent second copy. The same disclosure policy checks the decoded stream, including sensitive values crossing a processing window. Large JSON transcripts in supported encodings and chapter documents are projected record by record into the same bounded staging mechanism. All qualified segment times, speakers, text and chapter titles/notes/descriptions are retained in the consumer representation, with local chapter-image links, qualified chapter locations and supported descriptive extensions; unknown fields remain in the exact private original. Explicit, unambiguous publisher caption relationships are emitted for the qualified current transcript version, not inferred from its MIME type. A malformed timeline or late unsafe member cannot produce a partial successful response. Qualified SRT and WebVTT subtitles retain complete cue lines in UTF-8, including their line endings, ordered timestamps, supported cue settings and balanced inert markup, including supported WebVTT voice/language/class annotations, internal cue timestamps and region definitions/references (64 KiB maximum line); malformed, active or unsupported syntax remains private. Plain transcript proof checks complete text tokens, decoded percent escapes and ordinary qualified links in bounded overlapping windows. Qualified HTML/XHTML transcripts receive a bounded visible-text projection, excluding active/hidden elements and all attributes (1 MiB maximum token, 1 million tokens, depth 64). The original markup, formatting and metadata remain in the exact private original. Unsupported or unsafe presentation syntax is not served. The transcript encoding evidence is the publisher declaration, a Unicode BOM, or an explicit compatible HTTP Content-Type charset. Only supported, normalized representation types are recorded; unrelated header parameters are discarded. The feed declaration and original bytes remain unchanged. A changed interpretation of identical bytes is a distinct immutable version; a conflicting charset or changed encoding on a 304 requires a fresh complete response, not reinterpretation of the stored original. Other unlabelled legacy encodings are not guessed. Other large formats remain unqualified rather than
+silently dropping content. There are at most 256 explicit chapter/transcript
+declarations per episode. These per-input limits do not impose a lifetime
+companion identity quota. Duplicate chapter/transcript declarations are counted once. RSS selects current companion representations in bounded catalogue pages, not a fixed lifetime reference quota. Ineligible rows and obsolete single-valued notes, chapters and artwork do not inflate the selected presentation. Older qualified candidates remain available as fallback. Response assembly has its own time and storage budgets (see private RSS delivery below); exhaustion fails the whole feed rather than truncating it. Pending
+companion work retries separately
+from audio, including selected episodes not yet published, with backoff and shared upstream throttling; previous declarations remain eligible after withdrawal
+within the same accepted source generation. Retained external declarations are rechecked at most daily while still declared, or earlier on a changed publisher observation, with conditional validators scoped to the unchanged source and direct locator. Corrected content is retained as a new immutable version; exact duplicate bytes within the same episode and representation share storage. Failed refreshes preserve the last original, and private RSS selects the current qualified version with historical fallback. Withdrawn originals are not periodically re-fetched. Distinct declarations omitted by the per-episode limit are tracked by bounded private fingerprints (up to 4,096 per observation, with no accumulated witness-count ceiling). A subsequent corroborated observation of the exact declaration in the same source scope resolves its witness; withdrawal or unrelated observations do not. Unknown legacy or per-observation exhausted evidence stays incomplete, and resolution does not relax confidentiality restrictions. Retained companion originals also prevent empty-only subscription removal. Incomplete material is visible in
+integrity status.
+Recognizable external chapter JSON is retained with explicitly declared chapter
+images even if its timeline cannot be qualified for delivery. Mixed XML markup
+in publisher notes is retained rather than dropping nested text.
+The original remains private; eligible RSS grants receive qualified local asset
+links, complete qualified description, summary and encoded-content notes in
+their respective RSS fields (including inert formatting and qualified ordinary
+hyperlinks), qualified JSON transcripts, bounded HTML-to-text transcripts,
+bounded UTF-8 derivatives of supported encoded transcripts and subtitles, and
+bounded JPEG derivatives of JPEG, PNG or GIF artwork (first image for GIF;
+complete original retained after frame/container validation). Structurally
+inspected still WebP originals, including large file-backed images, are retained
+privately; no WebP derivative or raw serving is provided. Recognized RSS, iTunes
+and Podcasting 2.0 metadata and qualified Podlove inline chapters can be
+presented; unknown extensions remain private. Optional unavailable material is
+omitted, without inventing fields or adding operational diagnostics to the feed.
+Unqualified markup and unsafe chapter metadata remain private rather than being emitted as active
+content. Description links are not crawled. A unique audio alternate enclosure can
+be selected when no ordinary enclosure is declared or when a primary is missing
+or structurally unqualified before publication. Authentication failures,
+throttling and explicit retry deadlines do not trigger fallback. Ambiguous
+alternatives remain unresolved rather than selecting a different edition
+arbitrarily; successful alternatives have private repair provenance.
+Large plain-text transcripts can be streamed through qualified authenticated
+asset links, including byte ranges, after a bounded content and digest check.
+Large qualified JPEG/PNG/GIF artwork can receive a bounded metadata-free JPEG
+derivative; the complete original is preserved.
+Large non-UTF-8 transcripts, structured transcripts and chapter JSON remain private when consumer
+transformation cannot be qualified; their original bytes and explicitly declared
+chapter-image associations remain owned. No raw image or unsafe text is served.
+File-backed acquisition journals record scratch identity before receiving bytes,
+prepare the exact digest before no-replace publication, and reconcile only
+provably owned files on restart. Unknown occupants remain untouched. Both
+archive mounts are required for complete backup and restore; backup and restore
+check file-backed claims against the media manifest. Copied in-flight companion
+journals remain held. Whole-archive deletion explicitly confirms the number of
+file-backed companions as well as episodes, with the original identity/digest
+checks. Empty-only removal never discards protected material.
+
+An HTTP declaration or filename alone never qualifies media. Complete identity-encoded
+responses with recognized aliases or generic MIME are inspected; contradictory
+media type or partial responses are refused. To retry a held never-published
+episode, open its Requalify page and confirm the single episode. The operation
+checks the local namespace and requires a fresh unconditionally accepted feed
+snapshot. A rotated GUID locator requires independently matching original title
+and publication time, no contradictory length, and consistent same-generation
+retained locator records; private history is preserved. Unconfirmed rotation,
+unknown history or names, publication evidence,
+repair/deletion/staging holds, paused/retired archives and unavailable identities
+remain held. No archived bytes are replaced. Headless equivalents are
+`requalify-plan` and `requalify` with `archive`, `episode` and `confirm: true`
+for the latter. A requeue is not a promise of acquisition success.

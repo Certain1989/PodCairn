@@ -1,0 +1,223 @@
+# Management authentication and network policy
+
+[Operator guide](../operator-guide.md) · [Project overview](../../README.md)
+
+**Development baseline (schema 24).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+
+[Native OpenID Connect (OIDC)](#native-openid-connect-oidc) · [Example: Authentik](#example-authentik) · [Stopped-writer administrator recovery](#stopped-writer-administrator-recovery) · [Acquisition network policy](#acquisition-network-policy)
+
+## Native OpenID Connect (OIDC)
+
+Select `MANAGEMENT_MODE=oidc` to authenticate the single administrative
+interface with a standards-compliant OpenID Connect provider. PodCairn uses
+HTTPS discovery, Authorization Code with PKCE S256, state and nonce, and
+verified signed ID tokens. No proxy authentication service, user database,
+registration, access-token login, or refresh tokens are required. The existing
+HTTPS origin and trusted-proxy rules still apply. RSS Basic Auth and private
+RSS URL grants are independent: do not put OIDC authentication in front of
+`/archive/` or supply management cookies to RSS clients.
+
+| Deployment variable | Meaning |
+|---|---|
+| `OIDC_ISSUER` | Exact HTTPS issuer, including any trailing slash |
+| `OIDC_CLIENT_ID` | Confidential client ID |
+| `OIDC_CLIENT_SECRET_FILE` | Absolute private secret file outside both archive roots |
+| `OIDC_ALLOWED_SUBJECT` | Optional exact stable `sub` claim |
+| `OIDC_REQUIRED_GROUP` | Optional exact member of the signed group claim array |
+| `OIDC_GROUP_CLAIM` | Group claim name; default `groups` |
+| `OIDC_SCOPES` | Space-separated scopes; default `openid profile`, `openid` required, no `offline_access` |
+| `OIDC_PROVIDER_NAME` | Login button label; default `OpenID Connect` |
+| `OIDC_AUTO_LOGIN` | `false` (login button) or `true` (automatic redirect from management documents) |
+
+Configure at least one of the subject and group restrictions; if both are
+configured, both must match. Every permitted identity has the same existing
+administrator authority, including deletion and RSS grant management. Restrict
+membership and enforce MFA at the provider. Names, email addresses, unsigned
+UserInfo claims and proxy identity headers are not authorization substitutes.
+
+### Example: Authentik
+
+Create a confidential OAuth2/OpenID provider and associated application in
+Authentik. Register the exact redirect URI
+`https://podcairn.example.invalid/auth/oidc/callback`; select an asymmetric
+signing key (for example RSA), enable `openid` and `profile`, and enable
+**Include claims in ID token** so the profile mapping supplies the `groups`
+array. Restrict access to the intended administrator group using an Authentik
+application policy. Use the actual issuer from discovery (the default
+per-provider issuer ends in `/`). See the provider documentation at
+https://docs.goauthentik.io/add-secure-apps/providers/oauth2/.
+
+```yaml
+environment:
+  MANAGEMENT_MODE: oidc
+  PUBLIC_ORIGIN: https://podcairn.example.invalid
+  LISTEN_ADDR: 0.0.0.0:8080
+  TRUSTED_PROXY_HOST: trusted-proxy
+  AUTH_HASH_FILE: ""
+  OIDC_ISSUER: https://identity.example.invalid/application/o/podcairn/
+  OIDC_CLIENT_ID: podcairn
+  OIDC_CLIENT_SECRET_FILE: /run/podcairn-secrets/oidc-client-secret
+  OIDC_GROUP_CLAIM: groups
+  OIDC_REQUIRED_GROUP: podcairn-admins
+  OIDC_PROVIDER_NAME: Authentik
+  OIDC_AUTO_LOGIN: "false"
+volumes:
+  - ./config:/config
+  - ./media:/media
+  - ./secrets:/run/podcairn-secrets:ro
+```
+
+Remove any `AUTH_PASSWORD` setting when switching to OIDC and explicitly
+clear any saved Basic hash-file reference as shown. Provision the secret file
+as mode 0600, owned by the service UID, in a protected separate directory;
+mount the directory rather than the individual file. Never put the secret
+under `/config` or `/media`, into Compose text or into Git. The same deployment
+settings and external secret are needed when restoring the OIDC configuration.
+Use an ordinary trusted TLS certificate for the provider. Discovery, token and
+JWKS requests use a separate bounded HTTPS client with certificate verification,
+no redirects or environment proxy. The explicitly configured issuer controls
+these endpoints, which may be on private networks; trust the provider and
+restrict egress to the intended service. Endpoint URLs with query strings are
+not supported. Suppress request query logging for the callback and redact
+OIDC credentials/cookies in reverse-proxy and provider diagnostics.
+
+Login transactions expire after five minutes. Local authenticated sessions
+expire no later than 30 minutes or the ID token expiry, whichever is earlier,
+and are bound to the trusted client IP. Restart invalidates all transactions
+and sessions. Signing out revokes the local session; it does not sign out of
+the identity provider. Group or subject permission changes take effect on
+next login (existing sessions can remain valid until expiry); recreate the
+container for immediate local session invalidation. Provider discovery is
+performed on login, not startup. A provider outage prevents new logins but
+not autonomous acquisition or authorized RSS retrieval. Existing local
+sessions remain usable until expiry. If access must be recovered, stop and
+restart with explicit Basic mode, a valid `AUTH_USER` and one supported
+password source, or use headless mode for offline maintenance. Do not edit the
+catalogue or disable TLS validation to regain access.
+
+## Stopped-writer administrator recovery
+
+Local control of the protected deployment and both bound archive roots is
+already administrator authority. There is no unauthenticated recovery HTTP
+route, extra user account, emergency token or database reset. Stop the writer,
+check the intended host mounts and use the existing service UID/GID and the
+same archive roots. Do not initialize, recreate, recursively change ownership
+of, or edit the archive database. Keep independent protected backups of the
+runtime environment, external password verifier, OIDC secret, TLS certificate
+and private key; a catalogue backup cannot recover omitted external credentials.
+
+For the Compose service named `podcairn`, the stopped-writer procedure is:
+
+```bash
+docker compose stop podcairn
+```
+
+Choose one recovery configuration. For a runtime Basic password, set a new
+protected deployment password and `MANAGEMENT_MODE=basic`, `AUTH_USER` and
+`AUTH_PASSWORD`; remove any conflicting hash-file override. For a file-backed
+password, remove `AUTH_PASSWORD` from the service environment entirely (not
+an empty value), and provision a separate protected directory temporarily
+mounted writable at `/run/podcairn-secrets` for the same non-root service UID.
+Create a new, unused verifier path; do not overwrite the old one:
+
+```bash
+read -rs password
+printf '%s\n' "$password" | docker compose run --rm --no-deps -T podcairn set-password /run/podcairn-secrets/recovery.hash
+unset password
+```
+
+Set `AUTH_HASH_FILE=/run/podcairn-secrets/recovery.hash`, restore the secret
+directory's read-only service mount, and retain the prior verifier safely if
+available. Both Basic modes require a valid HTTPS origin and either native
+TLS or an explicitly trusted TLS-terminating proxy. For native TLS, renew or
+replace the matching certificate and key outside the archive and set both
+`TLS_CERT_FILE` and `TLS_KEY_FILE`. Startup refuses missing, malformed,
+mismatched, expired or not-yet-valid leaf keypairs. The client must still
+verify hostname, certificate chain and trust; a running listener does not
+renew its own certificate. If TLS terminates at the proxy, correct its
+certificate there. To switch transport, explicitly clear both native TLS file
+references in proxy mode, or clear both proxy settings in native mode.
+Never disable certificate verification or trust arbitrary forwarded headers.
+
+When the provider or proxy is unavailable, an explicit Basic deployment
+configuration can recover management without contacting OIDC. Alternatively
+select `MANAGEMENT_MODE=headless`, remove any runtime `AUTH_PASSWORD`, and use
+protected local management with the writer stopped:
+
+```bash
+printf '%s\n' '{"action":"list"}' | docker compose run --rm --no-deps -T podcairn manage
+```
+
+Headless mode opens no listener (including RSS), and does not create an
+anonymous management gateway. Temporary environment overlays are sufficient
+for a recovery start. To replace the saved fallback intentionally, supply the
+**complete** valid deployment configuration (not merely the changed fields),
+then run the explicit protected command while the writer remains stopped:
+
+```bash
+docker compose run --rm --no-deps -T podcairn configure
+docker compose up -d --force-recreate podcairn
+```
+
+For a temporary override, omit the `configure` command and only recreate the
+service with the intended environment. Remove initialization flags. A second
+writer, missing required credential, ambiguous credential source or invalid
+listener configuration is refused. Recreating the service invalidates old
+management sessions; archive identity, stable episode paths and independent
+RSS grants are not reset by administrator or transport changes. The upstream
+subscription's credentials are separate: use the confirmed source rotation
+operation for the same archive, never delete and re-add to replace its
+locator. Private upstream locators must enter only through the protected
+management channel, not command arguments or logs. Rotating a distribution
+grant itself remains an explicit separate authorization change.
+
+## Acquisition network policy
+
+![Restored network rules awaiting review (synthetic browser capture).](../screenshots/network-settings.png)
+
+The old `HTTP_TIMEOUT` setting is retired. Feed/cover/media deadlines are
+2m/1m/60m, respectively; DNS/connect and TLS 10s, header 15s, body idle 30s.
+By default acquisition allows only HTTPS on port 443 to globally reachable
+DNS results. Explicit enabled trusted network rules may authorize narrowly
+scoped private IPv4, ULA IPv6 or CGNAT destinations and explicit HTTPS ports.
+All resolved addresses must be authorized; rules match address, optional exact
+hostname and port together. Other special-purpose ranges, literal IP URLs,
+userinfo and downgrade redirects remain denied. Ordinary TLS chain and hostname
+verification apply. Directory provider traffic is always public-only.
+Acquisition uses a fresh HTTP/1 connection for every request and redirect;
+a bounded request admitted before a policy change may finish, but later
+requests and hops check the current policy. Deploy independent egress
+filtering. No proxy environment trust.
+
+Open **Tools & preferences → Network settings** to inspect saved rules and
+add, edit, disable or remove an exception. Choose an exact address and hostname
+where possible; the name is optional, the HTTPS port list defaults to 443, and
+new rules start disabled unless explicitly enabled. The catalogue permits up to
+64 rules, each with at most 16 ports. Resolution accepts at most 64 addresses
+per answer set. All subscriptions share the rules, including sources added
+through OPML; importing a subscription does not create network exceptions.
+A wider range or a rule with no hostname requires an additional
+acknowledgement because any publisher may induce requests to authorized
+services, including other virtual hosts on a shared proxy. Saving requires
+confirmation and checks the current saved revision; a concurrent change
+requires reloading the page. No probe or other network request is performed
+by editing settings. DNS overrides, a valid wildcard certificate and VPN
+routing work through the deployment resolver and OS routes, but are not
+independent authorization. A policy-denied request is distinct from other
+network or upstream failures; check the rule and normal resolver/routing/TLS
+configuration. The native scheduled or manual retry path recovers once the
+destination is allowed and reachable, subject to recorded retry deadlines;
+changing settings does not bypass backoff. Feed, audio (including an alternate
+source or upstream repair), artwork and associated resource requests all use
+the checked acquisition policy. No archive recreation is needed.
+
+Ordinary restarts preserve the saved rules in SQLite. Physical and portable
+logical backups, including permission-remapped recovery, and catalogue-only
+snapshots preserve these rules. Restored rules are not effective for private
+acquisition until explicitly reviewed on the newly opened archive; the review
+hold cannot be cleared by an ordinary edit. This includes catalogue-only
+restoration because a copied catalogue cannot prove that its network
+environment or current operator authorization still matches. Review each enabled rule, disable or remove obsolete exceptions, and
+confirm the restored policy (including broader-trust acknowledgement where
+applicable). Public acquisition and qualified local RSS/media remain
+independent of this review. Network settings are private management data.

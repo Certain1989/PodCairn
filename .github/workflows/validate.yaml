@@ -54,12 +54,13 @@ jobs:
           mode=full
           if [[ "$EVENT" == push || "$EVENT" == pull_request ]] &&
              [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
-             git diff --quiet --no-ext-diff --no-textconv --no-renames --ignore-submodules=none "$BASE" "$HEAD" -- .github/workflows/validate.yaml tools/qualification-mode.py; then
+             git diff --quiet --no-ext-diff --no-textconv --no-renames --ignore-submodules=none "$BASE" "$HEAD" -- .github/workflows/validate.yaml tools/qualification-mode.py tools/check-documentation.py; then
             mode=$(python3 -B tools/qualification-mode.py "$EVENT" "$BASE" "$HEAD")
           fi
           case "$mode" in
             documentation)
               git -c core.whitespace=-blank-at-eol diff --check --no-ext-diff --no-textconv --no-renames "$BASE" "$HEAD" -- >/dev/null
+              python3 -B tools/check-documentation.py
               echo 'Documentation-only change; not application or release qualification'
               ;;
             full) echo 'Existing event-specific application qualification required' ;;
@@ -143,13 +144,15 @@ jobs:
           python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
           printf 'PODCAIRN_TEST_DECODER=%s\n' "$RUNNER_TEMP/podcairn-test-decoder" >> "$GITHUB_ENV"
       - name: Test and coverage with required independent media tools
-        timeout-minutes: 12
+        # The complete ordinary suite can approach ten minutes on hosted runners.
+        # Bound the suite at fifteen minutes, with separate setup/reporting headroom.
+        timeout-minutes: 17
         env:
           PODCAIRN_REQUIRE_MEDIA_TOOLS: '1'
           PODCAIRN_REQUIRE_HEAAC_ENCODER: '1'
         run: |
           set -euo pipefail
-          CGO_ENABLED=0 GOPROXY=off go test -count=1 -timeout=600s -json -coverprofile="$RUNNER_TEMP/coverage.out" ./... | tee "$RUNNER_TEMP/source-tests.jsonl"
+          CGO_ENABLED=0 GOPROXY=off go test -count=1 -timeout=900s -json -coverprofile="$RUNNER_TEMP/coverage.out" ./... | tee "$RUNNER_TEMP/source-tests.jsonl"
           CGO_ENABLED=0 GOPROXY=off python3 -B tools/race-shard.py --ordinary --check-events "$RUNNER_TEMP/source-tests.jsonl"
           go tool cover -func="$RUNNER_TEMP/coverage.out"
       - name: Real browser management forms
@@ -580,6 +583,8 @@ jobs:
           python3 -B tools/test-publish-oci.py
           python3 -B tools/test-release-ci.py
           python3 -B tools/test-qualification-mode.py
+          python3 -B tools/test-check-documentation.py
+          python3 -B tools/check-documentation.py
           python3 -B tools/test-race-shard.py
           python3 -B tools/test-maintenance.py
           python3 -B tools/test-go-vulndb.py

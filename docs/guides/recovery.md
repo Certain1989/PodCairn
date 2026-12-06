@@ -1,0 +1,230 @@
+# Integrity verification and recovery
+
+[Operator guide](../operator-guide.md) · [Project overview](../../README.md)
+
+**Development baseline (schema 24).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+
+[Integrity verification](#integrity-verification) · [Controlled repair](#controlled-repair) · [Operational recovery and retry limits](#operational-recovery-and-retry-limits)
+
+## Integrity verification
+
+Verification observes native, catalogue-owned archive paths without changing
+media, ownership or the original acquisition digest. A verified observation
+means the bytes matched the recorded SHA-256 and size at the time of a stable
+read; it does not establish upstream correctness or decodability. Missing,
+damaged, unreadable, unstable/ambiguous, held and unchecked/stale observations
+are distinct from ownership. Cards show recorded size, not a live disk scan.
+Fresh means checked within the past seven days. Verification never repairs or
+registers a new baseline. Offline verification does not run inventory or
+interrupted publication recovery, and refuses to open a catalogue with a
+remaining SQLite journal. Use normal writer startup for reconciliation.
+
+### Schedule and run checks
+
+The built-in optional scheduled pass is disabled by default; set `VERIFY_INTERVAL`
+to at least `24h` when initializing/configuring the stopped archive. It runs after
+acquisition, uses a durable catalogue cursor and interval, and is limited to
+1 GiB, 64 combined audio and companion observations and 10 minutes (or the remaining poll window).
+A supported file larger than 1 GiB receives an isolated pass of up to 2 GiB,
+with the same time and stable-read limits; a partially used pass defers it to
+the next pass instead of skipping it indefinitely. A manual podcast pass uses
+oldest observations first with the same limits and isolated-file allowance.
+A manual single episode check can read up to 2 GiB in 10 minutes. Cancelled or incomplete reads
+never create a verified observation. Use the authenticated Verify buttons and
+job status/cancel links, or the offline `verify` management action with an
+opaque archive ID and optional episode ID from `show`. A partial pass is not
+an archive-wide health certificate. A completed pass can report degraded health;
+its result distinguishes coverage from observed audio and companion outcomes.
+At a 24-hour interval, seven-day freshness permits at most 448 scheduled
+observations in seven days, often fewer because of byte and time limits or
+acquisition activity. For an idle archive with similarly sized objects that fit
+within the ordinary byte budget, the theoretical ceiling is the smaller of
+64 objects and 1 GiB divided by each object's size, rounded down, per pass.
+For example, 20 MiB audio files permit at most 51 per day (357 per week);
+100 MiB files permit at most 10 per day (70 per week). A thousand 100 MiB files
+would require at least 100 passes, or roughly 100 days at the minimum interval,
+even without companions, failed reads or acquisition contention. Companions
+consume the same budgets; large isolated-file passes and deferred or missed
+turns reduce coverage further. These are capacity bounds, not freshness or
+completion promises. Longer configured intervals reduce coverage proportionally.
+Larger archives cannot rely on scheduled verification alone to keep every object
+fresh; use manual passes as needed and expect truthful stale status. Media and
+source locators are not exposed.
+
+The catalogue schema is checked against the exact embedded schema at open and
+restore. Provision only a fresh archive for this schema; earlier incompatible
+provisional schemas are refused rather than automatically converted.
+
+Manual and scheduled verification also check retained companion originals, including those belonging to episodes whose audio has not been acquired. They share the existing byte and observation budgets. Missing, unreadable or mismatched file-backed material and BLOB mismatches degrade completeness status and exclude the asset from private RSS, without replacing its recorded digest. Exact restoration followed by successful verification clears the mismatch. Oldest-first manual verification and alternating scheduled priority prevent either kind of material from permanently monopolizing a pass.
+
+### Controlled repair
+
+Repair is never scheduled. The authenticated management UI offers per-episode
+repair through a read-only plan, a private candidate preview, and an explicit
+confirmation. All mutations use CSRF-protected POSTs and the existing bounded
+job coordinator. Reports and approval are bound to the same browser session;
+refresh job status to see the result. A session change or service restart may
+require waiting for an unapproved preview to expire. Approved durable work
+reconciles on restart. Paths that cannot be displayed under the current privacy
+context cannot be confirmed in the browser.
+
+Alternatively stop the writer, use headless management mode, and submit
+protected JSON through `podcairn manage` using the opaque archive and episode
+IDs from `show`:
+
+- `repair-plan`: read-only examination, no recovery or catalogue writes.
+- `repair-preview`: prepare and verify a private candidate; returns transaction,
+  digest, size, mode, expiry and a private one-use confirmation token.
+- `repair-confirm`: submit the same IDs, `transaction`, `confirmation_token`,
+  the **returned** mode and `confirm: true` before expiry. Review the preview
+  before confirming.
+- `repair-cancel`: submit the same IDs and `transaction` to discard a proven
+  unapproved candidate, or hold uncertain evidence for reconciliation.
+
+Select `repair_source: "backup"` (default) for an operator-provisioned private
+native backup root at `REPAIR_BACKUP_DIR`, separate from both archive roots.
+The backup must belong to this archive and the entry must match the recorded
+final digest and size. The backup itself is not changed. Select `repair_source:
+"upstream"` to consider the current accepted, corroborated enclosure for this
+episode. A plan does not promise that upstream media remains available. Preview
+uses the same checked transport, limits and qualified media preparation as normal
+acquisition; arbitrary source URLs and paths are not accepted.
+
+Use `repair_mode: "missing-exact"` (default) for a missing owned path, or
+explicitly `repair_mode: "damaged-exact"` for a damaged owned path. The latter
+requires a same-mount ext4/XFS filesystem and atomic Linux exchange; no
+unlink-first fallback is provided. Exact repair retains original acquisition
+provenance. An upstream preview whose final bytes differ returns
+`missing-replacement` or `damaged-replacement` instead. These modes require
+separate explicit approval; they establish a new verified baseline while
+retaining the previous and candidate digests and provenance in repair history.
+Qualified originals are retained byte for byte. The same decoded audio does not
+establish that an upstream candidate is byte-identical to the archived original;
+any different final bytes require separate replacement approval. PodCairn does
+not synthesize new tags or retag existing media in place. The superseded damaged
+inode stays private until final bytes and durable repair history are proved.
+
+Keep the same service UID and physical mount identities from preview through
+confirmation and recovery (including the container mount namespace). A
+copied archive or changed identity is not authorization to publish or remove
+files. Approval expires after 15 minutes if not started; durable approved
+operations reconcile on restart rather than using the token again. At most two
+active repair intents and 4 GiB of candidate reservations are permitted;
+upstream preparation also reserves raw scratch capacity. Held private files
+retain their recorded identities and occupy real disk space, but do not
+reserve additional transfer slots indefinitely. A ready held preview may
+resume when a slot is free; expired previews are eligible for safe cancellation. Ordinary failed or
+cancelled previews release their reservation only after positively identified
+private scratch is verified, cancellation is durably recorded and cleanup is
+synced. Unknown or changed evidence retains its hold and recorded ownership.
+The scheduler rechecks native journals in bounded passes; a restored exact
+identity permits progress without a new approval for already-authorized work.
+If the subscription changes before publication, a proven unpublished private
+candidate is cancelled; a fresh repair requires a fresh approval. Stop
+the writer and preserve a complete protected backup for verified reconciliation
+on a separate clone; do not remove held files or edit catalogue rows to force
+retries. A plan or preview is not a repair,
+and a failed job or command does not imply that publication never started.
+
+Retained companions have an additional stopped-writer headless exact repair
+path. Use `companion-list` with the archive ID and optional `after` cursor to
+find opaque companion IDs, storage kind, verification status and unresolved
+repair transactions. Use `companion-repair-plan`, then
+`companion-repair-preview` with `companion` set to the selected ID and the
+configured private `REPAIR_BACKUP_DIR`. Select `repair_mode: "damaged-exact"`
+for a damaged catalogue BLOB or file, or `"missing-exact"` for a missing
+file-backed original in its existing owned directory. Neither replacement
+with different bytes nor arbitrary paths/URLs are permitted.
+
+For catalogue BLOBs the backup database must match its unique manifest entry,
+archive binding and retained original digest. The candidate size comes from
+the verified backup because inline BLOB claims have no separate original
+length column. Preview bytes are private and bounded by the BLOB limit;
+restoration, verification, repair history and token consumption commit in one
+SQLite transaction. Copied restores invalidate pending BLOB approval tokens.
+For file-backed originals the manifest entry must match both recorded digest
+and length. The existing private staging directory holds the verified preview;
+missing originals use no-replace rename, and damaged originals use qualified
+atomic ext4/XFS exchange. The old inode is retained until exact publication,
+directory sync and immutable history commit have been proved. A copied file
+repair journal remains held, not automatically authorized on a new mount.
+
+To reconcile a copied companion acquisition or file-repair journal, stop the
+writer and supply the **original in-flight backup used for the restore**, not a
+new backup of the held clone, in the private `REPAIR_BACKUP_DIR`. First issue
+`companion-clone-plan` with `archive`, `repair_mode: "acquisition"` (one journal
+per podcast; `transaction` may be omitted for discovery) or `repair_mode:
+"repair"` with the original `companion` and `transaction` from `companion-list`.
+The plan verifies the complete backup inventory and its original catalogue,
+recorded inode ownership, exact affected bytes, absence and single-link
+names. It returns an opaque transaction identifier and a confirmation token.
+Use `companion-clone-confirm` with the same fields, the returned `subject` as
+`transaction`, `confirmation_token` and `confirm: true`. Recheck the plan if
+anything changes. The new ownership mapping and manifest evidence commit
+before the native recovery operation. An unpublished copied repair preview
+is cancelled, never reauthorized by its old token; already-approved exact
+repairs may finish under fresh confirmation, including qualified exchange.
+An original unidentified scratch file, changed backup/clone bytes, unexpected
+occupant or unproven topology stays held. A verified prepublication repair
+backup preserves its recorded damaged or missing target without changing the
+original baseline. Other damaged-file backups still fail qualification. The
+full backup verification uses the existing bounded offline command deadline;
+use a verified quiescent backup when reconciliation cannot establish proof.
+
+
+`companion-repair-confirm` requires the same archive, companion, mode,
+transaction, confirmation token and `confirm: true` before expiry;
+`companion-repair-cancel` discards an unapproved preview using its transaction.
+The local UID, prior observed bytes, source and catalogue generations,
+original digest and candidate are rechecked. File repairs additionally bind
+both directory and file identities. Both paths share the two repair reservation
+slots with episode repairs. Unidentified scratch remains held; approved work
+reconciles at restart, and unresolved file repair journals block destructive
+archive removal. Confirmed history survives backup and restore. No browser
+companion-repair operation or automatic repair is currently provided.
+
+### Operational recovery and retry limits
+
+Ordinary refresh, verification and startup recheck previously held folder and
+file namespaces. A temporary obstruction is not an enduring archive decision.
+Known episode conflicts can clear only when a fresh current feed independently
+corroborates the original identity; original ordinals, claims and hashes remain
+unchanged. Unallocated ambiguous identities retain bounded independent evidence
+(200,000 observations or 64 MiB per subscription, whichever comes first).
+At raw-history exhaustion, a compact tier retains full-width identity digests
+and separate title, date, and locator evidence. Its growth is governed by
+checked disk reservation and actual catalogue storage, not a second fixed
+identity-count ceiling. Missing fields are not contradictions; incomplete GUID
+evidence can recover with a sufficiently corroborated singleton in the same source and
+locator scope. Conflicting known fields remain held. Proven resolutions release
+capacity before new reservations are counted. No truncated fingerprint buckets
+are used. If actual resource admission fails, a snapshot requiring another
+reservation is rejected atomically: no new identities, ordinals, locators,
+metadata or validators are accepted. A bounded current proof permits only
+existing exact locators independently corroborated by the rejected response;
+contradictory, changed or absent items do not gain that authority. Full refresh
+is required until a complete snapshot can be accepted again. Stable root inventory releases absent unowned unknown names in
+bounded batches, but retains owned, ambiguous and physically present names.
+Empty-only subscription removal does not delete the directory; its name remains
+reserved while present. Unrelated private scratch does not prohibit otherwise
+qualified operations. Startup preserves native journals and their recorded physical topology,
+namespace and authority, including interrupted acquisition, approved repair
+and deletion. Copied journals remain held until their original authority can
+be positively verified. Unknown private scratch is reserved without granting
+ownership and does not block unrelated qualified operations. A restored acquisition that never created any file may be
+abandoned after anchored absence checks; actual copied physical authority is
+not rebound by digest alone.
+No past observation alone authorizes a duplicate or replacement archive file.
+
+Feed, media and cover failures use per-subscription exponential backoff from
+one minute to one hour, with bounded Retry-After handling for HTTP 429 and 503.
+These statuses also defer other upstream operations for the affected subscription,
+including manual refresh, explicit requalification and upstream repair previews.
+At most four current retry records per subscription survive restart; successful
+work clears elapsed corresponding records without shortening newer upstream
+holds. The native scheduler reads these rows by subscription instead of
+loading the entire retry registry into memory. Ordinary scheduler refresh can
+requalify one eligible never-published held episode per subscription every 15 minutes.
+User pause, filtering, retirement and explicit archive actions remain separate
+from operational recovery. Restore copies with changed physical identities,
+unknown files and genuinely contradictory evidence still need investigation.

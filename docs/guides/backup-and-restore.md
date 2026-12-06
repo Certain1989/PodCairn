@@ -1,0 +1,195 @@
+# Backup and recovery reference
+
+[Operator guide](../operator-guide.md) · [Project overview](../../README.md)
+
+**Development baseline (schema 24).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+
+[Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Optional scheduled catalogue snapshots](#optional-scheduled-catalogue-snapshots) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery)
+
+## Backup and restore
+
+> [!IMPORTANT]
+> A catalogue snapshot or OPML export is not a full archive backup. Preserve both roots and the deployment's external secrets.
+
+| Task | Supported command or control |
+|---|---|
+| Complete stopped-writer backup | `podcairn backup /backup` |
+| Restore to empty roots | `podcairn restore /backup` |
+| Rebuild from a verified logical export | `podcairn restore-logical /backup` |
+| New service identity or permission profile | Explicit `--remap` on restore |
+| Scheduled catalogue-only copy | Storage → Catalogue backup policy and status |
+
+### Complete backup
+
+Application-owned storage names are visible, including the reserved private
+media directory, staging and recovery paths, and incomplete backup markers.
+Visibility does not grant access: keep private permissions and explicitly mask
+`podcairn-private` from consumers. Do not copy a live SQLite archive with shell
+globs; use the supported complete both-root backup procedure. Unknown hidden
+files are not removed automatically. Earlier provisional dot-prefixed archive
+roots and incomplete restore markers are refused, not migrated or deleted.
+
+With the writer stopped, use `podcairn backup /backup` into an empty private
+external directory. It contains both trees, a content/alias manifest, and
+`catalogue.jsonl` (portable encoding version 1, separate source schema version
+and exact schema fingerprint, typed row records and end count; integers
+lossless, BLOBs base64). The first supported bundle manifest is version 3,
+kind `v3`, and the first supported source schema is v24. These three identities
+are independent. The separately versioned saved deployment configuration is
+version 2; the former ineffective `DOWNLOAD_WORKERS` environment variable
+is refused. Acquisition scheduling is native.
+Earlier provisional bundles and unknown/newer versions are
+not supported. Restore reconstructs the verified source schema using embedded
+DDL before any supported forward transition; no backup-supplied SQL runs.
+Future releases must retain each admitted source schema and its complete table
+inventory, verify a private pre-transition database copy, and validate the
+exact destination schema and preserved records before committing. This development
+baseline registers no predecessor migration or hypothetical future schema.
+Keep this entire bundle private.
+
+### Restore a verified bundle
+
+`podcairn restore /backup` targets distinct empty config/media mounts and
+preflights the manifest, logical export, full SQLite integrity and reference
+files before copying. Inventory and manifest records are traversed incrementally;
+there is no fixed aggregate entry count, manifest byte limit or archive byte
+ceiling. Individual records, path depth, safe ownership, checked arithmetic and
+actual disk-space admission remain bounded. Restore verifies copied contents and
+alias topology, then checks the restored catalogue and settings before clearing the restore hold.
+`podcairn restore-logical /backup` performs the same checks on a coherent native
+backup and rebuilds the initial schema from its bounded JSONL export on empty
+clone mounts instead of copying the database file. It is not a salvage command
+for a damaged or incomplete bundle. In-flight intent identities remain held
+on either restore path; no automatic intent rebinding. References inside config are
+mapped to the verified copied private files; external files must be securely
+provisioned separately with the exact backed-up content. Both operations
+reserve disk space on the destination devices before writing, including
+space for the final catalogue transaction and its journal. An unexpected failed
+operation preserves partial state, not an overwrite retry. An uncertain
+catalogue transaction or acquisition whose intent cannot be resolved stops
+the service; restart only to reopen and reconcile with the archive's writer
+locks held. Unknown staging files remain untouched
+and are reported as degraded health without exposing their names.
+
+### Restore to a different service identity or permission profile
+
+Use `podcairn restore --remap /backup` or `podcairn restore-logical --remap /backup`
+only for a deliberate new destination. Stop the destination writer and prepare
+separate empty config and media mounts for the new non-root service UID/GID.
+Explicitly select `MEDIA_PERMISSION_PROFILE=private` (both roots 0700) or
+`shared` (config 0700, media 0750); for shared specify `MEDIA_READER_GID`
+equal to the new service primary GID. Run the restore as that service, never
+as root. The command does not change ownership of existing files or mounts.
+
+Keep the original complete backup unchanged. Provision a separate private
+transport copy, owned by the new service UID/GID, preserving every relative
+path, byte, timestamp, file mode and in-tree hardlink relationship. The bundle
+root and its `config` and `media` directories must remain 0700. Do not edit the
+manifest or database, follow symlinks, or use a copy containing mixed original
+owners, ACLs or out-of-tree aliases. The trusted administrator may assign the
+new UID/GID to this disposable transport copy, not to the existing archive.
+External secrets still need separately provisioned exact content.
+
+The manifest and catalogue must agree on original ownership and profile; the
+transport copy must match their inventory after only the numeric owner mapping.
+New destination objects use the selected identity. If the binding changes,
+private files, protected originals, staging, recovery and in-flight hardlinks
+remain private; only exact qualified, owned published media and artwork are
+made readable by the shared reader group. Unknown or damaged bytes are retained
+privately. A symlink outside the private media namespace is refused when
+remapping to a shared profile rather than exposing its target text. Inspect
+recorded unresolved evidence before any further operation. Copied intent
+identities remain held and copied RSS grants require individual review, as in
+ordinary restore. Keep consumers disconnected until restore has completed and
+its private masks and read-only mounts are independently established.
+
+## Optional scheduled catalogue snapshots
+
+![Catalogue backup settings (synthetic browser capture).](../screenshots/catalogue-backups.png)
+
+The native worker is disabled by default; the service does not require a backup
+volume. To enable it, provision a separate private, service-owned directory on
+qualified ext4/XFS storage and mount it at `/backup` (0700, correct non-root
+UID/GID, no extended ACLs). A suitably provisioned Docker named volume or bind
+mount is supported. Never share this mount with a consumer or expose it via RSS.
+For example, add to the writer's existing run arguments:
+
+```bash
+--mount type=bind,src=/path/to/private-backup,dst=/backup
+```
+
+In management, open **Storage → Catalogue backup policy and status**. Select
+days, a local clock time, an explicit IANA timezone and the number of copies to
+retain. The offered default is daily at 03:00 UTC, seven copies, initially
+disabled. Zero disables the schedule and never deletes copies. Manual **Backup
+now** is explicitly confirmed and works without enabling automatic snapshots;
+when disabled it never rotates copies. Missed runs coalesce into one attempt;
+nonexistent civil times are skipped, repeated times run once at their first
+occurrence. Settings cannot be changed during an admitted attempt. Cancellation
+stops copying and future pruning; a publication or individual deletion already
+admitted at a durable boundary may finish. Restart never invents success for an
+interrupted attempt.
+
+Each copy uses SQLite's online backup API, yielding between bounded page
+batches, with a separate read connection, elapsed-time and free-space admission.
+It is not a copy of a live database file. The worker checks the dedicated
+mount, distinct root identity and private task ownership; it never falls back
+into `/config`, `/media` or the container root. Failed or unconfigured backup
+storage is not a readiness failure. The archive's ordinary scheduler does not
+wait for snapshot work. A completed directory under `/backup/catalogue` contains
+`podcairn.sqlite` (the catalogue database) and `snapshot.json` (snapshot format
+2, independent of catalogue schema) with the exact schema and byte digest.
+Only verified owned copies can rotate after a newer verified durable publication; foreign, partially published and partially
+pruned entries remain held for operator investigation. A recorded success is
+not a guarantee that a copy has remained readable. Keep independent backups,
+protect the backup mount at rest, and do not manually edit this namespace.
+
+A snapshot contains private catalogue metadata, upstream credential evidence
+and consumer verifiers. It does **not** contain archived media, file-backed
+companions, deployment settings, external credentials or keys. Retain the
+complete stopped both-root backup, or independent consistent config/media
+copies, separately. A database-only snapshot is not a complete archive backup.
+If all catalogue copies are lost, ordinary archived files remain usable, but
+PodCairn cannot safely reconstruct complete identity, metadata, history and
+ownership from those files; do not initialize over them.
+
+### Explicit catalogue-only recovery
+
+Stop the writer, keep consumers disconnected, preserve all original evidence,
+and work only on separately retained copies of the config and media roots with
+their matching archive identity, stable lock files, original permission profile
+and non-root numeric owner. Preserve deployment settings and external secrets.
+Use an independently retained completed snapshot directory (its original
+`snapshot-…` name and both files intact), available privately to the same
+service identity. The destination config must not contain a catalogue, SQLite
+journal/WAL/SHM or pending restore marker. **Never remove a live catalogue** to
+make this command succeed. If any existing or interrupted state is present,
+retain it and use separate recovery copies. Run the same image and configured
+mounts/identity in a stopped-writer invocation:
+
+```bash
+podcairn restore-catalogue /backup/catalogue/snapshot-EXAMPLE
+```
+
+The executable verifies the snapshot, both root bindings and locks, current
+configuration, then the complete expected archived audio, sidecar artwork and
+file-backed companion inventory including digests, permissions and topology.
+An older snapshot may be used only when independently retained media matches
+that inventory exactly and no unfinished physical intent or unaccounted-for
+path exists. Newer unmatched media, missing or modified files, foreign names,
+and in-flight physical state cause conservative refusal rather than adoption,
+deletion or automatic reacquisition. Refusal before copy does not alter media
+or create a destination catalogue; an interruption after copy begins leaves a
+pending marker and refuses startup or another overwrite. Preserve all partial
+state and return to separate qualified recovery copies. The command does not
+remap identities; use full archive restore for explicitly remapped deployment.
+
+A successful restore pauses subscriptions, disables distribution and restores
+consumer grants for explicit individual review, requires review of any copied
+trusted network rules, disables the backup schedule and resets stale backup
+attempt evidence. Network policy review and consumer-grant review are separate.
+Review upstream credentials and subscription state, check retained media, and
+re-enable only the intended
+operations and qualified consumer access. A stale snapshot cannot establish
+metadata or credentials changed since it was captured. Never assume unavailable
+upstream history can be downloaded again.
