@@ -60,25 +60,21 @@ func runLocalReconciliation(ctx context.Context, c *catalogue, client HTTPClient
 	}
 	scope.effective = effective
 	scope.validators = validators
-	if e = prepareBlankGUIDs(ctx, c, podcast, feed, false); e != nil {
-		return e
-	}
-	var plan reconciliationPlan
-	var snapshot string
-	if e = c.read(ctx, func(q *sql.Conn) error {
-		var e error
-		plan, snapshot, e = publisherReconciliationPlan(ctx, q, podcast, p, scope, feed)
-		return e
-	}); e != nil {
-		return e
-	}
-	confirmation := reconciliationConfirmation{original: p.locator, source: p.source, generation: p.generation, snapshot: snapshot, proposal: reconciliationDigest(plan)}
-	proof, e := json.Marshal([]any{podcast, p.source, p.generation, p.locator, locator, effective, snapshot, confirmation.proposal})
-	if e != nil {
-		return e
-	}
-	token := catalogueDigest(proof)
+	confirmation := reconciliationConfirmation{original: p.locator, source: p.source, generation: p.generation}
 	if req.Action == "reconcile-preview" {
+		if e = prepareBlankGUIDs(ctx, c, podcast, feed, false); e != nil {
+			return e
+		}
+		var plan reconciliationPlan
+		var snapshot string
+		if e = c.read(ctx, func(q *sql.Conn) error {
+			var e error
+			plan, snapshot, e = publisherReconciliationPlan(ctx, q, podcast, p, scope, feed)
+			return e
+		}); e != nil {
+			return e
+		}
+		token := reconciliationToken(podcast, confirmation, scope, snapshot, reconciliationDigest(plan))
 		// Return only bounded counts and one page of opaque choices. No publisher
 		// locators, raw identifiers or descriptive fields in ordinary output.
 		start := 0
@@ -107,9 +103,9 @@ func runLocalReconciliation(ctx context.Context, c *catalogue, client HTTPClient
 		}
 		return json.NewEncoder(out).Encode(map[string]any{"status": "preview", "confirmation_token": token, "known": plan.known, "proposed": plan.proposed, "ambiguous": plan.ambiguous, "new": plan.newCount, "rotating": locator != p.locator, "rows": rows, "next": next})
 	}
-	if req.Token != token {
-		return errStaleReconciliation
-	}
+	// Validate the token against the fresh plan inside the checked commit.
+	// No second read-only planning pass is needed before that transaction.
+	confirmation.token = req.Token
 	switch req.ReconciliationMode {
 	case "", "apply":
 		confirmation.mappings = true

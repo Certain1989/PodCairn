@@ -452,7 +452,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 	hint := feedRelocationHint(feed, scope.requested, scope.effective)
 	etag := boundedValidator(scope.validators.ETag)
 	lm := usableLastModified(scope.validators.LastModified, scope.requested)
-	if confirmation != nil && confirmation.snapshot != hash {
+	if confirmation != nil && confirmation.token == "" && confirmation.snapshot != hash {
 		return errStaleReconciliation
 	}
 	if create == nil && confirmation == nil {
@@ -572,7 +572,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			for k := range plan.entries {
 				newMappings[k] = true
 			}
-			distinct, e = applyPublisherConfirmation(ctx, tx, podcast, p, hash, &plan, matches, confirmation)
+			distinct, e = applyPublisherConfirmation(ctx, tx, podcast, p, scope, hash, &plan, matches, confirmation)
 			if e != nil {
 				return e
 			}

@@ -133,8 +133,20 @@ func TestPublisherReconciliationHeadless(t *testing.T) {
 	if e = runCatalogueLocal(ctx, r, client, req, nil, io.Discard); !errors.Is(e, errSettings) {
 		t.Fatal("unpreviewed rotation accepted", e)
 	}
-	req.Token = preview.Token
 	req.Action = "reconcile-confirm"
+	req.Token = "invalid-confirmation"
+	before, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	if e = runCatalogueLocal(ctx, r, client, req, nil, io.Discard); !errors.Is(e, errStaleReconciliation) {
+		t.Fatal("tampered token accepted", e)
+	}
+	after, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	if after.FeedURL != before.FeedURL || after.Generation != before.Generation || after.SourceGeneration != before.SourceGeneration {
+		t.Fatal("tampered token changed accepted authority")
+	}
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 0)
+	req.Token = preview.Token
 	current = strings.Replace(current, "Recording", "Different", 1)
 	if e = runCatalogueLocal(ctx, r, client, req, nil, io.Discard); !errors.Is(e, errStaleReconciliation) {
 		t.Fatal("changed snapshot accepted", e)
@@ -152,7 +164,7 @@ func TestPublisherReconciliationHeadless(t *testing.T) {
 	catalogueCount(t, r.catalogue, "episodes", 1)
 	catalogueCount(t, r.catalogue, "publisher_identity_links", 1)
 	catMust(t, r.catalogue.fullIntegrity(ctx))
-	if requests != 5 {
+	if requests != 6 {
 		t.Fatal("unexpected request count", requests)
 	}
 }

@@ -1,0 +1,199 @@
+package podcairn
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func reconciliationLogicalProof(t *testing.T, r *archiveRoots) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	catMust(t, exportLogical(context.Background(), r.catalogue, &b))
+	return b.Bytes()
+}
+
+// A prospective rotation and its mappings have one transaction boundary.
+// A real reservation refusal and a SQLite busy COMMIT cannot leave half a
+// source switch, released deferrals or an unconfirmed alias behind.
+func TestPublisherReconciliationAtomicFailures(t *testing.T) {
+	ctx := context.Background()
+	r, items := reconciliationFixture(t, 12)
+	config, e := os.Readlink(anchorDir(r.config))
+	catMust(t, e)
+	media, e := os.Readlink(anchorDir(r.media))
+	catMust(t, e)
+	feed := feedWith(regeneratedItems(items, "relocated", true)...)
+	scope, plan, confirm := reconciliationProposal(t, r, testPodcastID, "https://example.invalid/rotated", feed)
+	if plan.proposed != 12 {
+		t.Fatal("wrong proposal")
+	}
+	before := reconciliationLogicalProof(t, r)
+	check := func() {
+		t.Helper()
+		if !bytes.Equal(before, reconciliationLogicalProof(t, r)) {
+			t.Fatal("refused confirmation changed durable catalogue")
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if e = commitCatalogueFeedReconciled(canceled, r.catalogue, testPodcastID, scope, feed, nil, confirm); e == nil {
+		t.Fatal("canceled confirmation committed")
+	}
+	check()
+	catMust(t, sharedDisk.setDeploymentPolicy(diskReservePolicy{absolute: math.MaxInt64}))
+	defer func() { catMust(t, sharedDisk.setDeploymentPolicy(defaultDiskReserve())) }()
+	e = commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm)
+	catMust(t, sharedDisk.setDeploymentPolicy(defaultDiskReserve()))
+	if !errors.Is(e, errBudget) {
+		t.Fatal("expected actual reservation refusal", e)
+	}
+	check()
+	reader, e := cataloguePool(filepath.Join(config, catalogueName))
+	catMust(t, e)
+	defer reader.Close()
+	conn, e := checkedCatalogueConn(ctx, reader)
+	catMust(t, e)
+	defer conn.Close()
+	tx, e := conn.BeginTx(ctx, nil)
+	catMust(t, e)
+	defer tx.Rollback()
+	var count int
+	catMust(t, tx.QueryRowContext(ctx, "SELECT count(*) FROM podcasts").Scan(&count))
+	e = commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm)
+	if !errors.Is(e, errCatalogueUncertain) || !r.catalogue.recoveryRequired() {
+		t.Fatal("uncertain commit did not hold writer", e)
+	}
+	catMust(t, tx.Rollback())
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
+	check()
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+	catMust(t, commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm))
+	catalogueCount(t, r.catalogue, "episodes", 12)
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 12)
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+}
+
+func TestPublisherReconciliationPreparedAcquisition(t *testing.T) {
+	ctx := context.Background()
+	r, items := reconciliationFixture(t, 12)
+	media, e := os.Readlink(anchorDir(r.media))
+	catMust(t, e)
+	config, e := os.Readlink(anchorDir(r.config))
+	catMust(t, e)
+	folder, e := catalogueFolder(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, os.Mkdir(filepath.Join(media, folder), 0750))
+	job, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	id, e := beginAcquisition(ctx, r.catalogue, job.id, job.source, job.generation)
+	catMust(t, e)
+	data := syntheticPrepared(t, r, id) // ownership/publication protocol fixture, not a decoder test
+	intent, e := loadAcquisitionIntent(ctx, r.catalogue, id)
+	catMust(t, e)
+	feed := feedWith(regeneratedItems(items, "rotated", true)...)
+	scope, _, confirm := reconciliationProposal(t, r, testPodcastID, "https://example.invalid/rotated", feed)
+	before := reconciliationLogicalProof(t, r)
+	if e = commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm); !errors.Is(e, errAcquisitionHeld) {
+		t.Fatal("rotation with prepared acquisition", e)
+	}
+	if !bytes.Equal(before, reconciliationLogicalProof(t, r)) {
+		t.Fatal("refused rotation changed durable evidence")
+	}
+	staged, e := os.ReadFile(filepath.Join(media, archivePrivate, archiveStaging, intent.stage))
+	catMust(t, e)
+	if !bytes.Equal(staged, data) {
+		t.Fatal("prepared bytes changed")
+	}
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
+	catMust(t, recoverAcquisitions(ctx, r))
+	actual, e := os.ReadFile(filepath.Join(media, folder, testFinalName))
+	catMust(t, e)
+	if !bytes.Equal(actual, data) {
+		t.Fatal("prepared bytes lost at restart")
+	}
+	if e = commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm); !errors.Is(e, errStaleReconciliation) {
+		t.Fatal("old proposal accepted after acquisition changed evidence", e)
+	}
+	scope, _, confirm = reconciliationProposal(t, r, testPodcastID, "https://example.invalid/rotated", feed)
+	catMust(t, commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm))
+	actual, e = os.ReadFile(filepath.Join(media, folder, testFinalName))
+	catMust(t, e)
+	if !bytes.Equal(actual, data) {
+		t.Fatal("rotation changed publication")
+	}
+	catalogueCount(t, r.catalogue, "episodes", 12)
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 12)
+	catalogueCount(t, r.catalogue, "intents", 0)
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+}
+
+// A previously accepted companion's prepared bytes remain historical if a
+// source is reconciled while its publication is interrupted.
+func TestPublisherReconciliationPreparedCompanion(t *testing.T) {
+	ctx := context.Background()
+	r, media := companionPendingFixture(t, `<pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
+	config, e := os.Readlink(anchorDir(r.config))
+	catMust(t, e)
+	stopped := errors.New("synthetic interruption")
+	if e = runCompanionBoundary(t, r, func(step string) error {
+		if step == "companion-prepared" {
+			return stopped
+		}
+		return nil
+	}); !errors.Is(e, stopped) {
+		t.Fatal("prepared boundary", e)
+	}
+	intent, e := loadCompanionFileIntent(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	raw := largeCompanionFixture()
+	feed, e := ParseFeed([]byte(`<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Example</title><item><title>Episode</title><guid>new-episode</guid><pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:transcript url="https://example.invalid/new-transcript.txt" type="text/plain"/></item></channel></rss>`))
+	catMust(t, e)
+	scope, plan, confirm := reconciliationProposal(t, r, testPodcastID, "https://example.invalid/rotated", feed)
+	if plan.proposed != 1 {
+		t.Fatal("missing independently supported proposal", plan.proposed)
+	}
+	catMust(t, commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm))
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
+	catMust(t, recoverAcquisitions(ctx, r))
+	catalogueCount(t, r.catalogue, "companion_file_intents", 0)
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 1)
+	catalogueCount(t, r.catalogue, "companion_files", 1)
+	target, e := protectedDirectory(ctx, r, testPodcastID, false)
+	catMust(t, e)
+	defer target.Close()
+	f, e := inspectIntentFile(target, companionFilename(intent.asset))
+	catMust(t, e)
+	if f == nil {
+		t.Fatal("prepared companion lost")
+	}
+	defer f.close()
+	actual, e := io.ReadAll(f.file)
+	catMust(t, e)
+	if !bytes.Equal(actual, raw) {
+		t.Fatal("historical companion changed")
+	}
+	var current string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT coalesce(current_id,'') FROM companion_declarations WHERE locator=?`, "https://example.invalid/new-transcript.txt").Scan(&current)
+	}))
+	if current != "" {
+		t.Fatal("old prepared bytes asserted as the new declaration")
+	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+}

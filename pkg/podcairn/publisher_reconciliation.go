@@ -400,6 +400,7 @@ var errStaleReconciliation = errors.New("publisher reconciliation changed; previ
 
 type reconciliationConfirmation struct {
 	original, snapshot, proposal string
+	token                        string // exclusive offline confirmation only; checked inside the transaction
 	source, generation           int64
 	mappings, distinctAll        bool
 	distinct                     map[string]bool // opaque identity-key digests, never submitted locators
@@ -413,10 +414,33 @@ func distinctEligible(entry reconciliationEntry) bool {
 	return len(entry.variants) == 1 && validNewLocator(entry.observation.ep.EnclosureURL) && (entry.kind == "guid" || !entry.observation.ep.PubDate.IsZero() && entry.observation.ep.Title != "")
 }
 
-func applyPublisherConfirmation(ctx context.Context, tx *sql.Tx, podcast string, p feedControl, snapshot string, plan *reconciliationPlan, matches map[string][]matchedEpisode, c *reconciliationConfirmation) (map[string]bool, error) {
-	if c.snapshot != snapshot || c.proposal != reconciliationDigest(*plan) {
+func reconciliationToken(podcast string, c reconciliationConfirmation, scope feedScope, snapshot, proposal string) string {
+	// Every member has a fixed JSON-representable type.
+	proof, _ := json.Marshal([]any{podcast, c.source, c.generation, c.original, scope.requested, scope.effective, snapshot, proposal})
+	return catalogueDigest(proof)
+}
+
+func applyPublisherConfirmation(ctx context.Context, tx *sql.Tx, podcast string, p feedControl, scope feedScope, snapshot string, plan *reconciliationPlan, matches map[string][]matchedEpisode, c *reconciliationConfirmation) (map[string]bool, error) {
+	proposal := reconciliationDigest(*plan)
+	if c.token != "" {
+		if c.token != reconciliationToken(podcast, *c, scope, snapshot, proposal) {
+			return nil, errStaleReconciliation
+		}
+	} else if c.snapshot != snapshot || c.proposal != proposal {
 		return nil, errStaleReconciliation
 	}
+	var remove, insert *sql.Stmt
+	seeks := map[string]*sql.Stmt{}
+	defer func() {
+		for _, stmt := range []*sql.Stmt{remove, insert} {
+			if stmt != nil {
+				_ = stmt.Close()
+			}
+		}
+		for _, stmt := range seeks {
+			_ = stmt.Close()
+		}
+	}()
 	distinct := map[string]bool{}
 	seenSelections := 0
 	for _, key := range plan.order {
@@ -433,7 +457,14 @@ func applyPublisherConfirmation(ctx context.Context, tx *sql.Tx, podcast string,
 		if !distinctEligible(entry) {
 			return nil, errStaleReconciliation
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM publisher_deferrals WHERE podcast_id=? AND kind=? AND value=?`, podcast, entry.kind, entry.value); err != nil {
+		if remove == nil {
+			var err error
+			remove, err = tx.PrepareContext(ctx, `DELETE FROM publisher_deferrals WHERE podcast_id=? AND kind=? AND value=?`)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if _, err := remove.ExecContext(ctx, podcast, entry.kind, entry.value); err != nil {
 			return nil, err
 		}
 		if chooseDistinct {
@@ -444,10 +475,25 @@ func applyPublisherConfirmation(ctx context.Context, tx *sql.Tx, podcast string,
 				return nil, err
 			}
 			ep := entry.observation.ep
-			if _, err = tx.ExecContext(ctx, `INSERT INTO publisher_identity_links(podcast_id,episode_id,kind,value,source_generation,generation,snapshot_sha256,locator,evidence,item_sha256,advisory_length,confirmed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, podcast, entry.episode, entry.kind, entry.value, p.source, p.generation+1, snapshot, ep.EnclosureURL, entry.evidence, catalogueDigest(raw), dbPositive(ep.EnclosureLength), time.Now().UnixMilli()); err != nil {
+			if insert == nil {
+				insert, err = tx.PrepareContext(ctx, `INSERT INTO publisher_identity_links(podcast_id,episode_id,kind,value,source_generation,generation,snapshot_sha256,locator,evidence,item_sha256,advisory_length,confirmed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if _, err = insert.ExecContext(ctx, podcast, entry.episode, entry.kind, entry.value, p.source, p.generation+1, snapshot, ep.EnclosureURL, entry.evidence, catalogueDigest(raw), dbPositive(ep.EnclosureLength), time.Now().UnixMilli()); err != nil {
 				return nil, err
 			}
-			found, err := lookupFeedIdentity(ctx, tx, podcast, ep)
+			kind, value := reconciliationKey(ep)
+			seek := seeks[kind]
+			if seek == nil {
+				seek, err = tx.PrepareContext(ctx, feedIdentitySeek(kind))
+				if err != nil {
+					return nil, err
+				}
+				seeks[kind] = seek
+			}
+			found, err := scanFeedIdentity(seek.QueryContext(ctx, podcast, value, kind))
 			if err != nil {
 				return nil, err
 			}
