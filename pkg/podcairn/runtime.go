@@ -22,13 +22,30 @@ func fetchCatalogueSnapshot(client HTTPClient, locator string) (*RSSFeed, string
 	return fetchScopedCatalogueSnapshot(client, locator, FeedValidators{})
 }
 func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedValidators) (*RSSFeed, string, FeedValidators, error) {
+	return fetchScopedCatalogueSnapshotObserved(client, locator, sent, nil)
+}
+
+func fetchCatalogueSnapshotForPodcast(ctx context.Context, c *catalogue, podcast string, client HTTPClient, locator string, sent FeedValidators) (*RSSFeed, string, FeedValidators, error) {
+	var protectionErr error
+	feed, effective, validators, err := fetchScopedCatalogueSnapshotObserved(client, locator, sent, func(refs *feedReferenceEvidence) error {
+		protectionErr = retainObservedFeedRedirects(ctx, c, podcast, refs)
+		return protectionErr
+	})
+	if protectionErr != nil {
+		return nil, "", FeedValidators{}, protectionErr
+	}
+	return feed, effective, validators, err
+}
+
+func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sent FeedValidators, retain func(*feedReferenceEvidence) error) (*RSSFeed, string, FeedValidators, error) {
 	req, e := http.NewRequest(http.MethodGet, locator, nil)
 	if e != nil {
 		return nil, "", FeedValidators{}, errOutboundPolicy
 	}
 	var resp *http.Response
+	redirects := &feedReferenceEvidence{}
 	if checked, ok := client.(*checkedClient); ok {
-		resp, e = checked.doScoped(req, 2*time.Minute, sent)
+		resp, e = observeFeedRedirects(checked, redirects, retain).doScoped(req, 2*time.Minute, sent)
 	} else {
 		req.Header.Set("Accept-Encoding", "gzip, identity")
 		if sent.ETag != "" {
@@ -70,6 +87,7 @@ func fetchScopedCatalogueSnapshot(client HTTPClient, locator string, sent FeedVa
 	if e != nil {
 		return nil, "", FeedValidators{}, e
 	}
+	feed.redirectRefs = redirects
 	return feed, effective, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil
 }
 
@@ -259,7 +277,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 	if episode != "" {
 		sent = FeedValidators{}
 	}
-	feed, effective, validators, e := fetchScopedCatalogueSnapshot(client, p.FeedURL, sent)
+	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, r.catalogue, id, client, p.FeedURL, sent)
 	if e != nil {
 		return e
 	}

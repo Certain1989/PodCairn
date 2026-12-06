@@ -148,7 +148,7 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 	if e = nativeRetryGate(ctx, r.catalogue, job.slug, "feed", time.Now()); e != nil {
 		return e
 	}
-	feed, effective, validators, e := fetchScopedCatalogueSnapshot(client, p.locator, FeedValidators{})
+	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, r.catalogue, job.slug, client, p.locator, FeedValidators{})
 	e = nativeUpstreamOutcome(ctx, r.catalogue, job.slug, "feed", e, time.Now())
 	if e != nil {
 		return e

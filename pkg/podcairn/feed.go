@@ -96,11 +96,12 @@ func boundedValidator(v string) string {
 // RSS XML structures
 
 type RSSFeed struct {
-	XMLName     xml.Name   `xml:"rss"`
-	Channel     RSSChannel `xml:"channel"`
-	privateRefs *feedReferenceEvidence
-	encoding    feedEncodingEvidence
-	documentURL string
+	XMLName      xml.Name   `xml:"rss"`
+	Channel      RSSChannel `xml:"channel"`
+	privateRefs  *feedReferenceEvidence
+	redirectRefs *feedReferenceEvidence
+	encoding     feedEncodingEvidence
+	documentURL  string
 }
 
 const contentNS = "http://purl.org/rss/1.0/modules/content/"

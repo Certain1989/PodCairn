@@ -347,6 +347,14 @@ func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferen
 		}
 	}
 	r := &feedReferenceEvidence{incomplete: refs.incomplete}
+	// Redirect references are already resolved against their own hop, not
+	// the final XML document. Keep their exact raw and resolved forms.
+	if redirects := feed.redirectRefs; redirects != nil {
+		r.incomplete = r.incomplete || redirects.incomplete
+		for raw, kind := range redirects.refs {
+			r.add(raw, kind)
+		}
+	}
 	for raw, kind := range refs.refs {
 		r.protect(effective, raw, kind)
 	}
