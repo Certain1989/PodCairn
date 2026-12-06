@@ -432,6 +432,25 @@ try {
     const action = value => `button[name=action][value="${value}"]`;
     const failure = value => `document.readyState==='complete' && document.body.innerText.includes(${JSON.stringify(value)})`;
     const safe = () => evaluate(`!document.documentElement.outerHTML.includes('private-identity-marker') && !document.documentElement.outerHTML.includes('https://example.invalid/') && !document.documentElement.outerHTML.includes('synthetic-source-marker')`);
+    const refusal = async label => {
+      assert(await safe(),`${label}: private evidence leaked`);
+      assert(await evaluate(`!!document.querySelector('#refusal-reason') && !document.querySelector('form') && document.querySelector('link[rel=icon]')?.getAttribute('href')==='/static/favicon.svg'`),`${label}: missing read-only themed document`);
+      for (const scheme of ['dark','light']) {
+        await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+        for (const width of [1440,390]) {
+          await viewport(width);
+          assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1 && !!document.querySelector('main a[href="/problems"]')`),`${label}: overflow or missing recovery link`);
+          assert.equal(await evaluate('getComputedStyle(document.body).fontFamily'),family,`${label}: inconsistent font`);
+          await capture(`${label} ${scheme} ${width}`);
+        }
+      }
+      await viewport(1440);
+      await settle();
+      await evaluate(`document.querySelector('main a[href="/problems"]').focus(); true`);
+      await page('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:'\r',unmodifiedText:'\r'});
+      await page('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
+      await waitFor(`location.pathname==='/problems' && document.readyState==='complete'`,'keyboard recovery navigation');
+    };
     await navigate(detail,title);
     await currentPreview();
     assert(await safe(),'preview leaked private publisher evidence');
@@ -454,11 +473,14 @@ try {
     await waitFor(back,'keyboard cancellation');
     await page('Page.navigate',{url:origin+cancelled});
     await waitFor(failure('preview expired; recompute'),'cancelled preview cannot replay');
+    await refusal('Expired reconciliation preview');
     await navigate(detail,title);
     await sourcePreview('unavailable',failure('prospective RSS feed unavailable'),'refused prospective source');
+    await refusal('Prospective source refused');
     await navigate(detail,title);
     await sourcePreview('stale',preview,'prospective preview');
     await submit(action('apply'),failure('prospective feed changed or unavailable'),'stale confirmation refused');
+    await refusal('Stale reconciliation confirmation');
     await navigate(detail,title);
     await currentPreview();
     await submit(action('apply'),back,'current-source mapping confirmation');

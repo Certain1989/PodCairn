@@ -177,37 +177,37 @@ func (app *App) handleRepairAction(w http.ResponseWriter, r *http.Request) {
 	if action == "plan" {
 		spec.mode, spec.source = field(r, "mode"), field(r, "source")
 		if spec.mode != "missing-exact" && spec.mode != "damaged-exact" || spec.source != "backup" && spec.source != "upstream" {
-			http.Error(w, "invalid repair selection", 400)
+			app.managementRefusal(w, r, "invalid repair selection", 400, "/problems")
 			return
 		}
 	} else {
 		spec.prior = field(r, "job")
 		if !validRootBinding(spec.prior) {
-			http.Error(w, "repair report required", 400)
+			app.managementRefusal(w, r, "repair report required", 400, "/problems")
 			return
 		}
 		view, state, found := app.scheduler.repairView(spec.prior)
 		if !found || state != "complete" || view.spec.authority != authority || view.podcast != podcast || view.episode != episode {
-			http.Error(w, "repair report unavailable", 409)
+			app.managementRefusal(w, r, "repair report unavailable", 409, "/problems")
 			return
 		}
 		view.report.Path = repairDisplayPath(r.Context(), app.Roots.catalogue, podcast, view.report.Path)
 		spec.mode, spec.source = view.report.Mode, view.report.Source
 		if action == "preview" {
 			if view.operation != "repair-plan" || (view.report.Status != "exact-backup-available" && view.report.Status != "upstream-candidate-eligible") || view.report.Path == "" {
-				http.Error(w, "eligible repair plan required", 409)
+				app.managementRefusal(w, r, "eligible repair plan required", 409, "/problems")
 				return
 			}
 		} else {
 			if view.operation != "repair-preview" || view.report.Status != "awaiting-confirmation" || view.report.Token == "" {
-				http.Error(w, "preview unavailable", 409)
+				app.managementRefusal(w, r, "preview unavailable", 409, "/problems")
 				return
 			}
 			spec.transaction, spec.token = view.report.Transaction, view.report.Token
 			if action == "confirm" {
 				expires, e := time.Parse(time.RFC3339Nano, view.report.Expires)
 				if e != nil || !time.Now().Before(expires) || view.report.Path == "" || field(r, "mode") != spec.mode || field(r, "confirm") != "yes" {
-					http.Error(w, "explicit current candidate approval required", 409)
+					app.managementRefusal(w, r, "explicit current candidate approval required", 409, "/problems")
 					return
 				}
 			}
@@ -228,13 +228,13 @@ func (app *App) handleRepairAction(w http.ResponseWriter, r *http.Request) {
 	}
 	for k, v := range r.PostForm {
 		if !allowed[k] || len(v) != 1 {
-			http.Error(w, "invalid repair form", 400)
+			app.managementRefusal(w, r, "invalid repair form", 400, "/problems")
 			return
 		}
 	}
 	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "repair-" + action, slug: podcast, episode: episode, repair: spec}})
 	if e != nil {
-		http.Error(w, "repair queue busy", 503)
+		app.managementRefusal(w, r, "repair queue busy", 503, "/problems")
 		return
 	}
 	http.Redirect(w, r, "/jobs/"+ids[0], http.StatusSeeOther)
