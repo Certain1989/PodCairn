@@ -224,7 +224,7 @@ func resolveCatalogue(ctx context.Context, c *catalogue, id string) (string, err
 	return found, nil
 }
 
-func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) error {
+func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) (result error) {
 	p, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil || p.Paused || p.Deleting {
 		return errAcquisitionHeld
@@ -277,6 +277,12 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 	if episode != "" {
 		sent = FeedValidators{}
 	}
+	// Failure evidence begins only at an actual fetch, not at local admission.
+	defer func() {
+		if result != nil && notificationActualFailure(result) && ctx.Err() == nil {
+			result = errors.Join(result, recordSubscriptionFailure(ctx, r.catalogue, id, "feed", int64(p.SourceGeneration), time.Now()))
+		}
+	}()
 	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, r.catalogue, id, client, p.FeedURL, sent)
 	if e != nil {
 		return e

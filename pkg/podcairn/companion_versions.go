@@ -182,7 +182,7 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 		if _, e = tx.ExecContext(ctx, `UPDATE companion_versions SET last_generation=? WHERE declaration_id=? AND asset_id=? AND source_generation=? AND effective=? AND last_generation<?`, a.generation, a.id, a.current, a.source, a.locator, a.generation); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=?,retry_at=0 WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, catalogueDeadline(time.Now().Add(companionRefreshInterval)), a.id, a.source, a.generation, a.current))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=?,retry_at=0,failed_at=NULL,failures=0 WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, catalogueDeadline(time.Now().Add(companionRefreshInterval)), a.id, a.source, a.generation, a.current))
 	})
 }
 

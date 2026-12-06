@@ -31,6 +31,10 @@ type notificationDestination struct{ Provider, Endpoint, Token string }
 // Require an explicit, canonical destination path, never a secret-bearing URL.
 // Restrict path syntax to avoid ambiguous decoding or proxy normalization.
 func normalizeNotificationDestination(d notificationDestination) (notificationDestination, error) {
+	return normalizeNotificationConfiguration(d, true)
+}
+
+func normalizeNotificationConfiguration(d notificationDestination, requireToken bool) (notificationDestination, error) {
 	u, e := url.Parse(d.Endpoint)
 	if e != nil || len(d.Endpoint) > 2048 || validateAcquisitionLocator(u) != nil || u.ForceQuery || u.RawQuery != "" || strings.ContainsAny(d.Endpoint, "?#%") || u.Path == "" || len(u.Path) > 1024 || path.Clean(u.Path) != u.Path || u.Path == "/" {
 		return notificationDestination{}, errNotificationConfig
@@ -45,7 +49,7 @@ func normalizeNotificationDestination(d notificationDestination) (notificationDe
 	}
 	switch d.Provider {
 	case "gotify":
-		if path.Base(u.Path) != "message" || d.Token == "" {
+		if path.Base(u.Path) != "message" || requireToken && d.Token == "" {
 			return notificationDestination{}, errNotificationConfig
 		}
 	case "ntfy":

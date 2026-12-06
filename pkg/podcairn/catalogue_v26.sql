@@ -1,4 +1,4 @@
--- Canonical fresh catalogue schema (v25).
+-- Canonical fresh catalogue schema (v26).
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
@@ -7,6 +7,7 @@ CREATE TABLE archive (
     owner_uid INTEGER NOT NULL CHECK(owner_uid BETWEEN 0 AND 4294967294),
     owner_gid INTEGER NOT NULL CHECK(owner_gid BETWEEN 0 AND 4294967294),
     network_review_required INTEGER NOT NULL DEFAULT 0 CHECK(network_review_required IN (0,1)),
+    verification_failed INTEGER NOT NULL DEFAULT 0 CHECK(verification_failed IN (0,1)),
     verification_started INTEGER CHECK(verification_started BETWEEN 0 AND 253402300799999),
     verification_cursor TEXT NOT NULL DEFAULT '' CHECK(verification_cursor='' OR (length(verification_cursor)=32 AND verification_cursor NOT GLOB '*[^0-9a-f]*'))
 ) STRICT;
@@ -59,6 +60,12 @@ CREATE TABLE podcasts (
     index_history_unknown INTEGER NOT NULL DEFAULT 0 CHECK(index_history_unknown IN (0,1)),
     next_ordinal INTEGER NOT NULL DEFAULT 1 CHECK(next_ordinal BETWEEN 1 AND 4294967296),
     held_reason TEXT,
+    feed_failed_at INTEGER CHECK(feed_failed_at BETWEEN 0 AND 253402300799999),
+    feed_failures INTEGER NOT NULL DEFAULT 0 CHECK(feed_failures BETWEEN 0 AND 2),
+    cover_failed_at INTEGER CHECK(cover_failed_at BETWEEN 0 AND 253402300799999),
+    cover_failures INTEGER NOT NULL DEFAULT 0 CHECK(cover_failures BETWEEN 0 AND 2),
+    CHECK((feed_failed_at IS NULL)=(feed_failures=0)),
+    CHECK((cover_failed_at IS NULL)=(cover_failures=0)),
     CHECK((accepted_source_generation IS NULL AND accepted_generation IS NULL AND snapshot_sha256 IS NULL AND validator_requested IS NULL AND validator_effective IS NULL AND validator_representation IS NULL AND validator_auth_generation IS NULL AND etag IS NULL AND last_modified IS NULL) OR
           (accepted_source_generation IS NOT NULL AND accepted_generation IS NOT NULL AND accepted_source_generation=source_generation AND accepted_generation BETWEEN 0 AND generation AND snapshot_sha256 IS NOT NULL AND validator_requested IS NOT NULL AND validator_effective IS NOT NULL AND validator_representation IS NOT NULL AND validator_auth_generation IS NOT NULL AND validator_auth_generation>=0))
 ) STRICT;
@@ -206,6 +213,9 @@ CREATE TABLE episodes (
     verification_status TEXT NOT NULL DEFAULT 'unknown' CHECK(verification_status IN ('unknown','unbaselined','observed_baseline','verified','missing','mismatch','unreadable','unstable','ambiguous','unsupported')),
     checked_at INTEGER CHECK(checked_at BETWEEN 0 AND 253402300799999),
     error_code TEXT,
+    acquisition_failed_at INTEGER CHECK(acquisition_failed_at BETWEEN 0 AND 253402300799999),
+    acquisition_failures INTEGER NOT NULL DEFAULT 0 CHECK(acquisition_failures BETWEEN 0 AND 2),
+    CHECK((acquisition_failed_at IS NULL)=(acquisition_failures=0)),
     UNIQUE(podcast_id,episode_id),
     UNIQUE(podcast_id,guid),
     UNIQUE(podcast_id,ordinal),
@@ -687,6 +697,8 @@ CREATE TABLE companion_assets (
  locator TEXT NOT NULL, mime TEXT NOT NULL, language TEXT NOT NULL, parent_id TEXT,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0), generation INTEGER NOT NULL CHECK(generation>=0),
  retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
+ failed_at INTEGER CHECK(failed_at BETWEEN 0 AND 253402300799999),
+ failures INTEGER NOT NULL DEFAULT 0 CHECK(failures BETWEEN 0 AND 2),
  state TEXT NOT NULL CHECK(state IN ('pending','retained','unavailable')),
  body BLOB, sha256 TEXT, effective TEXT,
  storage_kind TEXT NOT NULL DEFAULT 'none' CHECK(storage_kind IN ('none','inline','file')),
@@ -703,6 +715,7 @@ CREATE TABLE companion_assets (
  FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
  FOREIGN KEY(podcast_id,parent_id,parent_scope,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
  CHECK((kind='chapter-art')=(parent_id IS NOT NULL)),
+ CHECK((failed_at IS NULL)=(failures=0)),
  FOREIGN KEY(file_asset_id) REFERENCES companion_files(asset_id) DEFERRABLE INITIALLY DEFERRED,
  CHECK((state='retained' AND sha256 IS NOT NULL AND length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*' AND ((storage_kind='inline' AND body IS NOT NULL AND length(body) BETWEEN 1 AND 10485760 AND substr(locator,1,7)='inline:' AND ((kind='notes' AND mime IN ('text/plain','text/html','application/vnd.podcairn.publisher-metadata+json')) OR (kind='chapters' AND mime='application/vnd.podlove.simple-chapters+json' AND episode_id IS NOT NULL))) OR (storage_kind='file' AND body IS NULL AND kind!='notes' AND substr(locator,1,7)!='inline:'))) OR (state!='retained' AND storage_kind='none' AND body IS NULL AND sha256 IS NULL))
 ) STRICT;
@@ -728,6 +741,8 @@ CREATE TABLE companion_declarations (
  hint TEXT NOT NULL DEFAULT '', current_id TEXT CHECK(current_id IS NULL OR current_id<>declaration_id),
  migration_deferred INTEGER NOT NULL DEFAULT 0 CHECK(migration_deferred IN (0,1) AND (migration_deferred=0 OR (current_id IS NULL AND kind IN ('artwork','chapters','transcript','chapter-art')))),
  next_at INTEGER NOT NULL DEFAULT 0 CHECK(next_at BETWEEN 0 AND 253402300799999), retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
+ failed_at INTEGER CHECK(failed_at BETWEEN 0 AND 253402300799999),
+ failures INTEGER NOT NULL DEFAULT 0 CHECK(failures BETWEEN 0 AND 2),
  etag TEXT NOT NULL DEFAULT '', last_modified TEXT NOT NULL DEFAULT '',
  role_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':'||kind||':'||coalesce(parent_id,'')) VIRTUAL,
  parent_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':chapters:') VIRTUAL,
@@ -738,7 +753,8 @@ CREATE TABLE companion_declarations (
  FOREIGN KEY(podcast_id,parent_id,parent_scope,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
  FOREIGN KEY(podcast_id,current_id,role_scope,retained_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
  FOREIGN KEY(podcast_id,declaration_id,current_id) REFERENCES companion_version_links(podcast_id,declaration_id,asset_id) DEFERRABLE INITIALLY DEFERRED,
- CHECK((kind='chapter-art')=(parent_id IS NOT NULL))
+ CHECK((kind='chapter-art')=(parent_id IS NOT NULL)),
+ CHECK((failed_at IS NULL)=(failures=0))
 ) STRICT;
 
 -- A retained association is distinct from its potentially many source
@@ -1007,7 +1023,7 @@ CREATE TRIGGER admin_label_limit BEFORE INSERT ON admin_labels WHEN (SELECT coun
 
 CREATE TRIGGER admin_label_assignment_limit BEFORE INSERT ON admin_label_assignments WHEN (SELECT count(*) FROM admin_label_assignments WHERE podcast_id=NEW.podcast_id)>=32 BEGIN SELECT RAISE(ABORT,'assignment limit'); END;
 
-PRAGMA user_version=25;
+PRAGMA user_version=26;
 
 -- Existence probes for operational status never enumerate a complete archive.
 CREATE INDEX podcast_operational_active ON podcasts(podcast_id) WHERE paused=0 AND retired=0;
@@ -1034,7 +1050,71 @@ CREATE TABLE catalogue_backup_policy (
     last_attempt INTEGER CHECK(last_attempt BETWEEN 1 AND 253402300799999),
     last_success INTEGER CHECK(last_success BETWEEN 1 AND 253402300799999),
     result TEXT NOT NULL CHECK(result IN ('never','running','success','retention-incomplete','insufficient-space','unsafe-mount','interrupted','snapshot-unverified')),
+    scheduled_result TEXT NOT NULL DEFAULT 'never' CHECK(scheduled_result IN ('never','running','success','retention-incomplete','insufficient-space','unsafe-mount','interrupted','snapshot-unverified')),
     CHECK((enabled=1 AND retain_count>0 AND next_due IS NOT NULL) OR (enabled=0 AND next_due IS NULL)),
     CHECK((result='never')=(last_attempt IS NULL)),
     CHECK(last_success IS NULL OR last_attempt IS NOT NULL)
 ) STRICT;
+
+
+-- Private administrator destination and current bounded delivery results.
+-- Absence is disabled/unconfigured. No token belongs in URLs or OPML.
+CREATE TABLE notification_settings (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    revision TEXT NOT NULL CHECK(length(revision)=32 AND revision NOT GLOB '*[^0-9a-f]*'),
+    provider TEXT NOT NULL CHECK(provider IN ('gotify','ntfy','webhook')),
+    endpoint TEXT NOT NULL CHECK(length(CAST(endpoint AS BLOB)) BETWEEN 1 AND 2048 AND substr(endpoint,1,8)='https://' AND instr(endpoint,'?')=0 AND instr(endpoint,'#')=0 AND instr(endpoint,'%')=0),
+    token TEXT NOT NULL CHECK(length(CAST(token AS BLOB))<=1024 AND token NOT GLOB '*[^!-~]*' AND instr(token,char(0))=0),
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    recovery INTEGER NOT NULL CHECK(recovery IN (0,1)),
+    include_title INTEGER NOT NULL CHECK(include_title IN (0,1)),
+    review_required INTEGER NOT NULL CHECK(review_required IN (0,1)),
+    last_success INTEGER CHECK(last_success BETWEEN 0 AND 253402300799999),
+    last_failure INTEGER CHECK(last_failure BETWEEN 0 AND 253402300799999),
+    failure TEXT CHECK(failure IN ('invalid-configuration','invalid-event','destination-denied','cancelled','timeout','tls-rejected','connection-failed','response-incomplete','authentication-rejected','rate-limited','redirect-rejected','receiver-failed','request-rejected')),
+    test_attempt INTEGER CHECK(test_attempt BETWEEN 0 AND 253402300799999),
+    test_result TEXT CHECK(test_result IN ('pending','accepted','interrupted','superseded','invalid-configuration','invalid-event','destination-denied','cancelled','timeout','tls-rejected','connection-failed','response-incomplete','authentication-rejected','rate-limited','redirect-rejected','receiver-failed','request-rejected')),
+    CHECK(enabled=0 OR (review_required=0 AND (provider!='gotify' OR token!=''))),
+    CHECK((last_failure IS NULL)=(failure IS NULL)),
+    CHECK((test_attempt IS NULL)=(test_result IS NULL))
+) STRICT;
+
+-- A bounded projection of unresolved actionable evidence, not an event log.
+-- Each scope/rule owns one occurrence and at most one pending transition.
+CREATE TABLE notification_incidents (
+    scope TEXT NOT NULL,
+    podcast_id TEXT REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+    rule TEXT NOT NULL CHECK(rule IN ('feed','identity','media','cover','companion','repair','integrity','storage','scheduler','verification','snapshot')),
+    occurrence TEXT NOT NULL UNIQUE CHECK(length(occurrence)=32 AND occurrence NOT GLOB '*[^0-9a-f]*'),
+    first_at INTEGER NOT NULL CHECK(first_at BETWEEN 0 AND 253402300799999),
+    state TEXT NOT NULL CHECK(state IN ('active','uncertain','resolved')),
+    severity INTEGER NOT NULL CHECK(severity IN (1,2)),
+    affected_count INTEGER NOT NULL CHECK(affected_count BETWEEN 1 AND 1000000000),
+    delivery_revision TEXT NOT NULL CHECK(delivery_revision='' OR (length(delivery_revision)=32 AND delivery_revision NOT GLOB '*[^0-9a-f]*')),
+    delivered_severity INTEGER NOT NULL CHECK(delivered_severity BETWEEN 0 AND severity),
+    pending TEXT NOT NULL CHECK(pending IN ('','opening','escalation','recovery')),
+    due_at INTEGER CHECK(due_at BETWEEN 0 AND 253402300799999),
+    event_at INTEGER CHECK(event_at BETWEEN 0 AND 253402300799999),
+    attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 7),
+    PRIMARY KEY(scope,rule),
+    CHECK((podcast_id IS NULL AND scope='' AND rule IN ('storage','scheduler','verification','snapshot')) OR
+          (podcast_id IS NOT NULL AND scope=podcast_id AND rule IN ('feed','identity','media','cover','companion','repair','integrity'))),
+    CHECK((pending='')=(due_at IS NULL) AND (pending='')=(event_at IS NULL)),
+    CHECK(pending!='' OR attempts=0),
+    CHECK(delivery_revision!='' OR (pending='' AND delivered_severity=0)),
+    CHECK((state='resolved')=(pending='recovery')),
+    CHECK(pending!='opening' OR delivered_severity=0),
+    CHECK(pending!='escalation' OR (severity=2 AND delivered_severity=1)),
+    CHECK(pending!='recovery' OR delivered_severity>0)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX notification_due ON notification_incidents(delivery_revision,due_at,occurrence) WHERE pending!='' AND state!='uncertain';
+CREATE INDEX notification_podcast ON notification_incidents(podcast_id) WHERE podcast_id IS NOT NULL;
+
+-- Notification probes walk only sparse fault evidence, not the episode history.
+CREATE INDEX notification_media_failure ON episodes(podcast_id,acquisition_failed_at) WHERE acquisition_failures>0 AND phase NOT IN ('archived','skipped');
+CREATE INDEX notification_held_episode ON episodes(podcast_id,error_code) WHERE phase='held';
+CREATE INDEX notification_audio_damage ON episodes(podcast_id,verification_status) WHERE phase='archived' AND verification_status IN ('missing','mismatch','unreadable');
+CREATE INDEX notification_audio_unknown ON episodes(podcast_id) WHERE phase='archived' AND verification_status NOT IN ('verified','missing','mismatch','unreadable');
+CREATE INDEX notification_companion_failure ON companion_assets(podcast_id,failed_at) WHERE failures>0 AND state='pending';
+CREATE INDEX notification_companion_refresh ON companion_declarations(podcast_id,failed_at) WHERE failures>0;
+CREATE INDEX notification_companion_deferred ON companion_declarations(podcast_id) WHERE migration_deferred=1;

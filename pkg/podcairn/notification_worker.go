@@ -1,0 +1,249 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// One independent worker owns all outbound notification attempts, including
+// explicit tests. It never waits on or performs network I/O inside catalogue
+// or archive work admission. Each pass is bounded; no in-memory event queue.
+type notificationWorker struct {
+	app          *App
+	ctx          context.Context
+	done         chan struct{}
+	mu           sync.Mutex
+	cancel       context.CancelFunc
+	cursor       string
+	nextGlobal   time.Time
+	ready        atomic.Bool
+	testRevision string
+	testAt       sql.NullInt64
+	testResult   string
+	send         func(context.Context, notificationDestination, notificationEvent, notificationAdmission) notificationResult
+}
+
+func newNotificationWorker(ctx context.Context, app *App) *notificationWorker {
+	return &notificationWorker{app: app, ctx: ctx, done: make(chan struct{}), send: deliverNotification}
+}
+func (w *notificationWorker) interrupt() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cancel != nil {
+		w.cancel()
+	}
+}
+func (w *notificationWorker) run() {
+	defer close(w.done)
+	c := w.app.Roots.catalogue
+	// A previous process may have died after sending a test; never auto-replay it.
+	for w.ctx.Err() == nil {
+		if e := interruptNotificationTest(w.ctx, c); e == nil {
+			break
+		}
+		select {
+		case <-w.ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+	w.ready.Store(true)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-w.ctx.Done():
+			return
+		case now := <-ticker.C:
+			if e := w.step(now); e != nil && !errors.Is(e, errWriterBusy) && !errors.Is(e, context.Canceled) {
+				slog.Warn("notification reconciliation incomplete", "reason", failureReason(e))
+			}
+		}
+	}
+}
+
+// One scope read, plus a short write only if its projection changed. Source
+// evidence is selected again in that transaction. No writes merely to poll.
+func (w *notificationWorker) reconcile(now time.Time, scope string) error {
+	c := w.app.Roots.catalogue
+	ctx := w.ctx
+	var storage, scheduler notificationObservation
+	if scope == "" {
+		storage, scheduler = w.globalObservations(now)
+	}
+	verify := w.app.scheduler != nil && w.app.scheduler.verifyInterval > 0
+	read := func(q catalogueQuery, apply notificationObserver) error {
+		if scope == "" {
+			return readGlobalNotificationEvidence(ctx, q, storage, scheduler, verify, apply)
+		}
+		return readPodcastNotificationEvidence(ctx, q, scope, now, apply)
+	}
+	changed := false
+	if e := c.read(ctx, func(q *sql.Conn) error {
+		s, e := readNotificationSettings(ctx, q)
+		if e != nil {
+			return e
+		}
+		return read(q, func(scope, rule string, o notificationObservation) error {
+			v, e := projectNotification(ctx, q, nil, s, scope, rule, o, now)
+			changed = changed || v
+			return e
+		})
+	}); e != nil || !changed {
+		return e
+	}
+	return c.write(ctx, func(tx *sql.Tx) error {
+		s, e := readNotificationSettings(ctx, tx)
+		if e != nil {
+			return e
+		}
+		return read(tx, func(scope, rule string, o notificationObservation) error {
+			return observeNotification(ctx, tx, s, scope, rule, o, now)
+		})
+	})
+}
+func (w *notificationWorker) globalObservations(now time.Time) (notificationObservation, notificationObservation) {
+	storage := notificationHealthy
+	var damaged int64
+	unknown := false
+	for _, d := range operationalStorage(w.app.Roots) {
+		if d.State == "unknown" {
+			unknown = true
+			continue
+		}
+		if d.State == "reserve-reached" || d.LastDeferral != nil && d.LastDeferral.Reason == "insufficient-headroom" {
+			damaged++
+		}
+		if d.LastDeferral != nil && d.LastDeferral.Reason == "capacity-unknown" {
+			unknown = true
+		}
+	}
+	r := w.app.Roots
+	if !ownedPrivateDir(r.config) || !r.permissions.directory(r.media) || !ownedPrivateDir(r.private) || !ownedPrivateDir(r.staging) || !ownedPrivateDir(r.recovery) {
+		damaged++
+	}
+	if damaged > 0 {
+		storage = notificationImpaired(2, damaged)
+	} else if unknown {
+		storage = notificationUnknown
+	}
+	scheduler := notificationUnknown
+	switch w.app.activity.schedulerStatus(now, nil).State {
+	case "stalled":
+		scheduler = notificationImpaired(1, 1)
+	case "busy", "idle", "paused":
+		scheduler = notificationHealthy
+	}
+	return storage, scheduler
+}
+func (w *notificationWorker) step(now time.Time) error {
+	c := w.app.Roots.catalogue
+	ctx := w.ctx
+	if !now.Before(w.nextGlobal) {
+		if e := w.reconcile(now, ""); e != nil {
+			return e
+		}
+		w.nextGlobal = now.Add(30 * time.Second)
+	}
+	// At most eight scopes per turn. Rotate the keyset without scanning the
+	// episode history; the pending delivery is rechecked just before admission.
+	var ids []string
+	if e := c.read(ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, `SELECT podcast_id FROM podcasts WHERE podcast_id>? ORDER BY podcast_id LIMIT 8`, w.cursor)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if e = rows.Scan(&id); e != nil {
+				return e
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	}); e != nil {
+		return e
+	}
+	for _, id := range ids {
+		if e := w.reconcile(now, id); e != nil {
+			return e
+		}
+		w.cursor = id
+	}
+	if len(ids) < 8 {
+		w.cursor = ""
+	}
+	s, e := loadNotificationSettings(ctx, c)
+	if e != nil {
+		return e
+	}
+	if s.TestResult == "pending" && s.TestAttempt.Valid && !s.ReviewRequired {
+		event := notificationEvent{ID: catalogueDigest([]byte(s.Revision + "\x00test\x00" + catalogueTime(s.TestAttempt).String()))[:32], Category: "test", Transition: "test", Severity: "info", OccurredAt: catalogueTime(s.TestAttempt)}
+		if w.testRevision != s.Revision || w.testAt != s.TestAttempt {
+			w.testRevision, w.testAt = s.Revision, s.TestAttempt
+			w.testResult = w.attempt(s, event, true).Status
+		}
+		return finishNotificationTest(ctx, c, s.Revision, catalogueTime(s.TestAttempt), w.testResult)
+	}
+	w.testRevision, w.testAt, w.testResult = "", sql.NullInt64{}, ""
+	if !s.Enabled {
+		return nil
+	}
+	var v notificationIncident
+	if e = c.read(ctx, func(q *sql.Conn) error { var e error; v, e = nextNotification(ctx, q, s, now); return e }); errors.Is(e, sql.ErrNoRows) {
+		return nil
+	} else if e != nil {
+		return e
+	}
+	if e = w.reconcile(now, v.scope); e != nil {
+		return e
+	}
+	// Do not deliver a stale projection. A deletion, suppression or newer
+	// revision invalidates this exact pending event before any outbound request.
+	if e = c.read(ctx, func(q *sql.Conn) error {
+		var e error
+		v, e = scanNotificationIncident(q.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule=? AND delivery_revision=? AND pending!='' AND state!='uncertain' AND due_at<=?`, v.scope, v.rule, s.Revision, now.UnixMilli()))
+		return e
+	}); errors.Is(e, sql.ErrNoRows) {
+		return nil
+	} else if e != nil {
+		return e
+	}
+	event := v.event()
+	if s.IncludeTitle && v.scope != "" {
+		// Reuse the complete established redaction classifier. A failed or
+		// restricted classification omits the optional title, never raw metadata.
+		bounded, cancel := context.WithTimeout(ctx, time.Second)
+		capture, release := beginManagementCapture(c)
+		titleCtx, close := withMetadataScope(bounded)
+		if m, e := capture.metadata(titleCtx, v.scope); e == nil && m.descriptiveMetadata && !m.MetadataContextRestricted && !m.MetadataHistoryUnknown {
+			title := publicTextContext(titleCtx, &m, m.Title, "")
+			if !strings.ContainsAny(title, "<>/\\@[]{}") && (s.Destination.Token == "" || !strings.Contains(title, s.Destination.Token)) && capture.check(titleCtx) == nil {
+				event.PodcastTitle = notificationTitle(title)
+			}
+		}
+		close()
+		release()
+		cancel()
+	}
+	result := w.attempt(s, event, false)
+	return finishNotification(ctx, c, v, result, time.Now())
+}
+func (w *notificationWorker) attempt(s notificationSettings, event notificationEvent, test bool) notificationResult {
+	ctx, cancel := context.WithCancel(w.ctx)
+	w.mu.Lock()
+	w.cancel = cancel
+	w.mu.Unlock()
+	defer func() { cancel(); w.mu.Lock(); w.cancel = nil; w.mu.Unlock() }()
+	return w.send(ctx, s.Destination, event, notificationAdmissionFor(w.app.Roots.catalogue, s.Revision, test))
+}

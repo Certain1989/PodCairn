@@ -540,7 +540,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			}
 			// Only a previously absent validator may be gained on a quiet poll.
 			if (before.etag != "" || etag == "") && (before.lastModified != "" || lm == "") && oldHint == hint {
-				return nil
+				return clearAcceptedFeedFailure(ctx, c, podcast, scope, hash)
 			}
 			return c.write(ctx, func(tx *sql.Tx) error {
 				if oldHint != hint {
@@ -548,7 +548,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 						return e
 					}
 				}
-				return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET etag=coalesce(etag,?),last_modified=coalesce(last_modified,?) WHERE podcast_id=? AND source_generation=? AND generation=? AND snapshot_sha256=?`, dbText(etag), dbText(lm), podcast, scope.source, scope.generation, hash))
+				return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET etag=coalesce(etag,?),last_modified=coalesce(last_modified,?),feed_failed_at=NULL,feed_failures=0 WHERE podcast_id=? AND source_generation=? AND generation=? AND snapshot_sha256=?`, dbText(etag), dbText(lm), podcast, scope.source, scope.generation, hash))
 			})
 		}
 	}
@@ -924,7 +924,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = storeRelocationHint(ctx, tx, podcast, p.source, next, hint); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,image_url=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,last_changed_at=? WHERE podcast_id=? AND source_generation=? AND generation=?`, next, p.source, next, hash, scope.requested, scope.effective, feedRepresentation, p.source, dbText(etag), dbText(lm), feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, image, unknown, p.next, len(feed.Channel.Items), time.Now().UnixMilli(), podcast, p.source, p.generation))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,image_url=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,last_changed_at=?,feed_failed_at=NULL,feed_failures=0 WHERE podcast_id=? AND source_generation=? AND generation=?`, next, p.source, next, hash, scope.requested, scope.effective, feedRepresentation, p.source, dbText(etag), dbText(lm), feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, image, unknown, p.next, len(feed.Channel.Items), time.Now().UnixMilli(), podcast, p.source, p.generation))
 	})
 }
 
@@ -954,7 +954,12 @@ func acceptCatalogueNotModified(ctx context.Context, c *catalogue, podcast strin
 	}
 	etag, lm := boundedValidator(scope.validators.ETag), usableLastModified(scope.validators.LastModified, scope.requested)
 	if (p.etag != "" || etag == "") && (p.lastModified != "" || lm == "") {
-		return nil
+		var failed bool
+		if e = c.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT feed_failures>0 FROM podcasts WHERE podcast_id=?`, podcast).Scan(&failed)
+		}); e != nil || !failed {
+			return e
+		}
 	}
 	return c.write(ctx, func(tx *sql.Tx) error {
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET etag=coalesce(etag,?),last_modified=coalesce(last_modified,?) WHERE podcast_id=? AND source_generation=? AND generation=? AND snapshot_sha256=?`, dbText(etag), dbText(lm), podcast, p.source, p.generation, p.hash))

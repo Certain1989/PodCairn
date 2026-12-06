@@ -888,7 +888,7 @@ func sealRestoredCatalogue(ctx context.Context, c *catalogue, pause bool) error 
 		// A restored schedule cannot assert current ownership of its old backup
 		// destination or an active attempt. Preserve the selected policy, but
 		// require explicit re-enablement on the restored installation.
-		_, e := tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET enabled=0,next_due=NULL,last_attempt=NULL,last_success=NULL,result='never'; UPDATE archive SET network_review_required=1 WHERE EXISTS(SELECT 1 FROM trusted_network_rules); UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
+		_, e := tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET enabled=0,next_due=NULL,last_attempt=NULL,last_success=NULL,result='never',scheduled_result='never'; UPDATE archive SET network_review_required=1 WHERE EXISTS(SELECT 1 FROM trusted_network_rules); UPDATE intents SET held_reason='restored-identity-unverified' WHERE held_reason IS NOT 'restored-identity-unverified'`)
 		if e == nil {
 			// A copied physical identity cannot be revalidated as an ordinary
 			// operational hold, even if it was already held before backup.
@@ -908,6 +908,9 @@ func sealRestoredCatalogue(ctx context.Context, c *catalogue, pause bool) error 
 		if e == nil {
 			// A copied archive never inherits a pending approval token.
 			_, e = tx.ExecContext(ctx, `DELETE FROM companion_blob_repair_previews; UPDATE companion_file_repairs SET restored=1`)
+		}
+		if e == nil {
+			e = sealRestoredNotifications(ctx, tx)
 		}
 		if e == nil && pause {
 			_, e = tx.ExecContext(ctx, `UPDATE podcasts SET paused=1`)

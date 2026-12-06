@@ -348,6 +348,11 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 	if e = finishAcquisition(ctx, r, id, nil); e != nil {
 		return e
 	}
+	if holdMediaFailure && notificationActualFailure(err) {
+		if e = recordEpisodeNotificationFailure(ctx, r.catalogue, j, time.Now()); e != nil {
+			return errors.Join(err, e)
+		}
+	}
 	if holdMediaFailure && errors.Is(err, errMediaHeld) || errors.Is(err, errOccupied) {
 		if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='held',error_code=? WHERE episode_id=? AND phase='pending'`, failureReason(err), j.id))

@@ -1,6 +1,7 @@
 {{define "title"}}Current problems — PodCairn{{end}}
 {{define "content"}}
 <h1>Current problems</h1>
+<section class="card management-panel"><h2>Actionable operational incidents</h2>{{if .NotificationUnavailable}}<p>Incident projection unavailable; inspect activity and storage.</p>{{else}}<ul>{{range .NotificationIncidents}}<li><a href="{{.Link}}">{{.Label}}</a> — {{.Severity}}, {{.State}}; {{.Count}} affected; since {{formatTime .First}} UTC</li>{{else}}<li>No global actionable incidents recorded.</li>{{end}}</ul>{{end}}<a href="/settings/notifications">Administrator notifications and delivery status</a></section>
 {{if .Labels}}<form method="GET" action="/problems" class="filter-bar"><input type="hidden" name="issue" value="{{.Issue}}"><label>Local label<select name="label">{{range .Labels}}<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select></label><button type="submit">Filter archives</button></form>{{end}}
 <div data-view-region="problems">
 <p class="result-summary"><strong>{{.Affected}} of {{.Total}} archives</strong> have recorded problems or verification work outstanding. Catalogue observations as of {{formatTime .Observed}} UTC; process-local refresh observations are taken during the same read. This is not a live filesystem scan. Categories overlap and must not be added together.</p>

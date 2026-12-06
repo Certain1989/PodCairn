@@ -3,7 +3,7 @@
 [Quick start](../README.md) · [Release notes](releases/README.md)
 
 **Development documentation.** This guide describes the unreleased canonical
-schema-25 baseline, not the published v1.0.0 release. For v1.0.0 use the
+schema-26 baseline, not the published v1.0.0 release. For v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 The current development version is experimental; earlier archive formats are
 not admitted. Do not initialize over existing data or attempt an implicit
@@ -397,7 +397,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 24. This baseline does not
+Fresh archives use the canonical catalogue version 26. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the
@@ -460,6 +460,42 @@ problem overview and bulk selection, including an unlabelled filter. They are
 included in private physical and logical backups and removed from assignments
 when an archive is deleted. They never alter publisher metadata, acquisition
 policy, archive paths or consumer RSS/OPML. Do not put credentials in labels.
+
+## Administrator notifications
+
+Open **Notifications** in management tools. Delivery is disabled by default;
+select one receiver and save the exact HTTPS endpoint with explicit approval.
+Gotify accepts a full `/message` endpoint and an application token in
+`X-Gotify-Key`; ntfy accepts a complete topic URL with optional bearer token;
+a generic webhook receives a JSON POST with a stable event ID, event category,
+transition, severity, UTC occurrence time, consequence, affected count and action.
+Use dedicated receiver credentials. Do not put credentials in the URL.
+Private destinations also require the existing trusted network authorization.
+Redirects are refused; attempts use fresh checked DNS and TLS admission.
+
+The native worker observes recorded actionable problems separately from archive
+work. Known identity conflicts and integrity damage can open incidents directly;
+transient acquisition failures require at least two recorded attempts and an
+hour of impairment. Ordinary successes, routine polls and intentionally paused
+acquisition do not generate alerts. Repeated evidence is grouped by affected
+archive and rule, with an opening, at most one severity escalation, and optional
+recovery. Uncertain evidence stops dispatch rather than claiming recovery.
+Inspect **Problems** for current detail and act there, not in the notification.
+
+**Send test notification** sends a synthetic test using the saved destination,
+even if operational delivery is disabled. Save changes first. Test status is
+separate from operational delivery status. Receiver acceptance does not prove
+phone delivery. Attempts have a 10-second deadline; operational failures retry
+with bounded backoff (up to one hour). Ambiguous acknowledgement can result in
+repeat delivery with the same event ID. There is no unbounded message queue.
+Notification credentials are write-only in management; backups contain private
+catalogue data and must be protected. Restoring a backup clears the notification
+credential, disables delivery and requires explicit destination review before
+re-enablement. Podcast titles are excluded by default; opt in only if the
+receiver is authorized to receive them. External liveness, storage and backup
+monitoring remain necessary, including when PodCairn cannot access its catalogue.
+Expired or stale management previews provide a themed refusal and safe return
+navigation; they do not automatically repeat or authorize an action.
 
 ## Detailed reference and previous section links
 

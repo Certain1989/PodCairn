@@ -1,0 +1,138 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"time"
+)
+
+type notificationIncidentView struct {
+	Label, State, Severity, Pending, Link string
+	Count                                 int64
+	First                                 time.Time
+}
+type notificationPage struct {
+	CSRF, Revision, Provider, Endpoint, Failure, TestResult            string
+	Enabled, Recovery, IncludeTitle, ReviewRequired, HasToken, CanTest bool
+	LastSuccess, LastFailure, TestAttempt                              time.Time
+	Incidents                                                          []notificationIncidentView
+	More                                                               bool
+}
+
+func readNotificationViews(ctx context.Context, q catalogueQuery, globalOnly bool) ([]notificationIncidentView, bool, error) {
+	query := `SELECT ` + notificationIncidentColumns + ` FROM notification_incidents WHERE state!='resolved'`
+	if globalOnly {
+		query += ` AND scope=''`
+	}
+	query += ` ORDER BY scope,rule LIMIT 21`
+	rows, e := q.QueryContext(ctx, query)
+	if e != nil {
+		return nil, false, e
+	}
+	defer rows.Close()
+	var out []notificationIncidentView
+	for rows.Next() {
+		v, e := scanNotificationIncident(rows)
+		if e != nil {
+			return nil, false, e
+		}
+		event := v.event()
+		desc := notificationDescriptions[event.Category][0]
+		link := "/problems"
+		if v.scope != "" {
+			link = "/podcasts/" + publicID(v.scope)
+		} else {
+			switch v.rule {
+			case "storage":
+				link = "/storage"
+			case "snapshot":
+				link = "/backup"
+			case "scheduler", "verification":
+				link = "/activity"
+			}
+		}
+		out = append(out, notificationIncidentView{Label: desc, State: v.state, Severity: event.Severity, Pending: v.pending, Link: link, Count: v.count, First: time.UnixMilli(v.first).UTC()})
+	}
+	return out[:min(len(out), 20)], len(out) > 20, rows.Err()
+}
+func (app *App) handleNotifications(w http.ResponseWriter, r *http.Request) {
+	if !app.requireBoundCatalogue(w) {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	c := app.Roots.catalogue
+	ctx := r.Context()
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		var view notificationPage
+		e := c.read(ctx, func(q *sql.Conn) error {
+			s, e := readNotificationSettings(ctx, q)
+			if e != nil {
+				return e
+			}
+			_, testErr := normalizeNotificationDestination(s.Destination)
+			view = notificationPage{CSRF: csrfToken(r), Revision: s.Revision, Provider: s.Destination.Provider, Endpoint: s.Destination.Endpoint, Failure: s.Failure, TestResult: s.TestResult, Enabled: s.Enabled, Recovery: s.Recovery, IncludeTitle: s.IncludeTitle, ReviewRequired: s.ReviewRequired, HasToken: s.Destination.Token != "", CanTest: app.notifications != nil && app.notifications.ready.Load() && testErr == nil && !s.ReviewRequired, LastSuccess: catalogueTime(s.LastSuccess), LastFailure: catalogueTime(s.LastFailure), TestAttempt: catalogueTime(s.TestAttempt)}
+			view.Incidents, view.More, e = readNotificationViews(ctx, q, false)
+			return e
+		})
+		if e != nil {
+			http.Error(w, "notification settings unavailable", 503)
+			return
+		}
+		app.render(w, r, "notifications.html", view)
+		return
+	}
+	action := field(r, "action")
+	allowed := map[string]bool{"csrf": true, "action": true, "revision": true}
+	if action == "save" {
+		for _, k := range []string{"provider", "endpoint", "token", "credential", "enabled", "recovery", "include-title", "review", "confirm"} {
+			allowed[k] = true
+		}
+	} else if action != "test" {
+		app.managementRefusal(w, r, "Invalid notification action.", 400, "/settings/notifications")
+		return
+	}
+	for key, values := range r.PostForm {
+		if !allowed[key] || len(values) != 1 {
+			app.managementRefusal(w, r, "Invalid notification request.", 400, "/settings/notifications")
+			return
+		}
+	}
+	for _, key := range []string{"enabled", "recovery", "include-title", "review", "confirm"} {
+		if values, ok := r.PostForm[key]; ok && values[0] != "yes" {
+			app.managementRefusal(w, r, "Invalid notification request.", 400, "/settings/notifications")
+			return
+		}
+	}
+	var e error
+	if action == "save" {
+		if field(r, "confirm") != "yes" {
+			e = errNotificationConfig
+		} else {
+			e = saveNotificationSettings(ctx, c, notificationSettingsChange{Expected: field(r, "revision"), Provider: field(r, "provider"), Endpoint: field(r, "endpoint"), Token: field(r, "token"), CredentialAction: field(r, "credential"), Enabled: field(r, "enabled") == "yes", Recovery: field(r, "recovery") == "yes", IncludeTitle: field(r, "include-title") == "yes", Review: field(r, "review") == "yes"})
+		}
+		if e == nil {
+			app.notifications.interrupt()
+		}
+	} else if app.notifications == nil || !app.notifications.ready.Load() {
+		e = errWriterBusy
+	} else {
+		_, e = claimNotificationTest(ctx, c, field(r, "revision"), time.Now().UTC())
+	}
+	if e != nil {
+		switch {
+		case errors.Is(e, errNotificationTestRate):
+			w.Header().Set("Retry-After", "30")
+			app.managementRefusal(w, r, "A test is pending or was requested recently. Return to settings for the result.", 429, "/settings/notifications")
+		case errors.Is(e, errStaleSettings):
+			app.managementRefusal(w, r, "Settings changed or require review. Reload before continuing.", 409, "/settings/notifications")
+		case errors.Is(e, errNotificationConfig):
+			app.managementRefusal(w, r, "Invalid notification settings. Check the HTTPS destination, credential choice and confirmation.", 400, "/settings/notifications")
+		default:
+			app.managementRefusal(w, r, "Notification action not confirmed; reload settings before retrying.", 503, "/settings/notifications")
+		}
+		return
+	}
+	http.Redirect(w, r, "/settings/notifications", http.StatusSeeOther)
+}

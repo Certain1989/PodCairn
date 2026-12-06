@@ -183,7 +183,7 @@ func (s *snapshotScheduler) recover(ctx context.Context) error {
 		return e
 	}
 	return s.archive.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET result='interrupted' WHERE singleton=1 AND result='running'`)
+		_, e := tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET result='interrupted',scheduled_result=CASE WHEN scheduled_result='running' THEN 'interrupted' ELSE scheduled_result END WHERE singleton=1 AND result='running'`)
 		return e
 	})
 }
@@ -209,7 +209,7 @@ func (s *snapshotScheduler) claim(ctx context.Context, now time.Time, manual boo
 		next = sql.NullInt64{Int64: catalogueDeadline(v), Valid: true}
 	}
 	e = s.archive.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, `INSERT INTO catalogue_backup_policy(singleton,enabled,weekdays,minute_of_day,timezone,retain_count,next_due,last_attempt,result) VALUES(1,?,?,?,?,?,?,?,'running') ON CONFLICT(singleton) DO UPDATE SET next_due=excluded.next_due,last_attempt=excluded.last_attempt,result='running'`, state.Enabled, state.Weekdays, state.Minute, state.Zone, state.Keep, next, now.UnixMilli())
+		_, e := tx.ExecContext(ctx, `INSERT INTO catalogue_backup_policy(singleton,enabled,weekdays,minute_of_day,timezone,retain_count,next_due,last_attempt,result,scheduled_result) VALUES(1,?,?,?,?,?,?,?,'running',CASE WHEN ? THEN 'running' ELSE 'never' END) ON CONFLICT(singleton) DO UPDATE SET next_due=excluded.next_due,last_attempt=excluded.last_attempt,result='running',scheduled_result=CASE WHEN ? THEN 'running' ELSE scheduled_result END`, state.Enabled, state.Weekdays, state.Minute, state.Zone, state.Keep, next, now.UnixMilli(), due, due)
 		return e
 	})
 	return state.snapshotPolicy, e == nil, e
@@ -239,7 +239,7 @@ func (s *snapshotScheduler) finish(result string, success bool, now time.Time) e
 	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), schedulerCatalogueContext{}, true), 5*time.Second)
 	defer cancel()
 	return s.archive.catalogue.write(ctx, func(tx *sql.Tx) error {
-		_, e := tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET result=?,last_success=CASE WHEN ? THEN ? ELSE last_success END WHERE singleton=1 AND result='running'`, result, success, now.UnixMilli())
+		_, e := tx.ExecContext(ctx, `UPDATE catalogue_backup_policy SET result=?,last_success=CASE WHEN ? THEN ? ELSE last_success END,scheduled_result=CASE WHEN scheduled_result='running' THEN ? ELSE scheduled_result END WHERE singleton=1 AND result='running'`, result, success, now.UnixMilli(), result)
 		return e
 	})
 }

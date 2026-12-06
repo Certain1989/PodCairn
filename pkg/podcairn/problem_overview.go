@@ -56,6 +56,8 @@ type problemOverview struct {
 	RootIncomplete, StagingIncomplete         bool
 	Counters                                  []problemCounter
 	Rows                                      []problemArchive
+	NotificationIncidents                     []notificationIncidentView
+	NotificationUnavailable                   bool
 }
 
 func (p problemArchive) count(key string) int {
@@ -291,5 +293,12 @@ func (app *App) handleProblemOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v.CSRF = csrfToken(r)
+	if e = app.Roots.catalogue.read(r.Context(), func(q *sql.Conn) error {
+		var e error
+		v.NotificationIncidents, _, e = readNotificationViews(r.Context(), q, true)
+		return e
+	}); e != nil {
+		v.NotificationUnavailable = true
+	}
 	app.render(w, r, "problems.html", v)
 }

@@ -685,6 +685,16 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			if e := exactlyOne(tx.ExecContext(ctx, query, catalogueDeadline(retry), a.id, a.generation)); e != nil {
 				return e
 			}
+			if notificationActualFailure(err) {
+				now := time.Now().UnixMilli()
+				query := `UPDATE companion_assets SET failed_at=CASE WHEN failed_at IS NULL OR failed_at>? THEN ? ELSE failed_at END,failures=CASE WHEN failed_at>? THEN 1 ELSE min(failures+1,2) END WHERE asset_id=? AND state='pending' AND generation=?`
+				if a.current != "" {
+					query = `UPDATE companion_declarations SET failed_at=CASE WHEN failed_at IS NULL OR failed_at>? THEN ? ELSE failed_at END,failures=CASE WHEN failed_at>? THEN 1 ELSE min(failures+1,2) END WHERE declaration_id=? AND generation=? AND current_id IS NOT NULL`
+				}
+				if e := exactlyOne(tx.ExecContext(ctx, query, now, now, now, a.id, a.generation)); e != nil {
+					return e
+				}
+			}
 			if hf != nil && (hf.status == http.StatusTooManyRequests || hf.status == http.StatusServiceUnavailable) {
 				_, shared, e := readNativeRetryPair(ctx, tx, podcast, "server")
 				if e != nil {
