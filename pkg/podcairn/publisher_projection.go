@@ -2,10 +2,9 @@ package podcairn
 
 import (
 	"context"
-	"database/sql"
 )
 
-func recordPublisherProjection(ctx context.Context, tx *sql.Tx, podcast, episode string, source, generation int64, ep EpisodeEntry) error {
+func recordPublisherProjection(ctx context.Context, tx feedMutationQuery, podcast, episode string, source, generation int64, ep EpisodeEntry) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO publisher_episode_projection(podcast_id,episode_id,source_generation,generation,title,description,observed_published,observed_subms) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(episode_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,title=excluded.title,description=excluded.description,observed_published=excluded.observed_published,observed_subms=excluded.observed_subms WHERE publisher_episode_projection.podcast_id=excluded.podcast_id`, podcast, episode, source, generation, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate))
 	return err
 }

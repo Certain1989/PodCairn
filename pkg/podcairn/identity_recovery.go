@@ -16,13 +16,13 @@ func independentlyCorroborated(m matchedEpisode, ep EpisodeEntry, source int64) 
 // than a past operational contradiction. Retain all archive claims and
 // baseline provenance. Keep any unrelated observations, including an
 // unallocated GUID that cannot be associated with this episode.
-func clearMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip bool) error {
+func clearMatchedObservation(ctx context.Context, tx feedMutationQuery, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip bool) error {
 	return clearMatchedObservationState(ctx, tx, podcast, m, ep, source, skip, true)
 }
 
 // A capacity-rejected snapshot can resolve an existing identity conflict,
 // but cannot change its accepted metadata or locator.
-func clearMatchedObservationState(ctx context.Context, tx *sql.Tx, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip, acceptMetadata bool) error {
+func clearMatchedObservationState(ctx context.Context, tx feedMutationQuery, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip, acceptMetadata bool) error {
 	var blocked bool
 	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE episode_id=? AND (kind!='repair' OR episodes.phase!='archived')) FROM episodes WHERE episode_id=?`, m.id, m.id).Scan(&blocked); e != nil {
 		return e
@@ -61,7 +61,7 @@ func locatorEligibilitySQL(episode, podcast string) string {
 // Called only for a unique independently corroborated current item, in the
 // transaction accepting that snapshot, rechecking its exact quiet scope,
 // or separately proving an unchanged accepted locator in a capacity rejection.
-func recordLocatorRevalidation(ctx context.Context, tx *sql.Tx, m matchedEpisode, ep EpisodeEntry, source, generation int64) error {
+func recordLocatorRevalidation(ctx context.Context, tx feedMutationQuery, m matchedEpisode, ep EpisodeEntry, source, generation int64) error {
 	if _, e := tx.ExecContext(ctx, `INSERT INTO locator_revalidations SELECT e.episode_id,?,?,? FROM episodes e WHERE e.episode_id=? AND e.locator_history_unknown=1 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) ON CONFLICT(episode_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,locator=excluded.locator WHERE source_generation!=excluded.source_generation OR generation!=excluded.generation OR locator!=excluded.locator`, source, generation, ep.EnclosureURL, m.id); e != nil {
 		return e
 	}
