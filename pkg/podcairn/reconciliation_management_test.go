@@ -248,3 +248,57 @@ func TestReconciliationRedirectPrivacy(t *testing.T) {
 	}))
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 }
+
+// The full authentication middleware must admit only the read-only paging
+// vocabulary. A second page never contacts the publisher or changes authority.
+func TestReconciliationPagingAndQueryScope(t *testing.T) {
+	ctx := context.Background()
+	var old strings.Builder
+	old.WriteString(`<rss><channel><title>Archive</title>`)
+	for i := 0; i < 55; i++ {
+		fmt.Fprintf(&old, `<item><guid>original-%d</guid><title>Recording %d</title><pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio/%d.mp3" length="1000" type="audio/mpeg"/></item>`, i, i, i)
+	}
+	old.WriteString(`</channel></rss>`)
+	app, id := nativeManagementApp(t, old.String())
+	g := testGate(t, app)
+	session := sessionFor(t, g)
+	h := g.middleware(app.routes())
+	calls := 0
+	app.Client = fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return syntheticResponse(req, []byte(strings.ReplaceAll(old.String(), "<guid>original-", "<guid>replacement-")), "application/rss+xml"), nil
+	})
+	base := "/podcasts/" + publicID(id)
+	w := request(h, postRequest(base+"/reconciliation", session, currentPauseForm(t, app.Roots.catalogue, id, nil)))
+	if w.Code != 303 {
+		t.Fatal("preview", w.Code)
+	}
+	path := w.Header().Get("Location")
+	get := func(suffix string) *httptest.ResponseRecorder {
+		r := protectedRequest("GET", path+suffix, nil)
+		r.AddCookie(session.cookie)
+		return request(h, r)
+	}
+	for _, tc := range []struct {
+		query string
+		rows  int
+	}{{"", 50}, {"?page=1", 5}, {"?page=0", 50}} {
+		w = get(tc.query)
+		if w.Code != 200 || strings.Count(w.Body.String(), "<td>Exact locator and consistent metadata</td>") != tc.rows {
+			t.Fatal("wrong bounded page", tc.query, w.Code)
+		}
+	}
+	for _, q := range []string{"?page=2", "?page=-1", "?page=01", "?page=", "?page=0&page=1", "?page=0&unknown=x", "?unknown=x", "?page=%zz"} {
+		if w = get(q); w.Code != 400 {
+			t.Fatal("invalid query accepted", q, w.Code)
+		}
+	}
+	if w = request(h, postRequest(path+"?page=1", session, url.Values{"action": {"apply"}, "confirm": {"yes"}})); w.Code != 400 {
+		t.Fatal("write with paging query accepted", w.Code)
+	}
+	if calls != 1 {
+		t.Fatal("pagination or invalid request contacted publisher", calls)
+	}
+	catalogueCount(t, app.Roots.catalogue, "publisher_identity_links", 0)
+	catMust(t, app.Roots.catalogue.fullIntegrity(ctx))
+}

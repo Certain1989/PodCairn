@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"net/url"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -174,15 +175,7 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 		if e = q.QueryRowContext(ctx, `SELECT count(*) FROM publisher_deferrals WHERE podcast_id=?`, id).Scan(&preview.Deferred); e != nil {
 			return e
 		}
-		groups, order, _, e := validatedFeedObservations(feed)
-		if e != nil {
-			return e
-		}
-		_, claims, e := currentPublisherMatches(ctx, q, id, groups, order)
-		if e != nil {
-			return e
-		}
-		preview.Absent = total - len(claims)
+		preview.Absent = total - plan.claimed
 		for _, key := range plan.order {
 			v := plan.entries[key]
 			row := reconciliationRow{ID: reconciliationEntryID(v), Position: v.observation.position + 1, Date: v.observation.ep.PubDate, Distinct: distinctEligible(v)}
@@ -226,10 +219,19 @@ func (app *App) handleReconciliationView(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	page := 0
-	if raw := r.URL.Query().Get("page"); raw != "" {
-		var e error
-		page, e = strconv.Atoi(raw)
-		if e != nil || page < 0 || page > len(p.rows)/reconciliationPageSize {
+	query, e := url.ParseQuery(r.URL.RawQuery)
+	if e != nil || len(query) > 1 {
+		http.Error(w, "invalid page", 400)
+		return
+	}
+	if len(query) != 0 {
+		values := query["page"]
+		if len(values) != 1 {
+			http.Error(w, "invalid page", 400)
+			return
+		}
+		page, e = strconv.Atoi(values[0])
+		if e != nil || strconv.Itoa(page) != values[0] || page < 0 || page > max(0, (len(p.rows)-1)/reconciliationPageSize) {
 			http.Error(w, "invalid page", 400)
 			return
 		}

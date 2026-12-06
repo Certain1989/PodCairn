@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -204,4 +205,46 @@ func TestPublisherReconciliationProspectiveRotation(t *testing.T) {
 		t.Fatal("rotation was not atomic", after.Generation, after.SourceGeneration)
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))
+}
+
+// Verify the production seeks against the admitted schema, including the
+// bounded union of independent witnesses and the scoped historical keys.
+func TestPublisherReconciliationScopedPlans(t *testing.T) {
+	ctx := context.Background()
+	r, items := reconciliationFixture(t, 12)
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		check := func(query string, args []any, indexes ...string) error {
+			rows, e := q.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+			if e != nil {
+				return e
+			}
+			defer rows.Close()
+			var details []string
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				if e = rows.Scan(&id, &parent, &unused, &detail); e != nil {
+					return e
+				}
+				details = append(details, detail)
+				t.Log(detail)
+				if strings.HasPrefix(detail, "SCAN e") || strings.HasPrefix(detail, "SCAN episodes") || strings.HasPrefix(detail, "SCAN l") || strings.HasPrefix(detail, "SCAN publisher_") {
+					t.Fatal("unbounded history scan", detail)
+				}
+			}
+			for _, index := range indexes {
+				if !strings.Contains(strings.Join(details, "\n"), index) {
+					t.Fatalf("missing scoped seek %q", index)
+				}
+			}
+			return rows.Err()
+		}
+		if e := check(feedIdentitySeek("guid"), []any{testPodcastID, items[0].GUID, "guid"}, "(podcast_id=? AND guid=?)", "(podcast_id=? AND kind=? AND value=?)"); e != nil {
+			return e
+		}
+		if e := check(feedIdentitySeek("locator"), []any{testPodcastID, items[0].Enclosure.URL, "locator"}, "episode_locator", "(podcast_id=? AND kind=? AND value=?)"); e != nil {
+			return e
+		}
+		return check(reconciliationWitnessSeek, []any{testPodcastID, items[0].Enclosure.URL, dbTime(ParsePubDate(items[0].PubDate)), dbSubms(ParsePubDate(items[0].PubDate)), items[0].Title}, "episode_reconciliation_locator", "episode_reconciliation_current_locator", "publisher_identity_locator", "episode_reconciliation_date", "(podcast_id=? AND locator=? AND episode_id=?)")
+	}))
 }

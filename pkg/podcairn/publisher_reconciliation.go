@@ -25,6 +25,7 @@ type reconciliationEntry struct {
 }
 type reconciliationPlan struct {
 	entries                              map[string]reconciliationEntry
+	claimed                              int
 	order                                []string
 	known, newCount, ambiguous, proposed int
 	bulk                                 bool
@@ -48,14 +49,15 @@ func reconciliationKey(ep EpisodeEntry) (kind, value string) {
 
 // Each branch uses an exact, subscription-scoped index, with an explicit
 // overflow sentinel. A nonunique witness is not a first/last-wins candidate.
-func reconciliationWitnesses(ctx context.Context, q catalogueQuery, podcast string, ep EpisodeEntry) ([]reconciliationWitness, bool, error) {
-	const seek = `SELECT e.episode_id,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),e.first_published,e.first_published_subms,coalesce(e.advisory_length,0),e.phase,coalesce(e.final_sha256,''),coalesce(e.final_size,0),EXISTS(SELECT 1 FROM publisher_identity_links l WHERE l.podcast_id=e.podcast_id AND l.episode_id=e.episode_id AND l.locator=?2) FROM (
+const reconciliationWitnessSeek = `SELECT e.episode_id,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),e.first_published,e.first_published_subms,coalesce(e.advisory_length,0),e.phase,coalesce(e.final_sha256,''),coalesce(e.final_size,0),EXISTS(SELECT 1 FROM publisher_identity_links l WHERE l.podcast_id=e.podcast_id AND l.episode_id=e.episode_id AND l.locator=?2) FROM (
 	SELECT episode_id FROM (SELECT episode_id FROM episodes WHERE podcast_id=?1 AND exact_locator=?2 LIMIT 9)
 	UNION SELECT episode_id FROM (SELECT episode_id FROM episodes WHERE podcast_id=?1 AND current_locator=?2 LIMIT 9)
 	UNION SELECT episode_id FROM (SELECT DISTINCT episode_id FROM publisher_identity_links WHERE podcast_id=?1 AND locator=?2 LIMIT 9)
 	UNION SELECT episode_id FROM (SELECT episode_id FROM episodes WHERE podcast_id=?1 AND first_published=?3 AND first_published_subms=?4 AND first_title=?5 LIMIT 9)
 	) candidates CROSS JOIN episodes e ON candidates.episode_id=e.episode_id WHERE e.podcast_id=?1 LIMIT 9`
-	rows, err := q.QueryContext(ctx, seek, podcast, ep.EnclosureURL, dbTime(ep.PubDate), dbSubms(ep.PubDate), ep.Title)
+
+func reconciliationWitnesses(ctx context.Context, seek *sql.Stmt, podcast string, ep EpisodeEntry) ([]reconciliationWitness, bool, error) {
+	rows, err := seek.QueryContext(ctx, podcast, ep.EnclosureURL, dbTime(ep.PubDate), dbSubms(ep.PubDate), ep.Title)
 	if err != nil {
 		return nil, false, err
 	}
@@ -84,8 +86,22 @@ func witnessEvidence(w reconciliationWitness, ep EpisodeEntry) string {
 	return ""
 }
 
-func planPublisherReconciliation(ctx context.Context, q catalogueQuery, podcast string, p feedControl, groups map[string][]catalogueObservation, order []string, matches map[string][]matchedEpisode, claims map[string]int, latest time.Time) (reconciliationPlan, error) {
-	plan := reconciliationPlan{entries: make(map[string]reconciliationEntry)}
+func planPublisherReconciliation(ctx context.Context, q reconciliationQuery, podcast string, p feedControl, groups map[string][]catalogueObservation, order []string, matches map[string][]matchedEpisode, claims map[string]int, latest time.Time) (reconciliationPlan, error) {
+	plan := reconciliationPlan{entries: make(map[string]reconciliationEntry), claimed: len(claims)}
+	// The empty-history case is proved by scoped indexed queries, not inferred
+	// from the source generation or the absence of matches in this feed.
+	var hasEpisodes, hasDeferrals bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes WHERE podcast_id=?1), EXISTS(SELECT 1 FROM publisher_deferrals WHERE podcast_id=?1)`, podcast).Scan(&hasEpisodes, &hasDeferrals); err != nil {
+		return plan, err
+	}
+	var witnessSeek, deferredSeek, witnessHistory *sql.Stmt
+	defer func() {
+		for _, stmt := range []*sql.Stmt{witnessSeek, deferredSeek, witnessHistory} {
+			if stmt != nil {
+				_ = stmt.Close()
+			}
+		}
+	}()
 	candidateClaims := make(map[string]int)
 	var unmatched []reconciliationEntry
 	strongMigration := 0
@@ -108,10 +124,27 @@ func planPublisherReconciliation(ctx context.Context, q catalogueQuery, podcast 
 			plan.ambiguous++
 			continue
 		}
+		if !hasEpisodes && !hasDeferrals {
+			if len(variants) == 1 {
+				plan.newCount++
+			} else {
+				plan.ambiguous++
+			}
+			continue
+		}
 		entry := reconciliationEntry{key: key, kind: kind, value: value, observation: v, variants: variants}
 		var existing bool
-		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM publisher_deferrals WHERE podcast_id=? AND kind=? AND value=?)`, podcast, kind, value).Scan(&existing); err != nil {
-			return plan, err
+		if hasDeferrals {
+			if deferredSeek == nil {
+				var err error
+				deferredSeek, err = q.PrepareContext(ctx, `SELECT EXISTS(SELECT 1 FROM publisher_deferrals WHERE podcast_id=? AND kind=? AND value=?)`)
+				if err != nil {
+					return plan, err
+				}
+			}
+			if err := deferredSeek.QueryRowContext(ctx, podcast, kind, value).Scan(&existing); err != nil {
+				return plan, err
+			}
 		}
 		var firstWitnesses []reconciliationWitness
 		seenCandidates := map[string]bool{}
@@ -119,7 +152,17 @@ func planPublisherReconciliation(ctx context.Context, q catalogueQuery, podcast 
 			if !validNewLocator(variant.ep.EnclosureURL) {
 				continue
 			}
-			witnesses, overflow, err := reconciliationWitnesses(ctx, q, podcast, variant.ep)
+			if !hasEpisodes {
+				continue
+			}
+			if witnessSeek == nil {
+				var err error
+				witnessSeek, err = q.PrepareContext(ctx, reconciliationWitnessSeek)
+				if err != nil {
+					return plan, err
+				}
+			}
+			witnesses, overflow, err := reconciliationWitnesses(ctx, witnessSeek, podcast, variant.ep)
 			if err != nil {
 				return plan, err
 			}
@@ -152,7 +195,14 @@ func planPublisherReconciliation(ctx context.Context, q catalogueQuery, podcast 
 			}{w.phase, w.finalHash, w.currentLocator, w.finalSize, w.length})
 			entry.targetRevision = catalogueDigest(proof)
 			if entry.evidence != "" && existing {
-				agrees, err := deferredEvidenceAgrees(ctx, q, podcast, entry, ep)
+				if witnessHistory == nil {
+					var err error
+					witnessHistory, err = q.PrepareContext(ctx, `SELECT locator,title,published,published_subms,coalesce(advisory_length,0) FROM publisher_deferral_witnesses WHERE podcast_id=? AND kind=? AND value=? LIMIT 9`)
+					if err != nil {
+						return plan, err
+					}
+				}
+				agrees, err := deferredEvidenceAgrees(ctx, witnessHistory, podcast, entry, ep)
 				if err != nil {
 					return plan, err
 				}
@@ -259,8 +309,8 @@ func overflowCompetes(ctx context.Context, q catalogueQuery, podcast, episode st
 	return false, rows.Err()
 }
 
-func deferredEvidenceAgrees(ctx context.Context, q catalogueQuery, podcast string, entry reconciliationEntry, ep EpisodeEntry) (bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT locator,title,published,published_subms,coalesce(advisory_length,0) FROM publisher_deferral_witnesses WHERE podcast_id=? AND kind=? AND value=? LIMIT 9`, podcast, entry.kind, entry.value)
+func deferredEvidenceAgrees(ctx context.Context, q *sql.Stmt, podcast string, entry reconciliationEntry, ep EpisodeEntry) (bool, error) {
+	rows, err := q.QueryContext(ctx, podcast, entry.kind, entry.value)
 	if err != nil {
 		return false, err
 	}
@@ -416,7 +466,7 @@ func applyPublisherConfirmation(ctx context.Context, tx *sql.Tx, podcast string,
 
 // Prepare a read-only proposal for an explicitly selected source. The same
 // plan is recomputed inside the checked commit after a fresh validated fetch.
-func publisherReconciliationPlan(ctx context.Context, q catalogueQuery, podcast string, p feedControl, scope feedScope, feed *RSSFeed) (reconciliationPlan, string, error) {
+func publisherReconciliationPlan(ctx context.Context, q reconciliationQuery, podcast string, p feedControl, scope feedScope, feed *RSSFeed) (reconciliationPlan, string, error) {
 	groups, order, hash, err := validatedFeedObservations(feed)
 	if err != nil {
 		return reconciliationPlan{}, "", err

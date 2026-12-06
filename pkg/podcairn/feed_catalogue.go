@@ -316,16 +316,21 @@ type matchedEpisode struct {
 
 // The original publisher key and a separately confirmed additional key are
 // disjoint indexed claims. Neither changes the local episode identity.
-func lookupFeedIdentity(ctx context.Context, tx catalogueQuery, podcast string, ep EpisodeEntry) ([]matchedEpisode, error) {
+func feedIdentitySeek(kind string) string {
 	columns := `e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),e.first_published,e.first_published_subms,coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,'')`
-	key := ep.GUID
 	original := `e.identity_kind='guid' AND e.guid=?2`
-	if ep.IdentityKind == "locator" {
+	if kind == "locator" {
 		original = `e.identity_kind='guidless' AND e.exact_locator=?2`
-		key = ep.EnclosureURL
 	}
-	query := `SELECT ` + columns + `,0,0,'' FROM episodes e WHERE e.podcast_id=?1 AND ` + original + ` UNION ALL SELECT ` + columns + `,1,l.source_generation,l.locator FROM publisher_identity_links l JOIN episodes e ON e.podcast_id=l.podcast_id AND e.episode_id=l.episode_id WHERE l.podcast_id=?1 AND l.value=?2 AND l.kind=?3 LIMIT 9`
-	rows, e := tx.QueryContext(ctx, query, podcast, key, ep.IdentityKind)
+	return `SELECT ` + columns + `,0,0,'' FROM episodes e WHERE e.podcast_id=?1 AND ` + original + ` UNION ALL SELECT ` + columns + `,1,l.source_generation,l.locator FROM publisher_identity_links l JOIN episodes e ON e.podcast_id=l.podcast_id AND e.episode_id=l.episode_id WHERE l.podcast_id=?1 AND l.value=?2 AND l.kind=?3 LIMIT 9`
+}
+
+func lookupFeedIdentity(ctx context.Context, tx catalogueQuery, podcast string, ep EpisodeEntry) ([]matchedEpisode, error) {
+	kind, key := reconciliationKey(ep)
+	return scanFeedIdentity(tx.QueryContext(ctx, feedIdentitySeek(kind), podcast, key, kind))
+}
+
+func scanFeedIdentity(rows *sql.Rows, e error) ([]matchedEpisode, error) {
 	if e != nil {
 		return nil, e
 	}

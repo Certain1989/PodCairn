@@ -1,15 +1,48 @@
 package podcairn
 
-import "context"
+import (
+	"context"
+	"database/sql"
+)
+
+// Both checked connection and transaction implement this scoped preparation
+// interface. Statements are closed before returning to their owner.
+type reconciliationQuery interface {
+	catalogueQuery
+	PrepareContext(context.Context, string) (*sql.Stmt, error)
+}
 
 // A confirmed historical association is not a license to combine two
 // simultaneous publisher items. Count all distinct current groups claiming
 // each local identity before any of them may change acquisition authority.
-func currentPublisherMatches(ctx context.Context, q catalogueQuery, podcast string, groups map[string][]catalogueObservation, order []string) (map[string][]matchedEpisode, map[string]int, error) {
+func currentPublisherMatches(ctx context.Context, q reconciliationQuery, podcast string, groups map[string][]catalogueObservation, order []string) (map[string][]matchedEpisode, map[string]int, error) {
 	matches := make(map[string][]matchedEpisode, len(order))
 	claims := make(map[string]int, len(order))
+	var existing bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM episodes WHERE podcast_id=?)`, podcast).Scan(&existing); err != nil {
+		return nil, nil, err
+	}
+	if !existing {
+		return matches, claims, nil
+	}
+	statements := map[string]*sql.Stmt{}
+	defer func() {
+		for _, stmt := range statements {
+			_ = stmt.Close()
+		}
+	}()
 	for _, key := range order {
-		found, err := lookupFeedIdentity(ctx, q, podcast, groups[key][0].ep)
+		kind, value := reconciliationKey(groups[key][0].ep)
+		stmt := statements[kind]
+		if stmt == nil {
+			var err error
+			stmt, err = q.PrepareContext(ctx, feedIdentitySeek(kind))
+			if err != nil {
+				return nil, nil, err
+			}
+			statements[kind] = stmt
+		}
+		found, err := scanFeedIdentity(stmt.QueryContext(ctx, podcast, value, kind))
 		if err != nil {
 			return nil, nil, err
 		}
