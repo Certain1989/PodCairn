@@ -9,11 +9,7 @@ The current development version is experimental; earlier archive formats are
 not admitted. Do not initialize over existing data or attempt an implicit
 conversion. Preserve both roots and their backups.
 
-**Autonomous podcast archiving.**
-
-[Source repository](https://github.com/Certain1989/PodCairn).
-
-Derived from [Podstash by Lucas Roesler](https://github.com/lucasroesler/podstash), distributed under the original MIT licence.
+[Project overview and attribution](../README.md#development-maintenance-and-licensing).
 
 An autonomous original-first podcast archive. Subscribe to RSS feeds, acquire
 original qualified episodes and associated material, and distribute eligible
@@ -21,18 +17,17 @@ history through optional authenticated RSS. Media remains in ordinary files;
 the private catalogue is embedded SQLite. There is no playback, listening-state
 synchronization or external scheduler.
 
-## Features
+## Guide contents
 
-- Subscribe to podcasts via RSS feed URL or OPML import
-- Automatic periodic feed refresh and episode download
-- Original-first inspected media, protected retention and independent publisher companion acquisition
-- Skip patterns: regex filters to skip rebroadcasts or unwanted episodes
-- Server-rendered web UI for managing subscriptions
-- OPML export for portability
-- Private archive RSS, independent scoped consumer credentials and optional native management OIDC
-- Archive explorer, local labels, bulk actions, integrity inspection, activity and storage
-- Complete stopped backups and optional scheduled catalogue-only snapshots
-- Structured logging via `log/slog`
+- [Management appearance and feedback](#management-appearance-and-feedback)
+- [Running the archive writer](#running-the-archive-writer): [configuration](#deployment-configuration), [directory lookup](#optional-public-directory-lookup), [OIDC](#native-openid-connect-oidc), [administrator recovery](#stopped-writer-administrator-recovery), [network policy](#acquisition-network-policy), [feed compatibility and limits](#feed-compatibility-and-acquisition-limits)
+- [Data layout](#data-layout) and [media qualification](#media-qualification)
+- [Backup and restore](#backup-and-restore), [catalogue snapshots](#optional-scheduled-catalogue-snapshots) and [monitoring](#operational-monitoring)
+- [Docker](#docker) and [stopped-writer management](#headless-management)
+- [Integrity verification](#integrity-verification), [explorer](#exploring-the-catalogue-and-current-problems), [activity and storage](#acquisition-activity-and-storage), [repair](#controlled-repair) and [retry limits](#operational-recovery-and-retry-limits)
+- [OPML](#opml), [filters](#filtering-episodes) and [subscription lifecycle](#subscription-lifecycle-and-acquisition)
+- [Private archive RSS](#optional-private-archive-rss) and [bulk actions and labels](#bulk-actions-and-local-labels)
+- Maintainers: [development](../DEVELOPMENT.md) and [release procedure](maintenance.md)
 
 ## Management appearance and feedback
 
@@ -99,6 +94,8 @@ The writer never recursively chmods/chowns existing archive files. Ordinary
 restore requires the bound owner and profile; explicit remapping during restore
 into separate empty roots is described below. Changing owner/profile in place
 is not supported.
+
+### Deployment configuration
 
 Configuration is persisted in private `/config/config.json`; set environment
 settings for explicit `init-archive` and `configure` operations. On normal
@@ -407,6 +404,8 @@ locator. Private upstream locators must enter only through the protected
 management channel, not command arguments or logs. Rotating a distribution
 grant itself remains an explicit separate authorization change.
 
+### Acquisition network policy
+
 The old `HTTP_TIMEOUT` setting is retired. Feed/cover/media deadlines are
 2m/1m/60m, respectively; DNS/connect and TLS 10s, header 15s, body idle 30s.
 By default acquisition allows only HTTPS on port 443 to globally reachable
@@ -453,6 +452,8 @@ environment or current operator authorization still matches. Review each enabled
 confirm the restored policy (including broader-trust acknowledgement where
 applicable). Public acquisition and qualified local RSS/media remain
 independent of this review. Network settings are private management data.
+
+### Feed compatibility and acquisition limits
 
 Feed validators are used only for a durably accepted direct resource scope. Redirects strip conditionals; unknown and rotated scopes require full responses.
 
@@ -954,9 +955,9 @@ mount, distinct root identity and private task ownership; it never falls back
 into `/config`, `/media` or the container root. Failed or unconfigured backup
 storage is not a readiness failure. The archive's ordinary scheduler does not
 wait for snapshot work. A completed directory under `/backup/catalogue` contains
-`podcairn.sqlite` (the catalogue database) and `snapshot.json` with the exact
-schema and byte digest. Only verified owned copies can rotate after a newer
-verified durable publication; foreign, partially published and partially
+`podcairn.sqlite` (the catalogue database) and `snapshot.json` (snapshot format
+2, independent of catalogue schema) with the exact schema and byte digest.
+Only verified owned copies can rotate after a newer verified durable publication; foreign, partially published and partially
 pruned entries remain held for operator investigation. A recorded success is
 not a guarantee that a copy has remained readable. Keep independent backups,
 protect the backup mount at rest, and do not manually edit this namespace.
@@ -1233,6 +1234,8 @@ rather than falling back to unauthenticated access. For an existing archive, cha
 the writer. An explicitly selected proxy hostname replaces an omitted saved
 static proxy IP, and vice versa; specifying both is an error.
 
+### Headless management
+
 Headless mode exposes no listener. With the scheduler stopped, the same
 mounts, saved binding and UID can be used for local management via `podcairn manage`
 with bounded JSON on protected stdin. Local filesystem access is the
@@ -1252,9 +1255,12 @@ history or arguments. `podcairn manage import` reads OPML from stdin;
 confirmed export writes credential-bearing OPML to stdout and must be
 redirected to a private destination. A failed new subscription may leave the
 old one paused; inspect its state before resuming it. Private archive RSS
-is optional and remains disabled until deliberately enabled. `show` returns up to 500 episode entries and, when more
+is optional and remains disabled until deliberately enabled. `show` returns up to 100 episode entries and, when more
 exist, a `next` cursor; pass it as `after` in a subsequent `show` for the same
-archive. The browser detail page offers the same bounded continuation.
+archive. The browser archive detail displays up to 100 episodes per page,
+with **Older episodes**, **Newer episodes** and **Latest** navigation as
+applicable. It shows the number of episodes on this page and the total archive episode count,
+not an absolute row rank.
 For trusted network recovery in headless mode, first use the explicit private
 settings listing (protect its output):
 
@@ -1355,8 +1361,8 @@ Neither this dashboard nor the explorer scans or hashes the filesystem.
 Open an **episode** to inspect its local identity, recorded audio and digest
 provenance, acquisition and verification states, publisher description and
 associated assets. Current declarations, retained versions and historical
-versions are distinguished, with further asset pages when necessary. Only
-qualified safe note text is displayed; original bytes remain unchanged and
+versions are distinguished, with up to 20 asset records per page and further
+asset pages when necessary. Only qualified safe note text is displayed; original bytes remain unchanged and
 private links and active markup are not rendered. A zero material count means
 no matching catalogue record, not proof that the upstream or embedded material
 was absent. Recorded RSS eligibility is not a guarantee of live distribution;
@@ -1626,11 +1632,7 @@ change before application. Existing archive files are not removed by filters.
 If the catalogue changes during evaluation, retry rather than relying on a
 partial result.
 
-## License
-
-MIT
-
-### Subscription lifecycle and acquisition
+## Subscription lifecycle and acquisition
 
 Pause is reversible. Unsubscribe stops acquisition, retains all media and
 metadata, and moves the subscription to **Unsubscribed archives**. Resubscribe
@@ -1885,20 +1887,3 @@ problem overview and bulk selection, including an unlabelled filter. They are
 included in private physical and logical backups and removed from assignments
 when an archive is deleted. They never alter publisher metadata, acquisition
 policy, archive paths or consumer RSS/OPML. Do not put credentials in labels.
-
-### Private visual verification for maintainers
-
-The existing browser-tagged tests use synthetic local archives and actual
-Chromium, including ordinary and script-enhanced forms. To save captioned
-browser captures for private review, create a new service-owned local directory
-with mode 0700 and set `PODCAIRN_PRIVATE_SCREENSHOTS` to its absolute path for
-an authorized local run of the browser tests. Each test family creates a new
-subdirectory with PNG files and a `captions.json` manifest; an existing family
-directory is refused. Use `BROWSER_BIN` to identify the authorized Chromium
-binary. Do not enable captures in public CI or use a production archive, real
-subscription locators, real credentials or shared storage. Captures are not
-uploaded by the test harness and are not a substitute for the browser checks.
-Public documentation screenshots must be separately selected synthetic captures,
-checked for exact source provenance, image integrity, visible sensitive content
-and embedded metadata. Never publish credential-bearing screens, raw capture
-archives, logs or real archive data.

@@ -26,9 +26,9 @@ for independently applicable fixes without importing incompatible code or
 changing archive scope. Review these items monthly and address urgent reachable
 vulnerabilities promptly. Weekly scheduled Validate runs check Go advisories, native probes, runtime/builder
 images and exact binary scans. Full functional, decoder, browser, race, filesystem
-and archive-scale validation runs monthly and on exact source changes (deep only
-on main or full canonical dispatch). Weekly security-only runs cannot authorize
-a release. The mandatory `source-security` job runs independently of the
+and archive-scale validation runs monthly and on changes classified for full validation
+(deep only on main or full canonical dispatch). Weekly security-only runs
+cannot authorize a release. The mandatory `source-security` job runs independently of the
 media-dependent `source-check` job; full qualification requires both.
 Test-only signed Ubuntu package retrieval has bounded retries and a separate
 installation budget for functional and deep validation; test timeouts and

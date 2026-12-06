@@ -12,16 +12,7 @@ baseline uses schema 24 and does not convert earlier archives.
 
 ## Common Tasks
 
-### After writing a new code
-
-Confirm that linting and tests pass, using
-
-```
-task check
-```
-
-
-### Build and Run
+### Build and run
 
 For synthetic development, run `task docker:init` once as a non-root host user
 from a clean checkout on qualified local storage. The helper creates missing
@@ -64,9 +55,8 @@ go test -run TestFunctionName ./pkg/podcairn/
 
 - Run `task fmt` before committing — `gofmt -s`
 - Run `task lint` to check for issues
-- Follow the patterns in `conventions/go.md` (logging, error handling)
-- Tests and linting must always pass, always fix issues that occur.
-- Add new tests for new features
+- Follow the [contributor conventions](AGENTS.md) for Go style, safe logging, error handling and archive invariants.
+- Fix failing checks and add meaningful regression tests for changed behavior.
 
 
 ## Development Flow
@@ -124,6 +114,23 @@ module graph on native Linux amd64 and arm64. They exercise the same embedded
 SQLite and password-hashing dependencies used by the application, using the
 application's locked versions and authenticated checksums.
 All database paths and credentials in these tests are disposable fixtures.
+
+## Private visual verification
+
+The existing browser-tagged tests use synthetic local archives and actual
+Chromium, including ordinary and script-enhanced forms. To save captioned
+browser captures for private review, create a new service-owned local directory
+with mode 0700 and set `PODCAIRN_PRIVATE_SCREENSHOTS` to its absolute path for
+an authorized local run of the browser tests. Each test family creates a new
+subdirectory with PNG files and a `captions.json` manifest; an existing family
+directory is refused. Use `BROWSER_BIN` to identify the authorized Chromium
+binary. Do not enable captures in public CI or use a production archive, real
+subscription locators, real credentials or shared storage. Captures are not
+uploaded by the test harness and are not a substitute for the browser checks.
+Public documentation screenshots must be separately selected synthetic captures,
+checked for exact source provenance, image integrity, visible sensitive content
+and embedded metadata. Never publish credential-bearing screens, raw capture
+archives, logs or real archive data.
 
 ## Candidate image artifacts
 

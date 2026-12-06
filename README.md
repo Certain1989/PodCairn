@@ -15,7 +15,7 @@
 </p>
 
 > [!WARNING]
-> **Experimental / beta — not ready for irreplaceable archives.** This documentation and the screenshots describe the unreleased development version. The published v1.0.0 release has a narrower, MP3-focused archive profile and does not provide the newer features described here. The development catalogue is incompatible with earlier formats. Do not initialize over an existing archive or upgrade one using these instructions.
+> **Experimental / beta — not ready for irreplaceable archives.** This documentation and the screenshots describe the unreleased development version. The published v1.0.0 release has a narrower, MP3-focused archive profile and does not provide the newer features described here. The development catalogue is a fresh, incompatible baseline (schema 24). Preserve existing archives and both-root backups; there is no automatic conversion from v1.0.0. Do not initialize over an existing archive or upgrade one using these instructions.
 
 <img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn catalogue with two example subscriptions, their recorded integrity and companion-material status, and refresh, verify and pause controls">
 
@@ -46,6 +46,10 @@ config/
   writer.lock
 media/
   podcairn-private/                 # protected originals, companions, recovery
+    archive-id
+    writer.lock
+    staging/
+    recovery/
   example-podcast/
     2026-01-05-the-first-episode.mp3
     2026-01-05-the-first-episode-2.mp3
@@ -60,7 +64,7 @@ Media qualification is format-aware. Supported profiles include MP3, other MPEG 
 
 ## Screenshots
 
-These are actual browser captures of the development interface at source revision [a7357a1e](https://github.com/Certain1989/PodCairn/tree/a7357a1eed7683560020cdcc46d865f9cd775d9f). All visible archive data and artwork are synthetic test fixtures. They show a mixture of normal and deliberately incomplete archive states, not a production collection or the published v1.0.0 interface.
+These are actual browser captures of an earlier development interface at source revision [a7357a1e](https://github.com/Certain1989/PodCairn/tree/a7357a1eed7683560020cdcc46d865f9cd775d9f). All visible archive data and artwork are synthetic test fixtures. They show a mixture of normal and deliberately incomplete archive states, not a production collection or the published v1.0.0 interface. The current development interface also includes network settings under Tools & preferences and revised episode pagination; these captures are illustrative, not exact-current visual qualification.
 
 ### Find episodes across the archive
 
@@ -169,7 +173,7 @@ See [backup and restore](docs/operator-guide.md#backup-and-restore), [operationa
 
 PodCairn is a hobby project, developed with substantial LLM-assisted implementation, testing and review. It is offered as-is under the applicable licences; neither automated qualification nor review certifies absence of defects. No support response time, maintenance schedule or universal client compatibility is promised. Share only synthetic reproductions in public reports; see [security reporting](SECURITY.md).
 
-- [Development](DEVELOPMENT.md) — building, tests and native qualification.
+- [Development](DEVELOPMENT.md) — building, tests and native qualification; [contributor conventions](AGENTS.md).
 - [Maintenance and release procedure](docs/maintenance.md) — dependency monitoring, evidence and source-first publication.
 - [Release notes](docs/releases/README.md) — published and unreleased changes.
 - [Standalone audio validation](tools/decoder/README.md) — confined decoder and corresponding-source obligations.
