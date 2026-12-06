@@ -151,6 +151,7 @@ class Admission(unittest.TestCase):
         documentation = dict.fromkeys(keys, "skipped")
         for kind, values in (("pull_request", dict(complete, DEEP_RESULT="skipped")),
                              ("push", complete),
+                             ("workflow_dispatch", complete),
                              ("schedule", dict(complete, SOURCE_RESULT="skipped", RACE_COMPILE_RESULT="skipped",
                                                RACE_RESULT="skipped", FILESYSTEM_RESULT="skipped", DEEP_RESULT="skipped"))):
             env = dict(os.environ, **values, GITHUB_EVENT_NAME=kind,

@@ -4,10 +4,16 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
-classify = runpy.run_path(str(Path(__file__).with_name("qualification-mode.py")))["classify"]
+CLASSIFIER = Path(__file__).resolve().with_name("qualification-mode.py")
+classify = runpy.run_path(str(CLASSIFIER))["classify"]
+CLASSIFIER_SOURCE = CLASSIFIER.read_text()
+WORKFLOW = (CLASSIFIER.parent.parent / ".github/workflows/validate.yaml").read_text()
+CLASSIFY_SCRIPT = textwrap.dedent(WORKFLOW.split("      - name: Determine exact revision qualification\n", 1)[1]
+                                  .split("  source-check:\n", 1)[0].split("        run: |\n", 1)[1])
 
 
 class QualificationMode(unittest.TestCase):
@@ -25,6 +31,7 @@ class QualificationMode(unittest.TestCase):
                      "docs/releases/v1.0.0.md", "THIRD_PARTY_NOTICES.md", "main.go",
                      "pkg/podcairn/static/style.css", ".github/workflows/validate.yaml"):
             self.write(path, "before\n")
+        self.write("tools/qualification-mode.py", CLASSIFIER_SOURCE)
         self.base = self.commit()
 
     def git(self, *args):
@@ -52,6 +59,29 @@ class QualificationMode(unittest.TestCase):
         for base in (head, "0" * 40, "f" * 40, "main", ""):
             self.assertEqual(classify("push", base, head), "full")
         self.assertEqual(classify("push", self.base, self.base), "full")
+
+    def workflow_mode(self, event, base, head):
+        with tempfile.NamedTemporaryFile(mode="r", encoding="utf-8") as output:
+            subprocess.run(["bash", "-e", "-c", CLASSIFY_SCRIPT],
+                           env=dict(os.environ, EVENT=event, BASE=base, HEAD=head,
+                                    GITHUB_OUTPUT=output.name),
+                           capture_output=True, check=True, timeout=15)
+            return output.read().strip()
+
+    def test_workflow_guard(self):
+        self.write("README.md", "after\n")
+        head = self.commit()
+        self.assertEqual(self.workflow_mode("pull_request", self.base, head), "mode=documentation")
+        self.assertEqual(self.workflow_mode("push", self.base, head), "mode=documentation")
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertEqual(self.workflow_mode(event, self.base, head), "mode=full")
+        self.assertEqual(self.workflow_mode("push", "", head), "mode=full")
+        self.assertEqual(self.workflow_mode("push", "f" * 40, head), "mode=full")
+        self.write("tools/qualification-mode.py", 'print("documentation")\n')
+        self.assertEqual(self.workflow_mode("push", self.base, self.commit()), "mode=full")
+        self.git("reset", "--hard", self.base)
+        self.write(".github/workflows/validate.yaml", "changed\n")
+        self.assertEqual(self.workflow_mode("pull_request", self.base, self.commit()), "mode=full")
 
     def test_mixed_and_unknown(self):
         for name in ("main.go", "THIRD_PARTY_NOTICES.md", "docs/releases/v1.0.0.md",

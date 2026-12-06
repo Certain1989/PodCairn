@@ -48,7 +48,13 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD"
-          mode=$(python3 -B tools/qualification-mode.py "$EVENT" "$BASE" "$HEAD")
+          # A changed classifier must never authorize its own test exemption.
+          mode=full
+          if [[ "$EVENT" == push || "$EVENT" == pull_request ]] &&
+             [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
+             git diff --quiet --no-ext-diff --no-textconv --no-renames --ignore-submodules=none "$BASE" "$HEAD" -- .github/workflows/validate.yaml tools/qualification-mode.py; then
+            mode=$(python3 -B tools/qualification-mode.py "$EVENT" "$BASE" "$HEAD")
+          fi
           case "$mode" in
             documentation)
               git -c core.whitespace=-blank-at-eol diff --check --no-ext-diff --no-textconv --no-renames "$BASE" "$HEAD" -- >/dev/null
