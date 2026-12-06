@@ -643,3 +643,44 @@ func TestRealBrowserReconciliation(t *testing.T) {
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 }
+
+// Actual no-script administrator workflow, synthetic receiver at the transport
+// boundary. The separate TLS fixture qualifies real receiver exchanges.
+func TestRealBrowserNotifications(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, _ := syntheticArchive(t)
+	var calls atomic.Int32
+	var worker *notificationWorker
+	g := newRSSNativeTLSConfigured(t, r, func(_ *httptest.Server, a *App) {
+		a.notifications = newNotificationWorker(ctx, a)
+		worker = a.notifications
+		worker.send = func(ctx context.Context, d notificationDestination, event notificationEvent, admit notificationAdmission) notificationResult {
+			if _, e := admit(ctx, d); e != nil || event.Category != "test" || d.Token != "synthetic-browser-notification" {
+				t.Error("unexpected receiver admission")
+				return notificationResult{Status: "destination-denied"}
+			}
+			calls.Add(1)
+			return notificationResult{Status: "accepted"}
+		}
+		go worker.run()
+	})
+	defer func() { cancel(); <-worker.done }()
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	timeout, stop := context.WithTimeout(ctx, 60*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "notifications")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	s, e := loadNotificationSettings(ctx, r.catalogue)
+	catMust(t, e)
+	if calls.Load() != 1 || s.Enabled || s.TestResult != "accepted" || s.LastSuccess.Valid {
+		t.Fatal("browser test affected operational status or repeated")
+	}
+}

@@ -348,7 +348,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 	if e = finishAcquisition(ctx, r, id, nil); e != nil {
 		return e
 	}
-	if holdMediaFailure && notificationActualFailure(err) {
+	if notificationActualFailure(err) {
 		if e = recordEpisodeNotificationFailure(ctx, r.catalogue, j, time.Now()); e != nil {
 			return errors.Join(err, e)
 		}

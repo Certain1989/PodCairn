@@ -368,6 +368,25 @@ try {
     await evaluate(`(() => {const rule=(${hostRule});rule.querySelector('details').open=true;const f=rule.querySelector('input[name=action][value=remove]').form;f.elements.confirm.checked=true;f.requestSubmit();return true;})()`);
     await waitFor(`document.readyState==='complete' && document.querySelectorAll('.network-rule').length===1 && !(${hostRule})`, 'network rule removed');
     console.log('Real browser: restored trust review, canonical add/edit/remove, responsive forms and no-script operation passed.');
+  } else if (mode === 'notifications') {
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    await navigate('/settings/notifications','Administrator notifications');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) { await viewport(width); await typography(`notification settings ${scheme} ${width}`); }
+    }
+    await settle();
+    assert(await evaluate(`!document.querySelector('input[name=action][value=test]')`),'unconfigured test admitted');
+    await evaluate(`(() => {const f=document.querySelector('input[name=action][value=save]').form; f.elements.provider.value='gotify'; f.elements.endpoint.value='https://notify.example.invalid/message'; f.elements.credential.value='replace'; f.elements.token.value='synthetic-browser-notification'; f.elements.confirm.checked=true; f.requestSubmit(); return true;})()`);
+    await waitFor(`document.readyState==='complete' && document.querySelector('input[name=action][value=test]') && document.querySelector('#notification-token').value===''`,'saved test destination');
+    assert(await evaluate(`!document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'saved token reflected');
+    await settle();
+    await evaluate(`document.querySelector('input[name=action][value=test]').form.requestSubmit(); true`);
+    await waitFor(`document.readyState==='complete' && document.body.innerText.includes('Last test:') && (document.body.innerText.includes('pending')||document.body.innerText.includes('accepted'))`,'explicit test admitted');
+    for(let i=0;i<8;i++){if(await evaluate(`document.body.innerText.includes('— accepted')`))break;await navigate('/settings/notifications','Administrator notifications');}
+    assert(await evaluate(`document.body.innerText.includes('— accepted') && document.body.innerText.includes('Operational delivery disabled') && !document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'independent test result missing or token exposed');
+    await typography('notification test result');
+    console.log('Real browser: no-script saved receiver, write-only credential, explicit test and separate status passed.');
   } else if (mode === 'backup') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     await navigate('/backup', 'Catalogue backups');

@@ -128,7 +128,7 @@ func (w *notificationWorker) globalObservations(now time.Time) (notificationObse
 		}
 	}
 	r := w.app.Roots
-	if !ownedPrivateDir(r.config) || !r.permissions.directory(r.media) || !ownedPrivateDir(r.private) || !ownedPrivateDir(r.staging) || !ownedPrivateDir(r.recovery) {
+	if !archiveRootBindingReady(r) {
 		damaged++
 	}
 	if damaged > 0 {
