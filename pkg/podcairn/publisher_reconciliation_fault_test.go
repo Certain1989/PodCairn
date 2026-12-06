@@ -5,11 +5,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"modernc.org/sqlite"
 )
 
 func reconciliationLogicalProof(t *testing.T, r *archiveRoots) []byte {
@@ -276,5 +280,99 @@ func TestPublisherReconciliationAliasRepair(t *testing.T) {
 	catalogueCount(t, r.catalogue, "episodes", 1)
 	catalogueCount(t, r.catalogue, "publisher_identity_links", 1)
 	catalogueCount(t, r.catalogue, "intents", 0)
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+}
+
+// A deletion approval and prospective identity confirmation cannot both
+// authorize changes from the same generation. Neither commit itself removes
+// archive bytes; a separately approved deletion journal owns that operation.
+func TestPublisherReconciliationConcurrentDeletion(t *testing.T) {
+	ctx := context.Background()
+	r, items := reconciliationFixture(t, 12)
+	media, e := os.Readlink(anchorDir(r.media))
+	catMust(t, e)
+	folder, e := catalogueFolder(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, os.Mkdir(filepath.Join(media, folder), 0750))
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	old := seedReconciliationScaleFiles(t, r, testPodcastID, media, folder, raw, 12)
+	meta, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	feed := feedWith(regeneratedItems(items, "rotated", true)...)
+	scope, _, confirm := reconciliationProposal(t, r, testPodcastID, "https://example.invalid/rotated", feed)
+	start := make(chan struct{})
+	confirmed, deleted := make(chan error, 1), make(chan error, 1)
+	go func() {
+		<-start
+		confirmed <- commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm)
+	}()
+	go func() {
+		<-start
+		deleted <- beginConfirmedDeletion(ctx, r, testPodcastID, meta.Generation, 12, true)
+	}()
+	close(start)
+	a, b := <-confirmed, <-deleted
+	if (a == nil) == (b == nil) {
+		t.Fatal("expected exactly one same-generation approval", a, b)
+	}
+	if a == nil {
+		if !errors.Is(b, errSettings) && !errors.Is(b, errWriterBusy) {
+			t.Fatal("unexpected refused deletion", b)
+		}
+		catalogueCount(t, r.catalogue, "publisher_identity_links", 12)
+		catalogueCount(t, r.catalogue, "deletion_intents", 0)
+	} else {
+		if !errors.Is(a, errStaleReconciliation) && !errors.Is(a, errAcquisitionHeld) && !errors.Is(a, errWriterBusy) {
+			t.Fatal("unexpected refused confirmation", a)
+		}
+		catalogueCount(t, r.catalogue, "publisher_identity_links", 0)
+		catalogueCount(t, r.catalogue, "deletion_intents", 1)
+	}
+	catalogueCount(t, r.catalogue, "episodes", 12)
+	for _, o := range old {
+		assertUpgradeBytes(t, filepath.Join(media, folder, o.name), raw)
+	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+}
+
+// Exercise a real SQLITE_FULL result while the new generation, mappings and
+// metadata are being committed, not just an earlier reservation refusal.
+// The page cap is on the isolated test database, not the host filesystem.
+func TestPublisherReconciliationFullRollback(t *testing.T) {
+	ctx := context.Background()
+	r, items := reconciliationFixture(t, 12)
+	config, e := os.Readlink(anchorDir(r.config))
+	catMust(t, e)
+	media, e := os.Readlink(anchorDir(r.media))
+	catMust(t, e)
+	changed := regeneratedItems(items, "rotated", true)
+	changed[0].Description = strings.Repeat("synthetic description ", 16000)
+	feed := feedWith(changed...)
+	scope, _, confirm := reconciliationProposal(t, r, testPodcastID, "https://example.invalid/rotated", feed)
+	before := reconciliationLogicalProof(t, r)
+	e = commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, func(tx *sql.Tx) error {
+		var pages int
+		if e := tx.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); e != nil {
+			return e
+		}
+		_, e := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA max_page_count=%d", pages))
+		return e
+	}, confirm)
+	var se *sqlite.Error
+	if !errors.As(e, &se) || se.Code()&255 != 13 || !errors.Is(e, errCatalogueUncertain) || !r.catalogue.recoveryRequired() {
+		t.Fatal("expected actual FULL and held writer", e)
+	}
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
+	if !bytes.Equal(before, reconciliationLogicalProof(t, r)) {
+		t.Fatal("full reconciliation left partial catalogue mutation")
+	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+	catMust(t, commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm))
+	catalogueCount(t, r.catalogue, "episodes", 12)
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 12)
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 }

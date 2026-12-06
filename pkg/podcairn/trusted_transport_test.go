@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/png"
@@ -335,12 +336,16 @@ func TestTrustedNetworkArchiveLifecycle(t *testing.T) {
 	const feed = `<rss xmlns:i="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:p="https://podcastindex.org/namespace/1.0"><channel><title>Recording</title><item><guid>episode-one</guid><title>Episode one</title><pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate><enclosure url="audio.mp3" type="audio/mpeg"/><i:image href="image.png"/><p:transcript url="captions.vtt" type="text/vtt"/></item></channel></rss>`
 	cert, roots := trustedNetworkTLS(t)
 	var requests atomic.Int32
+	var migrate atomic.Bool
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		requests.Add(1)
 		typ := "application/rss+xml"
 		body := []byte(feed)
 		switch req.URL.Path {
 		case "/feed":
+			if migrate.Load() {
+				body = bytes.ReplaceAll(body, []byte("episode-one"), []byte("synthetic-new-identity"))
+			}
 		case "/audio.mp3":
 			typ, body = "audio/mpeg", audio
 		case "/image.png":
@@ -422,8 +427,34 @@ func TestTrustedNetworkArchiveLifecycle(t *testing.T) {
 	catMust(t, e)
 	original := filepath.Join(media, before.folder, before.name)
 	assertUpgradeBytes(t, original, audio)
+	// A valid proposal obtained before a trust revocation is not authority
+	// to fetch or confirm the now-disallowed representation.
+	migrate.Store(true)
+	var preview bytes.Buffer
+	catMust(t, runLocalReconciliation(ctx, r.catalogue, client, id, localRequest{Action: "reconcile-preview"}, &preview))
+	var proposed struct {
+		Token    string `json:"confirmation_token"`
+		Proposed int
+	}
+	catMust(t, json.Unmarshal(preview.Bytes(), &proposed))
+	if proposed.Token == "" || proposed.Proposed != 1 {
+		t.Fatal("expected one corroborated prospective mapping")
+	}
 	setRule(false)
 	count := requests.Load()
+	metaBefore, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	if e = runLocalReconciliation(ctx, r.catalogue, client, id, localRequest{Action: "reconcile-confirm", Token: proposed.Token, Confirm: true}, &bytes.Buffer{}); !errors.Is(e, errOutboundPolicy) || requests.Load() != count {
+		t.Fatal("revoked rule admitted confirmation", e)
+	}
+	metaAfter, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	if metaBefore.Generation != metaAfter.Generation || metaBefore.SourceGeneration != metaAfter.SourceGeneration || metaBefore.FeedURL != metaAfter.FeedURL {
+		t.Fatal("refused confirmation changed accepted authority")
+	}
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 0)
+	assertUpgradeBytes(t, original, audio)
+	migrate.Store(false)
 	if e := refreshCatalogue(ctx, r, client, id, nil); !errors.Is(e, errOutboundPolicy) || requests.Load() != count {
 		t.Fatal("revoked rule admitted refresh", e)
 	}
