@@ -1,0 +1,209 @@
+package podcairn
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// Only the fixture remaps an already checked synthetic public address to an
+// isolated TLS server. Production uses actual DNS and literal-peer checks.
+type notificationFixtureConn struct {
+	net.Conn
+	peer *net.TCPAddr
+}
+
+func (c notificationFixtureConn) RemoteAddr() net.Addr { return c.peer }
+
+func TestNotificationDestinationValidation(t *testing.T) {
+	valid := notificationDestination{"gotify", "https://EXAMPLE.COM:443/gotify/message", "synthetic-key"}
+	got, e := normalizeNotificationDestination(valid)
+	if e != nil || got.Endpoint != "https://example.com/gotify/message" {
+		t.Fatal(got, e)
+	}
+	valid.Endpoint = "https://example.com:8443/message"
+	if got, e = normalizeNotificationDestination(valid); e != nil || got.Endpoint != valid.Endpoint {
+		t.Fatal(got, e)
+	}
+	for _, u := range []string{"http://example.com/message", "https://example.com/message?token=x", "https://example.com/message?", "https://example.com/message#", "https://user@example.com/message", "https://127.0.0.1/message", "https://example.com/a/../message", "https://example.com/a//message", "https://example.com/%6dessage", "https://example.com/message/", "https://example.com:0443/message", "https://example.com/other", "https://example.com:0/message", "https://example.com/message\n"} {
+		d := valid
+		d.Endpoint = u
+		if _, e := normalizeNotificationDestination(d); e == nil {
+			t.Errorf("accepted %q", u)
+		}
+	}
+	for _, key := range []string{"", "x\ny", "x y", "x\u0085y", strings.Repeat("a", 1025)} {
+		d := valid
+		d.Token = key
+		if _, e := normalizeNotificationDestination(d); e == nil {
+			t.Error("accepted bad key")
+		}
+	}
+	for _, u := range []string{"https://example.com/a/b", "https://example.com/a.b", "https://example.com/" + strings.Repeat("x", 65)} {
+		if _, e := normalizeNotificationDestination(notificationDestination{"ntfy", u, ""}); e == nil {
+			t.Errorf("accepted topic %q", u)
+		}
+	}
+}
+
+func TestNotificationTransportWireAndPolicy(t *testing.T) {
+	var calls atomic.Int32
+	var status atomic.Int32
+	status.Store(200)
+	type captured struct{ path, auth, key, content, title, priority, body string }
+	received := make(chan captured, 16)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		b, e := io.ReadAll(io.LimitReader(r.Body, notificationByteLimit+1))
+		if e != nil {
+			t.Error(e)
+		}
+		if r.Method != "POST" || r.URL.RawQuery != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Referer") != "" {
+			t.Error("unexpected request")
+		}
+		received <- captured{r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("X-Gotify-Key"), r.Header.Get("Content-Type"), r.Header.Get("Title"), r.Header.Get("Priority"), string(b)}
+		code := int(status.Load())
+		if code == 302 {
+			w.Header().Set("Location", "https://elsewhere.example/collect")
+		}
+		if code == 429 {
+			w.Header().Set("Retry-After", "99999")
+		}
+		if code == 201 {
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, strings.Repeat("x", notificationByteLimit+1))
+			return
+		}
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, "synthetic receiver response")
+	}))
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	var host string
+	for _, name := range srv.Certificate().DNSNames {
+		if validDNSHost(name) && !strings.Contains(name, "*") {
+			host = name
+			break
+		}
+	}
+	if host == "" {
+		t.Fatal("fixture certificate lacks DNS name")
+	}
+	ip := netip.MustParseAddr("1.1.1.1")
+	resolve := func(_ context.Context, _, name string) ([]netip.Addr, error) {
+		if name != host+"." {
+			t.Error("not absolute DNS lookup")
+		}
+		return []netip.Addr{ip}, nil
+	}
+	var dials atomic.Int32
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		dials.Add(1)
+		a, e := net.ResolveTCPAddr("tcp", address)
+		if e != nil {
+			return nil, e
+		}
+		if a.AddrPort().Addr().Unmap() != ip || a.Port != 443 {
+			t.Error("unexpected pinned address")
+		}
+		conn, e := (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+		if e != nil {
+			return nil, e
+		}
+		return notificationFixtureConn{conn, a}, nil
+	}
+	event := notificationEvent{ID: strings.Repeat("a", 32), Category: "identity", Transition: "opening", Severity: "critical", Count: 4, OccurredAt: time.Now(), Consequence: "private raw exception", Action: "private locator", PodcastTitle: "Synthetic\n\u202e title"}
+	var admits atomic.Int32
+	admit := func(context.Context, notificationDestination) (trustedNetworkPolicy, error) {
+		admits.Add(1)
+		return trustedNetworkPolicy{}, nil
+	}
+	send := func(d notificationDestination) notificationResult {
+		return deliverNotificationWith(context.Background(), d, event, admit, resolve, dial, pool)
+	}
+	var dest notificationDestination
+	for _, provider := range []string{"gotify", "ntfy", "webhook"} {
+		p := "/topic"
+		if provider == "gotify" {
+			p = "/message"
+		}
+		dest = notificationDestination{provider, "https://" + host + p, "synthetic-key"}
+		if got := send(dest); got.Status != "accepted" {
+			t.Fatalf("%s: %v", provider, got)
+		}
+		r := <-received
+		if r.path != p || !strings.Contains(r.body, event.ID) || strings.Contains(r.body, "private raw") || strings.Contains(r.body, "private locator") || strings.Contains(r.body, "synthetic-key") || strings.Contains(r.body, "\\u202e") {
+			t.Fatal("unexpected disclosure or event identity")
+		}
+		switch provider {
+		case "gotify":
+			var v struct {
+				Title, Message string
+				Priority       int
+			}
+			if json.Unmarshal([]byte(r.body), &v) != nil || v.Priority != 8 || r.key != dest.Token || r.auth != "" || r.content != "application/json" {
+				t.Fatal("gotify protocol")
+			}
+		case "ntfy":
+			if r.auth != "Bearer "+dest.Token || r.key != "" || r.priority != "5" || r.title != "PodCairn: identity" || r.content != "text/plain; charset=utf-8" {
+				t.Fatal("ntfy protocol")
+			}
+		case "webhook":
+			var v notificationEvent
+			if json.Unmarshal([]byte(r.body), &v) != nil || v.Version != 1 || v.ID != event.ID || v.Count != 4 || v.PodcastTitle != "Synthetic title" || r.auth != "Bearer "+dest.Token {
+				t.Fatal("webhook protocol")
+			}
+		}
+	}
+	for _, tc := range []struct {
+		code int
+		want string
+	}{{302, "redirect-rejected"}, {401, "authentication-rejected"}, {429, "rate-limited"}, {503, "receiver-failed"}, {201, "response-incomplete"}, {400, "request-rejected"}} {
+		status.Store(int32(tc.code))
+		got := send(dest)
+		<-received
+		if got.Status != tc.want || tc.code == 429 && got.RetryAfter != time.Hour {
+			t.Fatal(tc, got)
+		}
+	}
+	before := calls.Load()
+	beforeDials := dials.Load()
+	mixed := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{ip, netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	if got := deliverNotificationWith(context.Background(), dest, event, admit, mixed, dial, pool); got.Status != "destination-denied" || dials.Load() != beforeDials {
+		t.Fatal("mixed DNS accepted", got)
+	}
+	for _, revokeAt := range []int32{2, 3} {
+		var n atomic.Int32
+		revoke := func(context.Context, notificationDestination) (trustedNetworkPolicy, error) {
+			if n.Add(1) >= revokeAt {
+				return trustedNetworkPolicy{}, errOutboundPolicy
+			}
+			return trustedNetworkPolicy{}, nil
+		}
+		if got := deliverNotificationWith(context.Background(), dest, event, revoke, resolve, dial, pool); got.Status != "destination-denied" {
+			t.Fatal("revoked destination", got)
+		}
+	}
+	if got := deliverNotificationWith(context.Background(), dest, event, admit, resolve, dial, x509.NewCertPool()); got.Status != "tls-rejected" {
+		t.Fatal("bad TLS", got)
+	}
+	event.Category = "untrusted\nheader"
+	if got := send(dest); got.Status != "invalid-event" || calls.Load() != before {
+		t.Fatal("invalid event or extra request", got, calls.Load(), before)
+	}
+	if admits.Load() < 3 {
+		t.Fatal("no admission recheck")
+	}
+}
