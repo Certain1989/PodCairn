@@ -2,8 +2,11 @@
 """Check repository-local Markdown links/anchors and HTML href/src, offline.
 
 Uses the tracked file inventory, not generated/untracked content. Supports the
-repository's inline links, reference definitions, ATX headings, explicit HTML
-anchors and fenced code blocks. Not a general Markdown renderer or URL checker.
+repository's inline links, reference definitions (including ordinary quote/list
+containers), ATX headings and explicit HTML anchors. Ignores top-level fenced
+examples, single-line code spans, closed HTML comments and escaped brackets.
+Use fenced blocks for multiline examples. Not a general Markdown renderer or
+external URL checker.
 """
 from collections import Counter
 from html import unescape
@@ -15,10 +18,13 @@ import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 
-LINK = re.compile(r"\]\(\s*(?:<([^>\n]+)>|([^\s)]+))")
-DEFINITION = re.compile(r"^\s{0,3}\[[^\]\n]+\]:\s*(?:<([^>\n]+)>|([^\s]+))", re.M)
+LINK = re.compile(r"\(\s*(?:<([^>\n]+)>|([^\s)]+))")
+BRACKET = re.compile(r"\[|\]|\n[ \t]*\n")
+DEFINITION = re.compile(r"^[ \t]*\[[^\]\n]+\]:\s*(?:<([^>\n]+)>|([^\s]+))", re.M)
+CONTAINER = re.compile(r"^[ \t]*(?:>[ \t]?|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)")
+LITERAL = re.compile(r"^ {0,3}(?:(?P<ticks>`{3,})(?!`)[^`\n]*|(?P<tildes>~{3,})(?!~)[^\n]*)$"
+                     r"|<!--|`+|\\[\\`\[\]]", re.M)
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", re.M)
-FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
 
 
 class Markup(HTMLParser):
@@ -35,19 +41,63 @@ class Markup(HTMLParser):
                 self.anchors.add(value)
 
 
-def prose(text):
-    marker = None
-    lines = []
-    for line in text.splitlines():
-        match = FENCE.match(line)
-        if marker:
-            if match and match[1][0] == marker[0] and len(match[1]) >= len(marker) and not match[2].strip():
-                marker = None
-        elif match:
-            marker = match[1]
+def without_containers(line):
+    """Expose ordinary quote/list reference definitions and continuation lines."""
+    while match := CONTAINER.match(line):
+        line = line[match.end():]
+    return line
+
+
+def literal_views(body):
+    """Mask literal examples for links; retain code text in heading slugs."""
+    links = list(body)
+    headings = list(body)
+    offset = 0
+    while match := LITERAL.search(body, offset):
+        start, end = match.span()
+        token = match[0]
+        fence = match["ticks"] or match["tildes"]
+        if fence:
+            closing = re.compile(r"^ {0,3}" + fence[0] + r"{" + str(len(fence)) + r",}[ \t]*$", re.M)
+            close = closing.search(body, end)
+            end = close.end() if close else len(body)
+        elif token == "<!--":
+            close = body.find("-->", end)
+            if close == -1:
+                offset = end
+                continue
+            end = close + 3
+        elif token.startswith("`"):
+            # Never hide a later paragraph because a code delimiter is unmatched.
+            line_end = body.find("\n", end)
+            if line_end == -1:
+                line_end = len(body)
+            closing = re.search(r"(?<!`)" + token + r"(?!`)", body[end:line_end])
+            if closing is None:
+                offset = end
+                continue
+            end += closing.end()
+        masked = ["\n" if char == "\n" else " " for char in body[start:end]]
+        links[start:end] = masked
+        if fence or token == "<!--":
+            headings[start:end] = masked
+        offset = end
+    return "".join(links), "".join(headings)
+
+
+def inline_links(body):
+    """Require an opening bracket, including nested or multiline labels."""
+    depth = 0
+    for match in BRACKET.finditer(body):
+        if match[0] == "[":
+            depth += 1
+        elif match[0] == "]":
+            if depth:
+                depth -= 1
+                if target := LINK.match(body, match.end()):
+                    yield target[1] or target[2]
         else:
-            lines.append(line)
-    return "\n".join(lines)
+            depth = 0
 
 
 def slug(text):
@@ -57,13 +107,15 @@ def slug(text):
 
 
 def references(text):
-    body = prose(text)
+    body, headings = literal_views(text)
     markup = Markup()
     markup.feed(body)
-    links = markup.links + [m[0] or m[1] for pattern in (LINK, DEFINITION) for m in pattern.findall(body)]
+    definitions = "\n".join(without_containers(line) for line in body.splitlines())
+    links = markup.links + list(inline_links(body))
+    links += [m[0] or m[1] for m in DEFINITION.findall(definitions)]
     anchors = set(markup.anchors)
     counts = Counter()
-    for heading in HEADING.findall(body):
+    for heading in HEADING.findall(headings):
         base = slug(heading)
         n = counts[base]
         candidate = base if n == 0 else f"{base}-{n}"

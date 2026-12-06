@@ -449,6 +449,13 @@ policy, archive paths or consumer RSS/OPML. Do not put credentials in labels.
 
 ## Detailed reference and previous section links
 
+<a id="features"></a>
+- [Features and capabilities](../README.md#what-it-does)
+<a id="license"></a>
+- [Development, maintenance and licensing](../README.md#development-maintenance-and-licensing)
+<a id="private-visual-verification-for-maintainers"></a>
+- [Private visual verification for maintainers](../DEVELOPMENT.md#private-visual-verification)
+
 <a id="running-the-archive-writer"></a>
 - [Running the archive writer](guides/installation.md#running-the-archive-writer)
 <a id="deployment-configuration"></a>

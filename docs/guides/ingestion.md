@@ -159,7 +159,8 @@ reconstructed, including when a refresh saves observations but fails to save
 metadata. Existing paths and bytes remain unchanged.
 Uncertain names and interrupted publications are held rather than adopted or
 redownloaded; no archive deletion. A pending publication commits its stable claim and exact prepared inode and digest before linking. A durable cleanup intent survives interruption. Do not remove the marker or reservation to force a retry;
-retain the affected archive for investigation. Portable-name aliases are held. New media is restricted to the structurally qualified profiles below.
+retain the affected archive for investigation. Portable-name aliases are held. New media is restricted to the
+[structurally qualified profiles](storage.md#media-qualification).
 Ordinary publication additionally requires successful confined audio decoding.
 Neither structural inspection nor decoding establishes provenance. Every acquired episode has a
 final digest baseline; known metadata risks remain held rather than silently

@@ -87,7 +87,11 @@ do not move required legal material into these namespaces. A future functional
 consumer of these paths requires revisiting this classification. Renames are
 checked as deletion and addition, including both endpoints. Lightweight acceptance
 requires exact classification, diff hygiene, offline local documentation link and
-anchor checks, and the stable aggregate check. External URLs are not fetched.
+anchor checks, and the stable aggregate check. The checker supports ordinary
+inline links, reference definitions (including quote and list containers),
+ATX headings and HTML links/anchors. Use top-level fenced blocks for multiline
+code examples and single-line code spans for inline examples; the checker is
+not a complete Markdown renderer. External URLs are not fetched.
 Admit only individual verified synthetic screenshots without credentials, private
 paths or other sensitive material.
 

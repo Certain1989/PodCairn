@@ -83,8 +83,10 @@ fixtures, confined decoder/native source evidence, and exact image qualification
 The deep archive-scale job runs on integrated main and applicable full dispatches,
 not ordinary PRs. Local checks and a compile-only browser check do not replace
 these gates. Validate uses a conservative exact-tree documentation-only route
-for allowlisted regular-file modifications; all other changes use the existing
-application checks. Documentation acceptance does not qualify an application
+for narrowly allowlisted documentation changes, including structural guide and
+screenshot edits; see [the qualification policy](docs/maintenance.md#candidate-admission)
+for the precise path/type boundary. All other changes use the existing application
+checks. Documentation acceptance does not qualify an application
 revision for release. Old-head evidence does not establish exact new-head
 qualification.
 Container smoke tests run locally

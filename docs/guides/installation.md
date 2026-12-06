@@ -47,8 +47,9 @@ initialization, not mutable management settings. Omitted profile/group
 settings on restart use that binding; explicit conflicting settings fail.
 The writer never recursively chmods/chowns existing archive files. Ordinary
 restore requires the bound owner and profile; explicit remapping during restore
-into separate empty roots is described below. Changing owner/profile in place
-is not supported.
+into separate empty roots is described in
+[restore remapping](backup-and-restore.md#restore-to-a-different-service-identity-or-permission-profile).
+Changing owner/profile in place is not supported.
 
 ### Deployment configuration
 

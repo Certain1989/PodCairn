@@ -122,6 +122,43 @@ class QualificationMode(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.workflow_mode("push", next_head, deleted)
 
+    def test_workflow_container_references_after_removal_or_rename(self):
+        for prefix, event, rename in (("> ", "pull_request", False), ("- ", "push", True)):
+            with self.subTest(prefix=prefix, event=event):
+                self.git("reset", "--hard", self.base)
+                old = Path("docs/guides/storage.md")
+                new = Path("docs/guides/media.md")
+                self.write(str(old), "# Storage\n")
+                base = self.commit()
+                self.write("README.md", f"[Guide][ref]\n\n{prefix}[ref]: {old}\n")
+                referenced = self.commit()
+                self.assertEqual(self.workflow_mode(event, base, referenced), "mode=documentation")
+                if rename:
+                    old.rename(new)
+                else:
+                    old.unlink()
+                broken = self.commit()
+                self.assertEqual(classify(event, referenced, broken), "documentation")
+                with self.assertRaises(subprocess.CalledProcessError) as failure:
+                    self.workflow_mode(event, referenced, broken)
+                self.assertIn(str(old).encode(), failure.exception.stderr)
+                self.assertIn(b"missing or non-regular local target", failure.exception.stderr)
+                self.write("README.md", f"[Guide][ref]\n\n{prefix}[ref]: {new}\n" if rename
+                           else "Guide removed.\n")
+                fixed = self.commit()
+                self.assertEqual(self.workflow_mode(event, referenced, fixed), "mode=documentation")
+
+    def test_workflow_literal_examples(self):
+        self.write("README.md", "Use `[example](missing.md)` to illustrate Markdown.\n"
+                   "<!-- [example](missing.md) -->\n"
+                   r"\[example](missing.md)" "\n")
+        head = self.commit()
+        self.assertEqual(self.workflow_mode("pull_request", self.base, head), "mode=documentation")
+        self.write("README.md", "Use `[example](missing.md)` and [actual link](missing.md).\n")
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.workflow_mode("pull_request", self.base, self.commit())
+        self.assertIn(b"missing or non-regular local target", failure.exception.stderr)
+
     def test_nonregular_structural_changes(self):
         self.write("docs/guides/guide.md", "# Guide\n")
         base = self.commit()
