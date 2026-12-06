@@ -94,8 +94,11 @@ actual browser tests on synthetic state, real ext4/XFS, independent format
 fixtures, confined decoder/native source evidence, and exact image qualification.
 The deep archive-scale job runs on integrated main and applicable full dispatches,
 not ordinary PRs. Local checks and a compile-only browser check do not replace
-these gates. Documentation-only PR changes also use the existing Validate
-workflow; old-head evidence does not establish exact new-head qualification.
+these gates. Validate uses a conservative exact-tree documentation-only route
+for allowlisted regular-file modifications; all other changes use the existing
+application checks. Documentation acceptance does not qualify an application
+revision for release. Old-head evidence does not establish exact new-head
+qualification.
 Container smoke tests run locally
 on the matching runner architecture with a read-only root filesystem and two
 temporary synthetic bind mounts, without network access outside the

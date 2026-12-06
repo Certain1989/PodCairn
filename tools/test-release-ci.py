@@ -105,7 +105,7 @@ class Admission(unittest.TestCase):
         self.assertIn('tools/race-shard.py --build-bundle', workflow)
         self.assertIn('tools/race-shard.py "$SHARD" --bundle', workflow)
         self.assertIn("race-compile", p.JOBS)
-        self.assertIn("needs: [source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]", workflow)
+        self.assertIn("needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]", workflow)
         self.assertEqual(p.RACE_JOBS, {f"race ({i})" for i in indices})
         tests = sorted([("synthetic/package", name) for name in race.COST] +
                        [("synthetic/package", f"TestNew{i}") for i in range(100)])
@@ -117,7 +117,7 @@ class Admission(unittest.TestCase):
         self.assertEqual(len({i for i, shard in enumerate(shards)
                               for t in heavy if t in shard}), len(heavy))
         jobs = jobs_fixture()
-        for name in p.RACE_JOBS | {"source-check", "source-security", "race-compile", "deep", "filesystem (ext4)", "filesystem (xfs)"}:
+        for name in p.RACE_JOBS | {"classify", "source-check", "source-security", "race-compile", "deep", "filesystem (ext4)", "filesystem (xfs)"}:
             entries = [job for job in jobs if job["name"] != name]
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
@@ -131,8 +131,9 @@ class Admission(unittest.TestCase):
         functional = workflow.split("  source-check:\n", 1)[1].split("  source-security:\n", 1)[0]
         security = workflow.split("  source-security:\n", 1)[1].split("  race-compile:\n", 1)[0]
         self.assertIn("source-security", p.JOBS)
-        self.assertNotIn("    needs:", security)
-        self.assertNotIn("\n    if:", security)
+        self.assertIn("    needs: classify", security)
+        self.assertIn("    if: needs.classify.outputs.mode == 'full'", security)
+        self.assertNotIn("needs: source-check", security)
         self.assertNotIn("install-media-packages", security)
         self.assertNotIn("check-go-scanner.py", functional)
         self.assertIn("tools/check-go-scanner.py", security)
@@ -147,11 +148,13 @@ class Admission(unittest.TestCase):
         keys = ("SOURCE_RESULT", "SOURCE_SECURITY_RESULT", "RACE_COMPILE_RESULT", "RACE_RESULT",
                 "FILESYSTEM_RESULT", "CANDIDATE_RESULT", "SMOKE_RESULT", "NATIVE_RESULT", "DEEP_RESULT")
         complete = dict.fromkeys(keys, "success")
+        documentation = dict.fromkeys(keys, "skipped")
         for kind, values in (("pull_request", dict(complete, DEEP_RESULT="skipped")),
                              ("push", complete),
                              ("schedule", dict(complete, SOURCE_RESULT="skipped", RACE_COMPILE_RESULT="skipped",
                                                RACE_RESULT="skipped", FILESYSTEM_RESULT="skipped", DEEP_RESULT="skipped"))):
             env = dict(os.environ, **values, GITHUB_EVENT_NAME=kind,
+                       CLASSIFY_RESULT="success", QUALIFICATION_MODE="full",
                        SECURITY_ONLY="true" if kind == "schedule" else "false")
             def run(**changes):
                 return subprocess.run(["bash", "-e", "-c", script], env=dict(env, **changes),
@@ -161,6 +164,29 @@ class Admission(unittest.TestCase):
                 for invalid in ("failure", "cancelled", "skipped" if value == "success" else "success", ""):
                     with self.subTest(mode=kind, key=key, invalid=invalid):
                         self.assertNotEqual(run(**{key: invalid}), 0)
+            for invalid in ("failure", "cancelled", "skipped", ""):
+                self.assertNotEqual(run(CLASSIFY_RESULT=invalid), 0)
+            self.assertNotEqual(run(QUALIFICATION_MODE=""), 0)
+            self.assertNotEqual(run(QUALIFICATION_MODE="documentation"), 0)
+        for event in ("push", "pull_request"):
+            env = dict(os.environ, **documentation, GITHUB_EVENT_NAME=event,
+                       CLASSIFY_RESULT="success", QUALIFICATION_MODE="documentation", SECURITY_ONLY="false")
+            self.assertEqual(run(), 0)
+            for key in keys:
+                for invalid in ("failure", "cancelled", "success", ""):
+                    self.assertNotEqual(run(**{key: invalid}), 0)
+            for invalid in ("failure", "cancelled", "skipped", ""):
+                self.assertNotEqual(run(CLASSIFY_RESULT=invalid), 0)
+            for invalid in ("schedule", "workflow_dispatch", ""):
+                self.assertNotEqual(run(GITHUB_EVENT_NAME=invalid), 0)
+            self.assertNotEqual(run(SECURITY_ONLY="true"), 0)
+            self.assertNotEqual(run(QUALIFICATION_MODE="full"), 0)
+        # A successful aggregate with deliberately skipped application jobs
+        # must still be refused by the release verifier.
+        jobs = [dict(job, conclusion="skipped") if job["name"] not in ("classify", "check")
+                else job for job in jobs_fixture()]
+        with self.assertRaises(p.PreflightError):
+            p.validate_jobs({"jobs": jobs, "total_count": len(jobs)}, REV, "123", "1")
 
     def test_media_package_provisioning(self):
         # Exercise the actual shell helper without network access or privileges.

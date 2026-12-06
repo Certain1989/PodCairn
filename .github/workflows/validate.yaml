@@ -29,6 +29,36 @@ env:
   GOFLAGS: -mod=readonly
 
 jobs:
+  classify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Determine exact revision qualification
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD"
+          mode=$(python3 -B tools/qualification-mode.py "$EVENT" "$BASE" "$HEAD")
+          case "$mode" in
+            documentation)
+              git -c core.whitespace=-blank-at-eol diff --check --no-ext-diff --no-textconv --no-renames "$BASE" "$HEAD" -- >/dev/null
+              echo 'Documentation-only change; not application or release qualification'
+              ;;
+            full) echo 'Existing event-specific application qualification required' ;;
+            *) exit 1 ;;
+          esac
+          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
+
   source-check:
     needs: qualification
     if: github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1'
@@ -147,6 +177,8 @@ jobs:
           exit "$failed"
   # A slow test-only package mirror must not prevent source security evidence.
   source-security:
+    needs: classify
+    if: needs.classify.outputs.mode == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -222,7 +254,8 @@ jobs:
 
   # Same-run/attempt only; no persistent executable cache or privileged consumer.
   race-compile:
-    if: github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1'
+    needs: classify
+    if: needs.classify.outputs.mode == 'full' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1')
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
@@ -261,6 +294,7 @@ jobs:
 
   race:
     needs: [race-compile, qualification]
+    if: needs.race-compile.result == 'success' && needs.qualification.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     strategy:
@@ -394,13 +428,15 @@ jobs:
 
   # Stable admission name; every required family must succeed.
   check:
-    needs: [source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]
+    needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require every qualification family
+      - name: Require the exact applicable qualification families
         env:
+          CLASSIFY_RESULT: ${{ needs.classify.result }}
+          QUALIFICATION_MODE: ${{ needs.classify.outputs.mode }}
           SOURCE_RESULT: ${{ needs.source-check.result }}
           SOURCE_SECURITY_RESULT: ${{ needs.source-security.result }}
           RACE_COMPILE_RESULT: ${{ needs.race-compile.result }}
@@ -412,6 +448,15 @@ jobs:
           DEEP_RESULT: ${{ needs.deep.result }}
           SECURITY_ONLY: ${{ github.event_name == 'schedule' && github.event.schedule == '17 5 * * 1' }}
         run: |
+          test "$CLASSIFY_RESULT" = success
+          if [[ "$QUALIFICATION_MODE" == documentation ]]; then
+            test "$SECURITY_ONLY" = false
+            [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == pull_request ]]
+            test "$SOURCE_RESULT/$SOURCE_SECURITY_RESULT/$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$NATIVE_RESULT/$DEEP_RESULT" = skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped
+            echo 'Documentation-only acceptance; not full application or release qualification'
+            exit 0
+          fi
+          test "$QUALIFICATION_MODE" = full
           test "$SOURCE_SECURITY_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$NATIVE_RESULT" = success/success/success/success
           if [[ "$SECURITY_ONLY" == true ]]; then
             test "$SOURCE_RESULT/$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT/$DEEP_RESULT" = skipped/skipped/skipped/skipped/skipped
@@ -526,6 +571,7 @@ jobs:
           python3 -B tools/test-build-context.py
           python3 -B tools/test-publish-oci.py
           python3 -B tools/test-release-ci.py
+          python3 -B tools/test-qualification-mode.py
           python3 -B tools/test-race-shard.py
           python3 -B tools/test-maintenance.py
           python3 -B tools/test-go-vulndb.py
@@ -951,12 +997,12 @@ jobs:
           if-no-files-found: error
 
   qualification:
-    needs: source-security
+    needs: [classify, source-security]
     permissions:
       contents: read
       actions: read
     # Keep native runtime diagnostics independent of a failed source feed.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' }}
     strategy:
       fail-fast: false
       matrix:
