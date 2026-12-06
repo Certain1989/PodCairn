@@ -558,6 +558,35 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 	g := gateway(t, r)
 	basic, grant := enable(t, g)
 	verify(t, g, basic, grant, true)
+	// Publisher disagreement about the archived second survey cannot revoke
+	// independent local qualification or authorize repair from the publisher.
+	corrected := bytes.Replace(source, []byte("Tue, 10 Nov 2026 10:00:00 +0100"), []byte("Wed, 11 Nov 2026 10:00:00 +0100"), 1)
+	if bytes.Equal(corrected, source) {
+		t.Fatal("date correction fixture not exercised")
+	}
+	feed = corrected
+	catMust(t, refreshCatalogue(ctx, r, client, podcast, nil))
+	second := idByGUID["publisher-survey-2"]
+	if _, _, e = loadUpstreamRepairJob(ctx, r.catalogue, podcast, second); !errors.Is(e, errRepairHeld) {
+		t.Fatal("disputed publisher authorized repair", e)
+	}
+	if _, e = nextCatalogueJob(ctx, r.catalogue, podcast); !errors.Is(e, sql.ErrNoRows) {
+		t.Fatal("disputed archive authorized acquisition", e)
+	}
+	verify(t, g, basic, grant, true)
+	status, n, e := verifyCatalogueEpisode(ctx, r, podcast, second, verificationPassBytes)
+	catMust(t, e)
+	if status != "verified" || n != int64(len(audio["Second survey"])) {
+		t.Fatalf("historical verification: %s (%d bytes)", status, n)
+	}
+	// Resolve the disagreement without resetting independent file evidence.
+	feed = source
+	catMust(t, refreshCatalogue(ctx, r, client, podcast, nil))
+	verify(t, g, basic, grant, false)
+	// Reintroduce the contradiction and carry it through grant changes,
+	// withdrawal, process restart, and physical and logical restoration.
+	feed = corrected
+	catMust(t, refreshCatalogue(ctx, r, client, podcast, nil))
 	// Every emitted resource denies an unrelated scope or missing credential,
 	// then the old capabilities must stop working after rotation/revocation.
 	deny := func(path string, cred rssTestCredential) {
@@ -589,7 +618,9 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 	if start < 0 || end <= start || !bytes.Contains(source[start:end], []byte("publisher-survey-1")) {
 		t.Fatal("unexpected independent withdrawal fixture")
 	}
-	feed = append(bytes.Clone(source[:start]), source[end:]...)
+	start = bytes.LastIndex(corrected, []byte("<item>"))
+	end = bytes.LastIndex(corrected, []byte("</item>")) + len("</item>")
+	feed = append(bytes.Clone(corrected[:start]), corrected[end:]...)
 	catMust(t, refreshCatalogue(ctx, r, client, podcast, nil))
 	assertOriginals(t, r)
 	verify(t, g, basic, grant, false)

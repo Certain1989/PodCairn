@@ -31,23 +31,16 @@ func clearMatchedObservationState(ctx context.Context, tx *sql.Tx, podcast strin
 		_, e := tx.ExecContext(ctx, `UPDATE episodes SET availability='present' WHERE episode_id=?`, m.id)
 		return e
 	}
-	deleted, e := tx.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id=? AND ((kind='conflict' AND reason IN ('identity-conflict','identity-uncertain')) OR (kind='unresolved' AND reason='retained-historic-locator')) AND (identity_guid IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=observations.episode_id AND e.guid=observations.identity_guid))`, podcast, m.id)
-	if e != nil {
-		return e
-	}
-	n, e := deleted.RowsAffected()
-	if e != nil {
+	if _, e := tx.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id=? AND ((kind='conflict' AND reason IN ('identity-conflict','identity-uncertain')) OR (kind='unresolved' AND reason='retained-historic-locator')) AND (identity_guid IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=observations.episode_id AND e.guid=observations.identity_guid))`, podcast, m.id); e != nil {
 		return e
 	}
 	if m.errorCode != "identity-conflict" && m.errorCode != "identity-uncertain" {
-		if n > 0 && m.phase == "archived" {
-			_, e = tx.ExecContext(ctx, `UPDATE episodes SET verification_status='unknown' WHERE episode_id=?`, m.id)
-			return e
-		}
 		return nil
 	}
 	if m.phase == "archived" {
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',error_code=NULL,verification_status='unknown' WHERE episode_id=? AND phase='archived' AND error_code=?`, m.id, m.errorCode))
+		// Clearing publisher disagreement does not change local file evidence.
+		// In particular, do not erase an independently observed mismatch.
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',error_code=NULL WHERE episode_id=? AND phase='archived' AND error_code=?`, m.id, m.errorCode))
 	}
 	phase := "pending"
 	if skip {
