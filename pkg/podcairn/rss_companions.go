@@ -40,8 +40,11 @@ func companionIntegritySQL(alias string) string {
 // Resolve a role's latest explicit association, including absence. Join only
 // its retained original with positive evidence in that source generation.
 // This query fragment takes a bound podcast and normalized episode expression.
+const artworkCurrentVersionSQL = `EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=a.asset_id AND v.source_generation=r.source_generation)`
+const artworkPresentationGenerationSQL = `CASE WHEN a.asset_id=r.fallback_asset_id AND NOT ` + artworkCurrentVersionSQL + ` THEN r.fallback_generation ELSE r.last_generation END`
+
 func currentArtworkJoin(podcast, episode string) string {
-	return ` JOIN artwork_roles r ON r.rowid=(SELECT x.rowid FROM artwork_roles x WHERE x.podcast_id=` + podcast + ` AND x.episode_key=` + episode + ` AND x.role=k.role ORDER BY x.last_generation DESC LIMIT 1) LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id LEFT JOIN companion_assets a ON a.asset_id=d.current_id AND a.podcast_id=r.podcast_id AND a.kind='artwork' AND coalesce(a.episode_id,'')=r.episode_key AND a.state='retained' AND ` + companionIntegritySQL("a") + ` AND EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=a.asset_id AND v.source_generation=r.source_generation)`
+	return ` JOIN artwork_roles r ON r.rowid=(SELECT x.rowid FROM artwork_roles x WHERE x.podcast_id=` + podcast + ` AND x.episode_key=` + episode + ` AND x.role=k.role ORDER BY x.last_generation DESC LIMIT 1) LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id LEFT JOIN companion_assets a ON a.asset_id=coalesce((SELECT ca.asset_id FROM companion_assets ca WHERE ca.asset_id=d.current_id AND ca.state='retained' AND ` + companionIntegritySQL("ca") + ` AND EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=ca.asset_id AND v.source_generation=r.source_generation)),r.fallback_asset_id) AND a.podcast_id=r.podcast_id AND a.kind='artwork' AND coalesce(a.episode_id,'')=r.episode_key AND a.state='retained' AND ` + companionIntegritySQL("a")
 }
 
 // One bounded catalogue pass, not one query per episode of an entire history.
@@ -584,7 +587,7 @@ func (d *rssDelivery) showArtwork(ctx context.Context, podcast, base string, met
 	var refs []roleRef
 	c := d.roots.catalogue
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT k.role,r.last_generation,coalesce(a.asset_id,''),coalesce(a.sha256,''),`+companionFileFlag("a")+` FROM (SELECT 'rss' AS role UNION ALL SELECT 'itunes' UNION ALL SELECT 'media') k`+currentArtworkJoin("?", "''"), podcast)
+		rows, e := q.QueryContext(ctx, `SELECT k.role,`+artworkPresentationGenerationSQL+`,coalesce(a.asset_id,''),coalesce(a.sha256,''),`+companionFileFlag("a")+` FROM (SELECT 'rss' AS role UNION ALL SELECT 'itunes' UNION ALL SELECT 'media') k`+currentArtworkJoin("?", "''"), podcast)
 		if e != nil {
 			return e
 		}

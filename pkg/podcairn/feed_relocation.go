@@ -50,6 +50,9 @@ func feedRelocationHint(feed *RSSFeed, requested, effective string) relocationHi
 		return relocationHint{status: "mixed"}
 	}
 	if r.redirectTemporary {
+		if h.status == "publisher" {
+			return relocationHint{"temporary-publisher", h.target}
+		}
 		if h.status != "" {
 			return h
 		}
@@ -90,6 +93,8 @@ func relocationMessage(status string) string {
 		return "The last accepted feed followed a permanent redirect."
 	case "temporary":
 		return "The last accepted feed followed a temporary redirect; no source adoption is proposed."
+	case "temporary-publisher":
+		return "A temporary redirect was followed; the publisher separately declares a prospective feed locator."
 	case "mixed":
 		return "The last accepted feed followed a mixed redirect chain; its destination is not proposed for adoption."
 	case "publisher":

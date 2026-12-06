@@ -130,9 +130,11 @@ func standaloneCompanionID(ctx context.Context, q catalogueQuery, key string) (s
 }
 
 type companionBatch struct {
-	locators     map[string]bool
-	hint         string
-	corroborated bool
+	locators           map[string]bool
+	hint               string
+	corroborated       bool
+	preserveHistorical bool
+	artworkHistorical  map[string]bool
 }
 
 func newCompanionBatch() *companionBatch {
@@ -190,7 +192,7 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 	key := companionRecognitionKey(podcast, episode, d.Kind, locator, d.MIME, d.Language, parent)
 	if state == "pending" {
 		batch.locators[locator] = true
-		return recordExternalDeclaration(ctx, tx, key, companionAsset{podcast: podcast, episode: episode, kind: d.Kind, locator: locator, mime: d.MIME, language: d.Language, parent: parent, source: source, generation: generation}, batch.hint)
+		return recordExternalDeclaration(ctx, tx, key, companionAsset{podcast: podcast, episode: episode, kind: d.Kind, locator: locator, mime: d.MIME, language: d.Language, parent: parent, source: source, generation: generation}, batch.hint, batch.preserveHistorical && (d.Kind != "artwork" || batch.artworkHistorical[locator]))
 	}
 	// Bound each accepted feed/document, not the lifetime of the archive.
 	// Historical identities remain owned even when the RSS working set is full.
@@ -226,6 +228,14 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 		return e
 	}
 	batch.hint = catalogueDigest(raw)
+	batch.artworkHistorical = map[string]bool{}
+	if batch.preserveHistorical {
+		for _, v := range []struct{ role, url string }{{"itunes", item.ITunesImage.Href}, {"media", item.MediaImage}} {
+			if e := rememberMigrationArtwork(ctx, tx, batch, podcast, episode, base, v.role, v.url); e != nil {
+				return e
+			}
+		}
+	}
 
 	var ds []companionDeclaration
 	if item.CompanionOverflow {
@@ -317,7 +327,7 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 	}
 
 	for _, v := range []struct{ role, url string }{{"itunes", item.ITunesImage.Href}, {"media", item.MediaImage}} {
-		if e := recordArtworkRole(ctx, tx, podcast, episode, source, generation, base, v.role, v.url); e != nil {
+		if e := recordArtworkRole(ctx, tx, podcast, episode, source, generation, base, v.role, v.url, batch.preserveHistorical); e != nil {
 			return e
 		}
 	}
@@ -345,6 +355,14 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 		return e
 	}
 	batch.hint = catalogueDigest(raw)
+	batch.artworkHistorical = map[string]bool{}
+	if batch.preserveHistorical {
+		for _, v := range []struct{ role, url string }{{"rss", ch.Image.URL}, {"itunes", ch.ITunesImage}, {"media", ch.MediaImage}} {
+			if e := rememberMigrationArtwork(ctx, tx, batch, podcast, "", base, v.role, v.url); e != nil {
+				return e
+			}
+		}
+	}
 
 	for _, v := range []struct{ role, url string }{{"rss", ch.Image.URL}, {"itunes", ch.ITunesImage}, {"media", ch.MediaImage}} {
 		if v.url != "" {
@@ -352,7 +370,7 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 				return e
 			}
 		}
-		if e := recordArtworkRole(ctx, tx, podcast, "", source, generation, base, v.role, v.url); e != nil {
+		if e := recordArtworkRole(ctx, tx, podcast, "", source, generation, base, v.role, v.url, batch.preserveHistorical); e != nil {
 			return e
 		}
 	}
@@ -363,16 +381,48 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 	return recordPublisherNotes(ctx, tx, batch, podcast, "", source, generation, base, ch.Description, ch.ITunesSummary, ch.ContentEncoded, ch.NoteBases)
 }
 
-func recordArtworkRole(ctx context.Context, tx *sql.Tx, podcast, episode string, source, generation int64, base, role, raw string) error {
+// A retained role is selected from its independently qualified historical
+// association, not from a guessed replacement locator. The exact old role
+// generation is retained alongside the fallback asset.
+func priorArtworkRole(ctx context.Context, tx *sql.Tx, podcast, episode, role string) (asset string, generation, source int64, e error) {
+	e = tx.QueryRowContext(ctx, `SELECT coalesce(a.asset_id,''),`+artworkPresentationGenerationSQL+`,r.source_generation FROM (SELECT ?3 AS role) k`+currentArtworkJoin("?1", "?2"), podcast, episode, role).Scan(&asset, &generation, &source)
+	if errors.Is(e, sql.ErrNoRows) {
+		e = nil
+	}
+	return
+}
+func rememberMigrationArtwork(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode, base, role, raw string) error {
+	if loc := companionURL(base, raw); loc != "" {
+		asset, _, _, e := priorArtworkRole(ctx, tx, podcast, episode, role)
+		if e != nil {
+			return e
+		}
+		if asset != "" {
+			batch.artworkHistorical[loc] = true
+		}
+	}
+	return nil
+}
+func recordArtworkRole(ctx context.Context, tx *sql.Tx, podcast, episode string, source, generation int64, base, role, raw string, preserve bool) error {
 	id := ""
+	var fallback string
+	var fallbackGeneration any
 	if loc := companionURL(base, raw); loc != "" {
 		var e error
 		id, e = companionDeclarationID(ctx, tx, companionRecognitionKey(podcast, episode, "artwork", loc, "", "", ""))
 		if e != nil {
 			return e
 		}
+		old, oldGen, oldSource, e := priorArtworkRole(ctx, tx, podcast, episode, role)
+		if e != nil {
+			return e
+		}
+		if old != "" && oldGen < generation && (preserve || oldSource == source) {
+			fallback = old
+			fallbackGeneration = oldGen
+		}
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO artwork_roles(podcast_id,episode_key,role,source_generation,role_key,declaration_id,first_generation,last_generation) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(podcast_id,episode_key,role,source_generation,role_key) DO UPDATE SET last_generation=excluded.last_generation`, podcast, episode, role, source, id, dbText(id), generation, generation)
+	_, e := tx.ExecContext(ctx, `INSERT INTO artwork_roles(podcast_id,episode_key,role,source_generation,role_key,declaration_id,first_generation,last_generation,fallback_asset_id,fallback_generation) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(podcast_id,episode_key,role,source_generation,role_key) DO UPDATE SET last_generation=excluded.last_generation,fallback_asset_id=coalesce(excluded.fallback_asset_id,artwork_roles.fallback_asset_id),fallback_generation=coalesce(excluded.fallback_generation,artwork_roles.fallback_generation)`, podcast, episode, role, source, id, dbText(id), generation, generation, dbText(fallback), fallbackGeneration)
 	return e
 }
 

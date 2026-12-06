@@ -58,6 +58,7 @@ type EpisodeView struct {
 type PodcastDetailView struct {
 	RelocationMessage                                  string
 	RelocationTarget                                   bool
+	CompanionDeferred                                  int
 	CSRF                                               string
 	Meta                                               PodcastMeta
 	TotalEpisodes, DownloadedEpisodes, SkippedEpisodes int

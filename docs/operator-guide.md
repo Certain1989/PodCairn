@@ -3,7 +3,7 @@
 [Quick start](../README.md) · [Release notes](releases/README.md)
 
 **Development documentation.** This guide describes the unreleased canonical
-schema-24 baseline, not the published v1.0.0 release. For v1.0.0 use the
+schema-25 baseline, not the published v1.0.0 release. For v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 The current development version is experimental; earlier archive formats are
 not admitted. Do not initialize over existing data or attempt an implicit
@@ -161,11 +161,25 @@ printf '%s\n' '{"action":"list"}' | podcairn manage
 
 Use a saved headless management configuration and the same two mounts.
 Actions are `list`, `show`, `add`, `refresh`, `verify`, `pause`, `resume`, `date`,
-`filter-add`, `filter-remove`, `rotate`, `new` and `export`. Use `archive`
+`filter-add`, `filter-remove`, `reconcile-preview`, `reconcile-confirm`,
+`reconcile-companions`, `rotate`, `new` and `export`. Use `archive`
 (the opaque ID from list), `locator`, `date` (YYYY-MM-DD or empty), `pattern`
-or opaque `rule` ID (from `show` → `rule_ids`) as applicable. `rotate`, `new`, and `export` require
-`confirm: true`. Supply private locators from protected stdin, not shell
-history or arguments. `podcairn manage import` reads OPML from stdin;
+or opaque `rule` ID (from `show` → `rule_ids`) as applicable. `reconcile-confirm`, `reconcile-companions`, `rotate`, `new`, and `export`
+require `confirm: true`. Supply private locators from protected stdin, not shell
+history or arguments. For source rotation or publisher identity reconciliation,
+first submit `reconcile-preview` with the archive ID and optional prospective
+`locator`. It validates the feed and returns counts, one bounded page of opaque
+choices, a `next` cursor and a `confirmation_token`. Preview subsequent pages
+with `after`. Submit `reconcile-confirm` (or `rotate`) with the same archive and
+locator, `confirmation_token` set to the preview's confirmation token, and `confirm: true`.
+The default `reconciliation_mode` is `apply` (unambiguous proposed mappings only); use
+`distinct` with an opaque choice in `episode`, or `distinct-all` for eligible
+unresolved distinct acquisitions. Recompute the preview after any stale
+confirmation. Paused archives remain paused. No confirmation downloads audio
+merely to prove a mapping. `reconcile-companions` with `confirm: true` releases
+currently deferred companion declarations for ordinary bounded acquisition
+under the exclusive stopped-writer lock. See [ingestion](guides/ingestion.md#publisher-feed-changes-and-source-rotation).
+`podcairn manage import` reads OPML from stdin;
 confirmed export writes credential-bearing OPML to stdout and must be
 redirected to a private destination. A failed new subscription may leave the
 old one paused; inspect its state before resuming it. Private archive RSS

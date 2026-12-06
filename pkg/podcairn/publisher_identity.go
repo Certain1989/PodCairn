@@ -36,14 +36,15 @@ func publisherTarget(ctx context.Context, q catalogueQuery, podcast string, m ma
 		kind, value = "locator", item.Enclosure.URL
 	}
 	var source int64
-	err := q.QueryRowContext(ctx, `SELECT coalesce((SELECT source_generation FROM publisher_identity_links WHERE podcast_id=? AND episode_id=? AND kind=? AND value=?),-1)`, podcast, m.id, kind, value).Scan(&source)
+	var locator string
+	err := q.QueryRowContext(ctx, `SELECT coalesce(l.source_generation,-1),coalesce(l.locator,'') FROM (SELECT 1) LEFT JOIN publisher_identity_links l ON l.podcast_id=? AND l.episode_id=? AND l.kind=? AND l.value=?`, podcast, m.id, kind, value).Scan(&source, &locator)
 	if err != nil {
 		return m, false, err
 	}
 	if source < 0 {
 		return m, false, nil
 	}
-	m.confirmed, m.confirmedSource = true, source
+	m.confirmed, m.confirmedSource, m.confirmedLocator = true, source, locator
 	return m, true, nil
 }
 func hasPublisherLinks(ctx context.Context, q catalogueQuery, podcast, episode string) (bool, error) {

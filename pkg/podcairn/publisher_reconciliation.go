@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"sort"
 	"time"
 )
@@ -92,8 +93,12 @@ func planPublisherReconciliation(ctx context.Context, q catalogueQuery, podcast 
 	overflowMetadata := make(map[string]bool)
 	for _, key := range order {
 		variants := groups[key]
-		if len(matches[key]) > 0 {
-			plan.known++
+		if found := matches[key]; len(found) > 0 {
+			if len(found) == 1 && len(variants) == 1 && claims[found[0].id] == 1 && validNewLocator(variants[0].ep.EnclosureURL) && corroborateCatalogue(found[0], variants[0].ep, p.source) {
+				plan.known++
+			} else {
+				plan.ambiguous++
+			}
 			continue
 		}
 		v := variants[0]
@@ -417,13 +422,16 @@ func publisherReconciliationPlan(ctx context.Context, q catalogueQuery, podcast 
 		return reconciliationPlan{}, "", err
 	}
 	if p.locator != scope.requested {
+		if p.source == math.MaxInt64 || p.generation >= math.MaxInt64-1 {
+			return reconciliationPlan{}, "", errStaleReconciliation
+		}
 		p.source++
 		p.generation++
 		p.locator = scope.requested
 		p.acceptedSource = sql.NullInt64{}
 		p.acceptedGeneration = sql.NullInt64{}
 	}
-	if !p.current(scope) {
+	if p.held != "" || p.filters.Retired || p.source != scope.source || p.generation != scope.generation || p.locator != scope.requested || p.generation == math.MaxInt64 {
 		return reconciliationPlan{}, "", errStaleReconciliation
 	}
 	var latest publicationDate

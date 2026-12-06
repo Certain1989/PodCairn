@@ -70,7 +70,7 @@ func summarizeCataloguePage(ctx context.Context, c *catalogue, id string, detail
 		}
 		protectedReason := `coalesce((SELECT reason FROM protected_originals pr WHERE pr.episode_id=e.episode_id),'')`
 
-		query := `SELECT e.episode_id,e.title,e.published,e.published_subms,e.phase,coalesce(e.final_size,0),e.checked_at,coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket() + integrityFrom
+		query := `SELECT e.episode_id,` + publisherDisplayTitleSQL + `,e.published,e.published_subms,e.phase,coalesce(e.final_size,0),e.checked_at,coalesce(i.phase,''),coalesce(i.held_reason,''),coalesce(e.error_code,''),` + protectedReason + `,` + integrityBucket() + integrityFrom
 		args := []any{catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli(), id}
 		const order = ` ORDER BY coalesce(e.published,-62167219200001) DESC,e.episode_id`
 		var last string
@@ -319,7 +319,10 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 	e = app.Roots.catalogue.read(ctx, func(q *sql.Conn) error {
 		var e error
 		hint, e = currentRelocationHint(ctx, q, id, feedControl{source: int64(s.meta.SourceGeneration), generation: int64(s.meta.Generation)})
-		return e
+		if e != nil {
+			return e
+		}
+		return q.QueryRowContext(ctx, `SELECT count(*) FROM companion_declarations WHERE podcast_id=? AND source_generation=? AND generation=? AND migration_deferred=1`, id, s.meta.SourceGeneration, s.meta.Generation).Scan(&v.CompanionDeferred)
 	})
 	if e != nil {
 		http.Error(w, "archive unavailable", 503)
@@ -424,6 +427,21 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		return e
 	}
 	switch req.Action {
+	case "reconcile-companions":
+		if !req.Confirm {
+			return errSettings
+		}
+		m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+		if e != nil {
+			return e
+		}
+		n, e := releaseMigratedCompanions(ctx, r.catalogue, id, m.Generation, m.SourceGeneration)
+		if e != nil {
+			return e
+		}
+		return encode(map[string]any{"status": "queued", "count": n})
+	case "reconcile-preview", "reconcile-confirm", "rotate":
+		return runLocalReconciliation(ctx, r.catalogue, scopedClient(ctx, client, budget), id, req, out)
 	case "requalify-plan":
 		report, e := planRequalification(ctx, r, id, req.Episode)
 		if e != nil {
@@ -495,7 +513,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		if _, e = setCataloguePause(ctx, r, id, req.Action == "pause", nil); e != nil {
 			return e
 		}
-	case "unsubscribe", "resubscribe", "date", "filter-add", "filter-remove", "rotate", "new":
+	case "unsubscribe", "resubscribe", "date", "filter-add", "filter-remove", "new":
 		e = editCatalogueMeta(ctx, r, id, func(m *PodcastMeta) bool {
 			switch req.Action {
 			case "unsubscribe", "resubscribe":
@@ -518,8 +536,6 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 				return m.addRule(req.Pattern)
 			case "filter-remove":
 				return m.removeRule(req.Rule)
-			case "rotate":
-				return req.Confirm && rotateSource(m, req.Locator)
 			case "new":
 				if !req.Confirm || !validNewLocator(req.Locator) || req.Locator == m.FeedURL {
 					return false

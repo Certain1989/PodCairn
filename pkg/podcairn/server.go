@@ -297,6 +297,7 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /podcasts/{slug}/skip", app.handleAddSkipPattern)
 	mux.HandleFunc("POST /podcasts/{slug}/skip/delete", app.handleDeleteSkipPattern)
 	mux.HandleFunc("POST /podcasts/{slug}/source", app.handleSource)
+	mux.HandleFunc("POST /podcasts/{slug}/reconciliation-resources", app.handleReconciliationResources)
 	mux.HandleFunc("POST /podcasts/{slug}/reconciliation", app.handleReconciliationPreview)
 	mux.HandleFunc("GET /podcasts/{slug}/reconciliation/{preview}", app.handleReconciliationView)
 	mux.HandleFunc("POST /podcasts/{slug}/reconciliation/{preview}", app.handleReconciliationConfirm)

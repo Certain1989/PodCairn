@@ -112,8 +112,8 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 	c := app.Roots.catalogue
 	var p feedControl
 	err = c.read(ctx, func(q *sql.Conn) error { var e error; p, e = loadFeedControl(ctx, q, id); return e })
-	if err != nil || p.source < 0 || p.generation < 0 || uint64(p.generation) != expected.Generation || uint64(p.source) != expected.Source || p.paused || p.held != "" || p.filters.Retired {
-		http.Error(w, "archive changed, held or paused; reload", 409)
+	if err != nil || p.source < 0 || p.generation < 0 || uint64(p.generation) != expected.Generation || uint64(p.source) != expected.Source || p.held != "" || p.filters.Retired {
+		http.Error(w, "archive changed, retired or held; reload", 409)
 		return
 	}
 	if locator == "" && field(r, "selection") == "suggested" {
@@ -311,4 +311,52 @@ func (app *App) handleReconciliationConfirm(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
+// Release only still-current changed companion declarations; a new feed
+// generation or source requires a fresh explicit action. Normal scheduler
+// admission, checked transport and version qualification remain authoritative.
+func releaseMigratedCompanions(ctx context.Context, c *catalogue, podcast string, generation, source uint64) (int64, error) {
+	var count int64
+	err := c.write(ctx, func(tx *sql.Tx) error {
+		p, e := loadFeedControl(ctx, tx, podcast)
+		if e != nil {
+			return e
+		}
+		if p.held != "" || p.filters.Retired || uint64(p.source) != source || uint64(p.generation) != generation || !p.acceptedSource.Valid || p.acceptedSource.Int64 != p.source || !p.acceptedGeneration.Valid || p.acceptedGeneration.Int64 != p.generation {
+			return errStaleReconciliation
+		}
+		res, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET migration_deferred=0 WHERE podcast_id=? AND source_generation=? AND generation=? AND migration_deferred=1`, podcast, p.source, p.generation)
+		if e != nil {
+			return e
+		}
+		count, e = res.RowsAffected()
+		return e
+	})
+	return count, err
+}
+func (app *App) handleReconciliationResources(w http.ResponseWriter, r *http.Request) {
+	if !app.requireBoundManagement(w) {
+		return
+	}
+	id, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	expected, e := expectedSettings(r, id)
+	if e != nil || field(r, "confirm") != "yes" {
+		http.Error(w, "explicit confirmation required", 400)
+		return
+	}
+	unlock, ok := tryLockPodcast(id)
+	if !ok {
+		http.Error(w, "archive busy; retry", 409)
+		return
+	}
+	defer unlock()
+	if _, e = releaseMigratedCompanions(r.Context(), app.Roots.catalogue, id, expected.Generation, expected.Source); e != nil {
+		http.Error(w, "archive changed; reload", 409)
+		return
+	}
+	http.Redirect(w, r, "/podcasts/"+publicID(id)+"#settings", 303)
 }

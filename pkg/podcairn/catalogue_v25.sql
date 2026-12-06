@@ -63,13 +63,23 @@ CREATE TABLE podcasts (
           (accepted_source_generation IS NOT NULL AND accepted_generation IS NOT NULL AND accepted_source_generation=source_generation AND accepted_generation BETWEEN 0 AND generation AND snapshot_sha256 IS NOT NULL AND validator_requested IS NOT NULL AND validator_effective IS NOT NULL AND validator_representation IS NOT NULL AND validator_auth_generation IS NOT NULL AND validator_auth_generation>=0))
 ) STRICT;
 
+-- First accepted show metadata is provenance, independent of the current view.
+CREATE TABLE publisher_show_origin (
+    podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
+    source_generation INTEGER NOT NULL CHECK(source_generation>=0),
+    generation INTEGER NOT NULL CHECK(generation>=source_generation),
+    title TEXT NOT NULL, author TEXT NOT NULL, description TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER immutable_show_origin BEFORE UPDATE ON publisher_show_origin
+BEGIN SELECT RAISE(ABORT,'immutable first show metadata'); END;
+
 CREATE TABLE publisher_relocation_hints (
     podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id) ON DELETE CASCADE,
     source_generation INTEGER NOT NULL CHECK(source_generation>=0),
     generation INTEGER NOT NULL CHECK(generation>=source_generation),
-    status TEXT NOT NULL CHECK(status IN ('publisher','permanent','consistent','temporary','mixed','invalid','conflicting')),
+    status TEXT NOT NULL CHECK(status IN ('publisher','permanent','consistent','temporary','temporary-publisher','mixed','invalid','conflicting')),
     target TEXT CHECK(length(CAST(target AS BLOB)) BETWEEN 1 AND 8192),
-    CHECK((target IS NOT NULL)=(status IN ('publisher','permanent','consistent')))
+    CHECK((target IS NOT NULL)=(status IN ('publisher','permanent','consistent','temporary-publisher')))
 ) STRICT;
 
 CREATE TABLE acquisition_rules (
@@ -226,6 +236,20 @@ BEGIN SELECT RAISE(ABORT,'preserve archived ownership'); END;
 
 CREATE TRIGGER preserve_locator_history BEFORE UPDATE ON episodes WHEN NEW.locator_history_unknown<OLD.locator_history_unknown
 BEGIN SELECT RAISE(ABORT,'sticky locator history'); END;
+
+-- Latest corroborated descriptive observation of an archived recording. The
+-- episode row retains acquired metadata and chronology; neither is rewritten.
+CREATE TABLE publisher_episode_projection (
+    podcast_id TEXT NOT NULL,
+    episode_id TEXT PRIMARY KEY,
+    source_generation INTEGER NOT NULL CHECK(source_generation>=0),
+    generation INTEGER NOT NULL CHECK(generation>=source_generation),
+    title TEXT NOT NULL, description TEXT NOT NULL,
+    observed_published INTEGER CHECK(observed_published BETWEEN -62167219200000 AND 253402300799999),
+    observed_subms INTEGER NOT NULL CHECK(observed_subms BETWEEN 0 AND 999999 AND (observed_published IS NOT NULL OR observed_subms=0)),
+    FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX publisher_projection_podcast ON publisher_episode_projection(podcast_id,episode_id);
 
 -- First publisher evidence belongs to episodes. Additional publisher identities
 -- are explicit, immutable confirmations, never aliases to other aliases.
@@ -702,6 +726,7 @@ CREATE TABLE companion_declarations (
  parent_id TEXT,
  source_generation INTEGER NOT NULL CHECK(source_generation>=0), generation INTEGER NOT NULL CHECK(generation>=0),
  hint TEXT NOT NULL DEFAULT '', current_id TEXT CHECK(current_id IS NULL OR current_id<>declaration_id),
+ migration_deferred INTEGER NOT NULL DEFAULT 0 CHECK(migration_deferred IN (0,1) AND (migration_deferred=0 OR (current_id IS NULL AND kind IN ('artwork','chapters','transcript','chapter-art')))),
  next_at INTEGER NOT NULL DEFAULT 0 CHECK(next_at BETWEEN 0 AND 253402300799999), retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at BETWEEN 0 AND 253402300799999),
  etag TEXT NOT NULL DEFAULT '', last_modified TEXT NOT NULL DEFAULT '',
  role_scope TEXT GENERATED ALWAYS AS (coalesce(episode_id,'')||':'||kind||':'||coalesce(parent_id,'')) VIRTUAL,
@@ -942,6 +967,9 @@ CREATE TABLE artwork_roles (
  source_generation INTEGER NOT NULL CHECK(source_generation>=0),
  role_key TEXT NOT NULL,
  declaration_id TEXT,
+ fallback_asset_id TEXT,
+ fallback_generation INTEGER CHECK(fallback_generation>=0),
+ fallback_state TEXT GENERATED ALWAYS AS ('retained') VIRTUAL,
  first_generation INTEGER NOT NULL CHECK(first_generation>=0),
  last_generation INTEGER NOT NULL CHECK(last_generation>=first_generation),
  episode_id TEXT GENERATED ALWAYS AS (nullif(episode_key,'')) VIRTUAL,
@@ -949,6 +977,8 @@ CREATE TABLE artwork_roles (
  declared_mime TEXT GENERATED ALWAYS AS ('') VIRTUAL,
  declared_language TEXT GENERATED ALWAYS AS ('') VIRTUAL,
  CHECK(role_key=coalesce(declaration_id,'')),
+ CHECK((fallback_asset_id IS NULL)=(fallback_generation IS NULL) AND (fallback_asset_id IS NULL OR (declaration_id IS NOT NULL AND fallback_generation<last_generation))),
+ FOREIGN KEY(podcast_id,fallback_asset_id,declaration_scope,fallback_state) REFERENCES companion_assets(podcast_id,asset_id,role_scope,state) ON DELETE CASCADE,
  PRIMARY KEY(podcast_id,episode_key,role,source_generation,role_key),
  FOREIGN KEY(podcast_id,episode_id) REFERENCES episodes(podcast_id,episode_id) ON DELETE CASCADE,
  FOREIGN KEY(podcast_id,declaration_id,declaration_scope,declared_mime,declared_language) REFERENCES companion_declarations(podcast_id,declaration_id,role_scope,mime,language) ON DELETE CASCADE
@@ -957,6 +987,7 @@ CREATE TABLE artwork_roles (
 CREATE UNIQUE INDEX artwork_role_current ON artwork_roles(podcast_id,episode_key,role,last_generation DESC);
 CREATE INDEX artwork_role_episode ON artwork_roles(podcast_id,episode_id);
 CREATE INDEX artwork_role_declaration ON artwork_roles(podcast_id,declaration_id);
+CREATE INDEX artwork_role_fallback ON artwork_roles(podcast_id,fallback_asset_id);
 
 CREATE TABLE admin_labels (
  label_id TEXT PRIMARY KEY CHECK(length(label_id)=32 AND label_id NOT GLOB '*[^0-9a-f]*'),

@@ -1,8 +1,12 @@
 package podcairn
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -89,4 +93,63 @@ func TestPublisherReconciliationManagement(t *testing.T) {
 		t.Fatal("replay", w.Code)
 	}
 	catMust(t, app.Roots.catalogue.fullIntegrity(ctx))
+}
+
+func TestPublisherReconciliationHeadless(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := syntheticArchive(t)
+	old := `<rss><channel><title>Archive</title><item><guid>original</guid><title>Recording</title><pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3" length="1000" type="audio/mpeg"/></item></channel></rss>`
+	current := old
+	requests := 0
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		requests++
+		return syntheticResponse(req, []byte(current), "application/rss+xml"), nil
+	})
+	id, e := createCatalogueSubscription(ctx, r, client, "https://example.invalid/feed")
+	catMust(t, e)
+	_, e = setCataloguePause(ctx, r, id, true, nil)
+	catMust(t, e)
+	current = strings.Replace(old, "<guid>original</guid>", "<guid>new-synthetic-private-guid</guid>", 1)
+	target := "https://example.invalid/prospective?token=synthetic-source-marker"
+	req := localRequest{Action: "reconcile-preview", Archive: publicID(id), Locator: target}
+	var out bytes.Buffer
+	catMust(t, runCatalogueLocal(ctx, r, client, req, nil, &out))
+	if strings.Contains(out.String(), "synthetic-private-guid") || strings.Contains(out.String(), "synthetic-source-marker") {
+		t.Fatal("preview disclosure")
+	}
+	var preview struct {
+		Token    string `json:"confirmation_token"`
+		Proposed int    `json:"proposed"`
+	}
+	catMust(t, json.Unmarshal(out.Bytes(), &preview))
+	if preview.Token == "" || preview.Proposed != 1 {
+		t.Fatal("missing proposal", out.String())
+	}
+	req.Action = "rotate"
+	req.Confirm = true
+	if e = runCatalogueLocal(ctx, r, client, req, nil, io.Discard); !errors.Is(e, errSettings) {
+		t.Fatal("unpreviewed rotation accepted", e)
+	}
+	req.Token = preview.Token
+	req.Action = "reconcile-confirm"
+	current = strings.Replace(current, "Recording", "Different", 1)
+	if e = runCatalogueLocal(ctx, r, client, req, nil, io.Discard); !errors.Is(e, errStaleReconciliation) {
+		t.Fatal("changed snapshot accepted", e)
+	}
+	current = strings.Replace(current, "Different", "Recording", 1)
+	catMust(t, runCatalogueLocal(ctx, r, client, req, nil, io.Discard))
+	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	if !m.Paused || m.FeedURL != target {
+		t.Fatal("explicit adoption altered pause or did not commit")
+	}
+	if e = runCatalogueLocal(ctx, r, client, req, nil, io.Discard); !errors.Is(e, errStaleReconciliation) {
+		t.Fatal("replay accepted", e)
+	}
+	catalogueCount(t, r.catalogue, "episodes", 1)
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 1)
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+	if requests != 5 {
+		t.Fatal("unexpected request count", requests)
+	}
 }

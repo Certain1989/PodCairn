@@ -37,6 +37,7 @@ type localRequest struct {
 	After                 string              `json:"after,omitempty"`
 	Transaction           string              `json:"transaction,omitempty"`
 	Token                 string              `json:"confirmation_token,omitempty"`
+	ReconciliationMode    string              `json:"reconciliation_mode,omitempty"`
 	RepairMode            string              `json:"repair_mode,omitempty"`
 	RepairSource          string              `json:"repair_source,omitempty"`
 	Locator               string              `json:"locator"`
@@ -99,7 +100,7 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	defer stop()
 	// Offline writer-exclusive work can traverse the complete archive.
 	// The signal context controls cancellation; network/object budgets remain.
-	root, cfg, err := openConfiguredArchivePolicy(ctx, cfg, requireMount, req.Action == "repair-plan" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" || req.Action == "network-list", req.Action == "verify" || strings.HasPrefix(req.Action, "network-"))
+	root, cfg, err := openConfiguredArchivePolicy(ctx, cfg, requireMount, req.Action == "reconcile-preview" || req.Action == "repair-plan" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" || req.Action == "network-list", req.Action == "verify" || strings.HasPrefix(req.Action, "network-"))
 	if err != nil {
 		return err
 	}
@@ -114,7 +115,7 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	}
 	// Observation-only commands never perform inventory or publication recovery.
 	// Verification may record its own observation but cannot replay a journal.
-	if req.Action == "repair-plan" || req.Action == "verify" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" {
+	if req.Action == "reconcile-preview" || req.Action == "repair-plan" || req.Action == "verify" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" {
 		return runCatalogueLocal(ctx, root, newCatalogueCheckedClient(ctx, root.catalogue), req, locators, out)
 	}
 	if err = inventoryRootClaims(ctx, root); err != nil && !errors.Is(err, errDirectoryInventoryBudget) {
