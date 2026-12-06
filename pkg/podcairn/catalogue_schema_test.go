@@ -10,7 +10,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "3a446aded4b7529a320c0223eb20514c6c5c022f20205c7586d047b205552f9d"
+	const want = "f6ed4a812c3f848223ab3a056e2d5f0eec49630b8b88368d3415c94da95610da"
 	ctx := context.Background()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -26,7 +26,7 @@ func TestCatalogueSchemaRegistry(t *testing.T) {
 		return nil
 	}))
 	catMust(t, r.catalogue.fullIntegrity(ctx))
-	for _, version := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, catalogueVersion + 1} {
+	for _, version := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, catalogueVersion + 1} {
 		if _, err := buildExpectedSchemaDigest(ctx, version); !errors.Is(err, errCatalogue) {
 			t.Fatalf("unsupported schema %d: %v", version, err)
 		}
@@ -209,7 +209,10 @@ func TestScopedArchiveRelationships(t *testing.T) {
 			{"foreign current asset", declaration, []any{id(10), other, nil, "artwork", nil, id(2)}},
 			{"foreign declaration episode", declaration, []any{id(11), other, testEpisodeID, "artwork", nil, nil}},
 			{"foreign declaration parent", declaration, []any{id(12), other, nil, "chapter-art", id(1), nil}},
-			{"foreign show artwork role", `INSERT INTO show_artwork_roles VALUES(?,'rss',0,?,?,0,0)`, []any{other, id(5), id(5)}},
+			{"foreign show artwork role", `INSERT INTO artwork_roles(podcast_id,episode_key,role,source_generation,role_key,declaration_id,first_generation,last_generation) VALUES(?,'','rss',0,?,?,0,0)`, []any{other, id(5), id(5)}},
+			{"show declaration for episode artwork role", `INSERT INTO artwork_roles(podcast_id,episode_key,role,source_generation,role_key,declaration_id,first_generation,last_generation) VALUES(?,?,'media',0,?,?,0,0)`, []any{testPodcastID, testEpisodeID, id(5), id(5)}},
+			{"chapter image as episode artwork role", `INSERT INTO artwork_roles(podcast_id,episode_key,role,source_generation,role_key,declaration_id,first_generation,last_generation) VALUES(?,?,'media',0,?,?,0,0)`, []any{testPodcastID, testEpisodeID, id(13), id(13)}},
+			{"episode RSS show role", `INSERT INTO artwork_roles(podcast_id,episode_key,role,source_generation,role_key,declaration_id,first_generation,last_generation) VALUES(?,?,'rss',0,'',NULL,0,0)`, []any{testPodcastID, testEpisodeID}},
 			{"foreign overflow episode", `INSERT INTO companion_overflow VALUES(?,?,0,?,'')`, []any{other, testEpisodeID, hash}},
 			{"foreign file intent declaration", `INSERT INTO companion_file_intents(podcast_id,declaration_id,stage,dir_mount,dir_device,dir_inode,source_generation,generation,effective,phase) VALUES(?,?,'stage','1','1','1',0,0,'https://example.invalid/art','receiving')`, []any{other, id(5)}},
 			{"prepared intent missing proof", `INSERT INTO companion_file_intents(podcast_id,declaration_id,stage,stage_mount,stage_device,stage_inode,dir_mount,dir_device,dir_inode,source_generation,generation,effective,phase) VALUES(?,?,'stage','1','1','1','1','1','1',0,0,'https://example.invalid/art','prepared')`, []any{testPodcastID, id(5)}},

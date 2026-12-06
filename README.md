@@ -30,6 +30,7 @@ It is **an archive writer, not a player**. Continue listening in a podcast clien
 | Capability | Description |
 | --- | --- |
 | Autonomous acquisition | Native scheduling, direct RSS and OPML import, date and regular-expression filters with previews, pause/resume and explicit source rotation. Optional public directory lookup finds original RSS feeds for new subscriptions only. |
+| Private HTTPS acquisition | Public destinations by default; explicitly reviewed, global address/hostname/port exceptions for trusted private HTTPS feeds and resources. Restored network authority requires separate review. |
 | Original-first preservation | Human-readable episode folders and filenames, original qualified audio bytes including embedded tags and pictures, retained chapters, notes, artwork, transcripts and associated resources where available and supported. No mandatory transcoding or retagging. |
 | Private distribution | Explicitly enabled archive RSS over HTTPS, using per-archive Basic credentials or private access URLs, with independent resource authentication and revocable/rotatable grants. Management authentication is separate. |
 | Archive management | Search across known episodes, including withdrawn history; private labels, bulk actions, episode inspection, verification, activity, storage and problem views. Server-rendered interface with Light, Dark and System themes. |
@@ -44,7 +45,7 @@ config/
   podcairn.sqlite
   writer.lock
 media/
-  .podcairn-private/                 # protected originals, companions, recovery
+  podcairn-private/                 # protected originals, companions, recovery
   example-podcast/
     2026-01-05-the-first-episode.mp3
     2026-01-05-the-first-episode-2.mp3

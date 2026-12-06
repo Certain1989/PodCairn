@@ -16,15 +16,63 @@ const simpleChaptersMIME = "application/vnd.podlove.simple-chapters+json"
 // This is a private representation of an inline RSS element, not a downloaded
 // JSON chapter document. Raw inner XML is never served to consumers.
 type simpleChapterSource struct {
-	Version    string     `xml:"version,attr"`
-	Attributes []xml.Attr `xml:",any,attr"`
-	InnerXML   string     `xml:",innerxml"`
-	Chapters   []struct {
-		Start string `xml:"start,attr"`
-		Title string `xml:"title,attr"`
-		Href  string `xml:"href,attr"`
-		Image string `xml:"image,attr"`
-	} `xml:"http://podlove.org/simple-chapters chapter"`
+	Version    string                     `xml:"version,attr"`
+	Attributes []xml.Attr                 `xml:",any,attr"`
+	InnerXML   string                     `xml:",innerxml"`
+	Chapters   []simpleChapterDeclaration `xml:"http://podlove.org/simple-chapters chapter"`
+}
+
+type simpleChapterDeclaration struct {
+	Start            string   `xml:"start,attr"`
+	Title            string   `xml:"title,attr"`
+	Href             string   `xml:"href,attr"`
+	Image            string   `xml:"image,attr"`
+	ReferenceBase    string   `json:",omitempty"`
+	BaseDeclarations []string `json:",omitempty"`
+}
+
+// Keep original inline XML and extension attributes, but do not let an
+// extension attribute masquerade as the unqualified chapter declaration.
+func decodeSimpleChapterSource(d *xml.Decoder, start xml.StartElement, base feedBase) (simpleChapterSource, error) {
+	var raw struct {
+		Attributes []xml.Attr `xml:",any,attr"`
+		InnerXML   string     `xml:",innerxml"`
+		Chapters   []struct {
+			Attributes []xml.Attr `xml:",any,attr"`
+		} `xml:"http://podlove.org/simple-chapters chapter"`
+	}
+	var out simpleChapterSource
+	if e := d.DecodeElement(&raw, &start); e != nil {
+		return out, e
+	}
+	out.InnerXML = raw.InnerXML
+	out.Version = unqualifiedAttribute(raw.Attributes, "version")
+	for _, a := range raw.Attributes {
+		if a.Name != (xml.Name{Local: "version"}) {
+			out.Attributes = append(out.Attributes, a)
+		}
+	}
+	for _, c := range raw.Chapters {
+		child := base.child(c.Attributes)
+		href, image := unqualifiedAttribute(c.Attributes, "href"), unqualifiedAttribute(c.Attributes, "image")
+		loc, e := child.acquisition(image)
+		if e != nil {
+			return out, e
+		}
+		decl := simpleChapterDeclaration{Start: unqualifiedAttribute(c.Attributes, "start"), Title: unqualifiedAttribute(c.Attributes, "title"), Href: child.link(href), Image: loc}
+		if href != decl.Href || image != loc || len(child.declared) > 0 {
+			if e := child.chargeEvidence(); e != nil {
+				return out, e
+			}
+			if e := child.charge(len(decl.Href)); e != nil {
+				return out, e
+			}
+			decl.ReferenceBase = child.value()
+			decl.BaseDeclarations = child.declared
+		}
+		out.Chapters = append(out.Chapters, decl)
+	}
+	return out, nil
 }
 
 func simpleChapterTime(s string) (float64, bool) {

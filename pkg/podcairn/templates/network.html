@@ -1,0 +1,59 @@
+{{define "title"}}Network settings — PodCairn{{end}}
+{{define "content"}}
+<h1>Network settings</h1>
+<p>Acquisition normally permits public HTTPS destinations on port 443 only. Trusted network rules are optional exceptions for private HTTPS services. They apply to all subscriptions, not just one feed. DNS overrides and certificates alone grant no trust.</p>
+<section class="card management-panel" aria-labelledby="network-policy-heading">
+<h2 id="network-policy-heading">Effective policy</h2>
+<p id="network-review-status">{{if .Policy.ReviewRequired}}Restored rules are awaiting review. Private acquisition is disabled.{{else}}Saved enabled rules are effective for subsequent requests.{{end}}</p>
+<p>Public HTTPS and qualified local archive delivery remain available. A previously admitted bounded request may finish; new requests and redirects use the current policy. Saving settings does not contact any destination. Normal scheduled or manual refresh retries recover when the destination is allowed and reachable.</p>
+<p id="network-risk">Use a single address and an exact hostname where possible. Any publisher may induce HTTPS requests to authorized destinations. Wider CIDRs and rules without a hostname can expose other services and virtual hosts, including on shared reverse proxies. Only private IPv4, ULA IPv6 and CGNAT ranges are eligible. Normal TLS verification and permanently forbidden destinations remain enforced.</p>
+{{if .Policy.ReviewRequired}}
+<form class="confirmation-form" method="POST" action="/settings/network" aria-describedby="network-risk">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="action" value="review">
+<label><input type="checkbox" name="confirm" value="yes" required> I reviewed every enabled rule below for this deployment and authorize it.</label>
+<label><input type="checkbox" name="acknowledge-broad" value="yes"> I acknowledge the broader trust risk for wider ranges and hostname-unrestricted rules.</label>
+<button type="submit">Confirm restored network trust</button>
+</form>{{end}}
+</section>
+<section aria-labelledby="network-rules-heading"><h2 id="network-rules-heading">Saved rules ({{len .Policy.Rules}})</h2>
+{{if not .Policy.Rules}}<p id="network-empty">No private destinations are trusted.</p>{{end}}
+{{range .Policy.Rules}}
+<article class="card management-panel network-rule" id="network-rule-{{.ID}}" aria-labelledby="network-rule-title-{{.ID}}">
+<h3 id="network-rule-title-{{.ID}}">{{if .Name}}{{.Name}}{{else}}Trusted destination{{end}}</h3>
+<dl><dt>Address range</dt><dd><code>{{.CIDR}}</code></dd><dt>Hostname</dt><dd>{{if .Host}}<code>{{.Host}}</code>{{else}}Any eligible DNS hostname{{end}}</dd><dt>HTTPS ports</dt><dd>{{.Ports}}</dd><dt>Status</dt><dd>{{if not .Enabled}}Disabled{{else if $.Policy.ReviewRequired}}Enabled, awaiting review{{else}}Enabled{{end}}</dd></dl>
+<details><summary>Edit rule or remove trust</summary>
+<form class="stacked-form" method="POST" action="/settings/network" aria-describedby="network-risk">
+<input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="revision" value="{{$.Revision}}"><input type="hidden" name="action" value="edit"><input type="hidden" name="rule" value="{{.ID}}">
+<div class="source-change-field"><label for="name-{{.ID}}">Name (optional, nonsecret)</label><input id="name-{{.ID}}" name="name" maxlength="128" value="{{.Name}}"></div>
+<div class="source-change-field"><label for="cidr-{{.ID}}">IP address or CIDR</label><input id="cidr-{{.ID}}" name="cidr" maxlength="64" required value="{{.CIDR}}" spellcheck="false"></div>
+<div class="source-change-field"><label for="hostname-{{.ID}}">Exact DNS hostname (optional)</label><input id="hostname-{{.ID}}" name="hostname" maxlength="253" value="{{.Host}}" spellcheck="false"></div>
+<div class="source-change-field"><label for="ports-{{.ID}}">HTTPS ports (comma-separated)</label><input id="ports-{{.ID}}" name="ports" maxlength="128" value="{{.Ports}}"></div>
+<label><input type="checkbox" name="enabled" value="yes" {{if .Enabled}}checked{{end}}> Enable rule</label>
+<label><input type="checkbox" name="confirm" value="yes" required> I confirm this network rule change.</label>
+<label><input type="checkbox" name="acknowledge-broad" value="yes"> I acknowledge the broader trust risk when enabling a wider range or a rule without an exact hostname.</label>
+<button type="submit">Save rule</button>
+</form>
+<form class="confirmation-form" method="POST" action="/settings/network">
+<input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="revision" value="{{$.Revision}}"><input type="hidden" name="action" value="remove"><input type="hidden" name="rule" value="{{.ID}}">
+<label><input type="checkbox" name="confirm" value="yes" required> Remove this rule. Subsequent requests may be denied; retained archive files are unaffected.</label>
+<button type="submit" data-variant="danger">Remove rule</button>
+</form>
+</details>
+</article>
+{{end}}
+</section>
+{{if .CanAdd}}
+<section class="card management-panel" aria-labelledby="network-add-heading"><h2 id="network-add-heading">Add trusted destination</h2>
+<form id="network-add" class="stacked-form" method="POST" action="/settings/network" aria-describedby="network-risk">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="revision" value="{{.Revision}}"><input type="hidden" name="action" value="add">
+<div class="source-change-field"><label for="network-name">Name (optional, nonsecret)</label><input id="network-name" name="name" maxlength="128"></div>
+<div class="source-change-field"><label for="network-cidr">IP address or CIDR</label><input id="network-cidr" name="cidr" maxlength="64" required placeholder="10.0.0.1" spellcheck="false"></div>
+<div class="source-change-field"><label for="network-hostname">Exact DNS hostname (optional)</label><input id="network-hostname" name="hostname" maxlength="253" placeholder="media.example" spellcheck="false"></div>
+<div class="source-change-field"><label for="network-ports">HTTPS ports (comma-separated)</label><input id="network-ports" name="ports" maxlength="128" value="443"></div>
+<label><input type="checkbox" name="enabled" value="yes"> Enable rule</label>
+<label><input type="checkbox" name="confirm" value="yes" required> I confirm adding this rule.</label>
+<label><input type="checkbox" name="acknowledge-broad" value="yes"> I acknowledge the broader trust risk when enabling a wider range or a rule without an exact hostname.</label>
+<button type="submit">Add rule</button>
+</form>
+</section>{{else}}<p>The maximum of 64 saved rules has been reached. Remove an existing rule before adding another.</p>{{end}}
+{{end}}

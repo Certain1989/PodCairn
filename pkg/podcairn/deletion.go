@@ -793,6 +793,18 @@ func finalizeDeletion(ctx context.Context, r *archiveRoots, p deletionPlan, faul
 			return e
 		}
 
+		// Remove the declarations that episode deletion would cascade anyway
+		// in one scoped statement. Repeated parent deletion otherwise searches
+		// the entire remaining podcast declaration range for every episode.
+		// All original-file removal and directory authorization remain above;
+		// this and the parent deletion share the same checked transaction.
+		if _, e := tx.ExecContext(ctx, `DELETE FROM companion_declarations WHERE podcast_id=? AND episode_id IS NOT NULL`, p.id); e != nil {
+			return e
+		}
+		if e := tripAcquisition(fault, "deletion-declarations-removed"); e != nil {
+			return e
+		}
+
 		for _, q := range []string{
 			`DELETE FROM repair_history WHERE episode_id IN (SELECT episode_id FROM episodes WHERE podcast_id=?)`,
 			`DELETE FROM artwork_evidence WHERE podcast_id=?`, `DELETE FROM path_claims WHERE podcast_id=?`,

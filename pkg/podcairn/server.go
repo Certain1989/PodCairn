@@ -164,7 +164,7 @@ func run(cfg Config, initIfEmpty bool) error {
 		return startupError("podcast inventory", err)
 	}
 
-	app := &App{Roots: root, DataDir: anchorDir(root.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(cfg.ManagementMode == "oidc"), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
+	app := &App{Roots: root, DataDir: anchorDir(root.media), Client: newCatalogueCheckedClient(ctx, root.catalogue), Tmpl: loadTemplates(cfg.ManagementMode == "oidc"), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	app.backup = newSnapshotScheduler(ctx, root, catalogueSnapshotRoot, true)
 	app.scheduler.verifyInterval = cfg.VerifyInterval
@@ -256,6 +256,8 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("GET /explorer", app.expensivePage(app.handleArchiveExplorer))
 	mux.HandleFunc("GET /problems", app.expensivePage(app.handleProblemOverview))
 	mux.HandleFunc("GET /storage", app.expensivePage(app.handleStorageOverview))
+	mux.HandleFunc("GET /settings/network", app.handleTrustedNetwork)
+	mux.HandleFunc("POST /settings/network", app.handleTrustedNetwork)
 	mux.HandleFunc("GET /backup", app.handleSnapshotPolicy)
 	mux.HandleFunc("POST /backup", app.handleSnapshotPolicy)
 	mux.HandleFunc("GET /activity", app.expensivePage(app.handleActivity))

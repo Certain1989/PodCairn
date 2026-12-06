@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -29,20 +30,23 @@ func rotateSource(m *PodcastMeta, locator string) bool {
 // exclusive writer lock. The operating system's access to that root and stdin
 // is the authorization boundary; this command is never an HTTP route.
 type localRequest struct {
-	Action       string `json:"action"`
-	Archive      string `json:"archive"`
-	Episode      string `json:"episode,omitempty"`
-	Companion    string `json:"companion,omitempty"`
-	After        string `json:"after,omitempty"`
-	Transaction  string `json:"transaction,omitempty"`
-	Token        string `json:"confirmation_token,omitempty"`
-	RepairMode   string `json:"repair_mode,omitempty"`
-	RepairSource string `json:"repair_source,omitempty"`
-	Locator      string `json:"locator"`
-	Pattern      string `json:"pattern"`
-	Rule         string `json:"rule"`
-	Date         string `json:"date"`
-	Confirm      bool   `json:"confirm"`
+	Action                string              `json:"action"`
+	Archive               string              `json:"archive"`
+	Episode               string              `json:"episode,omitempty"`
+	Companion             string              `json:"companion,omitempty"`
+	After                 string              `json:"after,omitempty"`
+	Transaction           string              `json:"transaction,omitempty"`
+	Token                 string              `json:"confirmation_token,omitempty"`
+	RepairMode            string              `json:"repair_mode,omitempty"`
+	RepairSource          string              `json:"repair_source,omitempty"`
+	Locator               string              `json:"locator"`
+	Pattern               string              `json:"pattern"`
+	Rule                  string              `json:"rule"`
+	Date                  string              `json:"date"`
+	Confirm               bool                `json:"confirm"`
+	NetworkRevision       string              `json:"network_revision,omitempty"`
+	NetworkRule           *trustedNetworkRule `json:"network_rule,omitempty"`
+	AcknowledgeBroadTrust bool                `json:"acknowledge_broad_trust,omitempty"`
 }
 
 type localSummary struct {
@@ -95,7 +99,7 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	defer stop()
 	// Offline writer-exclusive work can traverse the complete archive.
 	// The signal context controls cancellation; network/object budgets remain.
-	root, cfg, err := openConfiguredArchivePolicy(ctx, cfg, requireMount, req.Action == "repair-plan" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list", req.Action == "verify")
+	root, cfg, err := openConfiguredArchivePolicy(ctx, cfg, requireMount, req.Action == "repair-plan" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" || req.Action == "network-list", req.Action == "verify" || strings.HasPrefix(req.Action, "network-"))
 	if err != nil {
 		return err
 	}
@@ -103,10 +107,15 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	if cfg.ManagementMode != "headless" {
 		return errManagementConfig
 	}
+	// Network settings do not acquire, inventory or reconcile media. The
+	// same exclusive archive binding and saved headless policy still apply.
+	if strings.HasPrefix(req.Action, "network-") {
+		return runLocalTrustedNetwork(ctx, root.catalogue, req, out)
+	}
 	// Observation-only commands never perform inventory or publication recovery.
 	// Verification may record its own observation but cannot replay a journal.
 	if req.Action == "repair-plan" || req.Action == "verify" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" {
-		return runCatalogueLocal(ctx, root, newCheckedClient(ctx), req, locators, out)
+		return runCatalogueLocal(ctx, root, newCatalogueCheckedClient(ctx, root.catalogue), req, locators, out)
 	}
 	if err = inventoryRootClaims(ctx, root); err != nil && !errors.Is(err, errDirectoryInventoryBudget) {
 		return err
@@ -114,5 +123,5 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	if err = recoverAcquisitions(ctx, root); err != nil {
 		return err
 	}
-	return runCatalogueLocal(ctx, root, newCheckedClient(ctx), req, locators, out)
+	return runCatalogueLocal(ctx, root, newCatalogueCheckedClient(ctx, root.catalogue), req, locators, out)
 }

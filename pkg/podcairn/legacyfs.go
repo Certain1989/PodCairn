@@ -17,7 +17,7 @@ import (
 
 const (
 	maxLegacyJSON    = 8 << 20
-	metadataHoldName = ".podcairn-metadata-uncertain"
+	metadataHoldName = "podcairn-metadata-uncertain"
 	fdPrefix         = "/proc/self/fd/"
 )
 
@@ -101,6 +101,20 @@ func validRootBinding(s string) bool {
 	return len(s) == 32 && strings.Trim(s, "0123456789abcdef") == ""
 }
 
+// Visible names are an ownership constraint, not a filter on foreign inventory.
+// Generic checked filesystem operations must still preserve unknown hidden files.
+func visibleComponent(s string) bool {
+	return safeComponent(s) && !strings.HasPrefix(s, ".")
+}
+
+func validPodcastFolder(s string) bool {
+	return visibleComponent(s) && foldName(s) != archivePrivate
+}
+
+func metadataWritePending(dir *os.File) bool {
+	return pathExistsAt(dir, metadataHoldName) || pathExistsAt(dir, ".podcairn-metadata-uncertain")
+}
+
 func randomName(prefix string) (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -146,7 +160,7 @@ func writeLegacyJSONWithFault(path string, data []byte, fault func(string) error
 		return err
 	}
 	defer dir.Close()
-	if pathExistsAt(dir, metadataHoldName) {
+	if metadataWritePending(dir) {
 		return errMetadataUncertain
 	}
 	name := filepath.Base(path)
@@ -165,7 +179,7 @@ func writeLegacyJSONWithFault(path string, data []byte, fault func(string) error
 		return err
 	}
 	defer release()
-	tmp, err := randomName(".podcairn-json-")
+	tmp, err := randomName("podcairn-json-")
 	if err != nil {
 		return errLegacyState
 	}

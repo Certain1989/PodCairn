@@ -30,6 +30,7 @@ type companionDeclaration struct {
 	Kind, URL, MIME, Language string
 	Inline                    string `json:",omitempty"`
 	NoteRole                  string `json:",omitempty"`
+	NoteBase                  string `json:",omitempty"`
 	Relation                  string `json:",omitempty"`
 }
 type companionAsset struct {
@@ -48,12 +49,18 @@ func companionURL(base, raw string) string {
 	if e != nil {
 		return ""
 	}
+	if u.IsAbs() {
+		if validateAcquisitionLocator(u) != nil {
+			return ""
+		}
+		return raw
+	}
 	b, e := url.Parse(base)
 	if e != nil {
 		return ""
 	}
 	v := b.ResolveReference(u)
-	if validateLocator(v) != nil {
+	if validateAcquisitionLocator(v) != nil {
 		return ""
 	}
 	return v.String()
@@ -69,11 +76,13 @@ func chapterLink(base, raw string) *url.URL {
 	if e != nil {
 		return nil
 	}
-	b, e := url.Parse(base)
-	if e != nil {
-		return nil
+	if !u.IsAbs() {
+		b, e := url.Parse(base)
+		if e != nil {
+			return nil
+		}
+		u = b.ResolveReference(u)
 	}
-	u = b.ResolveReference(u)
 	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Opaque != "" {
 		return nil
 	}
@@ -85,14 +94,7 @@ func rememberChapterLink(ctx context.Context, tx *sql.Tx, batch *companionBatch,
 	if u == nil {
 		return nil
 	}
-	sensitive := u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != ""
-	for _, form := range decodedForms(u.EscapedPath()) {
-		for _, seg := range strings.Split(form, "/") {
-			key, _, _ := strings.Cut(seg, "=")
-			sensitive = sensitive || credentialKey(key) || opaquePathComponent(seg)
-		}
-	}
-	if sensitive {
+	if sensitivePublisherLink(u) {
 		if len(u.String()) > maxLocatorBytes {
 			return restrictMediaContext(ctx, tx, podcast, "locator-capacity")
 		}
@@ -166,6 +168,13 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 			switch d.NoteRole {
 			case "description", "summary", "encoded", "metadata":
 				locator = "inline:notes:" + d.NoteRole + ":" + digest.(string)
+				if d.NoteBase != "" {
+					if d.NoteRole == "metadata" || documentFeedBase(d.NoteBase).url == nil {
+						return errXMLBounds
+					}
+					locator = scopedNoteLocator(d.NoteRole, digest.(string), d.NoteBase)
+					effective = d.NoteBase
+				}
 			default:
 				return errXMLBounds
 			}
@@ -234,8 +243,10 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 			return errXMLBounds
 		}
 	}
-	if item.ITunesImage.Href != "" {
-		ds = append(ds, companionDeclaration{Kind: "artwork", URL: item.ITunesImage.Href})
+	for _, loc := range []string{item.ITunesImage.Href, item.MediaImage} {
+		if loc != "" {
+			ds = append(ds, companionDeclaration{Kind: "artwork", URL: loc})
+		}
 	}
 	captionRelations := map[string]bool{}
 	for _, d := range ds {
@@ -305,6 +316,11 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 		}
 	}
 
+	for _, v := range []struct{ role, url string }{{"itunes", item.ITunesImage.Href}, {"media", item.MediaImage}} {
+		if e := recordArtworkRole(ctx, tx, podcast, episode, source, generation, base, v.role, v.url); e != nil {
+			return e
+		}
+	}
 	var omitted []string
 	if item.CompanionOmitted != "" && json.Unmarshal([]byte(item.CompanionOmitted), &omitted) != nil {
 		return errXMLBounds
@@ -319,7 +335,7 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 	if e := recordPublisherMetadata(ctx, tx, batch, podcast, episode, source, generation, base, item.PublisherMetadata); e != nil {
 		return e
 	}
-	return recordPublisherNotes(ctx, tx, batch, podcast, episode, source, generation, base, item.Description, item.ITunesSummary, item.ContentEncoded)
+	return recordPublisherNotes(ctx, tx, batch, podcast, episode, source, generation, base, item.Description, item.ITunesSummary, item.ContentEncoded, item.NoteBases)
 }
 func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast string, source, generation int64, base string, ch RSSChannel) error {
 
@@ -330,34 +346,39 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 	}
 	batch.hint = catalogueDigest(raw)
 
-	for _, v := range []struct{ role, url string }{{"rss", ch.Image.URL}, {"itunes", ch.ITunesImage}} {
+	for _, v := range []struct{ role, url string }{{"rss", ch.Image.URL}, {"itunes", ch.ITunesImage}, {"media", ch.MediaImage}} {
 		if v.url != "" {
 			if e := recordCompanion(ctx, tx, batch, podcast, "", source, generation, base, companionDeclaration{Kind: "artwork", URL: v.url}, "", nil); e != nil {
 				return e
 			}
 		}
-
-		id := ""
-		if locator := companionURL(base, v.url); v.url != "" && len(v.url) <= maxLocatorBytes && locator != "" {
-			id, e = companionDeclarationID(ctx, tx, companionRecognitionKey(podcast, "", "artwork", locator, "", "", ""))
-			if e != nil {
-				return e
-			}
-		}
-		if _, e := tx.ExecContext(ctx, `INSERT INTO show_artwork_roles VALUES(?,?,?,?,?,?,?) ON CONFLICT(podcast_id,role,source_generation,role_key) DO UPDATE SET last_generation=excluded.last_generation`, podcast, v.role, source, id, dbText(id), generation, generation); e != nil {
+		if e := recordArtworkRole(ctx, tx, podcast, "", source, generation, base, v.role, v.url); e != nil {
 			return e
 		}
-
 	}
+
 	if e := recordPublisherMetadata(ctx, tx, batch, podcast, "", source, generation, base, ch.PublisherMetadata); e != nil {
 		return e
 	}
-	return recordPublisherNotes(ctx, tx, batch, podcast, "", source, generation, base, ch.Description, ch.ITunesSummary, ch.ContentEncoded)
+	return recordPublisherNotes(ctx, tx, batch, podcast, "", source, generation, base, ch.Description, ch.ITunesSummary, ch.ContentEncoded, ch.NoteBases)
 }
 
-func recordPublisherNotes(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base, description, summary, encoded string) error {
-	for _, note := range []struct{ body, typ, role string }{{description, "text/plain", "description"}, {summary, "text/plain", "summary"}, {encoded, "text/html", "encoded"}} {
-		if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, companionDeclaration{Kind: "notes", MIME: note.typ, NoteRole: note.role}, "", []byte(note.body)); e != nil {
+func recordArtworkRole(ctx context.Context, tx *sql.Tx, podcast, episode string, source, generation int64, base, role, raw string) error {
+	id := ""
+	if loc := companionURL(base, raw); loc != "" {
+		var e error
+		id, e = companionDeclarationID(ctx, tx, companionRecognitionKey(podcast, episode, "artwork", loc, "", "", ""))
+		if e != nil {
+			return e
+		}
+	}
+	_, e := tx.ExecContext(ctx, `INSERT INTO artwork_roles(podcast_id,episode_key,role,source_generation,role_key,declaration_id,first_generation,last_generation) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(podcast_id,episode_key,role,source_generation,role_key) DO UPDATE SET last_generation=excluded.last_generation`, podcast, episode, role, source, id, dbText(id), generation, generation)
+	return e
+}
+
+func recordPublisherNotes(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base, description, summary, encoded string, scopes publisherNoteBases) error {
+	for _, note := range []struct{ body, typ, role, scope string }{{description, "text/plain", "description", scopes.Description}, {summary, "text/plain", "summary", scopes.Summary}, {encoded, "text/html", "encoded", scopes.Encoded}} {
+		if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, companionDeclaration{Kind: "notes", MIME: note.typ, NoteRole: note.role, NoteBase: note.scope}, "", []byte(note.body)); e != nil {
 			return e
 		}
 	}
@@ -767,6 +788,9 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 		}
 		return body, "text/plain; charset=utf-8", nil
 	case "notes":
+		if !validNoteScope(a.locator, a.effective, a.hash) {
+			return nil, "", errMediaHeld
+		}
 		if a.mime == publisherMetadataMIME {
 			if !formatted || meta.MetadataContextRestricted {
 				return nil, "", errMediaHeld
@@ -775,7 +799,7 @@ func projectSmallCompanion(ctx context.Context, r *archiveRoots, podcast, id, ba
 			return b, publisherMetadataMIME, e
 		}
 		if formatted {
-			text, e := publisherNoteHTML(&p, a.body)
+			text, e := publisherNoteHTMLScoped(&p, a.body, a.effective)
 			return []byte(text), "text/plain; charset=utf-8", e
 		}
 		text, e := publisherNoteText(ctx, a.body)

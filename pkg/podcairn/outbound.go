@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,8 +44,11 @@ var (
 const maxLocatorBytes = 8 << 10
 
 func publicAddress(addr netip.Addr) bool {
+	if addr.Zone() != "" {
+		return false
+	}
 	addr = addr.Unmap()
-	if addr.Zone() != "" || !addr.IsGlobalUnicast() || (addr.Is6() && !globalIPv6.Contains(addr)) {
+	if !addr.IsGlobalUnicast() || (addr.Is6() && !globalIPv6.Contains(addr)) {
 		return false
 	}
 	for _, prefix := range deniedNetworks {
@@ -75,8 +79,27 @@ func validDNSHost(host string) bool {
 	return true
 }
 
+// Stored acquisition URLs are structurally checked, not pre-authorized. A
+// nonstandard HTTPS port requires an applicable private rule at every dial.
+func validateAcquisitionLocator(u *url.URL) error {
+	if u == nil || len(u.String()) > maxLocatorBytes || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Fragment != "" || !validDNSHost(u.Hostname()) {
+		return errOutboundPolicy
+	}
+	if u.Host != u.Hostname() && (u.Host != u.Hostname()+":"+u.Port() || !validHTTPSPort(u.Port())) {
+		return errOutboundPolicy
+	}
+	return nil
+}
+
+func validHTTPSPort(port string) bool {
+	n, e := strconv.ParseUint(port, 10, 16)
+	return e == nil && n > 0 && strconv.FormatUint(n, 10) == port
+}
+
+// The fixed public client (including directory providers) has no private
+// exception or nonstandard port authority.
 func validateLocator(u *url.URL) error {
-	if u == nil || len(u.String()) > maxLocatorBytes || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Fragment != "" || !validDNSHost(u.Hostname()) || (u.Host != u.Hostname() && u.Host != u.Hostname()+":443") {
+	if validateAcquisitionLocator(u) != nil || u.Port() != "" && u.Port() != "443" {
 		return errOutboundPolicy
 	}
 	return nil
@@ -88,12 +111,18 @@ func validateLocator(u *url.URL) error {
 type lookupIP func(context.Context, string, string) ([]netip.Addr, error)
 type dialIP func(context.Context, string, string) (net.Conn, error)
 
+type networkPolicyLoader func(context.Context) (trustedNetworkPolicy, error)
+
 func checkedDial(resolve lookupIP, dial dialIP) dialIP {
+	return checkedPolicyDial(resolve, dial, nil)
+}
+
+func checkedPolicyDial(resolve lookupIP, dial dialIP, load networkPolicyLoader) dialIP {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		host, port, err := net.SplitHostPort(address)
-		if err != nil || port != "443" || !validDNSHost(host) {
+		if err != nil || !validHTTPSPort(port) || load == nil && port != "443" || !validDNSHost(host) {
 			return nil, errOutboundPolicy
 		}
 		// An absolute DNS name prevents search-domain expansion.
@@ -101,10 +130,28 @@ func checkedDial(resolve lookupIP, dial dialIP) dialIP {
 		if err != nil || len(ips) == 0 || len(ips) > 64 {
 			return nil, errOutboundFetch
 		}
+		needsPolicy := port != "443"
 		for _, ip := range ips {
-			if !publicAddress(ip) {
+			needsPolicy = needsPolicy || !publicAddress(ip)
+		}
+		var policy trustedNetworkPolicy
+		if needsPolicy && load != nil {
+			// Read after DNS, once for this entire answer set. Catalogue read
+			// and mutation serialize; its successful read is the admission
+			// point. No network operation holds the catalogue lock. A bounded
+			// request admitted before revocation may finish, not a later hop.
+			policy, err = load(ctx)
+			if err != nil {
 				return nil, errOutboundPolicy
 			}
+		}
+		for _, ip := range ips {
+			if !policy.allows(host, port, ip) {
+				return nil, errOutboundPolicy
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 		for _, ip := range ips {
 			ip = ip.Unmap()
@@ -113,7 +160,7 @@ func checkedDial(resolve lookupIP, dial dialIP) dialIP {
 				continue
 			}
 			peer, ok := conn.RemoteAddr().(*net.TCPAddr)
-			if !ok || peer.AddrPort().Addr().Unmap() != ip || peer.Port != 443 {
+			if !ok || peer.Zone != "" || peer.AddrPort().Addr().Unmap() != ip || strconv.Itoa(peer.Port) != port {
 				_ = conn.Close()
 				return nil, errOutboundPolicy
 			}
@@ -124,7 +171,11 @@ func checkedDial(resolve lookupIP, dial dialIP) dialIP {
 }
 
 func checkedRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) > 5 || validateLocator(req.URL) != nil {
+	return checkedPolicyRedirect(req, via, false)
+}
+
+func checkedPolicyRedirect(req *http.Request, via []*http.Request, privateDestinations bool) error {
+	if len(via) > 5 || validateAcquisitionLocator(req.URL) != nil || !privateDestinations && validateLocator(req.URL) != nil {
 		return errOutboundPolicy
 	}
 	// Never carry conditionals to a different effective resource. No ambient
@@ -145,22 +196,44 @@ func checkedRedirect(req *http.Request, via []*http.Request) error {
 }
 
 type checkedClient struct {
-	ctx    context.Context
-	http   *http.Client
-	budget *passBudget
+	ctx                 context.Context
+	http                *http.Client
+	budget              *passBudget
+	privateDestinations bool
 }
 
 func newCheckedClient(ctx context.Context) *checkedClient {
+	return newPolicyCheckedClient(ctx, nil)
+}
+
+func newCatalogueCheckedClient(ctx context.Context, c *catalogue) *checkedClient {
+	return newPolicyCheckedClient(ctx, func(ctx context.Context) (trustedNetworkPolicy, error) {
+		return loadTrustedNetworkPolicy(ctx, c)
+	})
+}
+
+func newPolicyCheckedClient(ctx context.Context, load networkPolicyLoader) *checkedClient {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
-		DialContext:         checkedDial(net.DefaultResolver.LookupNetIP, dialer.DialContext),
+		DialContext:         checkedPolicyDial(net.DefaultResolver.LookupNetIP, dialer.DialContext, load),
 		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second,
 		MaxResponseHeaderBytes: 32 << 10, MaxIdleConns: 8, MaxIdleConnsPerHost: 2,
 		MaxConnsPerHost: 2, IdleConnTimeout: 30 * time.Second,
 		DisableCompression: true, // media must never be transparently decompressed
 	}
-	return &checkedClient{ctx: ctx, http: &http.Client{Transport: tr, CheckRedirect: checkedRedirect}}
+	private := load != nil
+	if private {
+		// Every request and redirect needs a new admission. Avoid both idle
+		// HTTP/1 reuse and multiplexed HTTP/2 streams under a stale policy.
+		// Retain the shared transport and its per-host connection bound.
+		tr.DisableKeepAlives = true
+		tr.Protocols = new(http.Protocols)
+		tr.Protocols.SetHTTP1(true)
+	}
+	return &checkedClient{ctx: ctx, privateDestinations: private, http: &http.Client{Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return checkedPolicyRedirect(req, via, private)
+	}}}
 }
 
 func (c *checkedClient) Get(raw string) (*http.Response, error) {
@@ -175,7 +248,7 @@ func (c *checkedClient) do(req *http.Request, total time.Duration) (*http.Respon
 	return c.doScoped(req, total, FeedValidators{})
 }
 func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validators FeedValidators) (*http.Response, error) {
-	if req.Method != http.MethodGet || validateLocator(req.URL) != nil {
+	if req.Method != http.MethodGet || validateAcquisitionLocator(req.URL) != nil || !c.privateDestinations && validateLocator(req.URL) != nil {
 		return nil, errOutboundPolicy
 	}
 	wireMax := maxEpisodeBytes + 1
@@ -273,7 +346,9 @@ func (b *boundedBody) Close() error {
 
 func scopedClient(ctx context.Context, client HTTPClient, budget *passBudget) HTTPClient {
 	if c, ok := client.(*checkedClient); ok {
-		return &checkedClient{ctx: ctx, http: c.http, budget: budget}
+		copy := *c
+		copy.ctx, copy.budget = ctx, budget
+		return &copy
 	}
 	return &testableContextClient{ctx: ctx, base: client, budget: budget}
 }

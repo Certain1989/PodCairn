@@ -584,6 +584,7 @@ type rssItem struct {
 	Chapters    *rssAssetRef   `xml:"podcast:chapters,omitempty"`
 	Transcripts []rssAssetRef  `xml:"podcast:transcript,omitempty"`
 	Artwork     *rssAssetImage `xml:"itunes:image,omitempty"`
+	MediaImage  *rssThumbnail  `xml:"http://search.yahoo.com/mrss/ thumbnail,omitempty"`
 }
 type rssAssetRef struct {
 	URL      string `xml:"url,attr"`
@@ -593,6 +594,9 @@ type rssAssetRef struct {
 }
 type rssAssetImage struct {
 	Href string `xml:"href,attr"`
+}
+type rssThumbnail struct {
+	URL string `xml:"url,attr"`
 }
 type rssImage struct {
 	URL         string `xml:"url"`
@@ -609,6 +613,7 @@ type rssChannel struct {
 	Encoded           string         `xml:"http://purl.org/rss/1.0/modules/content/ encoded,omitempty"`
 	Block             string         `xml:"itunes:block"`
 	ITunesImage       *rssAssetImage `xml:"http://www.itunes.com/dtds/podcast-1.0.dtd image,omitempty"`
+	MediaImage        *rssThumbnail  `xml:"http://search.yahoo.com/mrss/ thumbnail,omitempty"`
 	Image             *rssImage      `xml:"image,omitempty"`
 	Items             []rssItem      `xml:"item"`
 }
@@ -797,6 +802,9 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 	}
 	if roles["itunes"] != "" {
 		doc.Channel.ITunesImage = &rssAssetImage{Href: roles["itunes"]}
+	}
+	if roles["media"] != "" {
+		doc.Channel.MediaImage = &rssThumbnail{URL: roles["media"]}
 	}
 	var showState companionRSSState
 	e = visitCompanionRSSRefs(ctx, d.roots.catalogue, podcast, []string{""}, func(page []companionRSSRow) error {

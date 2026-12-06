@@ -198,6 +198,8 @@ func readEpisodeInspection(ctx context.Context, c *catalogue, podcast, episode, 
 				if a.structured {
 					a.Selection += "; qualified inline metadata only, not a raw asset endpoint"
 				}
+			case a.Kind == "artwork":
+				a.Selection = "Retained original; no current qualified publisher artwork association"
 			default:
 				a.Selection = "Not a primary catalogue candidate; historical or alternate fallback may qualify"
 			}

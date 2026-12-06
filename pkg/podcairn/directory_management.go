@@ -42,7 +42,7 @@ func (d *directoryLookup) clearSession(session string) {
 	}
 }
 func (d *directoryLookup) putChoice(session, locator string, confirm bool) (string, error) {
-	if session == "" || !validNewLocator(locator) || directoryPrivateLocator(locator) || directoryContainsSecret(locator, d.providerSecrets()...) {
+	if session == "" || !validPublicLocator(locator) || directoryPrivateLocator(locator) || directoryContainsSecret(locator, d.providerSecrets()...) {
 		return "", errDirectory
 	}
 	id, e := randomName("")
@@ -184,25 +184,17 @@ func (app *App) handleDirectoryPreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "original public RSS feed unavailable", 422)
 		return
 	}
+	if e = prepareBlankGUIDs(ctx, nil, "", feed, true); e != nil {
+		http.Error(w, "original RSS feed invalid", 422)
+		return
+	}
 	if _, _, _, e = validatedFeedObservations(feed); e != nil {
 		http.Error(w, "original RSS feed invalid", 422)
 		return
 	}
 	// The preview contains only independently qualified publisher metadata.
 	meta := PodcastMeta{FeedURL: choice.locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: true}
-	idx := EpisodeIndex{}
-	for _, item := range feed.Channel.Items {
-		ep, e := observe(item)
-		if e != nil {
-			http.Error(w, "original RSS feed invalid", 422)
-			return
-		}
-		idx.Episodes = append(idx.Episodes, ep, EpisodeEntry{EnclosureURL: item.ITunesImage.Href})
-	}
-	for _, loc := range []string{effective, feed.Channel.Image.URL, feed.Channel.ITunesImage} {
-		idx.Episodes = append(idx.Episodes, EpisodeEntry{EnclosureURL: loc})
-	}
-	classifyMetadata(&meta, &idx)
+	classifyFeedPrivacy(&meta, collectFeedPrivacy(feed, choice.locator, effective))
 	data := app.directoryAddData(r)
 	token, e := app.directory.putChoice(data.CSRF, choice.locator, true)
 	if e != nil {

@@ -456,7 +456,7 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 	}))
 	first, e := summarizeCataloguePage(ctx, r.catalogue, testPodcastID, true, "")
 	catMust(t, e)
-	if len(first.rows) != episodePageSize || first.next == "" || first.first != 1 || first.last != episodePageSize {
+	if len(first.rows) != episodePageSize || first.next == "" {
 		t.Fatal("missing continuation")
 	}
 	ids := map[string]bool{}
@@ -483,8 +483,8 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 			t.Fatal("wrong previous cursor")
 		}
 	}
-	if len(page.rows) != 6 || page.last != n+1 || page.first != 1101 || len(ids) != n || !ids[missingID] || !ids[damagedID] || !ids[largeID] {
-		t.Fatal("missing archived target or incorrect displayed range")
+	if len(page.rows) != 6 || len(ids) != n || !ids[missingID] || !ids[damagedID] || !ids[largeID] {
+		t.Fatal("missing archived target or incorrect page size")
 	}
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 	app.scheduler = newScheduler(ctx, app)
@@ -497,6 +497,9 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 	body := w.Body.String()
+	if !strings.Contains(body, fmt.Sprintf("Showing 6 of %d episodes", n+1)) || !strings.Contains(body, scope+"/episodes/after/"+page.previous+"#episodes") || strings.Contains(body, "Older episodes") {
+		t.Fatal("incorrect page count or navigation")
+	}
 	for _, id := range []string{missingID, damagedID, largeID} {
 		if !strings.Contains(body, `value="`+id+`"`) || !strings.Contains(body, scope+"/repair/"+id) {
 			t.Fatal("old controls not rendered")

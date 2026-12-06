@@ -3,7 +3,7 @@
 [Quick start](../README.md) · [Release notes](releases/README.md)
 
 **Development documentation.** This guide describes the unreleased canonical
-schema-21 baseline, not the published v1.0.0 release. For v1.0.0 use the
+schema-24 baseline, not the published v1.0.0 release. For v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 The current development version is experimental; earlier archive formats are
 not admitted. Do not initialize over existing data or attempt an implicit
@@ -88,7 +88,7 @@ and protected originals remain 0700/0600. Do not rely on supplementary groups,
 setgid inheritance or extended ACLs for archive ownership. Use a dedicated
 non-root service UID and GID; Compose `user: "UID:GID"` or Docker `--user`
 selects that identity. Consumer filesystem mounts must be read-only and must
-independently mask `.podcairn-private` (e.g. a separate inaccessible mount);
+independently mask `podcairn-private` (e.g. a separate inaccessible mount);
 never mount `/config` into consumers. Use authenticated RSS where direct
 filesystem sharing is unnecessary.
 
@@ -409,16 +409,58 @@ grant itself remains an explicit separate authorization change.
 
 The old `HTTP_TIMEOUT` setting is retired. Feed/cover/media deadlines are
 2m/1m/60m, respectively; DNS/connect and TLS 10s, header 15s, body idle 30s.
-Only HTTPS on 443 and globally reachable DNS results are allowed. Local and
-special-purpose addresses, literal IPs, userinfo and downgrade redirects
-are denied. Deploy independent egress filtering. No proxy environment trust.
+By default acquisition allows only HTTPS on port 443 to globally reachable
+DNS results. Explicit enabled trusted network rules may authorize narrowly
+scoped private IPv4, ULA IPv6 or CGNAT destinations and explicit HTTPS ports.
+All resolved addresses must be authorized; rules match address, optional exact
+hostname and port together. Other special-purpose ranges, literal IP URLs,
+userinfo and downgrade redirects remain denied. Ordinary TLS chain and hostname
+verification apply. Directory provider traffic is always public-only.
+Acquisition uses a fresh HTTP/1 connection for every request and redirect;
+a bounded request admitted before a policy change may finish, but later
+requests and hops check the current policy. Deploy independent egress
+filtering. No proxy environment trust.
+
+Open **Tools & preferences → Network settings** to inspect saved rules and
+add, edit, disable or remove an exception. Choose an exact address and hostname
+where possible; the name is optional, the HTTPS port list defaults to 443, and
+new rules start disabled unless explicitly enabled. The catalogue permits up to
+64 rules, each with at most 16 ports. Resolution accepts at most 64 addresses
+per answer set. All subscriptions share the rules, including sources added
+through OPML; importing a subscription does not create network exceptions.
+A wider range or a rule with no hostname requires an additional
+acknowledgement because any publisher may induce requests to authorized
+services, including other virtual hosts on a shared proxy. Saving requires
+confirmation and checks the current saved revision; a concurrent change
+requires reloading the page. No probe or other network request is performed
+by editing settings. DNS overrides, a valid wildcard certificate and VPN
+routing work through the deployment resolver and OS routes, but are not
+independent authorization. A policy-denied request is distinct from other
+network or upstream failures; check the rule and normal resolver/routing/TLS
+configuration. The native scheduled or manual retry path recovers once the
+destination is allowed and reachable, subject to recorded retry deadlines;
+changing settings does not bypass backoff. Feed, audio (including an alternate
+source or upstream repair), artwork and associated resource requests all use
+the checked acquisition policy. No archive recreation is needed.
+
+Ordinary restarts preserve the saved rules in SQLite. Physical and portable
+logical backups, including permission-remapped recovery, and catalogue-only
+snapshots preserve these rules. Restored rules are not effective for private
+acquisition until explicitly reviewed on the newly opened archive; the review
+hold cannot be cleared by an ordinary edit. This includes catalogue-only
+restoration because a copied catalogue cannot prove that its network
+environment or current operator authorization still matches. Review each enabled rule, disable or remove obsolete exceptions, and
+confirm the restored policy (including broader-trust acknowledgement where
+applicable). Public acquisition and qualified local RSS/media remain
+independent of this review. Network settings are private management data.
+
 Feed validators are used only for a durably accepted direct resource scope. Redirects strip conditionals; unknown and rotated scopes require full responses.
 
 Bounds: 200 queued jobs (not a lifetime subscription limit); 25 feed refreshes and
 100 total network acquisition attempts per pass; 4 GiB transfer budget; 2 GiB per episode, 6 GiB
 worst-case disk reservation and a default reserve floor max(2 GiB, 5% capacity). Feed
 10 MiB/10,000 items, OPML import 2 MiB/200 feeds, cover 5 MiB/4096 per dimension/16M
-pixels, XML depth 64/field 64 KiB/locator 8 KiB,
+pixels, XML depth 64/field 64 KiB/locator 8 KiB/1,048,576 tokens,
 metadata 128 KiB, up to 32 regex filters of 1024 bytes each. Management headers
 16 KiB, ordinary form 32 KiB, OPML multipart 2 MiB + 32 KiB; 64 connections,
 16 in-flight requests, two Argon2id hash slots (64 MiB, 3 passes, 2 lanes),
@@ -429,6 +471,93 @@ collision scans use bounded pages and are cancellable; incomplete namespace
 evidence is held, never truncated. Metadata temporary writes
 and new archive directories share the disk reservation ledger. Management forms use
 short-lived authenticated session tokens and origin validation.
+
+Feed ingestion accepts unqualified RSS 2.0 and compatible RSS 0.91/0.92 or
+missing-version documents with one direct channel. Unknown namespace elements
+are private publisher metadata, not extra episodes or acquisition authority.
+The item limit counts direct unqualified channel items. Expanded attribute
+names must be unique; undeclared or reserved-prefix rebinding is refused.
+
+The feed body may use one identity or gzip content coding (ASCII
+case-insensitive). The bounded decoded XML is UTF-8, UTF-16LE/BE with a BOM
+or explicit endian declaration, or declared ISO-8859-1/Windows-1252. An
+explicit compatible HTTP charset may identify an encoding without an XML
+encoding declaration only for an XML media type. A generic UTF-16 label
+requires a BOM. BOM, declaration and HTTP charset must agree; unsupported
+charsets, malformed surrogates, undefined Windows-1252 bytes and invalid XML
+characters are refused. Both parser passes share the same bounded UTF-8
+stream, with no silent replacement or guessed legacy charset. XML 1.1 is
+accepted only in the XML 1.0-compatible subset. Processing instructions
+are inert; no stylesheet, DTD, external entity or arbitrary named HTML
+entity is fetched or expanded. The raw transfer and decoded document are
+each bounded at 10 MiB. A malformed refresh preserves the prior accepted
+snapshot and archive.
+
+Relative RSS acquisition references are resolved under the final response URI
+and the inherited XML-namespace `xml:base` declarations. This applies to
+standard and alternate enclosures, show and episode artwork, chapter and
+transcript documents, and inline chapter images. The base itself is never
+fetched. Absolute locator spelling, including signed path and query escapes,
+is preserved. Lexical declarations and base context remain private evidence;
+only the resolved acquisition locator reaches the checked transport. An
+unresolved or policy-ineligible relative acquisition reference rejects the
+snapshot rather than falling back to another origin. Equivalent enclosure
+URLs can share a resource only after this resolution; distinct candidates
+remain ambiguous. Repeated items of the same identity may share advisory
+consensus only when all non-advisory fields and acquisition provenance agree.
+The accepted snapshot preserves every raw item. Repair and requalification
+use that same bounded consensus, not a first/last item choice. Differences
+in other metadata or alternative-source evidence remain identity conflicts.
+Relative publisher-note hyperlinks can be projected only under their retained
+publisher reference scope and the existing safe-link qualification.
+The original note body is unchanged; scope is bound to the retained note
+identity, including when identical bytes occur under different bases.
+Invalid or ambiguous bases and unqualified links provide no relative-link
+authority. HTML base elements, embeds and images are not fetched or used to
+change scope. No note link is emitted relative to the archive URL.
+
+Publication dates accept full-input RFC-style dates with explicit supported
+zones (including numeric colon offsets, English full month and weekday names,
+and Sept), and ISO-style instants with explicit numeric offsets or Z. Up to
+nine fractional digits are preserved; surplus precision, invalid calendar
+values, inconsistent weekdays and unknown zones remain undated. Future dates
+are not suppressed. The existing space-separated legacy timestamp without a
+zone retains its UTC convention; other missing zones are not inferred. Dublin
+Core dates are private provenance, never publication, filter or identity
+witnesses. The raw publication declaration is retained separately from its
+parsed instant; the first accepted identity date is immutable.
+
+The two supported historical extension namespace aliases are
+`http://www.itunes.com/DTDs/Podcast-1.0.dtd` and
+`https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md`.
+Their exact expanded names, not prefixes, determine the supported roles;
+raw namespace declarations are preserved privately and qualified RSS uses
+the canonical namespaces. Conflicting singleton title, author, artwork,
+notes and other metadata observations provide no new authoritative value.
+Independent repeatable roles (such as categories and contributors) remain
+separate. Previously qualified historical material is retained, not erased
+or replaced by contradictory current declarations. Explicitly scoped safe
+metadata hyperlinks can be resolved for projection without acquiring them.
+
+Item-scoped Media RSS content with an explicit audio medium or audio MIME
+can supply an enclosure when no standard enclosure was declared. Direct
+content and direct content within a media group are recognized; a unique
+exact checked resolved locator must agree with other audio declarations.
+The publisher's default-edition flag never selects a resource. Duplicate
+advisory sizes are reconciled without inventing a positive witness; a
+contradictory candidate set rejects the refresh and preserves prior history.
+The normal media transport, completeness, decoding and disclosure checks
+still apply. Direct, unambiguous untimed Media RSS thumbnails have separate
+show or episode artwork roles. Original image bytes are retained through the
+same qualified companion pipeline as other artwork, and only qualified local
+references are emitted as `media:thumbnail`. Distinct RSS and iTunes roles
+remain independent; identical originals may share a retained asset within the
+same scope. The management cover prefers iTunes, then RSS, then Media RSS.
+Explicit absence or contradiction suppresses that role, not the original bytes.
+Withdrawn episodes retain their last associated roles. Group/content and timed
+thumbnails remain private evidence rather than unrelated cover art. A safe,
+plain direct Media RSS description may be projected as its own element, never
+as a replacement for canonical notes. No general media or video crawler is used.
 
 Disk reserve is deployment-only: set `DISK_RESERVE_BYTES` to a decimal byte
 count of at least 2147483648 (2 GiB), and `DISK_RESERVE_PERCENT` to an integer
@@ -477,7 +606,7 @@ exposed.
   podcairn.sqlite
   writer.lock
 /media/
-  .podcairn-private/          # never scan or expose
+  podcairn-private/          # never scan or expose
     archive-id
     writer.lock
     staging/
@@ -585,7 +714,7 @@ original media, including independently tested ID3v2.3/v2.4 chapter-local
 pictures and comments. Bounded opaque metadata, including other picture representations
 and long notes, can be retained without being qualified for delivery. Where audio
 structure is qualified but decoding is unsuccessful or indeterminate, or
-metadata cannot be safely exposed, the original is retained once under `.podcairn-private/owned-<id>`;
+metadata cannot be safely exposed, the original is retained once under `podcairn-private/owned-<id>`;
 its catalogue identity, digest, verification, exact repair and approved deletion
 remain available. Management displays the initial qualification reason, without
 source values. AC-3-family auxiliary and skip data are not yet qualified for
@@ -643,7 +772,7 @@ Publisher-declared artwork, chapter JSON, inline Podlove Simple Chapters, chapte
 are retained with immutable digest evidence. Inline publisher notes and supported
 inline Podlove Simple Chapters use the private SQLite catalogue (up to 10 MiB
 per inline asset). Downloaded external originals, including small ones, use the
-same file-backed retention lifecycle in `.podcairn-private/owned-<podcast>/`, with
+same file-backed retention lifecycle in `podcairn-private/owned-<podcast>/`, with
 opaque owned object names and identity, length and digest claims in SQLite.
 Supported transcript encodings include UTF-8, BOM-qualified or explicitly
 charset-declared UTF-16, ISO-8859-1 and Windows-1252. Retained external objects
@@ -714,12 +843,20 @@ for the latter. A requeue is not a promise of acquisition success.
 
 ## Backup and restore
 
+Application-owned storage names are visible, including the reserved private
+media directory, staging and recovery paths, and incomplete backup markers.
+Visibility does not grant access: keep private permissions and explicitly mask
+`podcairn-private` from consumers. Do not copy a live SQLite archive with shell
+globs; use the supported complete both-root backup procedure. Unknown hidden
+files are not removed automatically. Earlier provisional dot-prefixed archive
+roots and incomplete restore markers are refused, not migrated or deleted.
+
 With the writer stopped, use `podcairn backup /backup` into an empty private
 external directory. It contains both trees, a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
-lossless, BLOBs base64). The first supported bundle manifest is version 2,
-kind `v2`, and the first supported source schema is v21. These three identities
+lossless, BLOBs base64). The first supported bundle manifest is version 3,
+kind `v3`, and the first supported source schema is v24. These three identities
 are independent. The separately versioned saved deployment configuration is
 version 2; the former ineffective `DOWNLOAD_WORKERS` environment variable
 is refused. Acquisition scheduling is native.
@@ -865,9 +1002,11 @@ state and return to separate qualified recovery copies. The command does not
 remap identities; use full archive restore for explicitly remapped deployment.
 
 A successful restore pauses subscriptions, disables distribution and restores
-consumer grants for explicit individual review, disables the backup schedule
-and resets stale backup attempt evidence. Review upstream credentials and
-subscription state, check retained media, and re-enable only the intended
+consumer grants for explicit individual review, requires review of any copied
+trusted network rules, disables the backup schedule and resets stale backup
+attempt evidence. Network policy review and consumer-grant review are separate.
+Review upstream credentials and subscription state, check retained media, and
+re-enable only the intended
 operations and qualified consumer access. A stale snapshot cannot establish
 metadata or credentials changed since it was captured. Never assume unavailable
 upstream history can be downloaded again.
@@ -1005,7 +1144,7 @@ volumes:
       create_host_path: false
   - type: bind
     source: ./consumer-private-mask
-    target: /media/.podcairn-private
+    target: /media/podcairn-private
     read_only: true
     bind:
       create_host_path: false
@@ -1116,6 +1255,28 @@ old one paused; inspect its state before resuming it. Private archive RSS
 is optional and remains disabled until deliberately enabled. `show` returns up to 500 episode entries and, when more
 exist, a `next` cursor; pass it as `after` in a subsequent `show` for the same
 archive. The browser detail page offers the same bounded continuation.
+For trusted network recovery in headless mode, first use the explicit private
+settings listing (protect its output):
+
+```bash
+printf '%s\n' '{"action":"network-list"}' | podcairn manage
+```
+
+The result includes `revision`, `review_required` and `rules`. With the writer
+stopped and the existing saved headless configuration, submit a bounded JSON
+object on protected stdin. Use `network-add`, `network-edit`, `network-remove`
+or `network-review`, the current `network_revision` from the listing, and
+`confirm: true`. `network-add` and `network-edit` take `network_rule` with
+`name`, `cidr`, `hostname`, `ports`, `enabled`; editing additionally requires
+its opaque `id` from the listing. Removal takes `network_rule` containing only
+that `id`. Review has no rule object. An enabled wider CIDR or hostname-less
+rule (including any such enabled rule in a restored policy) also requires
+`acknowledge_broad_trust: true`. A stale revision must be refreshed and the
+new state reviewed before retrying. Network settings actions do not scan or
+modify media or contact publishers; a pending SQLite journal must be resolved
+by normal writer recovery first. These actions share the browser policy,
+validation, and confirmation requirements. Never edit SQLite manually.
+
 For a published version use an immutable verified image digest, not a moving tag.
 
 ## Integrity verification
@@ -1520,7 +1681,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 21. This baseline does not
+Fresh archives use the canonical catalogue version 24. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the
@@ -1598,7 +1759,7 @@ Global and individual disable deny new admissions while retaining grants for
 deliberate later re-enablement. Already admitted transfers may finish within
 their bounded transfer time; previously downloaded bytes cannot be recalled.
 
-Canonical schema 21 retains verifier-only grants and private labels in both
+Canonical schema 24 retains verifier-only grants and private labels in both
 full backup restore modes. On copied restore, global and per-archive distribution are disabled
 and every restored grant requires explicit individual review. Re-enabling
 distribution alone does not reactivate restored credentials. A backup may

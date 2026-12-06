@@ -167,6 +167,10 @@ func validTranscriptSegment(p *passthroughMetadata, s transcriptSegment, previou
 // Only emit inert, balanced markup. All other attributes, active elements,
 // remote embeds, and unqualified links stay in the private original.
 func publisherNoteHTML(p *passthroughMetadata, b []byte) (string, error) {
+	return publisherNoteHTMLScoped(p, b, "")
+}
+
+func publisherNoteHTMLScoped(p *passthroughMetadata, b []byte, base string) (string, error) {
 	if e := p.ctx.Err(); e != nil {
 		return "", e
 	}
@@ -187,7 +191,9 @@ func publisherNoteHTML(p *passthroughMetadata, b []byte) (string, error) {
 	type frame struct {
 		tag    string
 		hidden bool
+		scope  feedBase
 	}
+	rootBase := documentFeedBase(base)
 	var stack []frame
 	var out, visible strings.Builder
 	for count := 0; ; count++ {
@@ -211,7 +217,15 @@ func publisherNoteHTML(p *passthroughMetadata, b []byte) (string, error) {
 			if len(stack) > 0 && stack[len(stack)-1].hidden {
 				f.hidden = true
 			}
+			parent := rootBase
+			if len(stack) > 0 {
+				parent = stack[len(stack)-1].scope
+			}
+			if base != "" {
+				f.scope = noteChildBase(parent, t.Attr)
+			}
 			var href string
+			var hrefCount int
 			for _, a := range t.Attr {
 				if a.Name.Space != "" {
 					continue
@@ -219,7 +233,13 @@ func publisherNoteHTML(p *passthroughMetadata, b []byte) (string, error) {
 				switch strings.ToLower(a.Name.Local) {
 				case "href":
 					href = a.Value
+					hrefCount++
 				}
+			}
+			if hrefCount != 1 {
+				href = ""
+			} else if base != "" {
+				href = f.scope.link(href)
 			}
 			if !f.hidden {
 				switch tag {

@@ -14,7 +14,7 @@ func rssEncodeValue(enc *xml.Encoder, name string, v any) error {
 
 func beginRSSDocument(enc *xml.Encoder, doc rssDocument) error {
 	root := rssElement("rss")
-	root.Attr = []xml.Attr{{Name: xml.Name{Local: "version"}, Value: doc.Version}, {Name: xml.Name{Local: "xmlns:itunes"}, Value: doc.ITunes}, {Name: xml.Name{Local: "xmlns:podcast"}, Value: doc.PodcastNS}, {Name: xml.Name{Local: "xmlns:content"}, Value: "http://purl.org/rss/1.0/modules/content/"}, {Name: xml.Name{Local: "xmlns:psc"}, Value: simpleChaptersNamespace}, {Name: xml.Name{Local: "xmlns:dc"}, Value: dublinCoreNS}}
+	root.Attr = []xml.Attr{{Name: xml.Name{Local: "version"}, Value: doc.Version}, {Name: xml.Name{Local: "xmlns:itunes"}, Value: doc.ITunes}, {Name: xml.Name{Local: "xmlns:podcast"}, Value: doc.PodcastNS}, {Name: xml.Name{Local: "xmlns:content"}, Value: "http://purl.org/rss/1.0/modules/content/"}, {Name: xml.Name{Local: "xmlns:psc"}, Value: simpleChaptersNamespace}, {Name: xml.Name{Local: "xmlns:dc"}, Value: dublinCoreNS}, {Name: xml.Name{Local: "xmlns:media"}, Value: mediaRSSNamespace}}
 	if e := enc.EncodeToken(root); e != nil {
 		return e
 	}
@@ -41,7 +41,12 @@ func beginRSSDocument(enc *xml.Encoder, doc rssDocument) error {
 		}
 	}
 	if doc.Channel.ITunesImage != nil {
-		return rssEncodeValue(enc, "itunes:image", doc.Channel.ITunesImage)
+		if e := rssEncodeValue(enc, "itunes:image", doc.Channel.ITunesImage); e != nil {
+			return e
+		}
+	}
+	if doc.Channel.MediaImage != nil {
+		return rssEncodeValue(enc, "media:thumbnail", doc.Channel.MediaImage)
 	}
 	return nil
 }
@@ -88,7 +93,14 @@ func encodeRSSCompanion(ctx context.Context, enc *xml.Encoder, base string, a co
 	case "chapters":
 		return rssEncodeValue(enc, "podcast:chapters", rssAssetRef{URL: link, MIME: p.mime})
 	case "artwork":
-		return rssEncodeValue(enc, "itunes:image", rssAssetImage{Href: link})
+		if a.artworkRoles&1 != 0 {
+			if e := rssEncodeValue(enc, "itunes:image", rssAssetImage{Href: link}); e != nil {
+				return e
+			}
+		}
+		if a.artworkRoles&2 != 0 {
+			return rssEncodeValue(enc, "media:thumbnail", rssThumbnail{URL: link})
+		}
 	case "transcript":
 		return rssEncodeValue(enc, "podcast:transcript", companionRSSAsset(base, a, p, meta, ctx))
 	}

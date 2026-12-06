@@ -167,7 +167,7 @@ func ownedMediaDirectory(f *os.File) bool {
 
 func (r *archiveRoots) openMediaDirectory(name string) (*os.File, error) {
 	root := r.media
-	if !r.permissions.directory(root) {
+	if !r.permissions.directory(root) || !validPodcastFolder(name) {
 		return nil, errUnsafePath
 	}
 	d, e := openChildDir(root, name)
@@ -185,7 +185,7 @@ func (r *archiveRoots) openMediaDirectory(name string) (*os.File, error) {
 // writer (umask may remove the reader bits), never an existing directory.
 func (r *archiveRoots) createMediaDirectory(name string) error {
 	root := r.media
-	if !r.permissions.directory(root) || !safeComponent(name) {
+	if !r.permissions.directory(root) || !validPodcastFolder(name) {
 		return errUnsafePath
 	}
 	if e := unix.Mkdirat(int(root.Fd()), name, r.permissions.dirMode()); e != nil {

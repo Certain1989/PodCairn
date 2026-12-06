@@ -1,7 +1,7 @@
 {{define "episode-pagination"}}<div class="archive-actions episode-pagination" role="navigation" aria-label="Episode pages">
   {{if .OlderPage}}{{if .Previous}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/episodes/after/{{.Previous}}#episodes">Newer episodes</a>{{else}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}#episodes">Newer episodes</a>{{end}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}#episodes">Latest</a>{{end}}
   {{if .Next}}<a class="action-link" href="/podcasts/{{.Meta.Slug}}/episodes/after/{{.Next}}#episodes">Older episodes</a>{{end}}
-  {{if .FirstRow}}<span>Showing {{.FirstRow}}–{{.LastRow}} of {{.TotalEpisodes}}</span>{{end}}
+  <span>Showing {{len .Episodes}} of {{.TotalEpisodes}} episodes</span>
 </div>{{end}}
 
 {{define "title"}}{{.Meta.Title}} — PodCairn{{end}}

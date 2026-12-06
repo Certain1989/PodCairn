@@ -295,7 +295,7 @@ func (d *directoryLookup) request(ctx context.Context, p directoryProvider, quer
 		// candidates. The direct subscription path still accepts private feeds.
 		m := PodcastMeta{FeedURL: locator, descriptiveMetadata: true}
 		classifyMetadata(&m, &EpisodeIndex{})
-		if !available || !validNewLocator(locator) || directoryPrivateLocator(locator) || directoryContainsSecret(locator, secrets...) {
+		if !available || !validPublicLocator(locator) || directoryPrivateLocator(locator) || directoryContainsSecret(locator, secrets...) {
 			locator = ""
 		}
 		for _, secret := range secrets {

@@ -190,8 +190,10 @@ try {
     // These are synthetic fixture selectors; preserve the operator's viewport.
     const target = label.startsWith('Deletion confirmation before approval') ? '#delete-confirmation summary' :
       label.startsWith('Episode inspection and associated material') ? '#associated-material h2' :
+      label.startsWith('Episode pagination') ? '.episode-pagination' :
       label === 'directory results mobile' ? '#directory-results' :
-      label === 'directory preview mobile' ? '#directory-preview h3' : null;
+      label === 'directory preview mobile' ? '#directory-preview h3' :
+      label.startsWith('network edit') ? '.network-rule details[open] summary' : null;
     const scroll = target ? await evaluate(`({x:scrollX,y:scrollY})`) : null;
     if (target) {
       assert(await evaluate(`(() => {const e=document.querySelector(${JSON.stringify(target)});if(!e)return false;e.scrollIntoView({block:'start'});return true;})()`), `${label}: capture target absent`);
@@ -337,6 +339,35 @@ try {
     await evaluate(`${action('/verify')}.requestSubmit(); true`);
     await waitFor(`location.pathname+location.search===${JSON.stringify(problems)} && document.querySelector('[data-view-region=problems]')?.innerText.includes('No affected archives in this view.')`,'resolved problem refreshed in scope');
     console.log('Real browser: explicit and system themes, palette contrast, no-script preference, filtered pause/resume and resolved problem refresh passed.');
+  } else if (mode === 'network') {
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    await evaluate(`document.querySelector('#management-tools summary').click(); document.querySelector('a[href="/settings/network"]').click(); true`);
+    await waitFor(`location.pathname==='/settings/network' && document.readyState==='complete' && document.querySelector('h1')?.textContent==='Network settings'`, 'network settings navigation');
+    assert(await evaluate(`document.querySelector('#network-review-status').textContent.includes('awaiting review')`),'restored network status missing');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) { await viewport(width); await typography(`network review ${scheme} ${width}`); }
+    }
+    await settle();
+    await evaluate(`(() => {const f=document.querySelector('input[name=action][value=review]').form;f.elements.confirm.checked=true;f.elements['acknowledge-broad'].checked=true;f.requestSubmit();return true;})()`);
+    await waitFor(`document.readyState==='complete' && document.querySelector('#network-review-status')?.textContent.includes('effective for subsequent') && !document.querySelector('input[name=action][value=review]')`,'restored network review');
+    await settle();
+    await evaluate(`(() => {const f=document.querySelector('#network-add');f.elements.name.value='Synthetic host';f.elements.cidr.value='fd00::1';f.elements.hostname.value='media.example';f.elements.ports.value='8443,443';f.elements.enabled.checked=true;f.elements.confirm.checked=true;f.requestSubmit();return true;})()`);
+    await waitFor(`document.readyState==='complete' && document.querySelectorAll('.network-rule').length===2 && document.querySelector('#network-add').elements.name.value===''`, 'network rule saved');
+    const hostRule = `Array.from(document.querySelectorAll('.network-rule')).find(e=>e.querySelector('h3').textContent==='Synthetic host')`;
+    assert(await evaluate(`(${hostRule}).innerText.includes('fd00::1/128') && (${hostRule}).innerText.includes('443,8443')`),'canonical network rule missing');
+    await evaluate(`(${hostRule}).querySelector('details').open=true; true`);
+    for (const scheme of ['light','dark']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) { await viewport(width); await typography(`network edit ${scheme} ${width}`); }
+    }
+    await settle();
+    await evaluate(`(() => {const f=(${hostRule}).querySelector('input[name=action][value=edit]').form;f.elements.enabled.checked=false;f.elements.confirm.checked=true;f.requestSubmit();return true;})()`);
+    await waitFor(`document.readyState==='complete' && (${hostRule})?.querySelector('dl').textContent.includes('Disabled')`, 'network rule disabled');
+    await settle();
+    await evaluate(`(() => {const rule=(${hostRule});rule.querySelector('details').open=true;const f=rule.querySelector('input[name=action][value=remove]').form;f.elements.confirm.checked=true;f.requestSubmit();return true;})()`);
+    await waitFor(`document.readyState==='complete' && document.querySelectorAll('.network-rule').length===1 && !(${hostRule})`, 'network rule removed');
+    console.log('Real browser: restored trust review, canonical add/edit/remove, responsive forms and no-script operation passed.');
   } else if (mode === 'backup') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     await navigate('/backup', 'Catalogue backups');
@@ -748,6 +779,49 @@ try {
     for (const width of [1440,375]) { await viewport(width); await typography(`labels ${scheme} ${width}`); }
     await navigate('/bulk', 'Bulk non-destructive actions');
   }
+  // The ordinary native navigation must traverse the complete history in
+  // both directions, including a date tie and undated records across pages.
+  assert.match(provider, /^\/podcasts\/p-[a-f0-9]{32}$/);
+  await page('Emulation.setScriptExecutionDisabled',{value:true});
+  await navigate(provider, 'Pagination example');
+  const pageIDs = () => evaluate(`[...document.querySelectorAll('.episode-table tbody tr td:first-child a')].map(a=>a.getAttribute('href'))`);
+  async function episodePage(count, links, label) {
+    const expected = 'Showing '+count+' of 205 episodes';
+    const state = await evaluate(`(() => {const navs=[...document.querySelectorAll('.episode-pagination')];return {navs:navs.map(n=>({label:n.querySelector('span').textContent.trim(),links:[...n.querySelectorAll('a')].map(a=>a.textContent.trim())})),rows:document.querySelectorAll('.episode-table tbody tr').length};})()`);
+    assert.equal(state.rows,count,label+' row count');
+    assert.equal(state.navs.length,2,label+' navigation count');
+    for (const n of state.navs) {assert.equal(n.label,expected);assert.deepEqual(n.links,links);}
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) {
+        await viewport(width);
+        assert(await evaluate(`(() => {const nav=document.querySelector('.episode-pagination');return document.documentElement.scrollWidth<=innerWidth+1&&[...nav.children].every(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth+1;});})()`), label+' pagination overflows at '+width);
+        await capture(`Episode pagination ${label} ${scheme} ${width}`);
+      }
+    }
+    return pageIDs();
+  }
+  async function turnEpisodePage(label, count) {
+    const target = await evaluate(`(() => {const a=[...document.querySelector('.episode-pagination').querySelectorAll('a')].find(a=>a.textContent.trim()===${JSON.stringify(label)});return a&&new URL(a.href).pathname;})()`);
+    assert(target,label+' link missing');
+    await settle();
+    await evaluate(`([...document.querySelector('.episode-pagination').querySelectorAll('a')].find(a=>a.textContent.trim()===${JSON.stringify(label)})).click(); true`);
+    await waitFor(`location.pathname===${JSON.stringify(target)} && location.hash==='#episodes' && document.readyState==='complete' && document.querySelectorAll('.episode-table tbody tr').length===${count}`, label+' episode page');
+  }
+  const latest = await episodePage(100,['Older episodes'],'latest');
+  await turnEpisodePage('Older episodes',100);
+  const middle = await episodePage(100,['Newer episodes','Latest','Older episodes'],'middle');
+  await turnEpisodePage('Older episodes',5);
+  const oldest = await episodePage(5,['Newer episodes','Latest'],'oldest');
+  assert.equal(new Set([...latest,...middle,...oldest]).size,205,'episode history overlaps or is incomplete');
+  await turnEpisodePage('Newer episodes',100);
+  assert.deepEqual(await pageIDs(),middle,'reverse middle page differs');
+  await turnEpisodePage('Newer episodes',100);
+  assert.deepEqual(await pageIDs(),latest,'reverse latest page differs');
+  await turnEpisodePage('Older episodes',100);
+  await turnEpisodePage('Latest',100);
+  assert.deepEqual(await pageIDs(),latest,'latest link differs');
+  console.log('Real browser: all episode pages, exact row counts, reverse navigation, latest link and responsive no-script pagination passed.');
   await viewport(1440);
   console.log('Real browser: native fallback plus in-place pause, settings, verification, cancellation, subscription and import, with preserved drafts and authentication denials.');
   console.log('Real browser: responsive typography, native RSS and OPML forms, authenticated download, and session/origin/CSRF denials passed.');

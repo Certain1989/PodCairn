@@ -211,7 +211,7 @@ func mediaForFormat(format string) qualifiedMedia {
 }
 func validQualifiedMedia(format, tag, name string) bool {
 	q := mediaForFormat(format)
-	return q.format != "" && q.tagStatus == tag && filepath.Ext(name) == q.extension
+	return visibleComponent(name) && q.format != "" && q.tagStatus == tag && filepath.Ext(name) == q.extension
 }
 func compatibleDeclaration(declared, actual mediaFamily) bool {
 	return declared == mediaGeneric || declared == actual || declared == mediaMPEG && (actual == mediaMP1 || actual == mediaMP2 || actual == mediaMP3) || declared == mediaOgg && (actual == mediaVorbis || actual == mediaOpus || actual == mediaOggFLAC || actual == mediaSpeex)

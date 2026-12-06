@@ -196,7 +196,7 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job schedule
 	seen := false
 	for _, variants := range groups {
 		v := variants[0].ep
-		if t.m.kind == "guid" && v.GUID != t.guid || t.m.kind == "guidless" && (v.GUID != "" || v.EnclosureURL != t.m.firstLocator) {
+		if t.m.kind == "guid" && v.GUID != t.guid || t.m.kind == "guidless" && (v.IdentityKind != "locator" || v.EnclosureURL != t.m.firstLocator) {
 			continue
 		}
 		if seen || len(variants) != 1 || v.EnclosureURL != t.m.currentLocator || !independentlyCorroborated(t.m, v, scope.source) {
@@ -282,10 +282,8 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 			return e
 		}
 		defer rows.Close()
-		var chosen RSSItem
-		var ep EpisodeEntry
+		var variants []catalogueObservation
 		var n, total int
-		seen := false
 		for rows.Next() {
 			var raw []byte
 			if e = rows.Scan(&raw); e != nil {
@@ -305,10 +303,13 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 				continue
 			}
 			v, e := observe(item)
-			if e != nil || !validNewLocator(v.EnclosureURL) || !corroborateCatalogue(m, v, cur.source) || t.locatorUnknown && !independentlyCorroborated(m, v, cur.source) || seen && chosen != item {
+			if e != nil {
 				return errAcquisitionHeld
 			}
-			chosen, ep, seen = item, v, true
+			variants, e = appendCatalogueObservation(variants, item, v, n-1)
+			if e != nil {
+				return errAcquisitionHeld
+			}
 		}
 		if e = rows.Err(); e != nil {
 			return e
@@ -316,7 +317,12 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 		if e = rows.Close(); e != nil {
 			return e
 		}
-		if !seen {
+		variants, e = reconcileAdvisoryItems(variants)
+		if e != nil || len(variants) != 1 {
+			return errAcquisitionHeld
+		}
+		ep := variants[0].ep
+		if !validNewLocator(ep.EnclosureURL) || !corroborateCatalogue(t.m, ep, cur.source) || t.locatorUnknown && !independentlyCorroborated(t.m, ep, cur.source) {
 			return errAcquisitionHeld
 		}
 		var count int

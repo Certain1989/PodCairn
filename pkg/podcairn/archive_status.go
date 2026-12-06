@@ -143,7 +143,11 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	a.CompanionIncomplete += repairs
 	a.IntentHeld += repairs
 
-	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(v.status!='verified'),0),coalesce(sum(v.asset_id IS NULL),0),coalesce(sum(v.status='verified' AND (v.checked_at<? OR v.checked_at>?)),0),coalesce(sum(v.status='verified' AND v.checked_at>=? AND v.checked_at<=?),0) FROM companion_assets a LEFT JOIN `+companionVerificationSource()+` v ON v.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained'`, cutoff, until, cutoff, until, id).Scan(&a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified); e != nil {
+	// Each retained asset has at most one observation: the catalogue checks
+	// exclude inline verifications for file assets, and file observations
+	// require a file row. Both observation tables have an asset_id primary
+	// key. Join by that key instead of materializing the archive-wide union.
+	if e = conn.QueryRowContext(ctx, `SELECT coalesce(sum(status!='verified'),0),coalesce(sum(status IS NULL),0),coalesce(sum(status='verified' AND (checked_at<? OR checked_at>?)),0),coalesce(sum(status='verified' AND checked_at>=? AND checked_at<=?),0) FROM (SELECT coalesce(v.status,f.status) AS status,coalesce(v.checked_at,f.checked_at) AS checked_at FROM companion_assets a LEFT JOIN companion_verifications v ON v.asset_id=a.asset_id LEFT JOIN companion_file_observations f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.state='retained')`, cutoff, until, cutoff, until, id).Scan(&a.CompanionDamaged, &a.CompanionUnchecked, &a.CompanionStale, &a.CompanionVerified); e != nil {
 		return a, e
 	}
 	a.CompanionIncomplete += a.CompanionDamaged

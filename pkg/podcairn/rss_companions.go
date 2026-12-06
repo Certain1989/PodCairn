@@ -16,6 +16,7 @@ type companionRSSRef struct {
 	priority                       int
 	preferred, damaged, file       bool
 	caption                        bool
+	artworkRoles                   int
 	transcriptRoot                 string
 	evidence                       companionFileEvidence
 }
@@ -34,6 +35,13 @@ func companionIntegritySQL(alias string) string {
 	base += " AND NOT EXISTS(SELECT 1 FROM companion_file_repairs cr WHERE cr.asset_id=" + alias + ".asset_id AND cr.phase IN ('approved','cleanup'))"
 
 	return base
+}
+
+// Resolve a role's latest explicit association, including absence. Join only
+// its retained original with positive evidence in that source generation.
+// This query fragment takes a bound podcast and normalized episode expression.
+func currentArtworkJoin(podcast, episode string) string {
+	return ` JOIN artwork_roles r ON r.rowid=(SELECT x.rowid FROM artwork_roles x WHERE x.podcast_id=` + podcast + ` AND x.episode_key=` + episode + ` AND x.role=k.role ORDER BY x.last_generation DESC LIMIT 1) LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id LEFT JOIN companion_assets a ON a.asset_id=d.current_id AND a.podcast_id=r.podcast_id AND a.kind='artwork' AND coalesce(a.episode_id,'')=r.episode_key AND a.state='retained' AND ` + companionIntegritySQL("a") + ` AND EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=a.asset_id AND v.source_generation=r.source_generation)`
 }
 
 // One bounded catalogue pass, not one query per episode of an entire history.
@@ -148,12 +156,13 @@ func visitCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string, ep
 	query := `WITH eligible(episode,ordinal) AS MATERIALIZED (
  SELECT e.episode_id,e.ordinal FROM episodes e JOIN path_claims n ON n.podcast_id=?1 AND n.episode_id=e.episode_id AND n.reason='owned'
  WHERE e.podcast_id=?1 AND e.ordinal>=?2 AND ` + rssEpisodeSQL + filter + showSQL + `
-), kinds(kind,role) AS (VALUES ('notes','description'),('notes','summary'),('notes','encoded'),('notes','legacy'),('notes','metadata'),('chapters','external'),('chapters','inline'),('artwork','')), singles AS (
+), kinds(kind,role) AS (VALUES ('notes','description'),('notes','summary'),('notes','encoded'),('notes','legacy'),('notes','metadata'),('chapters','external'),('chapters','inline')), singles AS (
  SELECT e.episode,e.ordinal,` + single + ` AS id FROM eligible e CROSS JOIN kinds k
 ), selected AS (
- SELECT e.episode,e.ordinal,a.asset_id FROM singles e JOIN companion_assets a ON a.asset_id=e.id WHERE ` + position + `
- UNION ALL SELECT e.episode,e.ordinal,a.asset_id FROM eligible e CROSS JOIN ` + assetSource + ` ON a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind='transcript' AND a.state='retained' AND ` + transcripts + ` WHERE ` + position + `
-) SELECT coalesce(s.episode,'') AS episode,s.ordinal,a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,NOT (` + companionIntegritySQL("a") + `),` + companionFileFlag("a") + `,coalesce(f.size,0),` + companionRepresentationSQL("a") + `,coalesce(a.effective,''),` + captionDeclarationSQL("a") + ` FROM selected s JOIN companion_assets a ON a.asset_id=s.asset_id LEFT JOIN companion_files f ON f.asset_id=a.asset_id` + selectedFilter + ` ORDER BY s.ordinal,episode,a.generation DESC,priority,a.asset_id LIMIT ` + strconv.Itoa(rssCompanionPageSize)
+ SELECT e.episode,e.ordinal,a.asset_id,0 AS artwork_roles FROM singles e JOIN companion_assets a ON a.asset_id=e.id WHERE ` + position + `
+ UNION ALL SELECT e.episode,e.ordinal,a.asset_id,0 FROM eligible e CROSS JOIN ` + assetSource + ` ON a.podcast_id=?1 AND a.episode_id IS e.episode AND a.kind='transcript' AND a.state='retained' AND ` + transcripts + ` WHERE ` + position + `
+ UNION ALL SELECT e.episode,e.ordinal,a.asset_id,sum(CASE k.role WHEN 'itunes' THEN 1 WHEN 'media' THEN 2 ELSE 4 END) FROM eligible e CROSS JOIN (SELECT 'itunes' AS role UNION ALL SELECT 'media' UNION ALL SELECT 'rss') k` + currentArtworkJoin("?1", "coalesce(e.episode,'')") + ` WHERE a.asset_id IS NOT NULL AND ` + position + ` GROUP BY e.episode,e.ordinal,a.asset_id
+) SELECT coalesce(s.episode,'') AS episode,s.ordinal,a.asset_id,a.kind,a.language,a.sha256,` + companionRoleSQL("a") + `,a.generation,CASE WHEN a.mime='text/html' THEN 0 ELSE 1 END AS priority,` + preferredCompanionSQL("a") + `,NOT (` + companionIntegritySQL("a") + `),` + companionFileFlag("a") + `,coalesce(f.size,0),` + companionRepresentationSQL("a") + `,coalesce(a.effective,''),` + captionDeclarationSQL("a") + `,s.artwork_roles FROM selected s JOIN companion_assets a ON a.asset_id=s.asset_id LEFT JOIN companion_files f ON f.asset_id=a.asset_id` + selectedFilter + ` ORDER BY s.ordinal,episode,a.generation DESC,priority,a.asset_id LIMIT ` + strconv.Itoa(rssCompanionPageSize)
 	for {
 		if e := ctx.Err(); e != nil {
 			return e
@@ -169,7 +178,7 @@ func visitCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string, ep
 			for rows.Next() {
 				var row companionRSSRow
 				v := &row.ref
-				if e = rows.Scan(&row.episode, &row.ordinal, &v.id, &v.kind, &v.language, &v.hash, &v.role, &v.generation, &v.priority, &v.preferred, &v.damaged, &v.file, &v.evidence.size, &v.evidence.representation, &v.evidence.effective, &v.caption); e != nil {
+				if e = rows.Scan(&row.episode, &row.ordinal, &v.id, &v.kind, &v.language, &v.hash, &v.role, &v.generation, &v.priority, &v.preferred, &v.damaged, &v.file, &v.evidence.size, &v.evidence.representation, &v.evidence.effective, &v.caption, &v.artworkRoles); e != nil {
 					return e
 				}
 				v.evidence.kind, v.evidence.hash, v.evidence.episode = v.kind, v.hash, row.episode
@@ -280,13 +289,15 @@ const rssNoteCacheBytes = 16 << 20
 const rssCompanionProofLimit = 2 * maxRSSCompanionRefs
 
 func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, a companionRSSRef, meta *PodcastMeta, contextKey string) (companionProof, error) {
+	physicalKey := ""
 	if !a.file {
 		// The recorded digest is a baseline, not evidence that the current
 		// BLOB still matches it. Read the bounded inline note/chapter body
 		// before reusing a proof.
 		var body []byte
+		var locator, effective string
 		e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT CASE WHEN length(a.body) BETWEEN 1 AND ? THEN a.body END FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.sha256=? AND a.state='retained' AND a.storage_kind='inline' AND `+companionIntegritySQL("a"), maxCompanionBytes, a.id, podcast, a.hash).Scan(&body)
+			return q.QueryRowContext(ctx, `SELECT CASE WHEN length(a.body) BETWEEN 1 AND ? THEN a.body END,a.locator,coalesce(a.effective,'') FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.sha256=? AND a.state='retained' AND a.storage_kind='inline' AND `+companionIntegritySQL("a"), maxCompanionBytes, a.id, podcast, a.hash).Scan(&body, &locator, &effective)
 		})
 		if errors.Is(e, sql.ErrNoRows) {
 			return companionProof{}, nil
@@ -296,6 +307,14 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		}
 		if len(body) == 0 || catalogueDigest(body) != a.hash {
 			return companionProof{}, nil
+		}
+		if a.kind == "notes" {
+			if !validNoteScope(locator, effective, a.hash) {
+				return companionProof{}, nil
+			}
+			// Relative links are qualified under the retained base, never
+			// the consumer URL or a later publisher response URI.
+			physicalKey = locator
 		}
 	}
 	// Inline chapter XML contains child artwork links, unlike a proof that
@@ -317,7 +336,6 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 	// Cached/background proof work never receives a credential-bearing base.
 	base = d.origin + "/archive/" + podcast
-	physicalKey := ""
 	var current companionFilePresentation
 	if a.file {
 		var e error
@@ -477,15 +495,15 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 // rows are unique in the selection; if a fallback is itself a current row it
 // will be considered in its own position, not emitted twice.
 type companionRSSState struct {
-	chapters, inlineChapters, artwork bool
-	inlineRef                         companionRSSRef
-	inlineProof                       companionProof
-	notes                             map[string]bool
-	fallbacks                         map[string]bool
+	chapters, inlineChapters bool
+	inlineRef                companionRSSRef
+	inlineProof              companionProof
+	notes                    map[string]bool
+	fallbacks                map[string]bool
 }
 
 func (d *rssDelivery) emitCompanionRSS(ctx context.Context, podcast, base, episode string, a companionRSSRef, state *companionRSSState, meta *PodcastMeta, contextKey string, emit func(companionRSSRef, companionProof) error) error {
-	if a.kind == "notes" && state.notes[a.role] || a.kind == "chapters" && (a.role == "inline" && state.inlineChapters || a.role != "inline" && state.chapters) || a.kind == "artwork" && state.artwork {
+	if a.kind == "notes" && state.notes[a.role] || a.kind == "chapters" && (a.role == "inline" && state.inlineChapters || a.role != "inline" && state.chapters) {
 		return nil
 	}
 	root := a.id
@@ -497,7 +515,7 @@ func (d *rssDelivery) emitCompanionRSS(ctx context.Context, podcast, base, episo
 			return e
 		}
 	}
-	for !p.allowed {
+	for !p.allowed && a.kind != "artwork" {
 		a, e = nextCompanionRSSRef(ctx, d.roots.catalogue, podcast, episode, a)
 		if errors.Is(e, sql.ErrNoRows) {
 			break
@@ -537,8 +555,6 @@ func (d *rssDelivery) emitCompanionRSS(ctx context.Context, podcast, base, episo
 		} else {
 			state.chapters = true
 		}
-	case "artwork":
-		state.artwork = true
 	}
 	return nil
 }
@@ -568,7 +584,7 @@ func (d *rssDelivery) showArtwork(ctx context.Context, podcast, base string, met
 	var refs []roleRef
 	c := d.roots.catalogue
 	e := c.read(ctx, func(q *sql.Conn) error {
-		rows, e := q.QueryContext(ctx, `SELECT k.role,r.last_generation,coalesce(a.asset_id,''),coalesce(a.sha256,''),`+companionFileFlag("a")+` FROM (SELECT 'rss' AS role UNION ALL SELECT 'itunes') k JOIN show_artwork_roles r ON r.rowid=(SELECT x.rowid FROM show_artwork_roles x WHERE x.podcast_id=? AND x.role=k.role ORDER BY x.last_generation DESC LIMIT 1) LEFT JOIN companion_declarations d ON d.declaration_id=r.declaration_id LEFT JOIN companion_assets a ON a.asset_id=d.current_id AND a.podcast_id=r.podcast_id AND a.kind='artwork' AND a.episode_id IS NULL AND a.state='retained' AND `+companionIntegritySQL("a")+` AND EXISTS(SELECT 1 FROM companion_versions v WHERE v.declaration_id=d.declaration_id AND v.asset_id=a.asset_id AND v.source_generation=r.source_generation)`, podcast)
+		rows, e := q.QueryContext(ctx, `SELECT k.role,r.last_generation,coalesce(a.asset_id,''),coalesce(a.sha256,''),`+companionFileFlag("a")+` FROM (SELECT 'rss' AS role UNION ALL SELECT 'itunes' UNION ALL SELECT 'media') k`+currentArtworkJoin("?", "''"), podcast)
 		if e != nil {
 			return e
 		}
@@ -589,7 +605,7 @@ func (d *rssDelivery) showArtwork(ctx context.Context, podcast, base string, met
 	if len(refs) == 0 {
 		return nil, 0, false, nil
 	}
-	if len(refs) != 2 {
+	if len(refs) != 3 {
 		return nil, 0, true, errCatalogue
 	}
 	links := map[string]string{}

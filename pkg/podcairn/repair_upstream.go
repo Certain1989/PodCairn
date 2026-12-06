@@ -37,8 +37,7 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 			return e
 		}
 		defer rows.Close()
-		var chosen RSSItem
-		seen := false
+		var variants []catalogueObservation
 		var n, total int
 		for rows.Next() {
 			var raw []byte
@@ -58,15 +57,13 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 				continue
 			}
 			ep, e := observe(item)
-			if e != nil || !validNewLocator(ep.EnclosureURL) || ep.EnclosureLength > maxEpisodeBytes || !corroborateCatalogue(m, ep, p.source) || locatorUnknown && !independentlyCorroborated(m, ep, p.source) {
+			if e != nil {
 				return errRepairHeld
 			}
-			if seen && chosen != item {
+			variants, e = appendCatalogueObservation(variants, item, ep, n-1)
+			if e != nil {
 				return errRepairHeld
 			}
-			chosen = item
-			seen = true
-			j.ep = ep
 		}
 		if e = rows.Err(); e != nil {
 			return e
@@ -74,9 +71,28 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 		if e = rows.Close(); e != nil {
 			return e
 		}
-		if !seen || n != count {
+		variants, e = reconcileAdvisoryItems(variants)
+		if e != nil || len(variants) != 1 || n != count {
 			return errRepairHeld
 		}
+		chosen, ep := variants[0].item, variants[0].ep
+		if !validNewLocator(ep.EnclosureURL) || ep.EnclosureLength > maxEpisodeBytes || !corroborateCatalogue(m, ep, p.source) || locatorUnknown && !independentlyCorroborated(m, ep, p.source) {
+			return errRepairHeld
+		}
+		// An invalid advisory declaration cannot discard a retained
+		// positive size witness for the same accepted locator and scope.
+		// Do not transplant that witness onto a rotated resource.
+		_, validLength, e := itemAdvisoryLength(chosen)
+		if e != nil {
+			return errRepairHeld
+		}
+		if !validLength && m.length > 0 && m.currentLocator == ep.EnclosureURL && m.source.Valid && m.source.Int64 == p.source {
+			if m.length > maxEpisodeBytes {
+				return errRepairHeld
+			}
+			ep.EnclosureLength = m.length
+		}
+		j.ep = ep
 		// A GUID-less locator must not identify multiple catalogue episodes.
 		var identities int
 		if m.kind == "guidless" {

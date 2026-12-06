@@ -175,6 +175,28 @@ COST = {
     "TestNativeRetryLazyFailedPersistence": 5,
     "TestDueCompanionDiscoveryAcrossPages": 40,
     # Measured scale regressions; keep exhaustive inventory and timeouts.
+    # The mixed 1000/10000-item transaction test took 353s under race.
+    # Reserve essentially one existing shard using a conservative relative
+    # scheduling weight; the actual per-package deadline stays eight minutes.
+    "TestMixedScopedCatalogueScale": 530,
+    # Measured 53s / 23s / 24s for the semantic, artwork and advisory
+    # lifecycle regressions; retain headroom for runner variation.
+    "TestRSSSemanticFixtureDelivery": 65,
+    "TestMediaRSSArtworkRolesRestore": 30,
+    # Populated physical/logical/remapped restore took 70s in a complete
+    # race run and was still active after 78s on a timed-out shard.
+    # Account for the full matrix instead of the default two seconds.
+    "TestTrustedNetworkPopulatedRestore": 100,
+    # Measured 8.56s for the deletion rollback/restart regression.
+    "TestDeletionDeclarationCascadeRollback": 12,
+    "TestMalformedAdvisoryLengthDoesNotStarveFeed": 30,
+    "TestFeedPrivacyBeforeAllocation": 15,
+    "TestFeedRelativeNoteScopeArchive": 12,
+    "TestRepeatedItemAdvisoryLifecycle": 10,
+    "TestMediaRSSArchiveLifecycle": 10,
+    "TestMalformedAdvisoryUnknownTransport": 9,
+    "TestFeedScopedBaseArchiveLifecycle": 6,
+    "TestEquivalentStandardEnclosureArchiveLifecycle": 6,
     "TestCompactIdentityBeyondHistoricalLimit": 70,
     "TestPrivateLocatorRetentionBeyondHistoricalLimits": 190,
     "TestCatalogueLabelProjectionMatchesFull": 8,
@@ -401,7 +423,11 @@ FILESYSTEM = {"TestWriterLockAndRoot", "TestAcquisitionProcessKill", "TestAcquis
               "TestCatalogueSnapshotPublicationRefusals", "TestCatalogueSnapshotEvidence",
               "TestCatalogueSnapshotRetention", "TestCatalogueSnapshotPruneFaults",
               "TestCatalogueSnapshotReserveFailure", "TestCatalogueSnapshotOfflineRecovery",
-              "TestCatalogueSnapshotOfflineRecoveryFaults", "TestCatalogueSnapshotOfflineRecoveryCompanionAndIntent"}
+              "TestCatalogueSnapshotOfflineRecoveryFaults", "TestCatalogueSnapshotOfflineRecoveryCompanionAndIntent",
+              "TestVisibleStorageNamespace", "TestVisibleStorageRefusesMixedNamespace",
+              "TestVisibleNamespacePreservesForeignHiddenFiles", "TestVisibleNamespaceTransientFiles",
+              "TestVisibleNamespaceRejectsOwnedHiddenPaths", "TestVisibleNamespaceProvisionalMarkers",
+              "TestProtectedOriginalAndCompanionBackupDeletion"}
 # External decoder coverage is mandatory in source-check; a race worker
 # may lack a test-only tool, but no other unexpected skip is accepted.
 OPTIONAL_MEDIA = re.compile(r"(?:independent (?:ffmpeg|ffprobe|metaflac|iconv|HE-AAC encoder) not installed|optional independent libwavpack decoder not installed)\s*$")
