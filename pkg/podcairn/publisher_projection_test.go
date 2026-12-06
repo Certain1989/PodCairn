@@ -1,19 +1,23 @@
 package podcairn
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
 	"image/color"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestReconciliationHistoricalProjectionAndCompanions(t *testing.T) {
 	ctx := context.Background()
-	r, _, media := syntheticArchive(t)
+	r, config, media := syntheticArchive(t)
+	cfg := remapConfig(config, media, "shared")
+	catMust(t, writeArchiveConfig(r, cfg, true))
 	raw, err := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, err)
 	red := independentArt(t, color.RGBA{R: 255, A: 255})
@@ -157,5 +161,84 @@ func TestReconciliationHistoricalProjectionAndCompanions(t *testing.T) {
 	if title != "Recording" || firstTitle != "Recording" || digest != catalogueDigest(raw) || !strings.Contains(updated, j.id) {
 		t.Fatal("archive provenance changed")
 	}
+	// Both consumer credential forms must still expose only qualified local
+	// resources, and the original associations survive all restore modes.
+	urlCred := issueURLGrant(t, g, podcast, "")
+	assertURLFeedResources(t, g, podcast, cred, urlCred, 4)
 	catMust(t, r.catalogue.fullIntegrity(ctx))
+	g.server.Close()
+	g.delivery.stopAndWait()
+	// Leave a contradictory regenerated identity deferred. It must not be
+	// silently re-admitted on restore, even though its old recording is valid.
+	f, err = ParseFeed(makeFeed("conflicting", "Different recording", "Coastal recordings", "new-"))
+	catMust(t, err)
+	m, err = loadCatalogueMeta(ctx, r.catalogue, podcast)
+	catMust(t, err)
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, podcast, feedScope{requested: newSource, effective: newSource, source: int64(m.SourceGeneration), generation: int64(m.Generation)}, f))
+	catalogueCount(t, r.catalogue, "publisher_deferrals", 1)
+	proof := func(rr *archiveRoots) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		catMust(t, rr.catalogue.read(ctx, func(q *sql.Conn) error {
+			_, e := exportLogicalRows(ctx, q, &buf, []string{"publisher_show_origin", "publisher_relocation_hints", "publisher_episode_projection", "publisher_identity_links", "publisher_deferrals", "publisher_deferral_witnesses", "episodes", "path_claims", "private_locators", "companion_assets", "companion_declarations", "companion_versions", "companion_version_links", "artwork_roles"})
+			return e
+		}))
+		return buf.Bytes()
+	}
+	before := proof(r)
+	v, err := loadVerificationTarget(ctx, r.catalogue, podcast, j.id)
+	catMust(t, err)
+	snapshot := snapshotRecoveryCopy(t, r)
+	catMust(t, r.Close())
+	backup := privateTestDir(t, filepath.Join(t.TempDir(), "bundle"))
+	catMust(t, backupArchive(ctx, cfg, backup, false))
+	check := func(t *testing.T, rr *archiveRoots, dst Config) {
+		t.Helper()
+		defer rr.Close()
+		if !bytes.Equal(before, proof(rr)) {
+			t.Fatal("restored publisher or companion evidence changed")
+		}
+		repairBytes(t, filepath.Join(dst.MediaDir, v.folder, v.name), raw)
+		catMust(t, rr.catalogue.fullIntegrity(ctx))
+		var grants, pending int
+		catMust(t, rr.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT count(*),sum(restore_pending) FROM rss_grants`).Scan(&grants, &pending)
+		}))
+		if grants != 2 || pending != 2 {
+			t.Fatal("restored credentials not sealed")
+		}
+		gateway := newRSSNativeTLS(t, rr)
+		defer func() { gateway.server.Close(); gateway.delivery.stopAndWait() }()
+		gateway.action(t, "/distribution", "enable", "", 303)
+		gateway.action(t, path, "enable", "", 303)
+		if code, _, _ := gateway.exchange(t, "GET", "/archive/"+podcast+"/feed.xml", cred, nil, nil); code != 401 {
+			t.Fatal("old Basic grant active", code)
+		}
+		if code, _, _ := gateway.exchange(t, "GET", rssURLPath(urlCred, podcast, "/feed.xml"), rssTestCredential{}, nil, nil); code != 401 {
+			t.Fatal("old URL grant active", code)
+		}
+		newCred := gateway.action(t, path, "create", "", 200)
+		newURL := issueURLGrant(t, gateway, podcast, "")
+		assertURLFeedResources(t, gateway, podcast, newCred, newURL, 4)
+		assertVisibleOwnedTree(t, dst.ConfigDir)
+		assertVisibleOwnedTree(t, dst.MediaDir)
+	}
+	for _, logical := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restore-logical=%t", logical), func(t *testing.T) {
+			dst := emptyRestoreTargets(t, cfg)
+			catMust(t, restoreArchiveMode(ctx, dst, backup, false, logical))
+			rr, e := acquireArchiveRoots(ctx, dst.ConfigDir, dst.MediaDir, false)
+			catMust(t, e)
+			check(t, rr, dst)
+		})
+	}
+	t.Run("catalogue-only", func(t *testing.T) {
+		rr, e := acquireArchiveRoots(ctx, config, media, false)
+		catMust(t, e)
+		snapshotRemoveSyntheticDB(t, rr, cfg)
+		catMust(t, restoreCatalogueSnapshot(ctx, cfg, snapshot, false, nil))
+		rr, e = acquireArchiveRoots(ctx, config, media, false)
+		catMust(t, e)
+		check(t, rr, cfg)
+	})
 }

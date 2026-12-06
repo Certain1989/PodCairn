@@ -157,7 +157,7 @@ jobs:
           go tool cover -func="$RUNNER_TEMP/coverage.out"
       - name: Real browser management forms
         if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
-        timeout-minutes: 11
+        timeout-minutes: 13
         run: |
           set -euo pipefail
           export BROWSER_BIN="$(command -v google-chrome || command -v chromium)"
@@ -166,7 +166,7 @@ jobs:
           # Run every required browser family even if another fails; insist
           # on actual test start and terminal success, not an empty selector.
           failed=0
-          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC TestRealBrowserBackup TestRealBrowserDirectory TestRealBrowserThemeAndScope TestRealBrowserTrustedNetwork; do
+          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC TestRealBrowserBackup TestRealBrowserDirectory TestRealBrowserThemeAndScope TestRealBrowserTrustedNetwork TestRealBrowserReconciliation; do
             limit=120s
             if [[ "$name" == TestRealBrowserOIDC ]]; then limit=90s; fi
             if [[ "$name" == TestRealBrowserBackup || "$name" == TestRealBrowserTrustedNetwork ]]; then limit=65s; fi
@@ -492,6 +492,7 @@ jobs:
       PODCAIRN_RSS_EPISODE_STRESS: '1'
       PODCAIRN_DIRECTORY_STRESS: '1'
       PODCAIRN_INVENTORY_STRESS: '1'
+      PODCAIRN_RECONCILIATION_HISTORY_STRESS: '1'
       PODCAIRN_REQUIRE_MEDIA_TOOLS: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -527,10 +528,10 @@ jobs:
           python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
           printf 'PODCAIRN_TEST_DECODER=%s\n' "$RUNNER_TEMP/podcairn-test-decoder" >> "$GITHUB_ENV"
       - name: Run archive-scale stress with exact locked dependencies
-        timeout-minutes: 17
+        timeout-minutes: 22
         run: |
           set -euo pipefail
-          CGO_ENABLED=0 GOPROXY=off go test -count=1 -timeout=15m -json -run "$(python3 -B tools/race-shard.py --selector deep)" ./pkg/podcairn | tee "$RUNNER_TEMP/deep-tests.jsonl"
+          CGO_ENABLED=0 GOPROXY=off go test -count=1 -timeout=20m -json -run "$(python3 -B tools/race-shard.py --selector deep)" ./pkg/podcairn | tee "$RUNNER_TEMP/deep-tests.jsonl"
           python3 -B tools/race-shard.py --check-events "$RUNNER_TEMP/deep-tests.jsonl" --deep
 
   candidate:

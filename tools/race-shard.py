@@ -179,6 +179,9 @@ COST = {
     # Reserve essentially one existing shard using a conservative relative
     # scheduling weight; the actual per-package deadline stays eight minutes.
     "TestMixedScopedCatalogueScale": 530,
+    "TestPublisherReconciliationScale1000": 80,
+    "TestPublisherReconciliationScale5000": 300,
+    "TestPublisherReconciliationScale10000": 450,
     # Measured 53s / 23s / 24s for the semantic, artwork and advisory
     # lifecycle regressions; retain headroom for runner variation.
     "TestRSSSemanticFixtureDelivery": 65,
@@ -403,8 +406,10 @@ def partition(tests, count):
 DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
         "TestExplorerConcurrentRSSMaintenance",
         "TestCollisionScansBeyondHistoricalDirectoryLimit", "TestRSSCurrentCompanionPages",
-        "TestArchiveInventoryBeyondHistoricalLimits", "TestDeletionBeyondHistoricalDirectoryLimit"}
+        "TestArchiveInventoryBeyondHistoricalLimits", "TestDeletionBeyondHistoricalDirectoryLimit",
+        "TestPublisherReconciliationAccumulatedHistory"}
 SEPARATE = {
+    "TestPublisherReconciliationAccumulatedHistory": "opt-in accumulated publisher history stress",
     "TestMediaReaderQualification": "requires disposable distinct-UID reader qualification",
     "TestCatalogueSnapshotMountQualification": "requires disposable mounted snapshot qualification",
     "TestRestoreRemapIdentityQualification": "requires disposable distinct-UID restore qualification",
