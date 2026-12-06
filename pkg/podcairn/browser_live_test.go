@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"image/color"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -538,4 +539,107 @@ func TestRealBrowserThemeAndScope(t *testing.T) {
 	if view.Matching != 0 {
 		t.Fatal("problem remained after verification")
 	}
+}
+
+// Actual native forms exercise the same authority as headless reconciliation.
+// A fixed synthetic publisher supplies one conflict and a changed show image.
+func TestRealBrowserReconciliation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, media := syntheticArchive(t)
+	raw, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	oldArt := independentArt(t, color.RGBA{R: 255, A: 255})
+	newArt := independentArt(t, color.RGBA{B: 255, A: 255})
+	const source = "https://example.invalid/feed"
+	const target = "https://example.invalid/rotated?token=synthetic-source-marker"
+	fixture := func(edition int) []byte {
+		var b strings.Builder
+		art := "old"
+		if edition == 2 {
+			art = "new"
+		}
+		fmt.Fprintf(&b, `<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Synthetic reconciliation</title><itunes:image href="https://example.invalid/%s.png"/>`, art)
+		for i := 0; i < 55; i++ {
+			title := fmt.Sprintf("Recording %d", i)
+			generation := edition
+			if i == 54 && edition != 0 {
+				title = "Distinct publication"
+				generation = 1
+			}
+			fmt.Fprintf(&b, `<item><guid>private-identity-marker-%d-%d</guid><title>%s</title><pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio/%d.mp3" length="%d" type="audio/mpeg"/></item>`, generation, i, title, i, len(raw))
+		}
+		b.WriteString(`</channel></rss>`)
+		return []byte(b.String())
+	}
+	var current atomic.Int32
+	var staleCalls, audioCalls, newArtCalls atomic.Int32
+	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/feed":
+			return syntheticResponse(req, fixture(int(current.Load())), "application/rss+xml"), nil
+		case "/rotated":
+			return syntheticResponse(req, fixture(2), "application/rss+xml"), nil
+		case "/stale":
+			if staleCalls.Add(1) == 1 {
+				return syntheticResponse(req, fixture(1), "application/rss+xml"), nil
+			}
+			return nil, fmt.Errorf("synthetic publisher unavailable")
+		case "/old.png":
+			return syntheticResponse(req, oldArt, "image/png"), nil
+		case "/new.png":
+			newArtCalls.Add(1)
+			return syntheticResponse(req, newArt, "image/png"), nil
+		case "/audio/0.mp3":
+			audioCalls.Add(1)
+			return syntheticResponse(req, raw, "audio/mpeg"), nil
+		default:
+			return nil, fmt.Errorf("synthetic publisher unavailable")
+		}
+	})
+	id, e := createCatalogueSubscription(ctx, r, client, source)
+	catMust(t, e)
+	j, e := nextCatalogueJob(ctx, r.catalogue, id)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
+	for i := 0; i < 10; i++ {
+		done, e := acquireCompanion(ctx, r, client, id, newPassBudget(media))
+		catMust(t, e)
+		if done {
+			break
+		}
+		if i == 9 {
+			t.Fatal("companion queue not exhausted")
+		}
+	}
+	current.Store(1)
+	g := newRSSNativeTLSConfigured(t, r, func(_ *httptest.Server, a *App) { a.Client = client; a.scheduler = newScheduler(ctx, a) })
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	timeout, stop := context.WithTimeout(ctx, 90*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "/podcasts/"+publicID(id), "", "", "reconciliation")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	catalogueCount(t, r.catalogue, "episodes", 56)
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 108)
+	catalogueCount(t, r.catalogue, "publisher_deferrals", 0)
+	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	if m.FeedURL != target || m.SourceGeneration != 1 || staleCalls.Load() != 2 || audioCalls.Load() != 1 || newArtCalls.Load() != 0 {
+		t.Fatal("browser reconciliation changed wrong authority or fetched unapproved resources")
+	}
+	var deferred int
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT count(*) FROM companion_declarations WHERE migration_deferred=1`).Scan(&deferred)
+	}))
+	if deferred != 0 {
+		t.Fatal("explicit resource release did not persist")
+	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
 }

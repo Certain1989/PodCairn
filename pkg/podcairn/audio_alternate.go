@@ -43,7 +43,7 @@ func uniqueAudioAlternate(item RSSItem, base string) (string, int64, error) {
 	}
 	return loc, size, nil
 }
-func recordAudioAlternate(ctx context.Context, tx *sql.Tx, episode string, source, generation int64, base string, item RSSItem) error {
+func recordAudioAlternate(ctx context.Context, tx feedMutationQuery, episode string, source, generation int64, base string, item RSSItem) error {
 	loc, size, e := uniqueAudioAlternate(item, base)
 	if e != nil {
 		return e

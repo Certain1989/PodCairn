@@ -16,38 +16,31 @@ func independentlyCorroborated(m matchedEpisode, ep EpisodeEntry, source int64) 
 // than a past operational contradiction. Retain all archive claims and
 // baseline provenance. Keep any unrelated observations, including an
 // unallocated GUID that cannot be associated with this episode.
-func clearMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip bool) error {
+func clearMatchedObservation(ctx context.Context, tx feedMutationQuery, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip bool) error {
 	return clearMatchedObservationState(ctx, tx, podcast, m, ep, source, skip, true)
 }
 
 // A capacity-rejected snapshot can resolve an existing identity conflict,
 // but cannot change its accepted metadata or locator.
-func clearMatchedObservationState(ctx context.Context, tx *sql.Tx, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip, acceptMetadata bool) error {
+func clearMatchedObservationState(ctx context.Context, tx feedMutationQuery, podcast string, m matchedEpisode, ep EpisodeEntry, source int64, skip, acceptMetadata bool) error {
 	var blocked bool
-	if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents WHERE episode_id=? AND (kind!='repair' OR episodes.phase!='archived')) FROM episodes WHERE episode_id=?`, m.id, m.id).Scan(&blocked); e != nil {
+	if e := scanFeedRow(ctx, tx, `SELECT EXISTS(SELECT 1 FROM intents WHERE episode_id=? AND (kind!='repair' OR episodes.phase!='archived')) FROM episodes WHERE episode_id=?`, []any{m.id, m.id}, &blocked); e != nil {
 		return e
 	}
 	if blocked {
 		_, e := tx.ExecContext(ctx, `UPDATE episodes SET availability='present' WHERE episode_id=?`, m.id)
 		return e
 	}
-	deleted, e := tx.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id=? AND ((kind='conflict' AND reason IN ('identity-conflict','identity-uncertain')) OR (kind='unresolved' AND reason='retained-historic-locator')) AND (identity_guid IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=observations.episode_id AND e.guid=observations.identity_guid))`, podcast, m.id)
-	if e != nil {
-		return e
-	}
-	n, e := deleted.RowsAffected()
-	if e != nil {
+	if _, e := tx.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id=? AND ((kind='conflict' AND reason IN ('identity-conflict','identity-uncertain')) OR (kind='unresolved' AND reason='retained-historic-locator')) AND (identity_guid IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=observations.episode_id AND (e.guid=observations.identity_guid OR EXISTS(SELECT 1 FROM publisher_identity_links l WHERE l.podcast_id=e.podcast_id AND l.episode_id=e.episode_id AND l.kind='guid' AND l.value=observations.identity_guid))))`, podcast, m.id); e != nil {
 		return e
 	}
 	if m.errorCode != "identity-conflict" && m.errorCode != "identity-uncertain" {
-		if n > 0 && m.phase == "archived" {
-			_, e = tx.ExecContext(ctx, `UPDATE episodes SET verification_status='unknown' WHERE episode_id=?`, m.id)
-			return e
-		}
 		return nil
 	}
 	if m.phase == "archived" {
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',error_code=NULL,verification_status='unknown' WHERE episode_id=? AND phase='archived' AND error_code=?`, m.id, m.errorCode))
+		// Clearing publisher disagreement does not change local file evidence.
+		// In particular, do not erase an independently observed mismatch.
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET availability='present',error_code=NULL WHERE episode_id=? AND phase='archived' AND error_code=?`, m.id, m.errorCode))
 	}
 	phase := "pending"
 	if skip {
@@ -62,13 +55,13 @@ func clearMatchedObservationState(ctx context.Context, tx *sql.Tx, podcast strin
 // Use only internal constant aliases.
 func locatorEligibilitySQL(episode, podcast string) string {
 
-	return "((" + episode + ".locator_history_unknown=0 OR EXISTS(SELECT 1 FROM locator_revalidations l WHERE l.episode_id=" + episode + ".episode_id AND l.source_generation=" + podcast + ".source_generation AND l.generation=" + podcast + ".generation AND l.locator=" + episode + ".current_locator)) AND " + capacityEligibilitySQL(episode, podcast) + ")"
+	return "((" + episode + ".locator_history_unknown=0 OR EXISTS(SELECT 1 FROM locator_revalidations l WHERE l.episode_id=" + episode + ".episode_id AND l.source_generation=" + podcast + ".source_generation AND l.generation=" + podcast + ".generation AND l.locator=" + episode + ".current_locator)) AND " + capacityEligibilitySQL(episode, podcast) + " AND " + publisherWorkEligibilitySQL(episode) + ")"
 }
 
 // Called only for a unique independently corroborated current item, in the
 // transaction accepting that snapshot, rechecking its exact quiet scope,
 // or separately proving an unchanged accepted locator in a capacity rejection.
-func recordLocatorRevalidation(ctx context.Context, tx *sql.Tx, m matchedEpisode, ep EpisodeEntry, source, generation int64) error {
+func recordLocatorRevalidation(ctx context.Context, tx feedMutationQuery, m matchedEpisode, ep EpisodeEntry, source, generation int64) error {
 	if _, e := tx.ExecContext(ctx, `INSERT INTO locator_revalidations SELECT e.episode_id,?,?,? FROM episodes e WHERE e.episode_id=? AND e.locator_history_unknown=1 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) ON CONFLICT(episode_id) DO UPDATE SET source_generation=excluded.source_generation,generation=excluded.generation,locator=excluded.locator WHERE source_generation!=excluded.source_generation OR generation!=excluded.generation OR locator!=excluded.locator`, source, generation, ep.EnclosureURL, m.id); e != nil {
 		return e
 	}
@@ -381,16 +374,21 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 		}
 		f := p.filters
 		filters := CompileSkipPatterns(f.SkipPatterns)
-		for _, variants := range groups {
+		order := make([]string, 0, len(groups))
+		for key := range groups {
+			order = append(order, key)
+		}
+		matches, competing, e := currentPublisherMatches(ctx, tx, podcast, groups, order)
+		if e != nil {
+			return e
+		}
+		for key, variants := range groups {
 			if len(variants) != 1 {
 				continue
 			}
 			ep := variants[0].ep
-			found, e := lookupFeedIdentity(ctx, tx, podcast, ep)
-			if e != nil {
-				return e
-			}
-			if len(found) != 1 || !independentlyCorroborated(found[0], ep, p.source) {
+			found := matches[key]
+			if len(found) != 1 || competing[found[0].id] > 1 || !independentlyCorroborated(found[0], ep, p.source) {
 				continue
 			}
 			m := found[0]

@@ -511,7 +511,7 @@ func managementReadQuery(r *http.Request) bool {
 		return true
 	}
 	parts := strings.Split(r.URL.Path, "/")
-	return len(parts) == 5 && parts[1] == "podcasts" && strings.HasPrefix(parts[2], "p-") && validRootBinding(strings.TrimPrefix(parts[2], "p-")) && parts[3] == "episode" && validRootBinding(parts[4])
+	return len(parts) == 5 && parts[1] == "podcasts" && strings.HasPrefix(parts[2], "p-") && validRootBinding(strings.TrimPrefix(parts[2], "p-")) && (parts[3] == "episode" || parts[3] == "reconciliation") && validRootBinding(parts[4])
 }
 
 func (g *authGate) middleware(next http.Handler) http.Handler {

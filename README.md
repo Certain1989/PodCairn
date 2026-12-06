@@ -15,7 +15,7 @@
 </p>
 
 > [!WARNING]
-> **Experimental / beta — not ready for irreplaceable archives.** This documentation and the screenshots describe the unreleased development version. The published v1.0.0 release has a narrower, MP3-focused archive profile and does not provide the newer features described here. The development catalogue is a fresh, incompatible baseline (schema 24). Preserve existing archives and both-root backups; there is no automatic conversion from v1.0.0. Do not initialize over an existing archive or upgrade one using these instructions.
+> **Experimental / beta — not ready for irreplaceable archives.** This documentation and the screenshots describe the unreleased development version. The published v1.0.0 release has a narrower, MP3-focused archive profile and does not provide the newer features described here. The development catalogue is a fresh, incompatible baseline (schema 25). Preserve existing archives and both-root backups; there is no automatic conversion from v1.0.0. Do not initialize over an existing archive or upgrade one using these instructions.
 
 <img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn catalogue with three example subscriptions, their recorded integrity and companion-material status, and refresh, verify and pause controls">
 

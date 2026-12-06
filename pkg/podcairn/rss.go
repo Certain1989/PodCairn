@@ -28,7 +28,7 @@ import (
 const rssGrantScopeSQL = `EXISTS(SELECT 1 FROM rss_global) AND EXISTS(SELECT 1 FROM rss_podcasts rp WHERE rp.podcast_id=p.podcast_id) AND ` + rssArchiveScopeSQL
 const rssArchiveScopeSQL = `p.held_reason IS NULL AND NOT EXISTS(SELECT 1 FROM deletion_intents di WHERE di.podcast_id=p.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.reason='owned' AND f.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases a WHERE a.claim_key=f.claim_key))`
 const rssScopeSQL = rssGrantScopeSQL + ` AND NOT ` + mediaProtectionIncompleteSQL
-const rssEpisodeSQL = `NOT EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=e.episode_id) AND e.phase='archived' AND e.error_code IS NULL AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND e.verification_status='verified' AND e.final_sha256 IS NOT NULL AND e.final_size>0 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))`
+const rssEpisodeSQL = `NOT EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.episode_id=e.episode_id) AND e.phase='archived' AND NOT ` + historicalArchiveHoldSQL + ` AND e.verification_status='verified' AND e.hash_origin IN ('acquired_final','approved_replacement') AND e.final_sha256 IS NOT NULL AND e.final_size>0 AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))`
 
 // Cache capacity is only a memory/performance budget, not feed capacity.
 // Different files with identical bytes require independent evidence.
@@ -627,7 +627,7 @@ type rssDocument struct {
 
 func (d *rssDelivery) rssFilePage(ctx context.Context, podcast, folder string, meta *PodcastMeta, proofContext string, after uint32) (files []rssFile, result error) {
 	result = d.roots.catalogue.read(ctx, func(c *sql.Conn) error {
-		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,e.title,e.published,e.published_subms,e.ordinal FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` AND e.ordinal>? ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, after, rssEpisodeBatch)
+		rows, e := c.QueryContext(ctx, `SELECT e.episode_id,n.exact_name,e.final_sha256,e.final_size,e.format,e.tag_status,`+publisherDisplayTitleSQL+`,e.published,e.published_subms,e.ordinal FROM episodes e JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND `+rssEpisodeSQL+` AND e.ordinal>? ORDER BY e.ordinal,e.episode_id LIMIT ?`, podcast, after, rssEpisodeBatch)
 		if e != nil {
 			return e
 		}
@@ -812,7 +812,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 			if row.ref.kind != "notes" {
 				continue
 			}
-			if e := d.emitCompanionRSS(ctx, podcast, base, "", row.ref, &showState, &meta, companionContext, func(a companionRSSRef, p companionProof) error {
+			if e := d.emitCompanionRSS(ctx, podcast, base, "", row.ref, &showState, &meta, companionContext, nil, func(a companionRSSRef, p companionProof) error {
 				if a.kind == "notes" && p.excerpt != "" && !meta.MetadataContextRestricted {
 					switch a.role {
 					case "summary":

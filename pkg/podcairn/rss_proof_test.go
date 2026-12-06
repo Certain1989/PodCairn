@@ -210,6 +210,15 @@ func waitRSSComplete(t *testing.T, g *rssTestGateway, podcast string, cred rssTe
 }
 
 func TestRSSOriginalProofContextChanges(t *testing.T) {
+	testRSSOriginalProofContextChanges(t, false)
+}
+
+func TestRSSDisputedOriginalProofContextChanges(t *testing.T) {
+	testRSSOriginalProofContextChanges(t, true)
+}
+
+func testRSSOriginalProofContextChanges(t *testing.T, disputed bool) {
+	t.Helper()
 	ctx := context.Background()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
@@ -236,10 +245,21 @@ func TestRSSOriginalProofContextChanges(t *testing.T) {
 	if code != 200 || !bytes.Equal(body, raw) {
 		t.Fatal("initial original unavailable", code)
 	}
+	if disputed {
+		item.PubDate = "Tue, 06 Jan 2026 00:00:00 GMT"
+		catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), feedWith(item)))
+		g.feed(t, testPodcastID, cred, 1)
+		code, _, body = g.exchange(t, "GET", p, cred, nil, nil)
+		if code != 200 || !bytes.Equal(body, raw) {
+			t.Fatal("publisher contradiction hid qualified original", code)
+		}
+	}
 	// A later accepted publisher locator adds a known private credential to the
 	// same context. Unchanged bytes and digest must not reuse an old proof.
 	next := sampleItem("second", "Second", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/another.mp3?token="+secret)
-	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), feedWith(item, next)))
+	meta, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(int64(meta.Generation)), feedWith(item, next)))
 	g.feed(t, testPodcastID, cred, 0)
 	code, _, body = g.exchange(t, "GET", p, cred, nil, nil)
 	if code != 404 || bytes.Contains(body, []byte(secret)) {

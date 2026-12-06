@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"context"
-	"database/sql"
 )
 
 // A lost context cannot be reconstructed by fetching a new token. Keep a
@@ -15,7 +14,7 @@ func contextRestricted(ctx context.Context, q catalogueQuery, podcast string) (b
 	return restricted, e
 }
 
-func restrictMediaContext(ctx context.Context, tx *sql.Tx, podcast string, reason string) error {
+func restrictMediaContext(ctx context.Context, tx feedMutationQuery, podcast string, reason string) error {
 	_, e := tx.ExecContext(ctx, `INSERT INTO media_context_restrictions(podcast_id,reason) VALUES(?,?) ON CONFLICT(podcast_id) DO NOTHING`, podcast, reason)
 	return e
 }

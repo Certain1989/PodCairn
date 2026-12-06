@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"encoding/xml"
 	"strings"
@@ -87,7 +86,7 @@ func validatePublisherMetadataDepth(ctx context.Context, el publisherElement, de
 	return ctx.Err()
 }
 
-func recordPublisherMetadata(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base, raw string) error {
+func recordPublisherMetadata(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast, episode string, source, generation int64, base, raw string) error {
 	if raw == "" {
 		return nil
 	}

@@ -89,7 +89,7 @@ func chapterLink(base, raw string) *url.URL {
 	return u
 }
 
-func rememberChapterLink(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, base, raw string) error {
+func rememberChapterLink(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast, base, raw string) error {
 	u := chapterLink(base, raw)
 	if u == nil {
 		return nil
@@ -119,30 +119,32 @@ func newCompanionID() (string, error) {
 
 func companionDeclarationID(ctx context.Context, q catalogueQuery, key string) (string, error) {
 	var id string
-	err := q.QueryRowContext(ctx, `SELECT declaration_id FROM companion_declarations WHERE recognition_key=?`, key).Scan(&id)
+	err := scanFeedRow(ctx, q, `SELECT declaration_id FROM companion_declarations WHERE recognition_key=?`, []any{key}, &id)
 	return id, err
 }
 
 func standaloneCompanionID(ctx context.Context, q catalogueQuery, key string) (string, error) {
 	var id string
-	err := q.QueryRowContext(ctx, `SELECT asset_id FROM companion_assets WHERE recognition_key=?`, key).Scan(&id)
+	err := scanFeedRow(ctx, q, `SELECT asset_id FROM companion_assets WHERE recognition_key=?`, []any{key}, &id)
 	return id, err
 }
 
 type companionBatch struct {
-	locators     map[string]bool
-	hint         string
-	corroborated bool
+	locators           map[string]bool
+	hint               string
+	corroborated       bool
+	preserveHistorical bool
+	artworkHistorical  map[string]bool
 }
 
 func newCompanionBatch() *companionBatch {
 	return &companionBatch{locators: map[string]bool{}}
 }
-func markCompanionLimit(ctx context.Context, tx *sql.Tx, podcast string) error {
+func markCompanionLimit(ctx context.Context, tx feedMutationQuery, podcast string) error {
 	_, e := tx.ExecContext(ctx, `INSERT INTO companion_limits VALUES(?) ON CONFLICT DO NOTHING`, podcast)
 	return e
 }
-func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base string, d companionDeclaration, parent string, inline []byte) error {
+func recordCompanion(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast, episode string, source, generation int64, base string, d companionDeclaration, parent string, inline []byte) error {
 	if len(d.URL) > maxLocatorBytes || len(d.MIME) > 128 || len(d.Language) > 64 || int64(len(inline)) > maxCompanionBytes {
 		if e := restrictMediaContext(ctx, tx, podcast, "locator-capacity"); e != nil {
 			return e
@@ -190,7 +192,7 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 	key := companionRecognitionKey(podcast, episode, d.Kind, locator, d.MIME, d.Language, parent)
 	if state == "pending" {
 		batch.locators[locator] = true
-		return recordExternalDeclaration(ctx, tx, key, companionAsset{podcast: podcast, episode: episode, kind: d.Kind, locator: locator, mime: d.MIME, language: d.Language, parent: parent, source: source, generation: generation}, batch.hint)
+		return recordExternalDeclaration(ctx, tx, key, companionAsset{podcast: podcast, episode: episode, kind: d.Kind, locator: locator, mime: d.MIME, language: d.Language, parent: parent, source: source, generation: generation}, batch.hint, batch.preserveHistorical && (d.Kind != "artwork" || batch.artworkHistorical[locator]))
 	}
 	// Bound each accepted feed/document, not the lifetime of the archive.
 	// Historical identities remain owned even when the RSS working set is full.
@@ -219,13 +221,21 @@ func recordCompanion(ctx context.Context, tx *sql.Tx, batch *companionBatch, pod
 	}
 	return nil
 }
-func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base string, item RSSItem) error {
+func recordEpisodeCompanions(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast, episode string, source, generation int64, base string, item RSSItem) error {
 
 	raw, e := json.Marshal(item)
 	if e != nil {
 		return e
 	}
 	batch.hint = catalogueDigest(raw)
+	batch.artworkHistorical = map[string]bool{}
+	if batch.preserveHistorical {
+		for _, v := range []struct{ role, url string }{{"itunes", item.ITunesImage.Href}, {"media", item.MediaImage}} {
+			if e := rememberMigrationArtwork(ctx, tx, batch, podcast, episode, base, v.role, v.url); e != nil {
+				return e
+			}
+		}
+	}
 
 	var ds []companionDeclaration
 	if item.CompanionOverflow {
@@ -317,7 +327,7 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 	}
 
 	for _, v := range []struct{ role, url string }{{"itunes", item.ITunesImage.Href}, {"media", item.MediaImage}} {
-		if e := recordArtworkRole(ctx, tx, podcast, episode, source, generation, base, v.role, v.url); e != nil {
+		if e := recordArtworkRole(ctx, tx, podcast, episode, source, generation, base, v.role, v.url, batch.preserveHistorical); e != nil {
 			return e
 		}
 	}
@@ -337,7 +347,7 @@ func recordEpisodeCompanions(ctx context.Context, tx *sql.Tx, batch *companionBa
 	}
 	return recordPublisherNotes(ctx, tx, batch, podcast, episode, source, generation, base, item.Description, item.ITunesSummary, item.ContentEncoded, item.NoteBases)
 }
-func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast string, source, generation int64, base string, ch RSSChannel) error {
+func recordShowCompanions(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast string, source, generation int64, base string, ch RSSChannel) error {
 
 	ch.Items = nil
 	raw, e := json.Marshal(ch)
@@ -345,6 +355,14 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 		return e
 	}
 	batch.hint = catalogueDigest(raw)
+	batch.artworkHistorical = map[string]bool{}
+	if batch.preserveHistorical {
+		for _, v := range []struct{ role, url string }{{"rss", ch.Image.URL}, {"itunes", ch.ITunesImage}, {"media", ch.MediaImage}} {
+			if e := rememberMigrationArtwork(ctx, tx, batch, podcast, "", base, v.role, v.url); e != nil {
+				return e
+			}
+		}
+	}
 
 	for _, v := range []struct{ role, url string }{{"rss", ch.Image.URL}, {"itunes", ch.ITunesImage}, {"media", ch.MediaImage}} {
 		if v.url != "" {
@@ -352,7 +370,7 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 				return e
 			}
 		}
-		if e := recordArtworkRole(ctx, tx, podcast, "", source, generation, base, v.role, v.url); e != nil {
+		if e := recordArtworkRole(ctx, tx, podcast, "", source, generation, base, v.role, v.url, batch.preserveHistorical); e != nil {
 			return e
 		}
 	}
@@ -363,20 +381,52 @@ func recordShowCompanions(ctx context.Context, tx *sql.Tx, batch *companionBatch
 	return recordPublisherNotes(ctx, tx, batch, podcast, "", source, generation, base, ch.Description, ch.ITunesSummary, ch.ContentEncoded, ch.NoteBases)
 }
 
-func recordArtworkRole(ctx context.Context, tx *sql.Tx, podcast, episode string, source, generation int64, base, role, raw string) error {
+// A retained role is selected from its independently qualified historical
+// association, not from a guessed replacement locator. The exact old role
+// generation is retained alongside the fallback asset.
+func priorArtworkRole(ctx context.Context, tx catalogueQuery, podcast, episode, role string) (asset string, generation, source int64, e error) {
+	e = scanFeedRow(ctx, tx, `SELECT coalesce(a.asset_id,''),`+artworkPresentationGenerationSQL+`,r.source_generation FROM (SELECT ?3 AS role) k`+currentArtworkJoin("?1", "?2"), []any{podcast, episode, role}, &asset, &generation, &source)
+	if errors.Is(e, sql.ErrNoRows) {
+		e = nil
+	}
+	return
+}
+func rememberMigrationArtwork(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast, episode, base, role, raw string) error {
+	if loc := companionURL(base, raw); loc != "" {
+		asset, _, _, e := priorArtworkRole(ctx, tx, podcast, episode, role)
+		if e != nil {
+			return e
+		}
+		if asset != "" {
+			batch.artworkHistorical[loc] = true
+		}
+	}
+	return nil
+}
+func recordArtworkRole(ctx context.Context, tx feedMutationQuery, podcast, episode string, source, generation int64, base, role, raw string, preserve bool) error {
 	id := ""
+	var fallback string
+	var fallbackGeneration any
 	if loc := companionURL(base, raw); loc != "" {
 		var e error
 		id, e = companionDeclarationID(ctx, tx, companionRecognitionKey(podcast, episode, "artwork", loc, "", "", ""))
 		if e != nil {
 			return e
 		}
+		old, oldGen, oldSource, e := priorArtworkRole(ctx, tx, podcast, episode, role)
+		if e != nil {
+			return e
+		}
+		if old != "" && oldGen < generation && (preserve || oldSource == source) {
+			fallback = old
+			fallbackGeneration = oldGen
+		}
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO artwork_roles(podcast_id,episode_key,role,source_generation,role_key,declaration_id,first_generation,last_generation) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(podcast_id,episode_key,role,source_generation,role_key) DO UPDATE SET last_generation=excluded.last_generation`, podcast, episode, role, source, id, dbText(id), generation, generation)
+	_, e := tx.ExecContext(ctx, `INSERT INTO artwork_roles(podcast_id,episode_key,role,source_generation,role_key,declaration_id,first_generation,last_generation,fallback_asset_id,fallback_generation) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(podcast_id,episode_key,role,source_generation,role_key) DO UPDATE SET last_generation=excluded.last_generation,fallback_asset_id=coalesce(excluded.fallback_asset_id,artwork_roles.fallback_asset_id),fallback_generation=coalesce(excluded.fallback_generation,artwork_roles.fallback_generation)`, podcast, episode, role, source, id, dbText(id), generation, generation, dbText(fallback), fallbackGeneration)
 	return e
 }
 
-func recordPublisherNotes(ctx context.Context, tx *sql.Tx, batch *companionBatch, podcast, episode string, source, generation int64, base, description, summary, encoded string, scopes publisherNoteBases) error {
+func recordPublisherNotes(ctx context.Context, tx feedMutationQuery, batch *companionBatch, podcast, episode string, source, generation int64, base, description, summary, encoded string, scopes publisherNoteBases) error {
 	for _, note := range []struct{ body, typ, role, scope string }{{description, "text/plain", "description", scopes.Description}, {summary, "text/plain", "summary", scopes.Summary}, {encoded, "text/html", "encoded", scopes.Encoded}} {
 		if e := recordCompanion(ctx, tx, batch, podcast, episode, source, generation, base, companionDeclaration{Kind: "notes", MIME: note.typ, NoteRole: note.role, NoteBase: note.scope}, "", []byte(note.body)); e != nil {
 			return e
@@ -526,7 +576,7 @@ func projectChapter(ctx context.Context, r *archiveRoots, p *passthroughMetadata
 // never authorize fetching the companion. Historical same-source declarations
 // remain useful when an episode disappears from the current snapshot.
 func companionEpisodeEligibilitySQL() string {
-	return `(a.episode_id IS NULL OR (e.ordinal IS NOT NULL AND e.phase IN ('pending','held','archived') AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND (e.phase='archived' OR (e.locator_source_generation=p.source_generation AND ` + locatorEligibilitySQL("e", "p") + `))))`
+	return `(a.episode_id IS NULL OR (e.ordinal IS NOT NULL AND e.phase IN ('pending','held','archived') AND ` + publisherWorkEligibilitySQL("e") + ` AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') AND (e.phase='archived' OR (e.locator_source_generation=p.source_generation AND ` + locatorEligibilitySQL("e", "p") + `))))`
 }
 
 // A held episode can still be selected, but a user filter must not become
@@ -717,6 +767,27 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 	return companionContentMode(ctx, r, podcast, id, base, false, classified...)
 }
 
+// Use the same scoped, bounded body read for direct delivery and RSS proof.
+// The recorded digest is only a baseline; verify the returned bytes after
+// releasing the catalogue lock. A selected RSS ref also binds the exact hash.
+func inlineCompanionQuery() string {
+	return `SELECT a.kind,CASE WHEN length(a.body) BETWEEN 1 AND ?3 THEN a.body END,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),` + companionRepresentationSQL("a") + `,a.locator FROM companion_assets a WHERE a.asset_id=?1 AND a.podcast_id=?2 AND (?4='' OR a.sha256=?4) AND a.state='retained' AND a.storage_kind='inline' AND ` + companionIntegritySQL("a") + ` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND ` + rssEpisodeSQL + `))`
+}
+
+func scanInlineCompanion(row *sql.Row) (companionAsset, error) {
+	var a companionAsset
+	e := row.Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime, &a.locator)
+	return a, e
+}
+
+func readInlineCompanion(ctx context.Context, q catalogueQuery, podcast, id, expectedHash string) (companionAsset, error) {
+	return scanInlineCompanion(q.QueryRowContext(ctx, inlineCompanionQuery(), id, podcast, maxCompanionBytes, expectedHash))
+}
+
+func validInlineCompanionBody(a companionAsset) bool {
+	return len(a.body) > 0 && int64(len(a.body)) <= maxCompanionBytes && catalogueDigest(a.body) == a.hash
+}
+
 func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, base string, formatted bool, classified ...*PodcastMeta) ([]byte, string, error) {
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
@@ -735,12 +806,13 @@ func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, bas
 				return e
 			}
 		}
-		return q.QueryRowContext(ctx, `SELECT a.kind,a.body,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),`+companionRepresentationSQL("a")+`,a.locator FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND a.storage_kind='inline' AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime, &a.locator)
+		a, e = readInlineCompanion(ctx, q, podcast, id, "")
+		return e
 	})
 	if e != nil {
 		return nil, "", e
 	}
-	if int64(len(a.body)) > maxCompanionBytes || catalogueDigest(a.body) != a.hash {
+	if !validInlineCompanionBody(a) {
 		return nil, "", errAcquisitionHeld
 	}
 	return projectSmallCompanion(ctx, r, podcast, id, base, formatted, a, meta)

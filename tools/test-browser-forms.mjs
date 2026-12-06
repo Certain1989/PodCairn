@@ -407,6 +407,74 @@ try {
     await evaluate(`document.querySelector('form[action="/add/confirm"]').requestSubmit(); true`);
     await waitFor(`location.pathname==='/add/confirm' && document.readyState==='complete' && document.body.innerText.includes('Jobs accepted; results are not yet known.')`, 'explicit subscription confirmation');
     console.log('Real browser: directory results, independent feed preview, confirmation, responsive forms and no-script operation passed.');
+  } else if (mode === 'reconciliation') {
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    const title = 'Synthetic reconciliation';
+    const preview = `document.readyState==='complete' && document.querySelector('h1')?.textContent.trim()==='Publisher identity reconciliation'`;
+    const back = `document.readyState==='complete' && location.pathname===${JSON.stringify(detail)} && document.querySelector('h1')?.textContent.trim()===${JSON.stringify(title)}`;
+    const submit = async (selector, condition, label) => {
+      await settle();
+      await evaluate(`(() => {const button=document.querySelector(${JSON.stringify(selector)});if(!button)return false;const confirm=button.form.querySelector('input[name=confirm]');if(confirm)confirm.checked=true;button.click();return true;})()`);
+      await waitFor(condition,label);
+    };
+    const openSettings = async () => {
+      await evaluate(`document.getElementById('settings').open=true; true`);
+    };
+    const currentPreview = async () => {
+      await openSettings();
+      await submit('#settings form[action$="/reconciliation"] button',preview,'current-source preview');
+    };
+    const sourcePreview = async (path, condition, label) => {
+      await openSettings();
+      await evaluate(`document.querySelector('#source-url').value=${JSON.stringify('https://example.invalid/'+path)}; true`);
+      await submit('#settings .source-change-form button',condition,label);
+    };
+    const action = value => `button[name=action][value="${value}"]`;
+    const failure = value => `document.readyState==='complete' && document.body.innerText.includes(${JSON.stringify(value)})`;
+    const safe = () => evaluate(`!document.documentElement.outerHTML.includes('private-identity-marker') && !document.documentElement.outerHTML.includes('https://example.invalid/') && !document.documentElement.outerHTML.includes('synthetic-source-marker')`);
+    await navigate(detail,title);
+    await currentPreview();
+    assert(await safe(),'preview leaked private publisher evidence');
+    const cancelled = await evaluate('location.pathname');
+    assert.equal(await evaluate(`document.querySelectorAll('tbody tr').length`),50,'first page not bounded');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,390]) {await viewport(width);await typography(`reconciliation ${scheme} ${width}`);}
+    }
+    await viewport(1440);
+    await settle();
+    await evaluate(`document.querySelector('a[href="?page=1"]').click(); true`);
+    await waitFor(`location.search==='?page=1' && document.readyState==='complete' && document.querySelectorAll('tbody tr').length===5`,'bounded second page');
+    await settle();
+    // Native keyboard cancellation on the second page, without page scripts.
+    await evaluate(`document.querySelector('button[value=cancel]').focus(); true`);
+    const enter = {key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13};
+    await page('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r',unmodifiedText:'\r'});
+    await page('Input.dispatchKeyEvent',{type:'keyUp',...enter});
+    await waitFor(back,'keyboard cancellation');
+    await page('Page.navigate',{url:origin+cancelled});
+    await waitFor(failure('preview expired; recompute'),'cancelled preview cannot replay');
+    await navigate(detail,title);
+    await sourcePreview('unavailable',failure('prospective RSS feed unavailable'),'refused prospective source');
+    await navigate(detail,title);
+    await sourcePreview('stale',preview,'prospective preview');
+    await submit(action('apply'),failure('prospective feed changed or unavailable'),'stale confirmation refused');
+    await navigate(detail,title);
+    await currentPreview();
+    await submit(action('apply'),back,'current-source mapping confirmation');
+    await currentPreview();
+    await submit(action('distinct-all'),back,'explicit distinct acquisition authorization');
+    await sourcePreview('rotated?token=synthetic-source-marker',preview,'explicit rotation preview');
+    assert(await safe(),'rotation preview leaked private evidence');
+    const applied = await evaluate('location.pathname');
+    await submit(action('apply'),back,'source and mapping confirmation');
+    await openSettings();
+    assert(await evaluate(`!!document.querySelector('form[action$="/reconciliation-resources"]')`),'changed resource qualification missing');
+    await submit('form[action$="/reconciliation-resources"] button',back+` && !document.querySelector('form[action$="/reconciliation-resources"]')`,'explicit resource qualification');
+    await page('Page.navigate',{url:origin+applied});
+    await waitFor(failure('preview expired; recompute'),'confirmed preview cannot replay');
+    await page('Emulation.setScriptExecutionDisabled',{value:false});
+    console.log('Real browser: reconciliation paging, cancellation, stale/refused/replay, explicit current/rotated mappings, distinct acquisition and changed-resource release with native forms.');
   } else if (mode === 'rss') {
     const dist = detail + '/distribution';
     const click = async (selector, condition, label) => {
@@ -531,7 +599,7 @@ try {
     await viewport(width);
     await typography(`detail at ${width}`);
     const sourceLayout = await evaluate(`(() => {
-      const form = document.querySelector('#settings form');
+      const form = document.querySelector('#settings .source-change-form');
       const bounds = selector => { const r = form.querySelector(selector).getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}; };
       return {url:bounds('#source-url'),mode:bounds('#source-mode'),confirmation:bounds('.source-change-confirm'),save:bounds('button[type=submit]'),row:bounds('.source-change-actions')};
     })()`);

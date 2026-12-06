@@ -36,6 +36,8 @@ func TestCompanionOverflowWitnessHistory(t *testing.T) {
 	}
 	reconcile(base, nil, omitted)
 	reconcile(base, nil, []string{companionFingerprint(declaration(0)), companionFingerprint(declaration(len(omitted)))})
+	// Withdrawal without a retained declaration cannot clear a witness.
+	reconcile(base, nil, nil)
 	catalogueCount(t, r.catalogue, "companion_overflow", len(omitted)+1)
 	catalogueCount(t, r.catalogue, "companion_limits", 0)
 	reconcile("https://example.invalid/another/feed", []companionDeclaration{declaration(0)}, nil)

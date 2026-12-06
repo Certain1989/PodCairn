@@ -57,6 +57,9 @@ func feedAttributeReferenceKind(element, attribute xml.Name) feedReferenceKind {
 }
 
 func feedTextReferenceKind(name xml.Name) feedReferenceKind {
+	if canonicalFeedName(name) == (xml.Name{Space: itunesNS, Local: "new-feed-url"}) {
+		return feedLocator
+	}
 	if name == (xml.Name{Local: "guid"}) {
 		return feedGUID
 	}
@@ -73,12 +76,13 @@ func feedTextReferenceKind(name xml.Name) feedReferenceKind {
 }
 
 type feedReferenceEvidence struct {
-	documentBase    feedBase
-	scopedWork      int
-	scopedExhausted bool
-	refs            map[string]feedReferenceKind
-	bytes           int
-	incomplete      bool
+	redirectPermanent, redirectTemporary bool
+	documentBase                         feedBase
+	scopedWork                           int
+	scopedExhausted                      bool
+	refs                                 map[string]feedReferenceKind
+	bytes                                int
+	incomplete                           bool
 }
 
 func (r *feedReferenceEvidence) add(raw string, kind feedReferenceKind) {
@@ -347,12 +351,20 @@ func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferen
 		}
 	}
 	r := &feedReferenceEvidence{incomplete: refs.incomplete}
+	// Redirect references are already resolved against their own hop, not
+	// the final XML document. Keep their exact raw and resolved forms.
+	if redirects := feed.redirectRefs; redirects != nil {
+		r.incomplete = r.incomplete || redirects.incomplete
+		for raw, kind := range redirects.refs {
+			r.add(raw, kind)
+		}
+	}
 	for raw, kind := range refs.refs {
 		r.protect(effective, raw, kind)
 	}
 	// The typed representation supplies current resolved primary locators,
 	// including callers constructing a synthetic feed without an XML pass.
-	for _, raw := range []string{requested, effective, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.MediaImage} {
+	for _, raw := range []string{requested, effective, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.MediaImage, feed.Channel.relocation.target} {
 		r.protect(effective, raw, feedLocator)
 	}
 	// Synthetic typed feeds may not have the XML evidence pass. Protect

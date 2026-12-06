@@ -151,7 +151,7 @@ func (d *rssDelivery) encodeRSSBatch(ctx context.Context, enc *xml.Encoder, podc
 		return enc.EncodeToken(rssElement("item").End())
 	}
 	e := visitCompanionRSSRefs(ctx, d.roots.catalogue, podcast, ids, func(page []companionRSSRow) error {
-		for _, row := range page {
+		return d.visitInlineProofInputs(ctx, podcast, page, func(row companionRSSRow, input *companionAsset) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -171,7 +171,7 @@ func (d *rssDelivery) encodeRSSBatch(ctx context.Context, enc *xml.Encoder, podc
 					return e
 				}
 			}
-			if e := d.emitCompanionRSS(ctx, podcast, base, row.episode, row.ref, &state, meta, contextKey, func(a companionRSSRef, p companionProof) error {
+			if e := d.emitCompanionRSS(ctx, podcast, base, row.episode, row.ref, &state, meta, contextKey, input, func(a companionRSSRef, p companionProof) error {
 				if a.kind == "chapters" && a.role == "inline" {
 					state.inlineRef = a
 					state.inlineProof = p
@@ -181,8 +181,8 @@ func (d *rssDelivery) encodeRSSBatch(ctx context.Context, enc *xml.Encoder, podc
 			}); e != nil {
 				return e
 			}
-		}
-		return nil
+			return nil
+		})
 	})
 	if e != nil {
 		return e

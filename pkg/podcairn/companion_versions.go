@@ -14,14 +14,21 @@ import (
 // refresh retains the old version and its independent retry delay.
 const companionRefreshInterval = 24 * time.Hour
 
-func recordExternalDeclaration(ctx context.Context, tx *sql.Tx, key string, a companionAsset, hint string) error {
+func recordExternalDeclaration(ctx context.Context, tx feedMutationQuery, key string, a companionAsset, hint string, migration ...bool) error {
+	preserve := len(migration) > 0 && migration[0]
+	var deferMigration bool
+	if preserve && a.kind != "wavpack-correction" {
+		if e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets ca WHERE ca.podcast_id=? AND ca.episode_id IS ? AND ca.kind=? AND ca.mime=? AND ca.language=? AND ca.parent_id IS ? AND ca.state='retained' AND `+companionIntegritySQL("ca")+`)`, a.podcast, dbText(a.episode), a.kind, a.mime, a.language, dbText(a.parent)).Scan(&deferMigration); e != nil {
+			return e
+		}
+	}
 	id, e := companionDeclarationID(ctx, tx, key)
 	if errors.Is(e, sql.ErrNoRows) {
 		id, e = newCompanionID()
 		if e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,hint) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, key, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, hint); e != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO companion_declarations(declaration_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,hint,migration_deferred) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, key, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), a.source, a.generation, hint, deferMigration); e != nil {
 			return e
 		}
 		// A pending placeholder is not retained content. A collision with any
@@ -33,7 +40,7 @@ func recordExternalDeclaration(ctx context.Context, tx *sql.Tx, key string, a co
 		return e
 	}
 	// Verify the exact publisher tuple, not just its recognition fingerprint.
-	if e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=CASE WHEN source_generation!=?1 OR hint!=?3 THEN 0 ELSE next_at END,retry_at=CASE WHEN source_generation!=?1 THEN 0 ELSE retry_at END,etag=CASE WHEN source_generation!=?1 THEN '' ELSE etag END,last_modified=CASE WHEN source_generation!=?1 THEN '' ELSE last_modified END,source_generation=?1,generation=?2,hint=?3 WHERE declaration_id=?4 AND podcast_id=?5 AND episode_id IS ?6 AND kind=?7 AND locator=?8 AND mime=?9 AND language=?10 AND parent_id IS ?11`, a.source, a.generation, hint, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent))); e != nil {
+	if e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=CASE WHEN ?12 AND current_id IS NOT NULL AND EXISTS(SELECT 1 FROM companion_assets ca WHERE ca.asset_id=companion_declarations.current_id AND ca.state='retained' AND `+companionIntegritySQL("ca")+`) AND (source_generation!=?1 OR hint!=?3) THEN max(next_at,?13) WHEN source_generation!=?1 OR hint!=?3 THEN 0 ELSE next_at END,retry_at=CASE WHEN source_generation!=?1 THEN 0 ELSE retry_at END,etag=CASE WHEN source_generation!=?1 THEN '' ELSE etag END,last_modified=CASE WHEN source_generation!=?1 THEN '' ELSE last_modified END,migration_deferred=CASE WHEN ?14 AND current_id IS NULL AND (source_generation!=?1 OR hint!=?3) THEN 1 ELSE migration_deferred END,source_generation=?1,generation=?2,hint=?3 WHERE declaration_id=?4 AND podcast_id=?5 AND episode_id IS ?6 AND kind=?7 AND locator=?8 AND mime=?9 AND language=?10 AND parent_id IS ?11`, a.source, a.generation, hint, id, a.podcast, dbText(a.episode), a.kind, a.locator, a.mime, a.language, dbText(a.parent), preserve, time.Now().Add(companionRefreshInterval).UnixMilli(), deferMigration)); e != nil {
 		return e
 	}
 	var current string
@@ -52,7 +59,7 @@ func recordExternalDeclaration(ctx context.Context, tx *sql.Tx, key string, a co
 	return nil
 }
 
-func refreshChildDeclarations(ctx context.Context, tx *sql.Tx, parent string, source, generation int64) error {
+func refreshChildDeclarations(ctx context.Context, tx feedMutationQuery, parent string, source, generation int64) error {
 	// An old chapter document is not new-source authority. Only fetching the
 	// actual document again may authorize its child locators in a new source.
 	if _, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET generation=? WHERE parent_id=? AND source_generation=?`, generation, parent, source); e != nil {
@@ -71,7 +78,7 @@ func companionDueSQL() string {
 	// Only initial acquisition survives withdrawal. Revalidation requires the
 	// declaration to be present in the current accepted snapshot, including its
 	// chapter parent. Retired and stale source/generation are excluded outside.
-	return `((a.current_id IS NULL AND pending.retry_at<=?1) OR (a.current_id IS NOT NULL AND a.generation=p.generation AND a.next_at<=?1 AND a.retry_at<=?1 AND (a.parent_id IS NULL OR EXISTS(SELECT 1 FROM companion_declarations parent WHERE parent.current_id=a.parent_id AND parent.source_generation=p.source_generation AND parent.generation=p.generation) OR EXISTS(SELECT 1 FROM companion_assets parent WHERE parent.asset_id=a.parent_id AND parent.locator LIKE 'inline:%' AND parent.generation=p.generation))))`
+	return `(a.migration_deferred=0 AND ((a.current_id IS NULL AND pending.retry_at<=?1) OR (a.current_id IS NOT NULL AND a.generation=p.generation AND a.next_at<=?1 AND a.retry_at<=?1 AND (a.parent_id IS NULL OR EXISTS(SELECT 1 FROM companion_declarations parent WHERE parent.current_id=a.parent_id AND parent.source_generation=p.source_generation AND parent.generation=p.generation) OR EXISTS(SELECT 1 FROM companion_assets parent WHERE parent.asset_id=a.parent_id AND parent.locator LIKE 'inline:%' AND parent.generation=p.generation)))))`
 }
 
 // A stable retained association may have several distinct effective locators
