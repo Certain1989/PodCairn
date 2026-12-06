@@ -64,11 +64,19 @@ evidence must concern the same check. No logs are copied into issues. Dependabot
 
 A dependency update is not accepted until the complete candidate passes its
 required checks. Do not automatically merge or float dependency versions.
-Use synthetic data exclusively in tests and public reports. Documentation and
-screenshot changes receive the same exact-revision validation as other PR
-changes. Repository screenshots are documentation assets, not embedded UI or
-runtime inputs. Admit only individual verified synthetic images that contain
-no credentials, private paths or other sensitive material.
+Use synthetic data exclusively in tests and public reports. Validate classifies
+the complete exact-base-to-head Git tree diff on PRs and main pushes. Only
+regular-file content modifications to the explicit allowlist in
+`tools/qualification-mode.py` qualify for lightweight documentation acceptance
+(classification, diff hygiene and aggregate check). Added, deleted, renamed,
+mode-changed, unknown or mixed paths, unavailable history and non-ancestor bases
+require the existing full validation. Release notes and bundled notices are
+not allowlisted. Repository screenshots are documentation assets, not embedded
+UI or runtime inputs. Admit only individual verified synthetic images that
+contain no credentials, private paths or other sensitive material.
+Documentation acceptance is not application qualification and cannot authorize
+publication. Scheduled and exact-main manual validation remain unchanged; obtain
+fresh full exact-main validation before release even after a documentation edit.
 
 ## Release preparation
 
