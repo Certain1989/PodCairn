@@ -291,33 +291,118 @@ const rssNoteCacheBytes = 16 << 20
 // changes only proof work, not the catalogue selection or response size.
 const rssCompanionProofLimit = 2 * maxRSSCompanionRefs
 
-func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, a companionRSSRef, meta *PodcastMeta, contextKey string) (companionProof, error) {
+func (d *rssDelivery) inlineProofAsset(ctx context.Context, podcast string, ref companionRSSRef) (companionAsset, error) {
+	var asset companionAsset
+	e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
+		var e error
+		asset, e = readInlineCompanion(ctx, q, podcast, ref.id, ref.hash)
+		return e
+	})
+	if e != nil {
+		return companionAsset{}, e
+	}
+	return asset, nil
+}
+
+func validInlineProof(asset companionAsset, ref companionRSSRef) bool {
+	return asset.kind == ref.kind && asset.hash == ref.hash && validInlineCompanionBody(asset) && (asset.kind != "notes" || validNoteScope(asset.locator, asset.effective, asset.hash))
+}
+
+// Read a small consecutive part of the selected RSS page on one checked
+// connection. Keep no cursor, catalogue lock, or persistent body cache during
+// digest verification or projection. A maximum-sized next body must fit in
+// the byte budget; larger notes reduce the batch rather than being truncated.
+const rssInlineProofBatch = 32
+const rssInlineProofBatchBytes = 16 << 20
+
+// The RSS assembly caller holds podcast exclusion across selection and projection.
+func (d *rssDelivery) visitInlineProofInputs(ctx context.Context, podcast string, page []companionRSSRow, visit func(companionRSSRow, *companionAsset) error) error {
+	for len(page) > 0 {
+		if e := ctx.Err(); e != nil {
+			return e
+		}
+		chunk := page[:min(len(page), rssInlineProofBatch)]
+		var assets [rssInlineProofBatch]companionAsset
+		count := len(chunk)
+		// Avoid another checked connection when the chunk has only file-backed
+		// or already unqualified references.
+		hasInline := false
+		for _, row := range chunk {
+			if !row.ref.file && !row.ref.damaged {
+				hasInline = true
+				break
+			}
+		}
+		if hasInline {
+			e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
+				stmt, e := q.PrepareContext(ctx, inlineCompanionQuery())
+				if e != nil {
+					return e
+				}
+				defer stmt.Close()
+				var size int64
+				for i, row := range chunk {
+					if row.ref.file || row.ref.damaged {
+						continue
+					}
+					if size+maxCompanionBytes > rssInlineProofBatchBytes {
+						count = i
+						break
+					}
+					a, e := scanInlineCompanion(stmt.QueryRowContext(ctx, row.ref.id, podcast, maxCompanionBytes, row.ref.hash))
+					if errors.Is(e, sql.ErrNoRows) {
+						continue
+					}
+					if e != nil {
+						return e
+					}
+					assets[i] = a
+					size += int64(len(a.body))
+				}
+				return nil
+			})
+			if e != nil {
+				return e
+			}
+		}
+		for i, row := range chunk[:count] {
+			var input *companionAsset
+			if !row.ref.file && !row.ref.damaged {
+				input = &assets[i]
+			}
+			if e := visit(row, input); e != nil {
+				return e
+			}
+			assets[i] = companionAsset{}
+		}
+		page = page[count:]
+	}
+	return nil
+}
+
+func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, a companionRSSRef, meta *PodcastMeta, contextKey string, input *companionAsset) (companionProof, error) {
 	physicalKey := ""
+	var inline companionAsset
 	if !a.file {
-		// The recorded digest is a baseline, not evidence that the current
-		// BLOB still matches it. Read the bounded inline note/chapter body
-		// before reusing a proof.
-		var body []byte
-		var locator, effective string
-		e := d.roots.catalogue.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT CASE WHEN length(a.body) BETWEEN 1 AND ? THEN a.body END,a.locator,coalesce(a.effective,'') FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.sha256=? AND a.state='retained' AND a.storage_kind='inline' AND `+companionIntegritySQL("a"), maxCompanionBytes, a.id, podcast, a.hash).Scan(&body, &locator, &effective)
-		})
-		if errors.Is(e, sql.ErrNoRows) {
-			return companionProof{}, nil
+		if input != nil {
+			inline = *input
+		} else {
+			var e error
+			inline, e = d.inlineProofAsset(ctx, podcast, a)
+			if errors.Is(e, sql.ErrNoRows) {
+				return companionProof{}, nil
+			}
+			if e != nil {
+				return companionProof{}, e
+			}
 		}
-		if e != nil {
-			return companionProof{}, e
-		}
-		if len(body) == 0 || catalogueDigest(body) != a.hash {
+		if !validInlineProof(inline, a) {
 			return companionProof{}, nil
 		}
 		if a.kind == "notes" {
-			if !validNoteScope(locator, effective, a.hash) {
-				return companionProof{}, nil
-			}
-			// Relative links are qualified under the retained base, never
-			// the consumer URL or a later publisher response URI.
-			physicalKey = locator
+			// Relative links are qualified under the retained base, never the
+			// consumer URL or a later publisher response URI.
+			physicalKey = inline.locator
 		}
 	}
 	// Inline chapter XML contains child artwork links, unlike a proof that
@@ -325,7 +410,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	// versioned children on every projection; the parent hash alone cannot
 	// establish whether an image was acquired, replaced, damaged or repaired.
 	if a.kind == "chapters" && a.role == "inline" {
-		b, m, e := companionContentMode(ctx, d.roots, podcast, a.id, base, true, meta)
+		b, m, e := projectSmallCompanion(ctx, d.roots, podcast, a.id, base, true, inline, *meta)
 		if ctx.Err() != nil {
 			return companionProof{}, ctx.Err()
 		}
@@ -388,7 +473,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 	}
 	c.busy[key] = true
 	d.mu.Unlock()
-	qualify := func(work context.Context, foreground bool) (companionProof, error) {
+	qualify := func(work context.Context, foreground bool, asset companionAsset) (companionProof, error) {
 		p := zero
 		if a.file {
 			v := current
@@ -420,7 +505,24 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			return p, nil
 		}
 
-		b, m, e := companionContentMode(work, d.roots, podcast, a.id, base, (a.kind == "notes" && a.role != "legacy") || (a.kind == "chapters" && a.role == "inline"), meta)
+		// The foreground already read and validated the complete projection
+		// input under the request's podcast exclusion. A background retry
+		// must read it afresh; never retain the foreground body in its closure.
+		var e error
+		if !foreground {
+			asset, e = d.inlineProofAsset(work, podcast, a)
+			if e == nil && !validInlineProof(asset, a) {
+				return p, nil
+			}
+			if e == nil && a.kind == "notes" && asset.locator != physicalKey {
+				return p, errRSSProofIncomplete
+			}
+		}
+		var b []byte
+		var m string
+		if e == nil {
+			b, m, e = projectSmallCompanion(work, d.roots, podcast, a.id, base, (a.kind == "notes" && a.role != "legacy") || (a.kind == "chapters" && a.role == "inline"), asset, *meta)
+		}
 		if work.Err() != nil {
 			return p, work.Err()
 		}
@@ -456,7 +558,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		c.noteBytes += len(p.excerpt)
 		return p, nil
 	}
-	p, e := qualify(ctx, true)
+	p, e := qualify(ctx, true, inline)
 	if !errors.Is(e, context.DeadlineExceeded) {
 		return finish(p, e)
 	}
@@ -487,7 +589,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		defer func() { d.mu.Lock(); c.workers--; d.mu.Unlock() }()
 		work, cancel := context.WithTimeout(d.ctx, 2*time.Minute)
 		defer cancel()
-		p, e := qualify(work, false)
+		p, e := qualify(work, false, companionAsset{})
 		_, _ = finish(p, e)
 	}()
 	return zero, errRSSProofIncomplete
@@ -505,7 +607,7 @@ type companionRSSState struct {
 	fallbacks                map[string]bool
 }
 
-func (d *rssDelivery) emitCompanionRSS(ctx context.Context, podcast, base, episode string, a companionRSSRef, state *companionRSSState, meta *PodcastMeta, contextKey string, emit func(companionRSSRef, companionProof) error) error {
+func (d *rssDelivery) emitCompanionRSS(ctx context.Context, podcast, base, episode string, a companionRSSRef, state *companionRSSState, meta *PodcastMeta, contextKey string, input *companionAsset, emit func(companionRSSRef, companionProof) error) error {
 	if a.kind == "notes" && state.notes[a.role] || a.kind == "chapters" && (a.role == "inline" && state.inlineChapters || a.role != "inline" && state.chapters) {
 		return nil
 	}
@@ -513,7 +615,7 @@ func (d *rssDelivery) emitCompanionRSS(ctx context.Context, podcast, base, episo
 	var p companionProof
 	var e error
 	if !a.damaged {
-		p, e = d.companionProof(ctx, podcast, base, a, meta, contextKey)
+		p, e = d.companionProof(ctx, podcast, base, a, meta, contextKey, input)
 		if e != nil {
 			return e
 		}
@@ -526,7 +628,7 @@ func (d *rssDelivery) emitCompanionRSS(ctx context.Context, podcast, base, episo
 		if e != nil {
 			return e
 		}
-		p, e = d.companionProof(ctx, podcast, base, a, meta, contextKey)
+		p, e = d.companionProof(ctx, podcast, base, a, meta, contextKey, nil)
 		if e != nil {
 			return e
 		}
@@ -620,7 +722,7 @@ func (d *rssDelivery) showArtwork(ctx context.Context, podcast, base string, met
 		if v.ref.id == "" {
 			continue
 		}
-		proof, e := d.companionProof(ctx, podcast, base, v.ref, meta, proofContext)
+		proof, e := d.companionProof(ctx, podcast, base, v.ref, meta, proofContext, nil)
 		if e != nil {
 			return nil, 0, true, e
 		}

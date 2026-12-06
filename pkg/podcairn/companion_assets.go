@@ -767,6 +767,27 @@ func companionContent(ctx context.Context, r *archiveRoots, podcast, id, base st
 	return companionContentMode(ctx, r, podcast, id, base, false, classified...)
 }
 
+// Use the same scoped, bounded body read for direct delivery and RSS proof.
+// The recorded digest is only a baseline; verify the returned bytes after
+// releasing the catalogue lock. A selected RSS ref also binds the exact hash.
+func inlineCompanionQuery() string {
+	return `SELECT a.kind,CASE WHEN length(a.body) BETWEEN 1 AND ?3 THEN a.body END,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),` + companionRepresentationSQL("a") + `,a.locator FROM companion_assets a WHERE a.asset_id=?1 AND a.podcast_id=?2 AND (?4='' OR a.sha256=?4) AND a.state='retained' AND a.storage_kind='inline' AND ` + companionIntegritySQL("a") + ` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND ` + rssEpisodeSQL + `))`
+}
+
+func scanInlineCompanion(row *sql.Row) (companionAsset, error) {
+	var a companionAsset
+	e := row.Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime, &a.locator)
+	return a, e
+}
+
+func readInlineCompanion(ctx context.Context, q catalogueQuery, podcast, id, expectedHash string) (companionAsset, error) {
+	return scanInlineCompanion(q.QueryRowContext(ctx, inlineCompanionQuery(), id, podcast, maxCompanionBytes, expectedHash))
+}
+
+func validInlineCompanionBody(a companionAsset) bool {
+	return len(a.body) > 0 && int64(len(a.body)) <= maxCompanionBytes && catalogueDigest(a.body) == a.hash
+}
+
 func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, base string, formatted bool, classified ...*PodcastMeta) ([]byte, string, error) {
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
@@ -785,12 +806,13 @@ func companionContentMode(ctx context.Context, r *archiveRoots, podcast, id, bas
 				return e
 			}
 		}
-		return q.QueryRowContext(ctx, `SELECT a.kind,a.body,a.sha256,coalesce(a.effective,''),coalesce(a.episode_id,''),`+companionRepresentationSQL("a")+`,a.locator FROM companion_assets a WHERE a.asset_id=? AND a.podcast_id=? AND a.state='retained' AND a.storage_kind='inline' AND `+companionIntegritySQL("a")+` AND (a.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes e JOIN path_claims n ON n.episode_id=e.episode_id AND n.reason='owned' WHERE e.episode_id=a.episode_id AND e.podcast_id=a.podcast_id AND `+rssEpisodeSQL+`))`, id, podcast).Scan(&a.kind, &a.body, &a.hash, &a.effective, &a.episode, &a.mime, &a.locator)
+		a, e = readInlineCompanion(ctx, q, podcast, id, "")
+		return e
 	})
 	if e != nil {
 		return nil, "", e
 	}
-	if int64(len(a.body)) > maxCompanionBytes || catalogueDigest(a.body) != a.hash {
+	if !validInlineCompanionBody(a) {
 		return nil, "", errAcquisitionHeld
 	}
 	return projectSmallCompanion(ctx, r, podcast, id, base, formatted, a, meta)

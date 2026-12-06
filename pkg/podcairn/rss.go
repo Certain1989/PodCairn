@@ -812,7 +812,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 			if row.ref.kind != "notes" {
 				continue
 			}
-			if e := d.emitCompanionRSS(ctx, podcast, base, "", row.ref, &showState, &meta, companionContext, func(a companionRSSRef, p companionProof) error {
+			if e := d.emitCompanionRSS(ctx, podcast, base, "", row.ref, &showState, &meta, companionContext, nil, func(a companionRSSRef, p companionProof) error {
 				if a.kind == "notes" && p.excerpt != "" && !meta.MetadataContextRestricted {
 					switch a.role {
 					case "summary":
