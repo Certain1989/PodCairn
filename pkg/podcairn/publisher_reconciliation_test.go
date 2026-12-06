@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -247,4 +248,175 @@ func TestPublisherReconciliationScopedPlans(t *testing.T) {
 		}
 		return check(reconciliationWitnessSeek, []any{testPodcastID, items[0].Enclosure.URL, dbTime(ParsePubDate(items[0].PubDate)), dbSubms(ParsePubDate(items[0].PubDate)), items[0].Title}, "episode_reconciliation_locator", "episode_reconciliation_current_locator", "publisher_identity_locator", "episode_reconciliation_date", "(podcast_id=? AND locator=? AND episode_id=?)")
 	}))
+}
+
+// A locator overlap is evidence of acquisition risk, not identity equivalence.
+// Descriptive corrections cannot turn a bulk regeneration into new work.
+func TestPublisherReconciliationContradictoryTurnover(t *testing.T) {
+	ctx := context.Background()
+	for _, archived := range []bool{false, true} {
+		for _, rotate := range []bool{false, true} {
+			t.Run(fmt.Sprintf("archived=%t/rotate=%t", archived, rotate), func(t *testing.T) {
+				r, items := reconciliationFixture(t, 12)
+				config, e := os.Readlink(anchorDir(r.config))
+				catMust(t, e)
+				media, e := os.Readlink(anchorDir(r.media))
+				catMust(t, e)
+				folder, e := catalogueFolder(ctx, r.catalogue, testPodcastID)
+				catMust(t, e)
+				var old []reconciliationScaleOriginal
+				var raw []byte
+				if archived {
+					raw, e = os.ReadFile("testdata/media/plain.mp3")
+					catMust(t, e)
+					catMust(t, os.Mkdir(filepath.Join(media, folder), 0750))
+					old = seedReconciliationScaleFiles(t, r, testPodcastID, media, folder, raw, len(items))
+				}
+				migrated := regeneratedItems(items, "replacement", false)
+				for i := range migrated {
+					migrated[i].Title = fmt.Sprintf("Corrected recording %d", i)
+					migrated[i].PubDate = time.Date(2025, 12, 31, 0, 0, i, 0, time.UTC).Format(time.RFC1123Z)
+				}
+				// One unchanged recording and a genuinely new future-dated recording
+				// must not be swept into the disputed mappings.
+				migrated[0] = items[0]
+				fresh := sampleItem("genuinely-new", "New recording", "Mon, 02 Feb 2026 00:00:00 GMT", "https://example.invalid/new.mp3")
+				feed := feedWith(append(migrated, fresh)...)
+				target := "https://example.invalid/feed"
+				if rotate {
+					target = "https://example.invalid/rotated"
+				}
+				scope, plan, confirm := reconciliationProposal(t, r, testPodcastID, target, feed)
+				if !plan.bulk || plan.known != 1 || plan.proposed != 0 || plan.ambiguous != 11 || plan.newCount != 1 {
+					t.Fatalf("unexpected contradictory turnover: known=%d proposed=%d ambiguous=%d new=%d bulk=%t", plan.known, plan.proposed, plan.ambiguous, plan.newCount, plan.bulk)
+				}
+				if rotate {
+					catMust(t, commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm))
+				} else {
+					catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, feed))
+				}
+				catalogueCount(t, r.catalogue, "episodes", 13)
+				catalogueCount(t, r.catalogue, "publisher_deferrals", 11)
+				catalogueCount(t, r.catalogue, "publisher_identity_links", 0)
+				var eligible []string
+				for after := uint32(0); ; {
+					job, err := nextCatalogueJobAfter(ctx, r.catalogue, testPodcastID, after)
+					if errors.Is(err, sql.ErrNoRows) {
+						break
+					}
+					catMust(t, err)
+					eligible = append(eligible, job.ep.EnclosureURL)
+					after = job.ordinal
+				}
+				want := []string{fresh.Enclosure.URL}
+				if !archived {
+					want = append([]string{items[0].Enclosure.URL}, want...)
+				}
+				if strings.Join(eligible, " ") != strings.Join(want, " ") {
+					t.Fatal("wrong scheduler eligibility", eligible)
+				}
+				catMust(t, r.Close())
+				r, e = acquireArchiveRoots(ctx, config, media, false)
+				catMust(t, e)
+				defer r.Close()
+				catalogueCount(t, r.catalogue, "publisher_deferrals", 11)
+				scope, plan, confirm = reconciliationProposal(t, r, testPodcastID, target, feed)
+				if plan.proposed != 0 || plan.ambiguous != 11 {
+					t.Fatal("restart lost conflicting witnesses")
+				}
+				entry := plan.entries[plan.order[0]]
+				confirm.mappings = false
+				confirm.distinct = map[string]bool{reconciliationEntryID(entry): true}
+				catMust(t, commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm))
+				catalogueCount(t, r.catalogue, "episodes", 14)
+				catalogueCount(t, r.catalogue, "publisher_deferrals", 10)
+				catalogueCount(t, r.catalogue, "publisher_identity_links", 0)
+				var replacements int
+				catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+					return q.QueryRowContext(ctx, "SELECT count(*) FROM episodes WHERE podcast_id=? AND guid LIKE 'replacement-%' AND phase='pending'", testPodcastID).Scan(&replacements)
+				}))
+				if replacements != 1 {
+					t.Fatal("distinct release escaped selected scope", replacements)
+				}
+				for _, o := range old {
+					b, e := os.ReadFile(filepath.Join(media, folder, o.name))
+					catMust(t, e)
+					if !bytes.Equal(b, raw) {
+						t.Fatal("original bytes changed")
+					}
+					var digest, name string
+					catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+						return q.QueryRowContext(ctx, "SELECT e.final_sha256,p.exact_name FROM episodes e JOIN path_claims p ON p.episode_id=e.episode_id WHERE e.podcast_id=? AND e.episode_id=?", testPodcastID, o.id).Scan(&digest, &name)
+					}))
+					if digest != catalogueDigest(raw) || name != o.name {
+						t.Fatal("original identity/path changed")
+					}
+				}
+				catMust(t, r.catalogue.fullIntegrity(ctx))
+			})
+		}
+	}
+}
+
+// A single ambiguous locator reuse is not subscription-wide migration.
+func TestPublisherReconciliationContradictorySingleOverlap(t *testing.T) {
+	ctx := context.Background()
+	r, items := reconciliationFixture(t, 3)
+	reused := regeneratedItems(items[:1], "different", false)[0]
+	reused.Title = "Different publication"
+	reused.PubDate = "Wed, 31 Dec 2025 00:00:00 GMT"
+	newOlder := sampleItem("new-backfill", "Distinct older recording", "Tue, 30 Dec 2025 00:00:00 GMT", "https://example.invalid/backfill.mp3")
+	feed := feedWith(items[1], items[2], reused, newOlder)
+	scope, plan, _ := reconciliationProposal(t, r, testPodcastID, "https://example.invalid/feed", feed)
+	if plan.bulk || plan.proposed != 0 || plan.ambiguous != 1 || plan.newCount != 1 || plan.known != 2 {
+		t.Fatal("single overlap caused bulk or automatic mapping", plan)
+	}
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, feed))
+	catalogueCount(t, r.catalogue, "episodes", 4)
+	catalogueCount(t, r.catalogue, "publisher_deferrals", 1)
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 0)
+}
+
+// A historical accepted alias locator is still acquisition-risk evidence even
+// after a second relocation. Reverting to accepted keys must not allocate IDs.
+func TestPublisherReconciliationContradictoryAliasTurnover(t *testing.T) {
+	ctx := context.Background()
+	r, items := reconciliationFixture(t, 4)
+	first := regeneratedItems(items, "first", true)
+	second := regeneratedItems(items, "second", true)
+	const source = "https://example.invalid/feed"
+	for _, next := range [][]RSSItem{first, second} {
+		feed := feedWith(next...)
+		scope, plan, confirm := reconciliationProposal(t, r, testPodcastID, source, feed)
+		if plan.proposed != 4 {
+			t.Fatal("expected corroborated mappings", plan.proposed)
+		}
+		catMust(t, commitCatalogueFeedReconciled(ctx, r.catalogue, testPodcastID, scope, feed, nil, confirm))
+	}
+	disputed := regeneratedItems(first, "disputed", false)
+	for i := range disputed {
+		disputed[i].Title = fmt.Sprintf("Corrected %d", i)
+		disputed[i].PubDate = time.Date(2025, 12, 31, 0, 0, i, 0, time.UTC).Format(time.RFC1123Z)
+	}
+	feed := feedWith(disputed...)
+	scope, plan, _ := reconciliationProposal(t, r, testPodcastID, source, feed)
+	if !plan.bulk || plan.ambiguous != 4 || plan.proposed != 0 || plan.newCount != 0 {
+		t.Fatal("historical locator overlap lost", plan)
+	}
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, feed))
+	catalogueCount(t, r.catalogue, "episodes", 4)
+	catalogueCount(t, r.catalogue, "publisher_deferrals", 4)
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 8)
+	if _, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID); !errors.Is(e, sql.ErrNoRows) {
+		t.Fatal("disputed historical work eligible", e)
+	}
+	feed = feedWith(first...)
+	scope, plan, _ = reconciliationProposal(t, r, testPodcastID, source, feed)
+	if plan.known != 4 || plan.newCount != 0 {
+		t.Fatal("reversion lost accepted aliases", plan)
+	}
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, scope, feed))
+	catalogueCount(t, r.catalogue, "episodes", 4)
+	catalogueCount(t, r.catalogue, "publisher_identity_links", 8)
+	catMust(t, r.catalogue.fullIntegrity(ctx))
 }

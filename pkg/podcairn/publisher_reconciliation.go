@@ -20,7 +20,7 @@ type reconciliationEntry struct {
 	observation                                 catalogueObservation
 	candidateIDs                                []string
 	targetRevision                              string
-	overflow                                    bool
+	overflow, locatorOverlap                    bool
 	variants                                    []catalogueObservation
 }
 type reconciliationPlan struct {
@@ -73,11 +73,15 @@ func reconciliationWitnesses(ctx context.Context, seek *sql.Stmt, podcast string
 	return witnesses, len(witnesses) > reconciliationWitnessLimit, rows.Err()
 }
 
+func exactLocatorWitness(w reconciliationWitness, ep EpisodeEntry) bool {
+	return ep.EnclosureURL == w.firstLocator || ep.EnclosureURL == w.currentLocator || w.linkedLocator
+}
+
 func witnessEvidence(w reconciliationWitness, ep EpisodeEntry) string {
 	if ep.Title == "" || ep.Title != w.title || ep.PubDate.IsZero() || !ep.PubDate.Equal(w.date.Time()) || !validNewLocator(ep.EnclosureURL) || w.length > 0 && ep.EnclosureLength > 0 && w.length != ep.EnclosureLength {
 		return ""
 	}
-	if ep.EnclosureURL == w.firstLocator || ep.EnclosureURL == w.currentLocator || w.linkedLocator {
+	if exactLocatorWitness(w, ep) {
 		return "exact-locator"
 	}
 	if w.length > 0 && ep.EnclosureLength == w.length {
@@ -104,7 +108,7 @@ func planPublisherReconciliation(ctx context.Context, q reconciliationQuery, pod
 	}()
 	candidateClaims := make(map[string]int)
 	var unmatched []reconciliationEntry
-	strongMigration := 0
+	migrationPairs := 0
 	overflowLocators := make(map[string]bool)
 	overflowMetadata := make(map[string]bool)
 	for _, key := range order {
@@ -175,9 +179,9 @@ func planPublisherReconciliation(ctx context.Context, q reconciliationQuery, pod
 				firstWitnesses = witnesses
 			}
 			for _, w := range witnesses {
-				if !overflow && variant.ep.Title != "" && w.title != "" && variant.ep.Title != w.title && !variant.ep.PubDate.IsZero() && !w.date.Time().IsZero() && !variant.ep.PubDate.Equal(w.date.Time()) {
-					continue
-				}
+				// Exact locator overlap is acquisition-risk evidence even when
+				// descriptive metadata contradicts equivalence. Retain the witness;
+				// witnessEvidence alone determines whether mapping is supported.
 				if !seenCandidates[w.id] {
 					seenCandidates[w.id] = true
 					entry.candidateIDs = append(entry.candidateIDs, w.id)
@@ -187,6 +191,7 @@ func planPublisherReconciliation(ctx context.Context, q reconciliationQuery, pod
 		}
 		if len(firstWitnesses) == 1 && len(entry.candidateIDs) == 1 && len(variants) == 1 && !entry.overflow {
 			entry.episode = firstWitnesses[0].id
+			entry.locatorOverlap = exactLocatorWitness(firstWitnesses[0], ep)
 			entry.evidence = witnessEvidence(firstWitnesses[0], ep)
 			w := firstWitnesses[0]
 			proof, _ := json.Marshal(struct {
@@ -219,7 +224,7 @@ func planPublisherReconciliation(ctx context.Context, q reconciliationQuery, pod
 	if len(overflowLocators) > 0 {
 		for i := range unmatched {
 			entry := &unmatched[i]
-			if entry.evidence == "" {
+			if entry.evidence == "" && !entry.locatorOverlap {
 				continue
 			}
 			competes, err := overflowCompetes(ctx, q, podcast, entry.episode, overflowLocators, overflowMetadata)
@@ -227,19 +232,23 @@ func planPublisherReconciliation(ctx context.Context, q reconciliationQuery, pod
 				return plan, err
 			}
 			if competes {
+				entry.locatorOverlap = false
 				entry.evidence = ""
 			}
 		}
 	}
-	// Three distinct independently corroborated pairs provide migration
-	// context; a lone metadata resemblance never does. Even when that
-	// threshold is not met, suspicious individual items remain deferred.
+	// Three distinct unclaimed, noncompeting pairs provide migration context.
+	// Exact historical/current locator overlap may demonstrate turnover risk
+	// even when descriptive evidence contradicts mapping. It never grants
+	// equivalence: each proposed mapping still requires witnessEvidence.
+	// A lone resemblance cannot establish bulk turnover; its own unresolved
+	// witness remains deferred without holding unrelated new recordings.
 	for _, entry := range unmatched {
-		if entry.evidence != "" && claims[entry.episode] == 0 && candidateClaims[entry.episode] == 1 {
-			strongMigration++
+		if (entry.evidence != "" || entry.locatorOverlap) && claims[entry.episode] == 0 && candidateClaims[entry.episode] == 1 {
+			migrationPairs++
 		}
 	}
-	plan.bulk = strongMigration >= 3
+	plan.bulk = migrationPairs >= 3
 	// A large identity turnover on explicit source rotation is migration
 	// evidence even if all descriptive witnesses changed. It cannot prove
 	// equivalence. Historically dated unmatched items remain exceptions.

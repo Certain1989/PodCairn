@@ -158,8 +158,11 @@ continue to accept independently corroborated identities. Suspicious new GUIDs
 or locator-based identities are deferred before duplicate acquisition; a unique
 exact locator with consistent title and date, or several independently
 corroborated title/date/positive-length pairs in a broader migration, can be
-proposed as mappings. Similar titles, bytes or dates alone are not equivalence.
-Conflicting, missing or competing evidence remains unresolved. Independently
+proposed as mappings. Exact locator overlap can indicate suspicious turnover
+even if titles and dates have both changed; conflicting entries remain deferred
+rather than becoming automatic acquisitions or mappings. Similar titles, bytes
+or dates alone are not equivalence. Conflicting, missing or competing evidence
+remains unresolved. Independently
 qualified historical resources remain accessible, subject to integrity and
 privacy checks.
 
