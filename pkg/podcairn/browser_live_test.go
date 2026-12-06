@@ -660,8 +660,10 @@ func TestRealBrowserNotifications(t *testing.T) {
 				t.Error("unexpected receiver admission")
 				return notificationResult{Status: "destination-denied"}
 			}
-			calls.Add(1)
-			return notificationResult{Status: "accepted"}
+			if calls.Add(1) == 1 {
+				return notificationResult{Status: "accepted"}
+			}
+			return notificationResult{Status: "authentication-rejected"}
 		}
 		go worker.run()
 	})
@@ -680,7 +682,7 @@ func TestRealBrowserNotifications(t *testing.T) {
 	catMust(t, e)
 	s, e := loadNotificationSettings(ctx, r.catalogue)
 	catMust(t, e)
-	if calls.Load() != 1 || s.Enabled || s.TestResult != "accepted" || s.LastSuccess.Valid {
+	if calls.Load() != 2 || s.Enabled || s.TestResult != "superseded" || s.LastSuccess.Valid || s.Destination.Token != "" {
 		t.Fatal("browser test affected operational status or repeated")
 	}
 }

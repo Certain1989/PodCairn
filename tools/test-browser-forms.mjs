@@ -386,7 +386,37 @@ try {
     for(let i=0;i<8;i++){if(await evaluate(`document.body.innerText.includes('— accepted')`))break;await navigate('/settings/notifications','Administrator notifications');}
     assert(await evaluate(`document.body.innerText.includes('— accepted') && document.body.innerText.includes('Operational delivery disabled') && !document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'independent test result missing or token exposed');
     await typography('notification test result');
-    console.log('Real browser: no-script saved receiver, write-only credential, explicit test and separate status passed.');
+    const revision = await evaluate(`document.querySelector('input[name=action][value=save]').form.elements.revision.value`);
+    // Repeat immediately; the native form must refuse without starting a second delivery.
+    await settle();
+    await evaluate(`document.querySelector('input[name=action][value=test]').form.requestSubmit(); true`);
+    await waitFor(`document.readyState==='complete' && document.body.innerText.includes('A test is pending or was requested recently')`,'test rate refusal');
+    assert(responseStatuses.includes('Document:429'),'test rate refusal status');
+    assert(await evaluate(`!document.querySelector('input[name=action][value=test]') && !!document.querySelector('a[href="/settings/notifications"]') && !document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'refusal retained action authority or secret');
+    await capture('Notification test rate refusal');
+    await navigate('/settings/notifications','Administrator notifications');
+    // The test clock is real; never bypass the persisted 30-second admission limit.
+    await delay(31000);
+    await evaluate(`document.querySelector('input[name=action][value=test]').form.requestSubmit(); true`);
+    await waitFor(`document.readyState==='complete' && (document.body.innerText.includes('— pending')||document.body.innerText.includes('— authentication-rejected'))`,'second explicit test');
+    for(let i=0;i<8;i++){if(await evaluate(`document.body.innerText.includes('— authentication-rejected')`))break;await navigate('/settings/notifications','Administrator notifications');}
+    assert(await evaluate(`document.body.innerText.includes('— authentication-rejected') && document.body.innerText.includes('Operational delivery disabled')`),'failed explicit test missing or enabled delivery');
+    await typography('notification test rejected');
+    const save = async (change, condition, label) => {
+      await settle();
+      await evaluate(`(() => {const f=document.querySelector('input[name=action][value=save]').form; ${change}; f.elements.confirm.checked=true; f.requestSubmit(); return true;})()`);
+      await waitFor(`document.readyState==='complete' && (${condition})`,label);
+    };
+    await save('f.elements.enabled.checked=true',`document.body.innerText.includes('Operational delivery enabled')`,'explicit enable');
+    await save(`f.elements.enabled.checked=false; f.elements.revision.value=${JSON.stringify(revision)}`,`document.body.innerText.includes('Settings changed or require review')`,'stale settings refusal');
+    assert(responseStatuses.includes('Document:409'),'stale settings refusal status');
+    await capture('Stale notification settings refusal');
+    await navigate('/settings/notifications','Administrator notifications');
+    assert(await evaluate(`document.body.innerText.includes('Operational delivery enabled')`),'stale save mutated settings');
+    await save('f.elements.enabled.checked=false; f.elements.credential.value="clear"; f.elements.provider.value="webhook"; f.elements.endpoint.value="https://notify.example.invalid/hook"',`document.body.innerText.includes('Operational delivery disabled') && document.body.innerText.includes('Credential action (none saved)')`,'disable and clear saved destination');
+    await typography('notification disabled and credential cleared');
+    assert(await evaluate(`!document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'credential reflected after clear');
+    console.log('Real browser: no-script save, explicit tests, independent rejection and rate refusal, enable, stale revision, disable and credential clearing.');
   } else if (mode === 'backup') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     await navigate('/backup', 'Catalogue backups');

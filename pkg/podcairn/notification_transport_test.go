@@ -78,6 +78,19 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 		if code == 429 {
 			w.Header().Set("Retry-After", "99999")
 		}
+		if code == 202 {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(200)
+			_, _ = io.WriteString(w, "short")
+			return
+		}
+		if code == 203 {
+			w.WriteHeader(200)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+
 		if code == 201 {
 			w.WriteHeader(code)
 			_, _ = io.WriteString(w, strings.Repeat("x", notificationByteLimit+1))
@@ -168,7 +181,7 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		code int
 		want string
-	}{{302, "redirect-rejected"}, {401, "authentication-rejected"}, {429, "rate-limited"}, {503, "receiver-failed"}, {201, "response-incomplete"}, {400, "request-rejected"}} {
+	}{{302, "redirect-rejected"}, {401, "authentication-rejected"}, {429, "rate-limited"}, {503, "receiver-failed"}, {201, "response-incomplete"}, {202, "response-incomplete"}, {400, "request-rejected"}} {
 		status.Store(int32(tc.code))
 		got := send(dest)
 		<-received
@@ -176,6 +189,36 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 			t.Fatal(tc, got)
 		}
 	}
+	status.Store(203)
+	timed, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	got := deliverNotificationWith(timed, dest, event, admit, resolve, dial, pool)
+	cancel()
+	select {
+	case <-received:
+	default:
+		t.Fatal("deadline expired before receiver admission", got)
+	}
+	if got.Status != "timeout" {
+		t.Fatal("stalled response", got)
+	}
+	cancelled, stop := context.WithCancel(context.Background())
+	done := make(chan notificationResult, 1)
+	go func() { done <- deliverNotificationWith(cancelled, dest, event, admit, resolve, dial, pool) }()
+	select {
+	case <-received:
+	case got := <-done:
+		stop()
+		t.Fatal("delivery finished before cancellation", got)
+	case <-time.After(notificationTimeout):
+		stop()
+		t.Fatal("receiver admission did not complete")
+	}
+	stop()
+	if got := <-done; got.Status != "cancelled" {
+		t.Fatal("cancelled response", got)
+	}
+	status.Store(200)
+
 	before := calls.Load()
 	beforeDials := dials.Load()
 	mixed := func(context.Context, string, string) ([]netip.Addr, error) {
@@ -199,6 +242,38 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 	if got := deliverNotificationWith(context.Background(), dest, event, admit, resolve, dial, x509.NewCertPool()); got.Status != "tls-rejected" {
 		t.Fatal("bad TLS", got)
 	}
+	// Exercise saved private-address authorization through the real catalogue,
+	// keeping the receiver and its TLS certificate wholly synthetic.
+	ctx := context.Background()
+	archive, _, _ := syntheticArchive(t)
+	c := archive.catalogue
+	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: dest.Provider, Endpoint: dest.Endpoint, Token: dest.Token, CredentialAction: "replace", Enabled: true}))
+	settings, e := loadNotificationSettings(ctx, c)
+	catMust(t, e)
+	privateAdmission := notificationAdmissionFor(c, settings.Revision, false)
+	ip = netip.MustParseAddr("10.23.45.67")
+	status.Store(200)
+	beforePrivate := dials.Load()
+	if got := deliverNotificationWith(ctx, dest, event, privateAdmission, resolve, dial, pool); got.Status != "destination-denied" || dials.Load() != beforePrivate {
+		t.Fatal("private destination without rule", got)
+	}
+	policy, e := loadTrustedNetworkPolicy(ctx, c)
+	catMust(t, e)
+	catMust(t, changeTrustedNetworkRule(ctx, c, policy.revision(), "add", trustedNetworkRule{CIDR: ip.String() + "/32", Host: host, Ports: "443", Enabled: true}))
+	if got := deliverNotificationWith(ctx, dest, event, privateAdmission, resolve, dial, pool); got.Status != "accepted" {
+		t.Fatal("authorized private destination", got)
+	}
+	<-received
+	policy, e = loadTrustedNetworkPolicy(ctx, c)
+	catMust(t, e)
+	catMust(t, changeTrustedNetworkRule(ctx, c, policy.revision(), "remove", policy.Rules[0]))
+	beforePrivate = dials.Load()
+	if got := deliverNotificationWith(ctx, dest, event, privateAdmission, resolve, dial, pool); got.Status != "destination-denied" || dials.Load() != beforePrivate {
+		t.Fatal("revoked private destination", got)
+	}
+	ip = netip.MustParseAddr("1.1.1.1")
+	before = calls.Load()
+
 	event.Category = "untrusted\nheader"
 	if got := send(dest); got.Status != "invalid-event" || calls.Load() != before {
 		t.Fatal("invalid event or extra request", got, calls.Load(), before)
