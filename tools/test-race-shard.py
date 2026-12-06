@@ -57,6 +57,21 @@ class Bundle(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "binary checksum"):
                     race.read_bundle(bundle, expected)
 
+    def test_isolated_scale_workloads_and_complete_partition(self):
+        names = [("app", name) for name, _ in race.ISOLATED]
+        names += [("app", f"TestOrdinary{i}") for i in range(100)]
+        shards = race.partition(names, race.SHARD_COUNT)
+        self.assertEqual(len(shards), 27)
+        for i, (name, timeout) in enumerate(race.ISOLATED):
+            self.assertEqual(shards[i], [("app", name)])
+            self.assertEqual(timeout, ("15m", "8m", "12m")[i])
+        self.assertEqual(sorted(t for shard in shards for t in shard), sorted(names))
+        self.assertTrue(all(shards))
+        with self.assertRaises(ValueError):
+            race.partition(names[1:], race.SHARD_COUNT)
+        with self.assertRaises(ValueError):
+            race.partition(names + [("other", race.ISOLATED[0][0])], race.SHARD_COUNT)
+
     def test_build_metadata(self):
         go = {"GOVERSION": "go1.27.4", "GOOS": "linux", "GOARCH": "amd64"}
         good = "file: go1.27.4\n\tpath\texample.invalid/pkg.test\n\tbuild\t-race=true\n\tbuild\tCGO_ENABLED=1\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64"

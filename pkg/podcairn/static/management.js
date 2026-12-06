@@ -207,8 +207,8 @@
       }
     } finally { polling = false; schedule(); }
   }
-  document.addEventListener('input', e => { if (e.target.form?.matches('[data-inline]')) dirty.add(e.target.form); });
-  document.addEventListener('change', e => { if (e.target.form?.matches('[data-inline]')) dirty.add(e.target.form); });
+  document.addEventListener('input', e => { if (e.target.form?.closest('[data-view-region]')) dirty.add(e.target.form); });
+  document.addEventListener('change', e => { if (e.target.form?.closest('[data-view-region]')) dirty.add(e.target.form); });
   document.addEventListener('submit', async event => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement) || !form.matches('[data-inline]')) return;

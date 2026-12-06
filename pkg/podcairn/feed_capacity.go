@@ -51,20 +51,21 @@ func revalidateCapacityLimitedFeed(ctx context.Context, c *catalogue, podcast st
 		budget := &observationBudget{}
 		f := p.filters
 		filters := CompileSkipPatterns(f.SkipPatterns)
+		matches, competing, e := currentPublisherMatches(ctx, tx, podcast, groups, order)
+		if e != nil {
+			return e
+		}
 		for _, key := range order {
 			if !p.accepted(scope) {
 				break
 			}
 			variants := groups[key]
 			ep := variants[0].ep
-			found, e := lookupFeedIdentity(ctx, tx, podcast, ep)
-			if e != nil {
-				return e
-			}
+			found := matches[key]
 			if len(found) == 0 {
 				continue
 			}
-			if len(found) != 1 || len(variants) != 1 || !corroborateCatalogue(found[0], ep, p.source) {
+			if len(found) != 1 || len(variants) != 1 || competing[found[0].id] > 1 || !corroborateCatalogue(found[0], ep, p.source) {
 				// A rejected feed cannot allocate new identities, but evidence
 				// against an already allocated identity must still prevent use.
 				for _, m := range found {

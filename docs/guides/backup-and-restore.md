@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 24).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 25).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Optional scheduled catalogue snapshots](#optional-scheduled-catalogue-snapshots) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery)
 

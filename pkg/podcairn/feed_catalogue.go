@@ -309,20 +309,28 @@ type matchedEpisode struct {
 	firstPublished                                                       publicationDate
 	length                                                               int64
 	source                                                               sql.NullInt64
+	confirmed                                                            bool
+	confirmedSource                                                      int64
+	confirmedLocator                                                     string
 }
 
-func lookupFeedIdentity(ctx context.Context, tx *sql.Tx, podcast string, ep EpisodeEntry) ([]matchedEpisode, error) {
-	query := `SELECT episode_id,phase,identity_kind,first_title,coalesce(exact_locator,''),coalesce(current_locator,''),first_published,first_published_subms,coalesce(advisory_length,0),locator_source_generation,coalesce(error_code,'') FROM episodes WHERE podcast_id=? AND `
-	var args []any
-	if ep.IdentityKind == "guid" {
-		query += `identity_kind='guid' AND guid=?`
-		args = []any{podcast, ep.GUID}
-	} else {
-		query += `identity_kind='guidless' AND exact_locator=?`
-		args = []any{podcast, ep.EnclosureURL}
+// The original publisher key and a separately confirmed additional key are
+// disjoint indexed claims. Neither changes the local episode identity.
+func feedIdentitySeek(kind string) string {
+	columns := `e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),e.first_published,e.first_published_subms,coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,'')`
+	original := `e.identity_kind='guid' AND e.guid=?2`
+	if kind == "locator" {
+		original = `e.identity_kind='guidless' AND e.exact_locator=?2`
 	}
-	query += ` LIMIT 9`
-	rows, e := tx.QueryContext(ctx, query, args...)
+	return `SELECT ` + columns + `,0,0,'' FROM episodes e WHERE e.podcast_id=?1 AND ` + original + ` UNION ALL SELECT ` + columns + `,1,l.source_generation,l.locator FROM publisher_identity_links l JOIN episodes e ON e.podcast_id=l.podcast_id AND e.episode_id=l.episode_id WHERE l.podcast_id=?1 AND l.value=?2 AND l.kind=?3 LIMIT 9`
+}
+
+func lookupFeedIdentity(ctx context.Context, tx catalogueQuery, podcast string, ep EpisodeEntry) ([]matchedEpisode, error) {
+	kind, key := reconciliationKey(ep)
+	return scanFeedIdentity(tx.QueryContext(ctx, feedIdentitySeek(kind), podcast, key, kind))
+}
+
+func scanFeedIdentity(rows *sql.Rows, e error) ([]matchedEpisode, error) {
 	if e != nil {
 		return nil, e
 	}
@@ -330,7 +338,7 @@ func lookupFeedIdentity(ctx context.Context, tx *sql.Tx, podcast string, ep Epis
 	var found []matchedEpisode
 	for rows.Next() {
 		var m matchedEpisode
-		if e = rows.Scan(&m.id, &m.phase, &m.kind, &m.firstTitle, &m.firstLocator, &m.currentLocator, &m.firstPublished.ms, &m.firstPublished.subms, &m.length, &m.source, &m.errorCode); e != nil {
+		if e = rows.Scan(&m.id, &m.phase, &m.kind, &m.firstTitle, &m.firstLocator, &m.currentLocator, &m.firstPublished.ms, &m.firstPublished.subms, &m.length, &m.source, &m.errorCode, &m.confirmed, &m.confirmedSource, &m.confirmedLocator); e != nil {
 			return nil, e
 		}
 		found = append(found, m)
@@ -343,6 +351,24 @@ func corroborateCatalogue(m matchedEpisode, ep EpisodeEntry, source int64) bool 
 		return false
 	}
 	independent := !date.IsZero() && date.Equal(ep.PubDate) && m.firstTitle != "" && m.firstTitle == ep.Title
+	if m.confirmed {
+		// An explicit mapping identifies the recording, not its current bytes.
+		// Require independent current evidence rather than treating an old
+		// confirmation or a matching URL as perpetual acquisition authority.
+		if m.length > 0 && ep.EnclosureLength > 0 && m.length != ep.EnclosureLength {
+			return false
+		}
+		// An already accepted exact GUID and locator in this source, with
+		// matching first date, permits a descriptive correction without
+		// redefining the immutable original or blessing a different locator.
+		if ep.IdentityKind == "guid" && m.confirmedSource == source && m.confirmedLocator == ep.EnclosureURL && ep.EnclosureURL != "" && !date.IsZero() && date.Equal(ep.PubDate) {
+			return true
+		}
+		if !independent {
+			return false
+		}
+		return ep.IdentityKind == "guid" || m.confirmedSource == source || m.length > 0 && m.length == ep.EnclosureLength
+	}
 	// A publisher can correct advisory length without changing the episode.
 	// Waive a positive length contradiction only with exact accepted locator,
 	// source and independent first title/date evidence. Changed locators and
@@ -377,7 +403,7 @@ func holdMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, sou
 		// The known episode and current accepted snapshot retain the identity
 		// and current contradiction. Retaining every old response is not
 		// needed; all seen locators remain protected independently.
-		if _, e := tx.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id=? AND kind='conflict' AND reason IN ('identity-conflict','identity-uncertain') AND (identity_guid IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=observations.episode_id AND e.guid=observations.identity_guid))`, podcast, episode); e != nil {
+		if _, e := tx.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id=? AND kind='conflict' AND reason IN ('identity-conflict','identity-uncertain') AND (identity_guid IS NULL OR EXISTS(SELECT 1 FROM episodes e WHERE e.episode_id=observations.episode_id AND (e.guid=observations.identity_guid OR EXISTS(SELECT 1 FROM publisher_identity_links l WHERE l.podcast_id=e.podcast_id AND l.episode_id=e.episode_id AND l.kind='guid' AND l.value=observations.identity_guid))))`, podcast, episode); e != nil {
 			return e
 		}
 	}
@@ -390,6 +416,59 @@ func holdMatchedObservation(ctx context.Context, tx *sql.Tx, podcast string, sou
 		}
 	}
 	return nil
+}
+
+// Feed admission repeats a small fixed set of mutations for each accepted
+// item. Reuse prepared statements on the already checked transaction; no
+// statement or connection survives the transaction or changes its checks.
+type feedMutationQuery interface {
+	catalogueQuery
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+type feedMutations struct {
+	*sql.Tx
+	statements map[string]*sql.Stmt
+}
+
+func (b *feedMutations) statement(ctx context.Context, query string) (*sql.Stmt, error) {
+	stmt := b.statements[query]
+	if stmt == nil {
+		var err error
+		stmt, err = b.Tx.PrepareContext(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		b.statements[query] = stmt
+	}
+	return stmt, nil
+}
+
+func (b *feedMutations) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	stmt, err := b.statement(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return stmt.ExecContext(ctx, args...)
+}
+
+// Repeated singleton reads share the same transaction-owned statements as
+// feed writes. Other checked query owners use the ordinary direct read.
+func scanFeedRow(ctx context.Context, q catalogueQuery, query string, args []any, dest ...any) error {
+	if batch, ok := q.(*feedMutations); ok {
+		stmt, err := batch.statement(ctx, query)
+		if err != nil {
+			return err
+		}
+		return stmt.QueryRowContext(ctx, args...).Scan(dest...)
+	}
+	return q.QueryRowContext(ctx, query, args...).Scan(dest...)
+}
+
+func (b *feedMutations) close() {
+	for _, stmt := range b.statements {
+		_ = stmt.Close()
+	}
 }
 
 // All accepted observations, pending identities, scope and generation change
@@ -408,6 +487,10 @@ func mergeCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scope
 // For a new subscription, create its row and folder claim in the same
 // transaction as the first accepted snapshot and full redaction context.
 func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scope feedScope, feed *RSSFeed, create func(*sql.Tx) error) error {
+	return commitCatalogueFeedReconciled(ctx, c, podcast, scope, feed, create, nil)
+}
+
+func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast string, scope feedScope, feed *RSSFeed, create func(*sql.Tx) error, confirmation *reconciliationConfirmation) error {
 	if !validNewLocator(scope.requested) || !validNewLocator(scope.effective) {
 		return errOutboundPolicy
 	}
@@ -419,11 +502,16 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		return e
 	}
 	privacy := collectFeedPrivacy(feed, scope.requested, scope.effective)
+	hint := feedRelocationHint(feed, scope.requested, scope.effective)
 	etag := boundedValidator(scope.validators.ETag)
 	lm := usableLastModified(scope.validators.LastModified, scope.requested)
-	if create == nil {
+	if confirmation != nil && confirmation.token == "" && confirmation.snapshot != hash {
+		return errStaleReconciliation
+	}
+	if create == nil && confirmation == nil {
 		var before feedControl
 		var limited, scanned bool
+		var oldHint relocationHint
 		e = c.read(ctx, func(conn *sql.Conn) error {
 			var e error
 			before, e = loadFeedControl(ctx, conn, podcast)
@@ -435,6 +523,9 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				return e
 			}
 			scanned, e = companionScanComplete(ctx, conn, podcast)
+			if e == nil {
+				oldHint, e = currentRelocationHint(ctx, conn, podcast, before)
+			}
 			return e
 		})
 		if e != nil {
@@ -448,10 +539,15 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				return e
 			}
 			// Only a previously absent validator may be gained on a quiet poll.
-			if (before.etag != "" || etag == "") && (before.lastModified != "" || lm == "") {
+			if (before.etag != "" || etag == "") && (before.lastModified != "" || lm == "") && oldHint == hint {
 				return nil
 			}
 			return c.write(ctx, func(tx *sql.Tx) error {
+				if oldHint != hint {
+					if e := storeRelocationHint(ctx, tx, podcast, scope.source, scope.generation, hint); e != nil {
+						return e
+					}
+				}
 				return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET etag=coalesce(etag,?),last_modified=coalesce(last_modified,?) WHERE podcast_id=? AND source_generation=? AND generation=? AND snapshot_sha256=?`, dbText(etag), dbText(lm), podcast, scope.source, scope.generation, hash))
 			})
 		}
@@ -466,7 +562,21 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		if e != nil {
 			return e
 		}
-		if !p.current(scope) || p.generation == math.MaxInt64 {
+		if confirmation != nil {
+			if p.source != confirmation.source || p.generation != confirmation.generation || p.locator != confirmation.original || p.held != "" || p.filters.Retired {
+				return errStaleReconciliation
+			}
+			if p.locator != scope.requested {
+				if e = rotateCatalogueSourceTx(ctx, tx, podcast, p, scope.requested); e != nil {
+					return e
+				}
+				p, e = loadFeedControl(ctx, tx, podcast)
+				if e != nil {
+					return e
+				}
+			}
+		}
+		if (confirmation == nil && !p.current(scope)) || (confirmation != nil && (p.held != "" || p.source != scope.source || p.generation != scope.generation || p.locator != scope.requested)) || p.generation == math.MaxInt64 {
 			return errAcquisitionHeld
 		}
 		// A prepared or acquiring intent must reconcile before accepting a
@@ -501,14 +611,45 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 			deferred = append(deferred, f)
 			return nil
 		}
-		for _, key := range order {
-			variants := groups[key]
-			ep := variants[0].ep
-			found, e := lookupFeedIdentity(ctx, tx, podcast, ep)
+		matches, competing, e := currentPublisherMatches(ctx, tx, podcast, groups, order)
+		if e != nil {
+			return e
+		}
+		plan, e := planPublisherReconciliation(ctx, tx, podcast, p, groups, order, matches, competing, lastDate)
+		if e != nil {
+			return e
+		}
+		var distinct map[string]bool
+		newMappings := map[string]bool{}
+		if confirmation != nil {
+			for k := range plan.entries {
+				newMappings[k] = true
+			}
+			distinct, e = applyPublisherConfirmation(ctx, tx, podcast, p, scope, hash, &plan, matches, confirmation)
 			if e != nil {
 				return e
 			}
-			if len(variants) > 1 || len(found) > 1 {
+		}
+		writes := &feedMutations{Tx: tx, statements: make(map[string]*sql.Stmt)}
+		defer writes.close()
+		for _, key := range order {
+			variants := groups[key]
+			ep := variants[0].ep
+			found := matches[key]
+			if entry, deferred := plan.entries[key]; deferred && len(found) == 0 {
+				for _, variant := range variants {
+					if !validNewLocator(variant.ep.EnclosureURL) {
+						continue
+					}
+					entry.kind, entry.value = reconciliationKey(variant.ep)
+					entry.observation = variant
+					if e = retainPublisherDeferral(ctx, writes, podcast, p.source, p.generation+1, entry); e != nil {
+						return e
+					}
+				}
+				continue
+			}
+			if len(variants) > 1 || len(found) > 1 || len(found) == 1 && competing[found[0].id] > 1 {
 				if e = reserve(func() error {
 					return holdMatchedObservation(ctx, tx, podcast, p.source, found, variants, "identity-conflict", budget)
 				}); e != nil {
@@ -531,16 +672,22 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 					return e
 				}
 				if validLength && stableAdvisoryIdentity(m, ep, p.source) {
-					if _, e = tx.ExecContext(ctx, `UPDATE episodes SET advisory_length=? WHERE episode_id=? AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id)`, dbPositive(ep.EnclosureLength), m.id); e != nil {
+					if _, e = writes.ExecContext(ctx, `UPDATE episodes SET advisory_length=? WHERE episode_id=? AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id)`, dbPositive(ep.EnclosureLength), m.id); e != nil {
 						return e
 					}
 				}
 
-				if e = recordAudioAlternate(ctx, tx, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
+				if e = recordAudioAlternate(ctx, writes, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
 					return e
 				}
 				companions.corroborated = independentlyCorroborated(m, ep, p.source)
-				if e = recordEpisodeCompanions(ctx, tx, companions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
+				companions.preserveHistorical = confirmation != nil && (newMappings[key] && m.confirmed || confirmation.original != scope.requested)
+				if m.phase == "archived" {
+					if e = recordPublisherProjection(ctx, writes, podcast, m.id, p.source, p.generation+1, ep); e != nil {
+						return e
+					}
+				}
+				if e = recordEpisodeCompanions(ctx, writes, companions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
 					return e
 				}
 
@@ -550,10 +697,10 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 
 				independent := independentlyCorroborated(m, ep, p.source)
 				if independent {
-					if e = recordLocatorRevalidation(ctx, tx, m, ep, p.source, p.generation+1); e != nil {
+					if e = recordLocatorRevalidation(ctx, writes, m, ep, p.source, p.generation+1); e != nil {
 						return e
 					}
-					if e = clearMatchedObservation(ctx, tx, podcast, m, ep, p.source, skipped(ep)); e != nil {
+					if e = clearMatchedObservation(ctx, writes, podcast, m, ep, p.source, skipped(ep)); e != nil {
 						return e
 					}
 					if m.errorCode == "identity-conflict" || m.errorCode == "identity-uncertain" {
@@ -565,11 +712,11 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 
 				if m.phase == "archived" || m.phase == "held" || m.errorCode != "" {
 					if m.phase == "held" {
-						if _, e = tx.ExecContext(ctx, `UPDATE episodes SET title=?,description=?,published=?,published_subms=? WHERE episode_id=? AND final_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id)`, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), m.id); e != nil {
+						if _, e = writes.ExecContext(ctx, `UPDATE episodes SET title=?,description=?,published=?,published_subms=? WHERE episode_id=? AND final_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id)`, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), m.id); e != nil {
 							return e
 						}
 					}
-					if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='present' WHERE episode_id=?`, m.id); e != nil {
+					if _, e = writes.ExecContext(ctx, `UPDATE episodes SET availability='present' WHERE episode_id=?`, m.id); e != nil {
 						return e
 					}
 
@@ -581,7 +728,7 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				}
 				// All known locators are retained in private_locators before
 				// committing the snapshot. Privacy holds remain sticky.
-				if _, e = tx.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,title=?,description=?,published=?,published_subms=?,current_locator=?,locator_source_generation=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('pending','skipped')`, phase, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), ep.EnclosureURL, p.source, dbPositive(ep.EnclosureLength), m.id); e != nil {
+				if _, e = writes.ExecContext(ctx, `UPDATE episodes SET availability='present',phase=?,title=?,description=?,published=?,published_subms=?,current_locator=?,locator_source_generation=?,advisory_length=coalesce(advisory_length,?) WHERE episode_id=? AND phase IN ('pending','skipped')`, phase, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), ep.EnclosureURL, p.source, dbPositive(ep.EnclosureLength), m.id); e != nil {
 					return e
 				}
 				continue
@@ -693,22 +840,23 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				phase = "skipped"
 			}
 			backfill := !lastDate.IsZero() && !ep.PubDate.IsZero() && ep.PubDate.Before(lastDate)
-			if _, e = tx.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,exact_locator,first_title,first_published,first_published_subms,advisory_length,current_locator,locator_source_generation,title,description,published,published_subms,availability,phase,ordinal,backfill) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'present',?,?,?)`, id, podcast, time.Now().UnixMilli(), kind, guid, ep.EnclosureURL, ep.Title, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength), ep.EnclosureURL, p.source, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), phase, p.next, backfill); e != nil {
+			if _, e = writes.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,exact_locator,first_title,first_published,first_published_subms,advisory_length,current_locator,locator_source_generation,title,description,published,published_subms,availability,phase,ordinal,backfill) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'present',?,?,?)`, id, podcast, time.Now().UnixMilli(), kind, guid, ep.EnclosureURL, ep.Title, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength), ep.EnclosureURL, p.source, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), phase, p.next, backfill); e != nil {
 				return e
 			}
 
-			if _, e = tx.ExecContext(ctx, `DELETE FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?`, podcast, compactIdentity(ep.GUID, ep.EnclosureURL, ep.IdentityKind == "locator")); e != nil {
+			if _, e = writes.ExecContext(ctx, `DELETE FROM identity_overflow WHERE podcast_id=? AND identity_sha256=?`, podcast, compactIdentity(ep.GUID, ep.EnclosureURL, ep.IdentityKind == "locator")); e != nil {
 				return e
 			}
-			if _, e = tx.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id IS NULL AND kind IN ('conflict','unresolved') AND identity_guid IS ? AND (identity_guid IS NOT NULL OR identity_locator=?)`, podcast, guid, ep.EnclosureURL); e != nil {
+			if _, e = writes.ExecContext(ctx, `DELETE FROM observations WHERE podcast_id=? AND episode_id IS NULL AND kind IN ('conflict','unresolved') AND identity_guid IS ? AND (identity_guid IS NOT NULL OR identity_locator=?)`, podcast, guid, ep.EnclosureURL); e != nil {
 				return e
 			}
 
-			if e = recordAudioAlternate(ctx, tx, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
+			if e = recordAudioAlternate(ctx, writes, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 				return e
 			}
 			companions.corroborated = true
-			if e = recordEpisodeCompanions(ctx, tx, companions, podcast, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
+			companions.preserveHistorical = false
+			if e = recordEpisodeCompanions(ctx, writes, companions, podcast, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 				return e
 			}
 
@@ -724,9 +872,21 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 				}
 			}
 		}
+		// An explicit distinct-acquisition authorization is atomic with actual
+		// ordinary allocation. A blocked or contradictory item cannot silently
+		// lose its deferral or partially consume a confirmation.
+		for key := range distinct {
+			found, err := lookupFeedIdentity(ctx, tx, podcast, groups[key][0].ep)
+			if err != nil {
+				return err
+			}
+			if len(found) != 1 || found[0].confirmed {
+				return errStaleReconciliation
+			}
+		}
 		// Exact accepted items and their complete known private context are
 		// committed with the new generation. Overflow rejects the snapshot.
-		if _, e = tx.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, podcast); e != nil {
+		if _, e = writes.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, podcast); e != nil {
 			return e
 		}
 		for i, item := range feed.Channel.Items {
@@ -734,12 +894,13 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 			if e != nil || len(raw) > maxAcceptedItem {
 				return errXMLBounds
 			}
-			if _, e = tx.ExecContext(ctx, `INSERT INTO accepted_items VALUES(?,?,?)`, podcast, i, raw); e != nil {
+			if _, e = writes.ExecContext(ctx, `INSERT INTO accepted_items VALUES(?,?,?)`, podcast, i, raw); e != nil {
 				return e
 			}
 		}
 
-		if e = recordShowCompanions(ctx, tx, companions, podcast, p.source, p.generation+1, scope.effective, feed.Channel); e != nil {
+		companions.preserveHistorical = plan.bulk || confirmation != nil && (confirmation.original != scope.requested || confirmation.mappings)
+		if e = recordShowCompanions(ctx, writes, companions, podcast, p.source, p.generation+1, scope.effective, feed.Channel); e != nil {
 			return e
 		}
 		if e = retainPrivateLocators(ctx, tx, podcast, companions.locators); e != nil {
@@ -749,6 +910,9 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 			return e
 		}
 
+		if _, e = tx.ExecContext(ctx, `INSERT INTO publisher_show_origin VALUES(?,?,?,?,?,?) ON CONFLICT(podcast_id) DO NOTHING`, podcast, p.source, p.generation+1, feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description); e != nil {
+			return e
+		}
 		image := feed.Channel.ImageURL()
 		unknown := p.metadataUnknown
 
@@ -757,6 +921,9 @@ func commitCatalogueFeed(ctx context.Context, c *catalogue, podcast string, scop
 		}
 
 		next := p.generation + 1
+		if e = storeRelocationHint(ctx, tx, podcast, p.source, next, hint); e != nil {
+			return e
+		}
 		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,image_url=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,last_changed_at=? WHERE podcast_id=? AND source_generation=? AND generation=?`, next, p.source, next, hash, scope.requested, scope.effective, feedRepresentation, p.source, dbText(etag), dbText(lm), feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, image, unknown, p.next, len(feed.Channel.Items), time.Now().UnixMilli(), podcast, p.source, p.generation))
 	})
 }
@@ -805,21 +972,39 @@ func rotateCatalogueSource(ctx context.Context, c *catalogue, podcast, locator s
 		if e != nil {
 			return e
 		}
-		if p.source == math.MaxInt64 || p.generation == math.MaxInt64 || p.locator == locator {
-			return errSettings
-		}
-		var busy bool
-		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=? AND i.held_reason IS NULL)`, podcast).Scan(&busy); e != nil || busy {
-			return errAcquisitionHeld
-		}
-		if e = retainPrivateLocators(ctx, tx, podcast, map[string]bool{p.locator: true, p.image: true, locator: true}); e != nil {
-			return e
-		}
-		if _, e = tx.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, podcast); e != nil {
-			return e
-		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET source_url=?,source_generation=source_generation+1,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=?`, locator, podcast))
+		return rotateCatalogueSourceTx(ctx, tx, podcast, p, locator)
 	})
+}
+
+func rotateCatalogueSourceTx(ctx context.Context, tx *sql.Tx, podcast string, p feedControl, locator string) error {
+	if !validNewLocator(locator) {
+		return errSettings
+	}
+	var e error
+	if p.source == math.MaxInt64 || p.generation == math.MaxInt64 || p.locator == locator {
+		return errSettings
+	}
+	// Check the exact requested source under the same serialized write as
+	// creation and rotation. Effective URLs and distinct signed URLs are
+	// not interchangeable subscription identities.
+	var occupied bool
+	if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM podcasts WHERE source_url=? AND podcast_id!=?)`, locator, podcast).Scan(&occupied); e != nil {
+		return e
+	}
+	if occupied {
+		return errOccupied
+	}
+	var busy bool
+	if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM intents i JOIN episodes e ON e.episode_id=i.episode_id WHERE e.podcast_id=? AND i.held_reason IS NULL)`, podcast).Scan(&busy); e != nil || busy {
+		return errAcquisitionHeld
+	}
+	if e = retainPrivateLocators(ctx, tx, podcast, map[string]bool{p.locator: true, p.image: true, locator: true}); e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(ctx, `DELETE FROM accepted_items WHERE podcast_id=?`, podcast); e != nil {
+		return e
+	}
+	return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET source_url=?,source_generation=source_generation+1,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=?`, locator, podcast))
 }
 
 // Retain the complete known locator history without an aggregate limit.

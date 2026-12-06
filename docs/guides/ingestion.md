@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 24).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 25).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -150,10 +150,47 @@ before closing the archive roots. Durable retry records are looked up on demand.
 and status state still grows with the number of active subscriptions. Manual
 refresh/import/add queue bounded jobs and return status IDs. Pause and settings
 changes invalidate stale work.
-Source rotation explicitly retains the archive; a different subscription
-creates a new archive and pauses the old one. Rotation holds uncorroborated
-old locators, uses generic display/tag labels to avoid old credential leakage,
-and never rebinds archived files. A sticky index privacy flag suppresses
+### Publisher feed changes and source rotation
+
+The archive's local episode IDs, paths, original media digests and acquisition
+chronology do not change when a publisher changes its feed. Normal polls
+continue to accept independently corroborated identities. Suspicious new GUIDs
+or locator-based identities are deferred before duplicate acquisition; a unique
+exact locator with consistent title and date, or several independently
+corroborated title/date/positive-length pairs in a broader migration, can be
+proposed as mappings. Exact locator overlap can indicate suspicious turnover
+even if titles and dates have both changed; conflicting entries remain deferred
+rather than becoming automatic acquisitions or mappings. Similar titles, bytes
+or dates alone are not equivalence. Conflicting, missing or competing evidence
+remains unresolved. Independently
+qualified historical resources remain accessible, subject to integrity and
+privacy checks.
+
+Use the archive settings' reconciliation preview to inspect the current feed
+or explicitly validate a prospective HTTPS locator. Permanent redirects and
+publisher relocation declarations are indications, not authority to replace
+subscription settings. The preview does not adopt a source. Confirming the
+proposed set associates only its eligible unambiguous publisher identities
+with existing episodes. Changed snapshots, source settings or evidence require
+a fresh preview. Resolve exceptions by confirming a later corroborated mapping
+or explicitly permitting distinct acquisition; neither action merges existing
+archives or proves remote byte equivalence. Cancellation leaves the archive
+unchanged. A distinct subscription instead creates a new archive and pauses the
+old one.
+
+Original title, publisher evidence and dates remain historical; the current
+corroborated title, notes and show metadata can have a separate presentation.
+Actual local size/type and stable publication chronology remain authoritative.
+Established qualified artwork, chapters and transcripts stay independently
+qualified. During confirmed migrations, changed companion locators with prior
+qualified material can be deferred instead of fetched en masse. They are not
+represented as new-version proof. Use the explicit resource action to permit
+bounded ordinary retrieval of the currently deferred companions; unchanged
+resources continue their ordinary periodic checks. Historical originals and
+versions remain owned and protected, including after a replacement fails.
+
+Rotation holds uncorroborated old locators, uses generic display/tag labels to
+avoid old credential leakage, and never rebinds archived files. A sticky index privacy flag suppresses
 new descriptive labels if known artwork or other locator history cannot be
 reconstructed, including when a refresh saves observations but fails to save
 metadata. Existing paths and bytes remain unchanged.

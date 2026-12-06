@@ -460,7 +460,6 @@ func TestHeadlessManagementUsesSameState(t *testing.T) {
 		{Action: "pause", Archive: archive},
 		{Action: "filter-add", Archive: archive, Pattern: "synthetic-filter"},
 		{Action: "date", Archive: archive, Date: "2025-01-01"},
-		{Action: "rotate", Archive: archive, Locator: rotated, Confirm: true},
 		{Action: "resume", Archive: archive},
 		{Action: "list"},
 		{Action: "show", Archive: archive},
@@ -500,7 +499,7 @@ func TestHeadlessManagementUsesSameState(t *testing.T) {
 	}
 	out, err = localFixtureCommand(t, cfg, localRequest{Action: "export", Confirm: true})
 	catMust(t, err)
-	if !bytes.Contains(out, []byte(rotated)) || bytes.Contains(out, []byte(old)) || bytes.Contains(out, []byte("synthetic-guid")) {
+	if !bytes.Contains(out, []byte(old)) || bytes.Contains(out, []byte(rotated)) || bytes.Contains(out, []byte("synthetic-guid")) {
 		t.Fatal("deliberate export did not preserve current source and hide historical evidence")
 	}
 	r, err = acquireArchiveRoots(ctx, config, media, false)
@@ -508,7 +507,7 @@ func TestHeadlessManagementUsesSameState(t *testing.T) {
 	defer r.Close()
 	m, err := loadCatalogueMeta(ctx, r.catalogue, id)
 	catMust(t, err)
-	if m.Paused || m.Generation != before.Generation+5 || m.SourceGeneration != before.SourceGeneration+1 || len(m.SkipPatterns) != 1 || m.SkipPatterns[0] != "synthetic-filter" || m.DownloadAfter == nil || m.DownloadAfter.Format("2006-01-02") != "2025-01-01" || m.FeedURL != rotated {
+	if m.Paused || m.Generation != before.Generation+4 || m.SourceGeneration != before.SourceGeneration || len(m.SkipPatterns) != 1 || m.SkipPatterns[0] != "synthetic-filter" || m.DownloadAfter == nil || m.DownloadAfter.Format("2006-01-02") != "2025-01-01" || m.FeedURL != old {
 		t.Fatal("local state not durable")
 	}
 	after, err := loadVerificationTarget(ctx, r.catalogue, id, j.id)

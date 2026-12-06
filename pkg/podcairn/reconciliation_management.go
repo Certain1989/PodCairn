@@ -1,0 +1,364 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"net/http"
+	"net/url"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const reconciliationPageSize = 50
+const reconciliationPreviewLimit = 8
+const reconciliationTimeout = 2 * time.Minute
+
+type reconciliationRow struct {
+	ID, LocalID, Evidence string
+	Position              int
+	Date                  time.Time
+	Distinct              bool
+}
+type reconciliationPreview struct {
+	session, podcast, locator, effective              string
+	scope                                             feedScope
+	confirmation                                      reconciliationConfirmation
+	expires                                           time.Time
+	rows                                              []reconciliationRow
+	Known, Proposed, Ambiguous, New, Absent, Deferred int
+	Rotating, Bulk                                    bool
+}
+type reconciliationStore struct {
+	busy    atomic.Bool
+	mu      sync.Mutex
+	entries map[string]reconciliationPreview
+}
+
+func (s *reconciliationStore) expire(now time.Time) {
+	for k, v := range s.entries {
+		if !now.Before(v.expires) {
+			delete(s.entries, k)
+		}
+	}
+}
+func (s *reconciliationStore) put(p reconciliationPreview) (string, error) {
+	token, err := randomName("")
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expire(time.Now())
+	if s.entries == nil {
+		s.entries = make(map[string]reconciliationPreview)
+	}
+	for k, v := range s.entries {
+		if v.podcast == p.podcast && v.session == p.session {
+			delete(s.entries, k)
+		}
+	}
+	if len(s.entries) >= reconciliationPreviewLimit {
+		return "", errWriterBusy
+	}
+	p.expires = time.Now().Add(confirmationTTL)
+	s.entries[token] = p
+	return token, nil
+}
+func (s *reconciliationStore) get(session, podcast, token string, take bool) (reconciliationPreview, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expire(time.Now())
+	p, ok := s.entries[token]
+	if !ok || session == "" || p.session != session || p.podcast != podcast {
+		return reconciliationPreview{}, false
+	}
+	if take {
+		delete(s.entries, token)
+	}
+	return p, true
+}
+
+type reconciliationView struct {
+	CSRF, Slug, Token string
+	Preview           reconciliationPreview
+	Rows              []reconciliationRow
+	Next, Previous    string
+}
+
+func (app *App) handleReconciliationPreview(w http.ResponseWriter, r *http.Request) {
+	app.previewReconciliation(w, r, "")
+}
+func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, locator string) {
+	if !app.requireBoundManagement(w) {
+		return
+	}
+	id, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	expected, err := expectedSettings(r, id)
+	if err != nil {
+		http.Error(w, "invalid preview scope", 400)
+		return
+	}
+	if !app.reconciliations.busy.CompareAndSwap(false, true) {
+		http.Error(w, "preview busy; retry", 429)
+		return
+	}
+	defer app.reconciliations.busy.Store(false)
+	ctx, cancel := context.WithTimeout(r.Context(), reconciliationTimeout)
+	defer cancel()
+	c := app.Roots.catalogue
+	var p feedControl
+	err = c.read(ctx, func(q *sql.Conn) error { var e error; p, e = loadFeedControl(ctx, q, id); return e })
+	if err != nil || p.source < 0 || p.generation < 0 || uint64(p.generation) != expected.Generation || uint64(p.source) != expected.Source || p.held != "" || p.filters.Retired {
+		http.Error(w, "archive changed, retired or held; reload", 409)
+		return
+	}
+	if locator == "" && field(r, "selection") == "suggested" {
+		var hint relocationHint
+		err = c.read(ctx, func(q *sql.Conn) error { var e error; hint, e = currentRelocationHint(ctx, q, id, p); return e })
+		if err != nil || hint.target == "" || hint.target == p.locator {
+			http.Error(w, "relocation indication changed", 409)
+			return
+		}
+		locator = hint.target
+	}
+	if locator == "" {
+		locator = p.locator
+	}
+	rotating := locator != p.locator
+	if rotating {
+		existing, e := app.directoryDuplicate(ctx, locator)
+		if e != nil || existing {
+			http.Error(w, "feed already subscribed or archive unavailable", 409)
+			return
+		}
+	}
+	// Fetch only in response to an explicit management action. No prospective
+	// response is admitted as current authority during a preview.
+	feed, effective, _, err := fetchCatalogueSnapshotForPodcast(ctx, c, id, scopedClient(ctx, app.Client, nil), locator, FeedValidators{})
+	if err != nil || feed == nil || ctx.Err() != nil {
+		http.Error(w, "prospective RSS feed unavailable", 422)
+		return
+	}
+	if err = prepareBlankGUIDs(ctx, c, id, feed, false); err != nil {
+		http.Error(w, "publisher identity ambiguous", 422)
+		return
+	}
+	scope := feedScope{requested: locator, effective: effective, source: p.source, generation: p.generation}
+	if rotating {
+		scope.source++
+		scope.generation++
+	}
+	preview := reconciliationPreview{session: csrfToken(r), podcast: id, locator: locator, effective: effective, scope: scope, Rotating: rotating}
+	err = c.read(ctx, func(q *sql.Conn) error {
+		current, e := loadFeedControl(ctx, q, id)
+		if e != nil {
+			return e
+		}
+		if current.source != p.source || current.generation != p.generation || current.locator != p.locator {
+			return errStaleReconciliation
+		}
+		plan, hash, e := publisherReconciliationPlan(ctx, q, id, current, scope, feed)
+		if e != nil {
+			return e
+		}
+		preview.confirmation = reconciliationConfirmation{original: p.locator, source: p.source, generation: p.generation, snapshot: hash, proposal: reconciliationDigest(plan)}
+		preview.Known, preview.Proposed, preview.Ambiguous, preview.New, preview.Bulk = plan.known, plan.proposed, plan.ambiguous, plan.newCount, plan.bulk
+		var total int
+		if e = q.QueryRowContext(ctx, `SELECT count(*) FROM episodes WHERE podcast_id=?`, id).Scan(&total); e != nil {
+			return e
+		}
+		if e = q.QueryRowContext(ctx, `SELECT count(*) FROM publisher_deferrals WHERE podcast_id=?`, id).Scan(&preview.Deferred); e != nil {
+			return e
+		}
+		preview.Absent = total - plan.claimed
+		for _, key := range plan.order {
+			v := plan.entries[key]
+			row := reconciliationRow{ID: reconciliationEntryID(v), Position: v.observation.position + 1, Date: v.observation.ep.PubDate, Distinct: distinctEligible(v)}
+			switch v.reason {
+			case "candidate":
+				row.LocalID = v.episode
+				if v.evidence == "exact-locator" {
+					row.Evidence = "Exact locator and consistent metadata"
+				} else {
+					row.Evidence = "Consistent metadata in a broader migration"
+				}
+			case "bulk-history":
+				row.Evidence = "Unresolved historical item"
+			default:
+				row.Evidence = "Competing or insufficient evidence"
+			}
+			preview.rows = append(preview.rows, row)
+		}
+		return nil
+	})
+	if err != nil {
+		http.Error(w, "preview unavailable or changed; retry", 409)
+		return
+	}
+	token, err := app.reconciliations.put(preview)
+	if err != nil {
+		http.Error(w, "preview capacity reached; cancel an existing preview or retry later", 429)
+		return
+	}
+	http.Redirect(w, r, "/podcasts/"+publicID(id)+"/reconciliation/"+token, http.StatusSeeOther)
+}
+func (app *App) handleReconciliationView(w http.ResponseWriter, r *http.Request) {
+	id, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	token := r.PathValue("preview")
+	p, ok := app.reconciliations.get(csrfToken(r), id, token, false)
+	if !ok {
+		http.Error(w, "preview expired; recompute", 409)
+		return
+	}
+	page := 0
+	query, e := url.ParseQuery(r.URL.RawQuery)
+	if e != nil || len(query) > 1 {
+		http.Error(w, "invalid page", 400)
+		return
+	}
+	if len(query) != 0 {
+		values := query["page"]
+		if len(values) != 1 {
+			http.Error(w, "invalid page", 400)
+			return
+		}
+		page, e = strconv.Atoi(values[0])
+		if e != nil || strconv.Itoa(page) != values[0] || page < 0 || page > max(0, (len(p.rows)-1)/reconciliationPageSize) {
+			http.Error(w, "invalid page", 400)
+			return
+		}
+	}
+	start := page * reconciliationPageSize
+	end := min(start+reconciliationPageSize, len(p.rows))
+	v := reconciliationView{CSRF: csrfToken(r), Slug: publicID(id), Token: token, Preview: p, Rows: p.rows[start:end]}
+	if end < len(p.rows) {
+		v.Next = strconv.Itoa(page + 1)
+	}
+	if page > 0 {
+		v.Previous = strconv.Itoa(page - 1)
+	}
+	app.render(w, r, "reconciliation.html", v)
+}
+func (app *App) handleReconciliationConfirm(w http.ResponseWriter, r *http.Request) {
+	if !app.requireBoundManagement(w) {
+		return
+	}
+	id, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	action := field(r, "action")
+	if action != "cancel" && (field(r, "confirm") != "yes" || action != "apply" && action != "distinct" && action != "distinct-all") {
+		http.Error(w, "explicit confirmation required", 400)
+		return
+	}
+	if !app.reconciliations.busy.CompareAndSwap(false, true) {
+		http.Error(w, "reconciliation busy; retry", 429)
+		return
+	}
+	defer app.reconciliations.busy.Store(false)
+	p, ok := app.reconciliations.get(csrfToken(r), id, r.PathValue("preview"), true)
+	if !ok {
+		http.Error(w, "preview expired; recompute", 409)
+		return
+	}
+	back := "/podcasts/" + publicID(id) + "#settings"
+	if action == "cancel" {
+		http.Redirect(w, r, back, http.StatusSeeOther)
+		return
+	}
+	c := p.confirmation
+	switch action {
+	case "apply":
+		c.mappings = true
+	case "distinct-all":
+		c.distinctAll = true
+	case "distinct":
+		selected := field(r, "entry")
+		for _, row := range p.rows {
+			if row.ID == selected && row.Distinct {
+				c.distinct = map[string]bool{selected: true}
+				break
+			}
+		}
+		if len(c.distinct) == 0 {
+			http.Error(w, "invalid distinct selection", 400)
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), reconciliationTimeout)
+	defer cancel()
+	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, app.Roots.catalogue, id, scopedClient(ctx, app.Client, nil), p.locator, FeedValidators{})
+	if e != nil || feed == nil || effective != p.effective || ctx.Err() != nil {
+		http.Error(w, "prospective feed changed or unavailable; recompute", 409)
+		return
+	}
+	unlock, ok := tryLockPodcast(id)
+	if !ok {
+		http.Error(w, "archive busy; recompute", 409)
+		return
+	}
+	defer unlock()
+	p.scope.validators = validators
+	if e = commitCatalogueFeedReconciled(ctx, app.Roots.catalogue, id, p.scope, feed, nil, &c); e != nil {
+		http.Error(w, "archive or proposal changed; recompute", 409)
+		return
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
+// Release only still-current changed companion declarations; a new feed
+// generation or source requires a fresh explicit action. Normal scheduler
+// admission, checked transport and version qualification remain authoritative.
+func releaseMigratedCompanions(ctx context.Context, c *catalogue, podcast string, generation, source uint64) (int64, error) {
+	var count int64
+	err := c.write(ctx, func(tx *sql.Tx) error {
+		p, e := loadFeedControl(ctx, tx, podcast)
+		if e != nil {
+			return e
+		}
+		if p.held != "" || p.filters.Retired || uint64(p.source) != source || uint64(p.generation) != generation || !p.acceptedSource.Valid || p.acceptedSource.Int64 != p.source || !p.acceptedGeneration.Valid || p.acceptedGeneration.Int64 != p.generation {
+			return errStaleReconciliation
+		}
+		res, e := tx.ExecContext(ctx, `UPDATE companion_declarations SET migration_deferred=0 WHERE podcast_id=? AND source_generation=? AND generation=? AND migration_deferred=1`, podcast, p.source, p.generation)
+		if e != nil {
+			return e
+		}
+		count, e = res.RowsAffected()
+		return e
+	})
+	return count, err
+}
+func (app *App) handleReconciliationResources(w http.ResponseWriter, r *http.Request) {
+	if !app.requireBoundManagement(w) {
+		return
+	}
+	id, ok := app.resolve(w, r)
+	if !ok {
+		return
+	}
+	expected, e := expectedSettings(r, id)
+	if e != nil || field(r, "confirm") != "yes" {
+		http.Error(w, "explicit confirmation required", 400)
+		return
+	}
+	unlock, ok := tryLockPodcast(id)
+	if !ok {
+		http.Error(w, "archive busy; retry", 409)
+		return
+	}
+	defer unlock()
+	if _, e = releaseMigratedCompanions(r.Context(), app.Roots.catalogue, id, expected.Generation, expected.Source); e != nil {
+		http.Error(w, "archive changed; reload", 409)
+		return
+	}
+	http.Redirect(w, r, "/podcasts/"+publicID(id)+"#settings", 303)
+}

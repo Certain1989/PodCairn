@@ -305,8 +305,10 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	before, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	catMust(t, e)
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: fixtureHTTP(func(req *http.Request) (*http.Response, error) {
-		t.Fatal("stale job contacted upstream")
-		return nil, nil
+		if req.URL.String() != "https://new.invalid/feed" {
+			t.Fatal("stale job contacted upstream")
+		}
+		return syntheticResponse(req, []byte(`<rss><channel><title>Synthetic</title></channel></rss>`), "application/rss+xml"), nil
 	}), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	g := testGate(t, app)
@@ -322,12 +324,17 @@ func TestQueuedManagementAndRotation(t *testing.T) {
 	if w := request(h, postRequest(p+"/refresh", session, nil)); w.Code != 202 || len(app.scheduler.queue) != 1 {
 		t.Fatal("refresh not coalesced")
 	}
-	if w := request(h, postRequest(p+"/source", session, currentPauseForm(t, r.catalogue, id, url.Values{"url": {"https://new.invalid/feed"}, "confirm": {"yes"}, "mode": {"rotate"}}))); w.Code != 303 {
-		t.Fatalf("rotate: %d", w.Code)
+	preview := request(h, postRequest(p+"/source", session, currentPauseForm(t, r.catalogue, id, url.Values{"url": {"https://new.invalid/feed"}, "confirm": {"yes"}, "mode": {"rotate"}})))
+	if preview.Code != 303 {
+		t.Fatalf("preview: %d %s", preview.Code, preview.Body.String())
+	}
+	target := preview.Header().Get("Location")
+	if w := request(h, postRequest(target, session, url.Values{"action": {"apply"}, "confirm": {"yes"}})); w.Code != 303 {
+		t.Fatalf("confirm: %d %s", w.Code, w.Body.String())
 	}
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	catMust(t, e)
-	if m.SourceGeneration != before.SourceGeneration+1 || m.Generation != before.Generation+1 || m.FeedURL != "https://new.invalid/feed" {
+	if m.SourceGeneration != before.SourceGeneration+1 || m.Generation != before.Generation+2 || m.FeedURL != "https://new.invalid/feed" {
 		t.Fatal("rotation not durable")
 	}
 	job, _ := app.scheduler.pop()
@@ -592,9 +599,19 @@ func TestConsequentialSettingsRejectStaleForms(t *testing.T) {
 				staleSource := source("https://old.example.invalid/feed", "rotate")
 				staleNew := source("https://new-subscription.example.invalid/feed", "new")
 				rotation := source("https://new.example.invalid/feed", "rotate")
-				post("source", rotation, 303)
+				preview := request(h, postRequest(base+"/source", session, rotation))
+				if preview.Code != 303 {
+					t.Fatal("source preview", preview.Code, preview.Body.String())
+				}
+				target := preview.Header().Get("Location")
+				if w := request(h, postRequest(target, session, url.Values{"action": {"apply"}, "confirm": {"yes"}})); w.Code != 303 {
+					t.Fatal("source confirm", w.Code, w.Body.String())
+				}
 				before := meta()
-				post("source", rotation, 303)
+				if w := request(h, postRequest(target, session, url.Values{"action": {"apply"}, "confirm": {"yes"}})); w.Code != 409 {
+					t.Fatal("confirmation replay", w.Code)
+				}
+				post("source", rotation, 409)
 				post("source", staleSource, 409)
 				post("source", staleNew, 409)
 				if m := meta(); m.FeedURL != before.FeedURL || m.Generation != before.Generation || m.SourceGeneration != before.SourceGeneration || m.Paused || len(app.scheduler.queue) != 0 {

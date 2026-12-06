@@ -25,15 +25,15 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 24
+const catalogueVersion = 25
 
-//go:embed catalogue_v24.sql
+//go:embed catalogue_v25.sql
 var catalogueBaseline string
 
 // Keep each admitted source schema frozen when a later schema is registered.
 func catalogueSchemaSQL(version int) string {
 	switch version {
-	case 24:
+	case 25:
 		return catalogueBaseline
 	default:
 		return ""
@@ -551,6 +551,11 @@ type catalogueQuery interface {
 func catalogueInvariantQueries() []catalogueInvariant {
 	checks := []catalogueInvariant{
 		acquisitionRuleInvariant(),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM publisher_relocation_hints h JOIN podcasts p ON p.podcast_id=h.podcast_id WHERE /*affected*/ (h.source_generation>p.source_generation OR h.generation>p.generation))`, "h.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM publisher_show_origin o JOIN podcasts p ON p.podcast_id=o.podcast_id WHERE /*affected*/ (o.source_generation>p.source_generation OR o.generation>p.generation))`, "o.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM publisher_episode_projection d JOIN podcasts p ON p.podcast_id=d.podcast_id JOIN episodes e ON e.podcast_id=d.podcast_id AND e.episode_id=d.episode_id WHERE /*affected*/ (e.phase!='archived' OR d.source_generation>p.source_generation OR d.generation>p.generation))`, "d.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM publisher_identity_links l JOIN podcasts p ON p.podcast_id=l.podcast_id WHERE /*affected*/ (l.source_generation>p.source_generation OR l.generation>p.generation))`, "l.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM publisher_deferrals d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE /*affected*/ (d.source_generation>p.source_generation OR d.generation>p.generation OR NOT EXISTS(SELECT 1 FROM publisher_deferral_witnesses w WHERE w.podcast_id=d.podcast_id AND w.kind=d.kind AND w.value=d.value)))`, "d.podcast_id"),
 		{query: trustedNetworkRows, networkRules: true},
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts WHERE /*affected*/ (retired NOT IN (0,1) OR (retired=1 AND paused!=1)))`, "podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE /*affected*/ ((p.accepted_generation IS NOT NULL AND p.observed_item_count!=(SELECT count(*) FROM accepted_items a WHERE a.podcast_id=p.podcast_id)) OR (p.accepted_generation IS NULL AND EXISTS(SELECT 1 FROM accepted_items a WHERE a.podcast_id=p.podcast_id))))`, "p.podcast_id"),
@@ -603,6 +608,7 @@ func catalogueInvariantQueries() []catalogueInvariant {
 	checks = append(checks, globalInvariant(`SELECT EXISTS(SELECT 1 FROM companion_caption_declarations c JOIN companion_declarations d ON d.declaration_id=c.declaration_id WHERE d.kind!='transcript')`))
 	checks = append(checks,
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_roles r JOIN podcasts p ON p.podcast_id=r.podcast_id WHERE /*affected*/ (r.source_generation>p.source_generation OR r.last_generation>p.generation))`, "r.podcast_id"),
+		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_roles r WHERE /*affected*/ (r.fallback_asset_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM artwork_roles old JOIN companion_versions v ON v.declaration_id=old.declaration_id AND v.podcast_id=old.podcast_id AND v.source_generation=old.source_generation WHERE old.podcast_id=r.podcast_id AND old.episode_key=r.episode_key AND old.role=r.role AND old.first_generation<=r.fallback_generation AND old.last_generation>=r.fallback_generation AND v.asset_id=r.fallback_asset_id)))`, "r.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_roles WHERE /*affected*/ 1 GROUP BY podcast_id,episode_key HAVING count(DISTINCT role)!=CASE WHEN episode_key='' THEN 3 ELSE 2 END OR max(CASE WHEN role='itunes' THEN last_generation END)!=max(CASE WHEN role='media' THEN last_generation END) OR (episode_key='' AND max(CASE WHEN role='rss' THEN last_generation END)!=max(CASE WHEN role='itunes' THEN last_generation END)))`, "podcast_id"))
 	return checks
 }

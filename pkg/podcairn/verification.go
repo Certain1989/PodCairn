@@ -32,8 +32,8 @@ func loadVerificationTarget(ctx context.Context, c *catalogue, podcast, episode 
 	v := verificationTarget{podcast: podcast, episode: episode}
 	err := c.read(ctx, func(conn *sql.Conn) error {
 		e := conn.QueryRowContext(ctx, `SELECT p.folder_name,coalesce(n.exact_name,''),coalesce(e.final_sha256,''),coalesce(e.hash_origin,''),coalesce(e.final_size,-1),p.generation,
-			(p.held_reason IS NOT NULL OR `+mediaProtectionIncompleteSQL+` OR e.error_code IS NOT NULL OR n.episode_id IS NULL OR
-			EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND o.episode_id=e.episode_id AND o.kind='conflict') OR EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) OR
+			(p.held_reason IS NOT NULL OR `+mediaProtectionIncompleteSQL+` OR `+historicalArchiveHoldSQL+` OR n.episode_id IS NULL OR
+			NOT EXISTS(SELECT 1 FROM folder_claims f WHERE f.podcast_id=p.podcast_id AND f.reason='owned' AND f.exact_name=p.folder_name) OR EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) OR
 			EXISTS(SELECT 1 FROM folder_aliases f WHERE f.claim_key=p.folder_claim_key) OR
 			EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=e.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key))),
  (coalesce(p.held_reason,'') IN ('folder-alias','folder-unavailable') OR coalesce(e.error_code,'')='physical-name-alias')

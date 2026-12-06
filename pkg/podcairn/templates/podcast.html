@@ -63,8 +63,13 @@
 {{if not .Meta.Deleting}}
 <details class="settings-disclosure" id="settings">
   <summary>Change private feed locator</summary>
-  <p>Rotation keeps this archive and holds old pending entries until corroborated by the new source. A new subscription pauses this archive and creates a distinct folder.</p>
-  <form data-inline class="source-change-form" method="POST" action="/podcasts/{{.Meta.Slug}}/source"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}">
+  {{if .RelocationMessage}}<p>{{.RelocationMessage}} No source is adopted automatically.</p>{{end}}
+  {{if .RelocationTarget}}<form method="POST" action="/podcasts/{{.Meta.Slug}}/reconciliation"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><button type="submit" name="selection" value="suggested">Preview indicated feed locator</button></form>{{end}}
+  <p>Rotation previews a validated feed and requires separate confirmation. Existing recordings remain retained. A new subscription pauses this archive and creates a distinct folder.</p>
+  <form method="POST" action="/podcasts/{{.Meta.Slug}}/reconciliation"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><button type="submit" data-variant="secondary">Preview publisher identity changes at current source</button></form>
+  {{if .CompanionDeferred}}<p>{{.CompanionDeferred}} changed companion declarations await qualification. Independently qualified historical resources remain retained; their bytes do not prove the new locators.</p>
+  <form method="POST" action="/podcasts/{{.Meta.Slug}}/reconciliation-resources"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}"><label><input type="checkbox" name="confirm" value="yes" required> Qualify these changed companion declarations using normal acquisition limits</label><button type="submit" data-variant="secondary">Queue resource qualification</button></form>{{end}}
+  <form class="source-change-form" method="POST" action="/podcasts/{{.Meta.Slug}}/source"><input type="hidden" name="generation" value="{{.Meta.Generation}}"><input type="hidden" name="source-generation" value="{{.Meta.SourceGeneration}}">
     <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <div class="source-change-field">
       <label for="source-url">New private feed locator</label>
@@ -77,8 +82,8 @@
         <option value="new">New subscription</option>
       </select>
     </div>
-    <label class="source-change-confirm"><input type="checkbox" name="confirm" value="yes" required><span>Confirm source change</span></label>
-    <div class="source-change-actions"><button type="submit">Save</button></div>
+    <label class="source-change-confirm"><input type="checkbox" name="confirm" value="yes" required><span>Authorize preview or distinct subscription</span></label>
+    <div class="source-change-actions"><button type="submit">Continue</button></div>
   </form>
 </details>
 {{end}}

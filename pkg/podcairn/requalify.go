@@ -50,7 +50,7 @@ func loadRequalTarget(ctx context.Context, r *archiveRoots, podcast, id string) 
 		if p.filters.Retired {
 			return errAcquisitionHeld
 		}
-		e = c.QueryRowContext(ctx, `SELECT e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),e.first_published,e.first_published_subms,coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,''),coalesce(e.guid,''),p.folder_name,e.ordinal,coalesce(n.exact_name,''),e.locator_history_unknown FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=? AND e.phase='held' AND e.final_sha256 IS NULL AND e.final_size IS NULL AND e.raw_sha256 IS NULL AND e.hash_origin IS NULL AND e.format IS NULL AND e.ordinal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM repair_history h WHERE h.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND (o.episode_id=e.episode_id OR o.identity_guid=e.guid OR o.identity_locator=e.exact_locator OR o.identity_locator=e.current_locator) AND NOT (o.kind='unresolved' AND o.reason='retained-historic-locator' AND o.episode_id IS e.episode_id AND o.identity_guid IS e.guid AND e.identity_kind='guid')) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims a WHERE a.podcast_id=e.podcast_id AND a.reason='owned' AND a.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases x WHERE x.claim_key=a.claim_key)) AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=e.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key))`, podcast, id).Scan(&t.m.id, &t.m.phase, &t.m.kind, &t.m.firstTitle, &t.m.firstLocator, &t.m.currentLocator, &t.m.firstPublished.ms, &t.m.firstPublished.subms, &t.m.length, &t.m.source, &t.m.errorCode, &t.guid, &t.folder, &t.ordinal, &t.reserved, &t.locatorUnknown)
+		e = c.QueryRowContext(ctx, `SELECT e.episode_id,e.phase,e.identity_kind,e.first_title,coalesce(e.exact_locator,''),coalesce(e.current_locator,''),e.first_published,e.first_published_subms,coalesce(e.advisory_length,0),e.locator_source_generation,coalesce(e.error_code,''),coalesce(e.guid,''),p.folder_name,e.ordinal,coalesce(n.exact_name,''),e.locator_history_unknown FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id LEFT JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.podcast_id=? AND e.episode_id=? AND e.phase='held' AND `+publisherWorkEligibilitySQL("e")+` AND e.final_sha256 IS NULL AND e.final_size IS NULL AND e.raw_sha256 IS NULL AND e.hash_origin IS NULL AND e.format IS NULL AND e.ordinal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM repair_history h WHERE h.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM intents i WHERE i.episode_id=e.episode_id) AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.podcast_id=e.podcast_id AND (o.episode_id=e.episode_id OR o.identity_guid=e.guid OR o.identity_locator=e.exact_locator OR o.identity_locator=e.current_locator) AND NOT (o.kind='unresolved' AND o.reason='retained-historic-locator' AND o.episode_id IS e.episode_id AND o.identity_guid IS e.guid AND e.identity_kind='guid')) AND NOT EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=e.podcast_id) AND EXISTS(SELECT 1 FROM folder_claims a WHERE a.podcast_id=e.podcast_id AND a.reason='owned' AND a.exact_name=p.folder_name AND NOT EXISTS(SELECT 1 FROM folder_aliases x WHERE x.claim_key=a.claim_key)) AND NOT EXISTS(SELECT 1 FROM path_aliases x WHERE x.podcast_id=e.podcast_id AND (x.claim_key=n.claim_key OR x.stem_key=n.stem_key))`, podcast, id).Scan(&t.m.id, &t.m.phase, &t.m.kind, &t.m.firstTitle, &t.m.firstLocator, &t.m.currentLocator, &t.m.firstPublished.ms, &t.m.firstPublished.subms, &t.m.length, &t.m.source, &t.m.errorCode, &t.guid, &t.folder, &t.ordinal, &t.reserved, &t.locatorUnknown)
 		if e != nil {
 			return e
 		}
@@ -148,7 +148,7 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 	if e = nativeRetryGate(ctx, r.catalogue, job.slug, "feed", time.Now()); e != nil {
 		return e
 	}
-	feed, effective, validators, e := fetchScopedCatalogueSnapshot(client, p.locator, FeedValidators{})
+	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, r.catalogue, job.slug, client, p.locator, FeedValidators{})
 	e = nativeUpstreamOutcome(ctx, r.catalogue, job.slug, "feed", e, time.Now())
 	if e != nil {
 		return e
@@ -194,15 +194,29 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job schedule
 	}
 	var ep EpisodeEntry
 	seen := false
-	for _, variants := range groups {
-		v := variants[0].ep
-		if t.m.kind == "guid" && v.GUID != t.guid || t.m.kind == "guidless" && (v.IdentityKind != "locator" || v.EnclosureURL != t.m.firstLocator) {
-			continue
+	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
+		links, e := hasPublisherLinks(ctx, q, job.slug, t.m.id)
+		if e != nil {
+			return e
 		}
-		if seen || len(variants) != 1 || v.EnclosureURL != t.m.currentLocator || !independentlyCorroborated(t.m, v, scope.source) {
-			return errAcquisitionHeld
+		for _, variants := range groups {
+			v := variants[0].ep
+			matched, ok, e := publisherTarget(ctx, q, job.slug, t.m, t.guid, variants[0].item, links)
+			if e != nil {
+				return e
+			}
+			if !ok {
+				continue
+			}
+			if seen || len(variants) != 1 || v.EnclosureURL != t.m.currentLocator || !independentlyCorroborated(matched, v, scope.source) {
+				return errAcquisitionHeld
+			}
+			ep, seen = v, true
 		}
-		ep, seen = v, true
+		return nil
+	})
+	if e != nil {
+		return e
 	}
 	if !seen {
 		return errAcquisitionHeld
@@ -277,6 +291,12 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 		if e != nil || !cur.current(scope) || !cur.accepted(scope) || cur.hash != t.control.hash {
 			return errAcquisitionHeld
 		}
+		links, e := hasPublisherLinks(ctx, tx, job.slug, t.m.id)
+		if e != nil {
+			return e
+		}
+		var selected matchedEpisode
+		var selectedKey string
 		rows, e := tx.QueryContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=? ORDER BY item_ordinal LIMIT ?`, job.slug, maxFeedItems+1)
 		if e != nil {
 			return e
@@ -298,10 +318,21 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 			if json.Unmarshal(raw, &item) != nil {
 				return errCatalogue
 			}
-			m := t.m
-			if m.kind == "guid" && item.GUID != t.guid || m.kind == "guidless" && (item.GUID != "" || item.Enclosure.URL != m.firstLocator) {
+			matched, ok, e := publisherTarget(ctx, tx, job.slug, t.m, t.guid, item, links)
+			if e != nil {
+				return e
+			}
+			if !ok {
 				continue
 			}
+			key := item.GUID
+			if key == "" {
+				key = "\x00" + item.Enclosure.URL
+			}
+			if len(variants) > 0 && key != selectedKey {
+				return errAcquisitionHeld
+			}
+			selected, selectedKey = matched, key
 			v, e := observe(item)
 			if e != nil {
 				return errAcquisitionHeld
@@ -322,7 +353,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 			return errAcquisitionHeld
 		}
 		ep := variants[0].ep
-		if !validNewLocator(ep.EnclosureURL) || !corroborateCatalogue(t.m, ep, cur.source) || t.locatorUnknown && !independentlyCorroborated(t.m, ep, cur.source) {
+		if !validNewLocator(ep.EnclosureURL) || !corroborateCatalogue(selected, ep, cur.source) || t.locatorUnknown && !independentlyCorroborated(selected, ep, cur.source) {
 			return errAcquisitionHeld
 		}
 		var count int

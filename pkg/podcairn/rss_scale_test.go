@@ -451,3 +451,76 @@ func TestRSSCountSelectedOrdinaryFallback(t *testing.T) {
 		t.Fatal("ordinary fallback bypassed revocation", code)
 	}
 }
+
+// Exercise the actual scoped batch reader with more than a batch of selected
+// references, including bodies which cannot share its byte budget. These
+// synthetic rows test proof inputs, not publisher admission.
+func TestRSSInlineProofBatchScope(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	other := "dddddddddddddddddddddddddddddddd"
+	small := []byte("Synthetic note")
+	large := bytes.Repeat([]byte("x"), 7<<20)
+	var page []companionRSSRow
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.Exec(`INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url) VALUES(?,'Second','second','https://example.invalid/second')`, other); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(`INSERT INTO folder_claims VALUES('second','Second',?,'owned')`, other); e != nil {
+			return e
+		}
+		for i := 0; i < 35; i++ {
+			id, body := fmt.Sprintf("%064x", i+1), small
+			if i < 2 {
+				body = large
+			}
+			podcast := testPodcastID
+			var episode any
+			if i == 32 {
+				podcast = other
+			}
+			if i == 33 {
+				episode = testEpisodeID
+			}
+			hash := catalogueDigest(body)
+			if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,episode_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) VALUES(?,?,?,'notes','inline:synthetic','text/plain','',0,0,'retained','inline',?,?)`, id, podcast, episode, body, hash); e != nil {
+				return e
+			}
+			if i == 34 {
+				hash = catalogueDigest([]byte("Different"))
+			}
+			page = append(page, companionRSSRow{ref: companionRSSRef{id: id, kind: "notes", hash: hash}})
+		}
+		return nil
+	}))
+	d := newRSSDelivery(ctx, r, "https://example.invalid")
+	defer d.stopAndWait()
+	i := 0
+	catMust(t, d.visitInlineProofInputs(ctx, testPodcastID, page, func(row companionRSSRow, input *companionAsset) error {
+		if row.ref.id != page[i].ref.id || input == nil || validInlineProof(*input, row.ref) != (i < 32) {
+			t.Fatalf("unexpected proof input %d", i)
+		}
+		if i < 2 && len(input.body) != len(large) {
+			t.Fatal("large body lost or truncated")
+		}
+		if i >= 32 && len(input.body) != 0 {
+			t.Fatal("ineligible body exposed")
+		}
+		// An unrelated catalogue operation must complete during projection.
+		if i == 0 {
+			if e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+				var n int
+				return q.QueryRowContext(ctx, "SELECT count(*) FROM podcasts").Scan(&n)
+			}); e != nil {
+				return e
+			}
+		}
+		i++
+		return nil
+	}))
+	if i != len(page) {
+		t.Fatalf("visited %d of %d", i, len(page))
+	}
+}

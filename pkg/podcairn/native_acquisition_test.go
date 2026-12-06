@@ -80,29 +80,44 @@ func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
 	app.scheduler = s
 	done := make(chan struct{})
 	go func() { defer close(done); s.run(time.Hour) }()
-	defer func() {
+	stop := func() {
+		t.Helper()
 		cancel()
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):
 			t.Fatal("scheduler did not stop")
 		}
-	}()
+	}
+	defer stop()
 	ids, e := s.enqueue([]schedulerJob{{kind: "add", locator: "https://media.invalid/feed"}})
 	catMust(t, e)
 	wait := func(want int) {
 		t.Helper()
-		deadline := time.Now().Add(12 * time.Second)
-		for time.Now().Before(deadline) {
-			if n, e := nativeTestArchived(ctx, r); e == nil && n == want {
-				var intents int
-				if e := r.catalogue.read(ctx, func(c *sql.Conn) error { return c.QueryRowContext(ctx, `SELECT count(*) FROM intents`).Scan(&intents) }); e == nil && intents == 0 {
-					return
-				}
+		// Check both predicates in one checked read. Aggressive polling of
+		// separate connections competes with the native publication worker,
+		// particularly with SQLite under race instrumentation.
+		started := time.Now()
+		waitCtx, cancelWait := context.WithTimeout(ctx, 30*time.Second)
+		defer cancelWait()
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		var archived, intents int
+		var readOK bool
+		for waitCtx.Err() == nil {
+			readOK = r.catalogue.read(waitCtx, func(c *sql.Conn) error {
+				return c.QueryRowContext(waitCtx, `SELECT (SELECT count(*) FROM episodes WHERE phase='archived'),(SELECT count(*) FROM intents)`).Scan(&archived, &intents)
+			}) == nil
+			if readOK && archived == want && intents == 0 {
+				t.Logf("backlog %d published and cleaned in %s", want, time.Since(started))
+				return
 			}
-			time.Sleep(25 * time.Millisecond)
+			select {
+			case <-waitCtx.Done():
+			case <-ticker.C:
+			}
 		}
-		t.Fatalf("backlog did not reach %d", want)
+		t.Fatalf("backlog did not reach %d: archived=%d intents=%d last read successful=%t", want, archived, intents, readOK)
 	}
 	wait(3)
 	if s.jobStatus(ids[0]) != "complete" {
@@ -130,8 +145,7 @@ func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
 	_, e = s.enqueue([]schedulerJob{{kind: "refresh", slug: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 	catMust(t, e)
 	wait(4)
-	cancel()
-	<-done
+	stop()
 	storage, e := readStorageOverview(context.Background(), r, "total", "", 0)
 	catMust(t, e)
 	if storage.Total.Artwork != int64(len(cover)) || storage.Total.Archived != 4 {
