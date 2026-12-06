@@ -531,7 +531,7 @@ try {
     await viewport(width);
     await typography(`detail at ${width}`);
     const sourceLayout = await evaluate(`(() => {
-      const form = document.querySelector('#settings form');
+      const form = document.querySelector('#settings .source-change-form');
       const bounds = selector => { const r = form.querySelector(selector).getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}; };
       return {url:bounds('#source-url'),mode:bounds('#source-mode'),confirmation:bounds('.source-change-confirm'),save:bounds('button[type=submit]'),row:bounds('.source-change-actions')};
     })()`);

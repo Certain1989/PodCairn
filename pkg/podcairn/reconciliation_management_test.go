@@ -3,13 +3,16 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -152,4 +155,96 @@ func TestPublisherReconciliationHeadless(t *testing.T) {
 	if requests != 5 {
 		t.Fatal("unexpected request count", requests)
 	}
+}
+
+// A prospective redirect is private evidence even if the source change is
+// refused or canceled. It must not change accepted publisher authority.
+func TestReconciliationRedirectPrivacy(t *testing.T) {
+	ctx := context.Background()
+	const source = "https://publisher.example/current"
+	const target = "https://publisher.example/prospective"
+	const refused = "/refused?token=sample-prospective-refused"
+	const canceled = "/final?token=sample-prospective-canceled"
+	var scenario atomic.Int32
+	client := redirectFeedFixture(t, ctx, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/current", "/final":
+			_, _ = w.Write([]byte(referenceFixture("Ordinary collection", "")))
+		case "/prospective":
+			if scenario.Load() == 0 {
+				w.Header().Set("Location", refused)
+			} else {
+				w.Header().Set("Location", canceled)
+			}
+			w.WriteHeader(http.StatusFound)
+		case "/refused":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			t.Error("unexpected fixture path")
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	r, config, media := syntheticArchive(t)
+	id, e := createCatalogueSubscription(ctx, r, client, source)
+	catMust(t, e)
+	app := &App{Roots: r, DataDir: media, Client: client, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
+	app.scheduler = newScheduler(ctx, app)
+	gate := testGate(t, app)
+	session := sessionFor(t, gate)
+	h := gate.middleware(app.routes())
+	before, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	preview := func() *httptest.ResponseRecorder {
+		return request(h, postRequest("/podcasts/"+publicID(id)+"/source", session, currentPauseForm(t, r.catalogue, id, url.Values{"url": {target}, "mode": {"rotate"}, "confirm": {"yes"}})))
+	}
+	if w := preview(); w.Code != 422 || strings.Contains(w.Body.String(), "sample-prospective-refused") {
+		t.Fatal("failed prospective redirect admitted or disclosed", w.Code)
+	}
+	scenario.Store(1)
+	w := preview()
+	if w.Code != 303 {
+		t.Fatal("preview failed", w.Code)
+	}
+	path := w.Header().Get("Location")
+	if w = request(h, postRequest(path, session, url.Values{"action": {"cancel"}})); w.Code != 303 {
+		t.Fatal("cancel failed", w.Code)
+	}
+	// Exercise the offline path as well, including failure on confirmation.
+	var output bytes.Buffer
+	req := localRequest{Action: "reconcile-preview", Locator: target}
+	catMust(t, runLocalReconciliation(ctx, r.catalogue, client, id, req, &output))
+	var token struct {
+		Token string `json:"confirmation_token"`
+	}
+	catMust(t, json.Unmarshal(output.Bytes(), &token))
+	if token.Token == "" || strings.Contains(output.String(), "sample-prospective-canceled") {
+		t.Fatal("invalid or unsafe headless preview")
+	}
+	scenario.Store(0)
+	req.Action, req.Token, req.Confirm = "reconcile-confirm", token.Token, true
+	if e = runLocalReconciliation(ctx, r.catalogue, client, id, req, io.Discard); e == nil {
+		t.Fatal("failed headless confirmation accepted")
+	}
+	catMust(t, r.Close())
+	r, e = acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	defer r.Close()
+	after, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	if after.Generation != before.Generation || after.SourceGeneration != before.SourceGeneration || after.FeedURL != source {
+		t.Fatal("failed or canceled preview changed source authority")
+	}
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		for _, loc := range []string{refused, canceled, "https://publisher.example" + refused, "https://publisher.example" + canceled} {
+			var present bool
+			if e := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM private_locators WHERE podcast_id=? AND value=?)`, id, loc).Scan(&present); e != nil {
+				return e
+			}
+			if !present {
+				t.Fatal("prospective redirect evidence lost after restart")
+			}
+		}
+		return nil
+	}))
+	catMust(t, r.catalogue.fullIntegrity(ctx))
 }
