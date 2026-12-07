@@ -112,10 +112,10 @@ func TestFeedEncodingRejectsContradictions(t *testing.T) {
 			}
 		})
 	}
-	if _, _, e := normalizeFeedXML(bytes.Repeat([]byte{0xe9}, maxFeedSize/2+1), "iso-8859-1", true); !errors.Is(e, errBodyLimit) {
+	if _, _, e := normalizeFeedXML(bytes.Repeat([]byte{0xe9}, maxFeedSize/2+1), "iso-8859-1", true, maxFeedSize); !errors.Is(e, errBodyLimit) {
 		t.Fatal("legacy expansion cap not enforced", e)
 	}
-	if _, _, e := normalizeFeedXML(append([]byte{0xff, 0xfe}, bytes.Repeat([]byte{0x00, 0x08}, maxFeedSize/3+1)...), "", false); !errors.Is(e, errBodyLimit) {
+	if _, _, e := normalizeFeedXML(append([]byte{0xff, 0xfe}, bytes.Repeat([]byte{0x00, 0x08}, maxFeedSize/3+1)...), "", false, maxFeedSize); !errors.Is(e, errBodyLimit) {
 		t.Fatal("UTF-16 expansion cap not enforced", e)
 	}
 }

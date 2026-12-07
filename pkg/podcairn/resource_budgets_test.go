@@ -30,8 +30,8 @@ func TestResourceBudgetConfiguration(t *testing.T) {
 		env  map[string]string
 		want resourceBudgets
 	}{
-		{"low", low, resourceBudgets{4, 2, 1, 1, 4, 16, 1}},
-		{"high", high, resourceBudgets{128, 64, 8, 8, 64, 512, 4}},
+		{"low", low, resourceBudgets{FeedBytes: 64 << 20, FeedItems: 100000, FeedWorkers: 1, RSSRequests: 4, RSSStreams: 2, RSSLongAssemblies: 1, RSSProofWorkers: 1, ManagementRequests: 4, HTTPConnections: 16, ManagementHashWorkers: 1}},
+		{"high", high, resourceBudgets{FeedBytes: 64 << 20, FeedItems: 100000, FeedWorkers: 1, RSSRequests: 128, RSSStreams: 64, RSSLongAssemblies: 8, RSSProofWorkers: 8, ManagementRequests: 64, HTTPConnections: 512, ManagementHashWorkers: 4}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, e := parse(tc.env)

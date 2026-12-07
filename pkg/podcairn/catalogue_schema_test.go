@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "8df006918dd0f0da82da3522964b49be9ab12eef0e562acf68775a4ebe9be659"
+	const want = "96bb29a0a412bb60738f61f2bbdce754510b74a5dd2980b2a0f4e969e87c60dd"
 	ctx := t.Context()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
@@ -25,7 +25,7 @@ func TestCatalogueSchemaRegistry(t *testing.T) {
 		return nil
 	}))
 	catMust(t, r.catalogue.fullIntegrity(ctx))
-	for _, version := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, catalogueVersion + 1} {
+	for _, version := range []int{-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, catalogueVersion + 1} {
 		if _, err := buildExpectedSchemaDigest(ctx, version); !errors.Is(err, errCatalogue) {
 			t.Fatalf("unsupported schema %d: %v", version, err)
 		}

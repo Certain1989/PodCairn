@@ -56,7 +56,7 @@ func feedHTTPCharset(h http.Header) (string, bool, error) {
 	return label, typ == "text/xml" || typ == "application/xml" || strings.HasSuffix(typ, "+xml"), nil
 }
 
-func decodeFeedUTF16(data []byte, little bool) ([]byte, error) {
+func decodeFeedUTF16(data []byte, little bool, limit int) ([]byte, error) {
 	if len(data)%2 != 0 {
 		return nil, errXMLBounds
 	}
@@ -80,14 +80,14 @@ func decodeFeedUTF16(data []byte, little bool) ([]byte, error) {
 			a = utf16.DecodeRune(a, b)
 		}
 		out = utf8.AppendRune(out, a)
-		if len(out) > maxFeedSize {
+		if len(out) > limit {
 			return nil, errBodyLimit
 		}
 	}
 	return out, nil
 }
 
-func decodeFeedLegacy(data []byte, label string) ([]byte, error) {
+func decodeFeedLegacy(data []byte, label string, limit int) ([]byte, error) {
 	m := charmap.ISO8859_1
 	if label == "windows-1252" {
 		m = charmap.Windows1252
@@ -99,7 +99,7 @@ func decodeFeedLegacy(data []byte, label string) ([]byte, error) {
 			return nil, errXMLBounds
 		}
 		out = utf8.AppendRune(out, r)
-		if len(out) > maxFeedSize {
+		if len(out) > limit {
 			return nil, errBodyLimit
 		}
 	}
@@ -109,9 +109,9 @@ func decodeFeedLegacy(data []byte, label string) ([]byte, error) {
 // A BOM, explicit declaration and HTTP charset must agree. Header-only legacy
 // encoding requires an XML media type; otherwise a mislabeled response is
 // still admissible as self-identifying XML, not as guessed legacy text.
-func normalizeFeedXML(data []byte, header string, headerXML bool) ([]byte, feedEncodingEvidence, error) {
+func normalizeFeedXML(data []byte, header string, headerXML bool, limit int) ([]byte, feedEncodingEvidence, error) {
 	evidence := feedEncodingEvidence{HTTPCharset: header}
-	if len(data) > maxFeedSize {
+	if len(data) > limit {
 		return nil, evidence, errBodyLimit
 	}
 	enc := ""
@@ -132,7 +132,7 @@ func normalizeFeedXML(data []byte, header string, headerXML bool) ([]byte, feedE
 	wide := strings.HasPrefix(enc, "utf-16")
 	if wide {
 		var e error
-		data, e = decodeFeedUTF16(data, enc == "utf-16le")
+		data, e = decodeFeedUTF16(data, enc == "utf-16le", limit)
 		if e != nil {
 			return nil, evidence, e
 		}
@@ -181,7 +181,7 @@ func normalizeFeedXML(data []byte, header string, headerXML bool) ([]byte, feedE
 	data = data[declEnd:]
 	if enc == "iso-8859-1" || enc == "windows-1252" {
 		var e error
-		data, e = decodeFeedLegacy(data, enc)
+		data, e = decodeFeedLegacy(data, enc, limit)
 		if e != nil {
 			return nil, evidence, e
 		}

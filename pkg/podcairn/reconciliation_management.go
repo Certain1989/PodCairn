@@ -140,6 +140,7 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 	// Fetch only in response to an explicit management action. No prospective
 	// response is admitted as current authority during a preview.
 	feed, effective, _, err := fetchCatalogueSnapshotForPodcast(ctx, c, id, scopedClient(ctx, app.Client, nil), locator, FeedValidators{})
+	defer feed.releaseCapacity()
 	if err != nil || feed == nil || ctx.Err() != nil {
 		app.managementRefusal(w, r, "prospective RSS feed unavailable", 422, "/podcasts/"+publicID(id)+"#settings")
 		return
@@ -297,6 +298,7 @@ func (app *App) handleReconciliationConfirm(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(r.Context(), reconciliationTimeout)
 	defer cancel()
 	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, app.Roots.catalogue, id, scopedClient(ctx, app.Client, nil), p.locator, FeedValidators{})
+	defer feed.releaseCapacity()
 	if e != nil || feed == nil || effective != p.effective || ctx.Err() != nil {
 		app.managementRefusal(w, r, "prospective feed changed or unavailable; recompute", 409, "/podcasts/"+publicID(id)+"#settings")
 		return

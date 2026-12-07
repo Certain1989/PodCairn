@@ -29,7 +29,7 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 		if e != nil {
 			return e
 		}
-		if m.errorCode != "" || availability != "present" || count <= 0 || count > maxFeedItems || (m.kind != "guid" && m.kind != "guidless") {
+		if m.errorCode != "" || availability != "present" || count <= 0 || count > maxSupportedFeedItems || (m.kind != "guid" && m.kind != "guidless") {
 			return errRepairHeld
 		}
 		links, e := hasPublisherLinks(ctx, conn, podcast, episode)
@@ -38,7 +38,7 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 		}
 		var selected matchedEpisode
 		var selectedKey string
-		rows, e := conn.QueryContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=? ORDER BY item_ordinal LIMIT ?`, podcast, maxFeedItems+1)
+		rows, e := conn.QueryContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=? ORDER BY item_ordinal LIMIT ?`, podcast, maxSupportedFeedItems+1)
 		if e != nil {
 			return e
 		}
@@ -52,7 +52,7 @@ func loadUpstreamRepairJob(ctx context.Context, c *catalogue, podcast, episode s
 			}
 			n++
 			total += len(raw)
-			if n > maxFeedItems || len(raw) > maxAcceptedItem || total > 4*maxFeedSize || ctx.Err() != nil {
+			if n > maxSupportedFeedItems || len(raw) > maxAcceptedItem || total > maxAcceptedFeedBytes || ctx.Err() != nil {
 				return errBudget
 			}
 			var item RSSItem

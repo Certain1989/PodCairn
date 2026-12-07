@@ -15,7 +15,12 @@ const (
 	maxXMLTokens = 1 << 20
 	maxXMLField  = 64 << 10
 	maxFeedItems = 10000
-	maxOPMLFeeds = 200
+	// These are supported per-snapshot representation ceilings, independent
+	// of a deployment lowering the admission policy. Never bound total history.
+	maxSupportedFeedBytes = 128 << 20
+	maxSupportedFeedItems = 200000
+	maxAcceptedFeedBytes  = 4 * maxSupportedFeedBytes
+	maxOPMLFeeds          = 200
 )
 
 var errXMLBounds = errors.New("invalid or excessive XML document")
@@ -24,10 +29,10 @@ var errXMLBounds = errors.New("invalid or excessive XML document")
 // preflight shares encoding/xml's strict token parser with the typed decode;
 // input bytes have already been capped before either parser allocates.
 func validateXML(data []byte, root string, countElement string, maxCount int) error {
-	return validateXMLWithReferences(data, root, countElement, maxCount, nil)
+	return validateXMLWithReferences(data, root, countElement, maxCount, maxXMLTokens, nil)
 }
 
-func validateXMLWithReferences(data []byte, root string, countElement string, maxCount int, refs *feedReferenceEvidence) error {
+func validateXMLWithReferences(data []byte, root string, countElement string, maxCount, tokenLimit int, refs *feedReferenceEvidence) error {
 	d := xml.NewDecoder(bytes.NewReader(data))
 	var namespaces feedNamespaceStack
 	var scopes [maxXMLDepth]feedBase
@@ -46,7 +51,13 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 		if err == io.EOF {
 			break
 		}
-		if err != nil || n >= maxXMLTokens {
+		if err != nil {
+			return errXMLBounds
+		}
+		if n >= tokenLimit {
+			if root == "rss" && refs != nil {
+				return errFeedCapacity
+			}
 			return errXMLBounds
 		}
 		switch v := tok.(type) {
@@ -94,6 +105,9 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 			if root == "rss" && inChannel && isItem || root != "rss" && v.Name.Local == countElement {
 				count++
 				if count > maxCount {
+					if root == "rss" && refs != nil {
+						return errFeedCapacity
+					}
 					return errXMLBounds
 				}
 			}

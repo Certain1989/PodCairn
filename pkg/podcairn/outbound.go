@@ -200,6 +200,8 @@ type checkedClient struct {
 	http                *http.Client
 	budget              *passBudget
 	privateDestinations bool
+	budgets             resourceBudgets
+	feedSlots           chan struct{}
 }
 
 func newCheckedClient(ctx context.Context) *checkedClient {
@@ -207,9 +209,14 @@ func newCheckedClient(ctx context.Context) *checkedClient {
 }
 
 func newCatalogueCheckedClient(ctx context.Context, c *catalogue) *checkedClient {
-	return newPolicyCheckedClient(ctx, func(ctx context.Context) (trustedNetworkPolicy, error) {
-		return loadTrustedNetworkPolicy(ctx, c)
-	})
+	return newCatalogueCheckedClientWithBudgets(ctx, c, defaultResourceBudgets())
+}
+
+func newCatalogueCheckedClientWithBudgets(ctx context.Context, c *catalogue, budgets resourceBudgets) *checkedClient {
+	client := newPolicyCheckedClient(ctx, func(ctx context.Context) (trustedNetworkPolicy, error) { return loadTrustedNetworkPolicy(ctx, c) })
+	client.budgets = budgets
+	client.feedSlots = make(chan struct{}, budgets.FeedWorkers)
+	return client
 }
 
 func newPolicyCheckedClient(ctx context.Context, load networkPolicyLoader) *checkedClient {
@@ -253,7 +260,7 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 	}
 	wireMax := maxEpisodeBytes + 1
 	if total == 2*time.Minute {
-		wireMax = maxFeedSize + 1 + (64 << 10)
+		wireMax = int64(c.feedBudget().FeedBytes) + 1 + (64 << 10)
 	} else if total == time.Minute {
 		wireMax = maxCompanionBytes + 1 // ancillary wire bound; cover reads retain their smaller cap
 	} else if total == largeCompanionTimeout {
@@ -394,6 +401,9 @@ func fetchURL(client HTTPClient, raw string, total time.Duration) (*http.Respons
 func readBounded(r io.Reader, max int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, max+1))
 	if err != nil {
+		if errors.Is(err, errBodyLimit) {
+			return nil, errBodyLimit
+		}
 		return nil, errBodyRead
 	}
 	if int64(len(data)) > max {

@@ -32,12 +32,22 @@ func fetchCatalogueSnapshotForPodcast(ctx context.Context, c *catalogue, podcast
 		return protectionErr
 	})
 	if protectionErr != nil {
+		feed.releaseCapacity()
 		return nil, "", FeedValidators{}, protectionErr
 	}
 	return feed, effective, validators, err
 }
 
 func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sent FeedValidators, retain func(*feedReferenceEvidence) error) (*RSSFeed, string, FeedValidators, error) {
+	budget, release, e := feedRequestBudget(client)
+	if e != nil {
+		return nil, "", FeedValidators{}, e
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	req, e := http.NewRequest(http.MethodGet, locator, nil)
 	if e != nil {
 		return nil, "", FeedValidators{}, errOutboundPolicy
@@ -79,15 +89,17 @@ func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sen
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", FeedValidators{}, upstreamHTTPFailure(resp)
 	}
-	raw, e := readFeedBody(resp)
+	raw, e := readFeedBody(resp, budget.FeedBytes)
 	if e != nil {
 		return nil, "", FeedValidators{}, e
 	}
-	feed, e := parseFeedScoped(raw, resp.Header, effective)
+	feed, e := parseFeedScopedWithBudgets(raw, resp.Header, effective, budget)
 	if e != nil {
 		return nil, "", FeedValidators{}, e
 	}
 	feed.redirectRefs = redirects
+	feed.releaseInput = release
+	release = nil
 	return feed, effective, validators, nil
 }
 
@@ -284,6 +296,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 		}
 	}()
 	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, r.catalogue, id, client, p.FeedURL, sent)
+	defer feed.releaseCapacity()
 	if e != nil {
 		return e
 	}
@@ -327,6 +340,7 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 		return "", errOutboundPolicy
 	}
 	feed, effective, validators, e := fetchCatalogueSnapshot(client, locator)
+	defer feed.releaseCapacity()
 	if e != nil {
 		return "", e
 	}

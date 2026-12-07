@@ -79,10 +79,24 @@ type feedReferenceEvidence struct {
 	redirectPermanent, redirectTemporary bool
 	documentBase                         feedBase
 	scopedWork                           int
+	byteLimit, entryLimit                int
 	scopedExhausted                      bool
 	refs                                 map[string]feedReferenceKind
 	bytes                                int
 	incomplete                           bool
+}
+
+func (r *feedReferenceEvidence) maxBytes() int {
+	if r.byteLimit > 0 {
+		return r.byteLimit
+	}
+	return maxFeedContextBytes
+}
+func (r *feedReferenceEvidence) maxEntries() int {
+	if r.entryLimit > 0 {
+		return r.entryLimit
+	}
+	return maxFeedContextEntries
 }
 
 func (r *feedReferenceEvidence) add(raw string, kind feedReferenceKind) {
@@ -93,7 +107,7 @@ func (r *feedReferenceEvidence) add(raw string, kind feedReferenceKind) {
 		r.refs[raw] = previous | kind
 		return
 	}
-	if len(raw) > maxLocatorBytes || len(r.refs) >= maxFeedContextEntries || r.bytes+len(raw) > maxFeedContextBytes {
+	if len(raw) > maxLocatorBytes || len(r.refs) >= r.maxEntries() || r.bytes+len(raw) > r.maxBytes() {
 		r.incomplete = true
 		return
 	}
@@ -133,7 +147,7 @@ func (r *feedReferenceEvidence) scopedReference(base feedBase, raw string, kind 
 	}
 	if base.url != nil && !r.scopedExhausted {
 		n := len(base.value()) + len(raw)
-		if n > maxFeedContextBytes-r.scopedWork {
+		if n > r.maxBytes()-r.scopedWork {
 			r.scopedExhausted = true
 			r.incomplete = true
 			return
@@ -343,14 +357,14 @@ func (r *feedReferenceEvidence) publisherMetadata(raw string) {
 func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferenceEvidence {
 	refs := feed.privateRefs
 	if refs == nil {
-		refs = &feedReferenceEvidence{documentBase: documentFeedBase(effective)}
+		refs = &feedReferenceEvidence{documentBase: documentFeedBase(effective), byteLimit: maxAcceptedFeedBytes, entryLimit: 8 * maxSupportedFeedItems}
 		refs.scopedReference(refs.documentBase, feed.Channel.Link, feedLink|feedKnownLink)
 		refs.publisherMetadata(feed.Channel.PublisherMetadata)
 		for _, item := range feed.Channel.Items {
 			refs.publisherMetadata(item.PublisherMetadata)
 		}
 	}
-	r := &feedReferenceEvidence{incomplete: refs.incomplete}
+	r := &feedReferenceEvidence{incomplete: refs.incomplete, byteLimit: refs.maxBytes(), entryLimit: refs.maxEntries()}
 	// Redirect references are already resolved against their own hop, not
 	// the final XML document. Keep their exact raw and resolved forms.
 	if redirects := feed.redirectRefs; redirects != nil {

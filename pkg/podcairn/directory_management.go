@@ -180,6 +180,7 @@ func (app *App) handleDirectoryPreview(w http.ResponseWriter, r *http.Request) {
 	// This is the ordinary checked feed parser and observation validator, not
 	// directory-supplied metadata or a new acquisition implementation.
 	feed, effective, _, e := fetchCatalogueSnapshot(scopedClient(ctx, app.Client, nil), choice.locator)
+	defer feed.releaseCapacity()
 	if e != nil || feed == nil || ctx.Err() != nil || directoryPrivateLocator(effective) {
 		app.managementRefusal(w, r, "original public RSS feed unavailable", 422, "/add")
 		return

@@ -136,22 +136,16 @@ type catalogueObservation struct {
 }
 
 func validatedFeedObservations(feed *RSSFeed) (map[string][]catalogueObservation, []string, string, error) {
-	if feed == nil || len(feed.Channel.Items) > maxFeedItems {
+	if feed == nil {
 		return nil, nil, "", errXMLBounds
 	}
-	// Hash only the accepted representation, not mutable LastBuildDate or
-	// validator churn. Preserve exact item order for stable ordinal ties.
-	snapshot := struct {
-		Title, Author, Description, Image, ITunesImage   string
-		MediaImage                                       string `json:",omitempty"`
-		Items                                            []RSSItem
-		ContentEncoded, ITunesSummary, PublisherMetadata string             `json:",omitempty"`
-		ReferenceDigest                                  string             `json:",omitempty"`
-		NoteBases                                        publisherNoteBases `json:",omitzero"`
-	}{feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, feed.Channel.Image.URL, feed.Channel.ITunesImage, feed.Channel.MediaImage, feed.Channel.Items, feed.Channel.ContentEncoded, feed.Channel.ITunesSummary, feed.Channel.PublisherMetadata, feed.privateRefs.digest(), feed.Channel.NoteBases}
-	raw, e := json.Marshal(snapshot)
-	if e != nil || len(raw) > 4*maxFeedSize {
-		return nil, nil, "", errXMLBounds
+	limits := feed.feedLimits()
+	if len(feed.Channel.Items) > limits.FeedItems {
+		return nil, nil, "", errFeedCapacity
+	}
+	hash, e := acceptedFeedDigest(feed, 4*limits.FeedBytes)
+	if e != nil {
+		return nil, nil, "", e
 	}
 	groups := map[string][]catalogueObservation{}
 	var order []string
@@ -187,7 +181,7 @@ func validatedFeedObservations(feed *RSSFeed) (map[string][]catalogueObservation
 			return nil, nil, "", e
 		}
 	}
-	return groups, order, catalogueDigest(raw), nil
+	return groups, order, hash, nil
 }
 
 // Reuse identical observation records, including unresolved GUID-less items.

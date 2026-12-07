@@ -44,7 +44,7 @@ The separate config and media roots are bound to an archive identity and held un
 
 **Consequences.** Storage must satisfy the documented filesystem, permission and capacity requirements. Initialization is explicit and restricted to qualified empty roots. Missing roots, foreign occupants or uncertain ownership must not trigger automatic recreation, adoption or recursive permission repair. Bounded queries and transactions, indexed scopes and stable allocated paths matter more than convenient whole-catalogue scans. Do not hold a catalogue transaction open across a network request or long media operation. Both roots need backups.
 
-See [storage](storage.md), [root binding](../../pkg/podcairn/archive_roots.go), [permissions](../../pkg/podcairn/permissions.go) and [schema](../../pkg/podcairn/catalogue_v26.sql).
+See [storage](storage.md), [root binding](../../pkg/podcairn/archive_roots.go), [permissions](../../pkg/podcairn/permissions.go) and [schema](../../pkg/podcairn/catalogue_v27.sql).
 
 ## 3. Acquire original material and qualify before exposure
 
@@ -123,7 +123,7 @@ The thin [main entry point](../../main.go) invokes the Go application package. T
 | Responsibility | Entry points |
 | --- | --- |
 | Runtime and native work | [runtime](../../pkg/podcairn/runtime.go), [scheduler](../../pkg/podcairn/scheduler.go), [budget](../../pkg/podcairn/budget.go) |
-| Roots, configuration and catalogue | [archive config](../../pkg/podcairn/archive_config.go), [catalogue](../../pkg/podcairn/catalogue.go), [schema](../../pkg/podcairn/catalogue_v26.sql), [upgrades](../../pkg/podcairn/catalogue_upgrade.go) |
+| Roots, configuration and catalogue | [archive config](../../pkg/podcairn/archive_config.go), [catalogue](../../pkg/podcairn/catalogue.go), [schema](../../pkg/podcairn/catalogue_v27.sql), [upgrades](../../pkg/podcairn/catalogue_upgrade.go) |
 | Publisher evidence and acquisition | [feed catalogue](../../pkg/podcairn/feed_catalogue.go), [acquisition](../../pkg/podcairn/acquisition.go), [publisher reconciliation](../../pkg/podcairn/publisher_reconciliation.go) |
 | Network and media boundaries | [trusted network](../../pkg/podcairn/trusted_network.go), [media qualification](../../pkg/podcairn/media_qualification.go), [decoder](../../pkg/podcairn/decoder_cli.go) |
 | Delivery and management | [server](../../pkg/podcairn/server.go), [RSS assembly](../../pkg/podcairn/rss_assembly.go), [local delivery](../../pkg/podcairn/local.go), [templates](../../pkg/podcairn/templates/) |

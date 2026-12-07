@@ -14,8 +14,11 @@ import (
 // The caller serializes the podcast and rechecks its source/generation before
 // committing. All lookups are scoped exact keys in the existing indexes.
 func prepareBlankGUIDs(ctx context.Context, c *catalogue, podcast string, feed *RSSFeed, fresh bool) error {
-	if feed == nil || len(feed.Channel.Items) > maxFeedItems {
+	if feed == nil {
 		return errXMLBounds
+	}
+	if len(feed.Channel.Items) > feed.feedLimits().FeedItems {
+		return errFeedCapacity
 	}
 	var blanks []int
 	for i, item := range feed.Channel.Items {

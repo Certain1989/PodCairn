@@ -14,6 +14,7 @@ type feedBase struct {
 	declared []string
 	invalid  bool
 	budget   *int
+	limit    int
 }
 
 func documentFeedBase(raw string) feedBase {
@@ -36,7 +37,7 @@ func (b feedBase) child(attrs []xml.Attr) feedBase {
 		if a.Name != (xml.Name{Space: xmlNamespaceURI, Local: "base"}) {
 			continue
 		}
-		next := feedBase{declared: append(append([]string(nil), b.declared...), a.Value), budget: b.budget}
+		next := feedBase{declared: append(append([]string(nil), b.declared...), a.Value), budget: b.budget, limit: b.limit}
 		u, e := url.Parse(a.Value)
 		if e != nil || len(a.Value) > maxLocatorBytes {
 			next.invalid = true
@@ -69,8 +70,8 @@ func (b feedBase) charge(n int) error {
 	if b.budget == nil {
 		return nil
 	}
-	if n > maxFeedContextBytes-*b.budget {
-		return errXMLBounds
+	if n > b.limit-*b.budget {
+		return errFeedCapacity
 	}
 	*b.budget += n
 	return nil
@@ -154,6 +155,7 @@ func (f *RSSFeed) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	f.XMLName = start.Name
 	base := documentFeedBase(f.documentURL)
 	base.budget = new(int)
+	base.limit = 4 * f.feedLimits().FeedBytes
 	base = base.child(start.Attr)
 	for {
 		tok, e := d.Token()

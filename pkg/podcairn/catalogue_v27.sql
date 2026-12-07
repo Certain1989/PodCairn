@@ -1,4 +1,4 @@
--- Canonical fresh catalogue schema (v26).
+-- Canonical fresh catalogue schema (v27).
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
@@ -646,7 +646,7 @@ CREATE TABLE companion_scans (podcast_id TEXT PRIMARY KEY REFERENCES podcasts(po
 
 CREATE TABLE accepted_items (
     podcast_id TEXT NOT NULL REFERENCES podcasts(podcast_id),
-    item_ordinal INTEGER NOT NULL CHECK(item_ordinal>=0 AND item_ordinal<10000),
+    item_ordinal INTEGER NOT NULL CHECK(item_ordinal>=0 AND item_ordinal<200000),
     raw_item BLOB NOT NULL CHECK(length(raw_item)<=4194304),
     PRIMARY KEY(podcast_id,item_ordinal)
 ) STRICT;
@@ -1030,7 +1030,7 @@ CREATE TRIGGER admin_label_limit BEFORE INSERT ON admin_labels WHEN (SELECT coun
 
 CREATE TRIGGER admin_label_assignment_limit BEFORE INSERT ON admin_label_assignments WHEN (SELECT count(*) FROM admin_label_assignments WHERE podcast_id=NEW.podcast_id)>=32 BEGIN SELECT RAISE(ABORT,'assignment limit'); END;
 
-PRAGMA user_version=26;
+PRAGMA user_version=27;
 
 -- Existence probes for operational status never enumerate a complete archive.
 CREATE INDEX podcast_operational_active ON podcasts(podcast_id) WHERE paused=0 AND retired=0;
