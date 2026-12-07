@@ -73,7 +73,7 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	var locators []string
 	if importOPML {
 		var err error
-		locators, err = ParseOPML(in)
+		locators, err = parseOPMLWithBudgets(in, budgets)
 		if err != nil || len(locators) == 0 {
 			return errSettings
 		}

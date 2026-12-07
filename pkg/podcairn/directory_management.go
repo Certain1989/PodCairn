@@ -195,7 +195,12 @@ func (app *App) handleDirectoryPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	// The preview contains only independently qualified publisher metadata.
 	meta := PodcastMeta{FeedURL: choice.locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: true}
-	classifyFeedPrivacy(&meta, collectFeedPrivacy(feed, choice.locator, effective))
+	privacy := collectFeedPrivacy(feed, choice.locator, effective)
+	if privacy.capacityExceeded {
+		app.managementRefusal(w, r, "original RSS feed exceeds deployment capacity", 422, "/add")
+		return
+	}
+	classifyFeedPrivacy(&meta, privacy)
 	data := app.directoryAddData(r)
 	token, e := app.directory.putChoice(data.CSRF, choice.locator, true)
 	if e != nil {

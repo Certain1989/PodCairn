@@ -714,6 +714,9 @@ func parseFeedScopedWithBudgets(data []byte, header http.Header, effective strin
 	if err := validateXMLWithReferences(data, "rss", "item", budget.FeedItems, max(maxXMLTokens, budget.FeedBytes/8), refs); err != nil {
 		return nil, err
 	}
+	if refs.capacityExceeded {
+		return nil, errFeedCapacity
+	}
 	feed := RSSFeed{documentURL: effective, inputBudget: budget}
 	if err := xml.NewDecoder(bytes.NewReader(data)).Decode(&feed); err != nil {
 		if errors.Is(err, errFeedCapacity) {

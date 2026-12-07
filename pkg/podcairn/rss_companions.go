@@ -547,7 +547,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			return zero, e
 		}
 		p.checked = time.Now()
-		for len(c.entries) >= rssCompanionProofLimit || c.noteBytes+len(p.excerpt) > rssNoteCacheBytes {
+		for len(c.entries) >= min(rssCompanionProofLimit, d.budgets.effective().RSSCacheEntries) || c.noteBytes+len(p.excerpt) > rssNoteCacheBytes {
 			last := c.order.Back()
 			old := last.Value.(companionProof)
 			delete(c.entries, old.key)
@@ -567,7 +567,7 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		return finish(zero, d.ctx.Err())
 	}
 	d.mu.Lock()
-	if d.stopping || c.workers >= 2 {
+	if d.stopping || c.workers+d.proofWorkers >= d.proofWorkerLimit {
 		delete(c.busy, key)
 		d.mu.Unlock()
 		return zero, errRSSProofIncomplete

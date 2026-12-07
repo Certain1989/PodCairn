@@ -64,6 +64,8 @@ type rssDelivery struct {
 	origin           string
 	requests         chan struct{}
 	streams          chan struct{}
+	feeds            chan struct{}
+	budgets          resourceBudgets
 	longFeeds        chan struct{}
 	assemblies       map[string]*rssAssembly
 	longHints        rssEvidenceCache[string, bool]
@@ -84,7 +86,17 @@ func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rs
 
 func newRSSDeliveryWithBudgets(ctx context.Context, roots *archiveRoots, origin string, budgets resourceBudgets) *rssDelivery {
 	work, cancel := context.WithCancel(ctx)
-	return &rssDelivery{ctx: work, cancel: cancel, roots: roots, origin: origin, requests: make(chan struct{}, budgets.RSSRequests), streams: make(chan struct{}, budgets.RSSStreams), longFeeds: make(chan struct{}, budgets.RSSLongAssemblies), proofWorkerLimit: budgets.RSSProofWorkers, assemblies: make(map[string]*rssAssembly), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool)}
+	return &rssDelivery{
+		ctx: work, cancel: cancel, roots: roots, origin: origin, budgets: budgets,
+		requests: make(chan struct{}, budgets.RSSRequests), streams: make(chan struct{}, budgets.RSSStreams),
+		feeds: make(chan struct{}, budgets.RSSRequests-budgets.RSSStreams), longFeeds: make(chan struct{}, budgets.RSSLongAssemblies),
+		proofWorkerLimit: budgets.RSSProofWorkers, assemblies: make(map[string]*rssAssembly),
+		limiter: authGate{clients: make(map[netip.Addr]*clientLimit), requestBurst: max(32, budgets.RSSRequests), requestRate: budgets.RSSRequestsPerSecond},
+		partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool),
+		verified:  rssEvidenceCache[rssDigestKey, unix.Stat_t]{limit: budgets.RSSCacheEntries},
+		proofs:    rssEvidenceCache[rssProofKey, rssProofEvidence]{limit: budgets.RSSCacheEntries},
+		longHints: rssEvidenceCache[string, bool]{limit: budgets.RSSCacheEntries},
+	}
 }
 
 // Join bounded proof workers before closing archive descriptors. Admission and
@@ -163,6 +175,18 @@ func rssBusy(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "1")
 	http.Error(w, "busy", http.StatusTooManyRequests)
 }
+func (d *rssDelivery) admitStream(w http.ResponseWriter) bool {
+	select {
+	case d.streams <- struct{}{}:
+		return true
+	default:
+		rssBusy(w)
+		return false
+	}
+}
+
+func (d *rssDelivery) releaseStream() { <-d.streams }
+
 func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Addr) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
@@ -210,6 +234,13 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	var ctx context.Context
 	var cancel context.CancelFunc
 	if feed {
+		select {
+		case d.feeds <- struct{}{}:
+			defer func() { <-d.feeds }()
+		default:
+			rssBusy(w)
+			return
+		}
 		// Complete feed assembly is admitted separately and cancellable. A
 		// fixed total deadline cannot bound an arbitrarily large history.
 		ctx, cancel = context.WithCancel(r.Context())
@@ -238,13 +269,6 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	}
 	if feed {
 		d.feed(w, r, p[2], cred)
-		return
-	}
-	select {
-	case d.streams <- struct{}{}:
-		defer func() { <-d.streams }()
-	default:
-		rssBusy(w)
 		return
 	}
 	if ranges := r.Header.Values("Range"); len(ranges) > 1 || len(ranges) == 1 && (len(ranges[0]) > 128 || strings.Contains(ranges[0], ",")) {
@@ -304,6 +328,15 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	}
 	if !allowed {
 		http.NotFound(w, r)
+		return
+	}
+	// Proof work is bounded by the request pool, not by the smaller
+	// transfer pool. A cold proof must not occupy a warm stream slot.
+	if !d.admitStream(w) {
+		return
+	}
+	defer d.releaseStream()
+	if !d.authorize(w, ctx, p[2], cred) {
 		return
 	}
 	w.Header().Set("Content-Type", item.mime)
@@ -500,7 +533,7 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 		p = nil
 	}
 	if p == nil {
-		if len(d.partial) >= rssPartialLimit {
+		if len(d.partial) >= d.budgets.effective().RSSPartialEntries {
 			var oldest rssDigestKey
 			var oldestTime time.Time
 			found := false
@@ -977,13 +1010,10 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 	// podcast lock. The response is now complete and immutable. Release the
 	// lock before transfer, just as for admitted media streams.
 	if spool.file != nil && r.Method != http.MethodHead {
-		select {
-		case d.streams <- struct{}{}:
-			defer func() { <-d.streams }()
-		default:
-			rssBusy(w)
+		if !d.admitStream(w) {
 			return
 		}
+		defer d.releaseStream()
 	}
 	if !d.authorize(w, ctx, podcast, cred) {
 		return

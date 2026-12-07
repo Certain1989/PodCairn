@@ -81,6 +81,7 @@ type feedReferenceEvidence struct {
 	scopedWork                           int
 	byteLimit, entryLimit                int
 	scopedExhausted                      bool
+	capacityExceeded                     bool
 	refs                                 map[string]feedReferenceKind
 	bytes                                int
 	incomplete                           bool
@@ -107,8 +108,15 @@ func (r *feedReferenceEvidence) add(raw string, kind feedReferenceKind) {
 		r.refs[raw] = previous | kind
 		return
 	}
-	if len(raw) > maxLocatorBytes || len(r.refs) >= r.maxEntries() || r.bytes+len(raw) > r.maxBytes() {
+	if len(raw) > maxLocatorBytes {
 		r.incomplete = true
+		return
+	}
+	if len(r.refs) >= r.maxEntries() || r.bytes+len(raw) > r.maxBytes() {
+		r.incomplete = true
+		// An adjustable snapshot limit is a refusal, not evidence that an
+		// already retained archive has an incomplete disclosure history.
+		r.capacityExceeded = r.byteLimit > 0 || r.entryLimit > 0
 		return
 	}
 	if r.refs == nil {
@@ -150,6 +158,7 @@ func (r *feedReferenceEvidence) scopedReference(base feedBase, raw string, kind 
 		if n > r.maxBytes()-r.scopedWork {
 			r.scopedExhausted = true
 			r.incomplete = true
+			r.capacityExceeded = r.byteLimit > 0 || r.entryLimit > 0
 			return
 		}
 		r.scopedWork += n
@@ -364,7 +373,7 @@ func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferen
 			refs.publisherMetadata(item.PublisherMetadata)
 		}
 	}
-	r := &feedReferenceEvidence{incomplete: refs.incomplete, byteLimit: refs.maxBytes(), entryLimit: refs.maxEntries()}
+	r := &feedReferenceEvidence{incomplete: refs.incomplete, capacityExceeded: refs.capacityExceeded, byteLimit: refs.maxBytes(), entryLimit: refs.maxEntries()}
 	// Redirect references are already resolved against their own hop, not
 	// the final XML document. Keep their exact raw and resolved forms.
 	if redirects := feed.redirectRefs; redirects != nil {
@@ -455,6 +464,9 @@ func classifyFeedPrivacy(meta *PodcastMeta, r *feedReferenceEvidence) {
 }
 
 func retainFeedPrivacy(ctx context.Context, tx *sql.Tx, podcast string, r *feedReferenceEvidence, previous ...string) error {
+	if r.capacityExceeded {
+		return errFeedCapacity
+	}
 	values := make(map[string]bool, len(r.refs)+len(previous))
 	for raw := range r.refs {
 		values[raw] = true

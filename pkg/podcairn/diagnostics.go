@@ -91,6 +91,8 @@ func failureReason(err error) string {
 		return "length-mismatch"
 	case errors.Is(err, errBodyRead):
 		return "incomplete-response"
+	case errors.Is(err, errObjectCapacity):
+		return "object-capacity-limit"
 	case errors.Is(err, errFeedCapacity):
 		return "feed-capacity-limit"
 	case errors.Is(err, errBodyLimit):

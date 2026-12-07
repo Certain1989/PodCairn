@@ -604,7 +604,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	}
 	defer release()
 
-	releaseMedia, err := reserveSharedDisk(r.media, maxLargeCompanionBytes+64<<20)
+	releaseMedia, err := reserveSharedDisk(r.media, clientResourceBudgets(client).companionBytes()+64<<20)
 	if err != nil {
 		release()
 		return false, recordArchiveDiskError(ctx, r, err)
@@ -724,10 +724,10 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	if !validNewLocator(a.locator) {
 		return fail(errOutboundPolicy)
 	}
-	timeout, limit := largeCompanionTimeout, maxLargeCompanionBytes
+	timeout, limit := largeCompanionTimeout, clientResourceBudgets(client).companionBytes()
 
 	activityResource(ctx, a.kind, a.episode)
-	resp, e := fetchAncillaryScoped(ctx, r.catalogue, client, podcast, a.locator, timeout, a.validators)
+	resp, e := fetchAncillaryScoped(ctx, r.catalogue, limitAcquisitionWire(client, limit), podcast, a.locator, timeout, a.validators)
 	if e != nil {
 		return fail(safeFetchFailure(e))
 	}
@@ -741,7 +741,10 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 	if resp.StatusCode != 200 {
 		return fail(upstreamHTTPFailure(resp))
 	}
-	if resp.ContentLength > limit || resp.Uncompressed || resp.Header.Get("Content-Range") != "" || resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity" {
+	if resp.ContentLength > limit {
+		return fail(incomingCapacityError(limit, maxLargeCompanionBytes))
+	}
+	if resp.Uncompressed || resp.Header.Get("Content-Range") != "" || resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity" {
 		return fail(errBodyLimit)
 	}
 	effective := a.locator
@@ -758,7 +761,7 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 		}
 	}
 	// Every external original follows the same checked owned-file lifecycle.
-	e = retainCompanionFile(ctx, r, a, p, effective, resp.Body, resp.ContentLength, resp.Body.Close, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil)
+	e = retainCompanionFileWithLimit(ctx, r, a, p, effective, resp.Body, resp.ContentLength, resp.Body.Close, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil, limit)
 	if e != nil {
 		// Never reinterpret a prepared or uncertain publication as a
 		// failed HTTP refresh. Reconciliation owns that outcome.
@@ -976,6 +979,10 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 			reader = bytes.NewReader(data)
 			tag = catalogueDigest(data)
 		}
+		if !d.admitStream(w) {
+			return
+		}
+		defer d.releaseStream()
 		if !authorized() {
 			return
 		}
@@ -1001,6 +1008,10 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 		http.NotFound(w, r)
 		return
 	}
+	if !d.admitStream(w) {
+		return
+	}
+	defer d.releaseStream()
 	if !authorized() {
 		return
 	}

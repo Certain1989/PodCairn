@@ -6,6 +6,7 @@ import "container/list"
 // deterministic constant-time eviction: a cold feed cannot randomly evict a
 // recently verified prefix just because another feed made progress.
 type rssEvidenceCache[K comparable, V any] struct {
+	limit   int
 	entries map[K]*list.Element
 	order   list.List
 }
@@ -37,7 +38,11 @@ func (c *rssEvidenceCache[K, V]) put(key K, value V) {
 		c.order.MoveToFront(e)
 		return
 	}
-	if len(c.entries) >= rssFileLimit {
+	limit := c.limit
+	if limit == 0 {
+		limit = rssFileLimit
+	}
+	if len(c.entries) >= limit {
 		c.remove(c.order.Back().Value.(rssEvidenceEntry[K, V]).key)
 	}
 	c.entries[key] = c.order.PushFront(rssEvidenceEntry[K, V]{key, value})

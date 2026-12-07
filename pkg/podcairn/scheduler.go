@@ -116,7 +116,7 @@ func (s *archiveScheduler) turnContext() context.Context {
 // Admit an entire bounded batch or none. Coalesce matching queued/active
 // refreshes and adds. Completed job IDs are bounded, process-local status only.
 func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
-	if len(jobs) == 0 || len(jobs) > maxQueuedJobs || s.ctx.Err() != nil {
+	if len(jobs) == 0 || len(jobs) > s.app.budgets.effective().QueueJobs || s.ctx.Err() != nil {
 		return nil, errQueueBusy
 	}
 	s.mu.Lock()
@@ -146,7 +146,7 @@ func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
 			}
 			repairCount++
 		}
-		if len(s.queue)+len(fresh) >= maxQueuedJobs {
+		if len(s.queue)+len(fresh) >= s.app.budgets.effective().QueueJobs {
 			return nil, errQueueBusy
 		}
 		id, err := randomName("")
@@ -236,7 +236,7 @@ func (s *archiveScheduler) finishLocked(job schedulerJob, state string) {
 	delete(s.keys, job.key())
 	s.status[job.id] = state
 	s.completed = append(s.completed, job.id)
-	if len(s.completed) > maxQueuedJobs {
+	if len(s.completed) > s.app.budgets.effective().QueueJobs {
 		delete(s.status, s.completed[0])
 		delete(s.navigation, s.completed[0])
 		delete(s.repairViews, s.completed[0])
@@ -297,7 +297,7 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 		s.runRepairJob(job)
 		return
 	}
-	budget := newPassBudget(anchorDir(s.app.Roots.media))
+	budget := newAcquisitionPassBudget(anchorDir(s.app.Roots.media), s.app.budgets)
 	success := false
 	var readyPodcastID string
 	switch job.kind {
@@ -575,7 +575,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		if media == nil && s.mediaDue {
 			s.mediaDue = false
 			if pendingBudget == nil {
-				pendingBudget = newPassBudget(anchorDir(s.app.Roots.media))
+				pendingBudget = newAcquisitionPassBudget(anchorDir(s.app.Roots.media), s.app.budgets)
 			}
 			media = s.startMedia(pendingBudget)
 			pendingBudget = nil

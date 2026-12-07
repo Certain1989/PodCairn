@@ -169,7 +169,7 @@ func run(cfg Config, initIfEmpty bool) error {
 		return startupError("podcast inventory", err)
 	}
 
-	app := &App{Roots: root, DataDir: anchorDir(root.media), Client: newCatalogueCheckedClientWithBudgets(ctx, root.catalogue, budgets), Tmpl: loadTemplates(cfg.ManagementMode == "oidc"), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
+	app := &App{budgets: budgets, Roots: root, DataDir: anchorDir(root.media), Client: newCatalogueCheckedClientWithBudgets(ctx, root.catalogue, budgets), Tmpl: loadTemplates(cfg.ManagementMode == "oidc"), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	app.backup = newSnapshotScheduler(ctx, root, catalogueSnapshotRoot, true)
 	app.scheduler.verifyInterval = cfg.VerifyInterval

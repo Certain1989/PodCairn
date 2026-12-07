@@ -170,8 +170,14 @@ func testPublisherReconciliationScale(t *testing.T, n int) {
 	}
 	if n == maxFeedItems {
 		body = fixture(true, n+1)
-		if e = refreshCatalogue(ctx, r, client, id, nil); e == nil {
-			t.Fatal("cap+1 admitted")
+		// Reproduce the historical 10k input limit as an explicit deployment
+		// setting; the default is now larger. Use the same synthetic transport
+		// and actual checked response/parser/catalogue admission path.
+		low := defaultResourceBudgets()
+		low.FeedItems = n
+		limited := &checkedClient{ctx: ctx, http: &http.Client{Transport: roundTripFunc(client.Do)}, budgets: low}
+		if e = refreshCatalogue(ctx, r, limited, id, nil); !errors.Is(e, errFeedCapacity) {
+			t.Fatal("configured cap+1 admitted or misclassified", e)
 		}
 		body = fixture(true, n)
 	}

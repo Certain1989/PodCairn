@@ -340,7 +340,7 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 
 func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, req localRequest, locators []string, out io.Writer) error {
 	encode := func(v any) error { return json.NewEncoder(out).Encode(v) }
-	budget := newPassBudget(anchorDir(r.media))
+	budget := newAcquisitionPassBudget(anchorDir(r.media), clientResourceBudgets(client))
 	add := func(locator string) error {
 		if !budget.attempt() {
 			return errBudget

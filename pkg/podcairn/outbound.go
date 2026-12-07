@@ -202,6 +202,7 @@ type checkedClient struct {
 	privateDestinations bool
 	budgets             resourceBudgets
 	feedSlots           chan struct{}
+	wireLimit           int64 // optional narrower per-new-acquisition wire bound, including detection byte
 }
 
 func newCheckedClient(ctx context.Context) *checkedClient {
@@ -265,6 +266,9 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 		wireMax = maxCompanionBytes + 1 // ancillary wire bound; cover reads retain their smaller cap
 	} else if total == largeCompanionTimeout {
 		wireMax = maxLargeCompanionBytes + 1
+	}
+	if c.wireLimit > 0 {
+		wireMax = min(wireMax, c.wireLimit)
 	}
 	var release func(int64)
 	if c.budget != nil {
@@ -349,6 +353,17 @@ func (b *boundedBody) Close() error {
 		}
 	})
 	return b.closeErr
+}
+
+// Only new incoming object transfers use narrower deployment bounds.
+// A repair of an already retained object keeps the supported format limit.
+func limitAcquisitionWire(client HTTPClient, limit int64) HTTPClient {
+	if c, ok := client.(*checkedClient); ok {
+		copy := *c
+		copy.wireLimit = limit + 1
+		return &copy
+	}
+	return client
 }
 
 func scopedClient(ctx context.Context, client HTTPClient, budget *passBudget) HTTPClient {

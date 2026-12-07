@@ -235,6 +235,7 @@ TestFLACLogicalStreamLayoutEvidence	2
 TestFailedCommitDiscard	2
 TestFailedDocumentDoesNotIssueSession	2
 TestFailedRepairPreviewsReleaseReservations	53
+TestFeedBudgetAtomicAdmission	360
 TestFeedContentCoding	2
 TestFeedContentCodingTransportKeepsDeclarations	2
 TestFeedEncodingCanonical	2
@@ -382,7 +383,7 @@ TestNativeLargeDeletionKeepsPolling	141
 TestNativeOPMLAdmittedAssembly	3
 TestNativeOPMLImmutableSnapshot	2
 TestNativePassthrough	46
-TestNativePollPassKeepsBudgetAndActualCursor	59
+TestNativePollPassKeepsBudgetAndActualCursor	130
 TestNativeRestorePreservesPreparedAliasAndHolds	10
 TestNativeRetirementAndEmptyRemoval	5
 TestNativeRetryLazyFailedPersistence	3
@@ -532,6 +533,7 @@ TestRSSChannelStructureAndEncoding	2
 TestRSSCompletedEvidenceWorkingSets	2
 TestRSSConcurrentDeletionAdmission	13
 TestRSSConcurrentRepairAdmission	10
+TestRSSConfiguredStreamAdmission	80
 TestRSSCountSelectedExpensiveProof	32
 TestRSSCountSelectedOrdinaryFallback	55
 TestRSSCurrentCompanionPages	44

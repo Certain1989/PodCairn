@@ -145,7 +145,7 @@ func TestRSSSlowTLSStreamDeadlineAndDisconnect(t *testing.T) {
 // merely report a larger channel size. Retain several blocked TLS peers at
 // once; after cancellation the exact original is again available by range.
 func TestRSSConfiguredStreamAdmission(t *testing.T) {
-	for _, streams := range []int{2, 4} {
+	for _, streams := range []int{2, 4, 16, 32} {
 		t.Run(strconv.Itoa(streams), func(t *testing.T) {
 			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
@@ -175,6 +175,7 @@ func TestRSSConfiguredStreamAdmission(t *testing.T) {
 			addr, e := net.ResolveTCPAddr("tcp", u.Host)
 			catMust(t, e)
 			var peers []*tls.Conn
+			started := time.Now()
 			defer func() {
 				for _, peer := range peers {
 					_ = peer.Close()
@@ -201,6 +202,7 @@ func TestRSSConfiguredStreamAdmission(t *testing.T) {
 					t.Fatalf("stream %d refused: %d", i+1, res.StatusCode)
 				}
 			}
+			t.Logf("admitted %d stalled TLS peers in %s", streams, time.Since(started))
 			if len(g.delivery.streams) != streams {
 				t.Fatal("streams not simultaneously admitted")
 			}

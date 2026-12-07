@@ -170,6 +170,8 @@ type authGate struct {
 	clients                       map[netip.Addr]*clientLimit
 	lastDenial                    map[string]time.Time
 	requests, hashes              tokenBucket
+	requestBurst, requestRate     int
+	importFormBytes               int64
 	verified                      map[[32]byte]time.Time
 	inflight, hashSlots, hashWait chan struct{}
 	lifecycle                     sync.Mutex
@@ -198,7 +200,7 @@ func managementGate(cfg Config) (*authGate, error) {
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.String() != cfg.PublicOrigin {
 		return nil, errManagementConfig
 	}
-	g := &authGate{mode: cfg.ManagementMode, user: cfg.AuthUser, origin: cfg.PublicOrigin, host: u.Host, clients: make(map[netip.Addr]*clientLimit), verified: make(map[[32]byte]time.Time), inflight: make(chan struct{}, budgets.ManagementRequests), hashSlots: make(chan struct{}, budgets.ManagementHashWorkers), hashWait: make(chan struct{}, 8)}
+	g := &authGate{importFormBytes: int64(budgets.OPMLBytes) + (32 << 10), mode: cfg.ManagementMode, user: cfg.AuthUser, origin: cfg.PublicOrigin, host: u.Host, clients: make(map[netip.Addr]*clientLimit), verified: make(map[[32]byte]time.Time), inflight: make(chan struct{}, budgets.ManagementRequests), hashSlots: make(chan struct{}, budgets.ManagementHashWorkers), hashWait: make(chan struct{}, 8)}
 	if cfg.TrustedProxyIP != "" && cfg.TrustedProxyHost != "" {
 		return nil, errManagementConfig
 	}
@@ -343,7 +345,11 @@ func (g *authGate) admit(ip netip.Addr, hash bool) bool {
 	if hash {
 		return g.hashes.take(now, 12, 1) && limit.hashes.take(now, 6, 0.5)
 	}
-	return g.requests.take(now, 128, 32) && limit.requests.take(now, 32, 8)
+	burst, rate := g.requestBurst, g.requestRate
+	if burst == 0 {
+		burst, rate = 32, 8
+	}
+	return g.requests.take(now, float64(4*burst), float64(4*rate)) && limit.requests.take(now, float64(burst), float64(rate))
 }
 
 func (g *authGate) cached(key [32]byte) bool {
@@ -657,7 +663,10 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			}
 			limit := int64(maxFormBytes)
 			if r.URL.Path == "/opml/import" {
-				limit = maxImportFormBytes
+				limit = g.importFormBytes
+				if limit == 0 {
+					limit = maxImportFormBytes
+				}
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit+1)
 			body, readErr := readBounded(r.Body, limit)

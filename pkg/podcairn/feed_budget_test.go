@@ -43,14 +43,20 @@ func TestAcceptedFeedDigestCompatibility(t *testing.T) {
 }
 
 func TestFeedBudgetAtomicAdmission(t *testing.T) {
+	testFeedBudgetAtomicAdmission(t, 12000, strings.Repeat("Detailed discussion of a synthetic recording and its historical setting. ", 9))
+}
+
+func TestFeedBudgetRich100000(t *testing.T) {
+	if os.Getenv("PODCAIRN_RECONCILIATION_HISTORY_STRESS") != "1" {
+		t.Skip("opt-in rich publisher feed capacity stress")
+	}
+	testFeedBudgetAtomicAdmission(t, 100000, strings.Repeat("Discussion of a synthetic recording and its historical setting. ", 3))
+}
+
+func testFeedBudgetAtomicAdmission(t *testing.T, n int, note string) {
+	t.Helper()
 	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
-	n := 12000
-	note := strings.Repeat("Detailed discussion of a synthetic recording and its historical setting. ", 9)
-	if os.Getenv("PODCAIRN_RICH_FEED_STRESS") == "1" {
-		n = 100000
-		note = strings.Repeat("Discussion of a synthetic recording and its historical setting. ", 3)
-	}
 	var b strings.Builder
 	b.WriteString(`<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Synthetic rich archive</title><description>Archive notes</description>`)
 	for i := range n {
@@ -89,8 +95,8 @@ func TestFeedBudgetAtomicAdmission(t *testing.T) {
 	compressedResponse.Store(true)
 	client.budgets.FeedBytes = maxFeedSize
 	client.budgets.FeedItems = maxFeedItems
-	if e = refreshCatalogue(ctx, r, client, id, nil); !errors.Is(e, errBodyLimit) {
-		t.Fatal("low byte budget accepted", e)
+	if e = refreshCatalogue(ctx, r, client, id, nil); !errors.Is(e, errBodyLimit) || !errors.Is(e, errFeedCapacity) {
+		t.Fatal("low byte budget accepted or misclassified", e)
 	}
 	client.budgets.FeedBytes = 64 << 20
 	if e = refreshCatalogue(ctx, r, client, id, nil); !errors.Is(e, errFeedCapacity) {
@@ -117,5 +123,63 @@ func TestFeedBudgetAtomicAdmission(t *testing.T) {
 	if len(client.feedSlots) != 0 {
 		t.Fatal("feed admission leaked")
 	}
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+}
+
+// A small XML document can expand into a larger temporary locator context.
+// That deployment refusal must not mark the previous archive restricted.
+func TestResourceBudgetReferenceExpansion(t *testing.T) {
+	ctx := t.Context()
+	r, _, media := syntheticArchive(t)
+	var expanded atomic.Bool
+	var b strings.Builder
+	b.WriteString(`<x:metadata xml:base="https://example.com/` + strings.Repeat("a", 3000) + `/">`)
+	for i := range 1600 {
+		fmt.Fprintf(&b, `<x:resource uri="resource-%d"/>`, i)
+	}
+	b.WriteString(`</x:metadata>`)
+	body := func(extra string) string {
+		return `<rss xmlns:x="urn:synthetic"><channel><title>Ordinary title</title>` + extra + referenceFixtureMedia + `</channel></rss>`
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		extra := ""
+		if expanded.Load() {
+			extra = b.String()
+		}
+		fmt.Fprint(w, body(extra))
+	}))
+	defer srv.Close()
+	client := fixtureCheckedClient(ctx, srv)
+	client.budgets = defaultResourceBudgets()
+	client.budgets.FeedBytes, client.budgets.FeedItems = 1<<20, 1000
+	id, e := createCatalogueSubscription(ctx, r, client, checkedFeedFixtureURL)
+	catMust(t, e)
+	before, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	expanded.Store(true)
+	if e = refreshCatalogue(ctx, r, client, id, nil); !errors.Is(e, errFeedCapacity) {
+		t.Fatal("expanded locator evidence not refused", e)
+	}
+	catalogueCount(t, r.catalogue, "accepted_items", 1)
+	catalogueCount(t, r.catalogue, "media_context_restrictions", 0)
+	after, e := loadCatalogueMeta(ctx, r.catalogue, id)
+	catMust(t, e)
+	if after.Generation != before.Generation {
+		t.Fatal("refusal changed accepted snapshot")
+	}
+	entries, e := os.ReadDir(media)
+	catMust(t, e)
+	if _, e = createCatalogueSubscription(ctx, r, client, "https://example.com/another-feed"); !errors.Is(e, errFeedCapacity) {
+		t.Fatal("new oversized reference context not refused", e)
+	}
+	current, e := os.ReadDir(media)
+	catMust(t, e)
+	if len(current) != len(entries) {
+		t.Fatal("refusal created a directory")
+	}
+	client.budgets.FeedBytes = 16 << 20
+	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
+	catalogueCount(t, r.catalogue, "media_context_restrictions", 0)
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 }

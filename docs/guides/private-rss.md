@@ -108,14 +108,15 @@ and media admission check the owned file's size, inode, permissions and digest.
 An uncertain operational error opening or inspecting a file or cover fails
 the feed with 503 rather than silently omitting history.
 Bounded in-memory least-recently-used caches retain completed digest and
-metadata qualification evidence for four maximum-sized feed working sets.
+metadata qualification evidence; the default limit is 131,584 entries per
+completed audio evidence cache. Operators can adjust it with `RSS_CACHE_ENTRIES`.
 Evidence is keyed to the exact file identity, stat metadata and, for metadata
 qualification, the current disclosure context. This avoids rehashing or
 reinspecting unchanged files on refresh and range requests.
 Ordinary cold feed assembly has an eight-second budget. A feed with more
 than 512 eligible episodes, 8,192 retained transcript rows or 4,096 private
-locator records, or a large physical directory, can use one separate
-large-assembly slot, following ordinary authorization and admission. An authorized
+locator records, or a large physical directory, can use one of two separate
+large-assembly slots by default, following ordinary authorization and admission. An authorized
 short assembly that exhausts its budget or requires an incomplete proof can
 also request this slot on a later retry, even below the count thresholds.
 Counts and hints are advisory: if the long slot is occupied, the request may
@@ -126,7 +127,7 @@ authenticated management mutations for that podcast can request cancellation.
 Other work for that podcast may temporarily be busy. Large staged transfers
 share the existing stream slots and release the podcast lock before sending
 bytes; grant eligibility is checked again at admission. An incomplete feed
-returns 503 rather than partial history. Successfully verified entries and up to 16
+returns 503 rather than partial history. Successfully verified entries and by default up to 16
 incomplete hash prefixes remain in memory for subsequent requests, so even
 a single slow file can make progress across deadlines while its identity and
 stat metadata remain unchanged. Concurrent requests for the same incomplete
@@ -143,7 +144,10 @@ with `Retry-After: 1`; callers should respect the hint rather than retry in a
 tight loop.
 External archive writers are
 unsupported. Read-only streaming supports GET, HEAD and one byte range,
-with two concurrent stream slots and a 10-second write-idle deadline. Individual
+with 16 concurrent stream slots by default and a 10-second write-idle deadline.
+Feed requests cannot occupy all request slots reserved for resource access.
+See [deployment resource budgets](installation.md#deployment-resource-budgets)
+for configurable request, stream, assembly, proof, rate and cache limits. Individual
 media/asset requests retain their 15-minute total and 25-second verification
 caps; admitted complete feed transfers are idle-bounded rather than capped by
 an aggregate feed duration. A response admitted before

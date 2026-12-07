@@ -9,17 +9,60 @@ import (
 // Resource budgets describe deployment capacity, not archive eligibility.
 // They are read once before admission and are not saved in portable settings.
 type resourceBudgets struct {
+	OPMLBytes, OPMLFeeds                                        int
 	FeedBytes, FeedItems, FeedWorkers                           int
+	EpisodeMiB, ArtworkKiB, CompanionMiB                        int
+	PassMiB, PassAttempts, PollFeeds, QueueJobs                 int
+	RSSCacheEntries, RSSPartialEntries, RSSRequestsPerSecond    int
 	RSSRequests, RSSStreams, RSSLongAssemblies, RSSProofWorkers int
 	ManagementRequests, HTTPConnections, ManagementHashWorkers  int
 }
 
 func defaultResourceBudgets() resourceBudgets {
 	return resourceBudgets{
+		OPMLBytes: maxOPMLSize, OPMLFeeds: maxOPMLFeeds,
 		FeedBytes: 64 << 20, FeedItems: 100000, FeedWorkers: 1,
+		EpisodeMiB: int(maxEpisodeBytes >> 20), ArtworkKiB: int(maxCoverBytes >> 10), CompanionMiB: int(maxLargeCompanionBytes >> 20),
+		PassMiB: int(maxPassBytes >> 20), PassAttempts: maxPassAttempts, PollFeeds: 25, QueueJobs: maxQueuedJobs,
+		RSSCacheEntries: rssFileLimit, RSSPartialEntries: rssPartialLimit, RSSRequestsPerSecond: 8,
 		RSSRequests: 32, RSSStreams: 16, RSSLongAssemblies: 2, RSSProofWorkers: 2,
 		ManagementRequests: 16, HTTPConnections: 128, ManagementHashWorkers: 2,
 	}
+}
+
+func (b resourceBudgets) episodeBytes() int64   { return int64(b.EpisodeMiB) << 20 }
+func (b resourceBudgets) artworkBytes() int64   { return int64(b.ArtworkKiB) << 10 }
+func (b resourceBudgets) companionBytes() int64 { return int64(b.CompanionMiB) << 20 }
+func (b resourceBudgets) passBytes() int64      { return int64(b.PassMiB) << 20 }
+func (b resourceBudgets) effective() resourceBudgets {
+	if b == (resourceBudgets{}) {
+		return defaultResourceBudgets()
+	}
+	return b
+}
+
+// The service owns one validated deployment configuration. Test-only HTTP
+// seams without it use the same defaults, not ambient process environment.
+func clientResourceBudgets(client HTTPClient) resourceBudgets {
+	switch c := client.(type) {
+	case *checkedClient:
+		return c.budgets.effective()
+	case *testableContextClient:
+		return clientResourceBudgets(c.base)
+	default:
+		return defaultResourceBudgets()
+	}
+}
+
+var errObjectCapacity = errors.New("incoming object exceeds deployment capacity; review ACQUISITION_MAX_EPISODE_MIB, ACQUISITION_MAX_ARTWORK_KIB or ACQUISITION_MAX_COMPANION_MIB")
+
+// A lowered acquisition limit defers new work, not the qualification or
+// repair of originals already admitted under the supported format ceiling.
+func incomingCapacityError(limit, supported int64) error {
+	if limit < supported {
+		return errObjectCapacity
+	}
+	return errBodyLimit
 }
 
 var errFeedCapacity = errors.New("publisher feed exceeds deployment capacity; review FEED_MAX_BYTES or FEED_MAX_ITEMS")
@@ -39,10 +82,7 @@ func (f *RSSFeed) releaseCapacity() {
 }
 
 func (c *checkedClient) feedBudget() resourceBudgets {
-	if c.budgets.FeedBytes != 0 {
-		return c.budgets
-	}
-	return defaultResourceBudgets()
+	return c.budgets.effective()
 }
 
 func (c *checkedClient) reserveFeed() (func(), error) {
@@ -79,9 +119,21 @@ type resourceBudgetField struct {
 
 func (b *resourceBudgets) fields() []resourceBudgetField {
 	return []resourceBudgetField{
+		{"OPML_MAX_BYTES", &b.OPMLBytes, 64 << 10, 16 << 20},
+		{"OPML_MAX_FEEDS", &b.OPMLFeeds, 1, 2000},
 		{"FEED_MAX_BYTES", &b.FeedBytes, 1 << 20, maxSupportedFeedBytes},
 		{"FEED_MAX_ITEMS", &b.FeedItems, 1, maxSupportedFeedItems},
 		{"FEED_MAX_WORKERS", &b.FeedWorkers, 1, 4},
+		{"ACQUISITION_MAX_EPISODE_MIB", &b.EpisodeMiB, 1, int(maxEpisodeBytes >> 20)},
+		{"ACQUISITION_MAX_ARTWORK_KIB", &b.ArtworkKiB, 64, int(maxCoverBytes >> 10)},
+		{"ACQUISITION_MAX_COMPANION_MIB", &b.CompanionMiB, 1, int(maxLargeCompanionBytes >> 20)},
+		{"ACQUISITION_PASS_MIB", &b.PassMiB, 64, 131072},
+		{"ACQUISITION_PASS_ATTEMPTS", &b.PassAttempts, 4, 10000},
+		{"POLL_PASS_FEEDS", &b.PollFeeds, 1, 1000},
+		{"MANAGEMENT_QUEUE_JOBS", &b.QueueJobs, 1, 2000},
+		{"RSS_CACHE_ENTRIES", &b.RSSCacheEntries, 1024, 524288},
+		{"RSS_PARTIAL_CACHE_ENTRIES", &b.RSSPartialEntries, 4, 256},
+		{"RSS_REQUESTS_PER_SECOND", &b.RSSRequestsPerSecond, 1, 128},
 		{"RSS_MAX_REQUESTS", &b.RSSRequests, 3, 128},
 		{"RSS_MAX_STREAMS", &b.RSSStreams, 1, 64},
 		{"RSS_MAX_LONG_ASSEMBLIES", &b.RSSLongAssemblies, 1, 8},
@@ -125,6 +177,16 @@ func (b resourceBudgets) checked() (resourceBudgets, error) {
 	}
 	if int64(b.FeedBytes)*int64(b.FeedWorkers) > 256<<20 || b.FeedItems > b.FeedBytes/32 {
 		return resourceBudgets{}, errors.New("FEED_MAX_BYTES, FEED_MAX_ITEMS and FEED_MAX_WORKERS exceed the combined feed capacity")
+	}
+	// A worst-case feed pass must leave room for at least one full
+	// acquisition turn (cover, companion and episode), including the
+	// detection byte and bounded compressed wire overhead.
+	feedWire := int64(b.FeedBytes) + 1 + (64 << 10)
+	if b.passBytes() < int64(b.PollFeeds)*feedWire+b.episodeBytes()+b.artworkBytes()+b.companionBytes()+3 || b.PassAttempts < b.PollFeeds+3 {
+		return resourceBudgets{}, errors.New("ACQUISITION_PASS_MIB and ACQUISITION_PASS_ATTEMPTS must cover POLL_PASS_FEEDS plus one acquisition turn")
+	}
+	if b.RSSPartialEntries < b.RSSProofWorkers {
+		return resourceBudgets{}, errors.New("RSS_PARTIAL_CACHE_ENTRIES must cover RSS_PROOF_WORKERS")
 	}
 	if b.RSSRequests <= b.RSSStreams+b.RSSLongAssemblies {
 		return resourceBudgets{}, errors.New("RSS_MAX_REQUESTS must exceed RSS_MAX_STREAMS plus RSS_MAX_LONG_ASSEMBLIES")

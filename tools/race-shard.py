@@ -256,8 +256,9 @@ DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
         "TestExplorerConcurrentRSSMaintenance",
         "TestCollisionScansBeyondHistoricalDirectoryLimit", "TestRSSCurrentCompanionPages",
         "TestArchiveInventoryBeyondHistoricalLimits", "TestDeletionBeyondHistoricalDirectoryLimit",
-        "TestPublisherReconciliationAccumulatedHistory"}
+        "TestPublisherReconciliationAccumulatedHistory", "TestFeedBudgetRich100000"}
 SEPARATE = {
+    "TestFeedBudgetRich100000": "opt-in rich publisher feed capacity stress",
     "TestPublisherReconciliationAccumulatedHistory": "opt-in accumulated publisher history stress",
     "TestMediaReaderQualification": "requires disposable distinct-UID reader qualification",
     "TestCatalogueSnapshotMountQualification": "requires disposable mounted snapshot qualification",

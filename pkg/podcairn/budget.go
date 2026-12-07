@@ -90,9 +90,16 @@ type passBudget struct {
 	attempts                             int
 	space                                diskSpace
 	dataDir                              string
+	limits                               resourceBudgets
 }
 
-func newPassBudget(dataDir string) *passBudget { return &passBudget{dataDir: dataDir} }
+func newPassBudget(dataDir string) *passBudget {
+	return newAcquisitionPassBudget(dataDir, defaultResourceBudgets())
+}
+
+func newAcquisitionPassBudget(dataDir string, limits resourceBudgets) *passBudget {
+	return &passBudget{dataDir: dataDir, limits: limits.effective()}
+}
 
 // All allocations on one underlying device share a ledger, even through
 // distinct bind mounts. Independent devices do not compete. Actual free
@@ -189,7 +196,7 @@ func (l *diskLedger) reserveDevice(device uint64, space diskSpace, n int64) (fun
 func (b *passBudget) attempt() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.attempts >= maxPassAttempts {
+	if b.attempts >= b.limits.effective().PassAttempts {
 		return false
 	}
 	b.attempts++
@@ -221,7 +228,7 @@ func (b *passBudget) reserveDisk(n int64) (func(), error) {
 func (b *passBudget) reserveTransfer(n int64) (func(int64), error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if n <= 0 || n > maxPassBytes-b.used-b.transferReserved {
+	if n <= 0 || n > b.limits.effective().passBytes()-b.used-b.transferReserved {
 		return nil, errBudget
 	}
 	b.transferReserved += n
