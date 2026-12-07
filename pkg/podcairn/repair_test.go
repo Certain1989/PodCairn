@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"golang.org/x/sys/unix"
@@ -10,6 +11,21 @@ import (
 	"testing"
 	"time"
 )
+
+// Test fixtures can use the existing positional shorthand; production
+// entry points pass named repair request fields.
+func previewMissingRepair(ctx context.Context, r *archiveRoots, podcast, episode, root string, fault acquisitionFault) (repairReport, error) {
+	return previewExactRepair(ctx, r, podcast, episode, root, "missing-exact", qualifiedRepairExchange, fault)
+}
+func previewExactRepair(ctx context.Context, r *archiveRoots, podcast, episode, root, mode string, qualify exchangeQualification, fault acquisitionFault) (repairReport, error) {
+	return previewRepair(ctx, r, podcast, episode, root, mode, "backup", localRepairAuthority(), nil, qualify, fault)
+}
+func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root, mode, sourceKind, authority string, client HTTPClient, qualify exchangeQualification, fault acquisitionFault) (repairReport, error) {
+	return prepareRepairPreview(ctx, r, repairPreviewRequest{
+		podcast: podcast, episode: episode, backupRoot: root,
+		mode: mode, sourceKind: sourceKind, authority: authority,
+	}, client, qualify, fault)
+}
 
 // Real native backup of a synthetic acquisition-protocol fixture. No upstream
 // media or actual deployment data are involved.

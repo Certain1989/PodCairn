@@ -123,7 +123,7 @@ func TestRestoreRemapIdentityHelper(t *testing.T) {
 	backup := filepath.Join(base, "transport")
 	logical := os.Getenv("PODCAIRN_TEST_REMAP_LOGICAL") == "1"
 	if role == "refuse" {
-		if e := restoreArchiveRemapMode(ctx, cfg, backup, false, logical, true, nil); e == nil {
+		if e := restoreArchiveWithOptions(ctx, cfg, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil); e == nil {
 			t.Fatal("incorrect transport owner admitted")
 		}
 		assertEmptyRestoreTargets(t, cfg)
@@ -136,9 +136,9 @@ func TestRestoreRemapIdentityHelper(t *testing.T) {
 		t.Fatal("ordinary restore accepted ownership change")
 	}
 	assertEmptyRestoreTargets(t, cfg)
-	catMust(t, restoreArchiveRemapMode(ctx, cfg, backup, false, logical, true, nil))
+	catMust(t, restoreArchiveWithOptions(ctx, cfg, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil))
 	checkRemappedFixture(t, cfg, f.Media, f.ArchiveID)
-	if e := restoreArchiveRemapMode(ctx, cfg, backup, false, logical, true, nil); e == nil {
+	if e := restoreArchiveWithOptions(ctx, cfg, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil); e == nil {
 		t.Fatal("occupied destination overwritten")
 	}
 }

@@ -476,7 +476,7 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 	for _, logical := range []bool{false, true} {
 		t.Run(fmt.Sprintf("remap-logical=%t", logical), func(t *testing.T) {
 			dst := emptyRestoreTargets(t, remapConfig("", "", "private"))
-			catMust(t, restoreArchiveRemapMode(ctx, dst, backup, false, logical, true, nil))
+			catMust(t, restoreArchiveWithOptions(ctx, dst, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil))
 			rr, e := acquireArchiveRoots(ctx, dst.ConfigDir, dst.MediaDir, false)
 			catMust(t, e)
 			if rr.permissions.profile != "private" {
@@ -492,7 +492,7 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 		t.Run(fmt.Sprintf("interrupted-remap-logical=%t", logical), func(t *testing.T) {
 			dst := emptyRestoreTargets(t, remapConfig("", "", "private"))
 			stop := errors.New("synthetic interruption")
-			e := restoreArchiveRemapMode(ctx, dst, backup, false, logical, true, func(step string) error {
+			e := restoreArchiveWithOptions(ctx, dst, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, func(step string) error {
 				if step == "restore-validated" {
 					return stop
 				}
@@ -508,7 +508,7 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 				opened.Close()
 				t.Fatal("interrupted remap started acquisition")
 			}
-			if e = restoreArchiveRemapMode(ctx, dst, backup, false, logical, true, nil); e == nil {
+			if e = restoreArchiveWithOptions(ctx, dst, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil); e == nil {
 				t.Fatal("interrupted remap overwritten")
 			}
 			assertUpgradeBytes(t, filepath.Join(dst.MediaDir, originalMedia.folder, originalMedia.name), audio)

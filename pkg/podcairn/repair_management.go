@@ -97,7 +97,10 @@ func executeRepairJob(ctx context.Context, app *App, job schedulerJob) (repairRe
 		defer unlock()
 		return planRepair(ctx, r, job.podcastID, job.episode, root, spec.mode, spec.source, qualifiedRepairExchange)
 	case "repair-preview":
-		return previewRepair(ctx, r, job.podcastID, job.episode, root, spec.mode, spec.source, spec.authority, scopedClient(ctx, app.Client, newPassBudget(anchorDir(r.media))), qualifiedRepairExchange, nil)
+		return prepareRepairPreview(ctx, r, repairPreviewRequest{
+			podcast: job.podcastID, episode: job.episode, backupRoot: root,
+			mode: spec.mode, sourceKind: spec.source, authority: spec.authority,
+		}, scopedClient(ctx, app.Client, newPassBudget(anchorDir(r.media))), qualifiedRepairExchange, nil)
 	case "repair-confirm":
 		e := confirmRepair(ctx, r, job.podcastID, job.episode, spec.transaction, spec.token, spec.mode, spec.authority, qualifiedRepairExchange, nil)
 		if e != nil {

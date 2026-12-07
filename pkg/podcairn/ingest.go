@@ -316,6 +316,8 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 	if e != nil {
 		return e
 	}
+	// The named result allows the final recovery check to retain the original
+	// error and add uncertainty, rather than report ordinary failure.
 	// Every failed acquisition must leave a durably resolved or held intent.
 	// If contention, cancellation or another error prevents proving that state,
 	// stop the writer and let startup reconcile under the exclusive root locks.
@@ -353,7 +355,9 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 			return errors.Join(err, e)
 		}
 	}
-	if holdMediaFailure && errors.Is(err, errMediaHeld) || errors.Is(err, errOccupied) {
+	// An occupied path must always be held; media rejection is held only
+	// when this acquisition attempt is authorized to do so.
+	if (holdMediaFailure && errors.Is(err, errMediaHeld)) || errors.Is(err, errOccupied) {
 		if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='held',error_code=? WHERE episode_id=? AND phase='pending'`, failureReason(err), j.id))
 		}); e != nil {
