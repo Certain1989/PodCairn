@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/binary"
 	"math/rand"
@@ -13,7 +12,7 @@ import (
 )
 
 func TestLargeWebPCompanionNative(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	// A deterministic noise image gives a genuinely large, independently
 	// encoded lossless WebP, not an arbitrary payload appended to an image.
 	dir := t.TempDir()

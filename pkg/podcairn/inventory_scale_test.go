@@ -11,7 +11,7 @@ import (
 )
 
 func TestArchiveInventoryBeyondHistoricalLimits(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))

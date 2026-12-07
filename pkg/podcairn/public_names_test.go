@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"fmt"
 	"image"
@@ -55,7 +54,7 @@ func TestPublicPathNames(t *testing.T) {
 }
 
 func TestPremiumSubscriptionLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/episode.mp3")
 	catMust(t, e)
@@ -203,7 +202,7 @@ func TestPremiumSubscriptionLifecycle(t *testing.T) {
 // Use a realistic large RSS window: the URL-shaped GUIDs are distinct from
 // the media URLs and their opaque path components must still be protected.
 func TestPremiumLongBacklog(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/episode.mp3")
 	catMust(t, e)
@@ -237,7 +236,7 @@ func TestPremiumLongBacklog(t *testing.T) {
 }
 
 func TestPublicPathGUIDHistory(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/episode.mp3")
 	catMust(t, e)
@@ -324,7 +323,7 @@ func TestPublicPathRedactionBoundsAndURLForms(t *testing.T) {
 func TestPremiumNormalizedLongFilenameCredential(t *testing.T) {
 	for _, strict := range []bool{false, true} {
 		t.Run(strconv.FormatBool(strict), func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			raw, e := os.ReadFile("testdata/episode.mp3")
 			catMust(t, e)

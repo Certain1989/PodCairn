@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"io"
@@ -91,7 +90,7 @@ func TestMediaHTTPAdmissionNative(t *testing.T) {
 		{name: "truncated", mime: "audio/mpeg", status: 200, truncate: true, want: "incomplete-response"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			nativeIngestFixture(t, r, media, 1)
 			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
@@ -143,7 +142,7 @@ func TestMediaHTTPAdmissionNative(t *testing.T) {
 }
 
 func TestEffectiveRedirectCredentialClassification(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 1)
 	const sentinel = "SyntheticRedirectCredential123"
@@ -174,12 +173,51 @@ func TestUnrecognizedAudioDiagnostic(t *testing.T) {
 	defer f.Close()
 	st, e := f.Stat()
 	catMust(t, e)
-	_, e = inspectCatalogueMedia(context.Background(), f, st.Size(), mediaGeneric, catalogueJob{})
+	_, e = inspectCatalogueMedia(t.Context(), f, st.Size(), mediaGeneric, catalogueJob{})
 	if !errors.Is(e, errMediaHeld) || failureReason(e) != "unrecognized-audio-format" {
 		t.Fatalf("unexpected classification: %v", e)
 	}
-	_, e = inspectCatalogueMedia(context.Background(), f, st.Size(), mediaMP3, catalogueJob{})
+	_, e = inspectCatalogueMedia(t.Context(), f, st.Size(), mediaMP3, catalogueJob{})
 	if !errors.Is(e, errMediaHeld) || failureReason(e) != "unqualified-media" {
 		t.Fatalf("unexpected declared MP3 classification: %v", e)
+	}
+}
+
+func TestTruncatedAndUnqualifiedMediaNeverPublished(t *testing.T) {
+	for _, tc := range []struct {
+		name, mime string
+		payload    []byte
+	}{
+		{"invalid-tag", "audio/mpeg", []byte("ID3\x04\x00\x00\x7f\x7f\x7f\x7fnot audio")},
+		{"invalid-mp4", "audio/mp4", []byte("not qualified audio")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r, _, media := syntheticArchive(t)
+			seedCatalogue(t, r.catalogue)
+			catMust(t, r.createMediaDirectory("Example"))
+			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+			item := sampleItem("invalid", "Invalid", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/audio")
+			item.Enclosure.Type = tc.mime
+			catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(item)))
+			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+				return syntheticResponse(req, tc.payload, tc.mime), nil
+			})
+			if e = ingestCatalogueEpisode(ctx, r, client, j); e == nil {
+				t.Fatal("invalid media accepted")
+			}
+			catalogueCount(t, r.catalogue, "intents", 0)
+			catalogueCount(t, r.catalogue, "path_claims", 0)
+			catalogueCount(t, r.catalogue, "protected_originals", 0)
+			for _, path := range []string{filepath.Join(media, "Example"), filepath.Join(media, archivePrivate, archiveStaging)} {
+				entries, e := os.ReadDir(path)
+				catMust(t, e)
+				if len(entries) != 0 {
+					t.Fatal("unexpected final/staging bytes")
+				}
+			}
+		})
 	}
 }

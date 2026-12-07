@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -47,7 +46,7 @@ func TestConflictingIdentityDeclarations(t *testing.T) {
 }
 
 func TestConflictingIdentityRefreshPreservesArchive(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	const first = `<item><guid>publisher-one</guid><title>First</title><pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate><enclosure url="https://media.example/first.mp3"/></item>`
 	const second = `<item><guid>publisher-two</guid><title>Second</title><pubDate>Tue, 06 Jan 2026 10:00:00 GMT</pubDate><enclosure url="https://media.example/second.mp3"/></item>`
 	wrap := func(items string) []byte {

@@ -19,7 +19,7 @@ import (
 )
 
 func TestSubscriptionFirstSnapshotRollback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	marker := "privatefixturetoken"
 	rss := `<rss version="2.0"><channel><title>` + marker + `</title><item><guid>sample</guid><title>Episode</title><pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/media?token=` + marker + `" length="10" type="audio/mpeg"/></item></channel></rss>`
@@ -70,7 +70,7 @@ func TestSubscriptionFirstSnapshotRollback(t *testing.T) {
 func TestPublicationFolderHoldBeforeLink(t *testing.T) {
 	for _, scenario := range []string{"alias", "persisted-hold", "wrong-type"} {
 		t.Run(scenario, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			id := seedAcquisition(t, r, media)
 			data := syntheticPrepared(t, r, id)
@@ -108,7 +108,7 @@ func TestPublicationFolderHoldBeforeLink(t *testing.T) {
 	}
 }
 func TestConflictHistoryRespectsIdentityNamespace(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	a := sampleItem("https://example.invalid/shared", "A", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/shared")
@@ -150,7 +150,7 @@ func TestDeviceLedgerIndependentCapacity(t *testing.T) {
 	}
 }
 func TestUnknownStagingReportedAcrossRestarts(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	file := filepath.Join(media, archivePrivate, archiveStaging, "unowned-fixture")
 	catMust(t, os.WriteFile(file, []byte("preserve"), 0600))
@@ -175,7 +175,7 @@ func TestUnknownStagingReportedAcrossRestarts(t *testing.T) {
 	}
 }
 func TestPoisonedCatalogueSignalsSupervisor(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	r.catalogue.mu.Lock()
 	r.catalogue.poison()
@@ -197,7 +197,7 @@ func TestPoisonedCatalogueSignalsSupervisor(t *testing.T) {
 
 func nativeBackupFixture(t *testing.T, reference string) (Config, string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	if reference != "" {
@@ -237,7 +237,7 @@ func assertEmptyRestoreTargets(t *testing.T, cfg Config) {
 	}
 }
 func TestBackupMissingExternalReferenceRefused(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, backup := nativeBackupFixture(t, filepath.Join(t.TempDir(), "external-hash"))
 	catMust(t, os.Remove(cfg.AuthHashFile))
 	cfg = emptyRestoreTargets(t, cfg)
@@ -247,7 +247,7 @@ func TestBackupMissingExternalReferenceRefused(t *testing.T) {
 	assertEmptyRestoreTargets(t, cfg)
 }
 func TestBackupInternalReferenceRebased(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, backup := nativeBackupFixture(t, "internal")
 	catMust(t, os.Remove(cfg.AuthHashFile))
 	for _, logical := range []bool{false, true} {
@@ -263,7 +263,7 @@ func TestBackupInternalReferenceRebased(t *testing.T) {
 	}
 }
 func TestBackupTamperedLogicalPreflight(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, backup := nativeBackupFixture(t, "")
 	f, e := os.OpenFile(filepath.Join(backup, logicalExportName), os.O_APPEND|os.O_WRONLY, 0)
 	catMust(t, e)
@@ -277,7 +277,7 @@ func TestBackupTamperedLogicalPreflight(t *testing.T) {
 	assertEmptyRestoreTargets(t, target)
 }
 func TestBackupRestoreSpaceAdmission(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, backup := nativeBackupFixture(t, "")
 	target := emptyRestoreTargets(t, cfg)
 	d, e := openAbsoluteDir(target.ConfigDir)
@@ -307,7 +307,7 @@ func TestBackupRestoreSpaceAdmission(t *testing.T) {
 	}
 }
 func TestNativeRestorePreservesPreparedAliasAndHolds(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -357,7 +357,7 @@ func TestNativeRestorePreservesPreparedAliasAndHolds(t *testing.T) {
 }
 
 func TestInterruptedNativeRestoreKeepsMarker(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, backup := nativeBackupFixture(t, "")
 	for _, step := range []string{"restore-marker", "restore-copy-config", "restore-copy-media", "restore-validated"} {
 		t.Run(step, func(t *testing.T) {
@@ -388,7 +388,7 @@ func TestInterruptedNativeRestoreKeepsMarker(t *testing.T) {
 	}
 }
 func TestRestoreNativeAcquiredMedia(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -422,7 +422,7 @@ func TestRestoreNativeAcquiredMedia(t *testing.T) {
 func TestFeedFailedTransactionKeepsAcceptedSnapshot(t *testing.T) {
 	for _, mode := range []string{"full", "journal"} {
 		t.Run(mode, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			old := sampleItem("original", "Original", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/old.mp3")
@@ -501,7 +501,7 @@ func TestFeedFailedTransactionKeepsAcceptedSnapshot(t *testing.T) {
 // An orderly EOF from the peer after cancellation must not authorize an
 // incomplete body even if the underlying transport reports no other error.
 func TestCancelledBodyEOFIsNotCompletion(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	b := &boundedBody{ReadCloser: io.NopCloser(strings.NewReader("")), ctx: ctx, cancel: cancel, remaining: 1024, idle: time.Second}
 	defer b.Close()

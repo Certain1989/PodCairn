@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
@@ -10,7 +9,7 @@ import (
 )
 
 func TestPortableLogicalFormatAdmission(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	var stream bytes.Buffer
@@ -69,7 +68,7 @@ func TestPortableLogicalFormatAdmission(t *testing.T) {
 }
 
 func TestPortableLogicalTableInventory(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	tables := catalogueLogicalTables(catalogueVersion)
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {

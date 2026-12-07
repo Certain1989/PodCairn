@@ -17,120 +17,12 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
-
-func TestWriterLockAndRoot(t *testing.T) {
-	if dir := os.Getenv("PODCAIRN_LOCK_TEST_ROOT"); dir != "" {
-		r, err := acquireLegacyRoot(dir, false, os.Getenv("PODCAIRN_LOCK_TEST_ID"))
-		if err != nil {
-			if errors.Is(err, errWriterBusy) {
-				os.Exit(42)
-			}
-			os.Exit(43)
-		}
-		r.Close()
-		os.Exit(0)
-	}
-	dir := t.TempDir()
-	if _, err := provisionLegacyRoot(dir, false); err == nil {
-		t.Fatal("unprovisioned root accepted")
-	}
-	if err := os.Mkdir(filepath.Join(dir, podcastsDir), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := provisionLegacyRoot(dir, true); err == nil {
-		t.Fatal("unmounted root accepted")
-	}
-	binding, err := provisionLegacyRoot(dir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := acquireLegacyRoot(dir, false, binding)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestWriterLockAndRoot$")
-	cmd.Env = append(os.Environ(), "PODCAIRN_LOCK_TEST_ROOT="+dir, "PODCAIRN_LOCK_TEST_ID="+binding)
-	e := cmd.Run()
-	var exit *exec.ExitError
-	if !errors.As(e, &exit) || exit.ExitCode() != 42 {
-		t.Fatalf("second process lock result %v", e)
-	}
-	if err := CheckDataDirWritable(r.anchor()); err != nil {
-		t.Fatal(err)
-	}
-	before := fileIdentity(t, filepath.Join(dir, legacyLockName))
-	r.Close()
-	r2, err := acquireLegacyRoot(dir, false, binding)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r2.Close()
-	if after := fileIdentity(t, filepath.Join(dir, legacyLockName)); after != before {
-		t.Fatal("lock recreated")
-	}
-}
-func TestArchivePathAliases(t *testing.T) {
-	dir := t.TempDir()
-	other := t.TempDir()
-	if err := os.Symlink(other, filepath.Join(dir, "alias")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadIndex(filepath.Join(dir, "alias")); err == nil {
-		t.Fatal("symlink followed")
-	}
-	if err := SaveIndex(dir, &EpisodeIndex{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(filepath.Join(dir, indexFilename), filepath.Join(dir, "alias.json")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadIndex(dir); err == nil {
-		t.Fatal("hardlink metadata accepted")
-	}
-	if err := SaveIndex(dir, &EpisodeIndex{}); err == nil {
-		t.Fatal("hardlink overwritten")
-	}
-}
-func TestForeignOccupantsNeverAdopted(t *testing.T) {
-	for _, kind := range []string{"directory", "symlink", "case-alias", "extension-alias"} {
-		t.Run(kind, func(t *testing.T) {
-			dir := t.TempDir()
-			ep := EpisodeEntry{GUID: "id", Title: "Synthetic title", EnclosureURL: "https://example.invalid/episode.mp3"}
-			name := EpisodeFilename(&ep)
-			path := filepath.Join(dir, name)
-			switch kind {
-			case "directory":
-				os.Mkdir(path, 0700)
-			case "symlink":
-				os.Symlink("missing-target", path)
-			case "case-alias":
-				path = filepath.Join(dir, strings.ToUpper(name))
-				os.WriteFile(path, []byte("foreign"), 0600)
-			case "extension-alias":
-				path = strings.TrimSuffix(path, ".mp3") + ".m4a"
-				os.WriteFile(path, []byte("foreign"), 0600)
-			}
-			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-				t.Error("network contacted for occupied path")
-				return nil, errors.New("unexpected")
-			})}
-			if err := downloadScratchEpisode(client, dir, &ep, nil); !errors.Is(err, errOccupied) || ep.Filename != "" {
-				t.Fatalf("foreign occupant: %v", err)
-			}
-			if _, err := os.Lstat(path); err != nil {
-				t.Fatal("foreign occupant removed")
-			}
-		})
-	}
-}
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
@@ -144,7 +36,7 @@ func TestCheckedDNSRejectsMixedAndPrivate(t *testing.T) {
 				t.Error("forbidden DNS answer reached dial")
 				return nil, io.EOF
 			})
-			if _, err := dial(context.Background(), "tcp", "example.invalid:443"); !errors.Is(err, errOutboundPolicy) {
+			if _, err := dial(t.Context(), "tcp", "example.invalid:443"); !errors.Is(err, errOutboundPolicy) {
 				t.Fatalf("got %v", err)
 			}
 		})
@@ -164,7 +56,7 @@ func TestCheckedDNSDialsVettedLiteralOnce(t *testing.T) {
 		}
 		return nil, io.EOF
 	})
-	_, _ = dial(context.Background(), "tcp", "example.invalid:443")
+	_, _ = dial(t.Context(), "tcp", "example.invalid:443")
 	if calls != 1 {
 		t.Fatal("DNS resolved more than once")
 	}
@@ -186,7 +78,7 @@ func TestRedirectAndTransportPolicy(t *testing.T) {
 	if checkedRedirect(req, make([]*http.Request, 6)) == nil {
 		t.Fatal("redirect limit bypass")
 	}
-	c := newCheckedClient(context.Background())
+	c := newCheckedClient(t.Context())
 	tr := c.http.Transport.(*http.Transport)
 	if tr.Proxy != nil || !tr.DisableCompression || tr.TLSClientConfig.InsecureSkipVerify {
 		t.Fatal("unsafe default transport")
@@ -218,46 +110,20 @@ func TestGzipValidPrefixOverCap(t *testing.T) {
 	io.WriteString(z, "<rss><channel/></rss>")
 	io.CopyN(z, strings.NewReader(strings.Repeat(" ", maxFeedSize+1)), maxFeedSize+1)
 	z.Close()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Write(b.Bytes())
 	}))
 	defer srv.Close()
-	if _, err := FetchFeed(srv.Client(), srv.URL); !errors.Is(err, errBodyLimit) {
+	if _, _, _, err := fetchCatalogueSnapshot(fixtureCheckedClient(t.Context(), srv), checkedFeedFixtureURL); !errors.Is(err, errBodyLimit) {
 		t.Fatalf("oversized decoded feed: %v", err)
-	}
-}
-func TestLegacyMissingIndexAndUnsolicited304(t *testing.T) {
-	_, dir := testApp(t)
-	seedPodcast(t, dir, "test")
-	pd := PodcastDir(dir, "test")
-	m, _ := LoadMeta(pd)
-	m.ETag = `"legacy"`
-	SaveMeta(pd, m)
-	calls := 0
-	c := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		calls++
-		if r.Header.Get("If-None-Match") != "" {
-			t.Fatal("legacy validator reused")
-		}
-		return &http.Response{StatusCode: 304, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
-	})}
-	if _, err := RefreshPodcast(c, dir, "test"); err == nil {
-		t.Fatal("unsolicited 304 accepted")
-	}
-	os.Remove(filepath.Join(pd, indexFilename))
-	if _, err := RefreshPodcast(c, dir, "test"); err == nil || calls != 1 {
-		t.Fatal("missing index caused upstream reconstruction")
-	}
-	if _, err := os.Stat(filepath.Join(pd, indexFilename)); !os.IsNotExist(err) {
-		t.Fatal("index recreated")
 	}
 }
 
 // A rejected response cannot manufacture a successful scheduler heartbeat.
 // Exercise the real scoped validator and native catalogue path after rotation.
 func TestNativeUnsolicited304Heartbeat(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	id, e := createCatalogueSubscription(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, []byte(`<rss><channel><title>Synthetic</title><item><guid>synthetic-first</guid><title>Recording</title><enclosure url="https://example.invalid/audio" type="audio/mpeg"/></item></channel></rss>`), "application/rss+xml"), nil
@@ -283,44 +149,6 @@ func TestNativeUnsolicited304Heartbeat(t *testing.T) {
 	catalogueCount(t, r.catalogue, "episodes", 1)
 	catalogueCount(t, r.catalogue, "accepted_items", 0)
 	catalogueCount(t, r.catalogue, "path_claims", 0)
-}
-func TestStalePreparedEpisodeCannotPublish(t *testing.T) {
-	app, dir := testApp(t)
-	seedPodcast(t, dir, "test")
-	pd := PodcastDir(dir, "test")
-	g := uint64(0)
-	content, err := os.ReadFile("testdata/episode.mp3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "audio/mpeg")
-		w.Write(content)
-	}))
-	defer srv.Close()
-	ep := EpisodeEntry{GUID: "id", Title: "Fresh", EnclosureURL: srv.URL + "/ep.mp3", ConfirmedGeneration: &g}
-	SaveIndex(pd, &EpisodeIndex{Episodes: []EpisodeEntry{ep}})
-	m, _ := LoadMeta(pd)
-	p, err := prepareEpisode(context.Background(), srv.Client(), pd, &ep, m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.close()
-	updated := *m
-	updated.Generation++
-	updated.SourceGeneration++
-	updated.FeedURL = "https://rotated.invalid/feed"
-	SaveMeta(pd, &updated)
-	if err := commitPrepared(context.Background(), app.DataDir, "test", m, &ep, p); err == nil {
-		t.Fatal("stale generation committed")
-	}
-	if _, err := os.Stat(filepath.Join(pd, p.filename)); !os.IsNotExist(err) {
-		t.Fatal("stale bytes published")
-	}
-	_, pending, err := pendingSnapshot(dir, "test")
-	if err != nil || pending != nil {
-		t.Fatal("stale locator eligible after reload")
-	}
 }
 func TestParallelResourceReservations(t *testing.T) {
 	b := &passBudget{space: func() (int64, int64, error) { return 16 << 30, 32 << 30, nil }}
@@ -402,41 +230,6 @@ func TestAuthBoundedBurst(t *testing.T) {
 		t.Fatal("unbounded client map")
 	}
 }
-func TestQuietLegacyBytesPreserved(t *testing.T) {
-	data, err := os.ReadFile("testdata/feed_simple.xml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("If-None-Match") != "" {
-			t.Error("unexpected validator")
-		}
-		w.Write(data)
-	}))
-	defer srv.Close()
-	_, root := testApp(t)
-	seedPodcast(t, root, "test")
-	pd := PodcastDir(root, "test")
-	m, _ := LoadMeta(pd)
-	m.FeedURL = srv.URL
-	SaveMeta(pd, m)
-	SaveIndex(pd, &EpisodeIndex{})
-	if _, err := RefreshPodcast(srv.Client(), root, "test"); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(pd, metaFilename)
-	raw, _ := os.ReadFile(path)
-	raw = append([]byte("\n"), raw...)
-	os.WriteFile(path, raw, 0600)
-	before := fileIdentity(t, path)
-	if _, err := RefreshPodcast(srv.Client(), root, "test"); err != nil {
-		t.Fatal(err)
-	}
-	after := fileIdentity(t, path)
-	if before != after {
-		t.Fatal("quiet legacy metadata rewritten")
-	}
-}
 
 // The dial seam connects only to a loopback fixture, but presents the vetted
 // literal peer to the production policy. The real TLS handshake must still
@@ -468,7 +261,7 @@ func TestCheckedTransportTLSAndRedirect(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	client := newCheckedClient(context.Background())
+	client := newCheckedClient(t.Context())
 	tr := client.http.Transport.(*http.Transport)
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
@@ -500,7 +293,7 @@ func TestCheckedTransportTLSAndRedirect(t *testing.T) {
 		t.Fatal("logical origin not preserved")
 	}
 	for _, u := range []string{"https://example.com/down", "https://example.com/private", "https://example.com/loop", "https://mismatch.invalid/final"} {
-		if _, err := FetchFeed(client, u); err == nil {
+		if _, _, _, err := fetchCatalogueSnapshot(client, u); err == nil {
 			t.Fatal("unsafe redirect or TLS mismatch accepted")
 		}
 	}
@@ -523,39 +316,8 @@ func TestCoverBoundsAndNoMetadataPropagation(t *testing.T) {
 		t.Fatal("valid cover rejected")
 	}
 }
-func TestTruncatedAndUnqualifiedMediaNeverPublished(t *testing.T) {
-	for _, kind := range []string{"truncated", "invalid-tag", "m4a"} {
-		t.Run(kind, func(t *testing.T) {
-			payload := []byte("not qualified audio")
-			ctype := "audio/mpeg"
-			if kind == "invalid-tag" {
-				payload = []byte("ID3\x04\x00\x00\x7f\x7f\x7f\x7fnot audio")
-			}
-			if kind == "m4a" {
-				ctype = "audio/mp4"
-			}
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", ctype)
-				if kind == "truncated" {
-					w.Header().Set("Content-Length", "1000")
-				}
-				w.Write(payload)
-			}))
-			defer srv.Close()
-			dir := t.TempDir()
-			ep := EpisodeEntry{GUID: "id", Title: "Synthetic", EnclosureURL: srv.URL + "/media"}
-			if err := downloadScratchEpisode(srv.Client(), dir, &ep, nil); err == nil || ep.Filename != "" {
-				t.Fatal("invalid media falsely published")
-			}
-			entries, err := os.ReadDir(dir)
-			if err != nil || len(entries) != 0 {
-				t.Fatal("unexpected final/staging bytes")
-			}
-		})
-	}
-}
 func TestExplicitNewSubscriptionNeverAdopts(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	foreign := filepath.Join(media, "synthetic")
 	catMust(t, os.Mkdir(foreign, 0750))
@@ -601,43 +363,4 @@ func TestExplicitNewSubscriptionNeverAdopts(t *testing.T) {
 	}))
 	catalogueCount(t, r.catalogue, "podcasts", 1)
 	catalogueCount(t, r.catalogue, "path_claims", 0)
-}
-func TestArchiveIndexFailureLeavesUnclaimedFinal(t *testing.T) {
-	_, root := testApp(t)
-	seedPodcast(t, root, "test")
-	dir := PodcastDir(root, "test")
-	gen := uint64(0)
-	payload, err := os.ReadFile("testdata/episode.mp3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "audio/mpeg")
-		w.Write(payload)
-	}))
-	defer srv.Close()
-	ep := EpisodeEntry{GUID: "id", Title: "Synthetic", EnclosureURL: srv.URL + "/audio", ConfirmedGeneration: &gen}
-	SaveIndex(dir, &EpisodeIndex{Episodes: []EpisodeEntry{ep}})
-	m, _ := LoadMeta(dir)
-	p, err := prepareEpisode(context.Background(), srv.Client(), dir, &ep, m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.close()
-	if err := p.stage.publish("final.mp3", p.filename); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.close(); err != nil {
-		t.Fatal(err)
-	} // simulate process interruption after final link but before index commit
-	idx, err := LoadIndex(dir)
-	if err != nil || idx.Episodes[0].Filename != "" {
-		t.Fatal("uncommitted publication claimed")
-	}
-	if _, err := prepareEpisode(context.Background(), srv.Client(), dir, &ep, m); !errors.Is(err, errOccupied) {
-		t.Fatal("orphan not held")
-	}
-	if _, err := os.Stat(filepath.Join(dir, p.filename)); err != nil {
-		t.Fatal("orphan removed")
-	}
 }

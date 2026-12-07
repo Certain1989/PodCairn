@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -17,7 +16,7 @@ import (
 func TestMixedScopedCatalogueScale(t *testing.T) {
 	for _, n := range []int{1000, 10000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, _ := syntheticArchive(t)
 			const source = "https://publisher.example/show/feed.xml"
 			fixture := func(corrected, ambiguous bool) string {

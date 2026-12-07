@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -15,7 +14,7 @@ import (
 // file row. Exercise real authorizer/preupdate observations and compare each
 // predicate as well as the complete selected and full invariant verdicts.
 func TestCatalogueCompanionAssetScope(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)

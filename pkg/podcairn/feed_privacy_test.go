@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -21,7 +20,7 @@ func referenceFixture(title, declarations string) string {
 
 func assertReferencePrivacy(t *testing.T, r *archiveRoots, id, privateTitle string, locators ...string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		m, e := catalogueMeta(ctx, q, id)
 		if e != nil {
@@ -77,10 +76,10 @@ func TestFeedPrivacyBeforeAllocation(t *testing.T) {
 					}
 					return syntheticResponse(req, []byte(referenceFixture(referenceFixtureTitle, tc.declaration)), "application/rss+xml"), nil
 				})
-				id, e := createCatalogueSubscription(context.Background(), r, client, referenceFixtureBase)
+				id, e := createCatalogueSubscription(t.Context(), r, client, referenceFixtureBase)
 				catMust(t, e)
 				assertReferencePrivacy(t, r, id, referenceFixtureTitle, relative, resolved)
-				folder, e := catalogueFolder(context.Background(), r.catalogue, id)
+				folder, e := catalogueFolder(t.Context(), r.catalogue, id)
 				catMust(t, e)
 				if folder == "podcast" || !strings.HasPrefix(folder, "podcast-") {
 					t.Fatal("neutral fallback collision not safely allocated")
@@ -93,7 +92,7 @@ func TestFeedPrivacyBeforeAllocation(t *testing.T) {
 }
 
 func TestFeedPrivacyDiscardedRoleRefresh(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	artwork := func(secret string) string {
 		return `<i:image href="https://assets.example/discarded?token=` + secret + `"/><i:image href="https://assets.example/cover.png"/>`
@@ -141,7 +140,7 @@ func TestFeedPrivacyIncompleteContext(t *testing.T) {
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, []byte(body), "application/rss+xml"), nil
 	})
-	ctx := context.Background()
+	ctx := t.Context()
 	id, e := createCatalogueSubscription(ctx, r, client, referenceFixtureBase)
 	catMust(t, e)
 	assertReferencePrivacy(t, r, id, "Ordinary title")

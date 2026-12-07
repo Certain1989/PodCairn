@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -11,7 +10,7 @@ import (
 )
 
 func TestRecoveryRootInventoryProvenance(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -47,7 +46,7 @@ func TestRecoveryRootInventoryProvenance(t *testing.T) {
 func TestRecoveryLegacyHistoryScope(t *testing.T) {
 	for _, flag := range []string{"metadata_history_unknown", "index_history_unknown", "locator_history_unknown"} {
 		t.Run(flag, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			raw := nativeIngestFixture(t, r, media, 2)
 			var first, second string
@@ -136,7 +135,7 @@ func TestRecoveryLegacyHistoryScope(t *testing.T) {
 }
 
 func TestRecoveryNormalizedRawIdentityEvidence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	a := sampleItem("raw-normalized", "Episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a")

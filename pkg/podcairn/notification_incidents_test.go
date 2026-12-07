@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"testing"
@@ -9,7 +8,7 @@ import (
 )
 
 func TestNotificationLifecycleAndRevision(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -100,7 +99,7 @@ func TestNotificationLifecycleAndRevision(t *testing.T) {
 }
 
 func TestNotificationTestAndRestore(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -163,7 +162,7 @@ func TestNotificationTestAndRestore(t *testing.T) {
 }
 
 func TestNotificationReceiverWideBackoff(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -209,7 +208,7 @@ func TestNotificationReceiverWideBackoff(t *testing.T) {
 }
 
 func TestNotificationStorageRequirementPersistence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -252,7 +251,7 @@ func TestNotificationStorageRequirementPersistence(t *testing.T) {
 }
 
 func TestNotificationSQLConstraints(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)

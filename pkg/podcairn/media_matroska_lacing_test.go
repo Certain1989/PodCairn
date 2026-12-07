@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/binary"
 	"net/http"
@@ -16,7 +15,7 @@ import (
 func TestMatroskaLacingNative(t *testing.T) {
 	for _, mode := range []byte{2, 4, 6} {
 		t.Run(map[byte]string{2: "xiph", 4: "fixed", 6: "ebml"}[mode], func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			dir := t.TempDir()
 			in := filepath.Join(dir, "input.mka")
 			laced := filepath.Join(dir, "laced.mka")

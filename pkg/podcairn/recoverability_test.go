@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -12,7 +11,7 @@ import (
 )
 
 func TestRecoveryResolvedStagingObservation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	a := filepath.Join(media, archivePrivate, archiveStaging, "unowned-a")
 	b := filepath.Join(media, archivePrivate, archiveStaging, "unowned-b")
@@ -36,7 +35,7 @@ func TestRecoveryResolvedStagingObservation(t *testing.T) {
 }
 
 func TestRecoveryFolderAvailability(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 1)
 	folder := filepath.Join(media, "Example")
@@ -66,7 +65,7 @@ func TestRecoveryFolderAvailability(t *testing.T) {
 }
 
 func TestRecoveryApprovedDeletion(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media, id, gen := deletionFixture(t)
 	catMust(t, beginDeletion(ctx, r, id, gen, 2))
 	interrupted := errors.New("test interruption")
@@ -132,7 +131,7 @@ func TestRecoveryRetryAfterBounded(t *testing.T) {
 }
 
 func TestRecoveryArchivedAlias(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 1)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)

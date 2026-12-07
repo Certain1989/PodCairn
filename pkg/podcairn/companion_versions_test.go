@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -14,7 +13,7 @@ import (
 )
 
 func TestCompanionVersionRefresh(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	decl := `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain" language="en"/>`
 	r, media := companionPendingFixture(t, decl)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
@@ -265,7 +264,7 @@ func TestCompanionVersionRefresh(t *testing.T) {
 }
 
 func TestCompanionRefreshUnsolicited304(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		resp := syntheticResponse(req, nil, "text/plain")
@@ -280,7 +279,7 @@ func TestCompanionRefreshUnsolicited304(t *testing.T) {
 }
 
 func TestCompanionVersionRestartRestore(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))

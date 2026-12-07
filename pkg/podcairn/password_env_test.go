@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -48,7 +47,7 @@ func expectEnvironmentBasic(t *testing.T, cfg Config, password string, want int)
 }
 
 func TestEnvironmentPasswordStartupAndRotation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := environmentBasicConfig(t)
 	r, saved, err := openStartupArchive(ctx, cfg, false, true)
 	catMust(t, err)
@@ -104,7 +103,7 @@ func TestEnvironmentPasswordCredentialSources(t *testing.T) {
 		}
 	}
 	cfg := environmentBasicConfig(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, mode := range []string{"headless", "external"} {
 		other := cfg
 		other.ManagementMode = mode
@@ -149,7 +148,7 @@ func TestEnvironmentPasswordCredentialSources(t *testing.T) {
 }
 
 func TestEnvironmentPasswordBackupRestore(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := environmentBasicConfig(t)
 	r, _, err := openStartupArchive(ctx, cfg, false, true)
 	catMust(t, err)

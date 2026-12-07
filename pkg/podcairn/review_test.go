@@ -19,269 +19,7 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/bogem/id3v2/v2"
 )
-
-func TestInterruptedPublicationSurvivesRotationAndRestart(t *testing.T) {
-	_, root := testApp(t)
-	seedPodcast(t, root, "test")
-	dir := PodcastDir(root, "test")
-	payload, err := os.ReadFile("testdata/episode.mp3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "audio/mpeg")
-		_, _ = w.Write(payload)
-	}))
-	defer srv.Close()
-	gen := uint64(0)
-	date := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
-	ep := EpisodeEntry{GUID: "synthetic-identity", IdentityKind: "guid", Title: "First recording", PubDate: date, EnclosureLength: int64(len(payload)), EnclosureURL: srv.URL + "/media", ConfirmedGeneration: &gen}
-	if err := SaveIndex(dir, &EpisodeIndex{Episodes: []EpisodeEntry{ep}}); err != nil {
-		t.Fatal(err)
-	}
-	meta, pending, err := pendingSnapshot(root, "test")
-	if err != nil || pending == nil {
-		t.Fatal("pending snapshot missing", err)
-	}
-	p, err := prepareEpisode(context.Background(), srv.Client(), dir, pending, meta)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.close()
-	calls := 0
-	save := func(dir string, idx *EpisodeIndex) error {
-		calls++
-		if calls == 1 {
-			return SaveIndex(dir, idx)
-		}
-		data, e := encodeLegacyIndex(idx)
-		if e != nil {
-			return e
-		}
-		// Inject failure in the actual index writer after the final link.
-		return writeLegacyJSONWithFault(filepath.Join(dir, indexFilename), data, func(step string) error {
-			if step == "write" {
-				return errors.New("injected write failure")
-			}
-			return nil
-		})
-	}
-	if err := commitPreparedWithSave(context.Background(), root, "test", meta, pending, p, save); err == nil || calls != 2 {
-		t.Fatal("false success")
-	}
-	idx, err := LoadIndex(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if idx.Episodes[0].Filename != "" || idx.Episodes[0].ReservedFilename != p.filename || idx.Episodes[0].HeldReason != "publication-uncertain" {
-		t.Fatal("interrupted publication not held")
-	}
-	final := filepath.Join(dir, p.filename)
-	before, err := os.ReadFile(final)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := LoadMeta(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !rotateSource(m, "https://rotated.invalid/feed") {
-		t.Fatal("rotation rejected")
-	}
-	m.Generation++
-	if err := SaveMeta(dir, m); err != nil {
-		t.Fatal(err)
-	}
-	feed := &RSSFeed{Channel: RSSChannel{Items: []RSSItem{{GUID: ep.GUID, Title: ep.Title, PubDate: date.Format(time.RFC1123Z), Enclosure: RSSEnclosure{URL: "https://rotated.invalid/media", Length: fmt.Sprint(len(payload))}}}}}
-	if _, err := mergeLegacyFeed(m, idx, feed); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveIndex(dir, idx); err != nil {
-		t.Fatal(err)
-	}
-	binding, err := provisionLegacyRoot(root, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		r, err := acquireLegacyRoot(root, false, binding)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, candidate, e := pendingSnapshot(r.anchor(), "test")
-		r.Close()
-		if e != nil || candidate != nil {
-			t.Fatal("orphan retried after restart", e)
-		}
-	}
-	after, err := os.ReadFile(final)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("original final changed")
-	}
-	files, err := filepath.Glob(filepath.Join(dir, "*.mp3"))
-	if err != nil || len(files) != 1 {
-		t.Fatal("second final created")
-	}
-}
-
-func TestMetadataFaultBoundariesHoldUncertainGeneration(t *testing.T) {
-	for _, step := range []string{"write", "file-sync", "close", "marker-sync", "rename", "parent-sync"} {
-		t.Run(step, func(t *testing.T) {
-			_, root := testApp(t)
-			seedPodcast(t, root, "test")
-			dir := PodcastDir(root, "test")
-			path := filepath.Join(dir, metaFilename)
-			old, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			m, err := LoadMeta(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			m.Paused = true
-			m.Generation++
-			// Use the exact normal encoder; only the selected write operation fails.
-			other := t.TempDir()
-			if err := SaveMeta(other, m); err != nil {
-				t.Fatal(err)
-			}
-			data, err := os.ReadFile(filepath.Join(other, metaFilename))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := writeLegacyJSONWithFault(path, data, func(s string) error {
-				if s == step {
-					return errors.New("injected failure")
-				}
-				return nil
-			}); err == nil {
-				t.Fatal("false metadata success")
-			}
-			uncertain := step == "marker-sync" || step == "rename" || step == "parent-sync"
-			actual, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if step != "parent-sync" && !bytes.Equal(old, actual) {
-				t.Fatal("pre-rename failure changed old bytes")
-			}
-			if step == "parent-sync" && !bytes.Equal(data, actual) {
-				t.Fatal("post-rename fault not exercised")
-			}
-			binding, err := provisionLegacyRoot(root, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for range 2 {
-				r, err := acquireLegacyRoot(root, false, binding)
-				if err != nil {
-					t.Fatal(err)
-				}
-				pd := PodcastDir(r.anchor(), "test")
-				loaded, e := LoadMeta(pd)
-				if uncertain {
-					if !errors.Is(e, errMetadataUncertain) {
-						t.Fatal("uncertain generation readable", e)
-					}
-					if err := SaveMeta(pd, m); !errors.Is(err, errMetadataUncertain) {
-						t.Fatal("uncertain metadata replaced", err)
-					}
-				} else if e != nil || loaded.Generation != 0 || loaded.Paused {
-					t.Fatal("old generation not preserved", e)
-				}
-				r.Close()
-			}
-		})
-	}
-}
-
-func TestActualLinkFaultBoundaries(t *testing.T) {
-	for _, step := range []string{"link", "parent-sync"} {
-		t.Run(step, func(t *testing.T) {
-			dir := t.TempDir()
-			s, err := newLegacyStage(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(s.dir.Name(), "final.mp3"), []byte("synthetic-stage"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.publishWithFault(context.Background(), "final.mp3", "episode.mp3", func(s string) error {
-				if s == step {
-					return errors.New("injected fault")
-				}
-				return nil
-			}); err == nil {
-				t.Fatal("false publication success")
-			}
-			if err := s.closeOwned("final.mp3"); err != nil {
-				t.Fatal(err)
-			}
-			data, err := os.ReadFile(filepath.Join(dir, "episode.mp3"))
-			if step == "link" {
-				if !os.IsNotExist(err) {
-					t.Fatal("link occurred despite fault")
-				}
-			} else if err != nil || string(data) != "synthetic-stage" {
-				t.Fatal("uncertain final lost")
-			}
-		})
-	}
-}
-
-func TestGUIDlessNamespacesAndRepeatedConflict(t *testing.T) {
-	dir := t.TempDir()
-	m := &PodcastMeta{FeedURL: "https://example.invalid/feed"}
-	idx := &EpisodeIndex{}
-	const locator = "https://example.invalid/media"
-	date := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
-	a := RSSItem{Title: "Recording", PubDate: date.Format(time.RFC1123Z), Enclosure: RSSEnclosure{URL: locator, Length: "100"}}
-	b := a
-	b.GUID = locator
-	feed := &RSSFeed{Channel: RSSChannel{Items: []RSSItem{a, b}}}
-	if _, err := mergeLegacyFeed(m, idx, feed); err != nil || len(idx.Episodes) != 2 {
-		t.Fatal("namespaces collapsed", err)
-	}
-	if idx.Episodes[0].IdentityKind != "locator" || idx.Episodes[1].IdentityKind != "guid" {
-		t.Fatal("provenance absent")
-	}
-	idx.Episodes[0].Filename = "old.mp3"
-	idx.Episodes[0].DownloadedAt = date
-	idx.Episodes[0].FileSize = 100
-	changed := a
-	changed.Title = "Other recording"
-	changed.PubDate = ""
-	feed.Channel.Items = []RSSItem{changed, b}
-	for range 2 {
-		if err := SaveIndex(dir, idx); err != nil {
-			t.Fatal(err)
-		}
-		var err error
-		idx, err = LoadIndex(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := mergeLegacyFeed(m, idx, feed); err != nil {
-			t.Fatal(err)
-		}
-		if len(idx.Episodes) != 3 || idx.Episodes[0].Filename != "old.mp3" || idx.Episodes[0].HeldReason == "" || idx.Episodes[2].HeldReason == "" || idx.Episodes[1].HeldReason != "" {
-			t.Fatal("guidless conflict lost or re-bound")
-		}
-	}
-	old := &EpisodeIndex{Episodes: []EpisodeEntry{{GUID: locator, EnclosureURL: locator, Filename: "legacy.mp3", Title: a.Title, PubDate: date}}}
-	if _, err := mergeLegacyFeed(m, old, &RSSFeed{Channel: RSSChannel{Items: []RSSItem{a, b}}}); err != nil || len(old.Episodes) != 3 {
-		t.Fatal("old fallback provenance guessed", err)
-	}
-	for _, ep := range old.Episodes {
-		if ep.HeldReason != "legacy-guid-provenance-uncertain" {
-			t.Fatal("legacy uncertainty not held")
-		}
-	}
-}
 
 func TestCredentialCrossFieldAndSlugRedaction(t *testing.T) {
 	m := &PodcastMeta{FeedURL: "https://example.invalid/feed", Title: "synthetic-path-token", Author: "synthetic%2Dpath%2Dtoken"}
@@ -291,19 +29,6 @@ func TestCredentialCrossFieldAndSlugRedaction(t *testing.T) {
 	classifyMetadata(m, idx)
 	if podcastLabel(m) != "Podcast" || episodeLabel(m, &ep) != "Episode" || publicText(m, m.Author, "") != "" || publicFolderName(m) != "podcast" {
 		t.Fatal("cross-field secret label survived")
-	}
-	src := copyTestMP3(t, t.TempDir())
-	tagged, err := tagScratch(t, src, m, &ep)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tag, err := id3v2.Open(tagged, id3v2.Options{Parse: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tag.Close()
-	if tag.Album() != "Podcast" || tag.Title() != "Episode" || tag.Artist() != "" {
-		t.Fatal("tag readback leaks")
 	}
 	m.Title = "Synthetic Path Token"
 	if publicFolderName(m) != "podcast" {
@@ -323,7 +48,7 @@ func TestCredentialCrossFieldAndSlugRedaction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, id := nativeManagementAppWithPrivacy(t, tc.feed, tc.strict)
-			meta, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+			meta, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
 			catMust(t, e)
 			if meta.descriptiveMetadata == tc.strict {
 				t.Fatal("privacy mode not persisted")
@@ -341,43 +66,6 @@ func TestCredentialCrossFieldAndSlugRedaction(t *testing.T) {
 				t.Fatal("export label leaks or unavailable", w.Code)
 			}
 		})
-	}
-}
-
-func TestProvisionedBindingAndPortableAliases(t *testing.T) {
-	a, b := t.TempDir(), t.TempDir()
-	for _, d := range []string{a, b} {
-		if err := os.Mkdir(filepath.Join(d, podcastsDir), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	id, err := provisionLegacyRoot(a, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r, err := acquireLegacyRoot(b, false, id); err == nil {
-		r.Close()
-		t.Fatal("unprovisioned lookalike accepted")
-	}
-	other, err := provisionLegacyRoot(b, false)
-	if err != nil || other == id {
-		t.Fatal("binding not distinct", err)
-	}
-	if r, err := acquireLegacyRoot(b, false, id); err == nil {
-		r.Close()
-		t.Fatal("wrong provisioned root accepted")
-	}
-	for _, slug := range []string{"Case", "case", "Cafe\u0301", "Caf\u00e9", "safe"} {
-		seedPodcast(t, a, slug)
-	}
-	list, err := ListPodcasts(a)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range list {
-		if p.Invalid != (p.Slug != "safe") {
-			t.Fatal("alias group disposition incorrect")
-		}
 	}
 }
 
@@ -420,7 +108,7 @@ func TestSessionContextsAndExpiry(t *testing.T) {
 }
 
 func TestHeadlessManagementUsesSameState(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -523,31 +211,7 @@ func TestHeadlessManagementUsesSameState(t *testing.T) {
 	}
 }
 
-func TestNearCapLegacyPressureAndAdmission(t *testing.T) {
-	_, root := testApp(t)
-	seedPodcast(t, root, "test")
-	dir := PodcastDir(root, "test")
-	idx := &EpisodeIndex{}
-	for i := 0; i < 240; i++ {
-		idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: fmt.Sprintf("synthetic-%d", i), Title: "Recording", Description: strings.Repeat("d", 32<<10)})
-	}
-	data, err := encodeLegacyIndex(idx)
-	if err != nil || len(data) < maxLegacyJSON*9/10 {
-		t.Fatal("near-cap fixture not qualified", err)
-	}
-	if err := SaveIndex(dir, idx); err != nil {
-		t.Fatal(err)
-	}
-	for range 32 {
-		idx.Episodes = append(idx.Episodes, EpisodeEntry{GUID: "oversized", Description: strings.Repeat("x", 32<<10)})
-	}
-	if err := SaveIndex(dir, idx); err == nil {
-		t.Fatal("oversized merged index persisted")
-	}
-	actual, err := os.ReadFile(filepath.Join(dir, indexFilename))
-	if err != nil || !bytes.Equal(data, actual) {
-		t.Fatal("oversize changed original")
-	}
+func TestNearCapNativePressureAndAdmission(t *testing.T) {
 	var feed strings.Builder
 	feed.WriteString(`<rss><channel><title>Archive</title>`)
 	for i := range 240 {
@@ -630,7 +294,7 @@ func TestActualBodyIdleAndTotalDeadlines(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
-	c := fixtureCheckedClient(context.Background(), srv)
+	c := fixtureCheckedClient(t.Context(), srv)
 	for _, idle := range []bool{false, true} {
 		req, _ := http.NewRequest("GET", "https://example.com/stall", nil)
 		total := 100 * time.Millisecond
@@ -650,62 +314,6 @@ func TestActualBodyIdleAndTotalDeadlines(t *testing.T) {
 		if err == nil || time.Since(start) > 800*time.Millisecond {
 			t.Fatal("body deadline failed")
 		}
-	}
-}
-func TestActiveTransferCancellationPreservesIndex(t *testing.T) {
-	_, root := testApp(t)
-	seedPodcast(t, root, "test")
-	dir := PodcastDir(root, "test")
-	gen := uint64(0)
-	entered := make(chan struct{})
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "audio/mpeg")
-		w.WriteHeader(200)
-		w.(http.Flusher).Flush()
-		close(entered)
-		<-r.Context().Done()
-	}))
-	defer srv.Close()
-	if err := SaveIndex(dir, &EpisodeIndex{Episodes: []EpisodeEntry{{GUID: "synthetic-id", IdentityKind: "guid", Title: "Recording", EnclosureURL: "https://example.com/media", ConfirmedGeneration: &gen}}}); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	c := fixtureCheckedClient(ctx, srv)
-	done := make(chan acquisitionResult, 1)
-	go func() {
-		done <- downloadOne(ctx, scopedClient(ctx, c, newPassBudget(root)), root, "test", newPassBudget(root))
-	}()
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("transfer never entered")
-	}
-	cancel()
-	select {
-	case result := <-done:
-		if result == successfulAcquisition {
-			t.Fatal("cancelled transfer marked successful")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("active transfer failed to join")
-	}
-	idx, err := LoadIndex(dir)
-	if err != nil || idx.Episodes[0].Filename != "" {
-		t.Fatal("cancelled transfer claimed")
-	}
-	files, _ := filepath.Glob(filepath.Join(dir, "*.mp3"))
-	if len(files) != 0 {
-		t.Fatal("cancelled final published")
-	}
-}
-func TestExportPreallocationBound(t *testing.T) {
-	list := make([]PodcastMeta, maxOPMLFeeds)
-	for i := range list {
-		list[i] = PodcastMeta{Title: "Podcast", FeedURL: "https://example.invalid/?q=" + strings.Repeat("&", maxLocatorBytes-64)}
-	}
-	if _, err := ExportOPML(list); err == nil {
-		t.Fatal("oversized escaped OPML accepted")
 	}
 }
 func TestNativeTLSSessionAndForm(t *testing.T) {

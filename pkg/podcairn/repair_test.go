@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"golang.org/x/sys/unix"
@@ -16,7 +15,7 @@ import (
 // media or actual deployment data are involved.
 func missingRepairFixture(t *testing.T) (*archiveRoots, Config, string, string, []byte) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -56,9 +55,9 @@ func assertExactHistory(t *testing.T, r *archiveRoots, id string, data []byte, e
 		claims += extraUnknownClaims[0]
 	}
 	catalogueCount(t, r.catalogue, "path_claims", claims)
-	catMust(t, r.catalogue.read(context.Background(), func(c *sql.Conn) error {
+	catMust(t, r.catalogue.read(t.Context(), func(c *sql.Conn) error {
 		var owned int
-		if e := c.QueryRowContext(context.Background(), `SELECT count(*) FROM path_claims WHERE reason='owned' AND episode_id=?`, testEpisodeID).Scan(&owned); e != nil {
+		if e := c.QueryRowContext(t.Context(), `SELECT count(*) FROM path_claims WHERE reason='owned' AND episode_id=?`, testEpisodeID).Scan(&owned); e != nil {
 			return e
 		}
 		if owned != 1 {
@@ -68,7 +67,7 @@ func assertExactHistory(t *testing.T, r *archiveRoots, id string, data []byte, e
 		var prev, origin, next, mode, source, status, currentOrigin, currentHash string
 		var checked sql.NullInt64
 		var before, after int64
-		e := c.QueryRowContext(context.Background(), `SELECT h.previous_sha256,h.previous_origin,h.candidate_sha256,h.mode,h.source_kind,h.previous_size,h.candidate_size,e.verification_status,e.hash_origin,e.final_sha256,e.checked_at FROM repair_history h JOIN episodes e ON e.episode_id=h.episode_id WHERE h.txn_id=?`, id).Scan(&prev, &origin, &next, &mode, &source, &before, &after, &status, &currentOrigin, &currentHash, &checked)
+		e := c.QueryRowContext(t.Context(), `SELECT h.previous_sha256,h.previous_origin,h.candidate_sha256,h.mode,h.source_kind,h.previous_size,h.candidate_size,e.verification_status,e.hash_origin,e.final_sha256,e.checked_at FROM repair_history h JOIN episodes e ON e.episode_id=h.episode_id WHERE h.txn_id=?`, id).Scan(&prev, &origin, &next, &mode, &source, &before, &after, &status, &currentOrigin, &currentHash, &checked)
 		if e != nil {
 			return e
 		}
@@ -79,7 +78,7 @@ func assertExactHistory(t *testing.T, r *archiveRoots, id string, data []byte, e
 	}))
 }
 func TestMissingRepairPlanPreviewAndConfirmation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, backup, path, data := missingRepairFixture(t)
 	var before, after bytes.Buffer
 	catMust(t, exportLogical(ctx, r.catalogue, &before))
@@ -120,7 +119,7 @@ func TestMissingRepairPlanPreviewAndConfirmation(t *testing.T) {
 func TestMissingRepairRestarts(t *testing.T) {
 	for _, step := range []string{"after-repair-approval", "before-repair-link", "after-repair-link", "before-repair-directory-sync", "after-repair-directory-sync", "before-repair-history", "after-repair-history", "before-repair-stage-unlink", "after-repair-stage-unlink", "after-repair-stage-sync"} {
 		t.Run(step, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, cfg, backup, path, data := missingRepairFixture(t)
 			p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
 			catMust(t, e)
@@ -152,7 +151,7 @@ func TestMissingRepairRestarts(t *testing.T) {
 func TestMissingRepairRefusesChangedEvidence(t *testing.T) {
 	for _, kind := range []string{"foreign-final", "foreign-stage", "parent-replaced", "stale-generation", "expiry", "cancel", "damaged", "backup-mismatch"} {
 		t.Run(kind, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, cfg, backup, path, data := missingRepairFixture(t)
 			if kind == "damaged" {
 				catMust(t, os.WriteFile(path, []byte("damage"), 0640))
@@ -223,7 +222,7 @@ func TestMissingRepairRefusesChangedEvidence(t *testing.T) {
 func TestMissingRepairPreviewInterruptions(t *testing.T) {
 	for _, step := range []string{"after-preview-intent", "after-preview-create", "after-preview-identity", "after-preview-sync", "after-preview-ready"} {
 		t.Run(step, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, cfg, backup, path, _ := missingRepairFixture(t)
 			fault := errors.New("synthetic interruption")
 			hit := false
@@ -260,7 +259,7 @@ func TestMissingRepairPreviewInterruptions(t *testing.T) {
 func TestMissingRepairCopiedIntentHeld(t *testing.T) {
 	for _, logical := range []bool{false, true} {
 		t.Run(map[bool]string{true: "logical", false: "native"}[logical], func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, cfg, backup, path, data := missingRepairFixture(t)
 			p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
 			catMust(t, e)
@@ -299,7 +298,7 @@ func TestMissingRepairCopiedIntentHeld(t *testing.T) {
 }
 
 func TestRepairReadOnlyPlan(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, cfg, backup, path, _ := missingRepairFixture(t)
 	catMust(t, r.Close())
 	db := filepath.Join(cfg.ConfigDir, catalogueName)
@@ -338,7 +337,7 @@ func syntheticExchange(stage, target *os.File) error {
 func TestDamagedRepairExchangeRestarts(t *testing.T) {
 	for _, step := range []string{"", "after-repair-approval", "before-repair-exchange", "after-repair-exchange", "before-repair-directory-sync", "after-repair-final-directory-sync", "after-repair-directory-sync", "after-repair-exchanged-commit", "before-repair-history", "after-repair-history", "before-repair-stage-unlink", "after-repair-stage-unlink", "after-repair-stage-sync"} {
 		t.Run(step, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, cfg, backup, path, data := missingRepairFixture(t)
 			old := []byte("damaged original")
 			if step == "after-repair-exchange" {

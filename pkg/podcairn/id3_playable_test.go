@@ -22,7 +22,7 @@ func mediaTool(t *testing.T, name string, args ...string) []byte {
 		}
 		t.Skipf("independent %s not installed", name)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
 	var stderr bytes.Buffer
@@ -45,7 +45,7 @@ func TestPlayableMP3Native(t *testing.T) {
 		{"plain.mp3", false, false}, {"chapters-v3.mp3", true, true}, {"chapters-v4.mp3", true, true}, {"extended-v3.mp3", false, false}, {"footer-v4.mp3", false, false}, {"picture-v2.mp3", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			nativeIngestFixture(t, r, media, 1)
 			path := filepath.Join("testdata/media", tc.name)

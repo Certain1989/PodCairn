@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -97,7 +96,7 @@ func TestInlineManagementResponses(t *testing.T) {
 }
 
 func TestDirectDeletionConfirmation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media, id, _ := deletionFixture(t)
 	catMust(t, editCatalogueMeta(ctx, r, id, func(m *PodcastMeta) bool { return setRetirement(m, false) }))
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
@@ -209,7 +208,7 @@ func TestDirectDeletionConfirmation(t *testing.T) {
 }
 
 func TestDeletionEligibilityExplanation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _, id, _ := deletionFixture(t)
 	check := func(held bool, want string) {
 		t.Helper()
@@ -235,7 +234,7 @@ func TestDeletionEligibilityExplanation(t *testing.T) {
 // not be reported as retryable or complete. A remaining row without a journal
 // is also unknown, not successful finalization.
 func TestDeletionJobTerminalStatus(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media, id, gen := deletionFixture(t)
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)

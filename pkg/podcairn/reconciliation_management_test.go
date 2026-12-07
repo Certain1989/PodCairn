@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -17,7 +16,7 @@ import (
 )
 
 func TestPublisherReconciliationManagement(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	const old = `<rss><channel><title>Archive</title><item><guid>original</guid><title>Recording</title><pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3" length="1000" type="audio/mpeg"/></item></channel></rss>`
 	app, id := nativeManagementApp(t, old)
 	g := testGate(t, app)
@@ -99,7 +98,7 @@ func TestPublisherReconciliationManagement(t *testing.T) {
 }
 
 func TestPublisherReconciliationHeadless(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	old := `<rss><channel><title>Archive</title><item><guid>original</guid><title>Recording</title><pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3" length="1000" type="audio/mpeg"/></item></channel></rss>`
 	current := old
@@ -172,7 +171,7 @@ func TestPublisherReconciliationHeadless(t *testing.T) {
 // A prospective redirect is private evidence even if the source change is
 // refused or canceled. It must not change accepted publisher authority.
 func TestReconciliationRedirectPrivacy(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	const source = "https://publisher.example/current"
 	const target = "https://publisher.example/prospective"
 	const refused = "/refused?token=sample-prospective-refused"
@@ -264,7 +263,7 @@ func TestReconciliationRedirectPrivacy(t *testing.T) {
 // The full authentication middleware must admit only the read-only paging
 // vocabulary. A second page never contacts the publisher or changes authority.
 func TestReconciliationPagingAndQueryScope(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	var old strings.Builder
 	old.WriteString(`<rss><channel><title>Archive</title>`)
 	for i := 0; i < 55; i++ {

@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -60,7 +59,7 @@ func TestFeedSingletonRoleConflicts(t *testing.T) {
 }
 
 func TestFeedSingletonRoleArchiveProjection(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)

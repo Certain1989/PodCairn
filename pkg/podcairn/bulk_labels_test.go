@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -22,16 +21,16 @@ import (
 func testAdminLabels(t *testing.T, c *catalogue, podcast string) []adminLabel {
 	t.Helper()
 	var labels []adminLabel
-	catMust(t, c.read(context.Background(), func(q *sql.Conn) error {
+	catMust(t, c.read(t.Context(), func(q *sql.Conn) error {
 		var e error
-		labels, e = labelsQuery(context.Background(), q, podcast)
+		labels, e = labelsQuery(t.Context(), q, podcast)
 		return e
 	}))
 	return labels
 }
 func labelFixtureArchives(t *testing.T, c *catalogue, first, last int) {
 	t.Helper()
-	catMust(t, c.write(context.Background(), func(tx *sql.Tx) error {
+	catMust(t, c.write(t.Context(), func(tx *sql.Tx) error {
 		for i := first; i <= last; i++ {
 			id, folder := fmt.Sprintf("%032x", i), fmt.Sprintf("synthetic-archive-%03d", i)
 			if _, e := tx.Exec(`INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title) VALUES(?,?,?,?,?)`, id, folder, folder, "https://example.invalid/"+folder, folder); e != nil {
@@ -46,7 +45,7 @@ func labelFixtureArchives(t *testing.T, c *catalogue, first, last int) {
 }
 func testBulkTarget(t *testing.T, c *catalogue, id string) bulkTarget {
 	t.Helper()
-	m, e := loadCatalogueMeta(context.Background(), c, id)
+	m, e := loadCatalogueMeta(t.Context(), c, id)
 	catMust(t, e)
 	return bulkTarget{id, m.Generation, m.SourceGeneration}
 }
@@ -58,7 +57,7 @@ func testDocument(t *testing.T, h http.Handler, s testSession, path string) *htt
 }
 
 func TestAdminLabelsManagementAndFilters(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
 	labelFixtureArchives(t, c, 3, 3)
@@ -170,7 +169,7 @@ func TestAdminLabelsManagementAndFilters(t *testing.T) {
 }
 
 func TestAdminLabelsBackupAndBounds(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -251,7 +250,7 @@ func TestAdminLabelsBackupAndBounds(t *testing.T) {
 }
 
 func TestBulkManagementSelectionAndOutcomes(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
 	labelFixtureArchives(t, c, 3, 68)
@@ -451,7 +450,7 @@ func TestBulkSessionBoundsAndConcurrentConfirmation(t *testing.T) {
 }
 
 func TestAdminLabelsDeletionCascade(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _, id, gen := deletionFixture(t)
 	c := r.catalogue
 	catMust(t, mutateAdminLabel(ctx, c, "create", "", "Private test grouping"))
@@ -481,7 +480,7 @@ func TestAdminLabelsDeletionCascade(t *testing.T) {
 }
 
 func TestAdminLabelsOPMLUnchangedAndObserver(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -547,7 +546,7 @@ func TestAdminLabelsOPMLUnchangedAndObserver(t *testing.T) {
 }
 
 func TestBulkLabelSelectionScale(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
 	labelFixtureArchives(t, c, 3, 204)

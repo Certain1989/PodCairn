@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"image"
@@ -16,7 +15,7 @@ import (
 )
 
 func TestSimpleChaptersNative(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -128,7 +127,7 @@ func TestSimpleChapterTime(t *testing.T) {
 }
 
 func TestBothPublisherChapterForms(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<psc:chapters xmlns:psc="http://podlove.org/simple-chapters" version="1.2"><psc:chapter start="00:00:00.500" title="Inline opening"/></psc:chapters><podcast:chapters url="https://example.invalid/chapters.json" type="application/json+chapters"/>`)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)

@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -18,7 +17,7 @@ import (
 func TestUnresolvedAcquisitionRequiresRestart(t *testing.T) {
 	for _, boundary := range []string{"transport", "before-archive-commit", "before-cleanup-commit"} {
 		t.Run(boundary, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			raw := nativeIngestFixture(t, r, media, 1)
 			old := filepath.Join(media, "Example", "retained.mp3")
@@ -111,7 +110,7 @@ func TestUnresolvedAcquisitionRequiresRestart(t *testing.T) {
 }
 
 func TestResolvedAcquisitionFailureDoesNotStopWriter(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, unqualified := range []bool{false, true} {
 		t.Run(fmt.Sprintf("unqualified=%t", unqualified), func(t *testing.T) {
 			r, _, media := syntheticArchive(t)
@@ -143,7 +142,7 @@ func TestResolvedAcquisitionFailureDoesNotStopWriter(t *testing.T) {
 }
 
 func TestRestoreAdmissionIncludesFinalJournal(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))

@@ -29,7 +29,7 @@ func TestCompactPartialWitnessRecovery(t *testing.T) {
 		{"different-locator", func(x *RSSItem) { x.PubDate = ""; x.Enclosure.URL = "https://example.invalid/other" }, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, _ := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			a := sampleItem("synthetic-compact", "Original title", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a")
@@ -58,7 +58,7 @@ func TestCompactPartialWitnessRecovery(t *testing.T) {
 }
 
 func TestApprovedRepairRecoversResolvedAlias(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, cfg, backup, path, data := missingRepairFixture(t)
 	p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
 	catMust(t, e)
@@ -99,7 +99,7 @@ func TestApprovedRepairRecoversResolvedAlias(t *testing.T) {
 }
 
 func TestRestartResolvedEmptyAcquisition(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, _, _, historical := currentStartupFixture(t)
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
@@ -131,7 +131,7 @@ func TestRestartResolvedEmptyAcquisition(t *testing.T) {
 }
 
 func TestCapacityNeutralIdentitySnapshot(t *testing.T) {
-	ctx := context.WithValue(context.Background(), compactIdentityLimitKey{}, maxCompactIdentities)
+	ctx := context.WithValue(t.Context(), compactIdentityLimitKey{}, maxCompactIdentities)
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	a := sampleItem("synthetic-resolves", "Original title", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a")
@@ -165,7 +165,7 @@ func TestCapacityNeutralIdentitySnapshot(t *testing.T) {
 }
 
 func TestRestoreNeverCreatedAcquisition(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -201,7 +201,7 @@ func TestRestoreNeverCreatedAcquisition(t *testing.T) {
 func TestRestartResolvedPreparedAcquisition(t *testing.T) {
 	for _, step := range []string{"before-link", "after-link", "after-archive-commit"} {
 		t.Run(step, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			id := seedAcquisition(t, r, media)
 			data := syntheticPrepared(t, r, id)
@@ -250,7 +250,7 @@ func TestRestartResolvedPreparedAcquisition(t *testing.T) {
 }
 
 func TestRestartResolvedApprovedRepair(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, cfg, backup, path, data := missingRepairFixture(t)
 	p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
 	catMust(t, e)
@@ -287,7 +287,7 @@ func TestRestartResolvedApprovedRepair(t *testing.T) {
 func TestRestartResolvedApprovedDeletion(t *testing.T) {
 	for _, alreadyHeld := range []bool{false, true} {
 		t.Run(fmt.Sprintf("held=%t", alreadyHeld), func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media, id, gen := deletionFixture(t)
 			catMust(t, beginDeletion(ctx, r, id, gen, 2))
 			p, e := loadDeletionPlan(ctx, r.catalogue, id)
@@ -332,7 +332,7 @@ func TestRestartResolvedApprovedDeletion(t *testing.T) {
 }
 
 func TestFullIdentityCapacityKnownWork(t *testing.T) {
-	ctx := context.WithValue(context.Background(), compactIdentityLimitKey{}, maxCompactIdentities)
+	ctx := context.WithValue(t.Context(), compactIdentityLimitKey{}, maxCompactIdentities)
 	r, config, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 4)
 	item := func(i int) RSSItem {
@@ -425,7 +425,7 @@ func TestFullIdentityCapacityKnownWork(t *testing.T) {
 }
 
 func TestManualRequalificationSharesRetryState(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	nativeIngestFixture(t, r, media, 1)
 	catMust(t, os.Remove(filepath.Join(media, "Example", "retained.mp3")))
@@ -463,7 +463,7 @@ func TestManualRequalificationSharesRetryState(t *testing.T) {
 }
 
 func TestUpstreamRepairPreviewSharesRetryState(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, cfg, episode, path, raw, final, item := upstreamRepairFixture(t)
 	calls := 0
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {

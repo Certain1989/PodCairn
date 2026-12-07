@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,7 +24,7 @@ func testRestoreMediaDir(t *testing.T, path, profile string) string {
 	return path
 }
 func TestLogicalCatalogueRoundtrip(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { return m.addRule("synthetic-rule") }))
@@ -51,7 +50,7 @@ func TestLogicalCatalogueRoundtrip(t *testing.T) {
 	}
 }
 func TestBackupRestoreArchive(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -80,7 +79,7 @@ func TestBackupRestoreArchive(t *testing.T) {
 }
 
 func TestRestoreRejectsUnsupportedBackupBeforeWriting(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	base := t.TempDir()
 	backup := privateTestDir(t, filepath.Join(base, "backup"))
 	cfg := Config{ConfigDir: privateTestDir(t, filepath.Join(base, "config")), MediaDir: privateTestDir(t, filepath.Join(base, "media"))}

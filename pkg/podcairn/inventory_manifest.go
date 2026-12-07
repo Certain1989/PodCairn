@@ -31,7 +31,7 @@ func (r manifestDecoder) field(v any) error {
 	if e := r.d.Decode(&raw); e != nil || len(raw) > maxInventoryRecord {
 		return errCatalogue
 	}
-	if len(raw) > 0 && raw[0] == '{' && preflightLegacyJSON(raw, false) != nil {
+	if len(raw) > 0 && raw[0] == '{' && preflightLegacyJSON(raw) != nil {
 		return errCatalogue
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))

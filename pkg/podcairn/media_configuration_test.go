@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/binary"
 	"errors"
@@ -136,7 +135,7 @@ func TestCorruptCodecConfigurationNative(t *testing.T) {
 		{"chapter-duration", "chapters.m4b", "audio/mp4", mutateChapterTimeline},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			good, e := os.ReadFile("testdata/media/" + tc.file)
 			catMust(t, e)
 			bad := tc.mutate(t, good)
@@ -227,7 +226,7 @@ func FuzzVorbisSetup(f *testing.F) {
 		if len(b) > maxTagBytes {
 			return
 		}
-		s, ok := parseVorbisSetup(context.Background(), b, 1, 256, 2048)
+		s, ok := parseVorbisSetup(t.Context(), b, 1, 256, 2048)
 		if ok && (s == nil || len(s.long) == 0 || len(s.long) > 64) {
 			t.Fatal("invalid mode table")
 		}
@@ -254,13 +253,13 @@ func TestMediaEncoderProfiles(t *testing.T) {
 			catMust(t, e)
 			meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true}
 			if tc.ext == "ogg" {
-				family, e := inspectOgg(context.Background(), f, st.Size(), &meta)
+				family, e := inspectOgg(t.Context(), f, st.Size(), &meta)
 				catMust(t, e)
 				if family != mediaVorbis {
 					t.Fatal(family)
 				}
 			} else {
-				_, e = inspectMP4(context.Background(), f, st.Size(), &meta)
+				_, e = inspectMP4(t.Context(), f, st.Size(), &meta)
 				catMust(t, e)
 			}
 			if len(decodedPCM(t, path)) == 0 {

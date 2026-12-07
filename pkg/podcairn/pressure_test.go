@@ -28,7 +28,7 @@ import (
 // catalogue evidence and page rendering while a checked feed request is live.
 func TestCombinedNativePressure(t *testing.T) {
 	r, _, media := syntheticArchive(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var feed strings.Builder
 	feed.WriteString(`<rss><channel><title>Synthetic archive</title><image><url>https://example.com/art.png</url></image>`)
@@ -219,14 +219,14 @@ func importRequest(t *testing.T, session testSession, locators ...string) *http.
 func TestConcurrentAddImportPauseDuringPoll(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
 	initial := []byte(`<rss><channel><title>Archive</title><item><guid>first</guid><title>Recording</title><enclosure url="https://example.com/media" type="audio/mpeg"/></item></channel></rss>`)
-	id, err := createCatalogueSubscription(context.Background(), r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+	id, err := createCatalogueSubscription(t.Context(), r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, initial, "application/rss+xml"), nil
 	}), "https://example.com/feed")
 	catMust(t, err)
-	before, err := loadCatalogueMeta(context.Background(), r.catalogue, id)
+	before, err := loadCatalogueMeta(t.Context(), r.catalogue, id)
 	catMust(t, err)
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	entered, cancelled := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -317,7 +317,7 @@ func TestConcurrentAddImportPauseDuringPoll(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("scheduler did not join")
 	}
-	ctx = context.Background()
+	ctx = t.Context()
 	ids, err := catalogueIDs(ctx, r.catalogue)
 	catMust(t, err)
 	if len(ids) != 3 {
@@ -353,12 +353,12 @@ func TestConcurrentAddImportPauseDuringPoll(t *testing.T) {
 // context and joins this scheduler; the fixture does not run its listener.
 func TestSchedulerSIGTERMDuringMedia(t *testing.T) {
 	if root := os.Getenv("PODCAIRN_TEST_SIGNAL_ROOT"); root != "" {
-		r, err := acquireArchiveRoots(context.Background(), filepath.Join(root, "config"), filepath.Join(root, "media"), false)
+		r, err := acquireArchiveRoots(t.Context(), filepath.Join(root, "config"), filepath.Join(root, "media"), false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer r.Close()
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -388,11 +388,11 @@ func TestSchedulerSIGTERMDuringMedia(t *testing.T) {
 	}
 	r, config, media := syntheticArchive(t)
 	root := filepath.Dir(config)
-	id, err := createCatalogueSubscription(context.Background(), r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+	id, err := createCatalogueSubscription(t.Context(), r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, []byte(`<rss><channel><title>Archive</title></channel></rss>`), "application/rss+xml"), nil
 	}), "https://example.com/feed")
 	catMust(t, err)
-	folder, err := catalogueFolder(context.Background(), r.catalogue, id)
+	folder, err := catalogueFolder(t.Context(), r.catalogue, id)
 	catMust(t, err)
 	catMust(t, r.Close())
 	exe, err := os.Executable()
@@ -438,14 +438,14 @@ func TestSchedulerSIGTERMDuringMedia(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("scheduler failed to join after SIGTERM")
 	}
-	r, err = acquireArchiveRoots(context.Background(), config, media, false)
+	r, err = acquireArchiveRoots(t.Context(), config, media, false)
 	catMust(t, err)
 	defer r.Close()
 	// Shutdown must release both root locks. No interrupted file may have
 	// become an archived episode; normal restart reconciliation is safe.
-	catMust(t, recoverAcquisitions(context.Background(), r))
+	catMust(t, recoverAcquisitions(t.Context(), r))
 	catalogueCount(t, r.catalogue, "episodes", 1)
-	n, err := nativeTestArchived(context.Background(), r)
+	n, err := nativeTestArchived(t.Context(), r)
 	catMust(t, err)
 	if n != 0 {
 		t.Fatal("interrupted media was claimed")

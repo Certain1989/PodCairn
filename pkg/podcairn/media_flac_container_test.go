@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/binary"
 	"errors"
@@ -115,7 +114,7 @@ func TestFLACContainerLayoutPublication(t *testing.T) {
 
 func checkFLACLayoutPublication(t *testing.T, name, mime string, raw []byte, protected bool) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.createMediaDirectory("Example"))
@@ -195,7 +194,7 @@ func TestFLACLogicalStreamLayoutEvidence(t *testing.T) {
 			catMust(t, e)
 			defer f.Close()
 			meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true}
-			_, e = inspectOgg(context.Background(), f, int64(len(raw)), &meta)
+			_, e = inspectOgg(t.Context(), f, int64(len(raw)), &meta)
 			if !errors.Is(e, tc.want) {
 				t.Fatalf("stream qualification: %v want %v", e, tc.want)
 			}
@@ -204,7 +203,7 @@ func TestFLACLogicalStreamLayoutEvidence(t *testing.T) {
 	// A non-FLAC comment must not become qualified just because an earlier
 	// FLAC block used this same valid layout.
 	meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true}
-	p := passthroughMetadata{ctx: context.Background(), meta: &meta}
+	p := passthroughMetadata{ctx: t.Context(), meta: &meta}
 	catMust(t, p.comment("WAVEFORMATEXTENSIBLE_CHANNEL_MASK", "0x3f", 6))
 	if !errors.Is(p.comment("WAVEFORMATEXTENSIBLE_CHANNEL_MASK", "0x3f", 0), errMediaMetadata) {
 		t.Fatal("non-FLAC technical mask admitted")

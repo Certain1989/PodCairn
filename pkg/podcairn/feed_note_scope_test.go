@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"net/http"
 	"os"
@@ -32,7 +31,7 @@ func TestFeedRelativeNoteScopeConsensus(t *testing.T) {
 }
 
 func TestFeedRelativeNoteScopeArchive(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, mediaRoot := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)

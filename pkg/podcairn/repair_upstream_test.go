@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -18,7 +17,7 @@ import (
 // it. The only network observations are synthetic, scoped fixture responses.
 func upstreamRepairFixture(t *testing.T) (*archiveRoots, Config, string, string, []byte, []byte, RSSItem) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -53,7 +52,7 @@ func repairFixtureClient(t *testing.T, locator string, raw []byte) HTTPClient {
 	})
 }
 func TestUpstreamExactRepair(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, episode, path, raw, final, item := upstreamRepairFixture(t)
 	var before, after bytes.Buffer
 	catMust(t, exportLogical(ctx, r.catalogue, &before))
@@ -91,7 +90,7 @@ func TestUpstreamReplacementRecovery(t *testing.T) {
 	for _, damaged := range []bool{false, true} {
 		for _, step := range []string{"", "after-repair-approval", "after-repair-history", "after-repair-stage-unlink"} {
 			t.Run(fmt.Sprintf("damaged=%t/%s", damaged, step), func(t *testing.T) {
-				ctx := context.Background()
+				ctx := t.Context()
 				r, cfg, episode, path, raw, original, item := upstreamRepairFixture(t)
 				mode := "missing-exact"
 				qualify := exchangeQualification(qualifiedRepairExchange)
@@ -169,7 +168,7 @@ func TestUpstreamReplacementRecovery(t *testing.T) {
 func TestUpstreamRepairRejectsStaleAndUnavailable(t *testing.T) {
 	for _, scenario := range []string{"absent", "conflict", "404", "changed-generation", "foreign-raw"} {
 		t.Run(scenario, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, cfg, episode, path, raw, _, item := upstreamRepairFixture(t)
 			switch scenario {
 			case "absent":
@@ -227,7 +226,7 @@ func TestUpstreamRepairRejectsStaleAndUnavailable(t *testing.T) {
 func TestUpstreamPreviewInterruption(t *testing.T) {
 	for _, step := range []string{"after-preview-intent", "after-raw-create", "after-raw-record-commit", "after-raw-stream", "before-tag-readback", "after-repair-raw-removal-decision", "before-raw-unlink", "after-raw-unlink", "after-raw-dir-sync", "before-raw-clear-commit", "after-raw-clear-commit", "after-preview-ready"} {
 		t.Run(step, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, cfg, episode, path, raw, _, item := upstreamRepairFixture(t)
 			fault := errors.New("synthetic interruption")
 			_, e := previewRepair(ctx, r, testPodcastID, episode, "", "missing-exact", "upstream", localRepairAuthority(), repairFixtureClient(t, item.Enclosure.URL, raw), qualifiedRepairExchange, func(s string) error {
@@ -267,7 +266,7 @@ func TestUpstreamPreviewInterruption(t *testing.T) {
 func TestCopiedReplacementRetainsDamagedOriginal(t *testing.T) {
 	for _, logical := range []bool{false, true} {
 		t.Run(fmt.Sprintf("logical=%t", logical), func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, cfg, episode, path, raw, _, item := upstreamRepairFixture(t)
 			old := []byte("synthetic damaged original")
 			catMust(t, os.WriteFile(path, old, 0640))

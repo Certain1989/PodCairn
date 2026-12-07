@@ -18,7 +18,7 @@ func browserDocumentApp(t *testing.T) *App {
 	t.Helper()
 	roots, _, _ := syntheticArchive(t)
 	seedCatalogue(t, roots.catalogue)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
@@ -30,11 +30,15 @@ func TestManagementBrowserDocuments(t *testing.T) {
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	// Ordinary assets, health requests and HEAD must never replace a form's session.
-	for _, item := range []struct{ method, path string }{{"GET", "/static/favicon.svg"}, {"GET", "/static/style.css"}, {"GET", "/static/oat.min.css"}, {"GET", "/static/oat.min.js"}, {"GET", "/healthz"}, {"GET", "/podcasts/" + publicID(testPodcastID) + "/cover.jpg"}, {"HEAD", "/add"}} {
+	for _, item := range []struct{ method, path string }{{"GET", "/static/favicon.svg"}, {"GET", "/static/style.css"}, {"GET", "/static/oat.min.css"}, {"GET", "/static/management.js"}, {"GET", "/healthz"}, {"GET", "/podcasts/" + publicID(testPodcastID) + "/cover.jpg"}, {"HEAD", "/add"}} {
 		w := request(h, protectedRequest(item.method, item.path, nil))
 		if w.Code != 200 || len(w.Result().Cookies()) != 0 {
 			t.Fatalf("non-document %s %s status=%d cookies=%d", item.method, item.path, w.Code, len(w.Result().Cookies()))
 		}
+	}
+	removed := request(h, protectedRequest("GET", "/static/oat.min.js", nil))
+	if removed.Code != http.StatusNotFound || len(removed.Result().Cookies()) != 0 {
+		t.Fatal("removed script served or session issued")
 	}
 	icon := request(h, protectedRequest("GET", "/static/favicon.svg", nil))
 	if icon.Code != 200 || icon.Header().Get("Content-Type") != "image/svg+xml" || icon.Header().Get("Referrer-Policy") != "no-referrer" || !strings.Contains(icon.Body.String(), `<svg xmlns="http://www.w3.org/2000/svg"`) {
@@ -52,7 +56,7 @@ func TestManagementBrowserDocuments(t *testing.T) {
 	}
 	add := request(h, get("/add"))
 	for _, w := range []string{home.Body.String(), add.Body.String()} {
-		if !strings.Contains(w, `href="/static/favicon.svg"`) || !strings.Contains(w, "<style>") || !strings.Contains(w, ".add-panels") || !strings.Contains(w, ".archive-grid") || strings.Contains(w, `rel="stylesheet"`) {
+		if !strings.Contains(w, `href="/static/favicon.svg"`) || !strings.Contains(w, "<style>") || !strings.Contains(w, ".add-panels") || !strings.Contains(w, ".archive-grid") || strings.Contains(w, `rel="stylesheet"`) || strings.Contains(w, `/static/oat.min.js`) || !strings.Contains(w, `<script src="/static/management.js" defer></script>`) {
 			t.Fatal("document lacks shared embedded styles")
 		}
 	}

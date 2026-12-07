@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -11,7 +10,7 @@ import (
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
 	const want = "8df006918dd0f0da82da3522964b49be9ab12eef0e562acf68775a4ebe9be659"
-	ctx := context.Background()
+	ctx := t.Context()
 	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
 	catMust(t, err)
 	if got != want {
@@ -45,7 +44,7 @@ func TestCatalogueSchemaRegistry(t *testing.T) {
 }
 
 func TestAcquisitionPolicySQLConstraints(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	// Exercise the actual SQL constraints, not only management validation.
@@ -80,7 +79,7 @@ func TestAcquisitionPolicySQLConstraints(t *testing.T) {
 }
 
 func TestScopedArchiveRelationships(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	labelFixtureArchives(t, r.catalogue, 3, 3)
@@ -227,7 +226,7 @@ func TestScopedArchiveRelationships(t *testing.T) {
 }
 
 func TestPublicationDateSQLConstraints(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -246,7 +245,7 @@ func TestPublicationDateSQLConstraints(t *testing.T) {
 }
 
 func TestOriginalOnlyMediaSQL(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	hash := catalogueDigest([]byte("synthetic original"))
@@ -275,7 +274,7 @@ func TestOriginalOnlyMediaSQL(t *testing.T) {
 // record is inserted. Keep the reverse foreign-key lookup indexed, including
 // when a complete logical restore inserts many assets before their files.
 func TestCompanionFileReferenceIndex(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		rows, e := q.QueryContext(ctx, `EXPLAIN QUERY PLAN SELECT rowid FROM companion_assets WHERE file_asset_id=?`, strings.Repeat("a", 64))

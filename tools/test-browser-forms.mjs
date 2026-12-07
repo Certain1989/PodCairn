@@ -116,6 +116,10 @@ try {
   // URLs, headers, response bodies, form data or browser credentials.
   listeners.set('Network.responseReceived', event => {
     if (new URL(event.response.url).origin !== origin) return;
+    if (event.type === 'Script') {
+      assert.notEqual(new URL(event.response.url).pathname, '/static/oat.min.js', 'unused script requested');
+      assert(event.response.status < 400, 'local script failed to load');
+    }
     const kind = ['Document','Fetch','XHR','Script','Image','Other'].includes(event.type) ? event.type : 'Other';
     responseStatuses.push(`${kind}:${event.response.status}`);
     if (responseStatuses.length > 32) responseStatuses.shift();
@@ -127,6 +131,11 @@ try {
     await send('Fetch.continueWithAuth', {requestId: event.requestId, authChallengeResponse: allowed ? {response: 'ProvideCredentials', username: 'test', password: 'synthetic-password-long'} : {response: 'CancelAuth'}}, sid);
   });
   await page('Page.enable');
+  listeners.set('Runtime.exceptionThrown', event => {
+    const detail = event.exceptionDetails;
+    const sources = [detail.url, ...(detail.stackTrace?.callFrames || []).map(frame => frame.url)];
+    if (sources.includes(origin + '/static/management.js')) throw new Error('uncaught management script exception');
+  });
   await page('Runtime.enable');
   await page('Network.enable');
   await page('Fetch.enable', {handleAuthRequests: true});

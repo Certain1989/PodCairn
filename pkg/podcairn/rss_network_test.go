@@ -3,7 +3,6 @@ package podcairn
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/tls"
 	"database/sql"
 	"net"
@@ -35,7 +34,7 @@ func (l rssSmallBufferListener) Accept() (net.Conn, error) {
 }
 
 func TestRSSSlowTLSStreamDeadlineAndDisconnect(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	nativeIngestFixture(t, r, media, 1)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)

@@ -20,10 +20,10 @@ import (
 func testApp(t *testing.T) (*App, string) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, podcastsDir), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "podcasts"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	app := &App{DataDir: dir, Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
@@ -40,7 +40,7 @@ func nativeManagementApp(t *testing.T, feed string) (*App, string) {
 func nativeManagementAppWithPrivacy(t *testing.T, feed string, strict bool) (*App, string) {
 	t.Helper()
 	r, _, _ := syntheticArchive(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, []byte(feed), "application/rss+xml"), nil
@@ -54,19 +54,6 @@ func nativeManagementAppWithPrivacy(t *testing.T, feed string, strict bool) (*Ap
 
 const nativeManagementFeed = `<rss><channel><title>Archive synthetic-secret</title><item><guid>synthetic-guid</guid><title>Recording</title><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/></item></channel></rss>`
 
-func seedPodcast(t *testing.T, dir, slug string) {
-	t.Helper()
-	dir = PodcastDir(dir, slug)
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveMeta(dir, &PodcastMeta{FeedURL: "https://example.invalid/feed?token=synthetic-secret", Title: "Archive synthetic-secret", Author: "Author", AddedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveIndex(dir, &EpisodeIndex{Episodes: []EpisodeEntry{{GUID: "synthetic-guid", Title: "synthetic-guid", Filename: "first.mp3", FileSize: 1000}, {GUID: "ep2", Title: "Second"}}}); err != nil {
-		t.Fatal(err)
-	}
-}
 func testGate(t *testing.T, app *App) *authGate {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "hash")
@@ -179,7 +166,7 @@ func TestProtectedRouteInventory(t *testing.T) {
 }
 func TestProxyAndCSRF(t *testing.T) {
 	app, id := nativeManagementApp(t, nativeManagementFeed)
-	before, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	before, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
 	catMust(t, e)
 	g := testGate(t, app)
 	session := sessionFor(t, g)
@@ -209,7 +196,7 @@ func TestProxyAndCSRF(t *testing.T) {
 	if w := request(h, postRequest(p, session, pauseForm(before, nil))); w.Code != 303 {
 		t.Fatalf("pause: %d", w.Code)
 	}
-	m, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	m, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
 	catMust(t, e)
 	if !m.Paused || m.Generation != before.Generation+1 {
 		t.Fatal("pause not durable")
@@ -219,7 +206,7 @@ func TestProxyAndCSRF(t *testing.T) {
 	if w := request(h, postRequest(p, session, pauseForm(before, nil))); w.Code != 303 {
 		t.Fatalf("repeated pause: %d", w.Code)
 	}
-	paused, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	paused, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
 	catMust(t, e)
 	if !paused.Paused || paused.Generation != m.Generation {
 		t.Fatal("repeated pause changed state or generation")
@@ -233,7 +220,7 @@ func TestProxyAndCSRF(t *testing.T) {
 			t.Fatalf("resume: %d", w.Code)
 		}
 	}
-	resumed, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	resumed, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
 	catMust(t, e)
 	if resumed.Paused || resumed.Generation != m.Generation+1 {
 		t.Fatal("resume not idempotent")
@@ -257,7 +244,7 @@ func TestProxyAndCSRF(t *testing.T) {
 	}
 }
 func TestAcquisitionRuleIdentityAcrossStaleForms(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	g := testGate(t, app)
 	session := sessionFor(t, g)
@@ -296,7 +283,7 @@ func TestAcquisitionRuleIdentityAcrossStaleForms(t *testing.T) {
 }
 
 func TestQueuedManagementAndRotation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	id, e := createCatalogueSubscription(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, []byte(`<rss><channel><title>Synthetic</title></channel></rss>`), "application/rss+xml"), nil
@@ -383,7 +370,7 @@ func TestUnboundSchedulerCannotMutate(t *testing.T) {
 			t.Fatal("unbound job not refused")
 		}
 	}
-	entries, e := os.ReadDir(filepath.Join(dir, podcastsDir))
+	entries, e := os.ReadDir(filepath.Join(dir, "podcasts"))
 	catMust(t, e)
 	if len(entries) != 0 {
 		t.Fatal("unbound scheduler created archive")
@@ -392,12 +379,15 @@ func TestUnboundSchedulerCannotMutate(t *testing.T) {
 
 func TestUnboundHTTPManagementCannotMutate(t *testing.T) {
 	app, dir := testApp(t)
-	seedPodcast(t, dir, "test")
-	pd := PodcastDir(dir, "test")
-	before, e := os.ReadFile(filepath.Join(pd, metaFilename))
-	catMust(t, e)
-	index, e := os.ReadFile(filepath.Join(pd, indexFilename))
-	catMust(t, e)
+	// These are foreign historical-looking files, not a second archive
+	// implementation. Unbound management must not interpret or change them.
+	pd := filepath.Join(dir, "podcasts", "test")
+	catMust(t, os.Mkdir(pd, 0700))
+	const metaFilename, indexFilename = ".podcairn.meta.json", ".podcairn.index.json"
+	before := []byte(`{"title":"Foreign synthetic metadata"}`)
+	index := []byte(`{"episodes":[{"filename":"foreign.mp3"}]}`)
+	catMust(t, os.WriteFile(filepath.Join(pd, metaFilename), before, 0600))
+	catMust(t, os.WriteFile(filepath.Join(pd, indexFilename), index, 0600))
 	app.Client = fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		t.Fatal("unbound HTTP management contacted upstream")
 		return nil, nil
@@ -502,7 +492,7 @@ func pauseForm(m PodcastMeta, v url.Values) url.Values {
 }
 func currentPauseForm(t *testing.T, c *catalogue, id string, v url.Values) url.Values {
 	t.Helper()
-	m, e := loadCatalogueMeta(context.Background(), c, id)
+	m, e := loadCatalogueMeta(t.Context(), c, id)
 	catMust(t, e)
 	return pauseForm(m, v)
 }
@@ -514,7 +504,7 @@ func TestConsequentialSettingsRejectStaleForms(t *testing.T) {
 			g := testGate(t, app)
 			h := g.middleware(app.routes())
 			session := sessionFor(t, g)
-			ctx := context.Background()
+			ctx := t.Context()
 			base := "/podcasts/" + publicID(id)
 			meta := func() PodcastMeta { m, e := loadCatalogueMeta(ctx, app.Roots.catalogue, id); catMust(t, e); return m }
 			form := func(action string, values url.Values) url.Values {

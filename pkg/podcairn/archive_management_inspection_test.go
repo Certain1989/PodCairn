@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"fmt"
 	"net/url"
@@ -13,7 +12,7 @@ import (
 )
 
 func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	roots, _, episode, path, _, original, _ := upstreamRepairFixture(t)
 	app := &App{Roots: roots, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 	c := roots.catalogue
@@ -85,7 +84,7 @@ func TestProblemOverviewClearsRecordedFaults(t *testing.T) {
 }
 
 func TestEpisodeInspectionMaterialEvidenceAndPrivacy(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
 	safe := []byte("<p>Music and history</p><script>unsafe-script</script>")
@@ -141,7 +140,7 @@ func TestEpisodeInspectionMaterialEvidenceAndPrivacy(t *testing.T) {
 }
 
 func TestProblemDetailExactCompanionAndRecoveryObservations(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
 	otherPodcast := strings.Repeat("a", 32)

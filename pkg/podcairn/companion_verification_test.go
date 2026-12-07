@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"net/http"
 	"os"
@@ -11,7 +10,7 @@ import (
 )
 
 func TestCompanionVerificationAndRecovery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _ := companionPendingFixture(t, `<description>Original publisher note</description>`)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
@@ -106,7 +105,7 @@ func TestCompanionVerificationAndRecovery(t *testing.T) {
 }
 
 func TestScheduledCompanionVerificationWithoutAudio(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _ := companionPendingFixture(t, `<description>Original publisher note</description>`)
 	now := time.Now()
 	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now, verificationPassBytes, func() bool { return false }))
@@ -121,7 +120,7 @@ func TestScheduledCompanionVerificationWithoutAudio(t *testing.T) {
 }
 
 func TestCompanionVerificationAfterRestart(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	body := []byte("Original synthetic note")

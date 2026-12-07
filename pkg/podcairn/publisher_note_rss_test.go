@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"net/http"
 	"os"
@@ -10,7 +9,7 @@ import (
 )
 
 func TestRSSPublisherNoteRolesAndFormatting(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	rich := `<p>Publisher <strong>formatted</strong> notes and <a href="https://public.example/article">a reference</a>.</p><ul><li>First point</li><li>Second point</li></ul><script>hidden secret</script><span hidden>Hidden marker A<b>Hidden child</b></span><div style="display:none">Hidden marker B</div><x:span xmlns:x="urn:synthetic">Hidden marker C</x:span><img src="https://tracking.example/pixel"/><a href="https://public.example/account?token=secret">unsafe link</a>`
 	r, _ := companionPendingFixture(t, `<description>Same publisher text</description><itunes:summary xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">Same publisher text</itunes:summary><content:encoded xmlns:content="http://purl.org/rss/1.0/modules/content/"><![CDATA[`+rich+`]]></content:encoded>`)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")

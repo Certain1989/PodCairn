@@ -2,14 +2,15 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -24,7 +25,7 @@ func (f fixtureHTTP) Get(s string) (*http.Response, error) {
 	return f(r)
 }
 func TestCatalogueIngestQualifiedMP3(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -52,7 +53,7 @@ func TestCatalogueIngestQualifiedMP3(t *testing.T) {
 	catalogueCount(t, r.catalogue, "intents", 0)
 }
 func TestCatalogueAdvisoryLengthIsNotTransportLength(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -80,6 +81,55 @@ func TestCatalogueAdvisoryLengthIsNotTransportLength(t *testing.T) {
 	catalogueCount(t, r.catalogue, "intents", 0)
 }
 func TestCatalogueConditionalScopeTransport(t *testing.T) {
+	t.Run("checked-refresh", func(t *testing.T) {
+		ctx := t.Context()
+		r, _, _ := syntheticArchive(t)
+		const etag = `"synthetic-generation"`
+		var requests, conditional atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			requests.Add(1)
+			if req.Header.Get("If-None-Match") == etag {
+				conditional.Add(1)
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = io.WriteString(w, `<rss><channel><title>Recording archive</title><item><guid>recording-one</guid><title>First recording</title><enclosure url="https://example.com/audio.mp3" type="audio/mpeg"/></item></channel></rss>`)
+		}))
+		defer srv.Close()
+		client := fixtureCheckedClient(ctx, srv)
+		id, err := createCatalogueSubscription(ctx, r, client, "https://example.com/feed")
+		catMust(t, err)
+		catMust(t, refreshCatalogue(ctx, r, client, id, nil))
+		if requests.Load() != 2 || conditional.Load() != 1 {
+			t.Fatalf("expected initial 200 and conditional 304, requests=%d conditional=%d", requests.Load(), conditional.Load())
+		}
+		catalogueCount(t, r.catalogue, "episodes", 1)
+		catalogueCount(t, r.catalogue, "accepted_items", 1)
+	})
+	t.Run("redirected-304", func(t *testing.T) {
+		var redirected atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/feed" {
+				if req.Header.Get("If-None-Match") != `"accepted"` {
+					t.Error("initial scoped validator absent")
+				}
+				http.Redirect(w, req, "/other-feed", http.StatusFound)
+				return
+			}
+			redirected.Add(1)
+			if req.Header.Get("If-None-Match") != "" || req.Header.Get("If-Modified-Since") != "" {
+				t.Error("redirect leaked scoped validators")
+			}
+			w.WriteHeader(http.StatusNotModified)
+		}))
+		defer srv.Close()
+		f, _, _, e := fetchScopedCatalogueSnapshot(fixtureCheckedClient(t.Context(), srv), checkedFeedFixtureURL, FeedValidators{ETag: `"accepted"`})
+		if e == nil || f != nil || redirected.Load() != 1 {
+			t.Fatal("redirected unsolicited 304 accepted or not exercised")
+		}
+	})
 	sent := FeedValidators{ETag: "synthetic"}
 	loc := "https://example.invalid/feed"
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -105,7 +155,7 @@ func TestCatalogueConditionalScopeTransport(t *testing.T) {
 // Same day and normalized title are not an identity. All path reservations
 // remain independent of the episode ID and include unrelated occupants.
 func TestCatalogueReadableFilenameCollisions(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	folder := filepath.Join(media, "Example")
@@ -172,7 +222,7 @@ func TestCatalogueReadableFilenameCollisions(t *testing.T) {
 }
 
 func TestCatalogueReadableFilenameManyUndatedCollisions(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	folder := filepath.Join(media, "Example")
@@ -206,7 +256,7 @@ func TestCatalogueReadableFilenameManyUndatedCollisions(t *testing.T) {
 }
 
 func TestCataloguePreviouslyReservedFilenameRetained(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 1)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)

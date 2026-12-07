@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -39,7 +38,7 @@ func TestAdvisoryEnclosureLength(t *testing.T) {
 }
 
 func TestMalformedAdvisoryLengthDoesNotStarveFeed(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
@@ -118,7 +117,7 @@ func TestMalformedAdvisoryLengthDoesNotStarveFeed(t *testing.T) {
 }
 
 func TestMalformedAdvisoryUnknownTransport(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
 	for _, tc := range []struct {

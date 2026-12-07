@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -14,7 +13,7 @@ import (
 )
 
 func TestBlankGUIDFreshAndRestart(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	const date = "Mon, 05 Jan 2026 10:00:00 GMT"
 	const blank = "  \t "
@@ -71,7 +70,7 @@ func TestBlankGUIDFreshAndRestart(t *testing.T) {
 }
 
 func TestBlankGUIDExistingIdentityAndAmbiguity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	const blank = " \t "
@@ -118,7 +117,7 @@ func TestBlankGUIDExistingIdentityAndAmbiguity(t *testing.T) {
 }
 
 func TestBlankGUIDConflictingScopeAndLiteral(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	item := sampleItem(" \t", "Recording", "Mon, 05 Jan 2026 10:00:00 GMT", "https://media.example/recording.mp3")
 	other := item
 	other.GUID = " actual opaque GUID "
@@ -134,7 +133,7 @@ func TestBlankGUIDConflictingScopeAndLiteral(t *testing.T) {
 }
 
 func TestBlankGUIDCapacityRequalificationAndRepair(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)

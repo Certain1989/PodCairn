@@ -17,7 +17,7 @@ import (
 )
 
 func TestCompanionOverflowWitnessHistory(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	const base = "https://example.invalid/feed"
@@ -79,7 +79,7 @@ func TestNativeOPMLAdmittedAssembly(t *testing.T) {
 	if len(doc.Body.Outlines) != 1 || doc.Body.Outlines[0].XMLURL != "https://example.invalid/feed" {
 		t.Fatal("complete export lost source")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	out := httptest.NewRecorder()
 	app.expensiveExport(app.handleOPMLExport)(out, httptest.NewRequest("POST", "/opml/export", nil).WithContext(ctx))
@@ -89,7 +89,7 @@ func TestNativeOPMLAdmittedAssembly(t *testing.T) {
 }
 
 func TestPublisherChapterLocationProjection(t *testing.T) {
-	p := &passthroughMetadata{ctx: context.Background(), meta: &PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: []string{"syntheticprivatevalue"}}}
+	p := &passthroughMetadata{ctx: t.Context(), meta: &PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: []string{"syntheticprivatevalue"}}}
 	raw := []byte(`{"version":"1.2.0","podcastName":"Example","waypoints":true,"chapters":[{"startTime":0,"title":"Introduction","location":{"name":"Example City","geo":"geo:52.1,9.2;u=100","osm":"R123","extra":"https://tracking.example/a"}},{"startTime":1,"location":{"name":"syntheticprivatevalue","geo":"geo:52,9"}},{"startTime":2,"location":{"name":"Invalid","geo":"geo:91,9"}}]}`)
 	doc, e := parsePodcastChapters(raw)
 	catMust(t, e)
@@ -120,7 +120,7 @@ func TestPublisherChapterLocationProjection(t *testing.T) {
 }
 
 func TestRSSCaptionDeclarationFidelity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	const caption = `<podcast:transcript url="https://example.invalid/captions.vtt" type="text/vtt" language="en" rel="captions"/>`
 	const ordinary = `<podcast:transcript url="https://example.invalid/captions.vtt" type="text/vtt" language="en"/>`
 	r, media := companionPendingFixture(t, caption)
@@ -221,7 +221,7 @@ func TestRSSCaptionDeclarationFidelity(t *testing.T) {
 }
 
 func TestNativeOPMLImmutableSnapshot(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	snapshot, e := captureCatalogueOPML(ctx, r.catalogue, "")

@@ -10,7 +10,7 @@ import (
 )
 
 func TestNotificationRetainedIntegrityPositiveRecovery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	id := seedAcquisition(t, r, media)
 	data := syntheticPrepared(t, r, id)
@@ -49,11 +49,13 @@ func TestNotificationRetainedIntegrityPositiveRecovery(t *testing.T) {
 }
 
 func TestNotificationScheduledSnapshotEvidence(t *testing.T) {
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	now := time.Now().UTC()
 	s := newSnapshotScheduler(ctx, r, filepath.Join(t.TempDir(), "missing"), false)
+	defer func() { cancel(); s.wg.Wait() }()
 	check := func(want notificationObservation) {
 		t.Helper()
 		var got notificationObservation

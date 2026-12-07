@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"testing"
 )
@@ -10,7 +9,7 @@ import (
 const maxCompactIdentities = 200000
 
 func TestCompactIdentityBeyondHistoricalLimit(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	first := sampleItem("synthetic-identity-scale", "Original title", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/first")

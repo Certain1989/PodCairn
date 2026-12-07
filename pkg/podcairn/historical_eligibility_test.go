@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/xml"
 	"errors"
@@ -14,7 +13,7 @@ import (
 )
 
 func TestHistoricalEpisodePublisherConflictAndLocalDamage(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 1)
 	job, err := nextCatalogueJob(ctx, r.catalogue, testPodcastID)

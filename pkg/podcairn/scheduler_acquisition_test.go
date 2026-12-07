@@ -23,7 +23,7 @@ func TestSchedulerBlockedAcquisitionDoesNotBlockOtherArchives(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			r, config, media := syntheticArchive(t)
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			raw, e := os.ReadFile("testdata/episode.mp3")
 			catMust(t, e)
@@ -152,18 +152,18 @@ func TestSchedulerBlockedAcquisitionDoesNotBlockOtherArchives(t *testing.T) {
 			}
 			join()
 			if interrupted {
-				n, e := nativeTestArchived(context.Background(), r)
+				n, e := nativeTestArchived(t.Context(), r)
 				catMust(t, e)
 				if n != 0 {
 					t.Fatal("cancelled response published")
 				}
 				catMust(t, r.Close())
-				reopened, e := acquireArchiveRoots(context.Background(), config, media, false)
+				reopened, e := acquireArchiveRoots(t.Context(), config, media, false)
 				catMust(t, e)
 				defer reopened.Close()
-				catMust(t, recoverAcquisitions(context.Background(), reopened))
+				catMust(t, recoverAcquisitions(t.Context(), reopened))
 				block.Store(false)
-				restart := context.Background()
+				restart := t.Context()
 				client.ctx = restart
 				resumed := newScheduler(restart, &App{Roots: reopened, DataDir: media, Client: client, Heartbeat: NewPollHeartbeat()})
 				resumed.pollArchive()
@@ -174,9 +174,9 @@ func TestSchedulerBlockedAcquisitionDoesNotBlockOtherArchives(t *testing.T) {
 				}
 				r = reopened
 			}
-			m, e := loadCatalogueMeta(context.Background(), r.catalogue, a)
+			m, e := loadCatalogueMeta(t.Context(), r.catalogue, a)
 			catMust(t, e)
-			changed, e := setCataloguePauseExpected(context.Background(), r, a, true, &bulkTarget{a, m.Generation, m.SourceGeneration}, true)
+			changed, e := setCataloguePauseExpected(t.Context(), r, a, true, &bulkTarget{a, m.Generation, m.SourceGeneration}, true)
 			catMust(t, e)
 			if !changed {
 				t.Fatal("pause retry not committed")

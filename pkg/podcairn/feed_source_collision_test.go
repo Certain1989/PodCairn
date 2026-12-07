@@ -1,14 +1,13 @@
 package podcairn
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"testing"
 )
 
 func TestCatalogueRotationRejectsExactDuplicate(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, []byte(`<rss><channel><title>Example</title><item><guid>recording</guid><title>Recording</title><enclosure url="https://media.example/recording.mp3"/></item></channel></rss>`), "application/rss+xml"), nil

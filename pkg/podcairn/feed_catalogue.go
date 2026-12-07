@@ -931,7 +931,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 
 // Reject a 304 without a durable accepted snapshot of the same effective
 // scope. Existing validators are preserved; gain only missing ones. The
-// unconditional runtime path cannot reach this method on an unsolicited 304.
+// checked runtime path cannot reach this method on an unsolicited 304.
 func acceptCatalogueNotModified(ctx context.Context, c *catalogue, podcast string, scope feedScope, sent FeedValidators) error {
 	var p feedControl
 	var limited bool

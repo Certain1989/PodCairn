@@ -12,7 +12,7 @@ import (
 )
 
 func TestCatalogueLabelProjectionMatchesFull(t *testing.T) {
-	ctx, closeScope := withMetadataScope(context.Background())
+	ctx, closeScope := withMetadataScope(t.Context())
 	defer closeScope()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
@@ -66,7 +66,7 @@ func TestCatalogueLabelProjectionMatchesFull(t *testing.T) {
 // A short request budget yields after a complete archive. The continuation
 // must start at the following archive, not at the last prefetched key.
 func TestCatalogueOverviewResumesAtLastComplete(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	var ids []string
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {

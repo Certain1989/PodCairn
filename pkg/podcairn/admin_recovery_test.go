@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,7 +12,7 @@ import (
 )
 
 func TestStoppedAdministratorRecoveryPreservesArchive(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := emptyStartupConfig(t)
 	cfg.ManagementMode = "basic"
 	cfg.AuthUser = "test"

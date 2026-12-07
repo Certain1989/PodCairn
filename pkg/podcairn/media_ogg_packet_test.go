@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -61,7 +60,7 @@ func TestOpusCRCValidInvalidGranule(t *testing.T) {
 	catMust(t, e)
 	defer file.Close()
 	meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true}
-	if _, e := inspectOgg(context.Background(), file, int64(len(b)), &meta); e == nil {
+	if _, e := inspectOgg(t.Context(), file, int64(len(b)), &meta); e == nil {
 		t.Fatal("impossible granule admitted")
 	}
 }
@@ -92,7 +91,7 @@ func TestMP4ChapterOutOfDuration(t *testing.T) {
 	catMust(t, e)
 	defer f.Close()
 	meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true}
-	if _, e := inspectMP4(context.Background(), f, int64(len(b)), &meta); e == nil {
+	if _, e := inspectMP4(t.Context(), f, int64(len(b)), &meta); e == nil {
 		t.Fatal("impossible chapter admitted")
 	}
 }

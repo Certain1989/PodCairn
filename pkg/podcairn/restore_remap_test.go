@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -33,7 +32,7 @@ func remapFixture(t *testing.T, r *archiveRoots, cfg Config) readerFixture {
 
 func remapFixtureMedia(t *testing.T, r *archiveRoots, cfg Config, raw, protected []byte) readerFixture {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	art, projected := syntheticArtwork(t)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -81,7 +80,7 @@ func remapFixtureMedia(t *testing.T, r *archiveRoots, cfg Config, raw, protected
 
 func checkRemappedFixture(t *testing.T, cfg Config, f readerFixture, id string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
 	defer r.Close()
@@ -120,7 +119,7 @@ func checkRemappedFixture(t *testing.T, cfg Config, f readerFixture, id string) 
 }
 
 func TestRestoreProfileRemap(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, source := range []string{"private", "shared"} {
 		t.Run(source, func(t *testing.T) {
 			r, config, media := syntheticArchiveWithProfile(t, source)
@@ -166,7 +165,7 @@ func TestRestoreProfileRemap(t *testing.T) {
 }
 
 func TestRestoreRemapPreparedAlias(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -212,7 +211,7 @@ func TestRestoreRemapPreparedAlias(t *testing.T) {
 }
 
 func TestRestoreRemapRefusalAndInterruption(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchiveWithProfile(t, "private")
 	cfg := remapConfig(config, media, "private")
 	f := remapFixture(t, r, cfg)

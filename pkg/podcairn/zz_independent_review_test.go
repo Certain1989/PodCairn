@@ -3,7 +3,6 @@ package podcairn
 // Native media and companion presentation regression tests using synthetic sources.
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/xml"
 	"fmt"
@@ -31,7 +30,7 @@ func TestIndependentAdditionalAudio(t *testing.T) {
 		{"latm.loas", "audio/aac", []string{"-c:a", "aac", "-f", "latm"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -105,7 +104,7 @@ func independentArt(t *testing.T, c color.RGBA) []byte {
 func TestIndependentInlineChapterImageCache(t *testing.T) {
 	for _, warmWithImage := range []bool{false, true} {
 		t.Run(fmt.Sprint(warmWithImage), func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, media := companionPendingFixture(t, `<psc:chapters xmlns:psc="http://podlove.org/simple-chapters" version="1.2"><psc:chapter start="00:00:00.500" title="Inline opening" image="chapter.png"/></psc:chapters>`)
 			raw, e := os.ReadFile("testdata/media/plain.mp3")
 			catMust(t, e)
@@ -194,7 +193,7 @@ func TestIndependentInlineChapterImageCache(t *testing.T) {
 }
 
 func TestIndependentShowArtworkRoles(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, "")
 	f, e := ParseFeed([]byte(`<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Example</title><image><url>https://example.invalid/rss.png</url><title>Distinct illustration</title><description>Artwork description</description><link>https://example.org/illustration</link></image><itunes:image href="https://example.invalid/itunes.png"/><item><title>Episode</title><guid>synthetic-episode</guid><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/></item></channel></rss>`))
 	catMust(t, e)
@@ -435,7 +434,7 @@ func TestIndependentSubtitleAndLargeText(t *testing.T) {
 		want       bool
 	}{{"valid-vtt", "text/vtt", []byte("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nOrdinary subtitle.\n\n"), true}, {"invalid-vtt", "text/vtt", []byte("WEBVTTgarbage\n\nnot a time --> not a time\nOrdinary subtitle.\n\n"), false}, {"invalid-srt", "application/x-subrip", []byte("1\nnot a time --> not a time\nOrdinary subtitle.\n\n"), false}, {"large-reversed-vtt", "text/vtt", independentLargeSubtitle(true), false}, {"small-percent", "text/plain", []byte("Ordinary survey says 50% of listeners agree.\n"), true}, {"large-percent", "text/plain", []byte(strings.Repeat("Ordinary survey says 50% of listeners agree.\n", int(maxCompanionBytes)/44+1000)), true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, media := companionPendingFixture(t, fmt.Sprintf(`<podcast:transcript url="https://example.invalid/transcript" type="%s"/>`, tc.mime))
 			audio, e := os.ReadFile("testdata/media/plain.mp3")
 			catMust(t, e)

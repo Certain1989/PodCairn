@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -37,7 +36,7 @@ func assertEmptyStartupDir(t *testing.T, dir string) {
 }
 
 func TestStartupInitializationOptIn(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := emptyStartupConfig(t)
 	if r, _, err := openStartupArchive(ctx, cfg, false, false); err == nil {
 		_ = r.Close()
@@ -88,7 +87,7 @@ func TestStartupInitializationOptIn(t *testing.T) {
 }
 
 func TestStartupInitializationRefusesUnsafeRoots(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, scenario := range []string{"occupied-config", "occupied-media", "occupied-both", "missing", "alias", "nested", "symlink", "invalid-config"} {
 		t.Run(scenario, func(t *testing.T) {
 			cfg := emptyStartupConfig(t)
@@ -143,7 +142,7 @@ func TestStartupInitializationRefusesUnsafeRoots(t *testing.T) {
 }
 
 func TestStartupInitializationRefusesIncompleteArchive(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, scenario := range []string{"missing-config", "missing-catalogue", "missing-sentinel", "wrong-sentinel", "restore-marker", "empty-other-media", "empty-other-config"} {
 		t.Run(scenario, func(t *testing.T) {
 			cfg := emptyStartupConfig(t)
@@ -199,7 +198,7 @@ func TestStartupInitializationConcurrent(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		wg.Go(func() {
 			<-start
-			r, _, err := openStartupArchive(context.Background(), cfg, false, true)
+			r, _, err := openStartupArchive(t.Context(), cfg, false, true)
 			if err != nil {
 				results <- nil
 				return
@@ -246,7 +245,7 @@ func startupTLSFixtureAt(t *testing.T, before, after time.Time) (string, string)
 }
 
 func TestStartupInvalidInitialManagement(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, scenario := range []string{"proxy-port", "proxy-address", "native-port", "native-missing", "native-malformed", "native-mismatched"} {
 		t.Run(scenario, func(t *testing.T) {
 			good := environmentBasicConfig(t)
@@ -318,7 +317,7 @@ func TestStartupRefusesEarlierBrandedArchive(t *testing.T) {
 		catMust(t, os.WriteFile(name, []byte("synthetic earlier archive"), 0600))
 	}
 	for _, init := range []bool{false, true} {
-		if r, _, err := openStartupArchive(context.Background(), cfg, false, init); err == nil {
+		if r, _, err := openStartupArchive(t.Context(), cfg, false, init); err == nil {
 			_ = r.Close()
 			t.Fatal("earlier branded archive accepted")
 		}

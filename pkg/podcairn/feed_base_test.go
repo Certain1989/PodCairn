@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"encoding/xml"
@@ -144,7 +143,7 @@ func TestFeedScopedBaseRejectsAmbiguousAndInvalid(t *testing.T) {
 }
 
 func TestFeedScopedBaseArchiveLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
@@ -248,7 +247,7 @@ func TestFeedScopedBaseAmplificationBound(t *testing.T) {
 }
 
 func TestFeedScopedBasePrivacyBeforeAllocation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	const base = "https://assets.example/token/" + referenceFixtureTitle + "/"
 	body := referenceFixture(referenceFixtureTitle, `<item><x:unknown xml:base="`+base+`" href="document.png"/></item>`)

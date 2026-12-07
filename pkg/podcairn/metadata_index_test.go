@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -11,7 +10,7 @@ import (
 func TestMetadataIndexEquivalentAndScoped(t *testing.T) {
 	for _, descriptive := range []bool{false, true} {
 		t.Run(fmt.Sprint(descriptive), func(t *testing.T) {
-			ctx, closeScope := withMetadataScope(context.Background())
+			ctx, closeScope := withMetadataScope(t.Context())
 			defer closeScope()
 			entries := []EpisodeEntry{
 				{GUID: "1234", EnclosureURL: "https://example.invalid/audio?episode=42"},
@@ -64,11 +63,11 @@ func TestMetadataIndexEquivalentAndScoped(t *testing.T) {
 				t.Fatal("could not retain worker snapshot")
 			}
 			closeScope()
-			if disk.metadataIndex.refs.Load() != 1 || metadataContainsSecret(context.Background(), &disk, "ordinary narration") {
+			if disk.metadataIndex.refs.Load() != 1 || metadataContainsSecret(t.Context(), &disk, "ordinary narration") {
 				t.Fatal("worker reference lost")
 			}
 			release()
-			if disk.metadataIndex.refs.Load() != 0 || !metadataContainsSecret(context.Background(), &disk, "ordinary narration") || !metadataKnownURL(context.Background(), &disk, "unrelated.invalid/notes") {
+			if disk.metadataIndex.refs.Load() != 0 || !metadataContainsSecret(t.Context(), &disk, "ordinary narration") || !metadataKnownURL(t.Context(), &disk, "unrelated.invalid/notes") {
 				t.Fatal("closed index must fail closed")
 			}
 		})
@@ -76,7 +75,7 @@ func TestMetadataIndexEquivalentAndScoped(t *testing.T) {
 }
 
 func TestRSSLargeCompletePrivateEvidence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 1)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)

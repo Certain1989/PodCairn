@@ -19,7 +19,7 @@ func TestCompactWitnessOmissionRecovery(t *testing.T) {
 	for _, compact := range []bool{false, true} {
 		for _, variant := range []string{"complete", "partial", "length-conflict", "date-conflict", "title-conflict"} {
 			t.Run(fmt.Sprintf("compact=%t/%s", compact, variant), func(t *testing.T) {
-				ctx := context.Background()
+				ctx := t.Context()
 				r, _, _ := syntheticArchive(t)
 				seedCatalogue(t, r.catalogue)
 				a := sampleItem("synthetic-omission", "Original title", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a")
@@ -64,7 +64,7 @@ func TestCompactWitnessOmissionRecovery(t *testing.T) {
 }
 
 func TestCapacityLimitedConflictRecovery(t *testing.T) {
-	ctx := context.WithValue(context.Background(), compactIdentityLimitKey{}, maxCompactIdentities)
+	ctx := context.WithValue(t.Context(), compactIdentityLimitKey{}, maxCompactIdentities)
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 4)
 	item := func(i int) RSSItem {
@@ -214,7 +214,7 @@ func TestUnreadableOwnedStageScopedRecovery(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("requires non-root process")
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	nativeIngestFixture(t, r, media, 2)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
@@ -261,7 +261,7 @@ func TestUnreadableOwnedStageScopedRecovery(t *testing.T) {
 }
 
 func TestLargeRestoredFileVerificationPasses(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	folder := filepath.Join(media, "Example")
@@ -341,7 +341,7 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 }
 
 func TestCopiedRepairJournalRemainsHeldAfterRestart(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, approved := range []bool{false, true} {
 		t.Run(fmt.Sprintf("approved=%t", approved), func(t *testing.T) {
 			r, cfg, backup, path, data := missingRepairFixture(t)
@@ -402,7 +402,7 @@ func TestCompactCombinedPartialWitnessScope(t *testing.T) {
 	for _, compact := range []bool{false, true} {
 		for _, complete := range []bool{false, true} {
 			t.Run(fmt.Sprintf("compact=%t/complete=%t", compact, complete), func(t *testing.T) {
-				ctx := context.Background()
+				ctx := t.Context()
 				r, _, _ := syntheticArchive(t)
 				seedCatalogue(t, r.catalogue)
 				a := sampleItem("synthetic-combined", "Original title", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a")
@@ -440,7 +440,7 @@ func TestCompactCombinedPartialWitnessScope(t *testing.T) {
 }
 
 func TestCopiedPreviouslyHeldDeletionRestart(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media, id, gen := deletionFixture(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))

@@ -12,7 +12,7 @@ import (
 )
 
 func TestArchiveExplorerSafeSearchAndPagination(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
@@ -113,7 +113,7 @@ func TestArchiveExplorerSafeSearchAndPagination(t *testing.T) {
 }
 
 func TestManagementCaptureRejectsAnyCommittedChange(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
 	s, releaseCapture := beginManagementCapture(c)
@@ -129,7 +129,7 @@ func TestManagementCaptureRejectsAnyCommittedChange(t *testing.T) {
 }
 
 func TestArchiveExplorerLargeCatalogue(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {

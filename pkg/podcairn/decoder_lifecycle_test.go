@@ -101,7 +101,7 @@ func TestConfinedDecoderProcessLifecycle(t *testing.T) {
 		outcome decoderOutcome
 		err     error
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan result, 1)
 	go func() { v, e := validateDecoderFile(ctx, first); done <- result{v, e} }()
@@ -117,10 +117,10 @@ func TestConfinedDecoderProcessLifecycle(t *testing.T) {
 	if len(decoderAdmission) != 1 {
 		t.Fatal("missing admission permit")
 	}
-	if v, e := validateDecoderFileWithin(context.Background(), second, 100*time.Millisecond); v != decoderBudget || e != nil {
+	if v, e := validateDecoderFileWithin(t.Context(), second, 100*time.Millisecond); v != decoderBudget || e != nil {
 		t.Fatalf("queued deadline: %s %v", v, e)
 	}
-	queued, cancelQueued := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	queued, cancelQueued := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancelQueued()
 	if v, e := validateDecoderFile(queued, second); v != decoderInterrupted || !errors.Is(e, context.DeadlineExceeded) {
 		t.Fatalf("queued cancellation: %s %v", v, e)
@@ -138,7 +138,7 @@ func TestConfinedDecoderProcessLifecycle(t *testing.T) {
 		t.Fatal("cancelled child not reaped", e)
 	}
 	catMust(t, os.Remove(decoderExecutable+".started"))
-	if v, e := validateDecoderFileWithin(context.Background(), second, 2*time.Second); v != decoderBudget || e != nil {
+	if v, e := validateDecoderFileWithin(t.Context(), second, 2*time.Second); v != decoderBudget || e != nil {
 		t.Fatalf("running deadline: %s %v", v, e)
 	}
 	pid = waitDecoderFixture(t, decoderExecutable)
@@ -150,7 +150,7 @@ func TestConfinedDecoderProcessLifecycle(t *testing.T) {
 		want decoderOutcome
 	}{{"decoder-fixture-crash", decoderInterrupted}, {"decoder-fixture-unavailable", decoderUnavailable}} {
 		decoderExecutable = filepath.Join(dir, tc.name)
-		if v, e := validateDecoderFile(context.Background(), second); v != tc.want || e != nil || len(decoderAdmission) != 0 {
+		if v, e := validateDecoderFile(t.Context(), second); v != tc.want || e != nil || len(decoderAdmission) != 0 {
 			t.Fatalf("child failure %s: %s %v", tc.name, v, e)
 		}
 	}
@@ -158,11 +158,11 @@ func TestConfinedDecoderProcessLifecycle(t *testing.T) {
 	// Inspecting a file before another hard link appears is not proof of its
 	// current ownership. Reject it before the decoder can read it.
 	catMust(t, os.Link(filepath.Join(dir, "second.m4a"), filepath.Join(dir, "alias")))
-	if v, e := validateDecoderFile(context.Background(), second); v != decoderInterrupted || !errors.Is(e, errInspectionUncertain) {
+	if v, e := validateDecoderFile(t.Context(), second); v != decoderInterrupted || !errors.Is(e, errInspectionUncertain) {
 		t.Fatalf("changed link count: %s %v", v, e)
 	}
 	catMust(t, os.Remove(filepath.Join(dir, "alias")))
-	if v, e := validateDecoderFile(context.Background(), second); v != decoderQualified || e != nil {
+	if v, e := validateDecoderFile(t.Context(), second); v != decoderQualified || e != nil {
 		t.Fatalf("real decoder recovery: %s %v", v, e)
 	}
 	repairBytes(t, filepath.Join(dir, "first.m4a"), raw)
@@ -182,7 +182,7 @@ func TestConfinedDecoderOperationalRecovery(t *testing.T) {
 	catMust(t, e)
 	for _, mode := range []string{"missing", "decoder-fixture-crash", "decoder-fixture-unavailable"} {
 		t.Run(mode, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			catMust(t, r.createMediaDirectory("Example"))
@@ -247,7 +247,7 @@ func TestConfinedDecoderCancelledAcquisition(t *testing.T) {
 	dir := decoderLifecycleFixture(t)
 	original := decoderExecutable
 	defer func() { decoderExecutable = original }()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.createMediaDirectory("Example"))

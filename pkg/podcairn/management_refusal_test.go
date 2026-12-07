@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,7 +20,7 @@ func TestManagementRefusalDocuments(t *testing.T) {
 		calls++
 		return syntheticResponse(r, []byte(nativeManagementFeed), "application/rss+xml"), nil
 	})
-	before, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	before, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
 	catMust(t, e)
 	check := func(w *httptest.ResponseRecorder, status int, reason, theme string) {
 		t.Helper()
@@ -78,7 +77,7 @@ func TestManagementRefusalDocuments(t *testing.T) {
 	if w = request(h, denied); w.Code != 403 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
 		t.Fatal("CSRF refusal changed")
 	}
-	after, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	after, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
 	catMust(t, e)
 	if calls != 0 || before.Generation != after.Generation || before.SourceGeneration != after.SourceGeneration || before.FeedURL != after.FeedURL {
 		t.Fatal("refusal contacted publisher or mutated authority")

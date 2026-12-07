@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -110,7 +109,7 @@ func TestFeedPublisherReferenceIncomplete(t *testing.T) {
 				}
 				return syntheticResponse(req, []byte(body), "application/rss+xml"), nil
 			})
-			ctx := context.Background()
+			ctx := t.Context()
 			id, e := createCatalogueSubscription(ctx, r, client, referenceFixtureBase)
 			catMust(t, e)
 			assertReferencePrivacy(t, r, id, "Ordinary collection")
@@ -143,7 +142,7 @@ func TestFeedPublisherReferencePrivacyLifecycle(t *testing.T) {
 	body := `<rss xml:base="../library/"><channel xml:base="shows/"><title>` + showMarker + `</title><category domain="` + catRef + `">History</category><category domain="/topics">Science</category><link>https://public.example/show</link><comments>/public-discussion</comments><item xml:base="../episodes/"><guid>ordinary-recording</guid><title>` + itemMarker + `</title><pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate><description>Ordinary notes</description><comments>` + commentRef + `</comments><enclosure url="` + audioURL + `" type="audio/mpeg"/></item><item><guid>tagged-recording</guid><title>Tagged original</title><pubDate>Tue, 06 Jan 2026 10:00:00 GMT</pubDate><enclosure url="` + protectedURL + `" type="audio/mpeg"/></item></channel></rss>`
 	for _, profile := range []string{"private", "shared"} {
 		t.Run(profile, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			currentBody := body
 			presentationBase := "https://feeds.example/"
 			r, config, media := syntheticArchiveWithProfile(t, profile)

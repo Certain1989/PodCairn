@@ -19,7 +19,7 @@ import (
 func reconciliationLogicalProof(t *testing.T, r *archiveRoots) []byte {
 	t.Helper()
 	var b bytes.Buffer
-	catMust(t, exportLogical(context.Background(), r.catalogue, &b))
+	catMust(t, exportLogical(t.Context(), r.catalogue, &b))
 	return b.Bytes()
 }
 
@@ -27,7 +27,7 @@ func reconciliationLogicalProof(t *testing.T, r *archiveRoots) []byte {
 // A real reservation refusal and a SQLite busy COMMIT cannot leave half a
 // source switch, released deferrals or an unconfirmed alias behind.
 func TestPublisherReconciliationAtomicFailures(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, items := reconciliationFixture(t, 12)
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
@@ -88,7 +88,7 @@ func TestPublisherReconciliationAtomicFailures(t *testing.T) {
 }
 
 func TestPublisherReconciliationPreparedAcquisition(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, items := reconciliationFixture(t, 12)
 	media, e := os.Readlink(anchorDir(r.media))
 	catMust(t, e)
@@ -147,7 +147,7 @@ func TestPublisherReconciliationPreparedAcquisition(t *testing.T) {
 // A previously accepted companion's prepared bytes remain historical if a
 // source is reconciled while its publication is interrupted.
 func TestPublisherReconciliationPreparedCompanion(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
@@ -206,7 +206,7 @@ func TestPublisherReconciliationPreparedCompanion(t *testing.T) {
 // generation or leave a stale proposal partially applied. Either serialized
 // writer may win; the losing proposal must be recomputed against durable state.
 func TestPublisherReconciliationConcurrentRefresh(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, items := reconciliationFixture(t, 12)
 	migrated := regeneratedItems(items, "relocated", true)
 	proposal := feedWith(migrated...)
@@ -260,7 +260,7 @@ func TestPublisherReconciliationConcurrentRefresh(t *testing.T) {
 // A confirmed alias can authorize a fresh exact-repair candidate, not an
 // assertion that the publisher's new response has the archived bytes.
 func TestPublisherReconciliationAliasRepair(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, episode, path, raw, final, item := upstreamRepairFixture(t)
 	item.GUID = "synthetic-repair-alias"
 	feed := feedWith(item)
@@ -287,7 +287,7 @@ func TestPublisherReconciliationAliasRepair(t *testing.T) {
 // authorize changes from the same generation. Neither commit itself removes
 // archive bytes; a separately approved deletion journal owns that operation.
 func TestPublisherReconciliationConcurrentDeletion(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, items := reconciliationFixture(t, 12)
 	media, e := os.Readlink(anchorDir(r.media))
 	catMust(t, e)
@@ -340,7 +340,7 @@ func TestPublisherReconciliationConcurrentDeletion(t *testing.T) {
 // metadata are being committed, not just an earlier reservation refusal.
 // The page cap is on the isolated test database, not the host filesystem.
 func TestPublisherReconciliationFullRollback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, items := reconciliationFixture(t, 12)
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)

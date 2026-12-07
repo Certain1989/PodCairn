@@ -15,7 +15,7 @@ import (
 // through the executable-owned transition boundary. The successor DDL is
 // deliberately test-only; the current binary still refuses to run it.
 func TestRestoreForwardBaseline(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
 	fixture := remapFixture(t, r, cfg)

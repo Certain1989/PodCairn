@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/base64"
 	"image"
@@ -17,7 +16,7 @@ import (
 )
 
 func TestRSSCachedNoteBodyIntegrity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	original := strings.Repeat("Original publisher notes for an ordinary episode. ", 800) + "End of the original note."
 	r, _ := companionPendingFixture(t, "<description>"+original+"</description>")
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
@@ -57,7 +56,7 @@ func TestRSSCachedNoteBodyIntegrity(t *testing.T) {
 }
 
 func TestTranscriptHTTPRegisteredCharset(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, x := range []struct{ charset, text string }{{"WINDOWS-1251", "Привет, мир. Обычная запись.\n"}, {"ISO-8859-15", "Grüße, € und französisch: œ.\n"}} {
 		t.Run(x.charset, func(t *testing.T) {
 			raw := encodedTranscriptFixture(t, x.text, x.charset)
@@ -84,7 +83,7 @@ func TestTranscriptHTTPRegisteredCharset(t *testing.T) {
 }
 
 func TestTranscriptHTTPStructuredTypeWithoutCharset(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.vtt" type="application/octet-stream"/>`)
 	raw := []byte("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nOrdinary synthetic transcript.\n\n")
 	audio, e := os.ReadFile("testdata/media/plain.mp3")
@@ -113,7 +112,7 @@ func TestTranscriptHTTPStructuredTypeWithoutCharset(t *testing.T) {
 
 // Synthetic two-frame GIF authored with Pillow; second frame deliberately truncated.
 func TestCompanionGIFCompleteFrames(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	raw, e := base64.StdEncoding.DecodeString("R0lGODlhQABAAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAMgAAACwAAAAAQABAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAAh+QQBMgABACwAAAAAQABAAIEAAP8AAAAAAAAAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAA7")
 	catMust(t, e)
 	good, e := gif.DecodeAll(bytes.NewReader(raw))
@@ -148,7 +147,7 @@ func TestCompanionGIFCompleteFrames(t *testing.T) {
 }
 
 func TestFileBackedGIFCompleteFrames(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	g := &gif.GIF{}
 	rng := rand.New(rand.NewSource(42))
 	for range 3 {
@@ -200,7 +199,7 @@ func TestFileBackedGIFCompleteFrames(t *testing.T) {
 // Exercise the actual authenticated delivery cache with same-size damage in
 // each BLOB representation, not just inline notes or an isolated hash helper.
 func TestRSSCachedCompanionBodyIntegrity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:chapters url="https://example.invalid/chapters.json" type="application/json+chapters"/><podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/><itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.gif"/>`)
 	audio, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)

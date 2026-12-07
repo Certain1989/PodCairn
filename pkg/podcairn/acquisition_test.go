@@ -19,32 +19,32 @@ func seedAcquisition(t *testing.T, r *archiveRoots, media string) string {
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	catMust(t, os.WriteFile(filepath.Join(media, "Example", "historical.mp3"), []byte("historical bytes"), 0640))
-	catMust(t, r.catalogue.write(context.Background(), func(tx *sql.Tx) error {
+	catMust(t, r.catalogue.write(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.Exec(`UPDATE episodes SET current_locator='https://example.invalid/audio',locator_source_generation=0`)
 		return err
 	}))
-	id, err := beginAcquisition(context.Background(), r.catalogue, testEpisodeID, 0, 0)
+	id, err := beginAcquisition(t.Context(), r.catalogue, testEpisodeID, 0, 0)
 	catMust(t, err)
 	return id
 }
 
 func syntheticPrepared(t *testing.T, r *archiveRoots, id string) []byte {
 	t.Helper()
-	f, err := createAcquisitionStage(context.Background(), r, id)
+	f, err := createAcquisitionStage(t.Context(), r, id)
 	catMust(t, err)
 	data := []byte("synthetic prepared bytes") // publication protocol fixture, not a media qualification test
 	_, err = f.Write(data)
 	catMust(t, err)
 	catMust(t, f.Close())
-	catMust(t, prepareQualifiedAcquisition(context.Background(), r, id, testFinalName, catalogueDigest(data), mediaForFormat("mp3"), nil))
+	catMust(t, prepareQualifiedAcquisition(t.Context(), r, id, testFinalName, catalogueDigest(data), mediaForFormat("mp3"), nil))
 	return data
 }
 
 func acquisitionState(t *testing.T, r *archiveRoots) (string, string) {
 	t.Helper()
 	var phase, hash string
-	catMust(t, r.catalogue.read(context.Background(), func(c *sql.Conn) error {
-		return c.QueryRowContext(context.Background(), `SELECT phase,coalesce(final_sha256,'') FROM episodes WHERE episode_id=?`, testEpisodeID).Scan(&phase, &hash)
+	catMust(t, r.catalogue.read(t.Context(), func(c *sql.Conn) error {
+		return c.QueryRowContext(t.Context(), `SELECT phase,coalesce(final_sha256,'') FROM episodes WHERE episode_id=?`, testEpisodeID).Scan(&phase, &hash)
 	}))
 	return phase, hash
 }
@@ -53,7 +53,7 @@ func TestAcquisitionPublicationRestarts(t *testing.T) {
 	steps := []string{"before-link", "after-link", "before-target-sync", "after-target-sync", "before-archive-commit", "after-archive-commit", "before-stage-unlink", "after-stage-unlink", "before-stage-sync", "after-stage-sync", "before-cleanup-commit", "after-cleanup-commit"}
 	for _, step := range steps {
 		t.Run(step, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			id := seedAcquisition(t, r, media)
 			data := syntheticPrepared(t, r, id)
@@ -102,7 +102,7 @@ func TestAcquisitionPublicationRestarts(t *testing.T) {
 }
 
 func TestAcquisitionForeignEqualBytesHeld(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	id := seedAcquisition(t, r, media)
 	data := syntheticPrepared(t, r, id)
@@ -135,7 +135,7 @@ func TestAcquisitionForeignEqualBytesHeld(t *testing.T) {
 func TestAcquisitionPartialOwnership(t *testing.T) {
 	for _, owned := range []bool{true, false} {
 		t.Run(map[bool]string{true: "owned", false: "unknown"}[owned], func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			id := seedAcquisition(t, r, media)
 			v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
@@ -183,7 +183,7 @@ func TestAcquisitionKilledHelper(t *testing.T) {
 	if os.Getenv("PODCAIRN_TEST_KILL") != "1" {
 		return
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	r, e := acquireArchiveRoots(ctx, os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
 	catMust(t, e)
 	e = finishAcquisition(ctx, r, os.Getenv("PODCAIRN_TEST_INTENT"), func(s string) error {
@@ -197,7 +197,7 @@ func TestAcquisitionKilledHelper(t *testing.T) {
 func TestAcquisitionProcessKill(t *testing.T) {
 	for _, step := range []string{"before-link", "after-link", "after-target-sync", "after-archive-commit", "after-stage-unlink", "after-stage-sync"} {
 		t.Run(step, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			id := seedAcquisition(t, r, media)
 			data := syntheticPrepared(t, r, id)
@@ -236,7 +236,7 @@ func TestAcquisitionCancellationDuringScratchOwnership(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r, config, media := syntheticArchive(t)
 			id := seedAcquisition(t, r, media)
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			f, e := tc.create(ctx, r, id, func(step string) error {
 				if step == "after-"+tc.name+"-create" {
@@ -247,7 +247,7 @@ func TestAcquisitionCancellationDuringScratchOwnership(t *testing.T) {
 			if f != nil || !errors.Is(e, context.Canceled) {
 				t.Fatalf("cancelled creation returned %v %v", f, e)
 			}
-			v, e := loadAcquisitionIntent(context.Background(), r.catalogue, id)
+			v, e := loadAcquisitionIntent(t.Context(), r.catalogue, id)
 			catMust(t, e)
 			name, owner := v.stage, v.stageID
 			if tc.raw {
@@ -261,10 +261,10 @@ func TestAcquisitionCancellationDuringScratchOwnership(t *testing.T) {
 			}
 			actual.close()
 			catMust(t, r.Close())
-			rest, e := acquireArchiveRoots(context.Background(), config, media, false)
+			rest, e := acquireArchiveRoots(t.Context(), config, media, false)
 			catMust(t, e)
 			defer rest.Close()
-			catMust(t, recoverAcquisitions(context.Background(), rest))
+			catMust(t, recoverAcquisitions(t.Context(), rest))
 			catalogueCount(t, rest.catalogue, "intents", 0)
 			catalogueCount(t, rest.catalogue, "staging_holds", 0)
 			phase, hash := acquisitionState(t, rest)

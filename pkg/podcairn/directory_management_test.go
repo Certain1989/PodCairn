@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"os"
@@ -148,7 +147,7 @@ func TestDirectoryCredentialAndChoiceBounds(t *testing.T) {
 	if _, ok := d.takeChoice("other", token, true); ok {
 		t.Fatal("expired choice admitted")
 	}
-	if _, e = d.search(context.Background(), "Field Notes", "DE", "unconfigured"); e == nil {
+	if _, e = d.search(t.Context(), "Field Notes", "DE", "unconfigured"); e == nil {
 		t.Fatal("unknown provider admitted")
 	}
 }

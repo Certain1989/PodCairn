@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/binary"
 	"errors"
@@ -145,7 +144,7 @@ func testPublicationVariants(t *testing.T, cases []publicationVariant) {
 	t.Helper()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			catMust(t, r.createMediaDirectory("Example"))
@@ -297,7 +296,7 @@ func matroskaPacketNegatives(t *testing.T, path string, raw []byte, tta bool) []
 	f, e := os.Open(path)
 	catMust(t, e)
 	defer f.Close()
-	p := ebmlInspector{ctx: context.Background(), f: f}
+	p := ebmlInspector{ctx: t.Context(), f: f}
 	h, e := p.element(0, int64(len(raw)))
 	catMust(t, e)
 	seg, e := p.element(h.end, int64(len(raw)))
@@ -356,7 +355,7 @@ func TestNativeFLACCueSheet(t *testing.T) {
 	mediaTool(t, "metaflac", "--import-cuesheet-from="+cue, input)
 	raw, e := os.ReadFile(input)
 	catMust(t, e)
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.createMediaDirectory("Example"))
@@ -414,7 +413,7 @@ func TestNativeHEAACPublication(t *testing.T) {
 			}
 			raw, e := os.ReadFile(input)
 			catMust(t, e)
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			catMust(t, r.createMediaDirectory("Example"))
@@ -484,7 +483,7 @@ func TestFLACChannelMaskQualification(t *testing.T) {
 			if tc.name != "inconsistent" && !bytes.Equal(decodedPCM(t, local), pcm) {
 				t.Fatal("comment changed decoded audio")
 			}
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			catMust(t, r.createMediaDirectory("Example"))

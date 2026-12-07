@@ -2,8 +2,8 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -32,7 +32,7 @@ func assertVisibleOwnedTree(t *testing.T, root string) {
 func TestVisibleStorageNamespace(t *testing.T) {
 	for _, profile := range []string{"private", "shared"} {
 		t.Run(profile, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchiveWithProfile(t, profile)
 			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour, MediaPermissionProfile: profile}
 			catMust(t, writeArchiveConfig(r, cfg, true))
@@ -94,7 +94,7 @@ func TestVisibleStorageRefusesMixedNamespace(t *testing.T) {
 			catMust(t, os.Mkdir(dir, 0700))
 			path := filepath.Join(dir, "foreign")
 			catMust(t, os.WriteFile(path, []byte("preserve"), 0600))
-			if opened, e := acquireArchiveRoots(context.Background(), config, media, false); e == nil {
+			if opened, e := acquireArchiveRoots(t.Context(), config, media, false); e == nil {
 				opened.Close()
 				t.Fatal("mixed namespace admitted")
 			}
@@ -106,7 +106,7 @@ func TestVisibleStorageRefusesMixedNamespace(t *testing.T) {
 // A complete backup preserves foreign hidden data as foreign data. A visible
 // naming policy is not permission to delete or adopt pre-existing objects.
 func TestVisibleNamespacePreservesForeignHiddenFiles(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -152,7 +152,7 @@ func TestVisibleNamespacePreservesForeignHiddenFiles(t *testing.T) {
 }
 
 func TestVisibleNamespaceTransientFiles(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -219,7 +219,7 @@ func openDescriptorTargets(t *testing.T) map[string]bool {
 }
 
 func TestVisibleNamespaceRejectsOwnedHiddenPaths(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	for _, name := range []string{".hidden", "..hidden", "podcairn-private", "PODCAIRN-PRIVATE"} {
@@ -241,7 +241,7 @@ func TestVisibleNamespaceRejectsOwnedHiddenPaths(t *testing.T) {
 func TestVisibleNamespaceProvisionalMarkers(t *testing.T) {
 	for _, name := range []string{".restore-pending", restoreMarker, ".podcairn-metadata-uncertain", metadataHoldName} {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			cfg := remapConfig(config, media, "shared")
 			catMust(t, writeArchiveConfig(r, cfg, true))
@@ -258,6 +258,65 @@ func TestVisibleNamespaceProvisionalMarkers(t *testing.T) {
 			}
 			assertEmptyDirectorySnapshot(t, backup)
 			assertUpgradeBytes(t, marker, []byte("preserve"))
+		})
+	}
+}
+
+func TestMetadataFaultBoundariesHoldUncertainGeneration(t *testing.T) {
+	for _, point := range []string{"write", "file-sync", "close", "marker-sync", "rename", "parent-sync"} {
+		t.Run(point, func(t *testing.T) {
+			ctx := t.Context()
+			r, config, media := syntheticArchive(t)
+			cfg := remapConfig(config, media, "shared")
+			catMust(t, writeArchiveConfig(r, cfg, true))
+			path := filepath.Join(config, archiveConfigName)
+			old := mustReadForward(t, path)
+			before, e := os.Stat(path)
+			catMust(t, e)
+			catMust(t, writeArchiveConfig(r, cfg, false))
+			after, e := os.Stat(path)
+			catMust(t, e)
+			if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+				t.Fatal("identical settings rewritten")
+			}
+			updated := cfg
+			updated.PollInterval += time.Hour
+			settings := settingsFile(updated, r.id)
+			data, e := json.MarshalIndent(settings, "", "  ")
+			catMust(t, e)
+			data = append(data, '\n')
+			hit := false
+			e = writeLegacyJSONWithFault(path, data, func(step string) error {
+				if step == point {
+					hit = true
+					return errors.New("synthetic interruption")
+				}
+				return nil
+			})
+			if e == nil || !hit {
+				t.Fatal("fault not exercised or false success")
+			}
+			want := old
+			if point == "parent-sync" {
+				want = data
+			}
+			repairBytes(t, path, want)
+			catMust(t, r.Close())
+			uncertain := point == "marker-sync" || point == "rename" || point == "parent-sync"
+			for range 2 {
+				r, e := acquireArchiveRoots(ctx, config, media, false)
+				catMust(t, e)
+				loaded, e := readArchiveSettings(r)
+				if uncertain {
+					if !errors.Is(e, errMetadataUncertain) || !errors.Is(writeArchiveConfig(r, updated, false), errMetadataUncertain) {
+						t.Fatal("uncertain settings readable or replaced")
+					}
+				} else if e != nil || loaded.PollInterval != cfg.PollInterval.String() {
+					t.Fatal("old settings not preserved", e)
+				}
+				catMust(t, r.Close())
+			}
+			repairBytes(t, path, want)
 		})
 	}
 }

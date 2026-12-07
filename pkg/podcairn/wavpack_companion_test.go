@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
@@ -79,7 +78,7 @@ func verifyIndependentWavPackPair(t *testing.T, path, samples, expected string) 
 }
 
 func TestWavPackCorrectionNative(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	base, correction := readHybridPair(t)
 	input := filepath.Join(t.TempDir(), "hybrid.wv")
 	catMust(t, os.WriteFile(input, base, 0600))
@@ -212,7 +211,7 @@ func TestWavPackCorrectionNative(t *testing.T) {
 }
 
 func TestWavPackCorrectionNegative(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	base, correction := readHybridPair(t)
 	for _, raw := range [][]byte{base, correction[:len(correction)-1], append(append([]byte(nil), correction...), []byte("not a block")...)} {
 		if _, e := wavPackEnvelope(ctx, bytes.NewReader(raw), int64(len(raw)), true); e == nil {
@@ -271,7 +270,7 @@ func TestWavPackCorrectionNegative(t *testing.T) {
 // A v9 rebuild preserves existing BLOBs, file claims and an interrupted
 // publication journal, including its original physical authority.
 func TestWavPackCompanionJournalRestart(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -348,7 +347,7 @@ func repeatHybridBlocks(t *testing.T, raw []byte, count int) []byte {
 }
 
 func TestLargeWavPackCorrectionNative(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	base, correction := readHybridPair(t)
 	smallCorrection := correction
 	base = repeatHybridBlocks(t, base, 833)

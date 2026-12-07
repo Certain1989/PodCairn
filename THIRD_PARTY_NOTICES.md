@@ -4,42 +4,17 @@
 
 https://github.com/knadh/oat — MIT, v0.5.1
 (source commit 1770968e79646592ee190653c96103779cf537e0).
-The unchanged vendored assets match the published `@knadh/oat@0.5.1` npm
+The unchanged vendored stylesheet matches the published `@knadh/oat@0.5.1` npm
 package byte for byte; the package archive was checked against its published
-SHA-512 integrity value. Asset SHA-256:
+SHA-512 integrity value. Stylesheet SHA-256:
 
 - oat.min.css: `91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41`
-- oat.min.js: `1b2fca2d30c604a4694cae21b9ac56551a260bb2728385c7fdeae76a03b49efc`
 
 Source: https://github.com/knadh/oat/tree/1770968e79646592ee190653c96103779cf537e0
 
 The MIT License
 
 Copyright (c) 2026 Kailash Nadh. https://nadh.in
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-## id3v2 v2.1.4
-
-https://github.com/bogem/id3v2
-
-Copyright (c) 2016 Albert Nigmatzianov
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

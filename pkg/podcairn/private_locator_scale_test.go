@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -9,7 +8,7 @@ import (
 )
 
 func TestPrivateLocatorRetentionBeyondHistoricalLimits(t *testing.T) {
-	ctx, closeMetadata := withMetadataScope(context.Background())
+	ctx, closeMetadata := withMetadataScope(t.Context())
 	defer closeMetadata()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)

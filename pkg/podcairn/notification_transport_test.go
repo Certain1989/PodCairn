@@ -142,7 +142,7 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 		return trustedNetworkPolicy{}, nil
 	}
 	send := func(d notificationDestination) notificationResult {
-		return deliverNotificationWith(context.Background(), d, event, admit, resolve, dial, pool)
+		return deliverNotificationWith(t.Context(), d, event, admit, resolve, dial, pool)
 	}
 	var dest notificationDestination
 	for _, provider := range []string{"gotify", "ntfy", "webhook"} {
@@ -190,7 +190,7 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 		}
 	}
 	status.Store(203)
-	timed, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	timed, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	got := deliverNotificationWith(timed, dest, event, admit, resolve, dial, pool)
 	cancel()
 	select {
@@ -201,7 +201,7 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 	if got.Status != "timeout" {
 		t.Fatal("stalled response", got)
 	}
-	cancelled, stop := context.WithCancel(context.Background())
+	cancelled, stop := context.WithCancel(t.Context())
 	done := make(chan notificationResult, 1)
 	go func() { done <- deliverNotificationWith(cancelled, dest, event, admit, resolve, dial, pool) }()
 	select {
@@ -211,6 +211,7 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 		t.Fatal("delivery finished before cancellation", got)
 	case <-time.After(notificationTimeout):
 		stop()
+		<-done
 		t.Fatal("receiver admission did not complete")
 	}
 	stop()
@@ -224,7 +225,7 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 	mixed := func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{ip, netip.MustParseAddr("127.0.0.1")}, nil
 	}
-	if got := deliverNotificationWith(context.Background(), dest, event, admit, mixed, dial, pool); got.Status != "destination-denied" || dials.Load() != beforeDials {
+	if got := deliverNotificationWith(t.Context(), dest, event, admit, mixed, dial, pool); got.Status != "destination-denied" || dials.Load() != beforeDials {
 		t.Fatal("mixed DNS accepted", got)
 	}
 	for _, revokeAt := range []int32{2, 3} {
@@ -235,16 +236,16 @@ func TestNotificationTransportWireAndPolicy(t *testing.T) {
 			}
 			return trustedNetworkPolicy{}, nil
 		}
-		if got := deliverNotificationWith(context.Background(), dest, event, revoke, resolve, dial, pool); got.Status != "destination-denied" {
+		if got := deliverNotificationWith(t.Context(), dest, event, revoke, resolve, dial, pool); got.Status != "destination-denied" {
 			t.Fatal("revoked destination", got)
 		}
 	}
-	if got := deliverNotificationWith(context.Background(), dest, event, admit, resolve, dial, x509.NewCertPool()); got.Status != "tls-rejected" {
+	if got := deliverNotificationWith(t.Context(), dest, event, admit, resolve, dial, x509.NewCertPool()); got.Status != "tls-rejected" {
 		t.Fatal("bad TLS", got)
 	}
 	// Exercise saved private-address authorization through the real catalogue,
 	// keeping the receiver and its TLS certificate wholly synthetic.
-	ctx := context.Background()
+	ctx := t.Context()
 	archive, _, _ := syntheticArchive(t)
 	c := archive.catalogue
 	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: dest.Provider, Endpoint: dest.Endpoint, Token: dest.Token, CredentialAction: "replace", Enabled: true}))

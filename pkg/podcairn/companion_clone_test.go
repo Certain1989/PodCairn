@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -25,7 +24,7 @@ func cloneCommand(t *testing.T, cfg Config, req localRequest) (companionCloneRep
 }
 
 func TestCompanionAcquisitionCloneReconciliation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	stop := errors.New("synthetic interruption")
 	for _, step := range []string{"companion-created", "companion-identified", "companion-prepared", "companion-published"} {
 		t.Run(step, func(t *testing.T) {
@@ -117,7 +116,7 @@ func TestCompanionAcquisitionCloneReconciliation(t *testing.T) {
 }
 
 func TestCompanionRepairCloneReconciliation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	stop := errors.New("synthetic interruption")
 	for _, phase := range []string{"preview", "approved", "published", "cleanup"} {
 		t.Run(phase, func(t *testing.T) {
@@ -214,7 +213,7 @@ func TestCompanionRepairCloneReconciliation(t *testing.T) {
 }
 
 func TestCompanionMissingRepairCloneReconciliation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, backup, asset, original := companionRepairFixture(t)
 	t.Setenv("REPAIR_BACKUP_DIR", backup)
 	catMust(t, os.Remove(companionRepairPath(cfg, asset)))

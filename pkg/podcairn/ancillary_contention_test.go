@@ -22,7 +22,7 @@ func TestAncillaryProtectionCompletionContention(t *testing.T) {
 			r, _, _ := syntheticArchive(t)
 			c := r.catalogue
 			seedCatalogue(t, c)
-			ctx := context.WithValue(context.Background(), schedulerCatalogueContext{}, true)
+			ctx := context.WithValue(t.Context(), schedulerCatalogueContext{}, true)
 			const original = "https://example.invalid/original"
 			const effective = "https://example.invalid/final?token=synthetic-private"
 			fetchFailure := errors.New("synthetic upstream failure")
@@ -59,9 +59,9 @@ func TestAncillaryProtectionCompletionContention(t *testing.T) {
 			if c.recoveryRequired() {
 				t.Fatal("temporary contention poisoned catalogue")
 			}
-			catMust(t, c.read(context.Background(), func(q *sql.Conn) error {
+			catMust(t, c.read(t.Context(), func(q *sql.Conn) error {
 				var held, restricted, retained bool
-				e := q.QueryRowContext(context.Background(), `SELECT held_reason IS NOT NULL, EXISTS(SELECT 1 FROM media_context_restrictions WHERE podcast_id=?1), EXISTS(SELECT 1 FROM private_locators WHERE podcast_id=?1 AND value=?2) FROM podcasts WHERE podcast_id=?1`, testPodcastID, effective).Scan(&held, &restricted, &retained)
+				e := q.QueryRowContext(t.Context(), `SELECT held_reason IS NOT NULL, EXISTS(SELECT 1 FROM media_context_restrictions WHERE podcast_id=?1), EXISTS(SELECT 1 FROM private_locators WHERE podcast_id=?1 AND value=?2) FROM podcasts WHERE podcast_id=?1`, testPodcastID, effective).Scan(&held, &restricted, &retained)
 				if e == nil && (held || restricted || retained != success) {
 					t.Fatalf("incorrect evidence: held=%v restricted=%v retained=%v", held, restricted, retained)
 				}
@@ -76,7 +76,7 @@ func TestProtectionCompletionAdmissionBound(t *testing.T) {
 	c := r.catalogue
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	ordinary := context.Background()
+	ordinary := t.Context()
 	if e := c.write(ordinary, func(*sql.Tx) error { t.Fatal("ordinary admission bypassed"); return nil }); !errors.Is(e, errWriterBusy) {
 		t.Fatal(e)
 	}
@@ -100,7 +100,7 @@ func TestQueuedCatalogueAdmissionCancellation(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	c.mu.Lock()
-	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), catalogueQueuedContext{}, true), 30*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), catalogueQueuedContext{}, true), 30*time.Millisecond)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
@@ -117,5 +117,5 @@ func TestQueuedCatalogueAdmissionCancellation(t *testing.T) {
 		<-done
 		t.Fatal("queued cancellation waited for catalogue owner")
 	}
-	catMust(t, c.read(context.Background(), func(*sql.Conn) error { return nil }))
+	catMust(t, c.read(t.Context(), func(*sql.Conn) error { return nil }))
 }

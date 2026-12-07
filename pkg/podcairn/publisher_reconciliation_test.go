@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -17,7 +16,7 @@ func reconciliationFixture(t *testing.T, n int) (*archiveRoots, []RSSItem) {
 	t.Helper()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
-	ctx := context.Background()
+	ctx := t.Context()
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.Exec(`DELETE FROM episodes WHERE podcast_id=?`, testPodcastID)
 		return e
@@ -44,7 +43,7 @@ func regeneratedItems(items []RSSItem, prefix string, changedLocator bool) []RSS
 
 func reconciliationProposal(t *testing.T, r *archiveRoots, podcast, locator string, feed *RSSFeed) (feedScope, reconciliationPlan, *reconciliationConfirmation) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	var scope feedScope
 	var plan reconciliationPlan
 	var confirmation reconciliationConfirmation
@@ -67,7 +66,7 @@ func reconciliationProposal(t *testing.T, r *archiveRoots, podcast, locator stri
 }
 
 func TestPublisherReconciliationBulkLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, items := reconciliationFixture(t, 100)
 	migrated := regeneratedItems(items, "replacement", true)
 	fresh := sampleItem("genuinely-new", "New recording", "Mon, 02 Feb 2026 00:00:00 GMT", "https://example.invalid/new.mp3")
@@ -143,7 +142,7 @@ func TestPublisherReconciliationBulkLifecycle(t *testing.T) {
 }
 
 func TestPublisherReconciliationContradictionAndDistinct(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, items := reconciliationFixture(t, 1)
 	alias := regeneratedItems(items, "replacement", false)[0]
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), feedWith(alias)))
@@ -177,7 +176,7 @@ func TestPublisherReconciliationContradictionAndDistinct(t *testing.T) {
 }
 
 func TestPublisherReconciliationProspectiveRotation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, items := reconciliationFixture(t, 12)
 	feed := feedWith(regeneratedItems(items, "relocated", true)...)
 	const target = "https://example.invalid/relocated-feed"
@@ -211,7 +210,7 @@ func TestPublisherReconciliationProspectiveRotation(t *testing.T) {
 // Verify the production seeks against the admitted schema, including the
 // bounded union of independent witnesses and the scoped historical keys.
 func TestPublisherReconciliationScopedPlans(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, items := reconciliationFixture(t, 12)
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		check := func(query string, args []any, indexes ...string) error {
@@ -253,7 +252,7 @@ func TestPublisherReconciliationScopedPlans(t *testing.T) {
 // A locator overlap is evidence of acquisition risk, not identity equivalence.
 // Descriptive corrections cannot turn a bulk regeneration into new work.
 func TestPublisherReconciliationContradictoryTurnover(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, archived := range []bool{false, true} {
 		for _, rotate := range []bool{false, true} {
 			t.Run(fmt.Sprintf("archived=%t/rotate=%t", archived, rotate), func(t *testing.T) {
@@ -360,7 +359,7 @@ func TestPublisherReconciliationContradictoryTurnover(t *testing.T) {
 
 // A single ambiguous locator reuse is not subscription-wide migration.
 func TestPublisherReconciliationContradictorySingleOverlap(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, items := reconciliationFixture(t, 3)
 	reused := regeneratedItems(items[:1], "different", false)[0]
 	reused.Title = "Different publication"
@@ -380,7 +379,7 @@ func TestPublisherReconciliationContradictorySingleOverlap(t *testing.T) {
 // A historical accepted alias locator is still acquisition-risk evidence even
 // after a second relocation. Reverting to accepted keys must not allocate IDs.
 func TestPublisherReconciliationContradictoryAliasTurnover(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, items := reconciliationFixture(t, 4)
 	first := regeneratedItems(items, "first", true)
 	second := regeneratedItems(items, "second", true)

@@ -41,7 +41,7 @@ func newRSSNativeTLS(t *testing.T, r *archiveRoots) *rssTestGateway {
 }
 func newRSSNativeTLSConfigured(t *testing.T, r *archiveRoots, configure func(*httptest.Server, *App)) *rssTestGateway {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 	hash := testGate(t, app).password
 	s := httptest.NewUnstartedServer(nil)
@@ -146,7 +146,7 @@ func (g *rssTestGateway) feed(t *testing.T, id string, cred rssTestCredential, c
 // then the archive HTTPS server against every qualified container. Only the
 // upstream DNS/dial path is replaced by a closed, synthetic loopback route.
 func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -463,7 +463,7 @@ func (w *blockedArchiveWriter) Write(b []byte) (int, error) {
 }
 
 func TestRSSConcurrentDeletionAdmission(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media, id, gen := deletionFixture(t)
 	app := &App{Roots: r, DataDir: media, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 	gate := testGate(t, app)
@@ -557,7 +557,7 @@ func TestRSSConcurrentDeletionAdmission(t *testing.T) {
 }
 
 func TestRSSConcurrentRepairAdmission(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))

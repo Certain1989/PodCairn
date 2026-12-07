@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -14,7 +13,7 @@ import (
 )
 
 func TestHeldRequalificationNative(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	nativeIngestFixture(t, r, media, 1)
 	catMust(t, os.Remove(filepath.Join(media, "Example", "retained.mp3")))
@@ -88,7 +87,7 @@ func TestHeldRequalificationRotatedSource(t *testing.T) {
 		{"source-unavailable", 503, "Episode 0", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			nativeIngestFixture(t, r, media, 1)
 			catMust(t, os.Remove(filepath.Join(media, "Example", "retained.mp3")))

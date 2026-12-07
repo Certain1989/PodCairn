@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"net/http"
 	"os"
@@ -14,7 +13,7 @@ import (
 // A document that exceeds the old 5 MiB limit must survive actual acquisition,
 // hashing, physical and logical backups and restoration without truncation.
 func TestLargeCompanionBackupRestore(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -76,7 +75,7 @@ func TestLargeCompanionBackupRestore(t *testing.T) {
 // historical catalogue must not discard new publisher material, nor make
 // an otherwise small feed fail because of non-deliverable episodes.
 func TestCompanionRetentionBeyondRSSWorkingSet(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	body := []byte("Synthetic historical note")

@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -12,7 +11,7 @@ import (
 )
 
 func TestNotificationOwnedCoverFailureAndRecovery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	var count atomic.Int32
 	count.Store(1)
@@ -125,7 +124,7 @@ func TestNotificationOwnedCoverFailureAndRecovery(t *testing.T) {
 }
 
 func TestNotificationStorageDenialBeforeProjectionRestart(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	available, _, e := availableDisk(r.media)
@@ -190,7 +189,7 @@ func TestNotificationStorageDenialBeforeProjectionRestart(t *testing.T) {
 }
 
 func TestNotificationScheduledVerificationFailureWithQueue(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	id := seedAcquisition(t, r, media)
 	syntheticPrepared(t, r, id)

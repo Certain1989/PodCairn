@@ -51,23 +51,15 @@ func TestFeedContentCoding(t *testing.T) {
 				}
 				return resp, nil
 			})
-			for _, fetch := range []func() (*RSSFeed, error){
-				func() (*RSSFeed, error) { return FetchFeed(client, "https://publisher.example/series.xml") },
-				func() (*RSSFeed, error) {
-					f, _, _, e := fetchCatalogueSnapshot(client, "https://publisher.example/series.xml")
-					return f, e
-				},
-			} {
-				f, e := fetch()
-				if tc.reject {
-					if !errors.Is(e, errBodyRead) || f != nil {
-						t.Fatal("invalid coding admitted", e)
-					}
-				} else {
-					catMust(t, e)
-					if f.Channel.Title != "Series" {
-						t.Fatal("wrong feed")
-					}
+			f, _, _, e := fetchCatalogueSnapshot(client, "https://publisher.example/series.xml")
+			if tc.reject {
+				if !errors.Is(e, errBodyRead) || f != nil {
+					t.Fatal("invalid coding admitted", e)
+				}
+			} else {
+				catMust(t, e)
+				if f.Channel.Title != "Series" {
+					t.Fatal("wrong feed")
 				}
 			}
 		})
@@ -80,13 +72,13 @@ func TestFeedContentCodingTransportKeepsDeclarations(t *testing.T) {
 	_, e := z.Write([]byte(`<rss><channel><title>Series</title></channel></rss>`))
 	catMust(t, e)
 	catMust(t, z.Close())
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Content-Encoding", "gzip")
 		w.Header().Add("Content-Encoding", "identity")
 		_, _ = w.Write(b.Bytes())
 	}))
 	defer srv.Close()
-	if f, e := FetchFeed(srv.Client(), srv.URL); !errors.Is(e, errBodyRead) || f != nil {
+	if f, _, _, e := fetchCatalogueSnapshot(fixtureCheckedClient(t.Context(), srv), checkedFeedFixtureURL); !errors.Is(e, errBodyRead) || f != nil {
 		t.Fatal("transparent decompression hid duplicate coding", e)
 	}
 }

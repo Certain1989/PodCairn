@@ -3,7 +3,6 @@ package podcairn
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"database/sql"
 	"net/http"
 	"os"
@@ -25,7 +24,7 @@ func feedWith(items ...RSSItem) *RSSFeed {
 	return &RSSFeed{Channel: RSSChannel{Title: "Example", Items: items}}
 }
 func TestCatalogueAtomicFeedAndQuietPoll(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	// Remove the test pending row before testing allocation of a new backlog.
@@ -97,7 +96,7 @@ func TestCatalogueAtomicFeedAndQuietPoll(t *testing.T) {
 	}
 }
 func TestCatalogueIdentityConflicts(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	a := sampleItem("collision", "A", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a.mp3")
@@ -119,7 +118,7 @@ func TestCatalogueIdentityConflicts(t *testing.T) {
 	catalogueCount(t, r.catalogue, "episodes", 3)
 }
 func TestCatalogueSourceRotationAndScope(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	a := sampleItem("rotation", "A", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a.mp3?token=old")
@@ -150,7 +149,7 @@ func TestCatalogueSourceRotationAndScope(t *testing.T) {
 }
 
 func TestCatalogueRSSStructureAndLegacyEncoding(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	body := []byte(`<rss/>`)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -194,7 +193,7 @@ func TestCatalogueRSSStructureAndLegacyEncoding(t *testing.T) {
 }
 
 func TestCatalogueAdvisorySizeCorrection(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
 	for _, length := range []int64{0, 1, maxEpisodeBytes + 1} {
@@ -278,7 +277,7 @@ func TestCatalogueAdvisorySizeCorrection(t *testing.T) {
 }
 
 func TestPublicationChronologyAndIdentity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))

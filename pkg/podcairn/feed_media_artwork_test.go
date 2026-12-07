@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/xml"
 	"image"
@@ -47,7 +46,7 @@ func TestMediaRSSArtworkScope(t *testing.T) {
 }
 
 func TestMediaRSSArtworkRolesRestore(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
 	catMust(t, writeArchiveConfig(r, cfg, true))

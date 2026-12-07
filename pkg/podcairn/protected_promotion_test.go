@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -19,7 +18,7 @@ func promotionFixture(t *testing.T) (*archiveRoots, string, string, verification
 }
 func promotionFixtureWithProfile(t *testing.T, profile string) (*archiveRoots, string, string, verificationTarget, []byte) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchiveWithProfile(t, profile)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.createMediaDirectory("Example"))
@@ -45,7 +44,7 @@ func TestProtectedPromotionKillHelper(t *testing.T) {
 	if os.Getenv("PODCAIRN_TEST_PROMOTION") != "1" {
 		return
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	r, e := acquireArchiveRoots(ctx, os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
 	catMust(t, e)
 	defer r.Close()
@@ -72,7 +71,7 @@ func testProtectedPromotionRecovery(t *testing.T, profile string) {
 	}
 	for _, step := range steps {
 		t.Run(step, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media, v, raw := promotionFixtureWithProfile(t, profile)
 			private := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), v.name)
 			public := filepath.Join(media, v.folder, v.name)
@@ -126,7 +125,7 @@ func testProtectedPromotionRecovery(t *testing.T, profile string) {
 	}
 }
 func TestProtectedPromotionPausedCollisionAndRestrictedContext(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media, v, raw := promotionFixture(t)
 	private := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), v.name)
 	public := filepath.Join(media, v.folder, v.name)
@@ -176,7 +175,7 @@ func TestPrivateProtectedAudioPermissionRepair(t *testing.T) {
 }
 func testProtectedAudioPermissionRepair(t *testing.T, profile string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media, v, raw := promotionFixtureWithProfile(t, profile)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	cfg = currentArchivePermissions(profile).effectiveConfig(cfg)

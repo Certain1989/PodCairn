@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -14,7 +13,7 @@ import (
 )
 
 func TestOperationalBackupStatusRequiresEvidence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	app := &App{Roots: r}
 	h := testGate(t, app).middleware(app.routes())
@@ -51,7 +50,7 @@ func TestOperationalBackupStatusRequiresEvidence(t *testing.T) {
 }
 
 func TestManagementCoverCatalogueContention(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	var count atomic.Int32
 	count.Store(1)

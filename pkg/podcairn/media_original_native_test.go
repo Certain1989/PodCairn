@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/base64"
 	"net/http"
@@ -27,7 +26,7 @@ func TestOriginalPublicationAndProtectedRetention(t *testing.T) {
 		{"vorbis.ogg", "audio/ogg", "libvorbis", true, true},
 	} {
 		t.Run(tc.name+map[bool]string{true: "-restricted"}[tc.restricted], func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			catMust(t, r.createMediaDirectory("Example"))
@@ -113,7 +112,7 @@ func TestOriginalPublicationAndProtectedRetention(t *testing.T) {
 // Both physical and logical backups must preserve the same ownership and
 // original bytes, including material outside the consumer namespace.
 func TestProtectedOriginalAndCompanionBackupDeletion(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -232,7 +231,7 @@ func TestProtectedOriginalAndCompanionBackupDeletion(t *testing.T) {
 func TestChapterLocalArtworkNative(t *testing.T) {
 	for _, name := range []string{"chapter-pictures-v3.mp3", "chapter-pictures-v4.mp3"} {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			encoded, e := os.ReadFile("testdata/media/" + name + ".b64")
 			catMust(t, e)
 			raw, e := base64.StdEncoding.DecodeString(string(encoded))

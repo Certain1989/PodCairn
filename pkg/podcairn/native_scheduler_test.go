@@ -23,7 +23,7 @@ func syntheticResponse(req *http.Request, body []byte, contentType string) *http
 }
 
 func TestNativeArtworkRequiresAcceptedSource(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	var artwork bytes.Buffer
 	catMust(t, png.Encode(&artwork, image.NewRGBA(image.Rect(0, 0, 16, 16))))
@@ -87,7 +87,7 @@ func TestNativeArtworkRequiresAcceptedSource(t *testing.T) {
 }
 
 func TestNativeArtworkRechecksScopeAfterResponse(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	var artwork bytes.Buffer
 	catMust(t, png.Encode(&artwork, image.NewRGBA(image.Rect(0, 0, 16, 16))))
@@ -127,7 +127,7 @@ func TestNativeArtworkRechecksScopeAfterResponse(t *testing.T) {
 // nonempty. No production timing constants are shortened.
 func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 	r, _, _, retiring, generation := deletionFixture(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	catMust(t, beginDeletion(ctx, r, retiring, generation, 2))
 	unlock, ok := tryLockPodcast(retiring)
@@ -302,7 +302,7 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 
 func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	var fetched []string
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		fetched = append(fetched, req.URL.String())
@@ -345,7 +345,7 @@ func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 func TestPausedAndRetiredNamespaceRecovery(t *testing.T) {
 	for _, retired := range []bool{false, true} {
 		t.Run(fmt.Sprint("retired=", retired), func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			raw := nativeIngestFixture(t, r, media, 1)
 			job, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
@@ -391,7 +391,7 @@ func TestPausedAndRetiredNamespaceRecovery(t *testing.T) {
 func TestNativeLargeDeletionKeepsPolling(t *testing.T) {
 	const count = 1001
 	r, media := rssScaleArchive(t, count, 0)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	catMust(t, editCatalogueMeta(ctx, r, testPodcastID, func(m *PodcastMeta) bool { return setRetirement(m, true) }))
 	m, e := loadCatalogueMeta(ctx, r.catalogue, testPodcastID)
@@ -451,7 +451,7 @@ func TestNativeLargeDeletionKeepsPolling(t *testing.T) {
 	}
 	catalogueCount(t, r.catalogue, "deletion_files", 0)
 	catalogueCount(t, r.catalogue, "podcasts", 1)
-	if _, e := loadCatalogueMeta(context.Background(), r.catalogue, id); e != nil {
+	if _, e := loadCatalogueMeta(t.Context(), r.catalogue, id); e != nil {
 		t.Fatal("unrelated archive affected", e)
 	}
 	t.Logf("removed all %d owned files while servicing %d unrelated feed requests in %s", count, polls.Load(), time.Since(start))

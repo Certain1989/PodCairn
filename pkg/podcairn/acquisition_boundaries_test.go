@@ -27,7 +27,7 @@ var prepublicationBoundaries = []string{
 
 func nativeIngestFixture(t *testing.T, r *archiveRoots, media string, items int) []byte {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.createMediaDirectory("Example"))
 	catMust(t, os.WriteFile(filepath.Join(media, "Example", "retained.mp3"), []byte("retained bytes"), os.FileMode(r.permissions.fileMode(false))))
@@ -63,7 +63,7 @@ func TestPrepublicationKillHelper(t *testing.T) {
 	if os.Getenv("PODCAIRN_TEST_PREPUBLICATION") != "1" {
 		return
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	r, e := acquireArchiveRoots(ctx, os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
 	catMust(t, e)
 	raw, e := os.ReadFile("testdata/episode.mp3")
@@ -97,7 +97,7 @@ func testAcquisitionPrepublicationBoundary(t *testing.T, kill bool, boundaries [
 	t.Helper()
 	for _, step := range boundaries {
 		t.Run(fmt.Sprintf("%s/kill=%t", step, kill), func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			raw := nativeIngestFixture(t, r, media, 1)
 			old := filepath.Join(media, "Example", "retained.mp3")
@@ -178,7 +178,7 @@ func testAcquisitionPrepublicationBoundary(t *testing.T, kill bool, boundaries [
 	}
 }
 func TestAcquisitionLinkCollisionAtSyscall(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	id := seedAcquisition(t, r, media)
 	syntheticPrepared(t, r, id)

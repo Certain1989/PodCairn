@@ -13,52 +13,43 @@ import (
 )
 
 const (
-	maxSlugLen        = 80
-	maxMetaJSON       = 128 << 10
-	maxLegacyEpisodes = 100000
-	maxFilterCount    = 32
-	maxFilterBytes    = 1024
+	maxSlugLen               = 80
+	maxMetaJSON              = 128 << 10
+	maxJSONCollectionEntries = 100000
+	maxFilterCount           = 32
+	maxFilterBytes           = 1024
 )
 
 var multiHyphenRe = regexp.MustCompile(`-{2,}`)
 
 // PodcastMeta holds podcast-level metadata and request-scoped privacy evidence.
 type PodcastMeta struct {
-	FeedURL                   string    `json:"feed_url"`
-	Title                     string    `json:"title"`
-	Author                    string    `json:"author"`
-	Description               string    `json:"description"`
-	ImageURL                  string    `json:"image_url"`
-	AddedAt                   time.Time `json:"added_at"`
-	Paused                    bool      `json:"paused"`
-	Retired                   bool      `json:"-"`
-	Deleting                  bool      `json:"-"`
-	Generation                uint64    `json:"generation,omitzero"`
-	SourceGeneration          uint64    `json:"source_generation,omitzero"`
-	MetadataHistoryUnknown    bool      `json:"metadata_history_unknown,omitzero"`
-	MetadataContextRestricted bool      `json:"metadata_context_restricted,omitzero"`
+	FeedURL                   string `json:"feed_url"`
+	Title                     string `json:"title"`
+	Author                    string `json:"author"`
+	Description               string `json:"description"`
+	ImageURL                  string `json:"image_url"`
+	Paused                    bool   `json:"paused"`
+	Retired                   bool   `json:"-"`
+	Deleting                  bool   `json:"-"`
+	Generation                uint64 `json:"generation,omitzero"`
+	SourceGeneration          uint64 `json:"source_generation,omitzero"`
+	MetadataHistoryUnknown    bool   `json:"metadata_history_unknown,omitzero"`
+	MetadataContextRestricted bool   `json:"metadata_context_restricted,omitzero"`
 
-	// LastChangedAt is when the feed last returned something new, not when it
-	// was last polled. A per-poll timestamp would rewrite this file on every
-	// poll even for a dormant feed, which blocks disk spindown (issue #8).
-	// The poll time is tracked in memory by PollHeartbeat instead.
-	LastChangedAt       time.Time `json:"last_changed_at,omitzero"`
-	LegacyLastCheckedAt time.Time `json:"last_checked_at,omitzero"`
+	// LastChangedAt describes the last accepted feed change, not poll liveness.
+	LastChangedAt time.Time `json:"last_changed_at,omitzero"`
 
 	// SkipPatterns is a list of regex patterns. Episodes whose title or
-	// description matches any pattern are recorded in the index but skipped
+	// description matches any pattern are recorded in the catalogue but skipped
 	// for download. Useful for filtering rebroadcasts, "best of" reruns, etc.
 	SkipPatterns []string `json:"skip_patterns,omitzero"`
 	RuleIDs      []string `json:"-"` // opaque identifiers aligned with native acquisition rules
 
 	// DownloadAfter filters episodes by publish date. Episodes published
-	// before this date are recorded in the index but not downloaded.
+	// before this date are recorded in the catalogue but not downloaded.
 	// Zero value means no date filter (download all).
 	DownloadAfter *time.Time `json:"download_after,omitzero"`
-
-	// Legacy validators are retained for migration, but never reused by the writer.
-	ETag         string `json:"etag,omitzero"`
-	LastModified string `json:"last_modified,omitzero"`
 
 	// Slug is the directory name, derived from Title. Not stored in JSON.
 	Slug                string          `json:"-"`
@@ -75,8 +66,7 @@ type PodcastMeta struct {
 // EpisodeEntry holds an episode observation and its archival evidence.
 type EpisodeEntry struct {
 	GUID                  string    `json:"guid"`
-	IdentityKind          string    `json:"identity_kind,omitzero"`     // guid or locator; absent means historical provenance unknown
-	ReservedFilename      string    `json:"reserved_filename,omitzero"` // uncertain publication: never adopted or reassigned
+	IdentityKind          string    `json:"identity_kind,omitzero"` // guid or locator; absent means historical provenance unknown
 	Title                 string    `json:"title"`
 	PubDate               time.Time `json:"pub_date"`
 	EnclosureURL          string    `json:"enclosure_url"`
@@ -88,7 +78,6 @@ type EpisodeEntry struct {
 	Skipped               bool      `json:"skipped,omitzero"`
 	EnclosureLength       int64     `json:"enclosure_length,omitzero"`
 	LocatorHistoryUnknown bool      `json:"locator_history_unknown,omitzero"`
-	ConfirmedGeneration   *uint64   `json:"confirmed_source_generation,omitzero"`
 	HeldReason            string    `json:"held_reason,omitzero"`
 }
 
@@ -291,11 +280,10 @@ func validFilters(patterns []string) bool {
 	return true
 }
 
-// Reject unknown or duplicate legacy fields rather than silently dropping
-// information during a rewrite. C can reconcile held legacy documents.
+// Reject unknown or duplicate fields in supported configuration and recovery
+// documents rather than silently dropping information during a rewrite.
 func strictLegacyJSON(data []byte, v any) error {
-	_, index := v.(*EpisodeIndex)
-	if err := preflightLegacyJSON(data, index); err != nil {
+	if err := preflightLegacyJSON(data); err != nil {
 		return err
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -306,11 +294,9 @@ func strictLegacyJSON(data []byte, v any) error {
 	return nil
 }
 
-// Inspect structure before decoding typed values. In particular a compact
-// array of empty objects must not allocate an EpisodeEntry for every row
-// before its cardinality is checked. The root index schema is deliberately
-// exact; old files may omit the sticky privacy bit or have null episodes.
-func preflightLegacyJSON(data []byte, index bool) error {
+// Inspect structure before decoding typed values. Bound nesting, object keys,
+// and collection cardinality before allocating typed values.
+func preflightLegacyJSON(data []byte) error {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	var walk func(json.Token, int) error
@@ -343,26 +329,9 @@ func preflightLegacyJSON(data []byte, index bool) error {
 				if err != nil {
 					return errLegacyState
 				}
-				if index && depth == 0 {
-					switch key {
-					case "episodes":
-						if value != nil && value != json.Delim('[') {
-							return errLegacyState
-						}
-					case "metadata_history_unknown":
-						if _, ok := value.(bool); !ok {
-							return errLegacyState
-						}
-					default:
-						return errLegacyState
-					}
-				}
 				if err := walk(value, depth+1); err != nil {
 					return err
 				}
-			}
-			if index && depth == 0 && !keys["episodes"] {
-				return errLegacyState
 			}
 			end, err := d.Token()
 			if err != nil || end != json.Delim('}') {
@@ -370,11 +339,11 @@ func preflightLegacyJSON(data []byte, index bool) error {
 			}
 		case json.Delim('['):
 			for n := 0; d.More(); n++ {
-				if n >= maxLegacyEpisodes {
+				if n >= maxJSONCollectionEntries {
 					return errLegacyState
 				}
 				value, err := d.Token()
-				if err != nil || (index && depth == 1 && value != json.Delim('{')) {
+				if err != nil {
 					return errLegacyState
 				}
 				if err := walk(value, depth+1); err != nil {
@@ -386,9 +355,6 @@ func preflightLegacyJSON(data []byte, index bool) error {
 				return errLegacyState
 			}
 		default:
-			if text, ok := tok.(string); index && ok && len(text) > maxXMLField {
-				return errLegacyState
-			}
 			if _, ok := tok.(json.Delim); ok {
 				return errLegacyState
 			}

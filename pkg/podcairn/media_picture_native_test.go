@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
@@ -19,7 +18,7 @@ func TestOrdinaryEmbeddedArtworkNative(t *testing.T) {
 	for _, kind := range []string{"jpg", "png"} {
 		for _, ext := range []string{"mp3", "m4a", "flac", "ogg", "opus"} {
 			t.Run(kind+"/"+ext, func(t *testing.T) {
-				ctx := context.Background()
+				ctx := t.Context()
 				r, _, media := syntheticArchive(t)
 				seedCatalogue(t, r.catalogue)
 				catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
