@@ -1,6 +1,8 @@
 """Synthetic race transport and execution-accounting regressions."""
 import importlib.util
 import json
+import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -32,7 +34,8 @@ class Bundle(unittest.TestCase):
                 self.assertEqual(list(race.read_bundle(bundle, expected)), ["example.invalid/pkg"])
                 self.assertEqual(binary.stat().st_mode & 0o777, 0o700)
                 with patch.object(race, "source_identity", return_value=(root, dict(identity, attempt="2"))):
-                    self.assertEqual(list(race.read_bundle(bundle, expected, "1")), ["example.invalid/pkg"])
+                    with self.assertRaises(ValueError):
+                        race.read_bundle(bundle, expected, "1")
                     with self.assertRaises(ValueError):
                         race.read_bundle(bundle, expected, "3")
                     with self.assertRaises(ValueError):
@@ -71,6 +74,70 @@ class Bundle(unittest.TestCase):
             race.partition(names[1:], race.SHARD_COUNT)
         with self.assertRaises(ValueError):
             race.partition(names + [("other", race.ISOLATED[0][0])], race.SHARD_COUNT)
+
+    def test_batch_plan_and_timing_data(self):
+        names = [("app", "TestArchiveExplorerLargeCatalogue"), ("other", "TestUnknown")]
+        names += [("app", f"TestNew{i}") for i in range(18)]
+        plan = race.batch_plan(names)
+        self.assertEqual(plan, race.batch_plan(list(reversed(names))))
+        self.assertEqual(sorted((p, n) for p, batch in plan for n in batch), sorted(names))
+        self.assertIn(("app", ["TestArchiveExplorerLargeCatalogue"]), plan)
+        self.assertEqual(race.cost(("app", "TestUnknown")), 30)
+        for package, batch in plan:
+            self.assertTrue(len(batch) == 1 or sum(race.cost((package, n)) for n in batch) <= race.BATCH_TARGET)
+        for changed in (names[1:], names + [("new", "TestAdded")], names[:-1] + [("app", "TestRenamed")]):
+            self.assertEqual(sorted((p, n) for p, batch in race.batch_plan(changed) for n in batch), sorted(changed))
+        for invalid in ([], names + names[:1]):
+            with self.assertRaises(ValueError):
+                race.batch_plan(invalid)
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "timings.tsv"
+            for invalid in ("", "TestA\t0\n", "TestA\t2\nTestA\t3\n", "bad\t3\n"):
+                data.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    race.load_costs(data)
+
+    def test_batch_execution_accounting(self):
+        def event(action, name=None, package="app"):
+            result = dict(Package=package, Action=action)
+            if name is not None:
+                result["Test"] = name
+            return result
+        valid = [event("start"), event("run", "TestOne"), event("run", "TestOne/sub"),
+                 event("pass", "TestOne/sub"), event("pass", "TestOne"), event("pass")]
+        race.check_race_events(valid, "app", ["TestOne"])
+        for invalid in ([], valid[1:], valid[:-1], valid[:1] + valid[4:], valid + [event("pass")],
+                        valid[:2] + [event("run", "TestForeign/sub"), event("pass", "TestForeign/sub")] + valid[2:],
+                        valid[:2] + [event("output", package="other")] + valid[2:],
+                        valid[:2] + [event("bad", "TestOne")] + valid[2:],
+                        valid[:2] + [event("run", "TestOne")] + valid[2:],
+                        valid[:4] + [event("fail", "TestOne"), event("pass")],
+                        valid[:1] + [event("pass", "TestOne"), event("run", "TestOne"), event("pass")],
+                        valid[:2] + [None] + valid[2:]):
+            with self.assertRaises(ValueError):
+                race.check_race_events(invalid, "app", ["TestOne"])
+        for names in ([], ["TestOne", "TestOne"], ["TestOne", "TestMissing"]):
+            with self.assertRaises(ValueError):
+                race.check_race_events(valid, "app", names)
+
+    def test_child_process_admission(self):
+        valid = [dict(Package="app", Action=action, **({"Test": name} if name else {}))
+                 for action, name in (("start", None), ("run", "TestOne"), ("pass", "TestOne"), ("pass", None))]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake = root / "go"
+            fake.write_text('#!/bin/sh\ncat "$EVENTS"\nexit "$CHILD_STATUS"\n')
+            fake.chmod(0o700)
+            events = root / "events"
+            with patch.dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", EVENTS=str(events), CHILD_STATUS="0"):
+                events.write_text("\n".join(map(json.dumps, valid)) + "\n")
+                race.run_package("app", root / "test", root, ["TestOne"], "1s")
+                with patch.dict(os.environ, CHILD_STATUS="1"), self.assertRaises(subprocess.CalledProcessError):
+                    race.run_package("app", root / "test", root, ["TestOne"], "1s")
+                for invalid in ("", "not JSON\n", "null\n", "\n".join(map(json.dumps, valid[:-1])) + "\n"):
+                    events.write_text(invalid)
+                    with self.assertRaises(ValueError):
+                        race.run_package("app", root / "test", root, ["TestOne"], "1s")
 
     def test_build_metadata(self):
         go = {"GOVERSION": "go1.27.4", "GOOS": "linux", "GOARCH": "amd64"}

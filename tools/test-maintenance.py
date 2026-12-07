@@ -3,6 +3,10 @@ import datetime
 import hashlib
 import importlib.util
 import io
+import os
+import subprocess
+import tempfile
+import textwrap
 import tarfile
 from unittest.mock import patch
 from pathlib import Path
@@ -235,6 +239,36 @@ class Maintenance(unittest.TestCase):
                                            (run, {"total_count": 0, "workflow_runs": []}, "1")):
             with self.assertRaises(ValueError):
                 incident.current_evidence(current, payload, "validation", "123", attempt)
+
+    def test_publication_failure_is_actionable(self):
+        link = "https://example.invalid/synthetic-run"
+        for action in ("create", "update", "close"):
+            for error in (subprocess.CalledProcessError(1, ["gh"]), subprocess.TimeoutExpired(["gh"], 30)):
+                with patch.object(incident.subprocess, "run", side_effect=error) as call:
+                    with self.assertRaisesRegex(RuntimeError, f"publication failed.*inventory-advisory, {action}"):
+                        incident.publish_incident("inventory-advisory", action, 17, link)
+                    self.assertEqual(call.call_count, 1)
+
+    def test_independent_incident_reporting(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/maintenance.yaml").read_text()
+        script = textwrap.dedent(workflow.split("- name: Report or close maintenance incident", 1)[1].split("run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake = root / "python3"
+            fake.write_text("#!/bin/sh\nprintf '%s %s\\n' \"$3\" \"$4\" >> \"$CALLS\"\n[ \"$3\" != inventory ]\n")
+            fake.chmod(0o700)
+            calls = root / "calls"
+            for availability, advisory, expected_status, expected_calls in (
+                ("failure", "failure", 1, ["inventory fail", "inventory-advisory fail"]),
+                ("cancelled", "failure", 0, ["inventory-advisory fail"]),
+                ("failure", "skipped", 1, ["inventory fail"]),
+            ):
+                calls.write_text("")
+                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", CALLS=str(calls),
+                           AVAILABILITY=availability, ADVISORY=advisory, GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1")
+                result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, expected_status, result.stderr)
+                self.assertEqual(calls.read_text().splitlines(), expected_calls)
 
     def test_incident(self):
         key = "validation"

@@ -36,6 +36,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
+      origin: ${{ steps.mode.outputs.origin }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,8 +49,17 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          DISPATCH_REVISION: ${{ inputs.revision }}
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD"
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            test "$GITHUB_REPOSITORY" = Certain1989/PodCairn
+            test "$GITHUB_REPOSITORY_ID" = 1476064868
+            test "$GITHUB_REF" = refs/heads/main
+            test "$GITHUB_ACTOR" = Certain1989
+            test "$GITHUB_TRIGGERING_ACTOR" = Certain1989
+            test "$DISPATCH_REVISION" = "$HEAD"
+          fi
           # A changed classifier must never authorize its own test exemption.
           mode=full
           if [[ "$EVENT" == push || "$EVENT" == pull_request ]] &&
@@ -66,7 +76,7 @@ jobs:
             full) echo 'Existing event-specific application qualification required' ;;
             *) exit 1 ;;
           esac
-          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
+          printf 'mode=%s\norigin=%s:%s:%s\n' "$mode" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$HEAD" >> "$GITHUB_OUTPUT"
 
   source-check:
     needs: qualification
@@ -190,7 +200,7 @@ jobs:
   # A slow test-only package mirror must not prevent source security evidence.
   source-security:
     needs: classify
-    if: needs.classify.outputs.mode == 'full'
+    if: needs.classify.outputs.mode == 'full' && needs.classify.outputs.origin == format('{0}:{1}:{2}', github.run_id, github.run_attempt, github.event.pull_request.head.sha || github.sha)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -267,7 +277,7 @@ jobs:
   # Same-run/attempt only; no persistent executable cache or privileged consumer.
   race-compile:
     needs: classify
-    if: needs.classify.outputs.mode == 'full' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1')
+    if: needs.classify.outputs.mode == 'full' && needs.classify.outputs.origin == format('{0}:{1}:{2}', github.run_id, github.run_attempt, github.event.pull_request.head.sha || github.sha) && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1')
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
@@ -445,11 +455,16 @@ jobs:
     needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Require the exact applicable qualification families
         env:
           CLASSIFY_RESULT: ${{ needs.classify.result }}
+          CLASSIFY_ORIGIN: ${{ needs.classify.outputs.origin }}
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
           QUALIFICATION_MODE: ${{ needs.classify.outputs.mode }}
           SOURCE_RESULT: ${{ needs.source-check.result }}
           SOURCE_SECURITY_RESULT: ${{ needs.source-security.result }}
@@ -463,6 +478,10 @@ jobs:
           SECURITY_ONLY: ${{ github.event_name == 'schedule' && github.event.schedule == '17 5 * * 1' }}
         run: |
           test "$CLASSIFY_RESULT" = success
+          if [[ "$CLASSIFY_ORIGIN" != "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$EXPECTED_REVISION" ]]; then
+            echo 'Qualification cannot reuse an earlier attempt; re-run all jobs or dispatch fresh exact main.' >&2
+            exit 1
+          fi
           if [[ "$QUALIFICATION_MODE" == documentation ]]; then
             test "$SECURITY_ONLY" = false
             [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == pull_request ]]
@@ -483,6 +502,20 @@ jobs:
               test "$DEEP_RESULT" = success
             fi
           fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.classify.outputs.mode == 'full' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1')
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify complete fresh full qualification attempt
+        if: needs.classify.outputs.mode == 'full' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          python3 -B tools/prepare-release.py check-attempt
 
   deep:
     needs: qualification
@@ -1019,7 +1052,7 @@ jobs:
       contents: read
       actions: read
     # Keep native runtime diagnostics independent of a failed source feed.
-    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' }}
+    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && needs.classify.outputs.origin == format('{0}:{1}:{2}', github.run_id, github.run_attempt, github.event.pull_request.head.sha || github.sha) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1092,6 +1125,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B tools/decoder/test-lock.py
+          python3 -B tools/decoder/test-fetch-source.py
           python3 -B tools/decoder/test-native-artifacts.py
           bash tools/install-media-packages.sh deep
           bash tools/decoder/qualify-native.sh "$RUNNER_TEMP/native-qualified"

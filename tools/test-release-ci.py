@@ -31,12 +31,14 @@ CTX = {"GITHUB_REPOSITORY": p.REPO, "GITHUB_REPOSITORY_ID": str(p.REPO_ID),
        "GITHUB_TRIGGERING_ACTOR": "Certain1989", "GITHUB_RUN_ATTEMPT": "1"}
 RUN = {"id": 123, "run_attempt": 1, "repository": {"id": p.REPO_ID},
        "head_repository": {"id": p.REPO_ID}, "path": p.WORKFLOW, "event": "push",
-       "head_branch": "main", "head_sha": REV, "status": "completed", "conclusion": "success"}
+       "head_branch": "main", "head_sha": REV, "status": "completed", "conclusion": "success",
+       "run_started_at": "2026-01-01T10:00:00Z", "updated_at": "2026-01-01T10:05:00Z"}
 
 
 def jobs_fixture():
     return [{"name": name, "id": i + 1, "run_id": 123, "run_attempt": 1, "head_sha": REV,
-             "status": "completed", "conclusion": "success"} for i, name in enumerate(sorted(p.JOBS))]
+             "status": "completed", "conclusion": "success", "started_at": "2026-01-01T10:01:00Z",
+             "completed_at": "2026-01-01T10:02:00Z"} for i, name in enumerate(sorted(p.JOBS))]
 
 
 class Admission(unittest.TestCase):
@@ -90,13 +92,43 @@ class Admission(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(p.PreflightError):
                 p.validate_run(dict(RUN, **{key: value}), REV, "123", "1")
         jobs = jobs_fixture()
-        p.validate_jobs({"jobs": jobs, "total_count": len(jobs)}, REV, "123", "1")
+        p.validate_jobs({"jobs": jobs, "total_count": len(jobs)}, REV, "123", "1", RUN)
         for entries in (jobs[:-1], jobs + jobs[:1], [dict(jobs[0], conclusion="skipped")] + jobs[1:],
                         [dict(jobs[0], head_sha="0" * 40)] + jobs[1:],
                         [dict(jobs[0], run_attempt=2)] + jobs[1:],
                         [dict(jobs[0], id=jobs[1]["id"])] + jobs[1:]):
             with self.assertRaises(p.PreflightError):
-                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
+                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
+
+    def test_fresh_attempt_and_active_aggregate(self):
+        record = dict(RUN, run_attempt=2)
+        jobs = [dict(job, run_attempt=2) for job in jobs_fixture()]
+        payload = lambda values: {"jobs": values, "total_count": len(values)}
+        p.validate_jobs(payload(jobs), REV, "123", "2", record)
+        for fields in ({"started_at": "2026-01-01T09:59:00Z", "completed_at": "2026-01-01T09:59:30Z"},
+                       {"started_at": None}, {"completed_at": "2026-01-01T10:06:00Z"},
+                       {"completed_at": "2026-01-01T10:00:30Z"}, {"started_at": "2026-02-30T10:01:00Z"}):
+            with self.subTest(fields=fields), self.assertRaises(p.PreflightError):
+                p.validate_jobs(payload([dict(jobs[0], **fields)] + jobs[1:]), REV, "123", "2", record)
+        for fields in ({"id": 124}, {"run_attempt": 1}, {"head_sha": "2" * 40},
+                       {"updated_at": "2026-01-01T09:59:00Z"}):
+            with self.assertRaises(p.PreflightError):
+                p.validate_jobs(payload(jobs), REV, "123", "2", dict(record, **fields))
+        active = [dict(job, status="in_progress", conclusion=None, started_at="2026-01-01T10:03:00Z", completed_at=None)
+                  if job["name"] == "check" else job for job in jobs]
+        current = dict(record, status="in_progress", conclusion=None)
+        def admit(values, rec=current, event="push"):
+            p.validate_active_attempt(rec, payload(values), REV, "123", "2", event, p.REPO_ID)
+        admit(active)
+        carried = [dict(job, started_at="2026-01-01T09:59:00Z") if job["name"] == "source-check" else job for job in active]
+        late = [dict(job, completed_at="2026-01-01T10:04:00Z") if job["name"] == "source-check" else job for job in active]
+        for values in (carried, late, active[:-1], active + active[:1], jobs):
+            with self.assertRaises(p.PreflightError):
+                admit(values)
+        pr = [dict(job, conclusion="skipped", started_at=None, completed_at=None) if job["name"] == "deep" else job for job in active]
+        admit(pr, dict(current, event="pull_request"), "pull_request")
+        with self.assertRaises(p.PreflightError):
+            admit(active, dict(current, event="pull_request"), "pull_request")
 
     def test_race_inventory_and_release_gate(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
@@ -108,9 +140,9 @@ class Admission(unittest.TestCase):
         self.assertIn("race-compile", p.JOBS)
         self.assertIn("needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]", workflow)
         self.assertEqual(p.RACE_JOBS, {f"race ({i})" for i in indices})
-        tests = sorted([("synthetic/package", name) for name in race.COST] +
-                       [("synthetic/package", name) for name, _ in race.ISOLATED] +
-                       [("synthetic/package", f"TestNew{i}") for i in range(100)])
+        tests = sorted({("synthetic/package", name) for name in race.COST} |
+                       {("synthetic/package", name) for name, _ in race.ISOLATED} |
+                       {("synthetic/package", f"TestNew{i}") for i in range(100)})
         shards = race.partition(tests, len(indices))
         self.assertEqual(sorted(t for shard in shards for t in shard), tests)
         self.assertEqual(shards, race.partition(list(reversed(tests)), len(indices)))
@@ -122,11 +154,11 @@ class Admission(unittest.TestCase):
         for name in p.RACE_JOBS | {"classify", "source-check", "source-security", "race-compile", "deep", "filesystem (ext4)", "filesystem (xfs)"}:
             entries = [job for job in jobs if job["name"] != name]
             with self.assertRaises(p.PreflightError):
-                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
+                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
             entries = [dict(job, conclusion="failure") if job["name"] == name else job
                        for job in jobs]
             with self.assertRaises(p.PreflightError):
-                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1")
+                p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
 
     def test_independent_source_security_and_aggregate(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
@@ -146,7 +178,7 @@ class Admission(unittest.TestCase):
             self.assertIn('test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"', job)
             self.assertIn("go mod verify", job)
         aggregate = workflow.split("  check:\n", 1)[1].split("  deep:\n", 1)[0]
-        script = textwrap.dedent(aggregate.split("        run: |\n", 1)[1])
+        script = textwrap.dedent(aggregate.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
         keys = ("SOURCE_RESULT", "SOURCE_SECURITY_RESULT", "RACE_COMPILE_RESULT", "RACE_RESULT",
                 "FILESYSTEM_RESULT", "CANDIDATE_RESULT", "SMOKE_RESULT", "NATIVE_RESULT", "DEEP_RESULT")
         complete = dict.fromkeys(keys, "success")
@@ -157,12 +189,14 @@ class Admission(unittest.TestCase):
                              ("schedule", dict(complete, SOURCE_RESULT="skipped", RACE_COMPILE_RESULT="skipped",
                                                RACE_RESULT="skipped", FILESYSTEM_RESULT="skipped", DEEP_RESULT="skipped"))):
             env = dict(os.environ, **values, GITHUB_EVENT_NAME=kind,
-                       CLASSIFY_RESULT="success", QUALIFICATION_MODE="full",
+                       CLASSIFY_RESULT="success", CLASSIFY_ORIGIN="123:1:" + REV, GITHUB_RUN_ID="123",
+                       GITHUB_RUN_ATTEMPT="1", EXPECTED_REVISION=REV, QUALIFICATION_MODE="full",
                        SECURITY_ONLY="true" if kind == "schedule" else "false")
             def run(**changes):
                 return subprocess.run(["bash", "-e", "-c", script], env=dict(env, **changes),
                                       capture_output=True, timeout=5).returncode
             self.assertEqual(run(), 0)
+            self.assertNotEqual(run(CLASSIFY_ORIGIN="123:0:" + REV), 0)
             for key, value in values.items():
                 for invalid in ("failure", "cancelled", "skipped" if value == "success" else "success", ""):
                     with self.subTest(mode=kind, key=key, invalid=invalid):
@@ -173,8 +207,10 @@ class Admission(unittest.TestCase):
             self.assertNotEqual(run(QUALIFICATION_MODE="documentation"), 0)
         for event in ("push", "pull_request"):
             env = dict(os.environ, **documentation, GITHUB_EVENT_NAME=event,
-                       CLASSIFY_RESULT="success", QUALIFICATION_MODE="documentation", SECURITY_ONLY="false")
+                       CLASSIFY_RESULT="success", CLASSIFY_ORIGIN="123:1:" + REV, GITHUB_RUN_ID="123",
+                       GITHUB_RUN_ATTEMPT="1", EXPECTED_REVISION=REV, QUALIFICATION_MODE="documentation", SECURITY_ONLY="false")
             self.assertEqual(run(), 0)
+            self.assertNotEqual(run(CLASSIFY_ORIGIN="123:0:" + REV), 0)
             for key in keys:
                 for invalid in ("failure", "cancelled", "success", ""):
                     self.assertNotEqual(run(**{key: invalid}), 0)
@@ -189,7 +225,7 @@ class Admission(unittest.TestCase):
         jobs = [dict(job, conclusion="skipped") if job["name"] not in ("classify", "check")
                 else job for job in jobs_fixture()]
         with self.assertRaises(p.PreflightError):
-            p.validate_jobs({"jobs": jobs, "total_count": len(jobs)}, REV, "123", "1")
+            p.validate_jobs({"jobs": jobs, "total_count": len(jobs)}, REV, "123", "1", RUN)
 
     def test_media_package_provisioning(self):
         # Exercise the actual shell helper without network access or privileges.

@@ -5,6 +5,7 @@ No registry or release writes. The caller must provide a trusted checkout and
 an Actions read token. All inputs are validated before use in API paths.
 """
 import hashlib
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -65,15 +66,15 @@ def manual_context(env, identity):
             and identity.get("login") == "Certain1989", "manual publication requires the authenticated owner")
 
 
-def api(path):
+def api(path, repo=REPO):
     # gh handles authenticated API redirects; no signed download URL is logged.
-    return json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/{path}"], timeout=30))
+    return json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", f"repos/{repo}/{path}"], timeout=30))
 
 
-def paginated(path, field):
+def paginated(path, field, repo=REPO):
     # The API's total_count describes the full collection, not the current page.
     pages = json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", "--paginate", "--slurp",
-                                                f"repos/{REPO}/{path}"], timeout=60))
+                                                f"repos/{repo}/{path}"], timeout=60))
     require(isinstance(pages, list) and pages, "missing paginated API response")
     total = pages[0]["total_count"]
     require(type(total) is int and 0 <= total <= 1000 and all(p["total_count"] == total for p in pages),
@@ -104,7 +105,7 @@ def validate_run(r, revision, run, attempt):
                 "canonical dispatch requires owner identity")
 
 
-def validate_jobs(payload, revision, run, attempt):
+def job_inventory(payload, revision, run, attempt):
     jobs = payload["jobs"]
     require(payload["total_count"] == len(jobs) and len(jobs) <= 100, "incomplete job inventory")
     require(all(j.get("run_id") == int(run) and j.get("run_attempt") == int(attempt)
@@ -115,8 +116,65 @@ def validate_jobs(payload, revision, run, attempt):
     require(len(names) == len(set(names)) and JOBS <= set(names) <= JOBS | {"maintenance-incident"}, "missing or duplicate qualification job; use a fresh complete Validate dispatch")
     require({name for name in names if name.startswith("race (")} == RACE_JOBS,
             "race qualification inventory changed")
-    require(all(j["status"] == "completed" and j["conclusion"] == "success"
-                for j in jobs if j["name"] in JOBS), "required qualification job not successful")
+    return {j["name"]: j for j in jobs}
+
+
+def timestamp(value):
+    require(isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value),
+            "missing or malformed qualification timestamp")
+    try:
+        return datetime.fromisoformat(value.removesuffix("Z") + "+00:00")
+    except ValueError:
+        raise PreflightError("invalid qualification timestamp") from None
+
+
+def fresh_successes(jobs, required, start, end):
+    require(start <= end, "invalid qualification attempt interval")
+    for name in sorted(required):
+        job = jobs[name]
+        require(job["status"] == "completed" and job["conclusion"] == "success",
+                "required qualification job not successful: " + name)
+        require(start <= timestamp(job.get("started_at")) <= timestamp(job.get("completed_at")) <= end,
+                "inherited or out-of-interval qualification job: " + name + "; re-run all jobs")
+
+
+def validate_jobs(payload, revision, run, attempt, record):
+    validate_run(record, revision, run, attempt)
+    jobs = job_inventory(payload, revision, run, attempt)
+    fresh_successes(jobs, JOBS, timestamp(record.get("run_started_at")), timestamp(record.get("updated_at")))
+
+
+def validate_active_attempt(record, payload, revision, run, attempt, event, repo_id):
+    # The aggregate is itself still running. All required predecessor jobs
+    # must have completed inside this attempt before this check started.
+    require(record.get("id") == int(run) and record.get("run_attempt") == int(attempt)
+            and record.get("head_sha") == revision and record.get("repository", {}).get("id") == repo_id
+            and record.get("path") == WORKFLOW and record.get("event") == event
+            and event in ("push", "pull_request", "schedule", "workflow_dispatch")
+            and record.get("status") == "in_progress", "active qualification attempt origin mismatch")
+    jobs = job_inventory(payload, revision, run, attempt)
+    check = jobs["check"]
+    require(check.get("status") == "in_progress" and check.get("conclusion") is None,
+            "aggregate job is not executing in this attempt")
+    required = JOBS - {"check"}
+    if event == "pull_request":
+        require(jobs["deep"]["status"] == "completed" and jobs["deep"]["conclusion"] == "skipped",
+                "unexpected PR deep qualification result")
+        required -= {"deep"}
+    fresh_successes(jobs, required, timestamp(record.get("run_started_at")), timestamp(check.get("started_at")))
+
+
+def check_attempt(env):
+    repo, repo_id = env["GITHUB_REPOSITORY"], env["GITHUB_REPOSITORY_ID"]
+    revision, run, attempt = env["EXPECTED_REVISION"], env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"]
+    require(re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repo)
+            and re.fullmatch(r"[a-f0-9]{40}", revision)
+            and all(re.fullmatch(r"[1-9][0-9]{0,19}", value) for value in (repo_id, run, attempt)),
+            "invalid qualification identity")
+    path = f"actions/runs/{run}/attempts/{attempt}"
+    validate_active_attempt(api(path, repo), paginated(path + "/jobs?per_page=100", "jobs", repo),
+                            revision, run, attempt, env["GITHUB_EVENT_NAME"], int(repo_id))
+    print("Complete fresh qualification job origins verified")
 
 
 def select_artifacts(payload, revision, run, attempt, sources=False):
@@ -181,7 +239,8 @@ def main(args):
     release_version(tag)
     refs(tag, revision)
     validate_run(api(f"actions/runs/{run}"), revision, run, attempt)
-    validate_jobs(paginated(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100", "jobs"), revision, run, attempt)
+    path = f"actions/runs/{run}/attempts/{attempt}"
+    validate_jobs(paginated(path + "/jobs?per_page=100", "jobs"), revision, run, attempt, api(path))
     if mode.endswith("recheck"):
         return
     require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == revision,
@@ -232,7 +291,10 @@ def main(args):
 
 if __name__ == "__main__":
     try:
-        main(sys.argv[1:])
+        if sys.argv[1:] == ["check-attempt"]:
+            check_attempt(os.environ)
+        else:
+            main(sys.argv[1:])
     except PreflightError as e:
         raise SystemExit(str(e)) from None
     except (ValueError, KeyError, TypeError, OSError, zipfile.BadZipFile, subprocess.SubprocessError) as e:

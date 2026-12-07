@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -685,17 +686,24 @@ func TestRealBrowserNotifications(t *testing.T) {
 		worker = a.notifications
 		if capture {
 			a.scheduler = newScheduler(ctx, a)
-			h := server.Config.Handler
-			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				h.ServeHTTP(w, req)
-				// Execute only the actual admitted synthetic verification job.
-				if req.Method == "POST" && strings.HasSuffix(req.URL.Path, "/verify") {
-					if job, ok := a.scheduler.pop(); ok {
-						a.scheduler.runJob(job)
-					}
-				}
-			})
 		}
+		// The native forms test checks exact revision/rate refusals, not a
+		// random race with periodic catalogue reads. Serialize only synthetic
+		// fixture requests and worker steps; production admission is unchanged.
+		// A separate handler regression deliberately holds catalogue admission.
+		var fixtureMu sync.Mutex
+		h := server.Config.Handler
+		server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			fixtureMu.Lock()
+			defer fixtureMu.Unlock()
+			h.ServeHTTP(w, req)
+			// Execute only the actual admitted synthetic verification job.
+			if capture && req.Method == "POST" && strings.HasSuffix(req.URL.Path, "/verify") {
+				if job, ok := a.scheduler.pop(); ok {
+					a.scheduler.runJob(job)
+				}
+			}
+		})
 		worker.send = func(ctx context.Context, d notificationDestination, event notificationEvent, admit notificationAdmission) notificationResult {
 			if _, e := admit(ctx, d); e != nil || d.Token != "synthetic-browser-notification" {
 				t.Error("unexpected receiver admission")
@@ -726,9 +734,27 @@ func TestRealBrowserNotifications(t *testing.T) {
 			}
 			return notificationResult{Status: "authentication-rejected"}
 		}
-		go worker.run()
+		go worker.runWithStep(func(_ time.Time) error {
+			fixtureMu.Lock()
+			defer fixtureMu.Unlock()
+			return worker.step(time.Now())
+		})
+		t.Cleanup(func() { stopWorker(); <-worker.done })
+		// Startup reconciliation must finish before the first browser request.
+		readyDeadline := time.NewTimer(5 * time.Second)
+		defer readyDeadline.Stop()
+		readyPoll := time.NewTicker(5 * time.Millisecond)
+		defer readyPoll.Stop()
+		for !worker.ready.Load() {
+			select {
+			case <-readyPoll.C:
+			case <-readyDeadline.C:
+				t.Fatal("notification fixture worker did not become ready")
+			case <-worker.done:
+				t.Fatal("notification fixture worker exited before ready")
+			}
+		}
 	})
-	defer func() { stopWorker(); <-worker.done }()
 	browser := os.Getenv("BROWSER_BIN")
 	if browser == "" {
 		t.Fatal("BROWSER_BIN required for actual browser regression")

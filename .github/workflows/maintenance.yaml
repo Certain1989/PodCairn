@@ -98,5 +98,7 @@ jobs:
             esac
             python3 -B tools/maintenance-incident.py "$1" "$status" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
           }
-          report inventory "$AVAILABILITY"
-          report inventory-advisory "$ADVISORY"
+          failed=0
+          report inventory "$AVAILABILITY" || failed=1
+          report inventory-advisory "$ADVISORY" || failed=1
+          exit "$failed"

@@ -131,16 +131,26 @@ def main(key, status, run, attempt):
                                               f"repos/{REPO}/issues?state=open&per_page=100"], timeout=30))
     action, number = plan([x for page in pages for x in page], key, status)
     link = f"https://github.com/{REPO}/actions/runs/{run}/attempts/{attempt}"
-    if action in ("create", "update"):
-        body = f"<!-- podcairn-maintenance:{key} -->\n\n{REASONS[key]} See [the workflow run]({link})."
-        if action == "create":
-            subprocess.run(["gh", "issue", "create", "--repo", REPO, "--title", KEYS[key], "--body", body], check=True, timeout=30)
-        else:
-            subprocess.run(["gh", "issue", "edit", str(number), "--repo", REPO, "--body", body], check=True, timeout=30)
-    elif action == "close":
-        subprocess.run(["gh", "issue", "close", str(number), "--repo", REPO,
-                        "--comment", f"The scheduled check recovered: {link}"], check=True, timeout=30)
+    publish_incident(key, action, number, link)
     print("Maintenance incident:", action)
+
+
+def publish_incident(key, action, number, link):
+    # Do not retry an ambiguous issue write blindly: it may have succeeded
+    # before the response was lost. Re-run reporting with fresh issue state.
+    try:
+        if action in ("create", "update"):
+            body = f"<!-- podcairn-maintenance:{key} -->\n\n{REASONS[key]} See [the workflow run]({link})."
+            if action == "create":
+                subprocess.run(["gh", "issue", "create", "--repo", REPO, "--title", KEYS[key], "--body", body], check=True, timeout=30)
+            else:
+                subprocess.run(["gh", "issue", "edit", str(number), "--repo", REPO, "--body", body], check=True, timeout=30)
+        elif action == "close":
+            subprocess.run(["gh", "issue", "close", str(number), "--repo", REPO,
+                            "--comment", f"The scheduled check recovered: {link}"], check=True, timeout=30)
+    except (subprocess.SubprocessError, OSError):
+        raise RuntimeError(f"Maintenance incident publication failed ({key}, {action}); "
+                           "inspect this job and re-run reporting against fresh issue state") from None
 
 
 if __name__ == "__main__":
