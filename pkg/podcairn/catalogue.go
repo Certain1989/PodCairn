@@ -25,15 +25,15 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 26
+const catalogueVersion = 27
 
-//go:embed catalogue_v26.sql
+//go:embed catalogue_v27.sql
 var catalogueBaseline string
 
 // Keep each admitted source schema frozen when a later schema is registered.
 func catalogueSchemaSQL(version int) string {
 	switch version {
-	case 26:
+	case 27:
 		return catalogueBaseline
 	default:
 		return ""
@@ -600,7 +600,7 @@ func catalogueInvariantQueries() []catalogueInvariant {
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM artwork_intents i JOIN path_claims p ON p.podcast_id=i.podcast_id AND p.claim_key=i.claim_key LEFT JOIN artwork_evidence a ON a.podcast_id=p.podcast_id AND a.claim_key=p.claim_key WHERE /*affected*/ (p.reason!='sidecar' OR p.exact_name!='cover.jpg' OR (i.phase='published_cleanup' AND (a.sha256 IS NOT i.sha256 OR a.size IS NOT i.size)) OR (i.phase!='published_cleanup' AND a.sha256 IS NOT NULL) OR EXISTS(SELECT 1 FROM deletion_intents d WHERE d.podcast_id=i.podcast_id)))`, "i.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM rss_grants WHERE /*affected*/ 1 GROUP BY podcast_id HAVING count(*)>8)`, "podcast_id"),
 		episodeInvariant(`SELECT EXISTS(SELECT 1 FROM capacity_revalidations v JOIN episodes e ON e.episode_id=v.episode_id WHERE /*affected*/ (e.podcast_id!=v.podcast_id))`, "e.episode_id"),
-		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM capacity_revalidations WHERE /*affected*/ 1 GROUP BY podcast_id HAVING count(*)>10000)`, "podcast_id"),
+		podcastInvariant(fmt.Sprintf(`SELECT EXISTS(SELECT 1 FROM capacity_revalidations WHERE /*affected*/ 1 GROUP BY podcast_id HAVING count(*)>%d)`, maxSupportedFeedItems), "podcast_id"),
 	)
 	checks = append(checks, assetInvariant(`SELECT EXISTS(SELECT 1 FROM companion_verifications v JOIN companion_assets a ON a.asset_id=v.asset_id WHERE /*affected*/ (a.state!='retained' OR a.sha256 IS NOT v.baseline_sha256 OR v.checked_at IS NULL))`, "v.asset_id"))
 	checks = append(checks,

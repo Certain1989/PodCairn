@@ -17,6 +17,7 @@ import (
 )
 
 type App struct {
+	budgets         resourceBudgets
 	rss             *rssDelivery
 	Roots           *archiveRoots
 	DataDir         string
@@ -514,7 +515,7 @@ func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
-	urls, err := ParseOPML(f)
+	urls, err := parseOPMLWithBudgets(f, app.budgets.effective())
 	if err != nil || len(urls) == 0 {
 		http.Error(w, "invalid OPML", 400)
 		return

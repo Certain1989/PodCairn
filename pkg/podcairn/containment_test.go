@@ -87,7 +87,9 @@ func TestRedirectAndTransportPolicy(t *testing.T) {
 func TestBoundedParsers(t *testing.T) {
 	valid := `<rss><channel><title>Synthetic</title></channel></rss>`
 	for _, input := range []string{valid + `<other/>`, `<!DOCTYPE rss [<!ENTITY x "x">]>` + valid, `<rss><channel><title>broken</channel></rss>`, "<rss>" + strings.Repeat("<x>", 64) + strings.Repeat("</x>", 64) + "</rss>", "<rss><channel><title>" + strings.Repeat("x", maxXMLField+1) + "</title></channel></rss>", "<rss><channel>" + strings.Repeat("<item/>", maxFeedItems+1) + "</channel></rss>"} {
-		if _, err := ParseFeed([]byte(input)); err == nil {
+		budget := defaultResourceBudgets()
+		budget.FeedBytes, budget.FeedItems = maxFeedSize, maxFeedItems
+		if _, err := parseFeedScopedWithBudgets([]byte(input), nil, "", budget); err == nil {
 			t.Fatal("malformed or excessive XML accepted")
 		}
 	}
@@ -115,7 +117,10 @@ func TestGzipValidPrefixOverCap(t *testing.T) {
 		w.Write(b.Bytes())
 	}))
 	defer srv.Close()
-	if _, _, _, err := fetchCatalogueSnapshot(fixtureCheckedClient(t.Context(), srv), checkedFeedFixtureURL); !errors.Is(err, errBodyLimit) {
+	client := fixtureCheckedClient(t.Context(), srv)
+	client.budgets = defaultResourceBudgets()
+	client.budgets.FeedBytes = maxFeedSize
+	if _, _, _, err := fetchCatalogueSnapshot(client, checkedFeedFixtureURL); !errors.Is(err, errBodyLimit) {
 		t.Fatalf("oversized decoded feed: %v", err)
 	}
 }

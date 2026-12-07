@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 26).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 27).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example)
 
@@ -146,6 +146,134 @@ without any management listener.
 | `POLL_INTERVAL` | `60m`, minimum `1m` |
 | `VERIFY_INTERVAL` | `off`; optional interval of at least `24h` |
 | `LOG_FORMAT` | `text` or `json` |
+
+### Deployment resource budgets
+
+These environment variables are read once before admission. Omitted values
+use the defaults; explicitly empty, zero, signed, malformed or out-of-range
+values fail startup. Restart to apply changes. They are **deployment-only**:
+portable settings and backups do not override the destination's budgets.
+
+| Variable | Default | Accepted range (inclusive) |
+|---|---:|---:|
+| `FEED_MAX_BYTES` | 67108864 (64 MiB) | 1048576–134217728 bytes |
+| `FEED_MAX_ITEMS` | 100000 | 1–200000 |
+| `FEED_MAX_WORKERS` | 1 | 1–4 |
+| `ACQUISITION_MAX_EPISODE_MIB` | 2048 | 1–2048 MiB |
+| `ACQUISITION_MAX_ARTWORK_KIB` | 5120 | 64–5120 KiB |
+| `ACQUISITION_MAX_COMPANION_MIB` | 256 | 1–256 MiB |
+| `ACQUISITION_PASS_MIB` | 4096 | 64–131072 MiB |
+| `ACQUISITION_PASS_ATTEMPTS` | 100 | 4–10000 |
+| `POLL_PASS_FEEDS` | 25 | 1–1000 |
+| `MANAGEMENT_QUEUE_JOBS` | 200 | 1–2000 |
+| `OPML_MAX_BYTES` | 2097152 | 65536–16777216 bytes |
+| `OPML_MAX_FEEDS` | 200 | 1–2000 |
+| `RSS_MAX_REQUESTS` | 32 | 3–128 |
+| `RSS_MAX_STREAMS` | 16 | 1–64 |
+| `RSS_MAX_LONG_ASSEMBLIES` | 2 | 1–8 |
+| `RSS_PROOF_WORKERS` | 2 | 1–8 shared background proofs |
+| `RSS_CACHE_ENTRIES` | 131584 | 1024–524288 per completed audio evidence cache |
+| `RSS_PARTIAL_CACHE_ENTRIES` | 16 | 4–256 |
+| `RSS_REQUESTS_PER_SECOND` | 8 | 1–128 per client address |
+| `MANAGEMENT_MAX_REQUESTS` | 16 | 1–64 |
+| `MANAGEMENT_HASH_WORKERS` | 2 | 1–4 |
+| `HTTP_MAX_CONNECTIONS` | 128 | 4–512 |
+
+The feed byte allowance applies to raw, decompressed and normalized XML;
+compressed wire data can include at most 64 KiB extra encoding overhead.
+The product of feed bytes and workers must not exceed 256 MiB; item count
+must not exceed feed bytes divided by 32. XML parsing and catalogue
+acceptance require additional memory (several times the source bytes), not
+merely the byte allowance itself. Expanded reference evidence is additionally
+bounded by the size of the actual normalized document (see [ingestion](ingestion.md#feed-compatibility-and-acquisition-limits)).
+Feed workers bound concurrent outstanding
+input including parsing/acceptance; the native scheduler still serializes
+its own feed refresh turns and media acquisition turns.
+
+The pass budget must cover `POLL_PASS_FEEDS` times (`FEED_MAX_BYTES` + 65537)
+plus one maximum-sized incoming episode, cover and companion, and three
+additional detection bytes. Attempts must cover the feed count plus three.
+A lower pass budget therefore requires reducing the poll slice and/or incoming
+object limits. Unused wire reservations are returned; actual consumed bytes
+remain charged. Disk reservations include staging and the independent reserve.
+The per-object input settings cannot exceed supported format bounds; existing
+originals, verification, repair and restore are not requalified against a lower
+new-acquisition limit. The verification policy, decoder confinement, image
+structure, XML field/depth, request deadlines and authentication rules are not
+relaxed by these settings.
+
+RSS requests must exceed streams plus long assemblies; HTTP connections must
+cover RSS and management requests together. Hash workers must not exceed
+management requests, and partial-cache entries must cover proof workers.
+Each password hash uses 64 MiB. RSS rate admission uses a per-address burst
+of at least 32 or the configured RSS request count, whichever is larger;
+the global burst and sustained rate are four times the per-address values.
+The separate management authentication rate gates remain fixed. A proxy must
+provide correct trusted client addressing; multiple clients sharing an address
+share its rate allowance. OPML import is atomic at queue admission and must fit
+remaining queue capacity; export is not constrained by import settings.
+Completed cache entries are evictable evidence, not archive eligibility.
+
+**Example starting point for a constrained host** (not a hardware guarantee):
+
+```yaml
+environment:
+  FEED_MAX_BYTES: "10485760"
+  FEED_MAX_ITEMS: "10000"
+  ACQUISITION_MAX_EPISODE_MIB: "512"
+  ACQUISITION_MAX_COMPANION_MIB: "64"
+  ACQUISITION_PASS_MIB: "1024"
+  POLL_PASS_FEEDS: "10"
+  MANAGEMENT_QUEUE_JOBS: "100"
+  OPML_MAX_FEEDS: "100"
+  RSS_MAX_REQUESTS: "8"
+  RSS_MAX_STREAMS: "4"
+  RSS_MAX_LONG_ASSEMBLIES: "1"
+  RSS_PROOF_WORKERS: "1"
+  RSS_CACHE_ENTRIES: "16384"
+  RSS_PARTIAL_CACHE_ENTRIES: "8"
+  MANAGEMENT_MAX_REQUESTS: "4"
+  MANAGEMENT_HASH_WORKERS: "1"
+  HTTP_MAX_CONNECTIONS: "32"
+```
+
+This limits new acquisition size and simultaneous work; previously retained
+history remains available through the same verified delivery path. A feed
+larger than the configured capacity is refused in full, not truncated. Smaller
+caches may increase re-verification time. Use [ingestion diagnostics](ingestion.md)
+and storage/activity status to decide whether to raise limits. For a larger host, an example starting point is:
+
+```yaml
+environment:
+  FEED_MAX_BYTES: "134217728"
+  FEED_MAX_ITEMS: "200000"
+  FEED_MAX_WORKERS: "2"
+  ACQUISITION_PASS_MIB: "8192"
+  ACQUISITION_PASS_ATTEMPTS: "200"
+  RSS_MAX_REQUESTS: "96"
+  RSS_MAX_STREAMS: "64"
+  RSS_MAX_LONG_ASSEMBLIES: "4"
+  RSS_PROOF_WORKERS: "4"
+  RSS_CACHE_ENTRIES: "262144"
+  RSS_REQUESTS_PER_SECOND: "32"
+  MANAGEMENT_MAX_REQUESTS: "32"
+  MANAGEMENT_HASH_WORKERS: "4"
+  HTTP_MAX_CONNECTIONS: "256"
+```
+
+This is not a tested hardware capacity claim. Tune actual workloads before
+increasing concurrent parsing, long assemblies or hashing. Proof work uses the
+bounded request pool; only qualified transfers take a stream slot. Temporary
+capacity refusals return no partial archive and can be retried. There is no
+fixed lifetime archive-size or accumulated episode-count ceiling.
+
+Fixed safety ceilings include XML field size, depth and namespace structure,
+locator length, per-object format and decode constraints, the independent
+minimum disk reserve, authenticated HTTP framing, private connection policy,
+and decoder confinement. Internal page sizes, archive verification slices,
+notification and directory-provider request bounds, and repair deadlines
+remain independent of acquisition capacity. Bulk selection is bounded per
+management operation; repeat operations to process larger selections.
 
 ## Docker
 

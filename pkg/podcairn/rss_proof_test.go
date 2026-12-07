@@ -270,8 +270,8 @@ func testRSSOriginalProofContextChanges(t *testing.T, disputed bool) {
 }
 
 // A count-selected feed can genuinely need more than the ordinary proof
-// class. Do not send a partial XML document while the rival holds the long
-// slot; once available, normal bounded proof convergence must still work.
+// class. Do not send a partial XML document while the long pool is full;
+// once a slot is available, bounded proof convergence must still work.
 func TestRSSCountSelectedExpensiveProof(t *testing.T) {
 	const count = rssLargeEpisodeThreshold + 1
 	raw := longProofFixture(t, 120)
@@ -292,15 +292,19 @@ func TestRSSCountSelectedExpensiveProof(t *testing.T) {
 	g.action(t, management, "enable", "", 303)
 	cred := g.action(t, management, "create", "", 200)
 	feed := "/archive/" + testPodcastID + "/feed.xml"
-	_, finish, ok := g.delivery.beginLongAssembly(ctx, "other-synthetic-archive", func() {})
-	if !ok {
-		t.Fatal("rival slot unavailable")
+	var rivals []func()
+	for i := 0; i < cap(g.delivery.longFeeds); i++ {
+		_, finish, ok := g.delivery.beginLongAssembly(ctx, fmt.Sprintf("other-synthetic-archive-%d", i), func() {})
+		if !ok {
+			t.Fatal("rival slot unavailable", i)
+		}
+		defer finish()
+		rivals = append(rivals, finish)
 	}
-	defer finish()
 	code, _, body := g.exchange(t, "GET", feed, cred, nil, nil)
 	if code != 503 || bytes.Contains(body, []byte("<rss")) || !g.delivery.prefersLongFeed(testPodcastID) {
 		t.Fatal("cold expensive fallback did not preserve complete-proof admission", code)
 	}
-	finish()
+	rivals[0]()
 	waitRSSComplete(t, g, testPodcastID, cred, count+1, 25*time.Second)
 }

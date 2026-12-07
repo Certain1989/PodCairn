@@ -64,11 +64,16 @@ func RunLocal(cfg Config, importOPML bool, in io.Reader, out io.Writer) error {
 
 // The mount flag is false only in isolated filesystem tests.
 func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer, requireMount bool) error {
+	budgets, budgetErr := cfg.budgets.checked()
+	if budgetErr != nil {
+		return budgetErr
+	}
+	cfg.budgets = budgets
 	var req localRequest
 	var locators []string
 	if importOPML {
 		var err error
-		locators, err = ParseOPML(in)
+		locators, err = parseOPMLWithBudgets(in, budgets)
 		if err != nil || len(locators) == 0 {
 			return errSettings
 		}
@@ -103,7 +108,7 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	// Observation-only commands never perform inventory or publication recovery.
 	// Verification may record its own observation but cannot replay a journal.
 	if req.Action == "reconcile-preview" || req.Action == "repair-plan" || req.Action == "verify" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" {
-		return runCatalogueLocal(ctx, root, newCatalogueCheckedClient(ctx, root.catalogue), req, locators, out)
+		return runCatalogueLocal(ctx, root, newCatalogueCheckedClientWithBudgets(ctx, root.catalogue, budgets), req, locators, out)
 	}
 	if err = inventoryRootClaims(ctx, root); err != nil && !errors.Is(err, errDirectoryInventoryBudget) {
 		return err
@@ -111,5 +116,5 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	if err = recoverAcquisitions(ctx, root); err != nil {
 		return err
 	}
-	return runCatalogueLocal(ctx, root, newCatalogueCheckedClient(ctx, root.catalogue), req, locators, out)
+	return runCatalogueLocal(ctx, root, newCatalogueCheckedClientWithBudgets(ctx, root.catalogue, budgets), req, locators, out)
 }

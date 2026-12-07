@@ -200,6 +200,9 @@ type checkedClient struct {
 	http                *http.Client
 	budget              *passBudget
 	privateDestinations bool
+	budgets             resourceBudgets
+	feedSlots           chan struct{}
+	wireLimit           int64 // optional narrower per-new-acquisition wire bound, including detection byte
 }
 
 func newCheckedClient(ctx context.Context) *checkedClient {
@@ -207,9 +210,14 @@ func newCheckedClient(ctx context.Context) *checkedClient {
 }
 
 func newCatalogueCheckedClient(ctx context.Context, c *catalogue) *checkedClient {
-	return newPolicyCheckedClient(ctx, func(ctx context.Context) (trustedNetworkPolicy, error) {
-		return loadTrustedNetworkPolicy(ctx, c)
-	})
+	return newCatalogueCheckedClientWithBudgets(ctx, c, defaultResourceBudgets())
+}
+
+func newCatalogueCheckedClientWithBudgets(ctx context.Context, c *catalogue, budgets resourceBudgets) *checkedClient {
+	client := newPolicyCheckedClient(ctx, func(ctx context.Context) (trustedNetworkPolicy, error) { return loadTrustedNetworkPolicy(ctx, c) })
+	client.budgets = budgets
+	client.feedSlots = make(chan struct{}, budgets.FeedWorkers)
+	return client
 }
 
 func newPolicyCheckedClient(ctx context.Context, load networkPolicyLoader) *checkedClient {
@@ -253,11 +261,14 @@ func (c *checkedClient) doScoped(req *http.Request, total time.Duration, validat
 	}
 	wireMax := maxEpisodeBytes + 1
 	if total == 2*time.Minute {
-		wireMax = maxFeedSize + 1 + (64 << 10)
+		wireMax = int64(c.feedBudget().FeedBytes) + 1 + (64 << 10)
 	} else if total == time.Minute {
 		wireMax = maxCompanionBytes + 1 // ancillary wire bound; cover reads retain their smaller cap
 	} else if total == largeCompanionTimeout {
 		wireMax = maxLargeCompanionBytes + 1
+	}
+	if c.wireLimit > 0 {
+		wireMax = min(wireMax, c.wireLimit)
 	}
 	var release func(int64)
 	if c.budget != nil {
@@ -344,6 +355,17 @@ func (b *boundedBody) Close() error {
 	return b.closeErr
 }
 
+// Only new incoming object transfers use narrower deployment bounds.
+// A repair of an already retained object keeps the supported format limit.
+func limitAcquisitionWire(client HTTPClient, limit int64) HTTPClient {
+	if c, ok := client.(*checkedClient); ok {
+		copy := *c
+		copy.wireLimit = limit + 1
+		return &copy
+	}
+	return client
+}
+
 func scopedClient(ctx context.Context, client HTTPClient, budget *passBudget) HTTPClient {
 	if c, ok := client.(*checkedClient); ok {
 		copy := *c
@@ -394,6 +416,9 @@ func fetchURL(client HTTPClient, raw string, total time.Duration) (*http.Respons
 func readBounded(r io.Reader, max int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, max+1))
 	if err != nil {
+		if errors.Is(err, errBodyLimit) {
+			return nil, errBodyLimit
+		}
 		return nil, errBodyRead
 	}
 	if int64(len(data)) > max {

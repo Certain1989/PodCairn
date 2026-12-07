@@ -3,7 +3,7 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Development documentation.** This guide describes the unreleased canonical
-schema-26 baseline, not the published v1.0.0 release. For v1.0.0 use the
+schema-27 baseline, not the published v1.0.0 release. For v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 The current development version is experimental; earlier archive formats are
 not admitted. Do not initialize over existing data or attempt an implicit

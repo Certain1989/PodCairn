@@ -27,12 +27,18 @@ type Config struct {
 	DirectoryApple, DirectoryIndexKeyFile, DirectoryIndexSecretFile string
 	// Runtime-only verifier; never serialized in archive settings or backups.
 	authPasswordHash *passwordHash
+	budgets          resourceBudgets
 	// Presence, not zero values, distinguishes deployment overrides from defaults.
 	deploymentOverrides map[string]bool
 }
 
 // LoadConfig reads configuration from environment variables.
 func LoadConfig() Config {
+	budgets, budgetErr := loadResourceBudgets(os.LookupEnv)
+	if budgetErr != nil {
+		fmt.Fprintln(os.Stderr, "invalid resource budget:", budgetErr)
+		os.Exit(1)
+	}
 	// These deployment-only settings govern every reservation, including
 	// stopped-writer commands. Neither startup nor restore saves them.
 	absolute, present := os.LookupEnv("DISK_RESERVE_BYTES")
@@ -49,6 +55,7 @@ func LoadConfig() Config {
 		os.Exit(1)
 	}
 	cfg := Config{
+		budgets:   budgets,
 		ConfigDir: cmp.Or(os.Getenv("CONFIG_DIR"), "/config"), MediaDir: cmp.Or(os.Getenv("MEDIA_DIR"), "/media"),
 		Port:                   cmp.Or(os.Getenv("PORT"), "8080"),
 		PollInterval:           60 * time.Minute,

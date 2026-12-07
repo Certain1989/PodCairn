@@ -149,6 +149,7 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 		return e
 	}
 	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, r.catalogue, job.podcastID, client, p.locator, FeedValidators{})
+	defer feed.releaseCapacity()
 	if notificationActualFailure(e) && ctx.Err() == nil {
 		e = errors.Join(e, recordSubscriptionFailure(ctx, r.catalogue, job.podcastID, "feed", p.source, p.generation, e, time.Now()))
 	}
@@ -300,7 +301,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 		}
 		var selected matchedEpisode
 		var selectedKey string
-		rows, e := tx.QueryContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=? ORDER BY item_ordinal LIMIT ?`, job.podcastID, maxFeedItems+1)
+		rows, e := tx.QueryContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=? ORDER BY item_ordinal LIMIT ?`, job.podcastID, maxSupportedFeedItems+1)
 		if e != nil {
 			return e
 		}
@@ -314,7 +315,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 			}
 			n++
 			total += len(raw)
-			if n > maxFeedItems || len(raw) > maxAcceptedItem || total > 4*maxFeedSize {
+			if n > maxSupportedFeedItems || len(raw) > maxAcceptedItem || total > maxAcceptedFeedBytes {
 				return errBudget
 			}
 			var item RSSItem

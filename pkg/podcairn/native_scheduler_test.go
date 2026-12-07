@@ -301,6 +301,13 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 }
 
 func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
+	for _, feeds := range []int{2, 25, 30} {
+		t.Run(fmt.Sprint(feeds), func(t *testing.T) { testPollPassKeepsBudgetAndActualCursor(t, feeds) })
+	}
+}
+
+func testPollPassKeepsBudgetAndActualCursor(t *testing.T, feeds int) {
+	t.Helper()
 	r, _, _ := syntheticArchive(t)
 	ctx := t.Context()
 	var fetched []string
@@ -308,7 +315,7 @@ func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 		fetched = append(fetched, req.URL.String())
 		return syntheticResponse(req, nativeTestFeed(0), "application/rss+xml"), nil
 	})
-	for i := range 28 {
+	for i := range feeds + 3 {
 		_, e := createCatalogueSubscription(ctx, r, client, fmt.Sprintf("https://media.invalid/feed-%d", i))
 		catMust(t, e)
 	}
@@ -316,7 +323,11 @@ func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 	catMust(t, e)
 	catMust(t, editCatalogueMeta(ctx, r, ids[0], func(m *PodcastMeta) bool { m.Paused = true; return true }))
 	fetched = nil
-	s := newScheduler(ctx, &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat()})
+	budgets := defaultResourceBudgets()
+	budgets.PollFeeds, budgets.PassMiB = feeds, 8192
+	_, e = budgets.checked()
+	catMust(t, e)
+	s := newScheduler(ctx, &App{Roots: r, DataDir: anchorDir(r.media), Client: client, Heartbeat: NewPollHeartbeat(), budgets: budgets})
 	p := s.startPoll()
 	budget := p.budget
 	// The paused entry has a bounded local reconciliation turn, but may
@@ -324,20 +335,20 @@ func TestNativePollPassKeepsBudgetAndActualCursor(t *testing.T) {
 	if done := s.stepPoll(p); done || len(fetched) != 0 || p.budget != budget || budget.attempts != 0 || s.nativePollAfter != ids[0] {
 		t.Fatal("paused entry consumed the feed budget or skipped its cursor")
 	}
-	for i := 1; i <= 25; i++ {
+	for i := 1; i <= feeds; i++ {
 		done := s.stepPoll(p)
-		if len(fetched) != i || p.budget != budget || budget.attempts != i || done != (i == 25) {
+		if len(fetched) != i || p.budget != budget || budget.attempts != i || done != (i == feeds) {
 			t.Fatal("poll slice lost budget, work limit or cursor")
 		}
 	}
-	if s.nativePollAfter != ids[25] {
+	if s.nativePollAfter != ids[feeds] {
 		t.Fatal("cursor skipped or repeated entries")
 	}
-	m, e := loadCatalogueMeta(ctx, r.catalogue, ids[26])
+	m, e := loadCatalogueMeta(ctx, r.catalogue, ids[feeds+1])
 	catMust(t, e)
 	next := s.startPoll()
 	s.stepPoll(next)
-	if len(fetched) != 26 || fetched[25] != m.FeedURL {
+	if len(fetched) != feeds+1 || fetched[feeds] != m.FeedURL {
 		t.Fatal("next poll did not resume at first unvisited entry")
 	}
 }

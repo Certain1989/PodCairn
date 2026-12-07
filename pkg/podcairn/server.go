@@ -126,6 +126,11 @@ func StartupDiagnostic(err error) string {
 }
 
 func run(cfg Config, initIfEmpty bool) error {
+	budgets, err := cfg.budgets.checked()
+	if err != nil {
+		return startupError("resource budgets", err)
+	}
+	cfg.budgets = budgets
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	root, cfg, err := openStartupArchive(ctx, cfg, true, initIfEmpty)
@@ -164,7 +169,7 @@ func run(cfg Config, initIfEmpty bool) error {
 		return startupError("podcast inventory", err)
 	}
 
-	app := &App{Roots: root, DataDir: anchorDir(root.media), Client: newCatalogueCheckedClient(ctx, root.catalogue), Tmpl: loadTemplates(cfg.ManagementMode == "oidc"), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
+	app := &App{budgets: budgets, Roots: root, DataDir: anchorDir(root.media), Client: newCatalogueCheckedClientWithBudgets(ctx, root.catalogue, budgets), Tmpl: loadTemplates(cfg.ManagementMode == "oidc"), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	app.backup = newSnapshotScheduler(ctx, root, catalogueSnapshotRoot, true)
 	app.scheduler.verifyInterval = cfg.VerifyInterval
@@ -173,14 +178,14 @@ func run(cfg Config, initIfEmpty bool) error {
 	var listener net.Listener
 	if gate != nil {
 		app.directory = newDirectoryLookup(cfg)
-		app.rss = newRSSDelivery(ctx, root, cfg.PublicOrigin)
+		app.rss = newRSSDeliveryWithBudgets(ctx, root, cfg.PublicOrigin, budgets)
 		defer app.rss.stopAndWait()
 		gate.rss = app.rss
 		listener, err = net.Listen("tcp", cfg.ListenAddr)
 		if err != nil {
 			return startupError("management listener", errManagementConfig)
 		}
-		listener = &limitedListener{Listener: listener, slots: make(chan struct{}, 64)}
+		listener = &limitedListener{Listener: listener, slots: make(chan struct{}, budgets.HTTPConnections)}
 		srv = &http.Server{Handler: gate.middleware(app.routes()), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: maxHeaderBytes, ErrorLog: log.New(io.Discard, "", 0), TLSConfig: tlsConfig}
 	}
 	var proxyDone chan struct{}

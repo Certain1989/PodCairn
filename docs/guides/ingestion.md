@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 26).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 27).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -12,22 +12,27 @@ Feed validators are used only for a durably accepted direct resource scope. Redi
 
 ### Acquisition and interface limits
 
-| Resource | Bound |
+| Resource | Default / fixed safety bound |
 |---|---|
-| Management jobs | 200 queued jobs (not a lifetime subscription limit) |
-| Per acquisition pass | 25 feed refreshes, 100 total network attempts, 4 GiB transfer |
-| Episode | 2 GiB; worst-case disk reservation 6 GiB |
-| Default disk reserve | Greater of 2 GiB and 5% of capacity |
-| Feed | 10 MiB / 10,000 items |
-| OPML import | 2 MiB / 200 feeds |
-| Cover | 5 MiB, 4096 per dimension, 16 million pixels |
-| XML | Depth 64, field 64 KiB, locator 8 KiB, 1,048,576 tokens |
-| Metadata | 128 KiB |
-| Regex filters | Up to 32, each at most 1024 bytes |
-| Management input | Headers 16 KiB, ordinary form 32 KiB, OPML multipart 2 MiB + 32 KiB |
-| Management concurrency | 64 connections, 16 in-flight requests; one expensive view and one cover decode at a time |
-| Password hashing | Two Argon2id slots (64 MiB, 3 passes, 2 lanes) |
-| Rate limiting | Finite global/client limits, 256 client buckets |
+| Management jobs | 200 queued jobs; adjustable |
+| Per acquisition pass | 25 feed refreshes, 100 total network attempts, 4 GiB transfer; adjustable |
+| Incoming episode | 2 GiB; adjustable downward; worst-case disk reservation three times the configured limit |
+| Default disk reserve | Greater of 2 GiB and 5% of capacity; configurable with a fixed 2 GiB floor |
+| Feed | 64 MiB / 100,000 items; adjustable |
+| OPML import | 2 MiB / 200 feeds; adjustable |
+| Incoming cover / external companion | 5 MiB / 256 MiB; adjustable downward |
+| Image decode | 4096 per dimension, 16 million pixels; fixed |
+| XML | Depth 64, field 64 KiB, locator 8 KiB; RSS token budget max(1,048,576, configured feed bytes / 8); OPML fixed 1,048,576 tokens |
+| Metadata | 128 KiB per private observation; fixed |
+| Regex filters | Up to 32, each at most 1024 bytes; fixed |
+| Management input | Headers 16 KiB, ordinary form 32 KiB, OPML multipart configured import bytes + 32 KiB |
+| HTTP concurrency | 128 connections, 32 RSS requests, 16 management requests; adjustable; one expensive management view and one cover decode at a time |
+| Password hashing | Two Argon2id slots; adjustable; fixed 64 MiB, 3 passes, 2 lanes per hash |
+| Rate limiting | Finite global/client limits, 256 client buckets; RSS rate adjustable |
+
+See the [deployment resource budgets](installation.md#deployment-resource-budgets)
+for ranges and coupled validation. These are operation and working-set limits,
+not subscription, episode-history or archive-size quotas.
 
 Hashes are cached only for a short bounded interval using process-keyed credential
 digests. Directory collision scans use bounded pages and are cancellable;
@@ -54,9 +59,15 @@ characters are refused. Both parser passes share the same bounded UTF-8
 stream, with no silent replacement or guessed legacy charset. XML 1.1 is
 accepted only in the XML 1.0-compatible subset. Processing instructions
 are inert; no stylesheet, DTD, external entity or arbitrary named HTML
-entity is fetched or expanded. The raw transfer and decoded document are
-each bounded at 10 MiB. A malformed refresh preserves the prior accepted
-snapshot and archive.
+entity is fetched or expanded. The raw transfer and decoded and normalized document are
+each bounded by `FEED_MAX_BYTES` (gzip wire overhead up to 64 KiB is allowed).
+The item count is bounded by `FEED_MAX_ITEMS`. Resolved-reference expansion
+and evidence also have a structural bound of four times the actual normalized
+XML size (with the established 40 MiB allowance for small feeds), further
+limited by four times `FEED_MAX_BYTES`. A larger configured allowance alone
+cannot admit disproportionate expansion of a small document. A malformed or excessive
+refresh preserves the prior accepted snapshot and archive; no prefix is
+accepted. Raise the deployment limits only after considering available memory.
 
 ### Relative locators and identity
 

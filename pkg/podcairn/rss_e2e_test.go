@@ -41,14 +41,19 @@ func newRSSNativeTLS(t *testing.T, r *archiveRoots) *rssTestGateway {
 }
 func newRSSNativeTLSConfigured(t *testing.T, r *archiveRoots, configure func(*httptest.Server, *App)) *rssTestGateway {
 	t.Helper()
+	return newRSSNativeTLSWithBudgets(t, r, defaultResourceBudgets(), configure)
+}
+
+func newRSSNativeTLSWithBudgets(t *testing.T, r *archiveRoots, budgets resourceBudgets, configure func(*httptest.Server, *App)) *rssTestGateway {
+	t.Helper()
 	ctx := t.Context()
-	app := &App{Roots: r, DataDir: anchorDir(r.media), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
+	app := &App{Roots: r, DataDir: anchorDir(r.media), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), budgets: budgets}
 	hash := testGate(t, app).password
 	s := httptest.NewUnstartedServer(nil)
 	origin := "https://" + s.Listener.Addr().String()
-	g, e := managementGate(Config{ManagementMode: "basic", AuthUser: "test", authPasswordHash: &hash, PublicOrigin: origin, TLSCertFile: "test-only", TLSKeyFile: "test-only"})
+	g, e := managementGate(Config{ManagementMode: "basic", AuthUser: "test", authPasswordHash: &hash, PublicOrigin: origin, TLSCertFile: "test-only", TLSKeyFile: "test-only", budgets: budgets})
 	catMust(t, e)
-	app.rss = newRSSDelivery(ctx, r, origin)
+	app.rss = newRSSDeliveryWithBudgets(ctx, r, origin, budgets)
 	g.rss = app.rss
 	s.Config.Handler = g.middleware(app.routes())
 	if configure != nil {
@@ -467,7 +472,9 @@ func TestRSSConcurrentDeletionAdmission(t *testing.T) {
 	r, _, media, id, gen := deletionFixture(t)
 	app := &App{Roots: r, DataDir: media, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 	gate := testGate(t, app)
-	app.rss = newRSSDelivery(ctx, r, gate.origin)
+	budgets := defaultResourceBudgets()
+	budgets.RSSStreams = 2
+	app.rss = newRSSDeliveryWithBudgets(ctx, r, gate.origin, budgets)
 	gate.rss = app.rss
 	h := gate.middleware(app.routes())
 	session := sessionFor(t, gate)

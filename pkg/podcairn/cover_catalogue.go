@@ -21,7 +21,7 @@ func (s *archiveScheduler) acquireCover(ctx context.Context, id string, budget *
 	if m.Paused || m.Invalid || m.MetadataContextRestricted || m.ImageURL == "" {
 		return true, nil
 	}
-	release, e := reserveArchiveDisk(ctx, r, r.media, 3*maxCoverBytes)
+	release, e := reserveArchiveDisk(ctx, r, r.media, 2*maxCoverBytes+s.app.budgets.effective().artworkBytes())
 	if e != nil {
 		return false, e
 	}
@@ -161,7 +161,8 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 			result = errors.Join(result, recordSubscriptionFailure(ctx, r.catalogue, id, "cover", scope.source, scope.generation, result, time.Now()))
 		}
 	}()
-	resp, e := fetchAncillary(ctx, r.catalogue, client, id, scope.image, time.Minute)
+	limit := clientResourceBudgets(client).artworkBytes()
+	resp, e := fetchAncillary(ctx, r.catalogue, limitAcquisitionWire(client, limit), id, scope.image, time.Minute)
 	if e != nil {
 		return false, safeFetchFailure(e)
 	}
@@ -169,13 +170,22 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	if resp.StatusCode != http.StatusOK {
 		return false, upstreamHTTPFailure(resp)
 	}
-	if resp.ContentLength > maxCoverBytes || resp.Uncompressed {
+	if resp.ContentLength > limit {
+		if limit < maxCoverBytes {
+			return false, errObjectCapacity
+		}
+		return false, errCover
+	}
+	if resp.Uncompressed {
 		return false, errCover
 	}
 	if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
 		return false, errCover
 	}
-	data, e := readBounded(resp.Body, maxCoverBytes)
+	data, e := readBounded(resp.Body, limit)
+	if errors.Is(e, errBodyLimit) && limit < maxCoverBytes {
+		return false, errObjectCapacity
+	}
 	closeErr := resp.Body.Close()
 	if e != nil || closeErr != nil || resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength {
 		return false, errBodyRead

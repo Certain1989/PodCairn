@@ -18,6 +18,8 @@ import (
 // Initial snapshots are unconditional. Scoped refreshes may send validators
 // from the accepted generation; a redirect or unsolicited 304 cannot confirm
 // that generation. Record the effective resource from the checked response.
+// A successful non-nil result owns the input slot through its last use;
+// callers defer releaseCapacity immediately, including on later errors.
 func fetchCatalogueSnapshot(client HTTPClient, locator string) (*RSSFeed, string, FeedValidators, error) {
 	return fetchScopedCatalogueSnapshot(client, locator, FeedValidators{})
 }
@@ -32,12 +34,22 @@ func fetchCatalogueSnapshotForPodcast(ctx context.Context, c *catalogue, podcast
 		return protectionErr
 	})
 	if protectionErr != nil {
+		feed.releaseCapacity()
 		return nil, "", FeedValidators{}, protectionErr
 	}
 	return feed, effective, validators, err
 }
 
 func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sent FeedValidators, retain func(*feedReferenceEvidence) error) (*RSSFeed, string, FeedValidators, error) {
+	budget, release, e := feedRequestBudget(client)
+	if e != nil {
+		return nil, "", FeedValidators{}, e
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	req, e := http.NewRequest(http.MethodGet, locator, nil)
 	if e != nil {
 		return nil, "", FeedValidators{}, errOutboundPolicy
@@ -79,15 +91,23 @@ func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sen
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", FeedValidators{}, upstreamHTTPFailure(resp)
 	}
-	raw, e := readFeedBody(resp)
+	raw, e := readFeedBody(resp, budget.FeedBytes)
 	if e != nil {
+		if errors.Is(e, errBodyLimit) {
+			e = errors.Join(errFeedCapacity, e)
+		}
 		return nil, "", FeedValidators{}, e
 	}
-	feed, e := parseFeedScoped(raw, resp.Header, effective)
+	feed, e := parseFeedScopedWithBudgets(raw, resp.Header, effective, budget)
 	if e != nil {
+		if errors.Is(e, errBodyLimit) {
+			e = errors.Join(errFeedCapacity, e)
+		}
 		return nil, "", FeedValidators{}, e
 	}
 	feed.redirectRefs = redirects
+	feed.releaseInput = release
+	release = nil
 	return feed, effective, validators, nil
 }
 
@@ -284,6 +304,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 		}
 	}()
 	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, r.catalogue, id, client, p.FeedURL, sent)
+	defer feed.releaseCapacity()
 	if e != nil {
 		return e
 	}
@@ -327,6 +348,7 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 		return "", errOutboundPolicy
 	}
 	feed, effective, validators, e := fetchCatalogueSnapshot(client, locator)
+	defer feed.releaseCapacity()
 	if e != nil {
 		return "", e
 	}
@@ -352,7 +374,11 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 		return "", e
 	}
 	meta := &PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strictMetadata}
-	classifyFeedPrivacy(meta, collectFeedPrivacy(feed, locator, effective))
+	privacy := collectFeedPrivacy(feed, locator, effective)
+	if privacy.refusal != nil {
+		return "", privacy.refusal
+	}
+	classifyFeedPrivacy(meta, privacy)
 	base := publicFolderName(meta)
 	if !validPodcastFolder(base) {
 		base = "podcast"
@@ -575,7 +601,7 @@ func (s *archiveScheduler) startPoll() *nativePollPass {
 	if walk.done {
 		return nil
 	}
-	return &nativePollPass{walk: walk, budget: newPassBudget(anchorDir(r.media)), started: time.Now()}
+	return &nativePollPass{walk: walk, budget: newAcquisitionPassBudget(anchorDir(r.media), s.app.budgets), started: time.Now()}
 }
 
 // Do not inventory root/staging namespaces while an acquisition is creating
@@ -616,7 +642,7 @@ func (s *archiveScheduler) recoverPollInventory() {
 // subscription, independent of additions and removals elsewhere in the registry.
 func (s *archiveScheduler) stepPoll(p *nativePollPass) bool {
 	r := s.app.Roots
-	if p.attempted >= 25 || s.ctx.Err() != nil || r.catalogue.recoveryRequired() {
+	if p.attempted >= p.budget.limits.effective().PollFeeds || s.ctx.Err() != nil || r.catalogue.recoveryRequired() {
 		return true
 	}
 	id, e := p.walk.next(s.turnContext(), r.catalogue)
@@ -656,7 +682,7 @@ func (s *archiveScheduler) stepPoll(p *nativePollPass) bool {
 	if s.refreshArchive(id, p.budget, nil) {
 		s.mediaReady[id] = true
 	}
-	return p.walk.exhausted() || p.attempted == 25
+	return p.walk.exhausted() || p.attempted == p.budget.limits.effective().PollFeeds
 }
 
 func (s *archiveScheduler) pollArchive() {
@@ -696,6 +722,8 @@ func (s *archiveScheduler) mediaStatus(id string) string {
 		return "Response length did not match"
 	case "resource-budget":
 		return "Deferred by resource limits"
+	case "object-capacity-limit":
+		return "Incoming object exceeds deployment capacity; review acquisition limits"
 	case "incomplete-response":
 		return "Incomplete response"
 	case "outbound-policy":
@@ -875,7 +903,7 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 	}
 	// Reserve before taking the podcast lock; every path below releases
 	// the reservation, and audio selection is rechecked under the lock.
-	release, e := reserveCatalogueJob(ctx, r)
+	release, e := reserveCatalogueJobWithLimit(ctx, r, w.budget.limits.effective().episodeBytes())
 	if e != nil {
 		s.setMediaState(id, failureReason(e))
 		logAcquisitionFailure(id, "", e)

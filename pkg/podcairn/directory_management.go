@@ -180,6 +180,7 @@ func (app *App) handleDirectoryPreview(w http.ResponseWriter, r *http.Request) {
 	// This is the ordinary checked feed parser and observation validator, not
 	// directory-supplied metadata or a new acquisition implementation.
 	feed, effective, _, e := fetchCatalogueSnapshot(scopedClient(ctx, app.Client, nil), choice.locator)
+	defer feed.releaseCapacity()
 	if e != nil || feed == nil || ctx.Err() != nil || directoryPrivateLocator(effective) {
 		app.managementRefusal(w, r, "original public RSS feed unavailable", 422, "/add")
 		return
@@ -194,7 +195,12 @@ func (app *App) handleDirectoryPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	// The preview contains only independently qualified publisher metadata.
 	meta := PodcastMeta{FeedURL: choice.locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: true}
-	classifyFeedPrivacy(&meta, collectFeedPrivacy(feed, choice.locator, effective))
+	privacy := collectFeedPrivacy(feed, choice.locator, effective)
+	if privacy.refusal != nil {
+		app.managementRefusal(w, r, "original RSS feed exceeds supported capacity", 422, "/add")
+		return
+	}
+	classifyFeedPrivacy(&meta, privacy)
 	data := app.directoryAddData(r)
 	token, e := app.directory.putChoice(data.CSRF, choice.locator, true)
 	if e != nil {

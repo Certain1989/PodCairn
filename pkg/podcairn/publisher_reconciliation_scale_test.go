@@ -159,7 +159,7 @@ func testPublisherReconciliationScale(t *testing.T, n int) {
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 	if n == 5000 {
-		verifyReconciledScaleRSS(t, r, id, n+fresh, old[0].id, raw)
+		verifyReconciledScaleRSS(t, r, id, n+fresh, old[0].id, raw, defaultResourceBudgets())
 	}
 	before, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	catMust(t, e)
@@ -170,8 +170,14 @@ func testPublisherReconciliationScale(t *testing.T, n int) {
 	}
 	if n == maxFeedItems {
 		body = fixture(true, n+1)
-		if e = refreshCatalogue(ctx, r, client, id, nil); e == nil {
-			t.Fatal("cap+1 admitted")
+		// Reproduce the historical 10k input limit as an explicit deployment
+		// setting; the default is now larger. Use the same synthetic transport
+		// and actual checked response/parser/catalogue admission path.
+		low := defaultResourceBudgets()
+		low.FeedItems = n
+		limited := &checkedClient{ctx: ctx, http: &http.Client{Transport: roundTripFunc(client.Do)}, budgets: low}
+		if e = refreshCatalogue(ctx, r, limited, id, nil); !errors.Is(e, errFeedCapacity) {
+			t.Fatal("configured cap+1 admitted or misclassified", e)
 		}
 		body = fixture(true, n)
 	}
@@ -312,15 +318,29 @@ func TestPublisherReconciliationAccumulatedHistory(t *testing.T) {
 		}
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))
-	verifyReconciledScaleRSS(t, r, id, 5*maxFeedItems, old[0].id, raw)
+	budgets := defaultResourceBudgets()
+	if os.Getenv("PODCAIRN_RECONCILIATION_LOW_BUDGET") == "1" {
+		// Use the documented constrained-host delivery profile against the
+		// same accumulated history. Smaller caches must not truncate it.
+		budgets.FeedBytes, budgets.FeedItems = 10<<20, 10000
+		budgets.EpisodeMiB, budgets.CompanionMiB, budgets.PassMiB, budgets.PollFeeds = 512, 64, 1024, 10
+		budgets.QueueJobs, budgets.OPMLFeeds = 100, 100
+		budgets.RSSRequests, budgets.RSSStreams, budgets.RSSLongAssemblies, budgets.RSSProofWorkers = 8, 4, 1, 1
+		budgets.RSSCacheEntries, budgets.RSSPartialEntries = 16384, 8
+		budgets.ManagementRequests, budgets.ManagementHashWorkers, budgets.HTTPConnections = 4, 1, 32
+	}
+	_, e = budgets.checked()
+	catMust(t, e)
+	t.Logf("historical RSS admission: requests=%d streams=%d assemblies=%d proofs=%d cache=%d partial=%d", budgets.RSSRequests, budgets.RSSStreams, budgets.RSSLongAssemblies, budgets.RSSProofWorkers, budgets.RSSCacheEntries, budgets.RSSPartialEntries)
+	verifyReconciledScaleRSS(t, r, id, 5*maxFeedItems, old[0].id, raw, budgets)
 }
 
 // Stream complete RSS beyond the upstream parser's per-representation cap.
 // Both credential types must return all distinct local identities and allow
 // the same representative original resource. No capability is logged.
-func verifyReconciledScaleRSS(t *testing.T, r *archiveRoots, id string, count int, ep string, raw []byte) {
+func verifyReconciledScaleRSS(t *testing.T, r *archiveRoots, id string, count int, ep string, raw []byte, budgets resourceBudgets) {
 	t.Helper()
-	g := newRSSNativeTLS(t, r)
+	g := newRSSNativeTLSWithBudgets(t, r, budgets, nil)
 	g.action(t, "/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(id) + "/distribution"
 	g.action(t, path, "enable", "", 303)

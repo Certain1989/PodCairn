@@ -101,6 +101,9 @@ type RSSFeed struct {
 	redirectRefs *feedReferenceEvidence
 	encoding     feedEncodingEvidence
 	documentURL  string
+	inputBudget  resourceBudgets
+	expansion    feedExpansionBudget
+	releaseInput func()
 }
 
 const contentNS = "http://purl.org/rss/1.0/modules/content/"
@@ -696,20 +699,34 @@ func parseFeedEncoded(data []byte, header http.Header) (*RSSFeed, error) {
 }
 
 func parseFeedScoped(data []byte, header http.Header, effective string) (*RSSFeed, error) {
+	return parseFeedScopedWithBudgets(data, header, effective, defaultResourceBudgets())
+}
+
+func parseFeedScopedWithBudgets(data []byte, header http.Header, effective string, budget resourceBudgets) (*RSSFeed, error) {
 	charset, headerXML, err := feedHTTPCharset(header)
 	if err != nil {
 		return nil, err
 	}
-	data, evidence, err := normalizeFeedXML(data, charset, headerXML)
+	data, evidence, err := normalizeFeedXML(data, charset, headerXML, budget.FeedBytes)
 	if err != nil {
 		return nil, err
 	}
-	refs := &feedReferenceEvidence{documentBase: documentFeedBase(effective)}
-	if err := validateXMLWithReferences(data, "rss", "item", maxFeedItems, refs); err != nil {
+	expansion := boundedFeedExpansion(len(data), budget.FeedBytes)
+	refs := &feedReferenceEvidence{
+		documentBase: documentFeedBase(effective), byteLimit: expansion.limit,
+		byteLimitError: expansion.refusal, entryLimit: max(maxFeedContextEntries, 8*budget.FeedItems),
+	}
+	if err := validateXMLWithReferences(data, "rss", "item", budget.FeedItems, max(maxXMLTokens, budget.FeedBytes/8), refs); err != nil {
 		return nil, err
 	}
-	feed := RSSFeed{documentURL: effective}
+	if refs.refusal != nil {
+		return nil, refs.refusal
+	}
+	feed := RSSFeed{documentURL: effective, inputBudget: budget, expansion: expansion}
 	if err := xml.NewDecoder(bytes.NewReader(data)).Decode(&feed); err != nil {
+		if errors.Is(err, errFeedCapacity) {
+			return nil, errFeedCapacity
+		}
 		if errors.Is(err, errAmbiguousEnclosure) {
 			return nil, errAmbiguousEnclosure
 		}

@@ -32,13 +32,17 @@ type OPMLOutline struct {
 // ParseOPML reads an OPML document and extracts all RSS feed URLs.
 // It handles nested outlines (grouped feeds).
 func ParseOPML(r io.Reader) ([]string, error) {
-	data, err := readBounded(r, maxOPMLSize)
+	return parseOPMLWithBudgets(r, defaultResourceBudgets())
+}
+
+func parseOPMLWithBudgets(r io.Reader, budgets resourceBudgets) ([]string, error) {
+	data, err := readBounded(r, int64(budgets.OPMLBytes))
 	if err != nil {
 		return nil, err
 	}
 
 	data = sanitizeXML(data)
-	if err := validateXML(data, "opml", "outline", 2*maxOPMLFeeds); err != nil {
+	if err := validateXML(data, "opml", "outline", 2*budgets.OPMLFeeds); err != nil {
 		return nil, err
 	}
 	var opml OPML
@@ -48,7 +52,7 @@ func ParseOPML(r io.Reader) ([]string, error) {
 
 	var urls []string
 	collectURLs(opml.Body.Outlines, &urls)
-	if len(urls) > maxOPMLFeeds {
+	if len(urls) > budgets.OPMLFeeds {
 		return nil, errXMLBounds
 	}
 	return urls, nil

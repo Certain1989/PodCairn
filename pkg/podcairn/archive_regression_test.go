@@ -390,7 +390,7 @@ func TestInterruptedNativeRestoreKeepsMarker(t *testing.T) {
 func TestRestoreNativeAcquiredMedia(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
-	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour, budgets: defaultResourceBudgets()}
 	catMust(t, writeArchiveConfig(r, cfg, true))
 	raw := nativeIngestFixture(t, r, media, 1)
 	catMust(t, runIngestBoundary(ctx, r, raw, nil))
@@ -403,9 +403,14 @@ func TestRestoreNativeAcquiredMedia(t *testing.T) {
 	catMust(t, backupArchive(ctx, cfg, backup, false))
 	for _, logical := range []bool{false, true} {
 		target := emptyRestoreTargets(t, cfg)
+		target.budgets.EpisodeMiB = 1
+		target.budgets.FeedItems = 1
 		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
-		rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+		rest, effective, e := openConfiguredArchive(ctx, target, false)
 		catMust(t, e)
+		if effective.budgets != target.budgets {
+			t.Fatal("restore replaced deployment resource budgets")
+		}
 		var newID, newName, newDigest string
 		catMust(t, rest.catalogue.read(ctx, func(c *sql.Conn) error {
 			return c.QueryRowContext(ctx, `SELECT e.episode_id,p.exact_name,e.final_sha256 FROM episodes e JOIN path_claims p ON e.episode_id=p.episode_id WHERE e.phase='archived'`).Scan(&newID, &newName, &newDigest)

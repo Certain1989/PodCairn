@@ -103,7 +103,7 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		return finish(f, false, context.Canceled)
 	}
 	d.mu.Lock()
-	if d.stopping || d.proofWorkers >= 2 {
+	if d.stopping || d.proofWorkers+d.companionProofs.workers >= d.proofWorkerLimit {
 		delete(d.proofBusy, key)
 		d.mu.Unlock()
 		return false, errRSSProofIncomplete

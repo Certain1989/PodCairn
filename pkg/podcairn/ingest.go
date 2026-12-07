@@ -367,7 +367,7 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 	return err
 }
 func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, client HTTPClient, j catalogueJob, id string, fault acquisitionFault) error {
-	raw, n, rawHash, declared, e := receiveCatalogueRaw(ctx, r, client, &j, id, fault)
+	raw, n, rawHash, declared, e := receiveCatalogueRawLimit(ctx, r, client, &j, id, fault, clientResourceBudgets(client).episodeBytes())
 	if e != nil {
 		return e
 	}
@@ -426,7 +426,11 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 // ledger when they share a physical device. Independent devices have
 // independent capacity and reserved counters.
 func reserveCatalogueJob(ctx context.Context, r *archiveRoots) (func(), error) {
-	release, e := reserveArchiveDisk(ctx, r, r.media, 3*maxEpisodeBytes)
+	return reserveCatalogueJobWithLimit(ctx, r, maxEpisodeBytes)
+}
+
+func reserveCatalogueJobWithLimit(ctx context.Context, r *archiveRoots, limit int64) (func(), error) {
+	release, e := reserveArchiveDisk(ctx, r, r.media, 3*limit)
 	if e != nil {
 		return nil, e
 	}
@@ -624,6 +628,10 @@ func mediaProtectionClient(ctx context.Context, c *catalogue, podcast string, cl
 // any request, and disarm it only after the entire observed redirect context
 // has been durably retained. No raw or prepared file can exist at this point.
 func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient, j *catalogueJob, id string, fault acquisitionFault) (*os.File, int64, string, mediaFamily, error) {
+	return receiveCatalogueRawLimit(ctx, r, client, j, id, fault, maxEpisodeBytes)
+}
+
+func receiveCatalogueRawLimit(ctx context.Context, r *archiveRoots, client HTTPClient, j *catalogueJob, id string, fault acquisitionFault, limit int64) (*os.File, int64, string, mediaFamily, error) {
 	c := r.catalogue
 	if e := beginMediaProtection(ctx, c, j, id, fault); e != nil {
 		return nil, 0, "", mediaGeneric, e
@@ -639,7 +647,7 @@ func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient
 		return failClosed()
 	}
 	incomplete := false
-	resp, fetchErr := fetchURL(mediaProtectionClient(ctx, c, j.podcast, client, fault, &incomplete), j.ep.EnclosureURL, 60*time.Minute)
+	resp, fetchErr := fetchURL(mediaProtectionClient(ctx, c, j.podcast, limitAcquisitionWire(client, limit), fault, &incomplete), j.ep.EnclosureURL, 60*time.Minute)
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
@@ -681,8 +689,8 @@ func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient
 	if e != nil {
 		return nil, 0, "", mediaGeneric, e
 	}
-	if resp.ContentLength > maxEpisodeBytes {
-		return nil, 0, "", mediaGeneric, errBodyLimit
+	if resp.ContentLength > limit {
+		return nil, 0, "", mediaGeneric, incomingCapacityError(limit, maxEpisodeBytes)
 	}
 	raw, e := createAcquisitionRawWithFault(ctx, r, id, fault)
 	if e != nil {
@@ -699,13 +707,13 @@ func receiveCatalogueRaw(ctx context.Context, r *archiveRoots, client HTTPClient
 	if fault != nil {
 		w = &firstWriteFault{w: w, fault: fault}
 	}
-	n, e := io.Copy(w, io.LimitReader(resp.Body, maxEpisodeBytes+1))
+	n, e := io.Copy(w, io.LimitReader(resp.Body, limit+1))
 	closeErr := resp.Body.Close()
+	if n > limit {
+		return nil, 0, "", mediaGeneric, incomingCapacityError(limit, maxEpisodeBytes)
+	}
 	if e != nil || closeErr != nil || n <= 0 {
 		return nil, 0, "", mediaGeneric, errBodyRead
-	}
-	if n > maxEpisodeBytes {
-		return nil, 0, "", mediaGeneric, errBodyLimit
 	}
 	if resp.ContentLength >= 0 && resp.ContentLength != n {
 		return nil, 0, "", mediaGeneric, errMediaLength

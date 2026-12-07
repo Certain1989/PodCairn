@@ -123,6 +123,10 @@ func largeArtwork(ctx context.Context, f *intentFile, render bool) ([]byte, erro
 // Caller holds the podcast lock. Reserve an intent before creating scratch;
 // an uncertain commit or a crash cannot authorize adopting unknown bytes.
 func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, closeBody func() error, validators FeedValidators, fault acquisitionFault) error {
+	return retainCompanionFileWithLimit(ctx, r, a, p, effective, body, length, closeBody, validators, fault, maxLargeCompanionBytes)
+}
+
+func retainCompanionFileWithLimit(ctx context.Context, r *archiveRoots, a companionAsset, p feedControl, effective string, body io.Reader, length int64, closeBody func() error, validators FeedValidators, fault acquisitionFault, limit int64) error {
 	if a.kind != "transcript" && a.kind != "artwork" && a.kind != "chapter-art" && a.kind != "chapters" && a.kind != wavPackCorrectionKind {
 		return errMediaHeld
 	}
@@ -196,11 +200,15 @@ func retainCompanionFile(ctx context.Context, r *archiveRoots, a companionAsset,
 		return e
 	}
 	h := sha256.New()
-	n, we := io.CopyBuffer(io.MultiWriter(stage, h), io.LimitReader(backupContextReader{ctx, body}, maxLargeCompanionBytes+1), make([]byte, 64<<10))
+	n, we := io.CopyBuffer(io.MultiWriter(stage, h), io.LimitReader(backupContextReader{ctx, body}, limit+1), make([]byte, 64<<10))
 	if closeBody != nil {
 		we = errors.Join(we, closeBody())
 	}
-	if we != nil || n <= 0 || n > maxLargeCompanionBytes || length >= 0 && n != length {
+	if n > limit && limit < maxLargeCompanionBytes {
+		stage.Close()
+		return errObjectCapacity
+	}
+	if we != nil || n <= 0 || n > limit || length >= 0 && n != length {
 		stage.Close()
 		return errBodyRead
 	}

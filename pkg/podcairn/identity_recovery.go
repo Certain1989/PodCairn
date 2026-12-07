@@ -339,7 +339,7 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 			return errAcquisitionHeld
 		}
 		if groups == nil {
-			rows, e := tx.QueryContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=? ORDER BY item_ordinal LIMIT ?`, podcast, maxFeedItems+1)
+			rows, e := tx.QueryContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=? ORDER BY item_ordinal LIMIT ?`, podcast, maxSupportedFeedItems+1)
 			if e != nil {
 				return e
 			}
@@ -352,7 +352,7 @@ func reconcileQuietIdentity(ctx context.Context, c *catalogue, podcast string, s
 					return e
 				}
 				total += len(raw)
-				if len(raw) > maxAcceptedItem || total > 4*maxFeedSize || len(feed.Channel.Items) >= maxFeedItems {
+				if len(raw) > maxAcceptedItem || total > maxAcceptedFeedBytes || len(feed.Channel.Items) >= maxSupportedFeedItems {
 					return errBudget
 				}
 				var item RSSItem

@@ -289,7 +289,9 @@ func loadCompanionRSSRefs(ctx context.Context, c *catalogue, podcast string) (ma
 // to keep the administrator out until a large response completes.
 func TestRSSLongAssemblyPreemption(t *testing.T) {
 	r, _ := rssScaleArchive(t, 1, 1)
-	g := newRSSNativeTLS(t, r)
+	budgets := defaultResourceBudgets()
+	budgets.RSSLongAssemblies = 1
+	g := newRSSNativeTLSWithBudgets(t, r, budgets, nil)
 	g.action(t, "/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
@@ -424,7 +426,9 @@ func assertRSSLongSetupCleanup(t *testing.T, g *rssTestGateway, cred rssTestCred
 
 func TestRSSAdaptiveLongAdmission(t *testing.T) {
 	r, _ := rssScaleArchive(t, 1, 1)
-	g := newRSSNativeTLS(t, r)
+	budgets := defaultResourceBudgets()
+	budgets.RSSLongAssemblies = 1
+	g := newRSSNativeTLSWithBudgets(t, r, budgets, nil)
 	g.action(t, "/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
@@ -463,7 +467,9 @@ func TestRSSAdaptiveLongAdmission(t *testing.T) {
 func TestRSSCountSelectedOrdinaryFallback(t *testing.T) {
 	const count = rssLargeEpisodeThreshold + 1
 	r, media := rssScaleArchive(t, count, 1)
-	g := newRSSNativeTLS(t, r)
+	budgets := defaultResourceBudgets()
+	budgets.RSSLongAssemblies = 1
+	g := newRSSNativeTLSWithBudgets(t, r, budgets, nil)
 	g.action(t, "/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
