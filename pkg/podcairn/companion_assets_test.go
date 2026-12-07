@@ -154,7 +154,7 @@ func TestCompanionAssetsNative(t *testing.T) {
 		return rows.Err()
 	}))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -517,7 +517,7 @@ func TestExternalChapterRetentionWithoutTimeline(t *testing.T) {
 		t.Fatal("wrong companion fetch set")
 	}
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)

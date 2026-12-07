@@ -45,7 +45,7 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := app.Roots.catalogue
-	v := rssManagementView{CSRF: csrfToken(r), Action: "/distribution", Title: "Private RSS settings"}
+	v := rssManagementView{CSRF: csrfToken(r), Action: "/settings/distribution", Title: "Private RSS settings"}
 	var id string
 	if r.PathValue("slug") != "" {
 		var ok bool
@@ -225,7 +225,11 @@ func (app *App) rssManagement(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	app.render(w, r, "distribution.html", v)
+	page := "distribution.html"
+	if id != "" {
+		page = "podcast_distribution.html"
+	}
+	app.render(w, r, page, v)
 }
 
 // A consistent bounded view is read either in the grant-creation transaction

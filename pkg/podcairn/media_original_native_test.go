@@ -82,7 +82,7 @@ func TestOriginalPublicationAndProtectedRetention(t *testing.T) {
 				t.Fatal(status)
 			}
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, path, "enable", "", 303)
 			cred := g.action(t, path, "create", "", 200)
@@ -261,7 +261,7 @@ func TestChapterLocalArtworkNative(t *testing.T) {
 				t.Fatal("audio or chapter metadata changed")
 			}
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, path, "enable", "", 303)
 			cred := g.action(t, path, "create", "", 200)

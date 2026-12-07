@@ -136,7 +136,7 @@ func checkFLACLayoutPublication(t *testing.T, name, mime string, raw []byte, pro
 	}
 	repairBytes(t, out, raw)
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	scope := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, scope, "enable", "", 303)
 	cred := g.action(t, scope, "create", "", 200)

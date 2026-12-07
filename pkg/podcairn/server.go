@@ -262,6 +262,12 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("GET /explorer", app.expensivePage(app.handleArchiveExplorer))
 	mux.HandleFunc("GET /problems", app.expensivePage(app.handleProblemOverview))
 	mux.HandleFunc("GET /storage", app.expensivePage(app.handleStorageOverview))
+	for _, path := range []string{"/settings", "/settings/resources", "/settings/storage"} {
+		mux.HandleFunc("GET "+path, app.handleLocalSettings)
+		mux.HandleFunc("POST "+path, app.handleLocalSettings)
+	}
+	mux.HandleFunc("GET /settings/backups", app.handleSnapshotPolicy)
+	mux.HandleFunc("POST /settings/backups", app.handleSnapshotPolicy)
 	mux.HandleFunc("GET /settings/notifications", app.handleNotifications)
 	mux.HandleFunc("POST /settings/notifications", app.handleNotifications)
 	mux.HandleFunc("GET /settings/network", app.handleTrustedNetwork)
@@ -270,8 +276,8 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /backup", app.handleSnapshotPolicy)
 	mux.HandleFunc("GET /activity", app.expensivePage(app.handleActivity))
 	mux.HandleFunc("GET /activity/live", app.handleActivityLive)
-	mux.HandleFunc("GET /distribution", app.rssManagement)
-	mux.HandleFunc("POST /distribution", app.rssManagement)
+	mux.HandleFunc("GET /settings/distribution", app.rssManagement)
+	mux.HandleFunc("POST /settings/distribution", app.rssManagement)
 	mux.HandleFunc("GET /podcasts/{slug}/distribution", app.rssManagement)
 	mux.HandleFunc("POST /podcasts/{slug}/distribution", app.rssManagement)
 	mux.HandleFunc("POST /distribution/opml", app.expensiveExport(app.archiveOPML))

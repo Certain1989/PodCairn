@@ -172,7 +172,7 @@ func TestMediaRSSArchiveLifecycle(t *testing.T) {
 	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
 	check(r, strconv.Itoa(len(raw)))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(id) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)

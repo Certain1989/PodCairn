@@ -46,7 +46,7 @@ func TestRestoreForwardBaseline(t *testing.T) {
 		return q.QueryRowContext(ctx, `SELECT podcast_id FROM podcasts WHERE folder_name=?`, filepath.Dir(fixture.Audio)).Scan(&published)
 	}))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	manage := "/podcasts/" + publicID(published) + "/distribution"
 	g.action(t, manage, "enable", "", 303)
 	g.action(t, manage, "create", "", 200)

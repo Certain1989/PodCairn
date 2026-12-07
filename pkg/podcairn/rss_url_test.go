@@ -248,7 +248,7 @@ func TestRSSURLCredentialLifecycle(t *testing.T) {
 		}
 	}
 	checkDenied("GET", path, rssTestCredential{}, nil, 401)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	checkDenied("GET", path, rssTestCredential{}, nil, 401)
 	g.action(t, manage, "enable", "", 303)
 	g.action(t, "/podcasts/"+publicID(other)+"/distribution", "enable", "", 303)
@@ -357,9 +357,9 @@ func TestRSSURLCredentialLifecycle(t *testing.T) {
 	checkDenied("GET", rssURLPath(a2, testPodcastID, "/feed.xml"), rssTestCredential{}, nil, 401)
 	g.action(t, manage, "enable", "", 303)
 	checkDenied("GET", path, rssTestCredential{}, nil, 401)
-	g.action(t, "/distribution", "disable", "", 303)
+	g.action(t, "/settings/distribution", "disable", "", 303)
 	checkDenied("GET", rssURLPath(b, testPodcastID, "/feed.xml"), rssTestCredential{}, nil, 401)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	code, _, _ = fetchURLResource(t, g, rssURLPath(b, testPodcastID, "/feed.xml"), nil)
 	if code != 200 {
 		t.Fatal("disable/re-enable revoked current grant", code)
@@ -421,7 +421,7 @@ func TestRSSURLCredentialLifecycle(t *testing.T) {
 			defer rr.Close()
 			gg := newRSSNativeTLS(t, rr)
 			defer gg.server.Close()
-			gg.action(t, "/distribution", "enable", "", 303)
+			gg.action(t, "/settings/distribution", "enable", "", 303)
 			gg.action(t, manage, "enable", "", 303)
 			code, _, _ := fetchURLResource(t, gg, rssURLPath(a2, testPodcastID, "/feed.xml"), nil)
 			if code != 401 {
@@ -514,7 +514,7 @@ func TestRSSURLRotationAdmission(t *testing.T) {
 	r, _, media, id, _ := deletionFixture(t)
 	g := newRSSNativeTLS(t, r)
 	manage := "/podcasts/" + publicID(id) + "/distribution"
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	g.action(t, manage, "enable", "", 303)
 	cred := issueURLGrant(t, g, id, "")
 	var episode, folder, name string

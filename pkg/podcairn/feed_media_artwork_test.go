@@ -160,7 +160,7 @@ func TestMediaRSSArtworkRolesRestore(t *testing.T) {
 	g := newRSSNativeTLS(t, r)
 	manage := "/podcasts/" + publicID(id) + "/distribution"
 	enable := func(g *rssTestGateway) rssTestCredential {
-		g.action(t, "/distribution", "enable", "", 303)
+		g.action(t, "/settings/distribution", "enable", "", 303)
 		g.action(t, manage, "enable", "", 303)
 		return g.action(t, manage, "create", "", 200)
 	}

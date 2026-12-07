@@ -784,3 +784,35 @@ func TestRealBrowserNotifications(t *testing.T) {
 		t.Fatal("browser test affected operational status or repeated")
 	}
 }
+
+// Actual no-script preference edits and profile previews through the TLS gate.
+func TestRealBrowserSettings(t *testing.T) {
+	r, _, _ := syntheticArchive(t)
+	record, e := r.settings.read(t.Context())
+	catMust(t, e)
+	overrides := preferenceValues{"LOG_FORMAT": "json", "FEED_MAX_BYTES": "67108864"}
+	_, active, e := resolveLocalPreferences(record.saved, overrides)
+	catMust(t, e)
+	r.configuration = r.configuration.withPreferences(active, record.revision)
+	r.configuration.preferenceOverrides = overrides
+	g := newRSSNativeTLS(t, r)
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "settings")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	pending, e := r.settings.read(t.Context())
+	catMust(t, e)
+	_, effective, e := resolveLocalPreferences(pending.saved, overrides)
+	catMust(t, e)
+	if effective.poll != 2*time.Hour || resourceProfile(effective.budgets) != "performance" || r.configuration.PollInterval != time.Hour || r.configuration.settingsRevision != record.revision {
+		t.Fatal("wrong pending local preferences or live mutation")
+	}
+}

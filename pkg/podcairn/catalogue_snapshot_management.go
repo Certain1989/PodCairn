@@ -21,25 +21,30 @@ type snapshotPage struct {
 	Clock                           string
 	Days                            []snapshotDay
 	NextUTC, AttemptUTC, SuccessUTC time.Time
-	Available                       bool
+	Available, PolicyPage           bool
 }
 
 func (app *App) handleSnapshotPolicy(w http.ResponseWriter, r *http.Request) {
 	if !app.requireBoundCatalogue(w) {
 		return
 	}
+	policyPage := r.URL.Path == "/settings/backups"
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		s, e := loadSnapshotSchedule(r.Context(), app.Roots.catalogue)
 		if e != nil {
 			http.Error(w, "backup status unavailable", 503)
 			return
 		}
-		data := snapshotPage{CSRF: csrfToken(r), snapshotSchedule: s, PolicyToken: s.snapshotPolicy.token(), Clock: fmt.Sprintf("%02d:%02d", s.Minute/60, s.Minute%60), NextUTC: catalogueTime(s.Next), AttemptUTC: catalogueTime(s.Attempt), SuccessUTC: catalogueTime(s.Success), Available: app.backup != nil}
+		data := snapshotPage{CSRF: csrfToken(r), snapshotSchedule: s, PolicyToken: s.snapshotPolicy.token(), Clock: fmt.Sprintf("%02d:%02d", s.Minute/60, s.Minute%60), NextUTC: catalogueTime(s.Next), AttemptUTC: catalogueTime(s.Attempt), SuccessUTC: catalogueTime(s.Success), Available: app.backup != nil, PolicyPage: policyPage}
 		for i := 1; i <= 7; i++ {
 			d := time.Weekday(i % 7)
 			data.Days = append(data.Days, snapshotDay{int(d), d.String(), s.Weekdays&(1<<uint(d)) != 0})
 		}
-		app.render(w, r, "backup.html", data)
+		page := "backup.html"
+		if policyPage {
+			page = "backup_policy.html"
+		}
+		app.render(w, r, page, data)
 		return
 	}
 	if app.backup == nil {
@@ -49,6 +54,10 @@ func (app *App) handleSnapshotPolicy(w http.ResponseWriter, r *http.Request) {
 	// Strict complete form vocabulary; reject duplicate controls. No paths,
 	// root identities, stored secrets or arbitrary file actions enter HTTP.
 	action := field(r, "action")
+	if policyPage != (action == "settings") {
+		app.managementRefusal(w, r, "Action is not available on this page", 400, r.URL.Path)
+		return
+	}
 	allowed := map[string]bool{"csrf": true, "action": true}
 	if action == "settings" {
 		for _, k := range []string{"enabled", "day", "clock", "zone", "keep", "policy-token"} {
@@ -119,5 +128,5 @@ func (app *App) handleSnapshotPolicy(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	http.Redirect(w, r, "/backup", http.StatusSeeOther)
+	http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
 }

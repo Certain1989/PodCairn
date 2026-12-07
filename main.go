@@ -2,8 +2,9 @@ package main
 
 import (
 	"fmt"
-	"github.com/Certain1989/PodCairn/pkg/podcairn"
 	"os"
+
+	"github.com/Certain1989/PodCairn/pkg/podcairn"
 )
 
 func main() {
@@ -18,7 +19,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "password setup failed")
 		os.Exit(1)
 	}
-	cfg := podcairn.LoadConfig()
+	var cfg podcairn.Config
+	if len(os.Args) == 3 && os.Args[1] == "configure" {
+		cfg = podcairn.LoadStoppedConfig()
+	} else {
+		cfg = podcairn.LoadConfig()
+	}
 	// SQLite scratch indexes are anonymous files. The private config mount is
 	// the default writable filesystem in the read-only container.
 	if os.Getenv("SQLITE_TMPDIR") == "" {

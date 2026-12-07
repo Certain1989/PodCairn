@@ -244,7 +244,7 @@ func TestFeedPublisherReferencePrivacyLifecycle(t *testing.T) {
 				defer g.server.Close()
 				defer g.delivery.stopAndWait()
 				manage := "/podcasts/" + publicID(id)
-				g.action(t, "/distribution", "enable", "", 303)
+				g.action(t, "/settings/distribution", "enable", "", 303)
 				g.action(t, manage+"/distribution", "enable", "", 303)
 				cred := g.action(t, manage+"/distribution", "create", "", 200)
 				code, _, b := g.exchange(t, "GET", "/archive/"+id+"/feed.xml", cred, nil, nil)

@@ -76,7 +76,7 @@ func protectionRecoveryFixture(t *testing.T, repair bool) (*archiveRoots, Config
 	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(j.generation), feed))
 	catMust(t, retainMediaProtection(ctx, r.catalogue, testPodcastID, protectionPrior))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, manage, "enable", "", 303)
 	cred := g.action(t, manage, "create", "", 200)
@@ -387,7 +387,7 @@ func TestMediaProtectionInterruptedBackupRestore(t *testing.T) {
 					assertMediaProtectionState(t, rest, 1, 0, 0)
 					catalogueCount(t, rest.catalogue, "rss_grants", 1)
 					g := newRSSNativeTLS(t, rest)
-					g.action(t, "/distribution", "enable", "", 303)
+					g.action(t, "/settings/distribution", "enable", "", 303)
 					code, _, _ := g.exchange(t, "GET", "/archive/"+testPodcastID+"/feed.xml", cred, nil, nil)
 					if code != 401 {
 						t.Fatal("revoked grant resurrected", code)

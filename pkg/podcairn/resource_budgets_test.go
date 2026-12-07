@@ -22,7 +22,8 @@ import (
 
 func TestResourceBudgetConfiguration(t *testing.T) {
 	parse := func(env map[string]string) (resourceBudgets, error) {
-		return loadResourceBudgets(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+		_, p, e := resolveLocalPreferences(nil, preferenceValues(env))
+		return p.budgets, e
 	}
 	defaults := defaultResourceBudgets()
 	got, err := parse(nil)
@@ -290,7 +291,7 @@ func TestResourceBudgetEmptyArchive(t *testing.T) {
 		t.Fatal("blank artwork created file", e)
 	}
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(id) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)

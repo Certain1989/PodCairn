@@ -374,7 +374,7 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 	gateway := func(t *testing.T, rr *archiveRoots) (*rssTestGateway, rssTestCredential) {
 		t.Helper()
 		g := newRSSNativeTLS(t, rr)
-		g.action(t, "/distribution", "enable", "", 303)
+		g.action(t, "/settings/distribution", "enable", "", 303)
 		g.action(t, manage, "enable", "", 303)
 		return g, g.action(t, manage, "create", "", 200)
 	}

@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 27).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 28).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Integrity verification](#integrity-verification) · [Controlled repair](#controlled-repair) · [Operational recovery and retry limits](#operational-recovery-and-retry-limits)
 
@@ -228,3 +228,16 @@ requalify one eligible never-published held episode per subscription every 15 mi
 User pause, filtering, retirement and explicit archive actions remain separate
 from operational recovery. Restore copies with changed physical identities,
 unknown files and genuinely contradictory evidence still need investigation.
+
+### Local settings recovery
+
+If the local settings store is absent or corrupt, normal startup refuses admission.
+Keep both roots intact and stop the writer. Prefer a verified independent local
+settings copy. Only after verifying an intact bound catalogue may the owner use
+`podcairn configure recover-defaults` with JSON containing the exact `archive_id`
+and `"confirm":true`. The operation preserves a corrupt private store under a
+unique visible recovery directory before creating a bound default record. A
+valid store must instead be reset through ordinary preference editing. Unsafe
+files, journals, recovery scratch and interrupted recovery markers are held for
+explicit investigation; do not remove them to force admission. Never initialize
+over an existing archive. External bootstrap is not changed by this operation.

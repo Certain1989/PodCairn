@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 27).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 28).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Feed compatibility and acquisition limits](#feed-compatibility-and-acquisition-limits)
 
@@ -137,14 +137,15 @@ thumbnails remain private evidence rather than unrelated cover art. A safe,
 plain direct Media RSS description may be projected as its own element, never
 as a replacement for canonical notes. No general media or video crawler is used.
 
-Disk reserve is deployment-only: set `DISK_RESERVE_BYTES` to a decimal byte
+Disk reserve is a local Storage preference: set `DISK_RESERVE_BYTES` to a decimal byte
 count of at least 2147483648 (2 GiB), and `DISK_RESERVE_PERCENT` to an integer
-from 0 to 99. Omitted values default independently to 2 GiB and 5. Empty,
+from 0 to 99. Omitted environment overrides use the saved preference or the default of 2 GiB and 5%. Empty,
 invalid or out-of-range values refuse startup. The effective reserve is the
 larger value on each actual device; a zero percentage cannot remove the
 absolute floor. These settings apply to service and stopped-writer commands,
-are not saved by `configure`, and are not written into the archive or restored
-from backups. Supply the intended environment when invoking either. Existing
+are saved explicitly via Settings or stopped `configure`, and runtime overrides
+are never persisted. Full restore normally uses destination defaults; catalogue-only
+restore retains the independently held local preferences. Existing
 transaction, staging and recovery headroom reservations remain additional.
 Unknown capacity or insufficient headroom defers admission; existing work
 can retry when capacity returns. PodCairn never deletes or evicts archive

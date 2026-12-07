@@ -74,7 +74,7 @@ func collectBootstrapEvidence(cfg Config) (bootstrapEvidence, error) {
 		{"DIRECTORY_PODCAST_INDEX_KEY_FILE", cfg.DirectoryIndexKeyFile, true, true},
 		{"DIRECTORY_PODCAST_INDEX_SECRET_FILE", cfg.DirectoryIndexSecretFile, true, true},
 	} {
-		if v.path == "" || cfg.ManagementMode == "headless" && !v.optional || v.name == "OIDC_CLIENT_SECRET_FILE" && cfg.ManagementMode != "oidc" {
+		if v.path == "" || cfg.ManagementMode == "headless" && !v.optional || v.name == "OIDC_CLIENT_SECRET_FILE" && cfg.ManagementMode != "oidc" || v.name == "AUTH_HASH_FILE" && cfg.ManagementMode != "basic" {
 			continue
 		}
 		b.Inputs = append(b.Inputs, v.name)
@@ -140,6 +140,27 @@ func (m backupManifest) verifyBootstrapEvidence(ctx context.Context) error {
 			return errManagementConfig
 		}
 	}
+	has := func(name string) bool { return slices.Contains(b.Inputs, name) }
+	if b.Mode != "headless" {
+		if !has("PUBLIC_ORIGIN") || !has("LISTEN_ADDR") || b.Mode != "oidc" && !has("AUTH_USER") {
+			return errManagementConfig
+		}
+		proxy := has("TRUSTED_PROXY_IP") || has("TRUSTED_PROXY_HOST")
+		if has("TRUSTED_PROXY_IP") && has("TRUSTED_PROXY_HOST") || proxy && (has("TLS_CERT_FILE") || has("TLS_KEY_FILE")) || !proxy && (b.Mode == "external" || !has("TLS_CERT_FILE") || !has("TLS_KEY_FILE")) {
+			return errManagementConfig
+		}
+		if b.Mode == "basic" && has("AUTH_PASSWORD") == has("AUTH_HASH_FILE") {
+			return errManagementConfig
+		}
+		if b.Mode == "oidc" && (!has("OIDC_ISSUER") || !has("OIDC_CLIENT_ID") || !has("OIDC_CLIENT_SECRET_FILE") || !has("OIDC_ALLOWED_SUBJECT") && !has("OIDC_REQUIRED_GROUP")) {
+			return errManagementConfig
+		}
+	}
+	for _, name := range []string{"AUTH_HASH_FILE", "TLS_CERT_FILE", "TLS_KEY_FILE", "OIDC_CLIENT_SECRET_FILE"} {
+		if _, present := b.References[name]; has(name) != present {
+			return errManagementConfig
+		}
+	}
 	for name, ref := range b.References {
 		if !slices.Contains([]string{"AUTH_HASH_FILE", "TLS_CERT_FILE", "TLS_KEY_FILE", "OIDC_CLIENT_SECRET_FILE", "DIRECTORY_PODCAST_INDEX_KEY_FILE", "DIRECTORY_PODCAST_INDEX_SECRET_FILE"}, name) || !slices.Contains(b.Inputs, name) || !filepath.IsAbs(ref.Path) || filepath.Clean(ref.Path) != ref.Path || len(ref.Path) > 4096 || !validBackupSHA(ref.SHA256) || ref.External == pathWithin(m.ConfigRoot, ref.Path) {
 			return errManagementConfig
@@ -165,7 +186,7 @@ func preflightDestinationBootstrap(ctx context.Context, cfg Config, sourceConfig
 		if *p == "" {
 			continue
 		}
-		if !filepath.IsAbs(*p) || filepath.Clean(*p) != *p {
+		if !filepath.IsAbs(*p) || filepath.Clean(*p) != *p || pathWithin(cfg.MediaDir, *p) {
 			return errManagementConfig
 		}
 		if pathWithin(cfg.ConfigDir, *p) {

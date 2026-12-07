@@ -11,7 +11,7 @@ import (
 func (r *archiveRoots) resolveSettings(ctx context.Context, cfg Config, readOnly bool) error {
 	var err error
 	if r.settings == nil {
-		r.settings, err = openSettingsStore(ctx, r.config, r.id, readOnly)
+		r.settings, err = openSettingsStoreWithOverrides(ctx, r.config, r.id, readOnly, cfg.preferenceOverrides)
 		if err != nil {
 			return err
 		}

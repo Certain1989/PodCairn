@@ -576,7 +576,7 @@ func TestOIDCRSSIndependenceAndAutoLogin(t *testing.T) {
 	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	basic := basicGate.action(t, manage, "create", "", 200)
 	private := issueURLGrant(t, basicGate, testPodcastID, "")
-	basicGate.action(t, "/distribution", "enable", "", 303)
+	basicGate.action(t, "/settings/distribution", "enable", "", 303)
 	basicGate.action(t, manage, "enable", "", 303)
 	f := newOIDCFixture(t, false)
 	cfg := oidcConfig(t, f)

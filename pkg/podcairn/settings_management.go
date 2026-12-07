@@ -1,0 +1,325 @@
+package podcairn
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// Labels and scope are presentation metadata; all limits come from the typed
+// preference definition, not the browser or a second validation table.
+type settingsLabel struct{ name, title, unit, group string }
+
+var settingsLabels = []settingsLabel{
+	{"POLL_INTERVAL", "Polling interval", "Duration (e.g. 1h)", "general"},
+	{"VERIFY_INTERVAL", "Verification interval", "Duration (at least 24h) or off", "general"},
+	{"LOG_FORMAT", "Log format", "text or json", "general"},
+	{"DIRECTORY_APPLE", "Apple Podcasts directory lookup", "true or false", "general"},
+	{"DISK_RESERVE_BYTES", "Minimum free space", "Bytes", "storage"},
+	{"DISK_RESERVE_PERCENT", "Free space reserve", "% of filesystem capacity", "storage"},
+	{"OPML_MAX_BYTES", "OPML input size", "Bytes", "resources"},
+	{"OPML_MAX_FEEDS", "OPML subscriptions", "Feeds", "resources"},
+	{"FEED_MAX_BYTES", "Publisher feed size", "Bytes", "resources"},
+	{"FEED_MAX_ITEMS", "Publisher feed items", "Items per input", "resources"},
+	{"FEED_MAX_WORKERS", "Publisher feed workers", "Concurrent inputs", "resources"},
+	{"ACQUISITION_MAX_EPISODE_MIB", "Incoming episode size", "MiB", "resources"},
+	{"ACQUISITION_MAX_ARTWORK_KIB", "Incoming artwork size", "KiB", "resources"},
+	{"ACQUISITION_MAX_COMPANION_MIB", "Incoming companion size", "MiB", "resources"},
+	{"ACQUISITION_PASS_MIB", "Acquisition pass capacity", "MiB", "resources"},
+	{"ACQUISITION_PASS_ATTEMPTS", "Acquisition attempts", "Attempts per pass", "resources"},
+	{"POLL_PASS_FEEDS", "Subscriptions per polling pass", "Feeds", "resources"},
+	{"MANAGEMENT_QUEUE_JOBS", "Management queue capacity", "Jobs", "resources"},
+	{"RSS_CACHE_ENTRIES", "RSS cache capacity", "Entries", "resources"},
+	{"RSS_PARTIAL_CACHE_ENTRIES", "Partial RSS cache capacity", "Entries", "resources"},
+	{"RSS_REQUESTS_PER_SECOND", "RSS request rate", "Requests per second", "resources"},
+	{"RSS_MAX_REQUESTS", "RSS admission capacity", "Concurrent requests", "resources"},
+	{"RSS_MAX_STREAMS", "RSS media streams", "Concurrent streams", "resources"},
+	{"RSS_MAX_LONG_ASSEMBLIES", "Long RSS assemblies", "Concurrent assemblies", "resources"},
+	{"RSS_PROOF_WORKERS", "RSS proof workers", "Workers", "resources"},
+	{"MANAGEMENT_MAX_REQUESTS", "Management admission capacity", "Concurrent requests", "resources"},
+	{"HTTP_MAX_CONNECTIONS", "HTTP connection capacity", "Connections", "resources"},
+	{"MANAGEMENT_HASH_WORKERS", "Management hash workers", "Workers", "resources"},
+}
+
+func resourcePreset(name string) (resourceBudgets, bool) {
+	b := defaultResourceBudgets()
+	switch name {
+	case "standard":
+	case "constrained":
+		b.FeedBytes, b.FeedItems, b.FeedWorkers = 10<<20, 10000, 1
+		b.EpisodeMiB, b.ArtworkKiB, b.CompanionMiB = 512, 5120, 64
+		b.PassMiB, b.PassAttempts, b.PollFeeds, b.QueueJobs = 1024, 100, 10, 100
+		b.OPMLBytes, b.OPMLFeeds = 2<<20, 100
+		b.RSSRequests, b.RSSStreams, b.RSSLongAssemblies, b.RSSProofWorkers = 8, 4, 1, 1
+		b.RSSCacheEntries, b.RSSPartialEntries, b.RSSRequestsPerSecond = 16384, 8, 8
+		b.ManagementRequests, b.ManagementHashWorkers, b.HTTPConnections = 4, 1, 32
+	case "performance":
+		b.FeedBytes, b.FeedItems, b.FeedWorkers = 64<<20, 100000, 2
+		b.EpisodeMiB, b.ArtworkKiB, b.CompanionMiB = 2048, 5120, 256
+		b.PassMiB, b.PassAttempts, b.PollFeeds, b.QueueJobs = 8192, 200, 50, 400
+		b.OPMLBytes, b.OPMLFeeds = 4<<20, 400
+		b.RSSRequests, b.RSSStreams, b.RSSLongAssemblies, b.RSSProofWorkers = 64, 32, 4, 4
+		b.RSSCacheEntries, b.RSSPartialEntries, b.RSSRequestsPerSecond = 262144, 32, 16
+		b.ManagementRequests, b.ManagementHashWorkers, b.HTTPConnections = 32, 4, 256
+	default:
+		return resourceBudgets{}, false
+	}
+	return b, true
+}
+
+func resourceProfile(b resourceBudgets) string {
+	for _, name := range []string{"standard", "constrained", "performance"} {
+		if p, _ := resourcePreset(name); b == p {
+			return name
+		}
+	}
+	return "custom"
+}
+
+func presetPatch(name string, record settingsRecord, overrides preferenceValues) (map[string]*string, error) {
+	b, ok := resourcePreset(name)
+	if !ok {
+		return nil, errors.New("unknown resource preset")
+	}
+	patch := make(map[string]*string)
+	_, effective, err := resolveLocalPreferences(record.saved, overrides)
+	if err != nil {
+		return nil, err
+	}
+	active := effective.values()
+	for _, f := range b.fields() {
+		value := strconv.Itoa(*f.value)
+		if _, locked := overrides[f.name]; locked {
+			if active[f.name] != value {
+				return nil, fmt.Errorf("%s is locked at a value incompatible with this preset", f.name)
+			}
+			continue
+		}
+		if name == "standard" {
+			patch[f.name] = nil
+		} else {
+			patch[f.name] = &value
+		}
+	}
+	// Presets are all-or-nothing, including fallback under matching overrides.
+	saved := maps.Clone(record.saved)
+	for name, value := range patch {
+		if value == nil {
+			delete(saved, name)
+		} else {
+			saved[name] = *value
+		}
+	}
+	_, _, err = resolveLocalPreferences(saved, overrides)
+	return patch, err
+}
+
+type settingsFieldView struct {
+	Name, Title, Unit, Range, Active, Effective, Fallback, Default, Source, Preview string
+	Locked                                                                          bool
+}
+type settingsPage struct {
+	CSRF, Archive, Revision, ActiveRevision, OverrideToken, Section, Path, Title, Profile, ActiveProfile, Preset, PresetError string
+	Pending                                                                                                                   bool
+	Fields                                                                                                                    []settingsFieldView
+}
+
+// This token binds the form to the actual restart-applied nonsecret override
+// vector. No bootstrap values or credential digests enter the document.
+func settingsOverrideToken(cfg Config) string {
+	raw, _ := json.Marshal(cfg.preferenceOverrides)
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
+}
+
+func settingsSection(path string) (string, string) {
+	switch path {
+	case "/settings":
+		return "general", "General"
+	case "/settings/resources":
+		return "resources", "Resources"
+	case "/settings/storage":
+		return "storage", "Storage reserves"
+	}
+	return "", ""
+}
+
+func settingsView(cfg Config, id string, record settingsRecord, path, preset string) (settingsPage, error) {
+	section, title := settingsSection(path)
+	fallback, effective, err := resolveLocalPreferences(record.saved, cfg.preferenceOverrides)
+	if err != nil {
+		return settingsPage{}, err
+	}
+	active := cfg.activePreferences
+	av, ev, fv, dv := active.values(), effective.values(), fallback.values(), defaultLocalPreferences().values()
+	v := settingsPage{Archive: id, Revision: record.revision, ActiveRevision: cfg.settingsRevision, Section: section, Path: path, Title: title, Profile: resourceProfile(effective.budgets), ActiveProfile: resourceProfile(active.budgets), Pending: !maps.Equal(av, ev), Preset: preset, OverrideToken: settingsOverrideToken(cfg)}
+	var preview map[string]*string
+	if preset != "" {
+		preview, err = presetPatch(preset, record, cfg.preferenceOverrides)
+		if err != nil {
+			v.PresetError = err.Error()
+		}
+	}
+	fields := make(map[string]preferenceField)
+	for _, f := range fallback.fields() {
+		fields[f.name] = f
+	}
+	for _, label := range settingsLabels {
+		if label.group != section {
+			continue
+		}
+		f := fields[label.name]
+		row := settingsFieldView{Name: label.name, Title: label.title, Unit: label.unit, Active: av[label.name], Effective: ev[label.name], Fallback: fv[label.name], Default: dv[label.name], Source: "Default"}
+		if _, saved := record.saved[label.name]; saved {
+			row.Source = "Saved"
+		}
+		if _, locked := cfg.preferenceOverrides[label.name]; locked {
+			row.Locked = true
+			row.Source = "Environment (locked)"
+		}
+		if f.budget != nil || f.wide != nil {
+			row.Range = fmt.Sprintf("%d–%d", f.minimum, f.maximum)
+		}
+		if val, ok := preview[label.name]; ok {
+			if val == nil {
+				row.Preview = row.Default
+			} else {
+				row.Preview = *val
+			}
+		} else if preset != "" && v.PresetError == "" {
+			row.Preview = row.Effective
+		}
+		v.Fields = append(v.Fields, row)
+	}
+	return v, nil
+}
+
+func settingsPatch(form url.Values, section string, record settingsRecord, overrides preferenceValues) (map[string]*string, error) {
+	allowed := map[string]bool{"csrf": true, "archive": true, "revision": true, "action": true, "overrides": true}
+	action := form.Get("action")
+	if action == "preset" && section == "resources" {
+		allowed["preset"] = true
+	}
+	for _, label := range settingsLabels {
+		if label.group == section && action == "patch" {
+			allowed["change."+label.name] = true
+			allowed["value."+label.name] = true
+		}
+	}
+	for name, values := range form {
+		if !allowed[name] || len(values) != 1 {
+			return nil, errors.New("unexpected or duplicate settings field")
+		}
+	}
+	switch action {
+	case "preset":
+		if section != "resources" {
+			return nil, errLocalSettings
+		}
+		return presetPatch(form.Get("preset"), record, overrides)
+	case "patch":
+		patch := make(map[string]*string)
+		for _, label := range settingsLabels {
+			if label.group != section {
+				continue
+			}
+			change, present := form["change."+label.name]
+			value, supplied := form["value."+label.name]
+			if _, locked := overrides[label.name]; locked {
+				if present || supplied {
+					return nil, fmt.Errorf("%s is locked by the environment", label.name)
+				}
+				continue
+			}
+			if !present || !supplied || len(value[0]) > 128 {
+				return nil, errors.New("incomplete or oversized settings form")
+			}
+			switch change[0] {
+			case "keep":
+			case "save":
+				v := value[0]
+				patch[label.name] = &v
+			case "reset":
+				patch[label.name] = nil
+			default:
+				return nil, errors.New("unknown settings action")
+			}
+		}
+		return patch, nil
+	default:
+		return nil, errors.New("unknown settings action")
+	}
+}
+
+func (app *App) handleLocalSettings(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	section, _ := settingsSection(path)
+	if !app.requireBoundCatalogue(w) {
+		return
+	}
+	if app.Roots.settings == nil {
+		app.managementRefusal(w, r, "Local settings unavailable", 503, path)
+		return
+	}
+	cfg := app.Roots.configuration
+	record, err := app.Roots.settings.read(r.Context())
+	if err != nil {
+		app.managementRefusal(w, r, "Local settings unavailable", 503, path)
+		return
+	}
+	preset := ""
+	if r.URL.RawQuery != "" {
+		q, e := url.ParseQuery(r.URL.RawQuery)
+		if e != nil || section != "resources" || len(q) != 1 || len(q["preset"]) != 1 || len(q.Get("preset")) > 16 {
+			app.managementRefusal(w, r, "Invalid preset preview", 400, path)
+			return
+		}
+		preset = q.Get("preset")
+		if _, ok := resourcePreset(preset); !ok {
+			app.managementRefusal(w, r, "Unknown resource preset", 400, path)
+			return
+		}
+	}
+	if r.Method == http.MethodPost {
+		if r.PostForm.Get("archive") != app.Roots.id || r.PostForm.Get("revision") != record.revision || r.PostForm.Get("overrides") != settingsOverrideToken(cfg) {
+			app.managementRefusal(w, r, "Settings changed; reload before saving", 409, path)
+			return
+		}
+		patch, e := settingsPatch(r.PostForm, section, record, cfg.preferenceOverrides)
+		if e == nil {
+			_, e = app.Roots.settings.save(r.Context(), record.revision, patch, cfg.preferenceOverrides)
+		}
+		if e != nil {
+			status := 400
+			msg := e.Error()
+			if errors.Is(e, errSettingsConflict) {
+				status = 409
+			} else if errors.Is(e, errSettingsUncertain) || errors.Is(e, errLocalSettings) || errors.Is(e, errBudget) {
+				status = 503
+				msg = "Settings save not confirmed; inspect local settings before retrying"
+			}
+			// Only the canonical parser's fixed error vocabulary is safe to show.
+			if strings.ContainsAny(msg, "\r\n") || len(msg) > 256 {
+				msg = "Settings save not confirmed"
+			}
+			app.managementRefusal(w, r, msg, status, path)
+			return
+		}
+		http.Redirect(w, r, path, 303)
+		return
+	}
+	v, err := settingsView(cfg, app.Roots.id, record, path, preset)
+	if err != nil {
+		app.managementRefusal(w, r, "Local settings unavailable", 503, path)
+		return
+	}
+	v.CSRF = csrfToken(r)
+	app.render(w, r, "settings.html", v)
+}

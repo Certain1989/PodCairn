@@ -209,7 +209,7 @@ func TestConfinedDecoderOperationalRecovery(t *testing.T) {
 			catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, j.id, nil))
 			repairAbsent(t, public)
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, manage, "enable", "", 303)
 			cred := g.action(t, manage, "create", "", 200)

@@ -112,7 +112,7 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	catalogueCount(t, r.catalogue, "companion_files", 1)
 	catalogueCount(t, r.catalogue, "companion_file_intents", 0)
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -482,7 +482,7 @@ func TestLargeCompanionArtworkAndChapters(t *testing.T) {
 	// The complete projected chapter timeline and its independently qualified
 	// child are delivered without exposing private publisher fields.
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -662,7 +662,7 @@ func TestSmallCompanionFilePresentation(t *testing.T) {
 			catMust(t, e)
 			catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, path, "enable", "", 303)
 			cred := g.action(t, path, "create", "", 200)

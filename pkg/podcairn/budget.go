@@ -4,7 +4,6 @@ import (
 	"errors"
 	"math"
 	"os"
-	"strconv"
 	"sync"
 	"time"
 
@@ -40,15 +39,6 @@ type diskReservePolicy struct {
 }
 
 func defaultDiskReserve() diskReservePolicy { return diskReservePolicy{maxEpisodeBytes, 5} }
-
-func parseDiskReserve(absolute, percent string) (diskReservePolicy, error) {
-	a, ae := strconv.ParseInt(absolute, 10, 64)
-	p, pe := strconv.ParseInt(percent, 10, 64)
-	if ae != nil || pe != nil || a < maxEpisodeBytes || p < 0 || p > 99 {
-		return diskReservePolicy{}, errBudget
-	}
-	return diskReservePolicy{a, p}, nil
-}
 
 func (p diskReservePolicy) effective() diskReservePolicy {
 	if p.absolute == 0 {

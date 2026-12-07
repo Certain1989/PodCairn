@@ -68,7 +68,7 @@ func TestRSSSlowTLSStreamDeadlineAndDisconnect(t *testing.T) {
 		})
 	})
 	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	g.action(t, manage, "enable", "", 303)
 	cred := g.action(t, manage, "create", "", 200)
 	// Establish proof before exercising only the actual slow stream.
@@ -165,7 +165,7 @@ func TestRSSConfiguredStreamAdmission(t *testing.T) {
 				s.Config.WriteTimeout = 10 * time.Second
 			})
 			manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			g.action(t, manage, "enable", "", 303)
 			cred := g.action(t, manage, "create", "", 200)
 			waitRSSComplete(t, g, testPodcastID, cred, 1)

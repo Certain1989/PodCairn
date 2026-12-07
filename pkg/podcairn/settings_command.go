@@ -2,9 +2,11 @@ package podcairn
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -51,6 +53,9 @@ func RunConfigure(cfg Config, action string, input io.Reader, output io.Writer) 
 
 func runConfigure(ctx context.Context, cfg Config, action string, input io.Reader, output io.Writer, requireMount bool) error {
 	cfg = stoppedSettingsConfig(cfg)
+	if action == "backup-policy-list" || action == "backup-policy-set" {
+		return stoppedBackupPolicy(ctx, cfg, action, input, output, requireMount)
+	}
 	var request settingsCommand
 	switch action {
 	case "list":
@@ -68,7 +73,7 @@ func runConfigure(ctx context.Context, cfg Config, action string, input io.Reade
 		}
 		return recoverLocalDefaults(ctx, cfg, request.ArchiveID, requireMount)
 	}
-	r, err := acquireConfiguredRoots(ctx, cfg, requireMount, false, false)
+	r, err := acquireConfiguredRoots(ctx, cfg, requireMount, action == "list", action == "list")
 	if err != nil {
 		return err
 	}
@@ -137,6 +142,9 @@ func recoverLocalDefaults(ctx context.Context, cfg Config, id string, requireMou
 	if err = r.permissions.checkRequested(cfg); err != nil {
 		return err
 	}
+	if pathExistsAt(r.config, settingsRecoveryScratch) {
+		return errSettingsUncertain
+	}
 	if existing, e := openSettingsStore(ctx, r.config, id, true); e == nil {
 		existing.Close()
 		return errors.New("local settings are valid; use reset")
@@ -197,4 +205,83 @@ func recoverLocalDefaults(ctx context.Context, cfg Config, id string, requireMou
 		return errSettingsUncertain
 	}
 	return nil
+}
+
+// Only the existing catalogue schedule is editable; no path, manual attempt,
+// arbitrary action or retention operation is admitted by this command.
+type stoppedBackupPolicyRequest struct {
+	ArchiveID string  `json:"archive_id"`
+	Revision  string  `json:"revision"`
+	Enabled   *bool   `json:"enabled"`
+	Weekdays  *int    `json:"weekdays"`
+	Minute    *int    `json:"minute"`
+	Keep      *int    `json:"keep"`
+	Zone      *string `json:"zone"`
+}
+type stoppedBackupPolicyStatus struct {
+	ArchiveID string `json:"archive_id"`
+	Revision  string `json:"revision"`
+	Enabled   bool   `json:"enabled"`
+	Weekdays  int    `json:"weekdays"`
+	Minute    int    `json:"minute"`
+	Keep      int    `json:"keep"`
+	Zone      string `json:"zone"`
+}
+
+func stoppedBackupPolicy(ctx context.Context, cfg Config, action string, input io.Reader, output io.Writer, requireMount bool) error {
+	var req stoppedBackupPolicyRequest
+	if action == "backup-policy-set" {
+		raw, err := readBounded(input, 4096)
+		if err != nil || strictJSONDocument(raw, &req) != nil || !validRootBinding(req.ArchiveID) || len(req.Revision) != 64 || req.Enabled == nil || req.Weekdays == nil || req.Minute == nil || req.Keep == nil || req.Zone == nil {
+			return errSnapshotPolicy
+		}
+		if _, err = hex.DecodeString(req.Revision); err != nil {
+			return errSnapshotPolicy
+		}
+	}
+	r, err := acquireConfiguredRoots(ctx, cfg, requireMount, action == "backup-policy-list", true)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if action == "backup-policy-set" {
+		if r.id != req.ArchiveID {
+			return errSnapshotPolicy
+		}
+		state, e := loadSnapshotSchedule(ctx, r.catalogue)
+		if e != nil || state.Result == "running" {
+			return errSnapshotPolicy
+		}
+		p := snapshotPolicy{*req.Enabled, *req.Weekdays, *req.Minute, *req.Keep, *req.Zone}
+		if p.Keep == 0 {
+			p.Enabled = false
+		}
+		if _, err = p.location(); err != nil {
+			return err
+		}
+		// Enabling a scheduled writer requires the separately mounted, checked
+		// backup destination. Inspect only; do not create backup owner state here.
+		if p.Enabled {
+			d, e := externalRoot(catalogueSnapshotRoot, r.config, r.media)
+			if e != nil {
+				return e
+			}
+			if requireMount {
+				_, e = qualifiedMount(d, catalogueSnapshotRoot)
+			}
+			closeErr := d.Close()
+			if errors.Join(e, closeErr) != nil {
+				return errSnapshotPolicy
+			}
+		}
+		s := newSnapshotScheduler(ctx, r, catalogueSnapshotRoot, requireMount)
+		if err = s.configure(ctx, p, time.Now(), req.Revision); err != nil {
+			return err
+		}
+	}
+	state, err := loadSnapshotSchedule(ctx, r.catalogue)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(output).Encode(stoppedBackupPolicyStatus{r.id, state.snapshotPolicy.token(), state.Enabled, state.Weekdays, state.Minute, state.Keep, state.Zone})
 }

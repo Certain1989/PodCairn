@@ -37,7 +37,14 @@ type Config struct {
 }
 
 // LoadConfig reads configuration from environment variables.
-func LoadConfig() Config {
+func LoadConfig() Config { return loadConfig(false) }
+
+// LoadStoppedConfig only reads the root/profile and operating preferences.
+// An unavailable or malformed HTTP credential must not prevent OS-authorized
+// settings inspection or recovery.
+func LoadStoppedConfig() Config { return loadConfig(true) }
+
+func loadConfig(stopped bool) Config {
 	overrides := localPreferenceOverrides(os.LookupEnv)
 	// Individual fields can be parsed before acquiring the bound store. The
 	// complete fallback and effective vectors are validated after reading it.
@@ -70,13 +77,17 @@ func LoadConfig() Config {
 	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "AUTH_HASH_FILE", "AUTH_PASSWORD", "TRUSTED_PROXY_IP", "TRUSTED_PROXY_HOST", "TLS_CERT_FILE", "TLS_KEY_FILE", "LISTEN_ADDR", "CONFIG_DIR", "MEDIA_DIR", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"} {
 		_, cfg.deploymentOverrides[key] = os.LookupEnv(key)
 	}
-	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "LISTEN_ADDR", "CONFIG_DIR", "MEDIA_DIR", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"} {
+	required := []string{"CONFIG_DIR", "MEDIA_DIR", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"}
+	if !stopped {
+		required = append(required, "MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "LISTEN_ADDR")
+	}
+	for _, key := range required {
 		if cfg.deploymentOverrides[key] && os.Getenv(key) == "" {
 			fmt.Fprintf(os.Stderr, "empty %s\n", key)
 			os.Exit(1)
 		}
 	}
-	if password, present := os.LookupEnv("AUTH_PASSWORD"); present {
+	if password, present := os.LookupEnv("AUTH_PASSWORD"); present && !stopped {
 		if cfg.AuthHashFile != "" {
 			fmt.Fprintln(os.Stderr, "configure only one Basic Auth credential source")
 			os.Exit(1)
@@ -101,11 +112,14 @@ func LoadConfig() Config {
 		fmt.Fprintln(os.Stderr, "DOWNLOAD_WORKERS is retired; acquisition scheduling is native")
 		os.Exit(1)
 	}
-	if os.Getenv("HTTP_TIMEOUT") != "" {
+	if _, present := os.LookupEnv("HTTP_TIMEOUT"); present {
 		fmt.Fprintln(os.Stderr, "HTTP_TIMEOUT is retired; use fixed purpose-specific deadlines")
 		os.Exit(1)
 	}
 
+	if stopped {
+		return stoppedSettingsConfig(cfg)
+	}
 	return cfg
 }
 

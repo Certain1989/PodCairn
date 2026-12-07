@@ -77,7 +77,7 @@ func TestReconciliationHistoricalProjectionAndCompanions(t *testing.T) {
 	}
 	count("SELECT count(*) FROM companion_assets WHERE state='retained' AND kind IN ('artwork','transcript')", 3)
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(podcast) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -207,7 +207,7 @@ func TestReconciliationHistoricalProjectionAndCompanions(t *testing.T) {
 		}
 		gateway := newRSSNativeTLS(t, rr)
 		defer func() { gateway.server.Close(); gateway.delivery.stopAndWait() }()
-		gateway.action(t, "/distribution", "enable", "", 303)
+		gateway.action(t, "/settings/distribution", "enable", "", 303)
 		gateway.action(t, path, "enable", "", 303)
 		if code, _, _ := gateway.exchange(t, "GET", "/archive/"+podcast+"/feed.xml", cred, nil, nil); code != 401 {
 			t.Fatal("old Basic grant active", code)

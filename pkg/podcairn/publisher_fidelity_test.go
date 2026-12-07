@@ -139,7 +139,7 @@ func TestRSSCaptionDeclarationFidelity(t *testing.T) {
 	_, e = acquireCompanion(ctx, r, client, testPodcastID, newPassBudget(media))
 	catMust(t, e)
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -209,7 +209,7 @@ func TestRSSCaptionDeclarationFidelity(t *testing.T) {
 		catMust(t, e)
 		catalogueCount(t, rest.catalogue, "companion_caption_declarations", 1)
 		g = newRSSNativeTLS(t, rest)
-		g.action(t, "/distribution", "enable", "", 303)
+		g.action(t, "/settings/distribution", "enable", "", 303)
 		g.action(t, path, "enable", "", 303)
 		cred = g.action(t, path, "create", "", 200)
 		check("captions")

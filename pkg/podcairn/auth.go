@@ -508,7 +508,7 @@ func (g *authGate) sessionToken(r *http.Request, ip netip.Addr, now time.Time) s
 // Asset/cover requests must not replace the cookie for a rendered form.
 func managementDocument(path string) bool {
 	switch path {
-	case "/", "/add", "/distribution", "/explorer", "/problems", "/storage", "/backup", "/settings/network", "/settings/notifications", "/activity", "/bulk", "/labels":
+	case "/", "/add", "/settings/distribution", "/settings", "/settings/resources", "/settings/storage", "/settings/backups", "/explorer", "/problems", "/storage", "/backup", "/settings/network", "/settings/notifications", "/activity", "/bulk", "/labels":
 		return true
 	}
 	if strings.HasPrefix(path, "/jobs/") || strings.HasPrefix(path, "/subscriptions/after/") {
@@ -523,7 +523,7 @@ func managementReadQuery(r *http.Request) bool {
 	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || len(r.URL.RawQuery) > 8192 {
 		return false
 	}
-	if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/subscriptions/after/") || r.URL.Path == "/bulk" || r.URL.Path == "/explorer" || r.URL.Path == "/problems" || r.URL.Path == "/storage" || r.URL.Path == "/activity" {
+	if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/subscriptions/after/") || r.URL.Path == "/bulk" || r.URL.Path == "/explorer" || r.URL.Path == "/problems" || r.URL.Path == "/storage" || r.URL.Path == "/activity" || r.URL.Path == "/settings/resources" {
 		return true
 	}
 	parts := strings.Split(r.URL.Path, "/")

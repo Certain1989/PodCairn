@@ -419,6 +419,11 @@ func initializeVerifiedEmptyRoots(ctx context.Context, r *archiveRoots, permissi
 	if err != nil {
 		return fail(err)
 	}
+	record, err := r.settings.read(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	r.configuration = permissions.effectiveConfig(r.configuration.withPreferences(defaultLocalPreferences(), record.revision))
 	if err = writeArchiveID(r.private, r.id); err != nil {
 		return fail(err)
 	}

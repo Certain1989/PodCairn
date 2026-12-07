@@ -331,7 +331,7 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 	// under grant rotation, process restart, and physical/logical restore.
 	manage := "/podcasts/" + publicID(podcast) + "/distribution"
 	enable := func(t *testing.T, g *rssTestGateway) (rssTestCredential, rssCredential) {
-		g.action(t, "/distribution", "enable", "", 303)
+		g.action(t, "/settings/distribution", "enable", "", 303)
 		g.action(t, manage, "enable", "", 303)
 		return g.action(t, manage, "create", "", 200), issueURLGrant(t, g, podcast, "")
 	}

@@ -187,11 +187,20 @@ func (s *settingsStore) checkFile() error {
 }
 
 func openSettingsStore(ctx context.Context, dir *os.File, id string, readOnly bool) (*settingsStore, error) {
+	return openSettingsStoreWithOverrides(ctx, dir, id, readOnly, nil)
+}
+
+const settingsRecoveryScratch = "settings-recovery-check"
+
+func openSettingsStoreWithOverrides(ctx context.Context, dir *os.File, id string, readOnly bool, overrides preferenceValues) (*settingsStore, error) {
+	if pathExistsAt(dir, settingsRecoveryScratch) {
+		return nil, errSettingsUncertain
+	}
 	if !validRootBinding(id) || !ownedPrivateDir(dir) || !settingsJournalSafe(dir, readOnly) {
 		return nil, errLocalSettings
 	}
 	if pathExistsAt(dir, settingsName+"-journal") {
-		return recoverSettingsStore(ctx, dir, id)
+		return recoverSettingsStore(ctx, dir, id, overrides)
 	}
 	return openSettingsStoreFile(ctx, dir, id, readOnly, false)
 }

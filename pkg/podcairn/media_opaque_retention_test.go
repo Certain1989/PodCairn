@@ -71,7 +71,7 @@ func TestOpaquePublisherMetadataNative(t *testing.T) {
 				t.Fatalf("missing qualification diagnostic: %+v", summary.rows)
 			}
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, path, "enable", "", 303)
 			cred := g.action(t, path, "create", "", 200)

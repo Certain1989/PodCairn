@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 27).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 28).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example)
 
@@ -53,19 +53,42 @@ Changing owner/profile in place is not supported.
 
 ### Deployment configuration
 
-Configuration is persisted in private `/config/config.json`; set environment
-settings for explicit `init-archive` and `configure` operations. On normal
-startup, explicitly supplied deployment variables override saved settings;
-omitted variables use the explicitly saved values. Runtime overrides are never
-written back, including by local management. Removing an override restores the
-saved value. Invalid values or conflicting settings refuse startup without
-changing the saved configuration or archive binding. With the writer stopped,
-`podcairn configure` explicitly replaces the saved configuration after
-validation. Back up the deployment environment separately; archive backups
-contain the saved configuration, not the current runtime overrides.
-Saved credential/TLS references must remain available and valid until the
-saved configuration is explicitly updated. Paths to external
-credential/TLS files must be absolute and are not automatically backed up.
+PodCairn stores 28 deployment-local preferences in private `/config/settings.sqlite`.
+Authentication, listeners, proxy/TLS, directory credentials, root paths and numeric
+ownership remain explicit deployment configuration, never browser-editable settings.
+Each preference resolves as built-in default, saved local value, then an explicitly
+supplied environment override. Environment overrides are never saved. Both the
+saved fallback and effective vector must be valid; removing an override reveals the
+saved preference. Invalid or incompatible configuration refuses admission.
+
+Open **Settings** for General, Resources, Storage, Backups, Notifications, Network
+and Distribution. General, Resources and Storage edits are pending until restart;
+locked environment values cannot be edited or reset. Backup policy, notifications,
+network rules and distribution grants are catalogue policy, not local preferences.
+
+Stopped-writer configuration also works without a browser or available identity
+provider. List the current archive ID, revision, effective, saved and locked values:
+
+```bash
+podcairn configure list
+```
+
+To edit preferences, provide a complete JSON request over stdin, replacing the
+example identity and revision with the returned values:
+
+```bash
+printf '%s\n' '{"archive_id":"EXAMPLE","revision":"EXAMPLE","values":{"POLL_INTERVAL":"2m"}}' | podcairn configure patch
+```
+
+`configure reset` takes `archive_id`, `revision` and a `fields` array of preference
+names. Both operations reject stale revisions, invalid combinations, unknown fields
+and locked values atomically. Use `configure backup-policy-list` and
+`configure backup-policy-set` for the stopped schedule (archive ID, policy revision,
+`enabled`, `weekdays` bitmask, `minute` of day, `keep`, `zone` IANA timezone; enabling
+requires a qualified private backup mount). The complete external bootstrap and
+separate secret files must be backed up securely outside the archive. Full backups
+contain verified local settings evidence; the destination uses its own defaults by
+default, not the source's capacity preferences.
 
 ### Basic authentication
 
@@ -94,10 +117,9 @@ unset password
 
 Use a protected, pre-existing directory; the new hash is exclusive and mode
 0600. A file-mode reset creates a new hash file and selects it on restart
-with `AUTH_HASH_FILE`, or via stopped `configure`. Explicitly selecting one
-credential source clears the other reference for that invocation only; two explicitly
-configured sources are rejected. No password or derived verifier is persisted
-in the archive configuration.
+with `AUTH_HASH_FILE`. Supply exactly one credential source on every relevant
+invocation; conflicting sources are rejected. No password or derived verifier is
+persisted in local preferences.
 Basic Auth
 requires native TLS or an explicit TLS-terminating trusted proxy. Set the
 proxy's exact IP (`TRUSTED_PROXY_IP`) or a unique, trusted private-network
@@ -133,7 +155,7 @@ without any management listener.
 | `MEDIA_PERMISSION_PROFILE` | `private` by default at initialization; `shared` for read-only group publication |
 | `MEDIA_READER_GID` | Required explicit primary service GID when initializing `shared`; not used in `private` |
 | `MANAGEMENT_MODE` | `basic`; alternatively `oidc`, `external` or `headless` |
-| `LISTEN_ADDR` | `127.0.0.1:8080` (or `PORT`); private/loopback or explicit `0.0.0.0`/`[::]` bind for proxy mode |
+| `LISTEN_ADDR` | `127.0.0.1:8080` (`PORT` is retired); private/loopback or explicit `0.0.0.0`/`[::]` bind for proxy mode |
 | `PUBLIC_ORIGIN` | Required HTTPS origin, no path/query/fragment |
 | `AUTH_USER` | Required single administrator name for Basic or external mode |
 | `AUTH_PASSWORD` | Runtime Basic Auth password, 12–1024 bytes; alternatively use `AUTH_HASH_FILE` |
@@ -141,18 +163,20 @@ without any management listener.
 | `TRUSTED_PROXY_IP` | Exact trusted proxy IP; mutually exclusive with hostname |
 | `TRUSTED_PROXY_HOST` | Unique trusted private-network proxy hostname; mutually exclusive with IP |
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | Required for native TLS |
-| `DISK_RESERVE_BYTES` | Deployment-only; default and minimum 2147483648 (2 GiB) |
-| `DISK_RESERVE_PERCENT` | Deployment-only; default 5, integer 0–99 |
+| `DISK_RESERVE_BYTES` | Local preference; default and minimum 2147483648 (2 GiB) |
+| `DISK_RESERVE_PERCENT` | Local preference; default 5, integer 0–99 |
 | `POLL_INTERVAL` | `60m`, minimum `1m` |
 | `VERIFY_INTERVAL` | `off`; optional interval of at least `24h` |
 | `LOG_FORMAT` | `text` or `json` |
+| `DIRECTORY_APPLE` | `false` by default; `true` enables directory lookup |
 
 ### Deployment resource budgets
 
-These environment variables are read once before admission. Omitted values
-use the defaults; explicitly empty, zero, signed, malformed or out-of-range
-values fail startup. Restart to apply changes. They are **deployment-only**:
-portable settings and backups do not override the destination's budgets.
+Resource preferences are validated together and resolved before admission. Omitted
+environment values use saved preferences, then defaults. Explicit empty, zero,
+signed, malformed or out-of-range values are refused. Restart to apply pending
+changes. Full backups preserve source settings evidence without applying the source
+budgets to the destination by default.
 
 | Variable | Default | Accepted range (inclusive) |
 |---|---:|---:|
@@ -214,58 +238,28 @@ share its rate allowance. OPML import is atomic at queue admission and must fit
 remaining queue capacity; export is not constrained by import settings.
 Completed cache entries are evictable evidence, not archive eligibility.
 
-**Example starting point for a constrained host** (not a hardware guarantee):
+Choose **Settings → Resources** to preview and save a complete validated profile.
+Standard resets resource preferences to their defaults; Constrained reduces incoming
+work and concurrency; Performance increases selected concurrency without raising the
+standard incoming feed ceiling. Custom permits individual validated adjustments.
+Profiles never change disk reserve, scheduling, credentials or archive policy. A
+conflicting environment lock prevents applying a profile in part.
 
-```yaml
-environment:
-  FEED_MAX_BYTES: "10485760"
-  FEED_MAX_ITEMS: "10000"
-  ACQUISITION_MAX_EPISODE_MIB: "512"
-  ACQUISITION_MAX_COMPANION_MIB: "64"
-  ACQUISITION_PASS_MIB: "1024"
-  POLL_PASS_FEEDS: "10"
-  MANAGEMENT_QUEUE_JOBS: "100"
-  OPML_MAX_FEEDS: "100"
-  RSS_MAX_REQUESTS: "8"
-  RSS_MAX_STREAMS: "4"
-  RSS_MAX_LONG_ASSEMBLIES: "1"
-  RSS_PROOF_WORKERS: "1"
-  RSS_CACHE_ENTRIES: "16384"
-  RSS_PARTIAL_CACHE_ENTRIES: "8"
-  MANAGEMENT_MAX_REQUESTS: "4"
-  MANAGEMENT_HASH_WORKERS: "1"
-  HTTP_MAX_CONNECTIONS: "32"
-```
+| Selected capacity | Constrained | Standard | Performance |
+|---|---:|---:|---:|
+| Feed bytes / items | 10 MiB / 10,000 | 64 MiB / 100,000 | 64 MiB / 100,000 |
+| Feed workers | 1 | 1 | 2 |
+| Episode input | 512 MiB | 2 GiB | 2 GiB |
+| RSS streams | 4 | 16 | 32 |
+| Management hash workers | 1 | 2 | 4 |
 
-This limits new acquisition size and simultaneous work; previously retained
-history remains available through the same verified delivery path. A feed
-larger than the configured capacity is refused in full, not truncated. Smaller
+These are starting points, not hardware guarantees. Measure actual memory, CPU,
+network and storage pressure before increasing concurrency. Go heap limits are soft
+targets, not process or container memory limits. Smaller input budgets refuse new
+oversized inputs in full, without invalidating previously qualified history; smaller
 caches may increase re-verification time. Use [ingestion diagnostics](ingestion.md)
-and storage/activity status to decide whether to raise limits. For a larger host, an example starting point is:
-
-```yaml
-environment:
-  FEED_MAX_BYTES: "134217728"
-  FEED_MAX_ITEMS: "200000"
-  FEED_MAX_WORKERS: "2"
-  ACQUISITION_PASS_MIB: "8192"
-  ACQUISITION_PASS_ATTEMPTS: "200"
-  RSS_MAX_REQUESTS: "96"
-  RSS_MAX_STREAMS: "64"
-  RSS_MAX_LONG_ASSEMBLIES: "4"
-  RSS_PROOF_WORKERS: "4"
-  RSS_CACHE_ENTRIES: "262144"
-  RSS_REQUESTS_PER_SECOND: "32"
-  MANAGEMENT_MAX_REQUESTS: "32"
-  MANAGEMENT_HASH_WORKERS: "4"
-  HTTP_MAX_CONNECTIONS: "256"
-```
-
-This is not a tested hardware capacity claim. Tune actual workloads before
-increasing concurrent parsing, long assemblies or hashing. Proof work uses the
-bounded request pool; only qualified transfers take a stream slot. Temporary
-capacity refusals return no partial archive and can be retried. There is no
-fixed lifetime archive-size or accumulated episode-count ceiling.
+and Storage/Activity to decide whether to increase limits. There is no fixed lifetime
+archive-size or accumulated episode-count ceiling.
 
 Fixed safety ceilings include XML field size, depth and namespace structure,
 locator length, per-object format and decode constraints, the independent
@@ -291,7 +285,8 @@ docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   -e MANAGEMENT_MODE=headless podcairn:local init-archive
 docker run --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,src=/path/to/config,dst=/config \
-  --mount type=bind,src=/path/to/media,dst=/media podcairn:local
+  --mount type=bind,src=/path/to/media,dst=/media \
+  -e MANAGEMENT_MODE=headless podcairn:local
 ```
 
 ### Docker Compose
@@ -324,8 +319,6 @@ services:
           create_host_path: false
     environment:
       MANAGEMENT_MODE: headless
-      POLL_INTERVAL: 60m
-      LOG_FORMAT: json
 ```
 
 Run `docker compose up -d` once the intended host filesystems are mounted and
@@ -392,12 +385,13 @@ For browser management, supply a complete valid management configuration at
 initialization (proxy authentication requires a trusted proxy IP or hostname,
 HTTPS origin and administrator identity). With `AUTH_PASSWORD`, Basic Auth
 works directly on first start. For hash-file mode, initialize headless then
-create the hash and run `configure` with the writer stopped, or provision the
-hash through a separate external reference. Do not prepopulate the empty config
+create the hash with the writer stopped and set `AUTH_HASH_FILE` on every start,
+or provision the hash through a separate external reference. Do not prepopulate the empty config
 root for initialization. Do not expose an unauthenticated HTTP port. Explicit
-Compose environment variables take precedence on later starts; omitted variables
-retain saved values. Empty required values are errors. Clear optional proxy/TLS
-references explicitly when switching transport modes.
+Compose preference overrides take precedence on later starts; omitted preferences
+use saved values or defaults. Omitted bootstrap variables do not inherit anything.
+Empty required values are errors. Remove unused proxy/TLS references when changing
+transport modes.
 
 For a TLS-terminating reverse proxy using Docker DNS, use the following
 Compose example and attach PodCairn and the authenticated proxy to the same
@@ -441,8 +435,6 @@ services:
       AUTH_USER: admin
       AUTH_PASSWORD: "${PODCAIRN_PASSWORD:?set PODCAIRN_PASSWORD}"
       TRUSTED_PROXY_HOST: trusted-proxy
-      POLL_INTERVAL: 60m
-      LOG_FORMAT: json
     networks: [proxy]
 
 networks:
@@ -458,5 +450,7 @@ appropriately configured proxy.
 Do not use a shared untrusted network or publish the backend port; hostname
 trust is not a cryptographic identity check. A DNS outage denies management
 rather than falling back to unauthenticated access. For an existing archive, change the explicit deployment variables and restart
-the writer. An explicitly selected proxy hostname replaces an omitted saved
-static proxy IP, and vice versa; specifying both is an error.
+the writer. Specify either an exact proxy IP or hostname, not both. See the
+[OIDC deployment example](authentication.md) for identity-provider authentication.
+For scheduled backups, add a distinct pre-created private `/backup` bind mount
+(0700, owned by the service) and enable the schedule in Settings → Backups.

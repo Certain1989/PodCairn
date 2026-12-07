@@ -107,7 +107,7 @@ func checkDecoderNative(t *testing.T, name, mime string, positive, negative []by
 			}
 			repairBytes(t, retained, fixture.raw)
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, manage, "enable", "", 303)
 			cred := g.action(t, manage, "create", "", 200)

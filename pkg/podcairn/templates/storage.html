@@ -1,7 +1,7 @@
 {{define "title"}}Storage — PodCairn{{end}}
 {{define "content"}}
 <h1>Archive storage</h1>
-<p class="page-links"><a href="/backup">Catalogue backup policy and status</a> · <a href="/status.json">Authenticated operational status (JSON)</a></p>
+<p class="page-links"><a href="/settings/storage">Storage reserve settings</a> · <a href="/backup">Catalogue backup status</a> · <a href="/status.json">Authenticated operational status (JSON)</a></p>
 <p>Recorded catalogue ownership as of {{formatObservationTime .Observed}} UTC. Sizes are logical retained bytes, including protected originals and historical companions; missing or damaged files remain recorded until resolved. This is not a filesystem verification.</p>
 <section class="card management-panel"><h2>Recorded archive totals</h2><dl>
 <dt>Archives / recorded episodes / archived audio</dt><dd>{{.Archives}} / {{.Total.Episodes}} / {{.Total.Archived}}</dd>

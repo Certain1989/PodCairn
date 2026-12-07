@@ -78,10 +78,10 @@ func TestRSSManagementConfirmationScope(t *testing.T) {
 		}
 		return url.Values{"action": {action}, "grant": {grant}, "confirmation": {managementHidden(t, b, "confirmation")}, "activation": {managementHidden(t, b, "activation")}}
 	}
-	if !strings.Contains(get("/distribution"), "Private RSS settings") || !strings.Contains(get(path), publicID(testPodcastID)) {
+	if !strings.Contains(get("/settings/distribution"), "Private RSS settings") || !strings.Contains(get(path), publicID(testPodcastID)) {
 		t.Fatal("scope missing")
 	}
-	action("/distribution", "enable", 303)
+	action("/settings/distribution", "enable", 303)
 	action(path, "enable", 303)
 	for _, p := range []string{path, otherPath} {
 		if !strings.Contains(get(p), html.EscapeString(strings.TrimSpace(title))) {
@@ -119,7 +119,7 @@ func TestRSSManagementConfirmationScope(t *testing.T) {
 	tampered.Set("action", "rotate")
 	tampered.Set("grant", b)
 	post(path, tampered, 409)
-	post("/distribution", confirm, 409)
+	post("/settings/distribution", confirm, 409)
 	post(otherPath, confirm, 409)
 	if strings.Contains(get(otherPath), a) || strings.Contains(get(otherPath), b) {
 		t.Fatal("grant leaked across archives")
@@ -149,10 +149,10 @@ func TestRSSManagementConfirmationScope(t *testing.T) {
 	post(path, dis, 303)
 	action(path, "enable", 303)
 	post(path, dis, 409)
-	global := prepare("/distribution", "disable", "")
-	post("/distribution", global, 303)
-	action("/distribution", "enable", 303)
-	post("/distribution", global, 409)
+	global := prepare("/settings/distribution", "disable", "")
+	post("/settings/distribution", global, 303)
+	action("/settings/distribution", "enable", 303)
+	post("/settings/distribution", global, 409)
 	// Restricted archive retains revoke authority and generic safe identity.
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.Exec(`UPDATE podcasts SET metadata_history_unknown=1 WHERE podcast_id=?`, testPodcastID)

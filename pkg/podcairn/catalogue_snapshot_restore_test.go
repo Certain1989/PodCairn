@@ -49,7 +49,7 @@ func TestCatalogueSnapshotOfflineRecovery(t *testing.T) {
 				return q.QueryRowContext(ctx, `SELECT podcast_id FROM podcasts WHERE folder_name=?`, filepath.Dir(f.Audio)).Scan(&published)
 			}))
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			g.action(t, "/podcasts/"+publicID(published)+"/distribution", "enable", "", 303)
 			issueURLGrant(t, g, published, "")
 			g.server.Close()

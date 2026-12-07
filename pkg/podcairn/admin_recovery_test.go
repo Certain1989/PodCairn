@@ -40,7 +40,7 @@ func TestStoppedAdministratorRecoveryPreservesArchive(t *testing.T) {
 	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	basic := gateway.action(t, manage, "create", "", 200)
 	urlGrant := issueURLGrant(t, gateway, testPodcastID, "")
-	gateway.action(t, "/distribution", "enable", "", 303)
+	gateway.action(t, "/settings/distribution", "enable", "", 303)
 	gateway.action(t, manage, "enable", "", 303)
 	gateway.server.Close()
 	gateway.delivery.stopAndWait()

@@ -341,7 +341,7 @@ func TestPublisherReconciliationAccumulatedHistory(t *testing.T) {
 func verifyReconciledScaleRSS(t *testing.T, r *archiveRoots, id string, count int, ep string, raw []byte, budgets resourceBudgets) {
 	t.Helper()
 	g := newRSSNativeTLSWithBudgets(t, r, budgets, nil)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(id) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	basic := g.action(t, path, "create", "", 200)

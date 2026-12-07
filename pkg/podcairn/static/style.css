@@ -326,3 +326,12 @@ button:not([data-variant]), button[data-variant=primary] {
 .sign-in-panel a[role=button] { display: inline-flex; min-height: 2.75rem; align-items: center; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .sign-in-panel small { display: block; color: var(--muted-foreground); }
 .archive-actions button[data-variant=danger] { background: var(--danger); color: var(--danger-foreground); border-color: var(--danger); }
+.settings-nav { display: flex; flex-wrap: wrap; gap: .35rem; padding: 0; }
+.settings-nav a { padding: .5rem .65rem; border-radius: .35rem; color: var(--foreground); }
+.settings-nav a[aria-current=page] { background: var(--accent); color: var(--primary); font-weight: 650; box-shadow: inset 0 -2px var(--primary); }
+.settings-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .7fr); gap: .8rem 1.25rem; padding: 1rem; }
+.settings-field h3 { margin: 0; }
+.settings-values { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .2rem .75rem; margin: .5rem 0; }
+.settings-values dd { margin: 0; overflow-wrap: anywhere; }
+.settings-values dt { font-weight: 600; }
+@media (max-width: 650px) { .settings-field { grid-template-columns: minmax(0, 1fr); } }

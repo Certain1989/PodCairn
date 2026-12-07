@@ -71,7 +71,7 @@ func readSettingsFile(dir *os.File, name string, limit int64) ([]byte, error) {
 // independently checked private copy and validate its exact schema and
 // archive binding. Do not remove suspect source bytes. The two archive locks
 // remain held by the caller; scratch never becomes an authority.
-func recoverSettingsStore(ctx context.Context, dir *os.File, id string) (*settingsStore, error) {
+func recoverSettingsStore(ctx context.Context, dir *os.File, id string, overrides preferenceValues) (*settingsStore, error) {
 	journalName := settingsName + "-journal"
 	raw, err := readSettingsFile(dir, settingsName, settingsMaxBytes)
 	if err != nil {
@@ -84,15 +84,27 @@ func recoverSettingsStore(ctx context.Context, dir *os.File, id string) (*settin
 	if !bytes.HasPrefix(journal, rollbackJournalMagic) && !coldSettingsJournalMatches(raw, journal) {
 		return nil, errLocalSettings
 	}
+	// The default floor and any explicit larger reserve apply before scratch I/O.
+	floor := defaultLocalPreferences()
+	if err := floor.apply(overrides); err != nil {
+		return nil, err
+	}
+	conservative := defaultDiskReserve()
+	conservative.absolute = max(conservative.absolute, floor.reserve.absolute)
+	conservative.percent = max(conservative.percent, floor.reserve.percent)
+	if err := sharedDisk.setDeploymentPolicy(conservative); err != nil {
+		return nil, err
+	}
 	release, err := reserveSharedDisk(dir, settingsWriteHeadroom)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	name, err := randomName("settings-recovery-")
-	if err != nil {
-		return nil, errLocalSettings
-	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	const name = settingsRecoveryScratch
 	scratch, err := mkdirOwned(dir, name)
 	if err != nil {
 		return nil, errLocalSettings
@@ -101,6 +113,9 @@ func recoverSettingsStore(ctx context.Context, dir *os.File, id string) (*settin
 	// Remove only the two exact files we exclusively create, and only after
 	// successful verification/recovery of the original.
 	defer scratch.Close()
+	// A deterministic, exclusively created directory prevents repeated failed
+	// opens from accumulating copies. If preflight is interrupted, preserve it
+	// and refuse ordinary admission until an operator inspects the evidence.
 	for _, item := range []struct {
 		name string
 		data []byte
@@ -122,6 +137,22 @@ func recoverSettingsStore(ctx context.Context, dir *os.File, id string) (*settin
 	expected, err := finishSettingsRecovery(ctx, clone)
 	if errors.Join(err, clone.Close()) != nil {
 		return nil, errLocalSettings
+	}
+	// Validate the full candidate before SQLite can touch the original.
+	_, effective, err := resolveLocalPreferences(expected.saved, overrides)
+	if err != nil {
+		return nil, err
+	}
+	release()
+	release = nil
+	conservative.absolute = max(conservative.absolute, effective.reserve.absolute)
+	conservative.percent = max(conservative.percent, effective.reserve.percent)
+	if err = sharedDisk.setDeploymentPolicy(conservative); err != nil {
+		return nil, err
+	}
+	release, err = reserveSharedDisk(dir, settingsWriteHeadroom)
+	if err != nil {
+		return nil, err
 	}
 	// Verify that the checked source bytes have not changed during preflight.
 	current, err := readSettingsFile(dir, settingsName, settingsMaxBytes)

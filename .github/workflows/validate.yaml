@@ -167,7 +167,7 @@ jobs:
           go tool cover -func="$RUNNER_TEMP/coverage.out"
       - name: Real browser management forms
         if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
-        timeout-minutes: 13
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           export BROWSER_BIN="$(command -v google-chrome || command -v chromium)"
@@ -176,11 +176,12 @@ jobs:
           # Run every required browser family even if another fails; insist
           # on actual test start and terminal success, not an empty selector.
           failed=0
-          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC TestRealBrowserBackup TestRealBrowserDirectory TestRealBrowserThemeAndScope TestRealBrowserTrustedNetwork TestRealBrowserReconciliation TestRealBrowserNotifications; do
+          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC TestRealBrowserBackup TestRealBrowserDirectory TestRealBrowserThemeAndScope TestRealBrowserTrustedNetwork TestRealBrowserReconciliation TestRealBrowserNotifications TestRealBrowserSettings; do
             limit=120s
             if [[ "$name" == TestRealBrowserOIDC ]]; then limit=90s; fi
             if [[ "$name" == TestRealBrowserBackup || "$name" == TestRealBrowserTrustedNetwork ]]; then limit=65s; fi
             if [[ "$name" == TestRealBrowserNotifications ]]; then limit=75s; fi
+            if [[ "$name" == TestRealBrowserSettings ]]; then limit=90s; fi
             if [[ "$name" == TestRealBrowserDirectory ]]; then limit=55s; fi
             if [[ "$name" == TestRealBrowserThemeAndScope ]]; then limit=90s; fi
             log="$RUNNER_TEMP/browser-$name.jsonl"
@@ -726,15 +727,14 @@ jobs:
           if docker run --rm "${base[@]}" --mount "type=bind,src=$root/config,dst=/config" --mount "type=bind,src=$root/config,dst=/media" -e MANAGEMENT_MODE=headless podcairn:candidate init-archive; then exit 1; fi
           root_id=$(docker run --rm "${opts[@]}" -e MANAGEMENT_MODE=headless podcairn:candidate init-archive)
           [[ "$root_id" =~ ^[0-9a-f]{32}$ ]]
-          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${base[@]}" --mount "type=bind,src=$root/config,dst=/config" --mount "type=bind,src=$root/other,dst=/media" podcairn:candidate manage; then exit 1; fi
-          test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" podcairn:candidate manage)" = '[]'
+          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${base[@]}" --mount "type=bind,src=$root/config,dst=/config" --mount "type=bind,src=$root/other,dst=/media" -e MANAGEMENT_MODE=headless podcairn:candidate manage; then exit 1; fi
+          test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" -e MANAGEMENT_MODE=headless podcairn:candidate manage)" = '[]'
           # Ephemeral synthetic password, stdin only; never echo or store plaintext.
           password=$(openssl rand -hex 24)
           printf '%s\n' "$password" | docker run --rm -i "${opts[@]}" podcairn:candidate set-password /config/auth.hash
-          docker run --rm "${opts[@]}" -e MANAGEMENT_MODE=basic -e LISTEN_ADDR=127.0.0.1:8080 \
+          cid=$(docker run -d "${opts[@]}" -e MANAGEMENT_MODE=basic -e LISTEN_ADDR=127.0.0.1:8080 \
             -e AUTH_USER=synthetic -e AUTH_HASH_FILE=/config/auth.hash -e PUBLIC_ORIGIN=https://podcairn.invalid \
-            -e TRUSTED_PROXY_IP=127.0.0.1 podcairn:candidate configure
-          cid=$(docker run -d "${opts[@]}" podcairn:candidate)
+            -e TRUSTED_PROXY_IP=127.0.0.1 podcairn:candidate)
           pid=$(docker inspect --format '{{.State.Pid}}' "$cid")
           test "$pid" -gt 0
           test "$(sudo awk '/^Uid:/ {print $2}' "/proc/$pid/status")" = 65534
@@ -746,7 +746,7 @@ jobs:
             sleep 1
           done
           test "$code" = 401
-          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" podcairn:candidate manage; then exit 1; fi
+          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${opts[@]}" -e MANAGEMENT_MODE=headless podcairn:candidate manage; then exit 1; fi
           test "$(sudo nsenter --target "$pid" --net curl --silent --max-time 2 -o /dev/null -w '%{http_code}' -H 'Host: podcairn.invalid' "$url")" = 403
           # curl reads the synthetic Basic credential from stdin, not argv.
           body=$(printf 'user = "synthetic:%s"\n' "$password" | sudo nsenter --target "$pid" --net curl --config - --silent --fail --max-time 5 "${proxy[@]}" "$url")
@@ -783,31 +783,38 @@ jobs:
           wait_worker
           auto_id=$(sudo cat "$root/auto-media/podcairn-private/archive-id")
           [[ "$auto_id" =~ ^[0-9a-f]{32}$ ]]
-          settings=$(sudo sha256sum "$root/auto-config/config.json")
-          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${auto[@]}" podcairn:candidate manage; then exit 1; fi
+          settings=$(sudo sha256sum "$root/auto-config/settings.sqlite")
+          if printf '%s\n' '{"action":"list"}' | docker run --rm -i "${auto[@]}" -e MANAGEMENT_MODE=headless podcairn:candidate manage; then exit 1; fi
           docker stop --time 15 "$cid" >/dev/null
           test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
           docker rm "$cid" >/dev/null
           cid=""
           # An invalid explicit override must not change saved configuration.
           if docker run --rm "${auto[@]}" -e MANAGEMENT_MODE=basic podcairn:candidate --init-if-empty; then exit 1; fi
-          test "$(sudo sha256sum "$root/auto-config/config.json")" = "$settings"
+          test "$(sudo sha256sum "$root/auto-config/settings.sqlite")" = "$settings"
           # Valid explicit deployment settings apply to the same bound archive.
           cid=$(docker run -d "${auto[@]}" -e MANAGEMENT_MODE=headless -e POLL_INTERVAL=120m podcairn:candidate --init-if-empty)
           wait_worker
           test "$(sudo cat "$root/auto-media/podcairn-private/archive-id")" = "$auto_id"
-          test "$(sudo sha256sum "$root/auto-config/config.json")" = "$settings"
+          test "$(sudo sha256sum "$root/auto-config/settings.sqlite")" = "$settings"
           docker stop --time 15 "$cid" >/dev/null
           test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
           docker rm "$cid" >/dev/null
           cid=""
           # Explicit stopped configuration, unlike a startup override, persists.
-          docker run --rm "${auto[@]}" -e MANAGEMENT_MODE=headless -e POLL_INTERVAL=120m podcairn:candidate configure
-          test "$(sudo jq -r .poll_interval "$root/auto-config/config.json")" = 2h0m0s
+          state=$(docker run --rm "${auto[@]}" -e MANAGEMENT_MODE=headless podcairn:candidate configure list)
+          test "$(jq -r '.effective.POLL_INTERVAL' <<< "$state")" = 1h0m0s
+          test "$(jq -r '.saved.POLL_INTERVAL // "unset"' <<< "$state")" = unset
+          saved=$(jq -nc --arg archive_id "$auto_id" --arg revision "$(jq -r .revision <<< "$state")" '{archive_id:$archive_id,revision:$revision,values:{POLL_INTERVAL:"120m"}}' | docker run --rm -i "${auto[@]}" -e MANAGEMENT_MODE=headless podcairn:candidate configure patch)
+          test "$(jq -r '.saved.POLL_INTERVAL' <<< "$saved")" = 2h0m0s
+          test "$(jq -r .revision <<< "$saved")" != "$(jq -r .revision <<< "$state")"
+          locked=$(docker run --rm "${auto[@]}" -e MANAGEMENT_MODE=headless -e POLL_INTERVAL=3m podcairn:candidate configure list)
+          test "$(jq -r '.effective.POLL_INTERVAL' <<< "$locked")" = 3m0s
+          test "$(jq -r '.saved.POLL_INTERVAL' <<< "$locked")" = 2h0m0s
           test "$(sudo cat "$root/auto-media/podcairn-private/archive-id")" = "$auto_id"
           if docker run --rm "${base[@]}" --mount "type=bind,src=$root/auto-config,dst=/config" --mount "type=bind,src=$root/other,dst=/media" -e MANAGEMENT_MODE=headless podcairn:candidate --init-if-empty; then exit 1; fi
           sudo test -z "$(sudo ls -A "$root/other")"
-          test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${auto[@]}" podcairn:candidate manage)" = '[]'
+          test "$(printf '%s\n' '{"action":"list"}' | docker run --rm -i "${auto[@]}" -e MANAGEMENT_MODE=headless podcairn:candidate manage)" = '[]'
 
       - name: Verify Docker DNS proxy trust, revocation and Basic Auth environment provisioning
         run: |
@@ -914,8 +921,8 @@ jobs:
           test "$(basic_code "$peer" synthetic-password-first)" = 403
           test "$(basic_code "$next" synthetic-password-wrong)" = 401
           test "$(request_code "$next")" = 401
-          saved=$(sudo sha256sum "$root/basic-config/config.json" "$root/basic-media/podcairn-private/archive-id")
-          if sudo grep -q 'synthetic-password-first' "$root/basic-config/config.json"; then exit 1; fi
+          saved=$(sudo sha256sum "$root/basic-config/settings.sqlite" "$root/basic-media/podcairn-private/archive-id")
+          if sudo grep -a -q 'synthetic-password-first' "$root/basic-config/settings.sqlite"; then exit 1; fi
           if docker logs "$target" 2>&1 | grep 'synthetic-password-first'; then exit 1; fi
           docker stop --time 15 "$target" >/dev/null
           test "$(docker inspect --format '{{.State.ExitCode}}' "$target")" = 0
@@ -925,8 +932,8 @@ jobs:
           target=$(docker run -d "${basic[@]}" -e AUTH_PASSWORD=synthetic-password-second podcairn:candidate)
           wait_basic "$next" synthetic-password-second 200
           test "$(basic_code "$next" synthetic-password-first)" = 401
-          test "$saved" = "$(sudo sha256sum "$root/basic-config/config.json" "$root/basic-media/podcairn-private/archive-id")"
-          if sudo grep -q 'synthetic-password-second' "$root/basic-config/config.json"; then exit 1; fi
+          test "$saved" = "$(sudo sha256sum "$root/basic-config/settings.sqlite" "$root/basic-media/podcairn-private/archive-id")"
+          if sudo grep -a -q 'synthetic-password-second' "$root/basic-config/settings.sqlite"; then exit 1; fi
           if docker logs "$target" 2>&1 | grep 'synthetic-password-second'; then exit 1; fi
           docker stop --time 15 "$target" >/dev/null
           test "$(docker inspect --format '{{.State.ExitCode}}' "$target")" = 0

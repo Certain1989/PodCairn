@@ -10,21 +10,21 @@ import (
 func TestDeploymentDiskReservePolicy(t *testing.T) {
 	const gib = int64(1 << 30)
 	for _, tc := range []struct{ absolute, percent string }{{"", "5"}, {"2147483647", "0"}, {"-1", "5"}, {"9223372036854775808", "5"}, {"2147483648", ""}, {"2147483648", "-1"}, {"2147483648", "100"}, {"2147483648", "1.5"}} {
-		if _, e := parseDiskReserve(tc.absolute, tc.percent); e == nil {
+		if _, e := testDiskReserve(tc.absolute, tc.percent); e == nil {
 			t.Fatal("accepted invalid reserve", tc)
 		}
 	}
-	p, e := parseDiskReserve("2147483648", "0")
+	p, e := testDiskReserve("2147483648", "0")
 	catMust(t, e)
 	if p.floor(100*gib) != 2*gib || p.fits(2*gib, 100*gib, 0, 1) || !p.fits(2*gib+1, 100*gib, 0, 1) {
 		t.Fatal("absolute floor not independently enforced")
 	}
-	p, e = parseDiskReserve("4294967296", "10")
+	p, e = testDiskReserve("4294967296", "10")
 	catMust(t, e)
 	if p.floor(20*gib) != 4*gib || p.floor(100*gib) != 10*gib || defaultDiskReserve().floor(100*gib) != 5*gib {
 		t.Fatal("incorrect effective reserve")
 	}
-	p, e = parseDiskReserve("2147483648", "99")
+	p, e = testDiskReserve("2147483648", "99")
 	catMust(t, e)
 	if got := p.floor(math.MaxInt64); got <= math.MaxInt64/2 || got >= math.MaxInt64 {
 		t.Fatal("percentage arithmetic overflow", got)
@@ -33,7 +33,7 @@ func TestDeploymentDiskReservePolicy(t *testing.T) {
 
 func TestDiskReserveDeferralAndRecovery(t *testing.T) {
 	const gib = int64(1 << 30)
-	p, e := parseDiskReserve("4294967296", "10")
+	p, e := testDiskReserve("4294967296", "10")
 	catMust(t, e)
 	l := diskLedger{policy: p}
 	space := func() (int64, int64, error) { return 12 * gib, 100 * gib, nil }
@@ -101,4 +101,9 @@ func TestDeploymentDiskReserveActualAdmission(t *testing.T) {
 	if !v.Known || v.Floor != math.MaxInt64 || v.Deferral == nil || v.Reserved != 0 {
 		t.Fatal("status diverged from actual admission", v)
 	}
+}
+
+func testDiskReserve(absolute, percent string) (diskReservePolicy, error) {
+	_, p, e := resolveLocalPreferences(preferenceValues{"DISK_RESERVE_BYTES": absolute, "DISK_RESERVE_PERCENT": percent}, nil)
+	return p.reserve, e
 }

@@ -61,7 +61,7 @@ func TestManagementBrowserDocuments(t *testing.T) {
 		}
 	}
 	for _, doc := range []string{home.Body.String(), add.Body.String()} {
-		for _, required := range []string{`<details class="header-tools" id="management-tools">`, `<summary>Tools &amp; preferences</summary>`, `method="POST" action="/opml/export"`, `aria-describedby="opml-export-warning"`, `Contains private subscription URLs`, `href="/backup"`, `href="#main-content"`} {
+		for _, required := range []string{`<details class="header-tools" id="management-tools">`, `<summary>Tools &amp; preferences</summary>`, `method="POST" action="/opml/export"`, `aria-describedby="opml-export-warning"`, `Contains private subscription URLs`, `href="/settings"`, `href="#main-content"`} {
 			if !strings.Contains(doc, required) {
 				t.Fatalf("management navigation missing %s", required)
 			}

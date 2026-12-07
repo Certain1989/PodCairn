@@ -70,7 +70,7 @@ func TestIndependentAdditionalAudio(t *testing.T) {
 				t.Fatal("decoded PCM changed")
 			}
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, path, "enable", "", 303)
 			cred := g.action(t, path, "create", "", 200)
@@ -136,7 +136,7 @@ func TestIndependentInlineChapterImageCache(t *testing.T) {
 				id = acquire()
 			}
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, path, "enable", "", 303)
 			cred := g.action(t, path, "create", "", 200)
@@ -238,7 +238,7 @@ func TestIndependentShowArtworkRoles(t *testing.T) {
 		t.Fatal("distinct retained show artwork control", n)
 	}
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -393,7 +393,7 @@ func TestIndependentShowArtworkRoles(t *testing.T) {
 		rest, e := acquireArchiveRoots(ctx, restCfg.ConfigDir, restCfg.MediaDir, false)
 		catMust(t, e)
 		g = newRSSNativeTLS(t, rest)
-		g.action(t, "/distribution", "enable", "", 303)
+		g.action(t, "/settings/distribution", "enable", "", 303)
 		g.action(t, path, "enable", "", 303)
 		cred = g.action(t, path, "create", "", 200)
 		a, b := readRoles()
@@ -456,7 +456,7 @@ func TestIndependentSubtitleAndLargeText(t *testing.T) {
 				t.Fatal("wrong retained hash")
 			}
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, path, "enable", "", 303)
 			cred := g.action(t, path, "create", "", 200)
