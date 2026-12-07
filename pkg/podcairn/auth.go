@@ -178,6 +178,10 @@ type authGate struct {
 }
 
 func managementGate(cfg Config) (*authGate, error) {
+	budgets, err := cfg.budgets.checked()
+	if err != nil {
+		return nil, err
+	}
 	if cfg.authPasswordHash != nil && (cfg.ManagementMode != "basic" || cfg.AuthHashFile != "") {
 		return nil, errManagementConfig
 	}
@@ -194,7 +198,7 @@ func managementGate(cfg Config) (*authGate, error) {
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.String() != cfg.PublicOrigin {
 		return nil, errManagementConfig
 	}
-	g := &authGate{mode: cfg.ManagementMode, user: cfg.AuthUser, origin: cfg.PublicOrigin, host: u.Host, clients: make(map[netip.Addr]*clientLimit), verified: make(map[[32]byte]time.Time), inflight: make(chan struct{}, 16), hashSlots: make(chan struct{}, 2), hashWait: make(chan struct{}, 8)}
+	g := &authGate{mode: cfg.ManagementMode, user: cfg.AuthUser, origin: cfg.PublicOrigin, host: u.Host, clients: make(map[netip.Addr]*clientLimit), verified: make(map[[32]byte]time.Time), inflight: make(chan struct{}, budgets.ManagementRequests), hashSlots: make(chan struct{}, budgets.ManagementHashWorkers), hashWait: make(chan struct{}, 8)}
 	if cfg.TrustedProxyIP != "" && cfg.TrustedProxyHost != "" {
 		return nil, errManagementConfig
 	}

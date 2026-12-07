@@ -56,30 +56,35 @@ type rssDigestKey struct {
 }
 
 type rssDelivery struct {
-	ctx             context.Context
-	cancel          context.CancelFunc
-	stopping        bool
-	proofDone       sync.WaitGroup
-	roots           *archiveRoots
-	origin          string
-	requests        chan struct{}
-	streams         chan struct{}
-	longFeeds       chan struct{}
-	assemblies      map[string]*rssAssembly
-	longHints       rssEvidenceCache[string, bool]
-	limiter         authGate
-	mu              sync.Mutex
-	verified        rssEvidenceCache[rssDigestKey, unix.Stat_t]
-	partial         map[rssDigestKey]*rssDigestProgress
-	proofs          rssEvidenceCache[rssProofKey, rssProofEvidence]
-	proofBusy       map[rssProofKey]bool
-	proofWorkers    int
-	companionProofs companionProofCache
+	ctx              context.Context
+	cancel           context.CancelFunc
+	stopping         bool
+	proofDone        sync.WaitGroup
+	roots            *archiveRoots
+	origin           string
+	requests         chan struct{}
+	streams          chan struct{}
+	longFeeds        chan struct{}
+	assemblies       map[string]*rssAssembly
+	longHints        rssEvidenceCache[string, bool]
+	limiter          authGate
+	mu               sync.Mutex
+	verified         rssEvidenceCache[rssDigestKey, unix.Stat_t]
+	partial          map[rssDigestKey]*rssDigestProgress
+	proofs           rssEvidenceCache[rssProofKey, rssProofEvidence]
+	proofBusy        map[rssProofKey]bool
+	proofWorkers     int
+	proofWorkerLimit int
+	companionProofs  companionProofCache
 }
 
 func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rssDelivery {
+	return newRSSDeliveryWithBudgets(ctx, roots, origin, defaultResourceBudgets())
+}
+
+func newRSSDeliveryWithBudgets(ctx context.Context, roots *archiveRoots, origin string, budgets resourceBudgets) *rssDelivery {
 	work, cancel := context.WithCancel(ctx)
-	return &rssDelivery{ctx: work, cancel: cancel, roots: roots, origin: origin, requests: make(chan struct{}, 4), streams: make(chan struct{}, 2), longFeeds: make(chan struct{}, 1), assemblies: make(map[string]*rssAssembly), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool)}
+	return &rssDelivery{ctx: work, cancel: cancel, roots: roots, origin: origin, requests: make(chan struct{}, budgets.RSSRequests), streams: make(chan struct{}, budgets.RSSStreams), longFeeds: make(chan struct{}, budgets.RSSLongAssemblies), proofWorkerLimit: budgets.RSSProofWorkers, assemblies: make(map[string]*rssAssembly), limiter: authGate{clients: make(map[netip.Addr]*clientLimit)}, partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool)}
 }
 
 // Join bounded proof workers before closing archive descriptors. Admission and

@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Separate the short ordinary feed budget from a single large assembly slot.
+// Separate the short ordinary feed budget from the bounded large assembly pool.
 // A long assembly still holds only its own podcast lock; database cursors are
 // released between pages, and the slot is released before response streaming.
 const rssLargeEpisodeThreshold = 512

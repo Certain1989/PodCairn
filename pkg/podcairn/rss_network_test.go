@@ -140,3 +140,92 @@ func TestRSSSlowTLSStreamDeadlineAndDisconnect(t *testing.T) {
 		t.Fatal("subsequent range failed", code)
 	}
 }
+
+// Real warm media streams must use the configured admission capacity, not
+// merely report a larger channel size. Retain several blocked TLS peers at
+// once; after cancellation the exact original is again available by range.
+func TestRSSConfiguredStreamAdmission(t *testing.T) {
+	for _, streams := range []int{2, 4} {
+		t.Run(strconv.Itoa(streams), func(t *testing.T) {
+			ctx := t.Context()
+			r, _, media := syntheticArchive(t)
+			nativeIngestFixture(t, r, media, 1)
+			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+			catMust(t, e)
+			tone, e := os.ReadFile("testdata/media/plain.mp3")
+			catMust(t, e)
+			raw := bytes.Repeat(tone, 1024)
+			catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
+			budgets := defaultResourceBudgets()
+			budgets.RSSStreams = streams
+			budgets.RSSRequests = streams + 2
+			budgets.RSSLongAssemblies = 1
+			g := newRSSNativeTLSWithBudgets(t, r, budgets, func(s *httptest.Server, _ *App) {
+				s.Listener = rssSmallBufferListener{s.Listener}
+				s.Config.WriteTimeout = 10 * time.Second
+			})
+			manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, manage, "enable", "", 303)
+			cred := g.action(t, manage, "create", "", 200)
+			waitRSSComplete(t, g, testPodcastID, cred, 1)
+			path := "/archive/" + testPodcastID + "/media/" + j.id
+			u, e := url.Parse(g.server.URL)
+			catMust(t, e)
+			addr, e := net.ResolveTCPAddr("tcp", u.Host)
+			catMust(t, e)
+			var peers []*tls.Conn
+			defer func() {
+				for _, peer := range peers {
+					_ = peer.Close()
+				}
+			}()
+			for i := 0; i < streams; i++ {
+				c, e := net.DialTCP("tcp", nil, addr)
+				catMust(t, e)
+				catMust(t, c.SetReadBuffer(4096))
+				catMust(t, c.SetDeadline(time.Now().Add(25*time.Second)))
+				cfg := g.server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+				cfg.ServerName = u.Hostname()
+				peer := tls.Client(c, cfg)
+				peers = append(peers, peer)
+				catMust(t, peer.Handshake())
+				req, e := http.NewRequest("GET", g.server.URL+path, nil)
+				catMust(t, e)
+				req.SetBasicAuth(cred.user, cred.secret)
+				req.Close = true
+				catMust(t, req.Write(peer))
+				res, e := http.ReadResponse(bufio.NewReader(peer), req)
+				catMust(t, e)
+				if res.StatusCode != 200 || res.ContentLength != int64(len(raw)) {
+					t.Fatalf("stream %d refused: %d", i+1, res.StatusCode)
+				}
+			}
+			if len(g.delivery.streams) != streams {
+				t.Fatal("streams not simultaneously admitted")
+			}
+			code, headers, _ := g.exchange(t, "GET", path, cred, http.Header{"Range": {"bytes=0-31"}}, nil)
+			if code != 429 || headers.Get("Retry-After") != "1" {
+				t.Fatalf("saturation not retryable: %d", code)
+			}
+			code, _, _ = g.exchange(t, "GET", "/", rssTestCredential{"test", "synthetic-password-long"}, nil, nil)
+			if code != 200 {
+				t.Fatalf("management blocked: %d", code)
+			}
+			for _, peer := range peers {
+				_ = peer.Close()
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for len(g.delivery.streams) != 0 && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if len(g.delivery.streams) != 0 {
+				t.Fatal("disconnect leaked streams")
+			}
+			code, _, body := g.exchange(t, "GET", path, cred, http.Header{"Range": {"bytes=0-31"}}, nil)
+			if code != 206 || !bytes.Equal(body, raw[:32]) {
+				t.Fatal("range after saturation changed original", code)
+			}
+		})
+	}
+}
