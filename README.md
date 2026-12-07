@@ -13,7 +13,7 @@
 </p>
 
 > [!WARNING]
-> **Experimental development version.** The interface and features below describe the unreleased schema-27 baseline, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this development build.
+> **Experimental development version.** The interface and features below describe the unreleased schema-28 baseline, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this development build.
 
 <a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn catalogue showing subscriptions, integrity and associated-material observations, and acquisition controls"></a>
 
@@ -99,7 +99,7 @@ Open your authenticated HTTPS origin, add feeds, and enable [private RSS](docs/g
 
 ```text
 config/                     # private configuration and SQLite catalogue
-  config.json
+  settings.sqlite
   podcairn.sqlite
   writer.lock
 media/

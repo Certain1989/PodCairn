@@ -49,7 +49,7 @@ func TestCatalogueSnapshotOfflineRecovery(t *testing.T) {
 				return q.QueryRowContext(ctx, `SELECT podcast_id FROM podcasts WHERE folder_name=?`, filepath.Dir(f.Audio)).Scan(&published)
 			}))
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			g.action(t, "/podcasts/"+publicID(published)+"/distribution", "enable", "", 303)
 			issueURLGrant(t, g, published, "")
 			g.server.Close()
@@ -131,7 +131,6 @@ func TestCatalogueSnapshotOfflineRecoveryFaults(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			r, config, media := syntheticArchive(t)
 			cfg := remapConfig(config, media, "shared")
-			catMust(t, writeArchiveConfig(r, cfg, true))
 			seedCatalogue(t, r.catalogue)
 			path := snapshotRecoveryCopy(t, r)
 			id := r.id
@@ -166,7 +165,6 @@ func TestCatalogueSnapshotOfflineRecoveryCompanionAndIntent(t *testing.T) {
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
 	cfg := remapConfig(config, media, "shared")
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	body := []byte("Synthetic transcript for catalogue-only restore.")
 	catMust(t, runCompanionBoundaryBody(t, r, body, nil))
 	var asset string

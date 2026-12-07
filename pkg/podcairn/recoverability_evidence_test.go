@@ -168,7 +168,6 @@ func TestRestoreNeverCreatedAcquisition(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	id := seedAcquisition(t, r, media)
 	v, e := loadAcquisitionIntent(ctx, r.catalogue, id)
 	catMust(t, e)

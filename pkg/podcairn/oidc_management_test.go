@@ -503,7 +503,7 @@ func TestOIDCDeploymentConfigAndBackup(t *testing.T) {
 	before := f.requests.Load()
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
-	data, e := os.ReadFile(filepath.Join(backup, "config", archiveConfigName))
+	data, e := os.ReadFile(filepath.Join(backup, "config", settingsName))
 	catMust(t, e)
 	if strings.Contains(string(data), syntheticOIDCSecret) || strings.Contains(string(data), cfg.OIDCClientSecretFile) || strings.Contains(string(data), cfg.OIDCIssuer) {
 		t.Fatal("deployment-only OIDC settings leaked into archive")
@@ -553,7 +553,7 @@ func TestOIDCDeploymentConfigAndBackup(t *testing.T) {
 	expectEnvironmentBasic(t, saved, envPasswordReplacement, 200)
 	expectEnvironmentBasic(t, saved, "", 401)
 	catMust(t, r.Close())
-	settings, e := os.ReadFile(filepath.Join(cfg.ConfigDir, archiveConfigName))
+	settings, e := os.ReadFile(filepath.Join(cfg.ConfigDir, settingsName))
 	catMust(t, e)
 	if !bytes.Equal(settings, data) {
 		t.Fatal("temporary Basic recovery persisted settings")
@@ -576,7 +576,7 @@ func TestOIDCRSSIndependenceAndAutoLogin(t *testing.T) {
 	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	basic := basicGate.action(t, manage, "create", "", 200)
 	private := issueURLGrant(t, basicGate, testPodcastID, "")
-	basicGate.action(t, "/distribution", "enable", "", 303)
+	basicGate.action(t, "/settings/distribution", "enable", "", 303)
 	basicGate.action(t, manage, "enable", "", 303)
 	f := newOIDCFixture(t, false)
 	cfg := oidcConfig(t, f)

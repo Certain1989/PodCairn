@@ -82,7 +82,7 @@ func TestOriginalPublicationAndProtectedRetention(t *testing.T) {
 				t.Fatal(status)
 			}
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, path, "enable", "", 303)
 			cred := g.action(t, path, "create", "", 200)
@@ -115,7 +115,6 @@ func TestProtectedOriginalAndCompanionBackupDeletion(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.createMediaDirectory("Example"))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
@@ -262,7 +261,7 @@ func TestChapterLocalArtworkNative(t *testing.T) {
 				t.Fatal("audio or chapter metadata changed")
 			}
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, path, "enable", "", 303)
 			cred := g.action(t, path, "create", "", 200)

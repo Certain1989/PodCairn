@@ -29,7 +29,6 @@ func companionRepairFixtureBody(t *testing.T, original []byte) (Config, string, 
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	catMust(t, runCompanionBoundaryBody(t, r, original, nil))
 	var asset string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -51,7 +50,7 @@ func TestCompanionFileRepairNative(t *testing.T) {
 func testCompanionFileRepairNative(t *testing.T, body []byte) {
 	ctx := t.Context()
 	cfg, backup, asset, original := companionRepairFixtureBody(t, body)
-	t.Setenv("REPAIR_BACKUP_DIR", backup)
+	cfg.RepairBackupDir = backup
 	path := companionRepairPath(cfg, asset)
 	catMust(t, os.Remove(path))
 	req := localRequest{Archive: publicID(testPodcastID), Companion: asset, RepairMode: "missing-exact"}
@@ -78,7 +77,7 @@ func testCompanionFileRepairNative(t *testing.T, body []byte) {
 	req.Transaction = preview.Transaction
 	req.Token = preview.Token
 	req.Confirm = true
-	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	r, e := acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	list, e := listRepairCompanions(ctx, r.catalogue, testPodcastID, "")
 	catMust(t, e)
@@ -104,7 +103,7 @@ func testCompanionFileRepairNative(t *testing.T, body []byte) {
 		t.Fatal("wrong token accepted")
 	}
 	req.Token = preview.Token
-	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	r, e = acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.Exec(`UPDATE podcasts SET generation=generation+1 WHERE podcast_id=?`, testPodcastID)
@@ -129,7 +128,7 @@ func testCompanionFileRepairNative(t *testing.T, body []byte) {
 	if _, e = command("companion-repair-confirm"); e == nil {
 		t.Fatal("replay accepted")
 	}
-	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	r, e = acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	catalogueCount(t, r.catalogue, "companion_file_repairs", 0)
 	catalogueCount(t, r.catalogue, "companion_file_repair_history", 1)
@@ -144,7 +143,7 @@ func testCompanionFileRepairNative(t *testing.T, body []byte) {
 	catMust(t, backupArchive(ctx, cfg, repairedBackup, false))
 	target := emptyRestoreTargets(t, cfg)
 	catMust(t, restoreArchiveMode(ctx, target, repairedBackup, false, true))
-	rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+	rest, e := acquireConfiguredRoots(ctx, target, false, false, false)
 	catMust(t, e)
 	defer rest.Close()
 	repairBytes(t, companionRepairPath(target, asset), original)
@@ -155,7 +154,7 @@ func TestCompanionFileRepairKillHelper(t *testing.T) {
 		return
 	}
 	ctx := t.Context()
-	r, e := acquireArchiveRoots(ctx, os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
+	r, e := acquireConfiguredRoots(ctx, Config{ConfigDir: os.Getenv("PODCAIRN_TEST_CONFIG"), MediaDir: os.Getenv("PODCAIRN_TEST_MEDIA"), ManagementMode: "headless", RepairBackupDir: os.Getenv("REPAIR_BACKUP_DIR")}, false, false, false)
 	catMust(t, e)
 	defer r.Close()
 	var req localRequest
@@ -175,7 +174,7 @@ func TestCompanionFileRepairKillHelper(t *testing.T) {
 func TestCompanionFileRepairInterruption(t *testing.T) {
 	ctx := t.Context()
 	cfg, backup, asset, original := companionRepairFixture(t)
-	t.Setenv("REPAIR_BACKUP_DIR", backup)
+	cfg.RepairBackupDir = backup
 	damaged := []byte("Damaged synthetic transcript")
 	cases := []struct{ mode, step string }{
 		{"missing-exact", "companion-repair-intent"}, {"missing-exact", "companion-repair-created"}, {"missing-exact", "companion-repair-identified"}, {"missing-exact", "companion-repair-preview"}, {"missing-exact", "companion-repair-approved"}, {"missing-exact", "companion-repair-after-publication"}, {"missing-exact", "companion-repair-committed"}, {"damaged-exact", "companion-repair-before-publication"}, {"damaged-exact", "companion-repair-after-publication"}, {"damaged-exact", "companion-repair-committed"}, {"damaged-exact", "companion-repair-before-cleanup"}, {"damaged-exact", "companion-repair-after-cleanup"},
@@ -190,7 +189,7 @@ func TestCompanionFileRepairInterruption(t *testing.T) {
 			} else {
 				catMust(t, os.WriteFile(path, damaged, privateFileMode))
 			}
-			r, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+			r, e := acquireConfiguredRoots(ctx, target, false, false, false)
 			catMust(t, e)
 			req := localRequest{Companion: asset, RepairMode: tc.mode, Action: "companion-repair-preview"}
 			beforeApproval := tc.step == "companion-repair-intent" || tc.step == "companion-repair-created" || tc.step == "companion-repair-identified" || tc.step == "companion-repair-preview"
@@ -206,14 +205,14 @@ func TestCompanionFileRepairInterruption(t *testing.T) {
 			raw, e := json.Marshal(req)
 			catMust(t, e)
 			cmd := exec.Command(os.Args[0], "-test.run=^TestCompanionFileRepairKillHelper$")
-			cmd.Env = append(os.Environ(), "PODCAIRN_TEST_COMPANION_REPAIR=1", "PODCAIRN_TEST_CONFIG="+target.ConfigDir, "PODCAIRN_TEST_MEDIA="+target.MediaDir, "PODCAIRN_TEST_REPAIR_REQUEST="+string(raw), "PODCAIRN_TEST_STEP="+tc.step)
+			cmd.Env = append(os.Environ(), "PODCAIRN_TEST_COMPANION_REPAIR=1", "PODCAIRN_TEST_CONFIG="+target.ConfigDir, "REPAIR_BACKUP_DIR="+target.RepairBackupDir, "PODCAIRN_TEST_MEDIA="+target.MediaDir, "PODCAIRN_TEST_REPAIR_REQUEST="+string(raw), "PODCAIRN_TEST_STEP="+tc.step)
 			out, e := cmd.CombinedOutput()
 			var exit *exec.ExitError
 			if !errors.As(e, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
 				t.Fatalf("child was not killed: %v %s", e, out)
 			}
 			for i := range 2 {
-				r, e = acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+				r, e = acquireConfiguredRoots(ctx, target, false, false, false)
 				catMust(t, e)
 				var txn string
 				e = r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -278,11 +277,11 @@ func TestCompanionFileRepairInterruption(t *testing.T) {
 func TestCompanionFileRepairCopiedJournalHeld(t *testing.T) {
 	ctx := t.Context()
 	cfg, backup, asset, original := companionRepairFixture(t)
-	t.Setenv("REPAIR_BACKUP_DIR", backup)
+	cfg.RepairBackupDir = backup
 	path := companionRepairPath(cfg, asset)
 	damaged := []byte("Damaged synthetic transcript")
 	catMust(t, os.WriteFile(path, damaged, privateFileMode))
-	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	r, e := acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	req := localRequest{Action: "companion-repair-plan", Companion: asset, RepairMode: "damaged-exact"}
 	if d, e := protectedDirectory(ctx, r, testPodcastID, false); e == nil {
@@ -323,7 +322,7 @@ func TestCompanionFileRepairCopiedJournalHeld(t *testing.T) {
 	for _, logical := range []bool{false, true} {
 		target := emptyRestoreTargets(t, cfg)
 		catMust(t, restoreArchiveMode(ctx, target, inFlight, false, logical))
-		rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+		rest, e := acquireConfiguredRoots(ctx, target, false, false, false)
 		catMust(t, e)
 		catMust(t, recoverAcquisitions(ctx, rest))
 		intent, e := loadCompanionFileRepair(ctx, rest.catalogue, req.Transaction)
@@ -338,7 +337,7 @@ func TestCompanionFileRepairCopiedJournalHeld(t *testing.T) {
 		}
 		catMust(t, rest.Close())
 	}
-	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	r, e = acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	defer r.Close()
 	catMust(t, reconcileCompanionFileRepair(ctx, r, req.Transaction, syntheticCompanionExchange))

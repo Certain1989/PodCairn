@@ -59,7 +59,7 @@ func TestSimpleChaptersNative(t *testing.T) {
 		t.Fatal("inline declaration lost")
 	}
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -152,7 +152,7 @@ func TestBothPublisherChapterForms(t *testing.T) {
 		return q.QueryRowContext(ctx, "SELECT asset_id FROM companion_assets WHERE kind='chapters' AND mime!=? AND state='retained'", simpleChaptersMIME).Scan(&external)
 	}))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)

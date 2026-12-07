@@ -270,7 +270,7 @@ func TestMediaPermissionLifecycle(t *testing.T) {
 	catMust(t, e)
 	defer f.Close()
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	grantPath := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, grantPath, "enable", "", 303)
 	cred := g.action(t, grantPath, "create", "", 200)
@@ -389,7 +389,7 @@ func TestBoundMediaProfiles(t *testing.T) {
 				t.Fatal("wrong folder mode", st.Mode())
 			}
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			grantPath := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, grantPath, "enable", "", 303)
 			cred := g.action(t, grantPath, "create", "", 200)
@@ -419,7 +419,7 @@ func TestBoundMediaProfiles(t *testing.T) {
 			if profile == "private" {
 				conflict = currentArchivePermissions("shared").effectiveConfig(conflict)
 			}
-			if e = configureLockedArchive(ctx, r, conflict); e == nil {
+			if e = r.permissions.checkRequested(conflict); e == nil {
 				t.Fatal("configure changed bound profile")
 			}
 			id := r.id

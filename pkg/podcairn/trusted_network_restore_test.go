@@ -34,7 +34,6 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	const source = "https://publisher.example:8443/feed?token=synthetic-source-marker"
 	const feed = `<rss xmlns:i="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:p="https://podcastindex.org/namespace/1.0"><channel><title>Recording</title><image><url>https://assets.example:8443/rss.png</url><title>Recording</title></image><i:image href="https://assets.example:8443/show.png"/><item><guid>episode-one</guid><title>Episode one</title><pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate><enclosure url="https://media.example:8443/audio.mp3" type="audio/mpeg"/><i:image href="https://assets.example:8443/episode.png"/><p:chapters url="https://assets.example:8443/chapters.json" type="application/json+chapters"/><p:transcript url="https://assets.example:8443/captions.vtt" type="text/vtt"/></item></channel></rss>`
 	chapters := []byte(`{"version":"1.2.0","chapters":[{"startTime":0,"title":"Introduction","img":"https://assets.example:8443/chapter.png"}]}`)
@@ -375,7 +374,7 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 	gateway := func(t *testing.T, rr *archiveRoots) (*rssTestGateway, rssTestCredential) {
 		t.Helper()
 		g := newRSSNativeTLS(t, rr)
-		g.action(t, "/distribution", "enable", "", 303)
+		g.action(t, "/settings/distribution", "enable", "", 303)
 		g.action(t, manage, "enable", "", 303)
 		return g, g.action(t, manage, "create", "", 200)
 	}

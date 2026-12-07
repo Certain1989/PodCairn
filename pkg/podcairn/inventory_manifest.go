@@ -175,10 +175,10 @@ func readBackupManifest(ctx context.Context, d *os.File) (m backupManifest, dige
 			return r.field(&m.LogicalSHA256)
 		case "config_root":
 			return r.field(&m.ConfigRoot)
-		case "reference_hashes":
-			return r.field(&m.ReferenceHashes)
-		case "external_references":
-			return r.field(&m.ExternalReferences)
+		case "local_settings":
+			return r.field(&m.LocalSettings)
+		case "bootstrap":
+			return r.field(&m.Bootstrap)
 		case "trees":
 			return r.object(func(name string) error {
 				if name != "config" && name != "media" {
@@ -194,7 +194,7 @@ func readBackupManifest(ctx context.Context, d *os.File) (m backupManifest, dige
 			return errCatalogue
 		}
 	})
-	if e != nil || m.Version != backupBundleVersion || m.Kind != "v3" || !validRootBinding(m.ArchiveID) || !filepath.IsAbs(m.ConfigRoot) || filepath.Clean(m.ConfigRoot) != m.ConfigRoot || len(m.Trees) != 2 {
+	if e != nil || m.Version != backupBundleVersion || m.Kind != "v4" || !validRootBinding(m.ArchiveID) || !filepath.IsAbs(m.ConfigRoot) || filepath.Clean(m.ConfigRoot) != m.ConfigRoot || len(m.Trees) != 2 {
 		return m, "", errCatalogue
 	}
 	if _, e = r.token(); e != io.EOF {

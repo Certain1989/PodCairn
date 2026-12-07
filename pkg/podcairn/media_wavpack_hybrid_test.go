@@ -58,7 +58,7 @@ func TestHybridWavPackNative(t *testing.T) {
 		t.Fatal("audio changed")
 	}
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)

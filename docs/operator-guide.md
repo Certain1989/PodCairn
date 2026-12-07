@@ -3,7 +3,7 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Development documentation.** This guide describes the unreleased canonical
-schema-27 baseline, not the published v1.0.0 release. For v1.0.0 use the
+schema-28 baseline, not the published v1.0.0 release. For v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 The current development version is experimental; earlier archive formats are
 not admitted. Do not initialize over existing data or attempt an implicit
@@ -60,7 +60,7 @@ view, including its query filters. A draft section is kept intact with an
 explicit stale-view notice; reload after saving or discarding it. Without
 JavaScript, use ordinary form submissions and the returned job details.
 Recorded problem counts are not a live filesystem scan or a certificate of
-unobserved files. The Storage page links to authenticated operational status
+unobserved files. The Archive page links to authenticated operational status
 and the catalogue-backup policy.
 
 ## Optional public directory lookup
@@ -272,7 +272,7 @@ job details remain bound to their management session.
 
 ![Archive storage totals and capacity (synthetic browser capture)](screenshots/archive-storage.png)
 
-**Storage** separates logical catalogue ownership (including protected audio,
+**Archive** separates logical catalogue ownership (including protected audio,
 retained companion versions and archive artwork) from physical allocations.
 Shared companion records are counted once, not once per declaration. Missing
 or damaged retained objects still contribute their recorded sizes. Sort the
@@ -468,7 +468,7 @@ policy, archive paths or consumer RSS/OPML. Do not put credentials in labels.
 
 ![Administrator notification settings (synthetic browser capture)](screenshots/notifications.png)
 
-Open **Notifications** in management tools. Delivery is disabled by default;
+Open **Settings → Notifications**. Delivery is disabled by default;
 select one receiver and save the exact HTTPS endpoint with explicit approval.
 Gotify accepts a full `/message` endpoint and an application token in
 `X-Gotify-Key`; ntfy accepts a complete topic URL with optional bearer token;

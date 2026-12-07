@@ -106,10 +106,12 @@ func startupError(phase string, cause error) error {
 		category = "nonempty or ambiguous archive state"
 	case errors.Is(cause, errWriterBusy):
 		category = "archive writer lock unavailable"
-	case errors.Is(cause, errMetadataUncertain), errors.Is(cause, errCatalogueUncertain):
+	case errors.Is(cause, errCatalogueUncertain), errors.Is(cause, errSettingsUncertain):
 		category = "durable state uncertain; recovery required"
 	case errors.Is(cause, errArchiveNotFound), errors.Is(cause, errCatalogue), errors.Is(cause, errLegacyState):
 		category = "archive or catalogue unavailable or invalid"
+	case errors.Is(cause, errLocalSettings):
+		category = "local operating preferences unavailable or invalid; preserve the store and use stopped recovery"
 	case errors.Is(cause, errManagementConfig):
 		category = "management configuration or listener invalid"
 	}
@@ -126,11 +128,6 @@ func StartupDiagnostic(err error) string {
 }
 
 func run(cfg Config, initIfEmpty bool) error {
-	budgets, err := cfg.budgets.checked()
-	if err != nil {
-		return startupError("resource budgets", err)
-	}
-	cfg.budgets = budgets
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	root, cfg, err := openStartupArchive(ctx, cfg, true, initIfEmpty)
@@ -138,6 +135,7 @@ func run(cfg Config, initIfEmpty bool) error {
 		return startupError("open bound archive and settings", err)
 	}
 	defer root.Close()
+	budgets := cfg.budgets
 	InitLogger(cfg.LogFormat)
 	gate, err := managementGate(cfg)
 	if err != nil {
@@ -264,6 +262,12 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("GET /explorer", app.expensivePage(app.handleArchiveExplorer))
 	mux.HandleFunc("GET /problems", app.expensivePage(app.handleProblemOverview))
 	mux.HandleFunc("GET /storage", app.expensivePage(app.handleStorageOverview))
+	for _, path := range []string{"/settings", "/settings/resources", "/settings/storage"} {
+		mux.HandleFunc("GET "+path, app.handleLocalSettings)
+		mux.HandleFunc("POST "+path, app.handleLocalSettings)
+	}
+	mux.HandleFunc("GET /settings/backups", app.handleSnapshotPolicy)
+	mux.HandleFunc("POST /settings/backups", app.handleSnapshotPolicy)
 	mux.HandleFunc("GET /settings/notifications", app.handleNotifications)
 	mux.HandleFunc("POST /settings/notifications", app.handleNotifications)
 	mux.HandleFunc("GET /settings/network", app.handleTrustedNetwork)
@@ -272,8 +276,8 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("POST /backup", app.handleSnapshotPolicy)
 	mux.HandleFunc("GET /activity", app.expensivePage(app.handleActivity))
 	mux.HandleFunc("GET /activity/live", app.handleActivityLive)
-	mux.HandleFunc("GET /distribution", app.rssManagement)
-	mux.HandleFunc("POST /distribution", app.rssManagement)
+	mux.HandleFunc("GET /settings/distribution", app.rssManagement)
+	mux.HandleFunc("POST /settings/distribution", app.rssManagement)
 	mux.HandleFunc("GET /podcasts/{slug}/distribution", app.rssManagement)
 	mux.HandleFunc("POST /podcasts/{slug}/distribution", app.rssManagement)
 	mux.HandleFunc("POST /distribution/opml", app.expensiveExport(app.archiveOPML))

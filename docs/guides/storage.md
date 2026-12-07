@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 27).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 28).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Data layout](#data-layout) · [Media qualification](#media-qualification)
 
@@ -10,7 +10,7 @@
 
 ```
 /config/                      # private, never shared
-  config.json
+  settings.sqlite
   podcairn.sqlite
   writer.lock
 /media/

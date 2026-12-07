@@ -86,7 +86,6 @@ func TestWavPackCorrectionNative(t *testing.T) {
 	verifyIndependentWavPackPair(t, input, "24000", "24000 02ff6d22a97d0e2653d4067e0e800acb6dec1d12c422b67cf23f1c596c8d9dd3\n24000 118eb4da90b0dd9493cba9dedc9441842fda306fbc42e3e4169602be7d7373b1\n")
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
@@ -147,8 +146,8 @@ func TestWavPackCorrectionNative(t *testing.T) {
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
-	t.Setenv("REPAIR_BACKUP_DIR", backup)
-	r, e = acquireArchiveRoots(ctx, config, media, false)
+	cfg.RepairBackupDir = backup
+	r, e = acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	unmatched(0)
 	catMust(t, os.WriteFile(testCompanionPath(t, r, asset), []byte("synthetic damage"), privateFileMode))
@@ -187,7 +186,7 @@ func TestWavPackCorrectionNative(t *testing.T) {
 	for _, logical := range []bool{false, true} {
 		target := emptyRestoreTargets(t, cfg)
 		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
-		r, e = acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+		r, e = acquireConfiguredRoots(ctx, target, false, false, false)
 		catMust(t, e)
 		unmatched(0)
 		catMust(t, r.catalogue.fullIntegrity(ctx))
@@ -361,7 +360,6 @@ func TestLargeWavPackCorrectionNative(t *testing.T) {
 	verifyIndependentWavPackPair(t, name, "19992000", "19992000 01a9e166319f3158797f174819ba55eb50cae3cbb4df1c8e91c9cfc8abbacedb\n19992000 3f72b0e60a4e4309224b82a12f8a33fea058367eda2302f991315a532ea3f23b\n")
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
@@ -427,9 +425,9 @@ func TestLargeWavPackCorrectionNative(t *testing.T) {
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
-	t.Setenv("REPAIR_BACKUP_DIR", backup)
+	cfg.RepairBackupDir = backup
 	catMust(t, os.Remove(path))
-	r, e = acquireArchiveRoots(ctx, config, media, false)
+	r, e = acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	req := localRequest{Archive: publicID(testPodcastID), Companion: asset, RepairMode: "missing-exact", Action: "companion-repair-preview"}
 	p, e := runLocalCompanionRepair(ctx, r, testPodcastID, req)
@@ -447,7 +445,7 @@ func TestLargeWavPackCorrectionNative(t *testing.T) {
 	catMust(t, r.Close())
 	target := emptyRestoreTargets(t, cfg)
 	catMust(t, restoreArchiveMode(ctx, target, backup, false, true))
-	r, e = acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+	r, e = acquireConfiguredRoots(ctx, target, false, false, false)
 	catMust(t, e)
 	defer r.Close()
 	repairBytes(t, companionRepairPath(target, asset), correction)

@@ -101,7 +101,7 @@ func TestEncodedCompanionTranscriptsNative(t *testing.T) {
 		t.Fatal(ids)
 	}
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -165,7 +165,7 @@ func TestLargeEncodedCompanionTranscript(t *testing.T) {
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -351,7 +351,7 @@ func TestLargeJSONTranscriptNative(t *testing.T) {
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -425,7 +425,6 @@ func TestHTTPOnlyCompanionEncoding(t *testing.T) {
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	text := "Synthetic transcript. Grüße, déjà vu.\n"
 	original := encodedTranscriptFixture(t, text, "ISO-8859-1")
 	contentType := "text/plain; charset=ISO-8859-1; synthetic=ignored"
@@ -522,7 +521,7 @@ func TestHTTPOnlyCompanionEncoding(t *testing.T) {
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -585,7 +584,6 @@ func TestHTTPOnlyCompanionFileJournalRecovery(t *testing.T) {
 			config, e := os.Readlink(anchorDir(r.config))
 			catMust(t, e)
 			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-			catMust(t, writeArchiveConfig(r, cfg, true))
 			unit := encodedTranscriptFixture(t, "Synthetic transcript. Grüße, déjà vu.\n", "ISO-8859-1")
 			original := bytes.Repeat(unit, int(maxCompanionBytes)/len(unit)+1)
 			var a companionAsset

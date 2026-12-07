@@ -238,10 +238,10 @@ func TestSnapshotManagementForms(t *testing.T) {
 		t.Fatal("backup document unavailable", w.Code)
 	}
 	settings := url.Values{"action": {"settings"}, "enabled": {"yes"}, "day": {"1", "4"}, "clock": {"03:30"}, "zone": {"Europe/Berlin"}, "keep": {"4"}, "policy-token": {defaultSnapshotPolicy().token()}}
-	if w = request(h, postRequest("/backup", testSession{s.cookie, "wrong"}, settings)); w.Code != 403 {
+	if w = request(h, postRequest("/settings/backups", testSession{s.cookie, "wrong"}, settings)); w.Code != 403 {
 		t.Fatal("CSRF accepted", w.Code)
 	}
-	if w = request(h, postRequest("/backup", s, settings)); w.Code != 303 || w.Header().Get("Location") != "/backup" {
+	if w = request(h, postRequest("/settings/backups", s, settings)); w.Code != 303 || w.Header().Get("Location") != "/settings/backups" {
 		t.Fatal("policy not saved", w.Code, w.Body.String())
 	}
 	v, e := loadSnapshotSchedule(ctx, app.Roots.catalogue)
@@ -253,7 +253,7 @@ func TestSnapshotManagementForms(t *testing.T) {
 		t.Fatal("unconfirmed backup admitted", w.Code)
 	}
 	settings.Set("zone", "../UTC")
-	if w = request(h, postRequest("/backup", s, settings)); w.Code != 400 {
+	if w = request(h, postRequest("/settings/backups", s, settings)); w.Code != 400 {
 		t.Fatal("unsafe timezone accepted", w.Code)
 	}
 	if w = request(h, postRequest("/backup", s, url.Values{"action": {"now"}, "confirm": {"yes"}, "path": {"/foreign"}})); w.Code != 400 {
@@ -296,7 +296,7 @@ func TestSnapshotStalePolicyPreservesCopies(t *testing.T) {
 	session := sessionFor(t, g)
 	form := func(p snapshotPolicy) url.Values {
 		token := currentSnapshotPolicyToken(t, app.Roots.catalogue)
-		w := request(h, protectedRequest("GET", "/backup", nil))
+		w := request(h, protectedRequest("GET", "/settings/backups", nil))
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `name="policy-token" value="`+token+`"`) {
 			t.Fatal("expected policy missing", w.Code)
 		}
@@ -308,7 +308,11 @@ func TestSnapshotStalePolicyPreservesCopies(t *testing.T) {
 	}
 	post := func(v url.Values, want int) {
 		t.Helper()
-		w := request(h, postRequest("/backup", session, v))
+		path := "/backup"
+		if v.Get("action") == "settings" {
+			path = "/settings/backups"
+		}
+		w := request(h, postRequest(path, session, v))
 		if w.Code != want {
 			t.Fatalf("status %d want %d: %s", w.Code, want, w.Body.String())
 		}

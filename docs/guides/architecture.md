@@ -44,7 +44,7 @@ The separate config and media roots are bound to an archive identity and held un
 
 **Consequences.** Storage must satisfy the documented filesystem, permission and capacity requirements. Initialization is explicit and restricted to qualified empty roots. Missing roots, foreign occupants or uncertain ownership must not trigger automatic recreation, adoption or recursive permission repair. Bounded queries and transactions, indexed scopes and stable allocated paths matter more than convenient whole-catalogue scans. Do not hold a catalogue transaction open across a network request or long media operation. Both roots need backups.
 
-See [storage](storage.md), [root binding](../../pkg/podcairn/archive_roots.go), [permissions](../../pkg/podcairn/permissions.go) and [schema](../../pkg/podcairn/catalogue_v27.sql).
+See [storage](storage.md), [root binding](../../pkg/podcairn/archive_roots.go), [permissions](../../pkg/podcairn/permissions.go) and [schema](../../pkg/podcairn/catalogue_v28.sql).
 
 ## 3. Acquire original material and qualify before exposure
 
@@ -123,7 +123,7 @@ The thin [main entry point](../../main.go) invokes the Go application package. T
 | Responsibility | Entry points |
 | --- | --- |
 | Runtime and native work | [runtime](../../pkg/podcairn/runtime.go), [scheduler](../../pkg/podcairn/scheduler.go), [budget](../../pkg/podcairn/budget.go) |
-| Roots, configuration and catalogue | [archive config](../../pkg/podcairn/archive_config.go), [catalogue](../../pkg/podcairn/catalogue.go), [schema](../../pkg/podcairn/catalogue_v27.sql), [upgrades](../../pkg/podcairn/catalogue_upgrade.go) |
+| Roots, configuration and catalogue | [archive config](../../pkg/podcairn/archive_config.go), [catalogue](../../pkg/podcairn/catalogue.go), [schema](../../pkg/podcairn/catalogue_v28.sql), [upgrades](../../pkg/podcairn/catalogue_upgrade.go) |
 | Publisher evidence and acquisition | [feed catalogue](../../pkg/podcairn/feed_catalogue.go), [acquisition](../../pkg/podcairn/acquisition.go), [publisher reconciliation](../../pkg/podcairn/publisher_reconciliation.go) |
 | Network and media boundaries | [trusted network](../../pkg/podcairn/trusted_network.go), [media qualification](../../pkg/podcairn/media_qualification.go), [decoder](../../pkg/podcairn/decoder_cli.go) |
 | Delivery and management | [server](../../pkg/podcairn/server.go), [RSS assembly](../../pkg/podcairn/rss_assembly.go), [local delivery](../../pkg/podcairn/local.go), [templates](../../pkg/podcairn/templates/) |
@@ -136,3 +136,15 @@ The thin [main entry point](../../main.go) invokes the Go application package. T
 - Check bounds, authorization, privacy, negative cases and concurrent operations. Use synthetic reproductions; never publish real subscriptions, credentials or archive data.
 - Discuss changes to required infrastructure, archive or disclosure guarantees, identity, security, migration or dependency/licence boundaries before implementing a new design.
 - Add focused regression evidence and follow [development](../../DEVELOPMENT.md) and [maintenance](../maintenance.md) guidance. Explain the trade-off rather than treating the existing design as immutable.
+
+### Deployment-local preferences and portable evidence
+
+Authentication, mounts and deployment identity are external bootstrap inputs. A
+separate checked SQLite singleton stores only typed deployment-local preferences;
+its bound identity, revision and schema are verified before catalogue recovery.
+The active vector is immutable for a running writer, with explicit pending values
+and environment locks. Archive policy and evidence remain exclusively in the
+catalogue. Full backups preserve the source local store as independently versioned
+evidence, while ordinary restore creates destination defaults and catalogue-only
+restore retains the current local store. This separation prevents stale catalogue
+recovery from changing machine capacity or authentication.

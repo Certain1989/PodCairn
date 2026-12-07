@@ -54,7 +54,7 @@ func TestEnvironmentPasswordStartupAndRotation(t *testing.T) {
 	id := r.id
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.Close())
-	path := filepath.Join(cfg.ConfigDir, archiveConfigName)
+	path := filepath.Join(cfg.ConfigDir, settingsName)
 	before, err := os.ReadFile(path)
 	catMust(t, err)
 	encoded, err := json.Marshal(cfg)
@@ -82,7 +82,7 @@ func TestEnvironmentPasswordStartupAndRotation(t *testing.T) {
 	cfg.AuthUser = "different-user"
 	r, saved, err = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, err)
-	if r.id != id || saved.AuthUser != "test" {
+	if r.id != id || saved.AuthUser != "different-user" {
 		t.Fatal("archive binding or settings changed")
 	}
 	catalogueCount(t, r.catalogue, "episodes", 1)
@@ -130,17 +130,7 @@ func TestEnvironmentPasswordCredentialSources(t *testing.T) {
 	catMust(t, err)
 	catMust(t, r.Close())
 	expectEnvironmentBasic(t, saved, envPasswordFixture, 200)
-	// A supplied environment password must not silently replace the saved
-	// file credential or downgrade a previously configured archive.
-	if r, _, err := openStartupArchive(ctx, cfg, false, false); err == nil {
-		_ = r.Close()
-		t.Fatal("saved file credential silently replaced")
-	}
-	// Explicit stopped configuration change to environment mode works.
-	r, err = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
-	catMust(t, err)
-	catMust(t, writeArchiveConfig(r, cfg, false))
-	catMust(t, r.Close())
+	// Explicitly selected environment credentials replace the external source, never the store.
 	r, saved, err = openStartupArchive(ctx, cfg, false, false)
 	catMust(t, err)
 	catMust(t, r.Close())
@@ -156,7 +146,7 @@ func TestEnvironmentPasswordBackupRestore(t *testing.T) {
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
-	data, err := os.ReadFile(filepath.Join(backup, "config", archiveConfigName))
+	data, err := os.ReadFile(filepath.Join(backup, "config", settingsName))
 	catMust(t, err)
 	if bytes.Contains(data, []byte(envPasswordFixture)) || bytes.Contains(data, []byte(hex.EncodeToString(cfg.authPasswordHash.digest[:]))) {
 		t.Fatal("credential leaked to backup")

@@ -38,7 +38,7 @@ type treeInventory struct {
 	Mount   uint64         `json:"mount"`
 	Root    inventoryEntry `json:"root"`
 	index   *sql.DB
-	exclude string
+	exclude [2]string
 }
 
 func inventoryStat(path, kind string, s unix.Stat_t) inventoryEntry {

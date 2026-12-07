@@ -33,7 +33,6 @@ func remapFixture(t *testing.T, r *archiveRoots, cfg Config) readerFixture {
 func remapFixtureMedia(t *testing.T, r *archiveRoots, cfg Config, raw, protected []byte) readerFixture {
 	t.Helper()
 	ctx := t.Context()
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	art, projected := syntheticArtwork(t)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
@@ -168,7 +167,6 @@ func TestRestoreRemapPreparedAlias(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	id := seedAcquisition(t, r, media)
 	data := syntheticPrepared(t, r, id)
 	stop := errors.New("synthetic interruption")

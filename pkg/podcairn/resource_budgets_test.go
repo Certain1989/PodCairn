@@ -3,7 +3,6 @@ package podcairn
 import (
 	"bytes"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -23,7 +22,8 @@ import (
 
 func TestResourceBudgetConfiguration(t *testing.T) {
 	parse := func(env map[string]string) (resourceBudgets, error) {
-		return loadResourceBudgets(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+		_, p, e := resolveLocalPreferences(nil, preferenceValues(env))
+		return p.budgets, e
 	}
 	defaults := defaultResourceBudgets()
 	got, err := parse(nil)
@@ -67,22 +67,13 @@ func TestResourceBudgetConfiguration(t *testing.T) {
 			if cap(d.requests) != b.RSSRequests || cap(d.streams) != b.RSSStreams || cap(d.longFeeds) != b.RSSLongAssemblies || d.proofWorkerLimit != b.RSSProofWorkers {
 				t.Fatal("RSS budget not applied")
 			}
-			// Portable configuration keeps its version and contains no source-machine capacities.
-			id := "00000000000000000000000000000001"
-			saved := settingsFile(cfg, id)
-			cfg.budgets = defaults
-			restored, e := checkedSettings(saved, cfg, id)
+			// An environment overlay is effective but is not a saved fallback.
+			fallback, effective, e := resolveLocalPreferences(nil, preferenceValues(tc.env))
 			catMust(t, e)
-			if restored.budgets != defaults || saved.Version != archiveConfigVersion {
-				t.Fatal("saved settings replaced destination capacity")
+			if fallback.budgets != defaults || effective.budgets != b {
+				t.Fatal("capacity override persisted")
 			}
-			before, e := json.Marshal(saved)
-			catMust(t, e)
-			after, e := json.Marshal(settingsFile(restored, id))
-			catMust(t, e)
-			if string(before) != string(after) {
-				t.Fatal("machine budget altered portable config")
-			}
+
 		})
 	}
 	for _, field := range defaults.fields() {
@@ -106,9 +97,9 @@ func TestResourceBudgetInvalidStartup(t *testing.T) {
 	for _, mode := range []string{"headless", "basic"} {
 		t.Run(mode, func(t *testing.T) {
 			cfg := Config{ConfigDir: t.TempDir(), MediaDir: t.TempDir(), ManagementMode: mode, budgets: defaultResourceBudgets()}
-			cfg.budgets.RSSStreams = -1
-			e := RunWithInitialization(cfg)
-			if e == nil || !strings.Contains(StartupDiagnostic(e), "resource budgets") {
+			cfg.preferenceOverrides = preferenceValues{"RSS_MAX_STREAMS": "-1"}
+			_, _, e := openStartupArchive(t.Context(), cfg, false, true)
+			if e == nil {
 				t.Fatal("invalid capacity not refused before startup", e)
 			}
 			for _, path := range []string{cfg.ConfigDir, cfg.MediaDir} {
@@ -300,7 +291,7 @@ func TestResourceBudgetEmptyArchive(t *testing.T) {
 		t.Fatal("blank artwork created file", e)
 	}
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(id) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)

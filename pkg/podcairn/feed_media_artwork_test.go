@@ -49,7 +49,6 @@ func TestMediaRSSArtworkRolesRestore(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	audio := readSemanticFixture(t, "media/plain.mp3")
 	const source = "https://publisher.example/series/feed.xml"
 	const shared = "https://assets.example/episode.png"
@@ -161,7 +160,7 @@ func TestMediaRSSArtworkRolesRestore(t *testing.T) {
 	g := newRSSNativeTLS(t, r)
 	manage := "/podcasts/" + publicID(id) + "/distribution"
 	enable := func(g *rssTestGateway) rssTestCredential {
-		g.action(t, "/distribution", "enable", "", 303)
+		g.action(t, "/settings/distribution", "enable", "", 303)
 		g.action(t, manage, "enable", "", 303)
 		return g.action(t, manage, "create", "", 200)
 	}

@@ -1,7 +1,7 @@
-{{define "title"}}Storage — PodCairn{{end}}
+{{define "title"}}Archive — PodCairn{{end}}
 {{define "content"}}
-<h1>Archive storage</h1>
-<p class="page-links"><a href="/backup">Catalogue backup policy and status</a> · <a href="/status.json">Authenticated operational status (JSON)</a></p>
+<h1>Archive</h1>
+<p class="page-links"><a href="/settings/storage">Storage reserve settings</a> · <a href="/backup">Catalogue backup status</a> · <a href="/status.json">Authenticated operational status (JSON)</a></p>
 <p>Recorded catalogue ownership as of {{formatObservationTime .Observed}} UTC. Sizes are logical retained bytes, including protected originals and historical companions; missing or damaged files remain recorded until resolved. This is not a filesystem verification.</p>
 <section class="card management-panel"><h2>Recorded archive totals</h2><dl>
 <dt>Archives / recorded episodes / archived audio</dt><dd>{{.Archives}} / {{.Total.Episodes}} / {{.Total.Archived}}</dd>
@@ -14,6 +14,6 @@
 <p>Actual temporary, recovery, foreign and total allocated archive bytes are not measured here. The filesystem available figure already reflects allocations on that device. No directory scan or cleanup is performed.</p></section>
 <section class="card management-panel"><h2>Per-archive recorded storage</h2><form method="GET" action="/storage" class="filter-bar"><label for="storage-sort">Largest by</label><select name="sort" id="storage-sort"><option value="total" {{if eq .Sort "total"}}selected{{end}}>Total retained bytes</option><option value="audio" {{if eq .Sort "audio"}}selected{{end}}>Audio bytes</option><option value="companions" {{if eq .Sort "companions"}}selected{{end}}>Companions and artwork</option><option value="episodes" {{if eq .Sort "episodes"}}selected{{end}}>Archived episodes</option></select><button type="submit">Sort</button></form>
 <div class="table episode-table" role="region" tabindex="0" aria-label="Storage by archive"><table><thead><tr><th>Archive</th><th>Archived / known</th><th>Audio</th><th>Catalogue companions</th><th>File companions</th><th>Sidecar artwork</th><th>Logical total</th></tr></thead><tbody>{{range .Rows}}<tr><th scope="row"><a href="/podcasts/{{.Meta.Slug}}">{{.Meta.Title}}</a>{{if .Meta.Retired}} (retired){{else if .Meta.Paused}} (paused){{end}}</th><td>{{.Archived}} / {{.Episodes}}</td><td>{{formatSize .Audio}}</td><td>{{formatSize .Blob}}</td><td>{{formatSize .Files}}</td><td>{{formatSize .Artwork}}</td><td><strong>{{formatSize .Logical}}</strong></td></tr>{{else}}<tr><td colspan="7">No archives on this page.</td></tr>{{end}}</tbody></table></div>
-<div class="archive-actions" role="navigation" aria-label="Storage pages"><a href="{{.First}}">First page</a>{{if .Next}}<a href="{{.Next}}">Next archives →</a>{{end}}</div></section>
+<div class="archive-actions" role="navigation" aria-label="Archive pages"><a href="{{.First}}">First page</a>{{if .Next}}<a href="{{.Next}}">Next archives →</a>{{end}}</div></section>
 {{end}}
 {{define "storage-root"}}<tr><th scope="row">{{.Root}}</th>{{if .Shared}}<td colspan="6">Same device and observation as Configuration; not additional capacity.</td>{{else if .Known}}<td>{{formatSize .Capacity}}</td><td>{{formatSize .Available}}</td><td>{{formatSize .Reserved}}</td><td>{{formatSize .Floor}}</td><td>{{formatSize .Headroom}}</td><td>{{formatObservationTime .Observed}}</td>{{else}}<td colspan="6">Unavailable; retry.</td>{{end}}</tr>{{end}}

@@ -215,7 +215,6 @@ func TestTrustedNetworkRestoreReview(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	p, e := loadTrustedNetworkPolicy(ctx, r.catalogue)
 	catMust(t, e)
 	catMust(t, changeTrustedNetworkRule(ctx, r.catalogue, p.revision(), "add", trustedNetworkRule{CIDR: "10.0.0.1", Host: "media.example", Enabled: true}))

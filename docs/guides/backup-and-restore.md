@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 27).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 28).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Optional scheduled catalogue snapshots](#optional-scheduled-catalogue-snapshots) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery)
 
@@ -17,7 +17,7 @@
 | Restore to empty roots | `podcairn restore /backup` |
 | Rebuild from a verified logical export | `podcairn restore-logical /backup` |
 | New service identity or permission profile | Explicit `--remap` on restore |
-| Scheduled catalogue-only copy | Storage → Catalogue backup policy and status |
+| Scheduled catalogue-only copy | Settings → Backups (policy); Archive → Catalogue backup status |
 
 ### Complete backup
 
@@ -33,11 +33,19 @@ With the writer stopped, use `podcairn backup /backup` into an empty private
 external directory. It contains both trees, a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
-lossless, BLOBs base64). The first supported bundle manifest is version 3,
-kind `v3`, and the first supported source schema is v24. These three identities
-are independent. The separately versioned saved deployment configuration is
-version 2; the former ineffective `DOWNLOAD_WORKERS` environment variable
-is refused. Acquisition scheduling is native.
+lossless, BLOBs base64). The first supported bundle manifest is version 4,
+kind `v4`, and the first supported source schema is v28. These three identities
+are independent. The separately versioned SQLite local settings store is format 1. Its closed,
+verified bytes and binding are source evidence in the bundle. Bootstrap mode,
+required external input names and verified file-reference evidence are recorded
+without storing environment credential values; external secrets must be retained
+separately. Optional directory credentials must remain outside both archive
+roots. Missing or invalid external references do not prevent backup; missing
+in-root references are recorded only as configured input names. An existing or
+unsafe in-root credential path prevents backup rather than copying possible
+credential material. Correct the deployment configuration without discarding
+archive files. The former ineffective `DOWNLOAD_WORKERS` variable is refused.
+Acquisition scheduling is native.
 Earlier provisional bundles and unknown/newer versions are
 not supported. Restore reconstructs the verified source schema using embedded
 DDL before any supported forward transition; no backup-supplied SQL runs.
@@ -60,9 +68,14 @@ alias topology, then checks the restored catalogue and settings before clearing 
 backup and rebuilds the initial schema from its bounded JSONL export on empty
 clone mounts instead of copying the database file. It is not a salvage command
 for a damaged or incomplete bundle. In-flight intent identities remain held
-on either restore path; no automatic intent rebinding. References inside config are
-mapped to the verified copied private files; external files must be securely
-provisioned separately with the exact backed-up content. Both operations
+on either restore path; no automatic intent rebinding. Choose the destination bootstrap independently and supply its required external
+credentials and certificates; references within config must designate verified
+copied files. Source machine preferences are not automatically applied. A fresh
+bound local store is initialized at destination defaults; explicit environment
+preferences remain transient. `--reuse-local-settings` preserves the verified
+source preference record when intentionally restoring to the same deployment
+identity; it cannot be combined with `--remap`. Both modes retain the protected
+source evidence in the backup. Both operations
 reserve disk space on the destination devices before writing, including
 space for the final catalogue transaction and its journal. An unexpected failed
 operation preserves partial state, not an overwrite retry. An uncertain
@@ -88,7 +101,8 @@ root and its `config` and `media` directories must remain 0700. Do not edit the
 manifest or database, follow symlinks, or use a copy containing mixed original
 owners, ACLs or out-of-tree aliases. The trusted administrator may assign the
 new UID/GID to this disposable transport copy, not to the existing archive.
-External secrets still need separately provisioned exact content.
+External secrets still need independent secure provisioning for the chosen
+destination bootstrap.
 
 The manifest and catalogue must agree on original ownership and profile; the
 transport copy must match their inventory after only the numeric owner mapping.
@@ -118,7 +132,7 @@ For example, add to the writer's existing run arguments:
 --mount type=bind,src=/path/to/private-backup,dst=/backup
 ```
 
-In management, open **Storage → Catalogue backup policy and status**. Select
+In management, open **Settings → Backups (policy); Archive → Catalogue backup status**. Select
 days, a local clock time, an explicit IANA timezone and the number of copies to
 retain. The offered default is daily at 03:00 UTC, seven copies, initially
 disabled. Zero disables the schedule and never deletes copies. Manual **Backup
@@ -158,7 +172,9 @@ ownership from those files; do not initialize over them.
 Stop the writer, keep consumers disconnected, preserve all original evidence,
 and work only on separately retained copies of the config and media roots with
 their matching archive identity, stable lock files, original permission profile
-and non-root numeric owner. Preserve deployment settings and external secrets.
+and non-root numeric owner. Preserve the independently retained, bound `settings.sqlite` and external
+bootstrap and secrets. Catalogue-only recovery never restores stale local settings.
+A missing, corrupt or journal-bearing local store is refused.
 Use an independently retained completed snapshot directory (its original
 `snapshot-…` name and both files intact), available privately to the same
 service identity. The destination config must not contain a catalogue, SQLite

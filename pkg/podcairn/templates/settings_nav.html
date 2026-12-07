@@ -1,0 +1,11 @@
+{{define "settings-nav"}}
+<nav class="settings-nav page-links" aria-label="Settings sections">
+  <a href="/settings"{{if eq . "general"}} aria-current="page"{{end}}>General</a>
+  <a href="/settings/resources"{{if eq . "resources"}} aria-current="page"{{end}}>Resources</a>
+  <a href="/settings/storage"{{if eq . "storage"}} aria-current="page"{{end}}>Storage</a>
+  <a href="/settings/backups"{{if eq . "backups"}} aria-current="page"{{end}}>Backups</a>
+  <a href="/settings/notifications"{{if eq . "notifications"}} aria-current="page"{{end}}>Notifications</a>
+  <a href="/settings/network"{{if eq . "network"}} aria-current="page"{{end}}>Network</a>
+  <a href="/settings/distribution"{{if eq . "distribution"}} aria-current="page"{{end}}>Distribution</a>
+</nav>
+{{end}}

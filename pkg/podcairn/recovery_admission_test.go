@@ -145,7 +145,6 @@ func TestRestoreAdmissionIncludesFinalJournal(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	// Valid schema with retained free pages makes the native DB appreciably
 	// larger than its logical export, without allocating real archive media.

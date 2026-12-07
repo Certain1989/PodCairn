@@ -108,7 +108,7 @@ func checkConstrainedRetention(t *testing.T, original string, raw []byte, name, 
 	repairBytes(t, private, raw)
 	repairAbsent(t, public)
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	manage := "/podcasts/" + publicID(testPodcastID)
 	g.action(t, manage+"/distribution", "enable", "", 303)
 	cred := g.action(t, manage+"/distribution", "create", "", 200)

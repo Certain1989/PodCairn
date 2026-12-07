@@ -3,11 +3,10 @@ package podcairn
 import (
 	"errors"
 	"fmt"
-	"strconv"
 )
 
 // Resource budgets describe deployment capacity, not archive eligibility.
-// They are read once before admission and are not saved in portable settings.
+// They are resolved once from local preferences before runtime admission.
 type resourceBudgets struct {
 	OPMLBytes, OPMLFeeds                                        int
 	FeedBytes, FeedItems, FeedWorkers                           int
@@ -142,22 +141,6 @@ func (b *resourceBudgets) fields() []resourceBudgetField {
 		{"HTTP_MAX_CONNECTIONS", &b.HTTPConnections, 4, 512},
 		{"MANAGEMENT_HASH_WORKERS", &b.ManagementHashWorkers, 1, 4},
 	}
-}
-
-func loadResourceBudgets(lookup func(string) (string, bool)) (resourceBudgets, error) {
-	b := defaultResourceBudgets()
-	for _, field := range b.fields() {
-		if raw, present := lookup(field.name); present {
-			// Parse before narrowing to int. A present empty, zero, signed or
-			// overflowing value is not an implicit request for defaults.
-			n, err := strconv.ParseUint(raw, 10, 32)
-			if err != nil || n < uint64(field.min) || n > uint64(field.max) {
-				return resourceBudgets{}, field.invalid()
-			}
-			*field.value = int(n)
-		}
-	}
-	return b.checked()
 }
 
 func (f resourceBudgetField) invalid() error {

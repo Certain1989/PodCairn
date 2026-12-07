@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 27).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 28).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Native OpenID Connect (OIDC)](#native-openid-connect-oidc) · [Example: Authentik](#example-authentik) · [Stopped-writer administrator recovery](#stopped-writer-administrator-recovery) · [Acquisition network policy](#acquisition-network-policy)
 
@@ -68,11 +68,11 @@ volumes:
 ```
 
 Remove any `AUTH_PASSWORD` setting when switching to OIDC and explicitly
-clear any saved Basic hash-file reference as shown. Provision the secret file
+remove the unused Basic hash-file reference. Provision the secret file
 as mode 0600, owned by the service UID, in a protected separate directory;
 mount the directory rather than the individual file. Never put the secret
 under `/config` or `/media`, into Compose text or into Git. The same deployment
-settings and external secret are needed when restoring the OIDC configuration.
+bootstrap and external secret are needed when selecting OIDC on a restored deployment.
 Use an ordinary trusted TLS certificate for the provider. Discovery, token and
 JWKS requests use a separate bounded HTTPS client with certificate verification,
 no redirects or environment proxy. The explicitly configured issuer controls
@@ -149,18 +149,11 @@ printf '%s\n' '{"action":"list"}' | docker compose run --rm --no-deps -T podcair
 ```
 
 Headless mode opens no listener (including RSS), and does not create an
-anonymous management gateway. Temporary environment overlays are sufficient
-for a recovery start. To replace the saved fallback intentionally, supply the
-**complete** valid deployment configuration (not merely the changed fields),
-then run the explicit protected command while the writer remains stopped:
-
-```bash
-docker compose run --rm --no-deps -T podcairn configure
-docker compose up -d --force-recreate podcairn
-```
-
-For a temporary override, omit the `configure` command and only recreate the
-service with the intended environment. Remove initialization flags. A second
+anonymous management gateway. Bootstrap configuration is supplied externally on every invocation. Recreate the
+service with the intended environment; there is no persisted authentication fallback
+or need to save credentials using `configure`. Local preference recovery remains
+available through stopped `configure list`, `patch` and `reset`, independently of
+HTTP authentication. Remove initialization flags. A second
 writer, missing required credential, ambiguous credential source or invalid
 listener configuration is refused. Recreating the service invalidates old
 management sessions; archive identity, stable episode paths and independent
@@ -189,7 +182,7 @@ a bounded request admitted before a policy change may finish, but later
 requests and hops check the current policy. Deploy independent egress
 filtering. No proxy environment trust.
 
-Open **Tools & preferences → Network settings** to inspect saved rules and
+Open **Settings → Network** to inspect saved rules and
 add, edit, disable or remove an exception. Choose an exact address and hostname
 where possible; the name is optional, the HTTPS port list defaults to 443, and
 new rules start disabled unless explicitly enabled. The catalogue permits up to

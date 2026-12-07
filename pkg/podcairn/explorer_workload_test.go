@@ -42,7 +42,7 @@ func TestExplorerConcurrentRSSMaintenance(t *testing.T) {
 		return e
 	}))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	g.action(t, "/podcasts/"+publicID(testPodcastID)+"/distribution", "enable", "", 303)
 	cred := g.action(t, "/podcasts/"+publicID(testPodcastID)+"/distribution", "create", "", 200)
 	admin := rssTestCredential{"test", "synthetic-password-long"}

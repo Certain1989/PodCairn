@@ -179,7 +179,6 @@ func testProtectedAudioPermissionRepair(t *testing.T, profile string) {
 	r, config, media, v, raw := promotionFixtureWithProfile(t, profile)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	cfg = currentArchivePermissions(profile).effectiveConfig(cfg)
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	path := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), v.name)
 	assertPrivate := func(path string) {
 		t.Helper()

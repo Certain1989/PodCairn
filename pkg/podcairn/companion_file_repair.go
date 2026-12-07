@@ -516,7 +516,7 @@ func runLocalCompanionFileRepair(ctx context.Context, r *archiveRoots, podcast s
 			return report, e
 		}
 		defer d.Close()
-		bd, bs, manifest, e := repairBackupEntry(ctx, r, os.Getenv("REPAIR_BACKUP_DIR"), v.verificationTarget())
+		bd, bs, manifest, e := repairBackupEntry(ctx, r, r.configuration.RepairBackupDir, v.verificationTarget())
 		if e != nil {
 			report.Status = "exact-backup-unavailable"
 			return report, e

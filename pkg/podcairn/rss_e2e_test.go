@@ -154,7 +154,6 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	fixtures := []struct {
 		name, mime, format string
 		data               []byte
@@ -300,7 +299,7 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	g := newRSSNativeTLS(t, r)
 	manage := "/podcasts/" + publicID(id) + "/distribution"
 	cred := g.action(t, manage, "create", "", 200)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	g.action(t, manage, "enable", "", 303)
 	first := g.feed(t, id, cred, len(fixtures))
 	if first.Channel.Title != "Synthetic archive & library" || first.Channel.Image == nil || first.Channel.ITunesImage != nil {
@@ -431,7 +430,7 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 				}
 			}
 			g := newRSSNativeTLS(t, rest)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			g.action(t, manage, "enable", "", 303)
 			code, _, _ = g.exchange(t, "GET", "/archive/"+id+"/feed.xml", cred, nil, nil)
 			if code != 401 {
@@ -490,7 +489,7 @@ func TestRSSConcurrentDeletionAdmission(t *testing.T) {
 	if len(m) != 3 {
 		t.Fatal("grant not created")
 	}
-	if post("/distribution", "enable").Code != 303 || post(manage, "enable").Code != 303 {
+	if post("/settings/distribution", "enable").Code != 303 || post(manage, "enable").Code != 303 {
 		t.Fatal("enable failed")
 	}
 	var episode, folder, name string
@@ -613,7 +612,7 @@ func TestRSSConcurrentRepairAdmission(t *testing.T) {
 	if len(m) != 3 {
 		t.Fatal("no grant")
 	}
-	if post("/distribution", "enable").Code != 303 || post(manage, "enable").Code != 303 {
+	if post("/settings/distribution", "enable").Code != 303 || post(manage, "enable").Code != 303 {
 		t.Fatal("enable failed")
 	}
 	feedPath := "/archive/" + testPodcastID + "/feed.xml"

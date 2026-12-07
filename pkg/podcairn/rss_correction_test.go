@@ -25,7 +25,6 @@ func TestRSSRetainsEffectiveMediaProtection(t *testing.T) {
 			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-			catMust(t, writeArchiveConfig(r, cfg, true))
 			seedCatalogue(t, r.catalogue)
 			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
 			catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
@@ -121,7 +120,7 @@ func TestRSSRetainsEffectiveMediaProtection(t *testing.T) {
 			g := newRSSNativeTLS(t, r)
 			manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			feedPath := "/archive/" + testPodcastID + "/feed.xml"
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			g.action(t, manage, "enable", "", 303)
 			cred := g.action(t, manage, "create", "", 200)
 			verify := func(g *rssTestGateway, cred rssTestCredential) {
@@ -174,7 +173,7 @@ func TestRSSRetainsEffectiveMediaProtection(t *testing.T) {
 					catMust(t, e)
 					defer rest.Close()
 					g := newRSSNativeTLS(t, rest)
-					g.action(t, "/distribution", "enable", "", 303)
+					g.action(t, "/settings/distribution", "enable", "", 303)
 					g.action(t, manage, "enable", "", 303)
 					fresh := g.action(t, manage, "create", "", 200)
 					verify(g, fresh)
@@ -195,7 +194,7 @@ func TestRSSFeedDescriptorExhaustion(t *testing.T) {
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, manage, "enable", "", 303)
 	cred := g.action(t, manage, "create", "", 200)
@@ -270,7 +269,7 @@ func TestMediaProtectionOverflow(t *testing.T) {
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, manage, "enable", "", 303)
 	cred := g.action(t, manage, "create", "", 200)

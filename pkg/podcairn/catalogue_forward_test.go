@@ -50,7 +50,7 @@ func TestCatalogueSyntheticForwardTransition(t *testing.T) {
 				original = filepath.Join(media, v.folder, v.name)
 				catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), feedWith(first, pending)))
 				g := newRSSNativeTLS(t, r)
-				g.action(t, "/distribution", "enable", "", 303)
+				g.action(t, "/settings/distribution", "enable", "", 303)
 				manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 				g.action(t, manage, "enable", "", 303)
 				g.action(t, manage, "create", "", 200)

@@ -173,7 +173,7 @@ func TestTrustedNetworkAlternateAndCorrection(t *testing.T) {
 	assertUpgradeBytes(t, filepath.Join(media, retained.folder, retained.name), base)
 	g := newRSSNativeTLS(t, r)
 	defer func() { g.server.Close(); g.delivery.stopAndWait() }()
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	manage := "/podcasts/" + publicID(id) + "/distribution"
 	g.action(t, manage, "enable", "", 303)
 	cred := g.action(t, manage, "create", "", 200)

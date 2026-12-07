@@ -111,7 +111,6 @@ func TestHeadlessManagementUsesSameState(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	const old = "https://example.invalid/feed?token=synthetic-secret"
 	const rotated = "https://rotated.invalid/feed?token=synthetic-new-secret"
 	const body = `<rss><channel><title>Archive synthetic-secret</title><item><guid>synthetic-guid</guid><title>synthetic-guid</title><pubDate>Mon, 05 Jan 2026 00:00:00 GMT</pubDate><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/></item></channel></rss>`

@@ -32,7 +32,6 @@ func TestCompanionAcquisitionCloneReconciliation(t *testing.T) {
 			config, e := os.Readlink(anchorDir(r.config))
 			catMust(t, e)
 			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-			catMust(t, writeArchiveConfig(r, cfg, true))
 			e = runCompanionBoundary(t, r, func(s string) error {
 				if s == step {
 					return stop
@@ -47,7 +46,7 @@ func TestCompanionAcquisitionCloneReconciliation(t *testing.T) {
 			catMust(t, r.Close())
 			backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 			catMust(t, backupArchive(ctx, cfg, backup, false))
-			t.Setenv("REPAIR_BACKUP_DIR", backup)
+			cfg.RepairBackupDir = backup
 			for _, logical := range []bool{false, true} {
 				target := emptyRestoreTargets(t, cfg)
 				catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
@@ -97,7 +96,7 @@ func TestCompanionAcquisitionCloneReconciliation(t *testing.T) {
 					t.Fatal("approval replayed")
 				}
 				for range 2 {
-					rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+					rest, e := acquireConfiguredRoots(ctx, target, false, false, false)
 					catMust(t, e)
 					catMust(t, recoverAcquisitions(ctx, rest))
 					catalogueCount(t, rest.catalogue, "companion_file_intents", 0)
@@ -121,10 +120,10 @@ func TestCompanionRepairCloneReconciliation(t *testing.T) {
 	for _, phase := range []string{"preview", "approved", "published", "cleanup"} {
 		t.Run(phase, func(t *testing.T) {
 			cfg, backup, asset, original := companionRepairFixture(t)
-			t.Setenv("REPAIR_BACKUP_DIR", backup)
+			cfg.RepairBackupDir = backup
 			damaged := []byte("Damaged synthetic transcript")
 			catMust(t, os.WriteFile(companionRepairPath(cfg, asset), damaged, privateFileMode))
-			r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+			r, e := acquireConfiguredRoots(ctx, cfg, false, false, false)
 			catMust(t, e)
 			req := localRequest{Action: "companion-repair-preview", Companion: asset, RepairMode: "damaged-exact"}
 			report, e := runLocalCompanionFileRepair(ctx, r, testPodcastID, req, syntheticCompanionExchange, nil)
@@ -148,11 +147,11 @@ func TestCompanionRepairCloneReconciliation(t *testing.T) {
 			catMust(t, r.Close())
 			inFlight := privateTestDir(t, filepath.Join(t.TempDir(), "inflight"))
 			catMust(t, backupArchive(ctx, cfg, inFlight, false))
-			t.Setenv("REPAIR_BACKUP_DIR", inFlight)
+			cfg.RepairBackupDir = inFlight
 			for _, logical := range []bool{false, true} {
 				target := emptyRestoreTargets(t, cfg)
 				catMust(t, restoreArchiveMode(ctx, target, inFlight, false, logical))
-				rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+				rest, e := acquireConfiguredRoots(ctx, target, false, false, false)
 				catMust(t, e)
 				catMust(t, recoverAcquisitions(ctx, rest))
 				clone := localRequest{Action: "companion-clone-plan", RepairMode: "repair", Companion: asset, Transaction: req.Transaction}
@@ -187,7 +186,7 @@ func TestCompanionRepairCloneReconciliation(t *testing.T) {
 				}
 				catMust(t, rest.Close())
 				for range 2 {
-					rest, e = acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+					rest, e = acquireConfiguredRoots(ctx, target, false, false, false)
 					catMust(t, e)
 					e = reconcileCompanionFileRepair(ctx, rest, req.Transaction, syntheticCompanionExchange)
 					if !errors.Is(e, os.ErrNotExist) && !errors.Is(e, errRepairHeld) && e != nil {
@@ -215,14 +214,14 @@ func TestCompanionRepairCloneReconciliation(t *testing.T) {
 func TestCompanionMissingRepairCloneReconciliation(t *testing.T) {
 	ctx := t.Context()
 	cfg, backup, asset, original := companionRepairFixture(t)
-	t.Setenv("REPAIR_BACKUP_DIR", backup)
+	cfg.RepairBackupDir = backup
 	catMust(t, os.Remove(companionRepairPath(cfg, asset)))
 	// A missing file with no journal is not a qualified backup.
 	rejected := privateTestDir(t, filepath.Join(t.TempDir(), "unqualified"))
 	if e := backupArchive(ctx, cfg, rejected, false); e == nil {
 		t.Fatal("unproven missing target accepted")
 	}
-	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	r, e := acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	req := localRequest{Action: "companion-repair-preview", Companion: asset, RepairMode: "missing-exact"}
 	v, e := runLocalCompanionFileRepair(ctx, r, testPodcastID, req, qualifiedRepairExchange, nil)
@@ -244,7 +243,7 @@ func TestCompanionMissingRepairCloneReconciliation(t *testing.T) {
 	catMust(t, r.Close())
 	inFlight := privateTestDir(t, filepath.Join(t.TempDir(), "inflight"))
 	catMust(t, backupArchive(ctx, cfg, inFlight, false))
-	t.Setenv("REPAIR_BACKUP_DIR", inFlight)
+	cfg.RepairBackupDir = inFlight
 	target := emptyRestoreTargets(t, cfg)
 	catMust(t, restoreArchiveMode(ctx, target, inFlight, false, true))
 	clone := localRequest{Archive: publicID(testPodcastID), Action: "companion-clone-plan", RepairMode: "repair", Companion: asset, Transaction: v.Transaction}
@@ -259,7 +258,7 @@ func TestCompanionMissingRepairCloneReconciliation(t *testing.T) {
 		t.Fatal(p)
 	}
 	repairBytes(t, companionRepairPath(target, asset), original)
-	rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+	rest, e := acquireConfiguredRoots(ctx, target, false, false, false)
 	catMust(t, e)
 	catMust(t, recoverAcquisitions(ctx, rest))
 	catalogueCount(t, rest.catalogue, "companion_file_repairs", 0)

@@ -212,7 +212,6 @@ func nativeBackupFixture(t *testing.T, reference string) (Config, string) {
 		cfg.TrustedProxyIP = "127.0.0.1"
 		cfg.ListenAddr = "127.0.0.1:8080"
 	}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
@@ -222,7 +221,15 @@ func nativeBackupFixture(t *testing.T, reference string) (Config, string) {
 func emptyRestoreTargets(t *testing.T, cfg Config) Config {
 	t.Helper()
 	base := t.TempDir()
+	oldConfig := cfg.ConfigDir
 	cfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
+	for _, ref := range []*string{&cfg.AuthHashFile, &cfg.TLSCertFile, &cfg.TLSKeyFile} {
+		if *ref != "" && pathWithin(oldConfig, *ref) {
+			rel, e := filepath.Rel(oldConfig, *ref)
+			catMust(t, e)
+			*ref = filepath.Join(cfg.ConfigDir, rel)
+		}
+	}
 	cfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), cfg.MediaPermissionProfile)
 	return cfg
 }
@@ -310,7 +317,6 @@ func TestNativeRestorePreservesPreparedAliasAndHolds(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	id := seedAcquisition(t, r, media)
 	data := syntheticPrepared(t, r, id)
 	stop := errors.New("fixture interruption")
@@ -391,7 +397,6 @@ func TestRestoreNativeAcquiredMedia(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour, budgets: defaultResourceBudgets()}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	raw := nativeIngestFixture(t, r, media, 1)
 	catMust(t, runIngestBoundary(ctx, r, raw, nil))
 	var id, name, digest string
@@ -405,6 +410,7 @@ func TestRestoreNativeAcquiredMedia(t *testing.T) {
 		target := emptyRestoreTargets(t, cfg)
 		target.budgets.EpisodeMiB = 1
 		target.budgets.FeedItems = 1
+		target.preferenceOverrides = preferenceValues{"ACQUISITION_MAX_EPISODE_MIB": "1", "FEED_MAX_ITEMS": "1"}
 		catMust(t, restoreArchiveMode(ctx, target, backup, false, logical))
 		rest, effective, e := openConfiguredArchive(ctx, target, false)
 		catMust(t, e)

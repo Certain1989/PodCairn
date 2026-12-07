@@ -269,7 +269,7 @@ func oidcDestination(u *url.URL) string {
 	}
 	// This allowlist is intentionally narrower than managementDocument.
 	allowed := false
-	if slices.Contains([]string{"/", "/add", "/distribution", "/explorer", "/problems", "/storage", "/backup", "/settings/notifications", "/activity", "/bulk", "/labels"}, u.Path) {
+	if slices.Contains([]string{"/", "/add", "/settings/distribution", "/settings", "/settings/resources", "/settings/storage", "/settings/backups", "/settings/network", "/explorer", "/problems", "/storage", "/backup", "/settings/notifications", "/activity", "/bulk", "/labels"}, u.Path) {
 		allowed = true
 	}
 	if len(p) == 3 && p[1] == "jobs" && validRootBinding(p[2]) {

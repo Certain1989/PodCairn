@@ -1,7 +1,8 @@
 {{define "title"}}{{if .PerPodcast}}{{.Title}} — Private RSS{{else}}Private RSS settings{{end}} — PodCairn{{end}}
 {{define "content"}}
+{{if not .PerPodcast}}{{template "settings-nav" "distribution"}}{{end}}
 <div class="management-page">
-  <nav class="archive-actions page-links" aria-label="RSS navigation">{{if .PerPodcast}}<a class="action-link" href="{{.PodcastPath}}">Back to podcast</a><a class="action-link" href="/distribution">Global RSS settings</a>{{else}}<a class="action-link" href="/">Back to podcasts</a>{{end}}</nav>
+  <nav class="archive-actions page-links" aria-label="RSS navigation">{{if .PerPodcast}}<a class="action-link" href="{{.PodcastPath}}">Back to podcast</a><a class="action-link" href="/settings/distribution">Global RSS settings</a>{{else}}<a class="action-link" href="/">Back to podcasts</a>{{end}}</nav>
   {{if .PerPodcast}}<p class="section-label">Private archive RSS</p>{{end}}
   <h1>{{.Title}}</h1>
   {{if .PerPodcast}}<p class="form-hint">Archive ID: <code>{{.ArchiveID}}</code></p>{{end}}

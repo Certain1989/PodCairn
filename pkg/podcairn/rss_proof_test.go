@@ -84,7 +84,7 @@ func runRSSLongProof(t *testing.T, duration, count int, wait time.Duration) {
 		catMust(t, ingestCatalogueEpisode(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) { return syntheticResponse(req, raw, "audio/flac"), nil }), j))
 	}
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	management := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, management, "enable", "", 303)
 	cred := g.action(t, management, "create", "", 200)
@@ -234,7 +234,7 @@ func testRSSOriginalProofContextChanges(t *testing.T, disputed bool) {
 	catMust(t, e)
 	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, manage, "enable", "", 303)
 	cred := g.action(t, manage, "create", "", 200)
@@ -287,7 +287,7 @@ func TestRSSCountSelectedExpensiveProof(t *testing.T) {
 		return syntheticResponse(req, raw, "audio/flac"), nil
 	}), j))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	management := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, management, "enable", "", 303)
 	cred := g.action(t, management, "create", "", 200)

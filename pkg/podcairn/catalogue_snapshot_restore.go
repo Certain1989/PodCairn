@@ -201,7 +201,7 @@ func verifySnapshotMedia(ctx context.Context, c *catalogue, inv treeInventory, p
 }
 
 func snapshotRestoreVacant(d *os.File) bool {
-	if restorePending(d) {
+	if restorePending(d) || metadataWritePending(d) || pathExistsAt(d, "config.json") || pathExistsAt(d, settingsRecoveryPending) {
 		return false
 	}
 	for _, name := range []string{catalogueName, catalogueName + "-journal", catalogueName + "-wal", catalogueName + "-shm"} {
@@ -258,7 +258,7 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	if e != nil {
 		return e
 	}
-	effective, e := readArchiveConfig(r, cfg)
+	effective, e := readArchiveConfig(ctx, r, cfg)
 	if e != nil {
 		return e
 	}

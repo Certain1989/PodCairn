@@ -24,7 +24,6 @@ func TestCatalogueSnapshotMountHelper(t *testing.T) {
 	cfg := remapConfig(filepath.Join(base, "config"), filepath.Join(base, "media"), "private")
 	r, e := initializeEmptyArchive(ctx, cfg.ConfigDir, cfg.MediaDir, true, currentArchivePermissions("private"))
 	catMust(t, e)
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	// The ordinary directory is private but is not a qualified mount.
 	if s, e := openSnapshotStore(r, filepath.Join(base, "unmounted"), true); e == nil {

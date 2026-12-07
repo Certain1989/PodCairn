@@ -80,18 +80,25 @@ func embeddedPageStyles() template.CSS {
 func loadTemplates(oidcMode ...bool) map[string]*template.Template {
 	css := embeddedPageStyles()
 	oidcEnabled := len(oidcMode) > 0 && oidcMode[0]
-	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "episode.html", "explorer.html", "problems.html", "problem_detail.html", "storage.html", "backup.html", "network.html", "activity.html", "labels.html", "bulk.html", "reconciliation.html", "management_refusal.html", "notifications.html"}
+	pages := []string{"home.html", "podcast.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "episode.html", "explorer.html", "problems.html", "problem_detail.html", "storage.html", "backup.html", "network.html", "activity.html", "labels.html", "bulk.html", "reconciliation.html", "management_refusal.html", "notifications.html", "settings.html", "backup_policy.html", "podcast_distribution.html"}
 	templates := make(map[string]*template.Template)
 
 	for _, page := range pages {
-		nav := map[string]string{"home.html": "podcasts", "podcast.html": "podcasts", "repair.html": "podcasts", "requalify.html": "podcasts", "filter_preview.html": "podcasts", "episode.html": "explorer", "explorer.html": "explorer", "problems.html": "problems", "problem_detail.html": "problems", "activity.html": "activity", "storage.html": "storage", "backup.html": "storage", "network.html": "network", "notifications.html": "notifications", "bulk.html": "bulk", "reconciliation.html": "podcasts", "labels.html": "labels", "add.html": "add", "distribution.html": "distribution"}[page]
+		nav := map[string]string{"home.html": "podcasts", "podcast.html": "podcasts", "repair.html": "podcasts", "requalify.html": "podcasts", "filter_preview.html": "podcasts", "episode.html": "explorer", "explorer.html": "explorer", "problems.html": "problems", "problem_detail.html": "problems", "activity.html": "activity", "storage.html": "storage", "backup.html": "storage", "network.html": "settings", "notifications.html": "settings", "settings.html": "settings", "bulk.html": "bulk", "reconciliation.html": "podcasts", "labels.html": "labels", "add.html": "add", "distribution.html": "settings", "backup_policy.html": "settings", "podcast_distribution.html": "podcasts"}[page]
 		measure := "workspace"
 		switch page {
-		case "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "backup.html", "network.html", "labels.html", "management_refusal.html", "notifications.html":
+		case "backup_policy.html", "podcast_distribution.html", "add.html", "repair.html", "job.html", "accepted.html", "distribution.html", "requalify.html", "filter_preview.html", "backup.html", "network.html", "labels.html", "management_refusal.html", "notifications.html", "settings.html":
 			measure = "reading"
 		}
 		t := template.New("").Funcs(templateFuncs).Funcs(template.FuncMap{"refusalPage": func() bool { return page == "management_refusal.html" }, "pageStyles": func() template.CSS { return css }, "oidcEnabled": func() bool { return oidcEnabled }, "activeNav": func() string { return nav }, "pageMeasure": func() string { return measure }})
-		t = template.Must(t.ParseFS(templateFiles, "templates/layout.html", "templates/integrity.html", "templates/"+page))
+		source := page
+		switch page {
+		case "backup_policy.html":
+			source = "backup.html"
+		case "podcast_distribution.html":
+			source = "distribution.html"
+		}
+		t = template.Must(t.ParseFS(templateFiles, "templates/layout.html", "templates/integrity.html", "templates/settings_nav.html", "templates/"+source))
 		templates[page] = t
 	}
 	return templates

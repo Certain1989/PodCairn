@@ -28,6 +28,8 @@ type archiveRoots struct {
 	config, media, private, staging, recovery           *os.File
 	configLock, mediaLock                               *os.File
 	catalogue                                           *catalogue
+	settings                                            *settingsStore
+	configuration                                       Config
 	id                                                  string
 	permissions                                         archivePermissions
 	rootInventoryIncomplete, stagingInventoryIncomplete atomic.Bool
@@ -38,6 +40,10 @@ func (r *archiveRoots) Close() error {
 	if r.catalogue != nil {
 		result = r.catalogue.Close()
 		r.catalogue = nil
+	}
+	if r.settings != nil {
+		result = errors.Join(result, r.settings.Close())
+		r.settings = nil
 	}
 	for _, f := range []**os.File{&r.staging, &r.recovery, &r.mediaLock, &r.private, &r.media, &r.configLock, &r.config} {
 		if *f != nil {
@@ -251,7 +257,13 @@ func acquireArchiveRootsMode(ctx context.Context, configPath, mediaPath string, 
 	return acquireArchiveRootsPolicy(ctx, configPath, mediaPath, requireMount, readOnly, false)
 }
 func acquireArchiveRootsPolicy(ctx context.Context, configPath, mediaPath string, requireMount, readOnly, refuseJournal bool) (*archiveRoots, error) {
-	r, err := openDistinctRoots(configPath, mediaPath, requireMount)
+	return acquireConfiguredRoots(ctx, Config{ConfigDir: configPath, MediaDir: mediaPath, ManagementMode: "headless"}, requireMount, readOnly, refuseJournal)
+}
+
+// Acquire the two existing archive locks and establish independent binding
+// before any SQLite connection can replay a journal.
+func lockBoundArchiveRoots(ctx context.Context, cfg Config, requireMount bool) (*archiveRoots, error) {
+	r, err := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +272,7 @@ func acquireArchiveRootsPolicy(ctx context.Context, configPath, mediaPath string
 	if err != nil {
 		return fail(err)
 	}
-	if restorePending(r.config) {
+	if restorePending(r.config) || metadataWritePending(r.config) || pathExistsAt(r.config, "config.json") || pathExistsAt(r.config, settingsRecoveryPending) {
 		return fail(errCatalogue)
 	}
 	if err = r.openPrivateDirs(ctx); err != nil {
@@ -270,10 +282,31 @@ func acquireArchiveRootsPolicy(ctx context.Context, configPath, mediaPath string
 	if err != nil {
 		return fail(err)
 	}
-	// Both archive locks are held. Refuse even a cold journal for observation-only
-	// verification; normal writer recovery remains unchanged.
-	if refuseJournal && pathExistsAt(r.config, catalogueName+"-journal") {
+	return r, nil
+}
+
+func acquireConfiguredRoots(ctx context.Context, cfg Config, requireMount, readOnly, refuseJournal bool) (*archiveRoots, error) {
+	r, err := lockBoundArchiveRoots(ctx, cfg, requireMount)
+	if err != nil {
+		return nil, err
+	}
+	fail := func(e error) (*archiveRoots, error) { _ = r.Close(); return nil, e }
+	if refuseJournal && (pathExistsAt(r.config, catalogueName+"-journal") || pathExistsAt(r.config, settingsName+"-journal")) {
 		return fail(errCatalogue)
+	}
+	// Refuse an absent, incompatible or unsafe catalogue before opening
+	// either store for recovery. The catalogue's full proof follows below.
+	f, err := openRegularAt(r.config, catalogueName, unix.O_RDONLY, 0)
+	if err != nil {
+		return fail(errCatalogue)
+	}
+	version, ve := catalogueHeaderVersion(f)
+	valid := ve == nil && supportedCatalogueVersion(version) && privateRegular(f) && catalogueHeaderOK(f)
+	if f.Close() != nil || !valid || !catalogueJournalSafe(r.config) {
+		return fail(errCatalogue)
+	}
+	if err = r.resolveSettings(ctx, cfg, readOnly || refuseJournal); err != nil {
+		return fail(err)
 	}
 	r.catalogue, err = openCatalogueMode(ctx, r.config, r.id, false, readOnly)
 	if err != nil {
@@ -282,6 +315,10 @@ func acquireArchiveRootsPolicy(ctx context.Context, configPath, mediaPath string
 	if err = r.loadPermissions(ctx); err != nil {
 		return fail(err)
 	}
+	if err = r.permissions.checkRequested(cfg); err != nil {
+		return fail(err)
+	}
+	r.configuration = r.permissions.effectiveConfig(r.configuration)
 	return r, nil
 }
 
@@ -378,6 +415,15 @@ func initializeVerifiedEmptyRoots(ctx context.Context, r *archiveRoots, permissi
 	if err != nil {
 		return fail(err)
 	}
+	r.settings, err = initSettingsStore(ctx, r.config, r.id)
+	if err != nil {
+		return fail(err)
+	}
+	record, err := r.settings.read(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	r.configuration = permissions.effectiveConfig(r.configuration.withPreferences(defaultLocalPreferences(), record.revision))
 	if err = writeArchiveID(r.private, r.id); err != nil {
 		return fail(err)
 	}

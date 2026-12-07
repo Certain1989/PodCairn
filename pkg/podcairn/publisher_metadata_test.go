@@ -35,7 +35,7 @@ func TestRSSPublisherMetadataSemanticProjection(t *testing.T) {
 		return nil
 	}))
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -153,7 +153,6 @@ func TestRSSPublisherMetadataSemanticProjection(t *testing.T) {
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	g.server.Close()
 	g.delivery.stopAndWait()
 	catMust(t, r.Close())
@@ -177,7 +176,7 @@ func TestRSSPublisherMetadataSemanticProjection(t *testing.T) {
 		gateway := newRSSNativeTLS(t, rest)
 		// Restores intentionally revoke copied credentials. Requalify through
 		// the ordinary scoped management operation; no authorization bypass.
-		gateway.action(t, "/distribution", "enable", "", 303)
+		gateway.action(t, "/settings/distribution", "enable", "", 303)
 		gateway.action(t, path, "enable", "", 303)
 		cred = gateway.action(t, path, "create", "", 200)
 		assertCurrent(gateway)

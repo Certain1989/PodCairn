@@ -68,7 +68,7 @@ func TestRSSSlowTLSStreamDeadlineAndDisconnect(t *testing.T) {
 		})
 	})
 	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	g.action(t, manage, "enable", "", 303)
 	cred := g.action(t, manage, "create", "", 200)
 	// Establish proof before exercising only the actual slow stream.
@@ -160,12 +160,20 @@ func TestRSSConfiguredStreamAdmission(t *testing.T) {
 			budgets.RSSStreams = streams
 			budgets.RSSRequests = streams + 2
 			budgets.RSSLongAssemblies = 1
+			switch streams {
+			case 4:
+				budgets, _ = resourcePreset("constrained")
+			case 16:
+				budgets, _ = resourcePreset("standard")
+			case 32:
+				budgets, _ = resourcePreset("performance")
+			}
 			g := newRSSNativeTLSWithBudgets(t, r, budgets, func(s *httptest.Server, _ *App) {
 				s.Listener = rssSmallBufferListener{s.Listener}
 				s.Config.WriteTimeout = 10 * time.Second
 			})
 			manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			g.action(t, manage, "enable", "", 303)
 			cred := g.action(t, manage, "create", "", 200)
 			waitRSSComplete(t, g, testPodcastID, cred, 1)

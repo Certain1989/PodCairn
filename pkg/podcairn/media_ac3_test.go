@@ -97,7 +97,7 @@ func TestConfinedDecoderAC3Retention(t *testing.T) {
 			catMust(t, beginProtectedPromotion(ctx, r, testPodcastID, j.id, nil))
 			repairAbsent(t, filepath.Join(media, v.folder, v.name))
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, path, "enable", "", 303)
 			cred := g.action(t, path, "create", "", 200)

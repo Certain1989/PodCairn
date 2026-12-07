@@ -3,8 +3,6 @@ package podcairn
 import (
 	"bytes"
 	"database/sql"
-	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -35,7 +33,6 @@ func TestVisibleStorageNamespace(t *testing.T) {
 			ctx := t.Context()
 			r, config, media := syntheticArchiveWithProfile(t, profile)
 			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour, MediaPermissionProfile: profile}
-			catMust(t, writeArchiveConfig(r, cfg, true))
 			raw, e := os.ReadFile("testdata/episode.mp3")
 			catMust(t, e)
 			for i, title := range []string{"...Podcast", "PodCairn-Private", "...PodCairn-Private", "..."} {
@@ -109,7 +106,6 @@ func TestVisibleNamespacePreservesForeignHiddenFiles(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	foreign := filepath.Join(media, ".foreign")
 	catMust(t, os.Mkdir(foreign, 0700))
 	catMust(t, os.WriteFile(filepath.Join(foreign, ".original"), []byte("foreign"), 0600))
@@ -136,8 +132,8 @@ func TestVisibleNamespacePreservesForeignHiddenFiles(t *testing.T) {
 	// Change only the independently versioned bundle header of a real backup.
 	manifest := filepath.Join(backup, backupManifestName)
 	current := mustReadForward(t, manifest)
-	prior := bytes.Replace(current, []byte(`"version":3`), []byte(`"version":2`), 1)
-	prior = bytes.Replace(prior, []byte(`"kind":"v3"`), []byte(`"kind":"v2"`), 1)
+	prior := bytes.Replace(current, []byte(`"version":4`), []byte(`"version":3`), 1)
+	prior = bytes.Replace(prior, []byte(`"kind":"v4"`), []byte(`"kind":"v3"`), 1)
 	if bytes.Equal(current, prior) {
 		t.Fatal("bundle format negative control not exercised")
 	}
@@ -154,31 +150,12 @@ func TestVisibleNamespacePreservesForeignHiddenFiles(t *testing.T) {
 func TestVisibleNamespaceTransientFiles(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
-	cfg := remapConfig(config, media, "shared")
-	catMust(t, writeArchiveConfig(r, cfg, true))
-	path := filepath.Join(config, archiveConfigName)
-	old := mustReadForward(t, path)
-	for _, point := range []string{"write", "marker-sync", "parent-sync"} {
-		t.Run(point, func(t *testing.T) {
-			d := t.TempDir()
-			p := filepath.Join(d, "config.json")
-			catMust(t, os.WriteFile(p, old, 0600))
-			hit := false
-			fail := errors.New("synthetic interruption")
-			e := writeMetadataJSONWithFault(p, append(append([]byte(nil), old...), '\n'), func(step string) error {
-				assertVisibleOwnedTree(t, d)
-				if step == point {
-					hit = true
-					return fail
-				}
-				return nil
-			})
-			if !hit || e == nil {
-				t.Fatal("interrupted write succeeded")
-			}
-			assertVisibleOwnedTree(t, d)
-		})
-	}
+	record, e := r.settings.read(ctx)
+	catMust(t, e)
+	value := "2m"
+	_, e = r.settings.save(ctx, record.revision, map[string]*string{"POLL_INTERVAL": &value}, nil)
+	catMust(t, e)
+	assertVisibleOwnedTree(t, config)
 	f, e := openUnlinkedSpool(r.private)
 	catMust(t, e)
 	catMust(t, f.Close())
@@ -244,7 +221,6 @@ func TestVisibleNamespaceProvisionalMarkers(t *testing.T) {
 			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			cfg := remapConfig(config, media, "shared")
-			catMust(t, writeArchiveConfig(r, cfg, true))
 			catMust(t, r.Close())
 			marker := filepath.Join(config, name)
 			catMust(t, os.WriteFile(marker, []byte("preserve"), 0600))
@@ -258,65 +234,6 @@ func TestVisibleNamespaceProvisionalMarkers(t *testing.T) {
 			}
 			assertEmptyDirectorySnapshot(t, backup)
 			assertUpgradeBytes(t, marker, []byte("preserve"))
-		})
-	}
-}
-
-func TestMetadataFaultBoundariesHoldUncertainGeneration(t *testing.T) {
-	for _, point := range []string{"write", "file-sync", "close", "marker-sync", "rename", "parent-sync"} {
-		t.Run(point, func(t *testing.T) {
-			ctx := t.Context()
-			r, config, media := syntheticArchive(t)
-			cfg := remapConfig(config, media, "shared")
-			catMust(t, writeArchiveConfig(r, cfg, true))
-			path := filepath.Join(config, archiveConfigName)
-			old := mustReadForward(t, path)
-			before, e := os.Stat(path)
-			catMust(t, e)
-			catMust(t, writeArchiveConfig(r, cfg, false))
-			after, e := os.Stat(path)
-			catMust(t, e)
-			if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
-				t.Fatal("identical settings rewritten")
-			}
-			updated := cfg
-			updated.PollInterval += time.Hour
-			settings := settingsFile(updated, r.id)
-			data, e := json.MarshalIndent(settings, "", "  ")
-			catMust(t, e)
-			data = append(data, '\n')
-			hit := false
-			e = writeMetadataJSONWithFault(path, data, func(step string) error {
-				if step == point {
-					hit = true
-					return errors.New("synthetic interruption")
-				}
-				return nil
-			})
-			if e == nil || !hit {
-				t.Fatal("fault not exercised or false success")
-			}
-			want := old
-			if point == "parent-sync" {
-				want = data
-			}
-			repairBytes(t, path, want)
-			catMust(t, r.Close())
-			uncertain := point == "marker-sync" || point == "rename" || point == "parent-sync"
-			for range 2 {
-				r, e := acquireArchiveRoots(ctx, config, media, false)
-				catMust(t, e)
-				loaded, e := readArchiveSettings(r)
-				if uncertain {
-					if !errors.Is(e, errMetadataUncertain) || !errors.Is(writeArchiveConfig(r, updated, false), errMetadataUncertain) {
-						t.Fatal("uncertain settings readable or replaced")
-					}
-				} else if e != nil || loaded.PollInterval != cfg.PollInterval.String() {
-					t.Fatal("old settings not preserved", e)
-				}
-				catMust(t, r.Close())
-			}
-			repairBytes(t, path, want)
 		})
 	}
 }

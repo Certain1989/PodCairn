@@ -67,7 +67,7 @@ func TestPrivateRSSNative(t *testing.T) {
 		if w := request(h, get("GET", feedPath, "")); w.Code != 401 {
 			t.Fatal("enabled by default", w.Code)
 		}
-		if res := post("/distribution", "enable", ""); res.StatusCode != 303 {
+		if res := post("/settings/distribution", "enable", ""); res.StatusCode != 303 {
 			t.Fatal(res.StatusCode)
 		}
 		if w := request(h, get("GET", feedPath, "")); w.Code != 401 {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -165,8 +166,7 @@ func TestNotificationStorageDenialBeforeProjectionRestart(t *testing.T) {
 	// projection cannot erase the larger still-unmet requirement.
 	deny(384 * mib)
 	catMust(t, r.Close())
-	catMust(t, sharedDisk.setDeploymentPolicy(policy))
-	r, e = acquireArchiveRoots(ctx, config, media, false)
+	r, e = acquireConfiguredRoots(ctx, Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", preferenceOverrides: preferenceValues{"DISK_RESERVE_BYTES": strconv.FormatInt(policy.absolute, 10), "DISK_RESERVE_PERCENT": "0"}}, false, false, false)
 	catMust(t, e)
 	defer r.Close()
 	read("active", 512*mib)

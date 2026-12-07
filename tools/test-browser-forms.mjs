@@ -238,6 +238,9 @@ try {
     await settle();
     await evaluate(`document.querySelector('a[href="/auth/oidc/login"]').click(); true`);
     await waitFor(`location.origin===${JSON.stringify(origin)} && location.pathname==='/' && document.readyState==='complete' && document.querySelector('h1')?.textContent.trim()==='Podcasts'`, 'OIDC authenticated landing');
+    await navigate('/settings','General settings');
+    await evaluate(`document.querySelector('[name="change.POLL_INTERVAL"]').value='save';document.querySelector('[name="value.POLL_INTERVAL"]').value='3h';document.querySelector('input[name=action][value=patch]').form.requestSubmit();true`);
+    await waitFor(`document.querySelector('#settings-pending')?.innerText.includes('Restart required')`,'OIDC settings save');
     await navigate('/labels','Local labels');
     await evaluate(`document.querySelector('input[name=name]').value='Synthetic OIDC browser'; document.querySelector('input[name=action][value=create]').form.requestSubmit(); true`);
     await waitFor(`document.body.innerText.includes('Synthetic OIDC browser')`, 'OIDC authorized native form');
@@ -296,7 +299,7 @@ try {
     }
     const background = () => evaluate('getComputedStyle(document.body).backgroundColor');
     const storage = '/storage?sort=audio';
-    await navigate(storage, 'Archive storage');
+    await navigate(storage, 'Archive');
     assert.equal(await evaluate('document.documentElement.dataset.theme'), 'system');
     const dark = await background();
     await choose('light', storage);
@@ -305,7 +308,7 @@ try {
     await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
     await choose('dark',storage);
     assert.equal(await background(),dark,'explicit dark must override light OS');
-    await navigate(storage,'Archive storage');
+    await navigate(storage,'Archive');
     assert.equal(await evaluate('document.documentElement.dataset.theme'),'dark','preference not persisted after navigation');
     await choose('system',storage);
     assert.equal(await background(),light,'system must follow light OS');
@@ -355,7 +358,10 @@ try {
     console.log('Real browser: explicit and system themes, palette contrast, no-script preference, filtered pause/resume and resolved problem refresh passed.');
   } else if (mode === 'network') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
-    await evaluate(`document.querySelector('#management-tools summary').click(); document.querySelector('a[href="/settings/network"]').click(); true`);
+    await evaluate(`document.querySelector('nav[data-topnav] a[href="/settings"]').click(); true`);
+    await waitFor(`location.pathname==='/settings' && document.readyState==='complete'`, 'settings navigation');
+    await settle();
+    await evaluate(`document.querySelector('.settings-nav a[href="/settings/network"]').click(); true`);
     await waitFor(`location.pathname==='/settings/network' && document.readyState==='complete' && document.querySelector('h1')?.textContent==='Network settings'`, 'network settings navigation');
     assert(await evaluate(`document.querySelector('#network-review-status').textContent.includes('awaiting review')`),'restored network status missing');
     for (const scheme of ['dark','light']) {
@@ -465,9 +471,44 @@ try {
     await captureStates('notification destination disabled');
     assert(await evaluate(`!document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'credential reflected after clear');
     console.log('Real browser: no-script save, explicit tests, independent rejection and rate refusal, enable, stale revision, disable and credential clearing.');
+  } else if (mode === 'settings') {
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    await navigate('/settings','General settings');
+    assert(await evaluate(`!document.querySelector('[name="value.LOG_FORMAT"]') && document.body.innerText.includes('Environment (locked)')`),'locked preference editable');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for(const width of [1440,375]) {await viewport(width);await typography(`settings ${scheme} ${width}`);await capture(`General settings ${scheme} ${width}`);}
+    }
+    await viewport(1440);
+    const stale = await evaluate(`document.querySelector('input[name=revision]').value`);
+    await evaluate(`document.querySelector('[name="value.POLL_INTERVAL"]').focus();true`);
+    await page('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+    await page('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+    assert(await evaluate(`document.activeElement.name==='change.POLL_INTERVAL'`),'keyboard focus order');
+    await evaluate(`document.querySelector('[name="change.POLL_INTERVAL"]').value='save';document.querySelector('[name="value.POLL_INTERVAL"]').value='2h';document.querySelector('input[name=action][value=patch]').form.requestSubmit();true`);
+    await waitFor(`document.querySelector('#settings-pending')?.innerText.includes('Restart required')`,'pending restart');
+    await capture('Pending restart');
+    await evaluate(`document.querySelector('input[name=revision]').value=${JSON.stringify(stale)};document.querySelector('input[name=action][value=patch]').form.requestSubmit();true`);
+    await waitFor(`document.querySelector('h1')?.innerText==='Action not completed'`,'stale settings refusal');
+    await capture('Stale settings refusal');
+    await navigate('/settings/resources','Resources settings');
+    await evaluate(`document.querySelector('#preset').value='constrained';document.querySelector('form[method=GET]').requestSubmit();true`);
+    await waitFor(`document.body.innerText.includes('Cannot apply this profile')`,'locked preset conflict');
+    await navigate('/settings/resources?preset=performance','Resources settings');
+    await waitFor(`document.querySelector('input[name=preset][value=performance]')`,'preset preview');
+    for(const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for(const width of [1440,375]) {await viewport(width);await typography(`resource settings ${scheme} ${width}`);await capture(`Resource preset ${scheme} ${width}`);}
+    }
+    await evaluate(`document.querySelector('input[name=action][value=preset]').form.requestSubmit();true`);
+    await waitFor(`document.body.innerText.includes('Next-start profile') && document.body.innerText.includes('performance') && location.search===''`,'atomic resource preset');
+    await navigate('/settings/storage','Storage reserves settings');
+    await typography('storage settings');
+    await capture('Storage reserves');
+    console.log('Real browser: local settings, keyboard, locks, stale refusal, pending revision, preset preview and save, both themes and widths.');
   } else if (mode === 'backup') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
-    await navigate('/backup', 'Catalogue backups');
+    await navigate('/settings/backups', 'Catalogue backups');
     for (const scheme of ['dark','light']) {
       await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
       for (const width of [1440,375]) { await viewport(width); await typography(`backup ${scheme} ${width}`); }
@@ -475,6 +516,7 @@ try {
     await settle();
     await evaluate(`document.querySelector('#backup-zone').value='Europe/Berlin'; document.querySelector('#backup-clock').value='03:30'; document.querySelector('#backup-keep').value='0'; document.querySelector('input[name=enabled]').checked=true; document.querySelector('input[name=action][value=settings]').form.requestSubmit(); true`);
     await waitFor(`document.readyState==='complete' && document.querySelector('#backup-zone')?.defaultValue==='Europe/Berlin' && document.querySelector('#backup-keep')?.defaultValue==='0' && !document.querySelector('input[name=enabled]').checked`, 'native zero-retention policy');
+    await navigate('/backup', 'Catalogue backups');
     await settle();
     await evaluate(`document.querySelector('input[name=confirm]').checked=true; document.querySelector('input[name=action][value=now]').form.requestSubmit(); true`);
     await waitFor(`document.readyState==='complete' && location.pathname==='/backup' && ['running','success'].includes(document.querySelector('#backup-result')?.textContent.trim())`, 'native manual backup accepted');
@@ -605,7 +647,7 @@ try {
     const text = value => `document.readyState==='complete' && document.body.innerText.includes(${JSON.stringify(value)})`;
     const rows = n => `document.readyState==='complete' && document.querySelectorAll('.credential-row').length===${n}`;
     const action = value => `button[name=action][value="${value}"]`;
-    await navigate('/distribution', 'Private RSS settings');
+    await navigate('/settings/distribution', 'Private RSS settings');
     await click(action('enable'), text('Disable global RSS'), 'global enable');
     await navigate(dist, 'Example');
     for (const scheme of ['dark','light']) {
@@ -919,7 +961,7 @@ try {
   await page('Emulation.setScriptExecutionDisabled',{value:true});
   await navigate('/activity', 'Acquisition activity');
   assert(await evaluate(`!!document.querySelector('[data-activity-live]') && !!document.querySelector('a[href="/activity"]')`), 'activity manual reload unavailable');
-  await navigate('/storage', 'Archive storage');
+  await navigate('/storage', 'Archive');
   assert(await evaluate(`!!document.querySelector('[aria-label="Filesystem capacity"]') && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow storage layout');
   await evaluate(`document.querySelector('#storage-sort').value='companions'; document.querySelector('form[action="/storage"]').requestSubmit(); true`);
   await waitFor(`location.search.includes('sort=companions') && document.querySelector('#storage-sort').value==='companions'`, 'native storage sorting');

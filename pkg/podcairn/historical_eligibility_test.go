@@ -33,7 +33,7 @@ func TestHistoricalEpisodePublisherConflictAndLocalDamage(t *testing.T) {
 		catMust(t, mergeCatalogueFeed(ctx, r.catalogue, job.podcast, feedScope{requested: meta.FeedURL, effective: meta.FeedURL, source: int64(meta.SourceGeneration), generation: int64(meta.Generation)}, feedWith(items...)))
 	}
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	manage := "/podcasts/" + publicID(job.podcast) + "/distribution"
 	g.action(t, manage, "enable", "", 303)
 	basic := g.action(t, manage, "create", "", 200)

@@ -28,7 +28,6 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	config, e := os.Readlink(config)
 	catMust(t, e)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	line := []byte("Ordinary synthetic transcript. Café and other spoken words.\n")
 	original := bytes.Repeat(line, int(maxCompanionBytes)/len(line)+20000)
 	if !utf8.Valid(original) || int64(len(original)) <= maxCompanionBytes {
@@ -113,7 +112,7 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	catalogueCount(t, r.catalogue, "companion_files", 1)
 	catalogueCount(t, r.catalogue, "companion_file_intents", 0)
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -483,7 +482,7 @@ func TestLargeCompanionArtworkAndChapters(t *testing.T) {
 	// The complete projected chapter timeline and its independently qualified
 	// child are delivered without exposing private publisher fields.
 	g := newRSSNativeTLS(t, r)
-	g.action(t, "/distribution", "enable", "", 303)
+	g.action(t, "/settings/distribution", "enable", "", 303)
 	path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
@@ -663,7 +662,7 @@ func TestSmallCompanionFilePresentation(t *testing.T) {
 			catMust(t, e)
 			catMust(t, ingestCatalogueEpisode(ctx, r, client, j))
 			g := newRSSNativeTLS(t, r)
-			g.action(t, "/distribution", "enable", "", 303)
+			g.action(t, "/settings/distribution", "enable", "", 303)
 			path := "/podcasts/" + publicID(testPodcastID) + "/distribution"
 			g.action(t, path, "enable", "", 303)
 			cred := g.action(t, path, "create", "", 200)

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"math"
 	"os"
-	"strconv"
 	"sync"
 	"time"
 
@@ -33,22 +32,13 @@ func (e *diskReservationDenied) Unwrap() error { return errBudget }
 
 // A deployment can increase the absolute reserve and select a percentage,
 // including zero, but cannot eliminate the independent conservative floor.
-// This policy is set before any CLI or service operation, not stored in a
-// portable archive whose destination may have different storage constraints.
+// This policy is resolved before CLI or service admission. Source settings
+// in a portable backup do not automatically select a destination reserve.
 type diskReservePolicy struct {
 	absolute, percent int64
 }
 
 func defaultDiskReserve() diskReservePolicy { return diskReservePolicy{maxEpisodeBytes, 5} }
-
-func parseDiskReserve(absolute, percent string) (diskReservePolicy, error) {
-	a, ae := strconv.ParseInt(absolute, 10, 64)
-	p, pe := strconv.ParseInt(percent, 10, 64)
-	if ae != nil || pe != nil || a < maxEpisodeBytes || p < 0 || p > 99 {
-		return diskReservePolicy{}, errBudget
-	}
-	return diskReservePolicy{a, p}, nil
-}
 
 func (p diskReservePolicy) effective() diskReservePolicy {
 	if p.absolute == 0 {
@@ -132,6 +122,9 @@ func (l *diskLedger) setDeploymentPolicy(p diskReservePolicy) error {
 	l.Lock()
 	defer l.Unlock()
 	if len(l.reserved) != 0 {
+		if l.policy.effective() == p.effective() {
+			return nil
+		}
 		return errBudget
 	}
 	l.policy = p
