@@ -147,7 +147,7 @@ func (app *App) handleRemoveEmpty(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Only retired, empty, unheld subscriptions without owned paths can be removed. No media was deleted.", 409)
 		return
 	}
-	app.scheduler.cancelSlug(id)
+	app.scheduler.cancelPodcast(id)
 	app.scheduler.noteNativeRemoval(id)
 	app.Heartbeat.Forget(id)
 	actionSaved(w, r, "/")
@@ -188,5 +188,5 @@ func (app *App) handleDeleteSubscription(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Subscription state changed or archive held; reload before confirming deletion", 409)
 		return
 	}
-	app.enqueue(w, r, []schedulerJob{{kind: "delete", slug: id, generation: gen, deleteOwned: count, deleteRetire: retire, deleteCompanionFiles: companionCount}})
+	app.enqueue(w, r, []schedulerJob{{kind: "delete", podcastID: id, generation: gen, deleteOwned: count, deleteRetire: retire, deleteCompanionFiles: companionCount}})
 }

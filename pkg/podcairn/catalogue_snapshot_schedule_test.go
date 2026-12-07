@@ -32,6 +32,35 @@ func TestSnapshotCivilSchedule(t *testing.T) {
 			}
 		})
 	}
+	// Each independently invalid policy field must be rejected; disabled
+	// scheduling permits zero retention but enabled scheduling does not.
+	for _, tc := range []struct {
+		name   string
+		policy snapshotPolicy
+	}{
+		{"weekday-zero", snapshotPolicy{Enabled: true, Minute: 150, Keep: 7, Zone: "UTC"}},
+		{"weekday-outside-mask", snapshotPolicy{Enabled: true, Weekdays: 128, Minute: 150, Keep: 7, Zone: "UTC"}},
+		{"minute-negative", snapshotPolicy{Enabled: true, Weekdays: 127, Minute: -1, Keep: 7, Zone: "UTC"}},
+		{"minute-next-day", snapshotPolicy{Enabled: true, Weekdays: 127, Minute: 1440, Keep: 7, Zone: "UTC"}},
+		{"retention-negative", snapshotPolicy{Weekdays: 127, Minute: 150, Keep: -1, Zone: "UTC"}},
+		{"retention-too-large", snapshotPolicy{Weekdays: 127, Minute: 150, Keep: maxSnapshotRetention + 1, Zone: "UTC"}},
+		{"enabled-zero-retention", snapshotPolicy{Enabled: true, Weekdays: 127, Minute: 150, Zone: "UTC"}},
+		{"empty-zone", snapshotPolicy{Weekdays: 127, Minute: 150, Keep: 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, e := tc.policy.location(); !errors.Is(e, errSnapshotPolicy) {
+				t.Fatal("invalid snapshot policy admitted", e)
+			}
+		})
+	}
+	for _, valid := range []snapshotPolicy{
+		{Weekdays: 1, Minute: 0, Keep: 0, Zone: "UTC"},
+		{Enabled: true, Weekdays: 127, Minute: 1439, Keep: maxSnapshotRetention, Zone: "UTC"},
+	} {
+		_, e := valid.location()
+		catMust(t, e)
+	}
+
 	p.Weekdays = 1 << uint(time.Sunday)
 	after := time.Date(2026, 3, 28, 2, 0, 0, 0, time.UTC)
 	got, e := p.next(after)

@@ -42,8 +42,22 @@ func validCompanionID(s string) bool {
 	return len(s) == 64 && strings.Trim(s, "0123456789abcdef") == ""
 }
 
-func companionBlobRepairToken(txn, podcast, asset, expected, observed, manifest, authority string, expires, oldSize, size, generation, source int64, token string) string {
-	b, _ := json.Marshal([]any{txn, podcast, asset, expected, observed, manifest, authority, expires, oldSize, size, generation, source, token})
+// The token binds the preview to the original scope, damage, candidate and
+// generations. Keep the serialized field order stable for persisted previews.
+type companionBlobRepairProof struct {
+	transaction, podcast, asset             string
+	expected, observed, manifest, authority string
+	expires, observedSize, candidateSize    int64
+	generation, sourceGeneration            int64
+}
+
+func (p companionBlobRepairProof) tokenDigest(token string) string {
+	b, _ := json.Marshal([]any{
+		p.transaction, p.podcast, p.asset,
+		p.expected, p.observed, p.manifest, p.authority,
+		p.expires, p.observedSize, p.candidateSize,
+		p.generation, p.sourceGeneration, token,
+	})
 	return catalogueDigest(b)
 }
 
@@ -216,7 +230,16 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 			if count >= 2 || total > maxPassBytes-size {
 				return errBudget
 			}
-			return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_blob_repair_previews(txn_id,asset_id,podcast_id,generation,source_generation,expected_sha256,observed_sha256,observed_size,candidate,backup_manifest_sha256,authority,token_sha256,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, txn, asset, podcast, t.generation, t.sourceGeneration, t.hash, report.Observed, report.ObservedSize, body, manifest, authority, companionBlobRepairToken(txn, podcast, asset, t.hash, report.Observed, manifest, authority, expires, report.ObservedSize, size, t.generation, t.sourceGeneration, token), expires))
+			proof := companionBlobRepairProof{
+				transaction: txn, podcast: podcast, asset: asset,
+				expected: t.hash, observed: report.Observed, manifest: manifest, authority: authority,
+				expires: expires, observedSize: report.ObservedSize, candidateSize: size,
+				generation: t.generation, sourceGeneration: t.sourceGeneration,
+			}
+			return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_blob_repair_previews(txn_id,asset_id,podcast_id,generation,source_generation,expected_sha256,observed_sha256,observed_size,candidate,backup_manifest_sha256,authority,token_sha256,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				txn, asset, podcast, t.generation, t.sourceGeneration,
+				t.hash, report.Observed, report.ObservedSize, body, manifest, authority,
+				proof.tokenDigest(token), expires))
 		})
 		if e != nil {
 			return report, e
@@ -239,7 +262,13 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 				return errRepairHeld
 			}
 			now = time.Now().UTC()
-			if !repairExpiryValid(sql.NullInt64{Int64: expires, Valid: true}, now) || subtle.ConstantTimeCompare([]byte(token), []byte(companionBlobRepairToken(req.Transaction, podcast, asset, expected, observed, manifest, authority, expires, oldSize, int64(len(candidate)), generation, sourceGeneration, req.Token))) != 1 || int64(len(candidate)) > maxCompanionBytes || catalogueDigest(candidate) != expected {
+			proof := companionBlobRepairProof{
+				transaction: req.Transaction, podcast: podcast, asset: asset,
+				expected: expected, observed: observed, manifest: manifest, authority: authority,
+				expires: expires, observedSize: oldSize, candidateSize: int64(len(candidate)),
+				generation: generation, sourceGeneration: sourceGeneration,
+			}
+			if !repairExpiryValid(sql.NullInt64{Int64: expires, Valid: true}, now) || subtle.ConstantTimeCompare([]byte(token), []byte(proof.tokenDigest(req.Token))) != 1 || int64(len(candidate)) > maxCompanionBytes || catalogueDigest(candidate) != expected {
 				return errRepairHeld
 			}
 			t, e := readCompanionRepairTarget(ctx, tx, podcast, asset)

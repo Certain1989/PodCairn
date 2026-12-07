@@ -290,7 +290,7 @@ func importLogicalBounded(ctx context.Context, c *catalogue, reader io.Reader, m
 			}
 			return rec, io.ErrUnexpectedEOF
 		}
-		if strictLegacyJSON(s.Bytes(), &rec) != nil {
+		if strictJSONDocument(s.Bytes(), &rec) != nil {
 			return rec, errCatalogue
 		}
 		return rec, nil

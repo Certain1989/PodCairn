@@ -57,6 +57,51 @@ type publicationVariant struct {
 }
 
 func TestOriginalPublicationVariants(t *testing.T) {
+	t.Run("SpeexIdentificationBounds", func(t *testing.T) {
+		// Independently construct the 80-byte narrowband identification header.
+		// The complete independently encoded streams below qualify the audio itself.
+		header := make([]byte, 80)
+		copy(header, "Speex   ")
+		copy(header[8:28], "synthetic encoder")
+		for i, v := range []uint32{1, 80, 8000, 0, 4, 1, 0, 160, 0, 1, 0, 0, 0} {
+			binary.LittleEndian.PutUint32(header[28+4*i:], v)
+		}
+		inspect := func(b []byte, protected bool) (*speexStream, error) {
+			meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true, retentionOnly: protected}
+			p := passthroughMetadata{ctx: t.Context(), meta: &meta}
+			return parseSpeexHead(&p, b)
+		}
+		stream, err := inspect(header, true)
+		catMust(t, err)
+		if stream.rate != 8000 || stream.layers != 0 || stream.frames != 1 || stream.extra != 0 {
+			t.Fatal("incorrect identification fields")
+		}
+		for _, tc := range []struct {
+			name  string
+			field int
+			value uint32
+		}{
+			{"version", 0, 2}, {"length", 1, 79}, {"rate", 2, 16000},
+			{"negative-mode", 3, ^uint32(0)}, {"large-mode", 3, 32},
+			{"bitstream-version", 4, 3}, {"channels", 5, 0},
+			{"frame-samples", 7, 159}, {"vbr", 8, 2}, {"frames", 9, 101},
+			{"extra-headers", 10, 33}, {"reserved-first", 11, 1}, {"reserved-second", 12, 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				b := bytes.Clone(header)
+				binary.LittleEndian.PutUint32(b[28+4*tc.field:], tc.value)
+				for _, protected := range []bool{false, true} {
+					if _, e := inspect(b, protected); !errors.Is(e, errMediaCodec) {
+						t.Fatalf("invalid identification admitted or misclassified (protected=%t): %v", protected, e)
+					}
+				}
+			})
+		}
+		if _, e := inspect(header[:79], true); !errors.Is(e, errMediaHeld) {
+			t.Fatalf("short identification header: %v", e)
+		}
+	})
+
 	testPublicationVariants(t, []publicationVariant{
 		{"vorbis.webm", "audio/webm", []string{"-c:a", "libvorbis"}, false},
 		{"opus.webm", "audio/webm", []string{"-c:a", "libopus"}, false},

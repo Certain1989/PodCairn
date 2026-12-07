@@ -63,18 +63,34 @@ func parseSpeexHead(p *passthroughMetadata, b []byte) (*speexStream, error) {
 		return nil, errMediaHeld
 	}
 	field := func(i int) int { return int(int32(binary.LittleEndian.Uint32(b[28+4*i:]))) }
-	mode := field(3)
-	rate := field(2)
-	if field(0) != 1 || field(1) != len(b) || mode < 0 || mode > 2 || rate != 8000<<mode || field(4) != 4 || field(5) < 1 || field(5) > 2 || field(7) != rate/50 || field(8) < 0 || field(8) > 1 || field(9) < 1 || field(9) > 100 || field(10) < 0 || field(10) > 32 || field(11) != 0 || field(12) != 0 {
+	version, headerBytes := field(0), field(1)
+	rateHz, mode := field(2), field(3)
+	if version != 1 || headerBytes != len(b) {
+		return nil, errMediaCodec
+	}
+	// Validate mode before using it as a shift count.
+	if mode < 0 || mode > 2 || rateHz != 8000<<mode {
+		return nil, errMediaCodec
+	}
+	bitstreamVersion, channels := field(4), field(5)
+	if bitstreamVersion != 4 || channels < 1 || channels > 2 {
+		return nil, errMediaCodec
+	}
+	frameSamples, vbr := field(7), field(8)
+	framesPerPacket, extraHeaders := field(9), field(10)
+	if frameSamples != rateHz/50 || vbr < 0 || vbr > 1 || framesPerPacket < 1 || framesPerPacket > 100 {
+		return nil, errMediaCodec
+	}
+	if extraHeaders < 0 || extraHeaders > 32 || field(11) != 0 || field(12) != 0 {
 		return nil, errMediaCodec
 	}
 	if e := p.budget(len(b)); e != nil {
 		return nil, e
 	}
-	if !p.meta.retentionOnly && (!p.text(string(bytes.TrimRight(b[8:28], "\x00"))) || len(b) != 80 || field(10) != 0) {
+	if !p.meta.retentionOnly && (!p.text(string(bytes.TrimRight(b[8:28], "\x00"))) || len(b) != 80 || extraHeaders != 0) {
 		return nil, errMediaMetadata
 	}
-	return &speexStream{rate: rate, layers: mode, frames: field(9), extra: field(10)}, nil
+	return &speexStream{rate: rateHz, layers: mode, frames: framesPerPacket, extra: extraHeaders}, nil
 }
 
 func (s *speexStream) packet(p *passthroughMetadata, b []byte) (uint64, error) {

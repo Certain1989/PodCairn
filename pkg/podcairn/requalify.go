@@ -132,11 +132,11 @@ func planRequalification(ctx context.Context, r *archiveRoots, podcast, episode 
 	return report, nil
 }
 func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, job schedulerJob) error {
-	unlock, ok := tryLockPodcast(job.slug)
+	unlock, ok := tryLockPodcast(job.podcastID)
 	if !ok {
 		return errWriterBusy
 	}
-	t, e := loadRequalTarget(ctx, r, job.slug, job.episode)
+	t, e := loadRequalTarget(ctx, r, job.podcastID, job.episode)
 	unlock()
 	if e != nil {
 		return e
@@ -145,14 +145,14 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 	if uint64(p.generation) != job.generation || uint64(p.source) != job.sourceGeneration {
 		return errAcquisitionHeld
 	}
-	if e = nativeRetryGate(ctx, r.catalogue, job.slug, "feed", time.Now()); e != nil {
+	if e = nativeRetryGate(ctx, r.catalogue, job.podcastID, "feed", time.Now()); e != nil {
 		return e
 	}
-	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, r.catalogue, job.slug, client, p.locator, FeedValidators{})
+	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, r.catalogue, job.podcastID, client, p.locator, FeedValidators{})
 	if notificationActualFailure(e) && ctx.Err() == nil {
-		e = errors.Join(e, recordSubscriptionFailure(ctx, r.catalogue, job.slug, "feed", p.source, p.generation, e, time.Now()))
+		e = errors.Join(e, recordSubscriptionFailure(ctx, r.catalogue, job.podcastID, "feed", p.source, p.generation, e, time.Now()))
 	}
-	e = nativeUpstreamOutcome(ctx, r.catalogue, job.slug, "feed", e, time.Now())
+	e = nativeUpstreamOutcome(ctx, r.catalogue, job.podcastID, "feed", e, time.Now())
 	if e != nil {
 		return e
 	}
@@ -160,13 +160,13 @@ func requalifyEpisode(ctx context.Context, r *archiveRoots, client HTTPClient, j
 		return errAcquisitionHeld
 	}
 	// Only an unconditional newly accepted representation can authorize retry.
-	unlock, ok = tryLockPodcast(job.slug)
+	unlock, ok = tryLockPodcast(job.podcastID)
 	if !ok {
 		return errWriterBusy
 	}
 	defer unlock()
 	scope := feedScope{requested: p.locator, effective: effective, source: p.source, generation: p.generation, validators: validators}
-	if e = mergeCatalogueFeed(ctx, r.catalogue, job.slug, scope, feed); e != nil {
+	if e = mergeCatalogueFeed(ctx, r.catalogue, job.podcastID, scope, feed); e != nil {
 		if errors.Is(e, errIdentityCapacity) {
 			return requalifyCapacityLimited(ctx, r, job, scope, feed)
 		}
@@ -184,7 +184,7 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job schedule
 	ctx, closeMetadata := withMetadataScope(ctx)
 	defer closeMetadata()
 
-	t, e := loadRequalTarget(ctx, r, job.slug, job.episode)
+	t, e := loadRequalTarget(ctx, r, job.podcastID, job.episode)
 	if e != nil {
 		return e
 	}
@@ -198,13 +198,13 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job schedule
 	var ep EpisodeEntry
 	seen := false
 	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
-		links, e := hasPublisherLinks(ctx, q, job.slug, t.m.id)
+		links, e := hasPublisherLinks(ctx, q, job.podcastID, t.m.id)
 		if e != nil {
 			return e
 		}
 		for _, variants := range groups {
 			v := variants[0].ep
-			matched, ok, e := publisherTarget(ctx, q, job.slug, t.m, t.guid, variants[0].item, links)
+			matched, ok, e := publisherTarget(ctx, q, job.podcastID, t.m, t.guid, variants[0].item, links)
 			if e != nil {
 				return e
 			}
@@ -225,21 +225,21 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job schedule
 		return errAcquisitionHeld
 	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		cur, e := loadFeedControl(ctx, tx, job.slug)
+		cur, e := loadFeedControl(ctx, tx, job.podcastID)
 		if e != nil {
 			return e
 		}
 		if !cur.current(scope) || !cur.accepted(scope) || cur.hash != t.control.hash {
 			return errAcquisitionHeld
 		}
-		limited, e := capacityLimited(ctx, tx, job.slug)
+		limited, e := capacityLimited(ctx, tx, job.podcastID)
 		if e != nil {
 			return e
 		}
 		if !limited {
 			return errAcquisitionHeld
 		}
-		found, e := lookupFeedIdentity(ctx, tx, job.slug, ep)
+		found, e := lookupFeedIdentity(ctx, tx, job.podcastID, ep)
 		if e != nil {
 			return e
 		}
@@ -260,16 +260,16 @@ func requalifyCapacityLimited(ctx context.Context, r *archiveRoots, job schedule
 			return errAcquisitionHeld
 		}
 		meta := PodcastMeta{FeedURL: cur.locator, Title: cur.title, Author: cur.author, ImageURL: cur.image}
-		if e = classifyCatalogue(ctx, tx, job.slug, &meta); e != nil || (!meta.metadataClassified && !meta.MetadataContextRestricted) || (meta.MetadataHistoryUnknown && !meta.MetadataContextRestricted) {
+		if e = classifyCatalogue(ctx, tx, job.podcastID, &meta); e != nil || (!meta.metadataClassified && !meta.MetadataContextRestricted) || (meta.MetadataHistoryUnknown && !meta.MetadataContextRestricted) {
 			return errAcquisitionHeld
 		}
-		if e = exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='pending',error_code=NULL,availability='present' WHERE podcast_id=? AND episode_id=? AND phase='held' AND error_code=? AND current_locator=? AND locator_source_generation=? AND final_sha256 IS NULL AND raw_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=?)`, job.slug, t.m.id, t.m.errorCode, ep.EnclosureURL, cur.source, t.m.id)); e != nil {
+		if e = exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='pending',error_code=NULL,availability='present' WHERE podcast_id=? AND episode_id=? AND phase='held' AND error_code=? AND current_locator=? AND locator_source_generation=? AND final_sha256 IS NULL AND raw_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=?)`, job.podcastID, t.m.id, t.m.errorCode, ep.EnclosureURL, cur.source, t.m.id)); e != nil {
 			return e
 		}
 		if e = recordLocatorRevalidation(ctx, tx, t.m, ep, cur.source, cur.generation); e != nil {
 			return e
 		}
-		return recordCapacityProof(ctx, tx, job.slug, t.m.id, ep.EnclosureURL, cur)
+		return recordCapacityProof(ctx, tx, job.podcastID, t.m.id, ep.EnclosureURL, cur)
 	})
 }
 
@@ -281,7 +281,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 	if e != nil {
 		return e
 	}
-	t, e := loadRequalTarget(ctx, r, job.slug, job.episode)
+	t, e := loadRequalTarget(ctx, r, job.podcastID, job.episode)
 	if e != nil || t.control.hash != hash || t.control.generation < scope.generation || t.control.generation > scope.generation+1 {
 		return errAcquisitionHeld
 	}
@@ -290,17 +290,17 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 		return errAcquisitionHeld
 	}
 	return r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		cur, e := loadFeedControl(ctx, tx, job.slug)
+		cur, e := loadFeedControl(ctx, tx, job.podcastID)
 		if e != nil || !cur.current(scope) || !cur.accepted(scope) || cur.hash != t.control.hash {
 			return errAcquisitionHeld
 		}
-		links, e := hasPublisherLinks(ctx, tx, job.slug, t.m.id)
+		links, e := hasPublisherLinks(ctx, tx, job.podcastID, t.m.id)
 		if e != nil {
 			return e
 		}
 		var selected matchedEpisode
 		var selectedKey string
-		rows, e := tx.QueryContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=? ORDER BY item_ordinal LIMIT ?`, job.slug, maxFeedItems+1)
+		rows, e := tx.QueryContext(ctx, `SELECT raw_item FROM accepted_items WHERE podcast_id=? ORDER BY item_ordinal LIMIT ?`, job.podcastID, maxFeedItems+1)
 		if e != nil {
 			return e
 		}
@@ -321,7 +321,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 			if json.Unmarshal(raw, &item) != nil {
 				return errCatalogue
 			}
-			matched, ok, e := publisherTarget(ctx, tx, job.slug, t.m, t.guid, item, links)
+			matched, ok, e := publisherTarget(ctx, tx, job.podcastID, t.m, t.guid, item, links)
 			if e != nil {
 				return e
 			}
@@ -360,7 +360,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 			return errAcquisitionHeld
 		}
 		var count int
-		if e = tx.QueryRowContext(ctx, `SELECT observed_item_count FROM podcasts WHERE podcast_id=?`, job.slug).Scan(&count); e != nil || count != n {
+		if e = tx.QueryRowContext(ctx, `SELECT observed_item_count FROM podcasts WHERE podcast_id=?`, job.podcastID).Scan(&count); e != nil || count != n {
 			return errAcquisitionHeld
 		}
 		f := cur.filters
@@ -368,7 +368,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 			return errAcquisitionHeld
 		}
 		meta := PodcastMeta{FeedURL: cur.locator, Title: cur.title, Author: cur.author, ImageURL: cur.image}
-		if e = classifyCatalogue(ctx, tx, job.slug, &meta); e != nil || (!meta.metadataClassified && !meta.MetadataContextRestricted) || (meta.MetadataHistoryUnknown && !meta.MetadataContextRestricted) {
+		if e = classifyCatalogue(ctx, tx, job.podcastID, &meta); e != nil || (!meta.metadataClassified && !meta.MetadataContextRestricted) || (meta.MetadataHistoryUnknown && !meta.MetadataContextRestricted) {
 			return errAcquisitionHeld
 		}
 		if t.locatorUnknown {
@@ -377,7 +377,7 @@ func requalifyAccepted(ctx context.Context, r *archiveRoots, job schedulerJob, s
 			}
 		}
 		// Fresh identity only; never replace an archived file or change its ordinal.
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='pending',error_code=NULL,current_locator=?,locator_source_generation=?,availability='present' WHERE podcast_id=? AND episode_id=? AND phase='held' AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=?)`, ep.EnclosureURL, cur.source, job.slug, job.episode, t.m.errorCode, job.episode))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='pending',error_code=NULL,current_locator=?,locator_source_generation=?,availability='present' WHERE podcast_id=? AND episode_id=? AND phase='held' AND error_code=? AND final_sha256 IS NULL AND raw_sha256 IS NULL AND NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=?)`, ep.EnclosureURL, cur.source, job.podcastID, job.episode, t.m.errorCode, job.episode))
 	})
 }
 
@@ -453,7 +453,7 @@ func (app *App) handleRequalify(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "archive settings changed", 409)
 			return
 		}
-		app.enqueue(w, r, []schedulerJob{{kind: "requalify", slug: id, episode: episode, generation: v.Generation, sourceGeneration: v.Source}})
+		app.enqueue(w, r, []schedulerJob{{kind: "requalify", podcastID: id, episode: episode, generation: v.Generation, sourceGeneration: v.Source}})
 		return
 	}
 	e = app.Roots.catalogue.read(r.Context(), func(q *sql.Conn) error {

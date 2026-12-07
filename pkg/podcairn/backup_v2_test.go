@@ -2,11 +2,22 @@ package podcairn
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func restoreArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
+	return restoreArchiveMode(ctx, cfg, dir, requireMount, false)
+}
+func restoreArchiveMode(ctx context.Context, cfg Config, dir string, requireMount, logical bool) error {
+	return restoreArchiveWithFault(ctx, cfg, dir, requireMount, logical, nil)
+}
+func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requireMount, logical bool, fault acquisitionFault) error {
+	return restoreArchiveWithOptions(ctx, cfg, dir, archiveRestoreOptions{requireMount: requireMount, logical: logical}, fault)
+}
 
 func privateTestDir(t *testing.T, p string) string {
 	t.Helper()

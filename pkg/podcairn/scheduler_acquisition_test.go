@@ -16,6 +16,45 @@ import (
 // must not have a second writer. Shutdown joins the cancelled media worker
 // before reopening the catalogue and resuming from the durable state.
 func TestSchedulerBlockedAcquisitionDoesNotBlockOtherArchives(t *testing.T) {
+	t.Run("media-result-projection", func(t *testing.T) {
+		for _, tc := range []struct {
+			name                                               string
+			disposition                                        mediaTurnDisposition
+			clearReadiness, progress, priorProgress            bool
+			afterOrdinal                                       uint32
+			wantBlocked, wantFinished, wantReady, wantProgress bool
+		}{
+			{"continue", mediaContinue, false, false, false, 12, false, false, true, false},
+			{"companion-progress", mediaContinue, false, true, false, 12, false, false, true, true},
+			{"defer-after-progress", mediaDeferPodcast, false, true, false, 12, true, false, true, true},
+			{"paused", mediaContinue, true, false, true, 12, false, false, false, true},
+			{"no-eligible-audio", mediaDeferPodcast, true, false, false, 0, true, false, false, false},
+			{"budget-ended", mediaFinishPass, false, false, true, 12, false, true, true, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				const id, other = "synthetic-podcast", "unrelated-podcast"
+				s := &archiveScheduler{mediaReady: map[string]bool{id: true, other: true}, mediaAfter: map[string]uint32{id: 7, other: 9}}
+				pass := &nativeMediaPass{
+					progress: tc.priorProgress,
+					blocked:  map[string]bool{}, coverDone: map[string]bool{},
+					inventoried: map[string]bool{}, companionDone: map[string]bool{},
+				}
+				s.applyMediaResult(pass, mediaWorkResult{
+					mediaWork:   mediaWork{podcastID: id, coverDone: true, inventoried: true, companionDone: true, afterOrdinal: tc.afterOrdinal},
+					disposition: tc.disposition, clearReadiness: tc.clearReadiness, progress: tc.progress,
+				})
+				if pass.blocked[id] != tc.wantBlocked || pass.finished != tc.wantFinished || s.mediaReady[id] != tc.wantReady || pass.progress != tc.wantProgress {
+					t.Fatal("turn disposition changed coordinator scheduling")
+				}
+				if !pass.coverDone[id] || !pass.inventoried[id] || !pass.companionDone[id] || s.mediaAfter[id] != tc.afterOrdinal {
+					t.Fatal("turn continuation state lost")
+				}
+				if !s.mediaReady[other] || s.mediaAfter[other] != 9 || pass.blocked[other] {
+					t.Fatal("turn affected unrelated archive")
+				}
+			})
+		}
+	})
 	for _, interrupted := range []bool{false, true} {
 		name := "complete"
 		if interrupted {
@@ -99,7 +138,7 @@ func TestSchedulerBlockedAcquisitionDoesNotBlockOtherArchives(t *testing.T) {
 				t.Fatal("media request not reached")
 			}
 			before := polls.Load()
-			ids, e := s.enqueue([]schedulerJob{{kind: "refresh", slug: a, generation: ma.Generation, sourceGeneration: ma.SourceGeneration}, {kind: "refresh", slug: b, generation: mb.Generation, sourceGeneration: mb.SourceGeneration}})
+			ids, e := s.enqueue([]schedulerJob{{kind: "refresh", podcastID: a, generation: ma.Generation, sourceGeneration: ma.SourceGeneration}, {kind: "refresh", podcastID: b, generation: mb.Generation, sourceGeneration: mb.SourceGeneration}})
 			catMust(t, e)
 			deadline := time.Now().Add(15 * time.Second)
 			for s.jobStatus(ids[1]) != "complete" || polls.Load() < before+2 {

@@ -114,7 +114,7 @@ func TestCatalogueRefreshRedactionSurvivesRestart(t *testing.T) {
 func TestStrictJSONStructuralPreflight(t *testing.T) {
 	// Use supported settings/command shapes, not a retired index schema.
 	var cfg archiveConfigFile
-	catMust(t, strictLegacyJSON([]byte(`{"version":2,"archive_id":"synthetic","poll_interval":"1h"}`), &cfg))
+	catMust(t, strictJSONDocument([]byte(`{"version":2,"archive_id":"synthetic","poll_interval":"1h"}`), &cfg))
 	if cfg.Version != 2 || cfg.ArchiveID != "synthetic" || cfg.PollInterval != "1h" {
 		t.Fatal("settings not decoded")
 	}
@@ -128,16 +128,16 @@ func TestStrictJSONStructuralPreflight(t *testing.T) {
 		`{"version":3,"extra":[` + strings.Repeat(`{},`, maxJSONCollectionEntries) + `{}]}`,
 	} {
 		before := cfg
-		if err := strictLegacyJSON([]byte(input), &cfg); err == nil || cfg != before {
+		if err := strictJSONDocument([]byte(input), &cfg); err == nil || cfg != before {
 			t.Fatal("structural validation occurred after typed mutation")
 		}
 	}
 	var req localRequest
-	catMust(t, strictLegacyJSON([]byte(`{"action":"list"}`), &req))
+	catMust(t, strictJSONDocument([]byte(`{"action":"list"}`), &req))
 	if req.Action != "list" {
 		t.Fatal("command not decoded")
 	}
-	if strictLegacyJSON([]byte(`{"action":"list","unknown":true}`), &req) == nil {
+	if strictJSONDocument([]byte(`{"action":"list","unknown":true}`), &req) == nil {
 		t.Fatal("unknown command field accepted")
 	}
 }

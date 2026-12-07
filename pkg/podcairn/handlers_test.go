@@ -116,6 +116,24 @@ func TestManagementFailsClosed(t *testing.T) {
 	}
 }
 func TestProtectedRouteInventory(t *testing.T) {
+	// Provisional document sessions use exact routes and selected prefixes;
+	// this classification is deliberately not the routing or auth allowlist.
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{"/add", true}, {"/add/", false}, {"/settings/network", true},
+		{"/settings/network/", false}, {"/jobs", false}, {"/jobs/", true},
+		{"/subscriptions/after/", true}, {"/subscriptions/after", false},
+		{"/podcasts/synthetic", true}, {"/podcasts/synthetic/cover.jpg", false},
+		{"/podcasts/synthetic/cover.jpg/", true}, {"/podcasts", false},
+		{"/archive/synthetic/feed.xml", false}, {"/static/style.css", false},
+	} {
+		if got := managementDocument(tc.path); got != tc.want {
+			t.Errorf("document classification %q: got %t, want %t", tc.path, got, tc.want)
+		}
+	}
+
 	app, id := nativeManagementApp(t, nativeManagementFeed)
 	g := testGate(t, app)
 	session := sessionFor(t, g)
@@ -358,7 +376,7 @@ func TestUnboundSchedulerCannotMutate(t *testing.T) {
 		t.Fatal("unbound job contacted upstream")
 		return nil, nil
 	})
-	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "add", locator: "https://example.invalid/feed"}, {kind: "refresh", slug: "synthetic"}})
+	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "add", locator: "https://example.invalid/feed"}, {kind: "refresh", podcastID: "synthetic"}})
 	catMust(t, e)
 	for _, id := range ids {
 		j, ok := app.scheduler.pop()

@@ -5,9 +5,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -296,6 +298,15 @@ func TestRSSLongAssemblyPreemption(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture lock unavailable")
 	}
+	expired, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got, release, admitted := g.delivery.beginLongAssembly(expired, testPodcastID, unlock); admitted {
+		release()
+		t.Fatal("cancelled request admitted")
+	} else if got != expired || release != nil {
+		unlock()
+		t.Fatal("refused admission replaced ordinary context or cleanup")
+	}
 	ctx, finish, ok := g.delivery.beginLongAssembly(t.Context(), testPodcastID, unlock)
 	if !ok {
 		unlock()
@@ -373,6 +384,44 @@ func TestRSSUnlinkedStaging(t *testing.T) {
 	}
 }
 
+// A deterministic response setup fault, rather than a real client timing out.
+// The recorder captures any unexpected response bytes.
+type rssDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	calls int
+}
+
+func (w *rssDeadlineRecorder) SetWriteDeadline(_ time.Time) error {
+	w.calls++
+	return errors.New("synthetic response deadline failure")
+}
+
+func assertRSSLongSetupCleanup(t *testing.T, g *rssTestGateway, cred rssTestCredential) {
+	t.Helper()
+	w := &rssDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	r := httptest.NewRequest(http.MethodGet, "/archive/"+testPodcastID+"/feed.xml", nil).WithContext(t.Context())
+	g.delivery.feed(w, r, testPodcastID, rssCredential{kind: rssBasic, id: cred.user, secret: cred.secret})
+	if w.calls != 1 || w.Body.Len() != 0 || w.Header().Get("Content-Length") != "" {
+		t.Fatal("response setup failure did not abort complete assembly")
+	}
+	g.delivery.mu.Lock()
+	active := len(g.delivery.assemblies)
+	g.delivery.mu.Unlock()
+	if active != 0 || len(g.delivery.longFeeds) != 0 {
+		t.Fatal("response setup failure leaked assembly state or slot")
+	}
+	unlock, ok := tryLockPodcast(testPodcastID)
+	if !ok {
+		t.Fatal("response setup failure leaked podcast lock")
+	}
+	defer unlock()
+	_, finish, ok := g.delivery.beginLongAssembly(t.Context(), testPodcastID, unlock)
+	if !ok {
+		t.Fatal("slot not reusable after response setup failure")
+	}
+	finish()
+}
+
 func TestRSSAdaptiveLongAdmission(t *testing.T) {
 	r, _ := rssScaleArchive(t, 1, 1)
 	g := newRSSNativeTLS(t, r)
@@ -384,6 +433,11 @@ func TestRSSAdaptiveLongAdmission(t *testing.T) {
 	// Reuse the same advisory hint recorded when an authorized short
 	// assembly exhausts its budget. The count is below every large threshold.
 	g.delivery.noteLongFeed(testPodcastID)
+	// The advisory hint attempts long admission before catalogue cardinality.
+	assertRSSLongSetupCleanup(t, g, cred)
+	if !g.delivery.prefersLongFeed(testPodcastID) {
+		t.Fatal("failed response setup cleared retry hint")
+	}
 	_, finish, ok := g.delivery.beginLongAssembly(t.Context(), "synthetic-other", func() {})
 	if !ok {
 		t.Fatal("slot unavailable")
@@ -415,6 +469,11 @@ func TestRSSCountSelectedOrdinaryFallback(t *testing.T) {
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
 	feed := "/archive/" + testPodcastID + "/feed.xml"
+	// Without a hint, cardinality triggers the same three-outcome admission.
+	if g.delivery.prefersLongFeed(testPodcastID) {
+		t.Fatal("unexpected cost hint in cardinality fixture")
+	}
+	assertRSSLongSetupCleanup(t, g, cred)
 	_, finish, ok := g.delivery.beginLongAssembly(t.Context(), "other-synthetic-archive", func() {})
 	if !ok {
 		t.Fatal("rival slot unavailable")

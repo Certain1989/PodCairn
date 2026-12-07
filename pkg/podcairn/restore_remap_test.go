@@ -144,9 +144,9 @@ func TestRestoreProfileRemap(t *testing.T) {
 						t.Fatal("ordinary restore remapped permissions")
 					}
 					assertEmptyRestoreTargets(t, target)
-					catMust(t, restoreArchiveRemapMode(ctx, target, backup, false, logical, true, nil))
+					catMust(t, restoreArchiveWithOptions(ctx, target, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil))
 					checkRemappedFixture(t, target, f, id)
-					if e := restoreArchiveRemapMode(ctx, target, backup, false, logical, true, nil); e == nil {
+					if e := restoreArchiveWithOptions(ctx, target, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil); e == nil {
 						t.Fatal("occupied destination overwritten")
 					}
 				})
@@ -187,7 +187,7 @@ func TestRestoreRemapPreparedAlias(t *testing.T) {
 	catMust(t, backupArchive(ctx, cfg, backup, false))
 	for _, logical := range []bool{false, true} {
 		target := emptyRestoreTargets(t, remapConfig("", "", "private"))
-		catMust(t, restoreArchiveRemapMode(ctx, target, backup, false, logical, true, nil))
+		catMust(t, restoreArchiveWithOptions(ctx, target, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil))
 		rest, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
 		catMust(t, e)
 		catMust(t, recoverAcquisitions(ctx, rest))
@@ -248,7 +248,7 @@ func TestRestoreRemapRefusalAndInterruption(t *testing.T) {
 					catMust(t, os.Chtimes(path, st.ModTime(), st.ModTime()))
 				}()
 			}
-			if e := restoreArchiveRemapMode(ctx, target, backup, false, false, true, nil); e == nil {
+			if e := restoreArchiveWithOptions(ctx, target, backup, archiveRestoreOptions{remapPermissions: true}, nil); e == nil {
 				t.Fatal("unsafe remap preflight admitted")
 			}
 			assertEmptyRestoreTargets(t, target)
@@ -259,7 +259,7 @@ func TestRestoreRemapRefusalAndInterruption(t *testing.T) {
 			t.Run(fmt.Sprintf("logical=%t/%s", logical, step), func(t *testing.T) {
 				target := emptyRestoreTargets(t, remapConfig("", "", "shared"))
 				stop := errors.New("synthetic stop")
-				if e := restoreArchiveRemapMode(ctx, target, backup, false, logical, true, func(s string) error {
+				if e := restoreArchiveWithOptions(ctx, target, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, func(s string) error {
 					if s == step {
 						return stop
 					}
@@ -275,7 +275,7 @@ func TestRestoreRemapRefusalAndInterruption(t *testing.T) {
 						r.Close()
 						t.Fatal("interrupted remap started")
 					}
-					if e := restoreArchiveRemapMode(ctx, target, backup, false, logical, true, nil); e == nil {
+					if e := restoreArchiveWithOptions(ctx, target, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil); e == nil {
 						t.Fatal("interrupted destination overwritten")
 					}
 				}
@@ -288,7 +288,7 @@ func TestRestoreRemapRefusalAndInterruption(t *testing.T) {
 	other := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	catMust(t, backupArchive(ctx, cfg, other, false))
 	target := emptyRestoreTargets(t, remapConfig("", "", "shared"))
-	if e := restoreArchiveRemapMode(ctx, target, other, false, false, true, nil); e == nil {
+	if e := restoreArchiveWithOptions(ctx, target, other, archiveRestoreOptions{remapPermissions: true}, nil); e == nil {
 		t.Fatal("unqualified symlink exposed")
 	}
 	assertEmptyRestoreTargets(t, target)

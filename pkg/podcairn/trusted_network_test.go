@@ -288,7 +288,7 @@ func TestTrustedNetworkRestoreReview(t *testing.T) {
 		catMust(t, backupArchive(ctx, cfg, copy, false))
 		for _, logical := range []bool{false, true} {
 			target := emptyRestoreTargets(t, remapConfig("", "", "private"))
-			catMust(t, restoreArchiveRemapMode(ctx, target, copy, false, logical, true, nil))
+			catMust(t, restoreArchiveWithOptions(ctx, target, copy, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil))
 			restored, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
 			catMust(t, e)
 			check(restored)

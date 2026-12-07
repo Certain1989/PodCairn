@@ -79,7 +79,7 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 		}
 	} else {
 		data, err := readBounded(in, maxFormBytes)
-		if err != nil || strictLegacyJSON(data, &req) != nil {
+		if err != nil || strictJSONDocument(data, &req) != nil {
 			return errSettings
 		}
 	}

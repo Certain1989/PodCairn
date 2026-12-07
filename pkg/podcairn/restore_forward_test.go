@@ -161,7 +161,7 @@ func TestRestoreForwardBaseline(t *testing.T) {
 						}
 						return nil
 					}
-					e := restoreArchiveWithTransition(ctx, target, backup, false, logical, false, nil, transition)
+					e := restoreArchiveWithTransition(ctx, target, backup, archiveRestoreOptions{logical: logical}, nil, transition)
 					if !called {
 						t.Fatalf("transition not reached: %v", e)
 					}

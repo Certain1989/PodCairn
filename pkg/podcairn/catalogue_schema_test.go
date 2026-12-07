@@ -53,15 +53,15 @@ func TestAcquisitionPolicySQLConstraints(t *testing.T) {
 		_, e := tx.Exec(`INSERT INTO acquisition_rules VALUES(?,?,0,'synthetic')`, rule, testPodcastID)
 		return e
 	}))
-	for _, statement := range []string{
-		`UPDATE podcasts SET retired=1`,
-		`UPDATE podcasts SET strict_metadata=2`,
-		`UPDATE podcasts SET download_after=1`,
-		`INSERT INTO acquisition_rules VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','00000000000000000000000000000001',0,'duplicate position')`,
-		`INSERT INTO acquisition_rules VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','00000000000000000000000000000001',32,'out of bounds')`,
-		`INSERT INTO acquisition_rules VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','ffffffffffffffffffffffffffffffff',0,'orphan')`,
-		`INSERT INTO acquisition_rules VALUES('invalid','00000000000000000000000000000001',1,'invalid identifier')`,
-		`UPDATE acquisition_rules SET pattern=''`,
+	for _, probe := range []struct{ name, statement string }{
+		{"retired with active policy", `UPDATE podcasts SET retired=1`},
+		{"invalid metadata boolean", `UPDATE podcasts SET strict_metadata=2`},
+		{"invalid download cutoff", `UPDATE podcasts SET download_after=1`},
+		{"duplicate rule position", `INSERT INTO acquisition_rules VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','00000000000000000000000000000001',0,'duplicate position')`},
+		{"position outside limit", `INSERT INTO acquisition_rules VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','00000000000000000000000000000001',32,'out of bounds')`},
+		{"foreign podcast", `INSERT INTO acquisition_rules VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','ffffffffffffffffffffffffffffffff',0,'orphan')`},
+		{"malformed rule ID", `INSERT INTO acquisition_rules VALUES('invalid','00000000000000000000000000000001',1,'invalid identifier')`},
+		{"empty rule pattern", `UPDATE acquisition_rules SET pattern=''`},
 	} {
 		catMust(t, r.catalogue.read(ctx, func(conn *sql.Conn) error {
 			tx, e := conn.BeginTx(ctx, nil)
@@ -69,8 +69,8 @@ func TestAcquisitionPolicySQLConstraints(t *testing.T) {
 				return e
 			}
 			defer tx.Rollback()
-			if _, e = tx.ExecContext(ctx, statement); e == nil {
-				t.Errorf("SQL accepted %s", statement)
+			if _, e = tx.ExecContext(ctx, probe.statement); e == nil {
+				t.Errorf("SQL accepted %s", probe.name)
 			}
 			return nil
 		}))

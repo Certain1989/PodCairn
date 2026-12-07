@@ -215,9 +215,11 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 	if failures != 1 || missingRequests.Load() != 1 {
 		t.Fatal("unavailable transcript fixture not exercised")
 	}
+	// Capture the original allocation once, then compare every later archive
+	// against that identity and the independent publisher fixtures.
 	idByGUID := map[string]string{}
 	originalAssetIDs := map[string]string{}
-	assertOriginals := func(t *testing.T, r *archiveRoots) {
+	assertOriginals := func(t *testing.T, r *archiveRoots, captureBaseline bool) {
 		t.Helper()
 		var text strings.Builder
 		type original struct {
@@ -225,6 +227,7 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 			body                       []byte
 		}
 		var originals []original
+		actualEpisodes := 0
 		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 			rows, e := q.QueryContext(ctx, `SELECT guid,episode_id,current_locator FROM episodes WHERE podcast_id=?`, podcast)
 			if e != nil {
@@ -239,7 +242,12 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 				if old, ok := idByGUID[guid]; ok && old != id {
 					t.Fatal("episode identity changed")
 				}
-				idByGUID[guid] = id
+				if captureBaseline {
+					idByGUID[guid] = id
+				} else if idByGUID[guid] != id {
+					t.Fatal("unexpected episode identity after original allocation")
+				}
+				actualEpisodes++
 				text.WriteString(locator)
 			}
 			e = rows.Err()
@@ -292,12 +300,16 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 				if old, ok := originalAssetIDs[v.locator]; ok && old != v.id {
 					t.Fatal("companion identity changed")
 				}
-				originalAssetIDs[v.locator] = v.id
+				if captureBaseline {
+					originalAssetIDs[v.locator] = v.id
+				} else if originalAssetIDs[v.locator] != v.id {
+					t.Fatal("unexpected companion identity after original allocation")
+				}
 				seen[v.locator] = true
 			}
 		}
-		if len(seen) != 6 || len(idByGUID) != len(want.Episodes) {
-			t.Fatalf("retained companion originals=%d; episode identities=%d", len(seen), len(idByGUID))
+		if len(seen) != 6 || len(idByGUID) != len(want.Episodes) || actualEpisodes != len(want.Episodes) {
+			t.Fatalf("retained companion originals=%d; episode identities=%d", len(seen), actualEpisodes)
 		}
 		for _, marker := range want.Private {
 			if !strings.Contains(text.String(), marker) {
@@ -305,7 +317,7 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 			}
 		}
 	}
-	assertOriginals(t, r)
+	assertOriginals(t, r, true)
 	var upstreamDuringDelivery atomic.Int64
 	gateway := func(t *testing.T, r *archiveRoots) *rssTestGateway {
 		return newRSSNativeTLSConfigured(t, r, func(_ *httptest.Server, app *App) {
@@ -324,7 +336,7 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 		g.action(t, manage, "enable", "", 303)
 		return g.action(t, manage, "create", "", 200), issueURLGrant(t, g, podcast, "")
 	}
-	var baseline *semanticFixtureDoc
+	var originalProjection *semanticFixtureDoc
 	var resourcePaths []string
 	verify := func(t *testing.T, g *rssTestGateway, basic rssTestCredential, grant rssCredential, full bool) {
 		t.Helper()
@@ -354,16 +366,34 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 		}
 		var normalized semanticFixtureDoc
 		catMust(t, xml.Unmarshal(bytes.ReplaceAll(body, []byte(base), []byte("ARCHIVE")), &normalized))
-		if baseline == nil {
-			baseline = &normalized
-		} else if !reflect.DeepEqual(*baseline, normalized) {
+		if originalProjection == nil {
+			originalProjection = &normalized
+		} else if !reflect.DeepEqual(*originalProjection, normalized) {
 			t.Fatal("archive semantics changed across withdrawal, rotation, restart or restore")
 		}
 		var doc semanticFixtureDoc
 		catMust(t, xml.Unmarshal(body, &doc))
 		c := doc.Channel
-		if c.Title != want.Channel.Title || c.Language != want.Channel.Language || c.Author != want.Channel.Author || c.Category.Text != want.Channel.Category || c.Funding.URL != want.Channel.Funding || c.Funding.Text != "Support the show" || len(c.Items) != len(want.Episodes) || c.RSSImage.Title != "Field Notes" || c.RSSImage.Link != "https://publisher.example/show" {
-			t.Fatal("channel semantics differ from independent fixture")
+		if c.Title != want.Channel.Title {
+			t.Fatal("channel title differs from independent fixture")
+		}
+		if c.Language != want.Channel.Language {
+			t.Fatal("channel language differs from independent fixture")
+		}
+		if c.Author != want.Channel.Author {
+			t.Fatal("channel author differs from independent fixture")
+		}
+		if c.Category.Text != want.Channel.Category {
+			t.Fatal("channel category differs from independent fixture")
+		}
+		if c.Funding.URL != want.Channel.Funding || c.Funding.Text != "Support the show" {
+			t.Fatal("channel funding differs from independent fixture")
+		}
+		if len(c.Items) != len(want.Episodes) {
+			t.Fatal("channel episode count differs from independent fixture")
+		}
+		if c.RSSImage.Title != "Field Notes" || c.RSSImage.Link != "https://publisher.example/show" {
+			t.Fatal("RSS image semantics differ from independent fixture")
 		}
 		paths := map[string]bool{}
 		// Fetch every role through both auth forms. Verify exact declared local
@@ -452,8 +482,32 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 				found = true
 				date, e := time.Parse(time.RFC1123Z, v.Date)
 				catMust(t, e)
-				if v.Title != w.Title || v.Description != w.Description || date.UTC().Format(time.RFC3339) != w.Date || v.Duration != w.Duration || v.GUID.Permanent != "false" || v.Enclosure.MIME != w.MIME || v.Enclosure.Length != int64(len(audio[w.Title])) || v.Enclosure.URL != base+"/media/"+idByGUID[w.GUID] || semanticNoteText(t, v.Encoded) != w.Content {
-					t.Fatal("episode semantics differ from independent fixture")
+				if v.Title != w.Title {
+					t.Fatal("episode title differs from independent fixture")
+				}
+				if v.Description != w.Description {
+					t.Fatal("episode description differs from independent fixture")
+				}
+				if date.UTC().Format(time.RFC3339) != w.Date {
+					t.Fatal("episode publication date differs from independent fixture")
+				}
+				if v.Duration != w.Duration {
+					t.Fatal("episode duration differs from independent fixture")
+				}
+				if v.GUID.Permanent != "false" {
+					t.Fatal("local episode GUID incorrectly marked permanent")
+				}
+				if v.Enclosure.MIME != w.MIME {
+					t.Fatal("episode enclosure MIME differs from independent fixture")
+				}
+				if v.Enclosure.Length != int64(len(audio[w.Title])) {
+					t.Fatal("episode enclosure length differs from original fixture")
+				}
+				if v.Enclosure.URL != base+"/media/"+idByGUID[w.GUID] {
+					t.Fatal("episode enclosure does not use original local identity")
+				}
+				if semanticNoteText(t, v.Encoded) != w.Content {
+					t.Fatal("episode note semantics differ from independent fixture")
 				}
 				fetch(v.Enclosure.URL, w.MIME, audio[w.Title])
 				roles := []string{"enclosure"}
@@ -621,7 +675,7 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 	end = bytes.LastIndex(corrected, []byte("</item>")) + len("</item>")
 	feed = append(bytes.Clone(corrected[:start]), corrected[end:]...)
 	catMust(t, refreshCatalogue(ctx, r, client, podcast, nil))
-	assertOriginals(t, r)
+	assertOriginals(t, r, false)
 	verify(t, g, basic, grant, false)
 	g.action(t, manage, "revoke", basic.user, 303)
 	for _, suffix := range resourcePaths {
@@ -637,7 +691,7 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 	catMust(t, r.Close())
 	r, e = acquireArchiveRoots(ctx, config, media, false)
 	catMust(t, e)
-	assertOriginals(t, r)
+	assertOriginals(t, r, false)
 	g = gateway(t, r)
 	verify(t, g, basic, grant, false)
 	closeGateway(g)
@@ -654,7 +708,7 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 			rest, e := acquireArchiveRoots(ctx, dst.ConfigDir, dst.MediaDir, false)
 			catMust(t, e)
 			defer rest.Close()
-			assertOriginals(t, rest)
+			assertOriginals(t, rest, false)
 			restored := gateway(t, rest)
 			defer closeGateway(restored)
 			for _, suffix := range append(slices.Clone(resourcePaths), "/feed.xml") {

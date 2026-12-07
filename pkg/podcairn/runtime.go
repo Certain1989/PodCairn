@@ -302,7 +302,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 	}
 	if e = mergeCatalogueFeed(ctx, r.catalogue, id, scope, feed); e != nil {
 		if episode != "" && errors.Is(e, errIdentityCapacity) {
-			re := requalifyCapacityLimited(ctx, r, schedulerJob{slug: id, episode: episode}, scope, feed)
+			re := requalifyCapacityLimited(ctx, r, schedulerJob{podcastID: id, episode: episode}, scope, feed)
 			if re != nil && !errors.Is(re, errAcquisitionHeld) && !errors.Is(re, sql.ErrNoRows) && !errors.Is(re, errOccupied) {
 				return re
 			}
@@ -310,7 +310,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 		return e
 	}
 	if episode != "" {
-		e = requalifyAccepted(ctx, r, schedulerJob{slug: id, episode: episode}, scope, feed)
+		e = requalifyAccepted(ctx, r, schedulerJob{podcastID: id, episode: episode}, scope, feed)
 		if e != nil && !errors.Is(e, errAcquisitionHeld) && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errOccupied) {
 			return e
 		}
@@ -501,7 +501,9 @@ func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change
 				}
 			}
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`, m.Paused, m.Retired, !m.descriptiveMetadata, cutoff, id, old.Generation))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`,
+			m.Paused, m.Retired, !m.descriptiveMetadata, cutoff,
+			id, old.Generation))
 	})
 	return e == nil, e
 }
@@ -757,36 +759,65 @@ func (s *archiveScheduler) startMedia(budget *passBudget) *nativeMediaPass {
 }
 
 // Only the coordinator owns pass cursors/readiness. The worker carries one
-// turn's flags; durable retry records and their fallback map share a separate
-// lock, never held over a fetch or media qualification.
+// turn's continuation state; durable retry records and their fallback map
+// share a separate lock, never held over a fetch or media qualification.
 type mediaWork struct {
-	id                                    string
+	podcastID                             string
 	budget                                *passBudget
 	coverDone, inventoried, companionDone bool
-	after                                 uint32
+	afterOrdinal                          uint32
 }
+
+// A turn either permits another round for this podcast, defers it for the
+// current pass, or ends the whole pass. Progress and readiness are separate:
+// companion work can make progress even when audio is deferred, and a
+// completed or paused podcast can be removed from readiness independently.
+type mediaTurnDisposition uint8
+
+const (
+	mediaContinue mediaTurnDisposition = iota
+	mediaDeferPodcast
+	mediaFinishPass
+)
+
 type mediaWorkResult struct {
 	mediaWork
-	blocked, clearReady, progress, finished bool
+	disposition              mediaTurnDisposition
+	clearReadiness, progress bool
+}
+
+// The pre-reservation eligibility check and the locked job lookup can both
+// discover that no audio is eligible. Keep the same retry, cursor and
+// companion policy in both cases; this is not a new scheduling decision.
+func (s *archiveScheduler) noEligibleAudio(ctx context.Context, v *mediaWorkResult) {
+	s.clearRetryContext(ctx, v.podcastID, "media")
+	v.afterOrdinal = 0
+	if v.companionDone {
+		v.disposition = mediaDeferPodcast
+		if v.coverDone {
+			v.clearReadiness = true
+		}
+	}
 }
 
 func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v mediaWorkResult) {
 	v.mediaWork = w
-	r, id := s.app.Roots, w.id
+	r, id := s.app.Roots, w.podcastID
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil {
-		v.blocked = true
+		v.disposition = mediaDeferPodcast
 		return
 	}
 	if m.Paused || m.Invalid || m.Deleting {
-		v.clearReady = true
+		v.clearReadiness = true
 		return
 	}
+	// Cover work may be deferred independently of episode audio.
 	if !v.coverDone && !s.retryBlockedContext(ctx, id, "cover", s.retryNow()) {
 		done, err := s.acquireCover(ctx, id, w.budget)
 		v.coverDone = done
 		if ctx.Err() != nil {
-			v.blocked = true
+			v.disposition = mediaDeferPodcast
 			return
 		}
 		if err != nil {
@@ -797,9 +828,10 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		}
 	}
 	if ctx.Err() != nil {
-		v.blocked = true
+		v.disposition = mediaDeferPodcast
 		return
 	}
+	// Companion work has its own continuation and may advance on an audio retry.
 	if !v.companionDone {
 		ctx, activity := s.app.activity.begin(ctx, "Companion acquisition", id, "")
 		done, err := acquireCompanion(ctx, r, scopedClient(ctx, s.app.Client, w.budget), id, w.budget)
@@ -817,56 +849,58 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		}
 	}
 	if ctx.Err() != nil {
-		v.blocked = true
+		v.disposition = mediaDeferPodcast
 		return
 	}
 	if s.retryBlockedContext(ctx, id, "media", s.retryNow()) {
 		// Media-specific retry does not stop successful companion work.
-		v.blocked = v.companionDone
+		if v.companionDone {
+			v.disposition = mediaDeferPodcast
+		}
 		return
 	}
 	// Avoid reserving worst-case disk space when there is no eligible episode.
 	e = catalogueJobAvailable(ctx, r.catalogue, id)
 	if errors.Is(e, sql.ErrNoRows) {
-		s.clearRetryContext(ctx, id, "media")
-		v.after = 0
-		v.blocked = v.companionDone
-		if v.coverDone && v.companionDone {
-			v.clearReady = true
-		}
+		s.noEligibleAudio(ctx, &v)
 		return
 	}
 	if e != nil {
-		v.blocked = true
+		v.disposition = mediaDeferPodcast
 		return
 	}
 	if !w.budget.attempt() {
-		v.finished = true
+		v.disposition = mediaFinishPass
 		return
 	}
+	// Reserve before taking the podcast lock; every path below releases
+	// the reservation, and audio selection is rechecked under the lock.
 	release, e := reserveCatalogueJob(ctx, r)
 	if e != nil {
 		s.setMediaState(id, failureReason(e))
 		logAcquisitionFailure(id, "", e)
 		s.recordRetryContext(ctx, id, "media", e)
-		v.blocked = v.companionDone
+		if v.companionDone {
+			v.disposition = mediaDeferPodcast
+		}
 		return
 	}
 	unlock, ok := tryLockPodcast(id)
 	if !ok {
 		release()
-		v.blocked = true
+		v.disposition = mediaDeferPodcast
 		return
 	}
+	// Inventory only once per pass unless a coordinator event invalidates it.
 	if !v.inventoried {
 		e = inventoryPodcastClaims(ctx, r, id)
 		v.inventoried = e == nil
 	}
 	var j catalogueJob
 	if e == nil {
-		j, e = nextCatalogueJobAfter(ctx, r.catalogue, id, v.after)
-		if errors.Is(e, sql.ErrNoRows) && v.after != 0 {
-			v.after = 0
+		j, e = nextCatalogueJobAfter(ctx, r.catalogue, id, v.afterOrdinal)
+		if errors.Is(e, sql.ErrNoRows) && v.afterOrdinal != 0 {
+			v.afterOrdinal = 0
 			j, e = nextCatalogueJob(ctx, r.catalogue, id)
 		}
 	}
@@ -878,16 +912,11 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 	unlock()
 	release()
 	if errors.Is(e, sql.ErrNoRows) {
-		s.clearRetryContext(ctx, id, "media")
-		v.after = 0
-		v.blocked = v.companionDone
-		if v.coverDone && v.companionDone {
-			v.clearReady = true
-		}
+		s.noEligibleAudio(ctx, &v)
 		return
 	}
 	if j.ordinal != 0 {
-		v.after = j.ordinal
+		v.afterOrdinal = j.ordinal
 	}
 	if e == nil {
 		s.clearRetryContext(ctx, id, "media")
@@ -899,11 +928,11 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 	s.setMediaState(id, failureReason(e))
 	logAcquisitionFailure(id, j.id, e)
 	if errors.Is(e, errCatalogueUncertain) || errors.Is(e, errBudget) {
-		v.finished = true
+		v.disposition = mediaFinishPass
 		return
 	}
 	if ctx.Err() != nil {
-		v.blocked = true
+		v.disposition = mediaDeferPodcast
 		return
 	}
 	// A terminal hold is already recorded; proceed to other ordinals.
@@ -912,19 +941,21 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		return
 	}
 	s.recordRetryContext(ctx, id, "media", e)
-	v.blocked = v.companionDone
+	if v.companionDone {
+		v.disposition = mediaDeferPodcast
+	}
 	return
 }
 
 func (s *archiveScheduler) dispatchMedia(p *nativeMediaPass, w mediaWork) {
-	ctx, done := s.begin(w.id)
+	ctx, done := s.begin(w.podcastID)
 	if s.mediaResults == nil {
 		v := s.executeMedia(ctx, w)
 		done()
 		s.applyMediaResult(p, v)
 		return
 	}
-	s.mediaActive = w.id
+	s.mediaActive = w.podcastID
 	results := s.mediaResults
 	go func() {
 		v := s.executeMedia(context.WithValue(ctx, catalogueQueuedContext{}, true), w)
@@ -938,17 +969,17 @@ func (s *archiveScheduler) dispatchMedia(p *nativeMediaPass, w mediaWork) {
 }
 
 func (s *archiveScheduler) applyMediaResult(p *nativeMediaPass, v mediaWorkResult) {
-	id := v.id
+	id := v.podcastID
 	p.coverDone[id], p.inventoried[id], p.companionDone[id] = v.coverDone, v.inventoried, v.companionDone
-	p.blocked[id] = v.blocked
+	p.blocked[id] = v.disposition == mediaDeferPodcast
 	p.progress = p.progress || v.progress
-	p.finished = v.finished
-	if v.after != 0 {
-		s.mediaAfter[id] = v.after
+	p.finished = v.disposition == mediaFinishPass
+	if v.afterOrdinal != 0 {
+		s.mediaAfter[id] = v.afterOrdinal
 	} else {
 		delete(s.mediaAfter, id)
 	}
-	if v.clearReady {
+	if v.clearReadiness {
 		delete(s.mediaReady, id)
 	}
 }
@@ -980,7 +1011,7 @@ func (s *archiveScheduler) stepMedia(p *nativeMediaPass) bool {
 		if p.blocked[id] || !s.mediaReady[id] {
 			continue
 		}
-		s.dispatchMedia(p, mediaWork{id: id, budget: p.budget, coverDone: p.coverDone[id], inventoried: p.inventoried[id], companionDone: p.companionDone[id], after: s.mediaAfter[id]})
+		s.dispatchMedia(p, mediaWork{podcastID: id, budget: p.budget, coverDone: p.coverDone[id], inventoried: p.inventoried[id], companionDone: p.companionDone[id], afterOrdinal: s.mediaAfter[id]})
 		return p.finished
 	}
 	return false

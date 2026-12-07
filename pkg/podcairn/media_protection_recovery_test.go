@@ -423,9 +423,36 @@ func assertRestrictedProtection(t *testing.T, r *archiveRoots, cred rssTestCrede
 	base := "/archive/" + testPodcastID
 	g.feed(t, testPodcastID, cred, want)
 	code, _, body := g.exchange(t, "GET", base+"/feed.xml", cred, nil, nil)
+	if code != 200 {
+		t.Fatalf("restricted feed status: got %d, want 200", code)
+	}
+	for _, forbidden := range []struct{ label, marker string }{
+		{"current private metadata", protectionSentinel},
+		{"prior private metadata", protectionPrior},
+		{"unqualified historical metadata", "unqualified historical metadata"},
+	} {
+		if bytes.Contains(body, []byte(forbidden.marker)) {
+			t.Fatalf("restricted feed disclosed %s", forbidden.label)
+		}
+	}
+	if !bytes.Contains(body, []byte("<description></description>")) {
+		t.Fatal("restricted feed lacks explicit empty description")
+	}
 	var feed rssDocument
-	if code != 200 || bytes.Contains(body, []byte(protectionSentinel)) || bytes.Contains(body, []byte(protectionPrior)) || bytes.Contains(body, []byte("unqualified historical metadata")) || !bytes.Contains(body, []byte("<description></description>")) || xml.Unmarshal(body, &feed) != nil || feed.Channel.Title != "Podcast" || feed.Channel.Description != "" || feed.Channel.Summary != "" || feed.Channel.Encoded != "" || feed.Channel.Image != nil || len(feed.Channel.Items) != want {
-		t.Fatal("unsafe generic feed", code, string(body))
+	if xml.Unmarshal(body, &feed) != nil {
+		t.Fatal("restricted feed is not valid RSS XML")
+	}
+	if feed.Channel.Title != "Podcast" {
+		t.Fatal("restricted feed title is not generic")
+	}
+	if feed.Channel.Description != "" || feed.Channel.Summary != "" || feed.Channel.Encoded != "" {
+		t.Fatal("restricted feed contains descriptive metadata")
+	}
+	if feed.Channel.Image != nil {
+		t.Fatal("restricted feed contains an unqualified image")
+	}
+	if len(feed.Channel.Items) != want {
+		t.Fatalf("restricted feed item count: got %d, want %d", len(feed.Channel.Items), want)
 	}
 	code, _, _ = g.exchange(t, "GET", base+"/media/"+archived, cred, nil, nil)
 	if code != 404 {

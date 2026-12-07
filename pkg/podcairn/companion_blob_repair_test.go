@@ -11,6 +11,19 @@ import (
 )
 
 func TestCompanionBlobExactBackupRepair(t *testing.T) {
+	t.Run("persisted-token-order", func(t *testing.T) {
+		proof := companionBlobRepairProof{
+			transaction: "transaction", podcast: "podcast", asset: "asset",
+			expected: "expected", observed: "observed", manifest: "manifest", authority: "authority",
+			expires: 101, observedSize: 202, candidateSize: 303,
+			generation: 404, sourceGeneration: 505,
+		}
+		// SHA-256 of the fixed JSON array in the pre-existing token format.
+		const want = "1df845544ff4d19dee31d70e7dc361c59ecd3b4ac1fd464500c274557e05cac9"
+		if proof.tokenDigest("token") != want {
+			t.Fatal("companion preview token serialization changed")
+		}
+	})
 	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<description>Original publisher note</description>`)
 	config, e := os.Readlink(anchorDir(r.config))

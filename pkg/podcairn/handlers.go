@@ -215,7 +215,7 @@ func (app *App) enqueue(w http.ResponseWriter, r *http.Request, jobs []scheduler
 		return
 	}
 	if len(jobs) > 0 && (jobs[0].kind == "refresh" || jobs[0].kind == "verify" || jobs[0].kind == "delete" || jobs[0].kind == "requalify") {
-		back := "/podcasts/" + publicID(jobs[0].slug)
+		back := "/podcasts/" + publicID(jobs[0].podcastID)
 		if field(r, "from") == "home" {
 			back = "/"
 		}
@@ -277,7 +277,7 @@ func (app *App) handleVerifyPodcast(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	app.enqueue(w, r, []schedulerJob{{kind: "verify", slug: id, episode: episode}})
+	app.enqueue(w, r, []schedulerJob{{kind: "verify", podcastID: id, episode: episode}})
 }
 
 // Catalogue routes require the bound archive authority. An accidentally
@@ -314,7 +314,7 @@ func (app *App) handleRefreshPodcast(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "archive held or paused", 409)
 		return
 	}
-	app.enqueue(w, r, []schedulerJob{{kind: "refresh", slug: slug, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
+	app.enqueue(w, r, []schedulerJob{{kind: "refresh", podcastID: slug, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 }
 func (app *App) edit(w http.ResponseWriter, r *http.Request, change func(*PodcastMeta) bool) {
 	app.applySettings(w, r, func(id string) (bool, error) {
@@ -334,7 +334,7 @@ func (app *App) applySettings(w http.ResponseWriter, r *http.Request, change fun
 	changed, err := change(slug)
 	if err != nil {
 		if errors.Is(err, errMetadataUncertain) {
-			app.scheduler.cancelSlug(slug)
+			app.scheduler.cancelPodcast(slug)
 			app.Heartbeat.Forget(slug)
 		}
 		switch {
@@ -352,7 +352,7 @@ func (app *App) applySettings(w http.ResponseWriter, r *http.Request, change fun
 		return
 	}
 	if changed {
-		app.scheduler.cancelSlug(slug)
+		app.scheduler.cancelPodcast(slug)
 		if c, ok := app.Client.(*checkedClient); ok {
 			c.http.CloseIdleConnections()
 		}
@@ -500,7 +500,7 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	app.scheduler.cancelSlug(slug)
+	app.scheduler.cancelPodcast(slug)
 	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: locator}})
 }
 func (app *App) handleOPMLImport(w http.ResponseWriter, r *http.Request) {

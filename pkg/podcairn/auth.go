@@ -497,8 +497,14 @@ func (g *authGate) sessionToken(r *http.Request, ip netip.Addr, now time.Time) s
 // The successful HTML renderer, not the path, decides whether to issue it.
 // Asset/cover requests must not replace the cookie for a rendered form.
 func managementDocument(path string) bool {
-	return path == "/" || path == "/add" || path == "/distribution" || path == "/explorer" || path == "/problems" || path == "/storage" || path == "/backup" || path == "/settings/network" || path == "/settings/notifications" || path == "/activity" || path == "/bulk" || path == "/labels" || strings.HasPrefix(path, "/jobs/") || strings.HasPrefix(path, "/subscriptions/after/") ||
-		(strings.HasPrefix(path, "/podcasts/") && !strings.HasSuffix(path, "/cover.jpg"))
+	switch path {
+	case "/", "/add", "/distribution", "/explorer", "/problems", "/storage", "/backup", "/settings/network", "/settings/notifications", "/activity", "/bulk", "/labels":
+		return true
+	}
+	if strings.HasPrefix(path, "/jobs/") || strings.HasPrefix(path, "/subscriptions/after/") {
+		return true
+	}
+	return strings.HasPrefix(path, "/podcasts/") && !strings.HasSuffix(path, "/cover.jpg")
 }
 
 // Permit only bounded query strings for explicitly read-only document routes.
@@ -528,6 +534,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			w.Header().Set("Cache-Control", "private, no-store")
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
 		}
+		// Register the request before admission so shutdown joins every accepted request.
 		g.lifecycle.Lock()
 		if g.stopping {
 			g.lifecycle.Unlock()
@@ -556,6 +563,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			http.Error(w, "headers too large", http.StatusRequestHeaderFieldsTooLarge)
 			return
 		}
+		// Establish the trusted transport and client identity before either route family.
 		ip, reason := g.clientReason(r)
 		if reason != "" {
 			g.noteDenial(reason)
@@ -571,6 +579,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 			g.rss.serve(w, r, ip)
 			return
 		}
+		// Management rate admission and authentication are independent of RSS grants.
 		if !g.admit(ip, false) {
 			http.Error(w, "busy", http.StatusTooManyRequests)
 			return
@@ -632,6 +641,7 @@ func (g *authGate) middleware(next http.Handler) http.Handler {
 				r.Header.Del(name)
 			}
 		}
+		// Only authenticated, sanitized requests reach query and form admission.
 		if r.URL.RawQuery != "" && !managementReadQuery(r) {
 			http.Error(w, "unexpected query", http.StatusBadRequest)
 			return

@@ -184,5 +184,5 @@ func RestoreArchiveRemapped(cfg Config, dir string, logical bool) error {
 	if os.Geteuid() == 0 {
 		return errUnsafePath
 	}
-	return restoreArchiveRemapMode(context.Background(), cfg, dir, true, logical, true, nil)
+	return restoreArchiveWithOptions(context.Background(), cfg, dir, archiveRestoreOptions{requireMount: true, logical: logical, remapPermissions: true}, nil)
 }

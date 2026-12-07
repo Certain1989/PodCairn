@@ -97,7 +97,7 @@ func readArchiveSettings(r *archiveRoots) (archiveConfigFile, error) {
 	}
 	raw, e := readBounded(f, maxMetaJSON)
 	ce := f.Close()
-	if e != nil || ce != nil || strictLegacyJSON(raw, &s) != nil {
+	if e != nil || ce != nil || strictJSONDocument(raw, &s) != nil {
 		return s, errManagementConfig
 	}
 	return s, nil
@@ -231,7 +231,7 @@ func writeArchiveSettings(r *archiveRoots, s archiveConfigFile, initial bool) er
 	if !ok || ce != nil {
 		return errManagementConfig
 	}
-	return writeLegacyJSON(filepath.Join(anchorDir(r.config), archiveConfigName), raw)
+	return writeMetadataJSON(filepath.Join(anchorDir(r.config), archiveConfigName), raw)
 }
 
 // Provisioning requires operator-confirmed, mounted, empty roots. No normal

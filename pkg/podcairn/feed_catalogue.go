@@ -296,7 +296,10 @@ func insertFeedObservationBounded(ctx context.Context, tx *sql.Tx, podcast, epis
 	if v, ok := item.(RSSItem); ok {
 		guid, locator = dbText(v.GUID), dbText(v.Enclosure.URL)
 	}
-	_, e = tx.ExecContext(ctx, `INSERT INTO observations(observation_id,podcast_id,episode_id,source_generation,kind,fingerprint,private_data,reason,identity_guid,identity_locator) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, podcast, dbText(episode), source, kind, fingerprint, data, reason, guid, locator)
+	_, e = tx.ExecContext(ctx, `INSERT INTO observations(observation_id,podcast_id,episode_id,source_generation,kind,fingerprint,private_data,reason,identity_guid,identity_locator) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		id, podcast, dbText(episode), source,
+		kind, fingerprint, data, reason,
+		guid, locator)
 	if e == nil && (episode == "") {
 		budget.count++
 		budget.bytes += int64(len(data))
@@ -509,6 +512,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 	if confirmation != nil && confirmation.token == "" && confirmation.snapshot != hash {
 		return errStaleReconciliation
 	}
+	// Unchanged accepted snapshots can refresh validators without reallocating identities.
 	if create == nil && confirmation == nil {
 		var before feedControl
 		var limited, scanned bool
@@ -553,6 +557,7 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			})
 		}
 	}
+	// All subsequent identity, evidence and accepted-snapshot changes share one transaction.
 	return c.write(ctx, func(tx *sql.Tx) error {
 		if create != nil {
 			if e := create(tx); e != nil {
@@ -606,11 +611,11 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 
 		var newItems []catalogueObservation
 		budget := &observationBudget{}
-		var deferred []func() error
-		reserve := func(f func() error) error {
-
-			deferred = append(deferred, f)
-			return nil
+		// Queue evidence writes for the net-capacity phase, after allocation
+		// has released any resolved records. Queueing cannot fail.
+		var deferredEvidence []func() error
+		deferEvidence := func(write func() error) {
+			deferredEvidence = append(deferredEvidence, write)
 		}
 		matches, competing, e := currentPublisherMatches(ctx, tx, podcast, groups, order)
 		if e != nil {
@@ -633,11 +638,12 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		}
 		writes := &transactionStatements{Tx: tx, statements: make(map[string]*sql.Stmt)}
 		defer writes.close()
+		// Match existing identities first; collect only eligible unallocated items.
 		for _, key := range order {
 			variants := groups[key]
 			ep := variants[0].ep
 			found := matches[key]
-			if entry, deferred := plan.entries[key]; deferred && len(found) == 0 {
+			if entry, isDeferred := plan.entries[key]; isDeferred && len(found) == 0 {
 				for _, variant := range variants {
 					if !validNewLocator(variant.ep.EnclosureURL) {
 						continue
@@ -651,11 +657,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				continue
 			}
 			if len(variants) > 1 || len(found) > 1 || len(found) == 1 && competing[found[0].id] > 1 {
-				if e = reserve(func() error {
+				deferEvidence(func() error {
 					return holdMatchedObservation(ctx, tx, podcast, p.source, found, variants, "identity-conflict", budget)
-				}); e != nil {
-					return e
-				}
+				})
 				continue
 			}
 			if len(found) == 1 {
@@ -681,14 +685,19 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				if e = recordAudioAlternate(ctx, writes, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
 					return e
 				}
-				companions.corroborated = independentlyCorroborated(m, ep, p.source)
-				companions.preserveHistorical = confirmation != nil && (newMappings[key] && m.confirmed || confirmation.original != scope.requested)
+				// Per-episode policy must not carry over to another item. Only
+				// the locator map is shared across the accepted snapshot.
+				episodeCompanions := companionBatch{
+					locators:           companions.locators,
+					corroborated:       independentlyCorroborated(m, ep, p.source),
+					preserveHistorical: confirmation != nil && (newMappings[key] && m.confirmed || confirmation.original != scope.requested),
+				}
 				if m.phase == "archived" {
 					if e = recordPublisherProjection(ctx, writes, podcast, m.id, p.source, p.generation+1, ep); e != nil {
 						return e
 					}
 				}
-				if e = recordEpisodeCompanions(ctx, writes, companions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
+				if e = recordEpisodeCompanions(ctx, writes, &episodeCompanions, podcast, m.id, p.source, p.generation+1, scope.effective, variants[0].item); e != nil {
 					return e
 				}
 
@@ -735,11 +744,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				continue
 			}
 			if ep.EnclosureURL == "" || ep.IdentityKind == "locator" && (ep.PubDate.IsZero() || ep.Title == "") {
-				if e = reserve(func() error {
+				deferEvidence(func() error {
 					return insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "insufficient-identity", variants[0].item, budget)
-				}); e != nil {
-					return e
-				}
+				})
 				continue
 			}
 
@@ -748,11 +755,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				return err
 			}
 			if blocked {
-				if e = reserve(func() error {
+				deferEvidence(func() error {
 					return insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "historical-ambiguity", variants[0].item, budget)
-				}); e != nil {
-					return e
-				}
+				})
 				continue
 			}
 
@@ -777,15 +782,16 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				}
 				if resolved {
 					newItems = append(newItems, variants[0])
-				} else if e = reserve(func() error {
-					return insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "historical-ambiguity", variants[0].item, budget)
-				}); e != nil {
-					return e
+				} else {
+					deferEvidence(func() error {
+						return insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "historical-ambiguity", variants[0].item, budget)
+					})
 				}
 				continue
 			}
 			newItems = append(newItems, variants[0])
 		}
+		// Allocate new identities in stable publication-date order.
 		slices.SortStableFunc(newItems, func(a, b catalogueObservation) int {
 			ad, bd := a.ep.PubDate, b.ep.PubDate
 			if ad.IsZero() != bd.IsZero() {
@@ -802,11 +808,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			// Known rows can still be corroborated, but a new unallocated
 			// episode cannot be proven not to duplicate missing history.
 			if p.indexUnknown {
-				if e = reserve(func() error {
+				deferEvidence(func() error {
 					return insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "index-history-unavailable", v.item, budget)
-				}); e != nil {
-					return e
-				}
+				})
 				continue
 			}
 
@@ -819,11 +823,9 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			}
 
 			if p.next > math.MaxUint32 {
-				if e = reserve(func() error {
+				deferEvidence(func() error {
 					return insertFeedObservation(ctx, tx, podcast, "", p.source, "unresolved", "ordinal-overflow", v.item, budget)
-				}); e != nil {
-					return e
-				}
+				})
 				continue
 			}
 			id, e := randomName("")
@@ -841,7 +843,15 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 				phase = "skipped"
 			}
 			backfill := !lastDate.IsZero() && !ep.PubDate.IsZero() && ep.PubDate.Before(lastDate)
-			if _, e = writes.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,exact_locator,first_title,first_published,first_published_subms,advisory_length,current_locator,locator_source_generation,title,description,published,published_subms,availability,phase,ordinal,backfill) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'present',?,?,?)`, id, podcast, time.Now().UnixMilli(), kind, guid, ep.EnclosureURL, ep.Title, dbTime(ep.PubDate), dbSubms(ep.PubDate), dbPositive(ep.EnclosureLength), ep.EnclosureURL, p.source, ep.Title, ep.Description, dbTime(ep.PubDate), dbSubms(ep.PubDate), phase, p.next, backfill); e != nil {
+			publishedMillis := dbTime(ep.PubDate)
+			publishedSubms := dbSubms(ep.PubDate)
+			advisoryLength := dbPositive(ep.EnclosureLength)
+			if _, e = writes.ExecContext(ctx, `INSERT INTO episodes(episode_id,podcast_id,first_seen,identity_kind,guid,exact_locator,first_title,first_published,first_published_subms,advisory_length,current_locator,locator_source_generation,title,description,published,published_subms,availability,phase,ordinal,backfill) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'present',?,?,?)`,
+				id, podcast, time.Now().UnixMilli(),
+				kind, guid, ep.EnclosureURL, ep.Title, publishedMillis, publishedSubms,
+				advisoryLength, ep.EnclosureURL, p.source,
+				ep.Title, ep.Description, publishedMillis, publishedSubms,
+				phase, p.next, backfill); e != nil {
 				return e
 			}
 
@@ -855,9 +865,8 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 			if e = recordAudioAlternate(ctx, writes, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 				return e
 			}
-			companions.corroborated = true
-			companions.preserveHistorical = false
-			if e = recordEpisodeCompanions(ctx, writes, companions, podcast, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
+			episodeCompanions := companionBatch{locators: companions.locators, corroborated: true}
+			if e = recordEpisodeCompanions(ctx, writes, &episodeCompanions, podcast, id, p.source, p.generation+1, scope.effective, v.item); e != nil {
 				return e
 			}
 
@@ -865,10 +874,10 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		}
 		// Release proven records before reserving new evidence. Recount after
 		// allocation so the transaction uses net capacity rather than order.
-		if len(deferred) > 0 {
+		if len(deferredEvidence) > 0 {
 			*budget = observationBudget{}
-			for _, f := range deferred {
-				if e = f(); e != nil {
+			for _, writeEvidence := range deferredEvidence {
+				if e = writeEvidence(); e != nil {
 					return e
 				}
 			}
@@ -925,7 +934,13 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		if e = storeRelocationHint(ctx, tx, podcast, p.source, next, hint); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,cover_failed_at=CASE WHEN image_url!=? THEN NULL ELSE cover_failed_at END,cover_failures=CASE WHEN image_url!=? THEN 0 ELSE cover_failures END,cover_failure_state=CASE WHEN image_url!=? THEN 'none' ELSE cover_failure_state END,image_url=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,last_changed_at=?,feed_failed_at=NULL,feed_failures=0,feed_failure_state='none' WHERE podcast_id=? AND source_generation=? AND generation=?`, next, p.source, next, hash, scope.requested, scope.effective, feedRepresentation, p.source, dbText(etag), dbText(lm), feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description, image, image, image, image, unknown, p.next, len(feed.Channel.Items), time.Now().UnixMilli(), podcast, p.source, p.generation))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET generation=?,accepted_source_generation=?,accepted_generation=?,snapshot_sha256=?,validator_requested=?,validator_effective=?,validator_representation=?,validator_auth_generation=?,etag=?,last_modified=?,title=?,author=?,description=?,cover_failed_at=CASE WHEN image_url!=? THEN NULL ELSE cover_failed_at END,cover_failures=CASE WHEN image_url!=? THEN 0 ELSE cover_failures END,cover_failure_state=CASE WHEN image_url!=? THEN 'none' ELSE cover_failure_state END,image_url=?,metadata_history_unknown=?,next_ordinal=?,observed_item_count=?,last_changed_at=?,feed_failed_at=NULL,feed_failures=0,feed_failure_state='none' WHERE podcast_id=? AND source_generation=? AND generation=?`,
+			next, p.source, next, hash,
+			scope.requested, scope.effective, feedRepresentation, p.source, dbText(etag), dbText(lm),
+			feed.Channel.Title, feed.Channel.Author(), feed.Channel.Description,
+			image, image, image, image,
+			unknown, p.next, len(feed.Channel.Items), time.Now().UnixMilli(),
+			podcast, p.source, p.generation))
 	})
 }
 

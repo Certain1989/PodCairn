@@ -19,6 +19,7 @@ import (
 	"strings"
 )
 
+// Current full archive bundle format; independent of the catalogue schema.
 const backupBundleVersion = 3
 const backupManifestName = "manifest.json"
 const logicalExportName = "catalogue.jsonl"
@@ -368,7 +369,7 @@ func readBackupSettings(d *os.File) (archiveConfigFile, error) {
 		return s, errMetadataUncertain
 	}
 	raw, e := privateInput(d, archiveConfigName, maxMetaJSON)
-	if e != nil || strictLegacyJSON(raw, &s) != nil {
+	if e != nil || strictJSONDocument(raw, &s) != nil {
 		return s, errManagementConfig
 	}
 	return s, nil
@@ -617,28 +618,24 @@ func restoreSpaceBudget(m backupManifest, logicalBytes int64, logical bool) (con
 	return
 }
 
-func restoreArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
-	return restoreArchiveMode(ctx, cfg, dir, requireMount, false)
-}
-func restoreArchiveMode(ctx context.Context, cfg Config, dir string, requireMount, logical bool) error {
-	return restoreArchiveWithFault(ctx, cfg, dir, requireMount, logical, nil)
-}
-func restoreArchiveWithFault(ctx context.Context, cfg Config, dir string, requireMount, logical bool, fault acquisitionFault) error {
-	return restoreArchiveRemapMode(ctx, cfg, dir, requireMount, logical, false, fault)
+type archiveRestoreOptions struct {
+	requireMount     bool // require distinct qualified mount roots
+	logical          bool // rebuild the catalogue from verified logical evidence
+	remapPermissions bool // explicitly remap ownership and permission profile
 }
 
-func restoreArchiveRemapMode(ctx context.Context, cfg Config, dir string, requireMount, logical, remapping bool, fault acquisitionFault) error {
-	return restoreArchiveWithTransition(ctx, cfg, dir, requireMount, logical, remapping, fault, upgradeLockedCatalogue)
+func restoreArchiveWithOptions(ctx context.Context, cfg Config, dir string, options archiveRestoreOptions, fault acquisitionFault) error {
+	return restoreArchiveWithTransition(ctx, cfg, dir, options, fault, upgradeLockedCatalogue)
 }
 
 // The transition is executable-owned. Tests can exercise a synthetic successor
 // without registering a fictitious production schema or accepting backup SQL.
-func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, requireMount, logical, remapping bool, fault acquisitionFault, transition func(context.Context, *archiveRoots) error) error {
+func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, options archiveRestoreOptions, fault acquisitionFault, transition func(context.Context, *archiveRoots) error) error {
 	if transition == nil {
 		return errUpgradeSchema
 	}
 	var remap *restoreRemap
-	if remapping {
+	if options.remapPermissions {
 		if cfg.MediaPermissionProfile == "" {
 			return errManagementConfig
 		}
@@ -649,7 +646,7 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, r
 		remap = &restoreRemap{target: p}
 		defer remap.close()
 	}
-	r, e := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
+	r, e := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, options.requireMount)
 	if e != nil {
 		return e
 	}
@@ -675,7 +672,7 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, r
 		return errUnsafePath
 	}
 	r.permissions = permissions
-	a, b, rebuildLimit, e := restoreSpaceBudget(m, logicalBytes, logical)
+	a, b, rebuildLimit, e := restoreSpaceBudget(m, logicalBytes, options.logical)
 	if e != nil {
 		return e
 	}
@@ -731,7 +728,7 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, r
 		if e == nil && !samePortableInventoryMapped(ctx, m.Trees[name], inv, transport) {
 			e = errCatalogue
 		}
-		if logical && name == "config" {
+		if options.logical && name == "config" {
 			inv = inv.without(catalogueName)
 		}
 		if e == nil {
@@ -749,7 +746,7 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, r
 		if name == "config" {
 			got = got.without(restoreMarker)
 		}
-		if logical && name == "config" {
+		if options.logical && name == "config" {
 			want = want.without(catalogueName)
 		}
 		same := samePortableInventory(ctx, want, got)
@@ -770,7 +767,7 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, r
 	// catalogue wrapper separately reserves its journal/write growth.
 	releaseConfig()
 	releaseMedia()
-	if logical {
+	if options.logical {
 		rebuildRelease, e := reserveSharedDisk(r.config, rebuildLimit)
 		if e != nil {
 			return e
@@ -784,7 +781,7 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, r
 		}
 		header, he := bufio.NewReaderSize(f, 4096).ReadSlice('\n')
 		var rec logicalRecord
-		if he != nil || strictLegacyJSON(header, &rec) != nil || validateLogicalHeader(ctx, rec) != nil {
+		if he != nil || strictJSONDocument(header, &rec) != nil || validateLogicalHeader(ctx, rec) != nil {
 			f.Close()
 			return errCatalogue
 		}
@@ -871,11 +868,11 @@ func BackupArchive(cfg Config, dir string) error {
 	return backupArchive(context.Background(), cfg, dir, true)
 }
 func RestoreArchive(cfg Config, dir string) error {
-	return restoreArchive(context.Background(), cfg, dir, true)
+	return restoreArchiveWithOptions(context.Background(), cfg, dir, archiveRestoreOptions{requireMount: true}, nil)
 }
 
 func RestoreLogicalArchive(cfg Config, dir string) error {
-	return restoreArchiveMode(context.Background(), cfg, dir, true, true)
+	return restoreArchiveWithOptions(context.Background(), cfg, dir, archiveRestoreOptions{requireMount: true, logical: true}, nil)
 }
 
 // Both full and catalogue-only restores disable stale distribution authority.

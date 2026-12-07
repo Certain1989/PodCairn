@@ -449,6 +449,8 @@ func qualifyCatalogueMedia(ctx context.Context, dst, src *os.File, size int64, d
 		return qualifiedMedia{}, e
 	}
 	if q.tagStatus == "passthrough" {
+		// Historical tag-named fault hooks now exercise the original-byte copy
+		// and readback boundaries. Keep their labels stable for fault tests.
 		if e := tripAcquisition(fault, "before-tag-write"); e != nil {
 			return qualifiedMedia{}, e
 		}

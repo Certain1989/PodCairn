@@ -202,10 +202,17 @@ func recordCompanion(ctx context.Context, tx feedMutationQuery, batch *companion
 		if e != nil {
 			return e
 		}
-		_, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective,storage_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, key, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent), source, generation, state, body, digest, dbText(effective), storage)
+		_, e = tx.ExecContext(ctx, `INSERT INTO companion_assets(asset_id,recognition_key,podcast_id,episode_id,kind,locator,mime,language,parent_id,source_generation,generation,state,body,sha256,effective,storage_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, key, podcast, dbText(episode),
+			d.Kind, locator, d.MIME, d.Language, dbText(parent),
+			source, generation,
+			state, body, digest, dbText(effective), storage)
 	} else if e == nil {
 		// Match the exact tuple as well as its key; never adopt a colliding row.
-		e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET source_generation=?,generation=? WHERE asset_id=? AND podcast_id=? AND episode_id IS ? AND kind=? AND locator=? AND mime=? AND language=? AND parent_id IS ? AND state=? AND sha256 IS ? AND effective IS ?`, source, generation, id, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent), state, digest, dbText(effective)))
+		e = exactlyOne(tx.ExecContext(ctx, `UPDATE companion_assets SET source_generation=?,generation=? WHERE asset_id=? AND podcast_id=? AND episode_id IS ? AND kind=? AND locator=? AND mime=? AND language=? AND parent_id IS ? AND state=? AND sha256 IS ? AND effective IS ?`,
+			source, generation,
+			id, podcast, dbText(episode), d.Kind, locator, d.MIME, d.Language, dbText(parent),
+			state, digest, dbText(effective)))
 	}
 	if e != nil {
 		return e

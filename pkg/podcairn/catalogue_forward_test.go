@@ -25,7 +25,7 @@ func TestCatalogueSyntheticForwardTransition(t *testing.T) {
 			seedCatalogue(t, r.catalogue)
 			original := filepath.Join(media, "Example", "retained.mp3")
 			catMust(t, os.Mkdir(filepath.Dir(original), 0750))
-			originalBytes := []byte("synthetic retained bytes")
+			expectedOriginalBytes := []byte("synthetic retained bytes")
 			if scenario == "populated" {
 				// Use a normally acquired, owned original and retained notes,
 				// with a second pending episode and real grant verifiers.
@@ -34,10 +34,10 @@ func TestCatalogueSyntheticForwardTransition(t *testing.T) {
 				first.Description = "Synthetic preserved publisher notes"
 				pending := sampleItem("pending", "Pending original", "Tue, 06 Jan 2026 00:00:00 GMT", "https://example.invalid/pending.mp3")
 				catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(first)))
-				originalBytes, err := os.ReadFile("testdata/media/plain.mp3")
+				fixtureBytes, err := os.ReadFile("testdata/media/plain.mp3")
 				catMust(t, err)
 				client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
-					return syntheticResponse(req, originalBytes, "audio/mpeg"), nil
+					return syntheticResponse(req, fixtureBytes, "audio/mpeg"), nil
 				})
 				j, err := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
 				catMust(t, err)
@@ -60,12 +60,12 @@ func TestCatalogueSyntheticForwardTransition(t *testing.T) {
 				catalogueCount(t, r.catalogue, "rss_grants", 2)
 				catalogueCount(t, r.catalogue, "episodes", 2)
 				catalogueCount(t, r.catalogue, "companion_assets", 1)
-				assertUpgradeBytes(t, original, originalBytes)
+				expectedOriginalBytes = fixtureBytes
 			} else {
-				catMust(t, os.WriteFile(original, originalBytes, 0640))
+				catMust(t, os.WriteFile(original, expectedOriginalBytes, 0640))
 			}
-			originalBytes, err := os.ReadFile(original)
-			catMust(t, err)
+			// Establish the original from the independent fixture before any transition.
+			assertUpgradeBytes(t, original, expectedOriginalBytes)
 			oldInfo, err := os.Stat(original)
 			catMust(t, err)
 			before, err := os.ReadFile(filepath.Join(config, catalogueName))
@@ -113,6 +113,7 @@ func TestCatalogueSyntheticForwardTransition(t *testing.T) {
 				_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", next))
 				return err
 			}
+			// Fault/refusal phase: the original schema, bytes and backup ownership must survive.
 			backup := filepath.Join(config, "backups", fmt.Sprintf("catalogue-v%d-to-v%d", catalogueVersion, next), catalogueName)
 			assertOld := func() {
 				t.Helper()
@@ -121,7 +122,7 @@ func TestCatalogueSyntheticForwardTransition(t *testing.T) {
 				}
 				catMust(t, r.catalogue.fullIntegrity(ctx))
 				assertUpgradeBytes(t, filepath.Join(config, catalogueName), before)
-				assertUpgradeBytes(t, original, originalBytes)
+				assertUpgradeBytes(t, original, expectedOriginalBytes)
 			}
 			switch scenario {
 			case "wrong-direction":
@@ -260,7 +261,7 @@ func TestCatalogueSyntheticForwardTransition(t *testing.T) {
 			if !os.SameFile(oldInfo, newInfo) {
 				t.Fatal("schema migration changed media identity")
 			}
-			assertUpgradeBytes(t, original, originalBytes)
+			assertUpgradeBytes(t, original, expectedOriginalBytes)
 			catMust(t, r.Close())
 			// The current application must not recognize the synthetic
 			// future schema as a supported catalogue.

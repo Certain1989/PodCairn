@@ -681,13 +681,22 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 	if a.kind == "ipcm" || a.kind == "sowt" || a.kind == "twos" {
 		return p.pcmSampleEntry(a, t)
 	}
-	if a.kind != "mp4a" && a.kind != "alac" && a.kind != "samr" && a.kind != "sawb" && a.kind != "Opus" && a.kind != "fLaC" && a.kind != "ac-3" || len(d) < 28 || !mp4Zero(d[8:16]) || binary.BigEndian.Uint16(d[16:]) == 0 || binary.BigEndian.Uint16(d[16:]) > 8 || !mp4Zero(d[20:24]) || mp4U32(d[24:]) == 0 {
+	// Only the recognized compressed-audio sample entries are admitted here.
+	switch a.kind {
+	case "mp4a", "alac", "samr", "sawb", "Opus", "fLaC", "ac-3":
+	default:
+		return errMediaHeld
+	}
+	if len(d) < 28 || !mp4Zero(d[8:16]) {
 		return errMediaHeld
 	}
 	entryChannels := uint32(binary.BigEndian.Uint16(d[16:]))
+	if entryChannels == 0 || entryChannels > 8 || !mp4Zero(d[20:24]) {
+		return errMediaHeld
+	}
 	entryDepth := uint32(binary.BigEndian.Uint16(d[18:]))
-	entryRate := mp4U32(d[24:])
-	if entryRate&65535 != 0 || entryRate>>16 == 0 {
+	entryRate := mp4U32(d[24:]) // 16.16 fixed-point sample rate, in Hz
+	if entryRate == 0 || entryRate&65535 != 0 || entryRate>>16 == 0 {
 		return errMediaHeld
 	}
 	children, e := p.boxes(d[28:])
@@ -759,7 +768,21 @@ func (p *mp4Inspector) sampleEntry(a mp4Box, t *mp4Track) error {
 			}
 			frames, depth := mp4U32(c.data[4:]), uint32(c.data[9])
 			// A bounded ALAC profile, including normal 4096-frame packets.
-			if frames == 0 || frames > 65536 || c.data[8] != 0 || depth != 16 && depth != 20 && depth != 24 && depth != 32 || entryDepth != depth && !(depth == 20 && entryDepth == 24) || c.data[12] == 0 || c.data[12] > 31 || uint32(c.data[13]) != entryChannels || mp4U32(c.data[24:]) != t.scale || entryRate>>16 != t.scale {
+			if frames == 0 || frames > 65536 || c.data[8] != 0 {
+				return errMediaHeld
+			}
+			switch depth {
+			case 16, 20, 24, 32:
+			default:
+				return errMediaHeld
+			}
+			if entryDepth != depth && !(depth == 20 && entryDepth == 24) {
+				return errMediaHeld
+			}
+			if c.data[12] == 0 || c.data[12] > 31 || uint32(c.data[13]) != entryChannels {
+				return errMediaHeld
+			}
+			if mp4U32(c.data[24:]) != t.scale || entryRate>>16 != t.scale {
 				return errMediaHeld
 			}
 			t.codec, t.frameLimit, t.frameBytes = "alac", frames, mp4U32(c.data[16:])

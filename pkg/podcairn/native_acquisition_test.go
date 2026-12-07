@@ -144,7 +144,7 @@ func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
 	count.Store(4)
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	catMust(t, e)
-	_, e = s.enqueue([]schedulerJob{{kind: "refresh", slug: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
+	_, e = s.enqueue([]schedulerJob{{kind: "refresh", podcastID: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 	catMust(t, e)
 	wait(4)
 	stop()

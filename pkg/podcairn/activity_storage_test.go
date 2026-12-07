@@ -233,7 +233,7 @@ func TestActivityOverviewJobScopeAndRetry(t *testing.T) {
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	one, two := sessionFor(t, g), sessionFor(t, g)
-	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "verify", slug: testPodcastID}, {kind: "repair-plan", slug: testPodcastID, episode: testEpisodeID, repair: repairJobSpec{authority: browserRepairAuthority(one.token)}}})
+	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "verify", podcastID: testPodcastID}, {kind: "repair-plan", podcastID: testPodcastID, episode: testEpisodeID, repair: repairJobSpec{authority: browserRepairAuthority(one.token)}}})
 	catMust(t, e)
 	app.Heartbeat.Mark(testPodcastID, time.Now().UTC())
 	app.activity.tick(time.Now().Add(time.Hour))

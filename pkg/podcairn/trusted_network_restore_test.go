@@ -244,18 +244,19 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 	if !chapterDenied {
 		t.Fatal("chapter image denial was not exercised")
 	}
-	v, e := loadVerificationTarget(ctx, r.catalogue, id, j.id)
+	originalMedia, e := loadVerificationTarget(ctx, r.catalogue, id, j.id)
 	catMust(t, e)
-	var originalIDs map[string]string
+	// Capture the original identity once, then compare every restored archive to it.
+	var originalCompanionIDs map[string]string
 	checkOriginals := func(t *testing.T, rr *archiveRoots, mediaDir string) {
 		t.Helper()
 		target, e := loadVerificationTarget(ctx, rr.catalogue, id, j.id)
 		catMust(t, e)
-		if target.folder != v.folder || target.name != v.name || target.hash != v.hash {
+		if target.folder != originalMedia.folder || target.name != originalMedia.name || target.hash != originalMedia.hash {
 			t.Fatal("restored media identity changed")
 		}
-		assertUpgradeBytes(t, filepath.Join(mediaDir, v.folder, v.name), audio)
-		ids := map[string]string{}
+		assertUpgradeBytes(t, filepath.Join(mediaDir, originalMedia.folder, originalMedia.name), audio)
+		actualCompanionIDs := map[string]string{}
 		catMust(t, rr.catalogue.read(ctx, func(q *sql.Conn) error {
 			rows, e := q.QueryContext(ctx, `SELECT asset_id,locator,storage_kind,sha256,body FROM companion_assets WHERE podcast_id=? AND state='retained'`, id)
 			if e != nil {
@@ -282,25 +283,26 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 					if !bytes.Equal(body, expected.body) {
 						return fmt.Errorf("retained publisher companion bytes changed")
 					}
-					ids[key] = asset
+					actualCompanionIDs[key] = asset
 				}
 			}
 			return rows.Err()
 		}))
-		if len(ids) != 6 {
-			t.Fatalf("retained original roles=%d, want 6", len(ids))
+		if len(actualCompanionIDs) != 6 {
+			t.Fatalf("retained original roles=%d, want 6", len(actualCompanionIDs))
 		}
-		if originalIDs == nil {
-			originalIDs = ids
-		} else if !reflect.DeepEqual(originalIDs, ids) {
+		if originalCompanionIDs == nil {
+			originalCompanionIDs = actualCompanionIDs
+		} else if !reflect.DeepEqual(originalCompanionIDs, actualCompanionIDs) {
 			t.Fatal("restored companion identities changed")
 		}
 		catMust(t, rr.catalogue.fullIntegrity(ctx))
 	}
+	// Source acquisition is complete. Establish the pre-backup original identities.
 	checkOriginals(t, r, media)
 	manage := "/podcasts/" + publicID(id) + "/distribution"
-	var baseline []byte
-	var paths map[string]string
+	var originalRSS []byte
+	var originalResourcePaths map[string]string
 	checkRSS := func(t *testing.T, g *rssTestGateway, cred rssTestCredential) {
 		t.Helper()
 		count := requests.Load()
@@ -308,10 +310,10 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 		if code != 200 || bytes.Contains(body, []byte(".example")) || bytes.Contains(body, []byte("synthetic-source-marker")) {
 			t.Fatal("local feed unavailable or private context disclosed", code)
 		}
-		normal := bytes.ReplaceAll(body, []byte(g.server.URL), []byte("ARCHIVE"))
-		if baseline == nil {
-			baseline = normal
-		} else if !bytes.Equal(baseline, normal) {
+		actualRSS := bytes.ReplaceAll(body, []byte(g.server.URL), []byte("ARCHIVE"))
+		if originalRSS == nil {
+			originalRSS = actualRSS
+		} else if !bytes.Equal(originalRSS, actualRSS) {
 			t.Fatal("restored feed projection changed")
 		}
 		var doc semanticFixtureDoc
@@ -323,19 +325,19 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 		if len(item.Chapters) != 1 || len(item.Transcripts) != 1 {
 			t.Fatal("missing retained document role")
 		}
-		seen := map[string]string{}
+		actualResourcePaths := map[string]string{}
 		fetch := func(role, link string, want []byte) []byte {
 			t.Helper()
 			path, ok := strings.CutPrefix(link, g.server.URL)
 			if !ok || !strings.HasPrefix(path, "/archive/"+id+"/") {
 				t.Fatal("nonlocal resource", role)
 			}
-			for _, prior := range seen {
+			for _, prior := range actualResourcePaths {
 				if prior == path {
 					t.Fatal("resource roles collapsed")
 				}
 			}
-			seen[role] = path
+			actualResourcePaths[role] = path
 			code, _, b := g.exchange(t, "GET", path, cred, nil, nil)
 			if code != 200 || len(b) == 0 || want != nil && !bytes.Equal(b, want) {
 				t.Fatal("resource changed", role, code)
@@ -361,9 +363,9 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 			t.Fatal("chapter association changed")
 		}
 		fetch("chapter image", ch.Chapters[0].Image, projections["chapter.png"])
-		if paths == nil {
-			paths = seen
-		} else if !reflect.DeepEqual(paths, seen) {
+		if originalResourcePaths == nil {
+			originalResourcePaths = actualResourcePaths
+		} else if !reflect.DeepEqual(originalResourcePaths, actualResourcePaths) {
 			t.Fatal("restored local resource paths changed")
 		}
 		if requests.Load() != count {
@@ -399,6 +401,8 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "bundle"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
 	assertVisibleOwnedTree(t, backup)
+	// Restore verification phase: compare preserved bytes and identity, then
+	// prove that network and notification authority remain sealed until reviewed.
 	checkRestore := func(t *testing.T, dst Config, rr *archiveRoots) {
 		t.Helper()
 		defer rr.Close()
@@ -472,13 +476,13 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 	for _, logical := range []bool{false, true} {
 		t.Run(fmt.Sprintf("remap-logical=%t", logical), func(t *testing.T) {
 			dst := emptyRestoreTargets(t, remapConfig("", "", "private"))
-			catMust(t, restoreArchiveRemapMode(ctx, dst, backup, false, logical, true, nil))
+			catMust(t, restoreArchiveWithOptions(ctx, dst, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil))
 			rr, e := acquireArchiveRoots(ctx, dst.ConfigDir, dst.MediaDir, false)
 			catMust(t, e)
 			if rr.permissions.profile != "private" {
 				t.Fatal("restore did not remap profile")
 			}
-			st, e := os.Stat(filepath.Join(dst.MediaDir, v.folder, v.name))
+			st, e := os.Stat(filepath.Join(dst.MediaDir, originalMedia.folder, originalMedia.name))
 			catMust(t, e)
 			if st.Mode().Perm() != privateFileMode {
 				t.Fatal("remapped audio permissions changed unexpectedly")
@@ -488,7 +492,7 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 		t.Run(fmt.Sprintf("interrupted-remap-logical=%t", logical), func(t *testing.T) {
 			dst := emptyRestoreTargets(t, remapConfig("", "", "private"))
 			stop := errors.New("synthetic interruption")
-			e := restoreArchiveRemapMode(ctx, dst, backup, false, logical, true, func(step string) error {
+			e := restoreArchiveWithOptions(ctx, dst, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, func(step string) error {
 				if step == "restore-validated" {
 					return stop
 				}
@@ -504,10 +508,10 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 				opened.Close()
 				t.Fatal("interrupted remap started acquisition")
 			}
-			if e = restoreArchiveRemapMode(ctx, dst, backup, false, logical, true, nil); e == nil {
+			if e = restoreArchiveWithOptions(ctx, dst, backup, archiveRestoreOptions{logical: logical, remapPermissions: true}, nil); e == nil {
 				t.Fatal("interrupted remap overwritten")
 			}
-			assertUpgradeBytes(t, filepath.Join(dst.MediaDir, v.folder, v.name), audio)
+			assertUpgradeBytes(t, filepath.Join(dst.MediaDir, originalMedia.folder, originalMedia.name), audio)
 			assertVisibleOwnedTree(t, dst.ConfigDir)
 			assertVisibleOwnedTree(t, dst.MediaDir)
 		})
@@ -549,7 +553,7 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 		if e = restoreCatalogueSnapshot(ctx, dst, snapshot, false, nil); e == nil {
 			t.Fatal("interrupted snapshot overwritten")
 		}
-		assertUpgradeBytes(t, filepath.Join(dst.MediaDir, v.folder, v.name), audio)
+		assertUpgradeBytes(t, filepath.Join(dst.MediaDir, originalMedia.folder, originalMedia.name), audio)
 		assertVisibleOwnedTree(t, dst.ConfigDir)
 		assertVisibleOwnedTree(t, dst.MediaDir)
 	})

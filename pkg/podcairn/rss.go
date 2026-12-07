@@ -683,17 +683,25 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 		}
 	}()
 	finishAssembly := unlock
-	admitLong := func() bool {
+	type longAdmission uint8
+	const (
+		longUnavailable longAdmission = iota
+		longAdmitted
+		longSetupFailed
+	)
+	admitLong := func() longAdmission {
 		next, finish, ok := d.beginLongAssembly(r.Context(), podcast, unlock)
 		if !ok {
-			return false
+			return longUnavailable
 		}
+		// Acquiring the slot transfers cleanup ownership even if configuring
+		// the response fails. The deferred finish below then releases it.
 		ctx, finishAssembly = next, finish
 		long = true
 		if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
-			return false
+			return longSetupFailed
 		}
-		return true
+		return longAdmitted
 	}
 	defer func() {
 		if long {
@@ -704,7 +712,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 	// If the slot is occupied, attempt the bounded ordinary path; warm
 	// proofs may now fit. Never replace its deadline on failed admission.
 	if d.prefersLongFeed(podcast) {
-		if !admitLong() && long { // slot acquired but response setup failed
+		if admitLong() == longSetupFailed {
 			return
 		}
 	}
@@ -762,8 +770,10 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 	// Cardinality, like an earlier cost hint, is not proof that the current
 	// request needs long admission. If a rival holds the slot, keep the
 	// original ordinary deadline and attempt a complete qualified response.
-	if large && !long && !admitLong() && long {
-		return // acquired the slot, but response setup failed
+	if large && !long {
+		if admitLong() == longSetupFailed {
+			return
+		}
 	}
 
 	if e = d.roots.catalogue.read(ctx, func(c *sql.Conn) error {

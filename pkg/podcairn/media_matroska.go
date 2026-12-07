@@ -312,14 +312,15 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 	if p.track != 0 {
 		return errMediaHeld
 	}
-	var ch uint64 = 1
-	var depth uint64
-	var rate float64 = 8000
-	var declaredRate, outputRate float64
-	var kind uint64
-	var config []byte
+	var channels uint64 = 1
+	var sampleBits uint64
+	var sampleRateHz float64 = 8000
+	var declaredRateHz, outputRateHz float64
+	var trackType uint64
+	var codecPrivate []byte
 	var codec string
 	p.lacing = true // Matroska FlagLacing defaults to one.
+	// Read one track entry and its bounded audio descriptor before checking the codec.
 	er := p.children(e, 16, func(t ebmlElement) error {
 		if t.id != 0xae || p.track != 0 {
 			return errMediaHeld
@@ -348,7 +349,7 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 				if er != nil {
 					return er
 				}
-				kind = n
+				trackType = n
 			case 0x86:
 				b, er := p.data(c, 32)
 				if er != nil {
@@ -360,7 +361,7 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 				if er != nil {
 					return er
 				}
-				config = b
+				codecPrivate = b
 			case 0xe1:
 				audioSeen := map[uint64]bool{}
 				return p.children(c, 16, func(a ebmlElement) error {
@@ -374,24 +375,24 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 						if er != nil {
 							return er
 						}
-						ch = n
+						channels = n
 					case 0xb5, 0x78b5:
 						n, er := p.float(a)
 						if er != nil {
 							return er
 						}
-						rate = n
+						sampleRateHz = n
 						if a.id == 0xb5 {
-							declaredRate = n
+							declaredRateHz = n
 						} else {
-							outputRate = n
+							outputRateHz = n
 						}
 					case 0x6264:
 						n, er := p.uint(a)
 						if er != nil || n == 0 || n > 64 {
 							return errMediaHeld
 						}
-						depth = n
+						sampleBits = n
 					default:
 						return p.opaque(a)
 					}
@@ -423,25 +424,30 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 	if er != nil {
 		return er
 	}
-	if kind != 2 || p.track == 0 || p.uid == 0 || ch == 0 || ch > 8 || rate < 1 || rate > 768000 {
+	if trackType != 2 || p.track == 0 || p.uid == 0 {
 		return errMediaHeld
 	}
+	if channels == 0 || channels > 8 || sampleRateHz < 1 || sampleRateHz > 768000 {
+		return errMediaHeld
+	}
+	// The track descriptor is bounded; validate the codec-specific private data
+	// against it before publishing the inspector's audio configuration.
 	switch codec {
 	case "A_OPUS":
-		if len(config) < 19 || !bytes.Equal(config[:8], []byte("OpusHead")) || config[8] != 1 || uint64(config[9]) != ch || rate != 48000 {
+		if len(codecPrivate) < 19 || !bytes.Equal(codecPrivate[:8], []byte("OpusHead")) || codecPrivate[8] != 1 || uint64(codecPrivate[9]) != channels || sampleRateHz != 48000 {
 			return errMediaHeld
 		}
 		var ok bool
-		p.streams, ok = opusMapping(int(ch), config[18:])
+		p.streams, ok = opusMapping(int(channels), codecPrivate[18:])
 		if !ok {
 			return errMediaHeld
 		}
 	case "A_VORBIS":
 		// Matroska stores the three Vorbis headers using Xiph lacing.
-		if len(config) < 3 || config[0] != 2 {
+		if len(codecPrivate) < 3 || codecPrivate[0] != 2 {
 			return errMediaHeld
 		}
-		b := config[1:]
+		b := codecPrivate[1:]
 		var sizes [2]int
 		for i := range sizes {
 			for {
@@ -460,7 +466,7 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 			return errMediaHeld
 		}
 		ident, comment, setup := b[:sizes[0]], b[sizes[0]:sizes[0]+sizes[1]], b[sizes[0]+sizes[1]:]
-		if !bytes.HasPrefix(ident, []byte("\x01vorbis")) || binary.LittleEndian.Uint32(ident[7:11]) != 0 || uint64(ident[11]) != ch || float64(binary.LittleEndian.Uint32(ident[12:16])) != rate || ident[28]&15 < 6 || ident[28]>>4 > 13 || ident[28]&15 > ident[28]>>4 || ident[29] != 1 || !bytes.HasPrefix(comment, []byte("\x03vorbis")) || !bytes.HasPrefix(setup, []byte("\x05vorbis")) {
+		if !bytes.HasPrefix(ident, []byte("\x01vorbis")) || binary.LittleEndian.Uint32(ident[7:11]) != 0 || uint64(ident[11]) != channels || float64(binary.LittleEndian.Uint32(ident[12:16])) != sampleRateHz || ident[28]&15 < 6 || ident[28]>>4 > 13 || ident[28]&15 > ident[28]>>4 || ident[29] != 1 || !bytes.HasPrefix(comment, []byte("\x03vorbis")) || !bytes.HasPrefix(setup, []byte("\x05vorbis")) {
 			return errMediaHeld
 		}
 		rest, er := p.p.comments(comment[7:], 0)
@@ -474,53 +480,53 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 			return er
 		}
 		var ok bool
-		p.vorbis, ok = parseVorbisSetup(p.ctx, setup[7:], uint32(ch), uint64(1)<<uint(ident[28]&15), uint64(1)<<uint(ident[28]>>4))
+		p.vorbis, ok = parseVorbisSetup(p.ctx, setup[7:], uint32(channels), uint64(1)<<uint(ident[28]&15), uint64(1)<<uint(ident[28]>>4))
 		if !ok {
 			return errMediaHeld
 		}
 	case "A_AAC":
-		cfg, ok := parseAACConfiguration(config)
-		if p.webm || !ok || rate != float64(uint32(rate)) || !cfg.validClock(uint32(rate)) || uint64(cfg.channels) != ch {
+		cfg, ok := parseAACConfiguration(codecPrivate)
+		if p.webm || !ok || sampleRateHz != float64(uint32(sampleRateHz)) || !cfg.validClock(uint32(sampleRateHz)) || uint64(cfg.channels) != channels {
 			return errMediaCodec
 		}
 	case "A_MPEG/L1", "A_MPEG/L2", "A_MPEG/L3":
-		if p.webm || len(config) != 0 || rate != float64(uint32(rate)) || ch > 2 {
+		if p.webm || len(codecPrivate) != 0 || sampleRateHz != float64(uint32(sampleRateHz)) || channels > 2 {
 			return errMediaCodec
 		}
 	case "A_ALAC":
 		// Matroska CodecPrivate can carry an ALACSpecificConfig or a
 		// complete QuickTime ALAC box. Use the same cookie constraints
 		// as CAF. The strict decoder consumes the complete access units.
-		if p.webm || ch > 2 {
+		if p.webm || channels > 2 {
 			return errMediaCodec
 		}
-		if len(config) == 36 && bigEndian.Uint32(config) == 36 && string(config[4:8]) == "alac" && allZero(config[8:12]) {
-			config = config[12:]
+		if len(codecPrivate) == 36 && bigEndian.Uint32(codecPrivate) == 36 && string(codecPrivate[4:8]) == "alac" && allZero(codecPrivate[8:12]) {
+			codecPrivate = codecPrivate[12:]
 		}
-		if len(config) != 24 {
+		if len(codecPrivate) != 24 {
 			return errMediaCodec
 		}
-		frames := uint64(bigEndian.Uint32(config))
+		frames := uint64(bigEndian.Uint32(codecPrivate))
 		if frames == 0 || frames > 65536 {
 			return errMediaCodec
 		}
-		maxBytes, e := cafALACCookie(config, rate, frames, ch, depth)
+		maxBytes, e := cafALACCookie(codecPrivate, sampleRateHz, frames, channels, sampleBits)
 		if e != nil {
 			return e
 		}
 		p.alacMaxBytes = uint32(maxBytes)
 	case "A_AC3":
-		if p.webm || len(config) != 0 || rate != math.Trunc(rate) || declaredRate != rate || outputRate != 0 && outputRate != rate || ch > 6 {
+		if p.webm || len(codecPrivate) != 0 || sampleRateHz != math.Trunc(sampleRateHz) || declaredRateHz != sampleRateHz || outputRateHz != 0 && outputRateHz != sampleRateHz || channels > 6 {
 			return errMediaCodec
 		}
 		if !p.p.meta.retentionOnly {
 			return errMediaMetadata
 		}
 	case "A_WAVPACK4":
-		if p.webm || len(config) != 2 || ch > 2 || depth != 16 || rate != math.Trunc(rate) || declaredRate != rate || outputRate != 0 && outputRate != rate {
+		if p.webm || len(codecPrivate) != 2 || channels > 2 || sampleBits != 16 || sampleRateHz != math.Trunc(sampleRateHz) || declaredRateHz != sampleRateHz || outputRateHz != 0 && outputRateHz != sampleRateHz {
 			return errMediaCodec
 		}
-		p.wavPackVersion = binary.LittleEndian.Uint16(config)
+		p.wavPackVersion = binary.LittleEndian.Uint16(codecPrivate)
 		if p.wavPackVersion < 0x402 || p.wavPackVersion > 0x410 {
 			return errMediaCodec
 		}
@@ -529,41 +535,41 @@ func (p *ebmlInspector) tracks(e ebmlElement) error {
 		// Some writers omit CodecPrivate; require the explicit track and
 		// segment clock evidence used by common demuxers to initialize TTA.
 		// No inferred duration from the number of frames alone.
-		samples := p.duration * float64(p.scale) / 1e9 * rate
-		if p.webm || rate != math.Trunc(rate) || declaredRate != rate || outputRate != 0 && outputRate != rate || depth < 8 || depth > 24 || samples < 1 || samples > math.MaxUint32 || math.Abs(samples-math.Round(samples)) > 0.0001 {
+		samples := p.duration * float64(p.scale) / 1e9 * sampleRateHz
+		if p.webm || sampleRateHz != math.Trunc(sampleRateHz) || declaredRateHz != sampleRateHz || outputRateHz != 0 && outputRateHz != sampleRateHz || sampleBits < 8 || sampleBits > 24 || samples < 1 || samples > math.MaxUint32 || math.Abs(samples-math.Round(samples)) > 0.0001 {
 			return errMediaCodec
 		}
 		total := uint64(math.Round(samples))
-		if len(config) != 0 {
+		if len(codecPrivate) != 0 {
 			le := binary.LittleEndian
-			if len(config) != 22 || string(config[:4]) != "TTA1" || le.Uint16(config[4:]) != 1 || uint64(le.Uint16(config[6:])) != ch || uint64(le.Uint16(config[8:])) != depth || float64(le.Uint32(config[10:])) != rate || uint64(le.Uint32(config[14:])) != total || le.Uint32(config[18:]) != 0 && crc32.ChecksumIEEE(config[:18]) != le.Uint32(config[18:]) {
+			if len(codecPrivate) != 22 || string(codecPrivate[:4]) != "TTA1" || le.Uint16(codecPrivate[4:]) != 1 || uint64(le.Uint16(codecPrivate[6:])) != channels || uint64(le.Uint16(codecPrivate[8:])) != sampleBits || float64(le.Uint32(codecPrivate[10:])) != sampleRateHz || uint64(le.Uint32(codecPrivate[14:])) != total || le.Uint32(codecPrivate[18:]) != 0 && crc32.ChecksumIEEE(codecPrivate[:18]) != le.Uint32(codecPrivate[18:]) {
 				return errMediaCodec
 			}
 		}
-		frameSamples := uint64(rate) * 256 / 245
+		frameSamples := uint64(sampleRateHz) * 256 / 245
 		p.ttaFrames = (total + frameSamples - 1) / frameSamples
 	case "A_FLAC":
 		if p.webm {
 			return errMediaCodec
 		}
-		stream, e := p.matroskaFLACConfiguration(config)
+		stream, e := p.matroskaFLACConfiguration(codecPrivate)
 		if e != nil {
 			return e
 		}
-		if float64(stream.stream.rate) != rate || uint64(stream.stream.channels) != ch || depth != 0 && uint64(stream.stream.bits) != depth {
+		if float64(stream.stream.rate) != sampleRateHz || uint64(stream.stream.channels) != channels || sampleBits != 0 && uint64(stream.stream.bits) != sampleBits {
 			return errMediaCodec
 		}
 		p.flac = stream
 	case "A_PCM/INT/LIT", "A_PCM/INT/BIG", "A_PCM/FLOAT/IEEE":
-		if p.webm || len(config) != 0 || rate != float64(uint32(rate)) || depth != 8 && depth != 16 && depth != 24 && depth != 32 && depth != 64 || codec == "A_PCM/FLOAT/IEEE" && depth != 32 && depth != 64 || codec != "A_PCM/FLOAT/IEEE" && depth == 64 {
+		if p.webm || len(codecPrivate) != 0 || sampleRateHz != float64(uint32(sampleRateHz)) || sampleBits != 8 && sampleBits != 16 && sampleBits != 24 && sampleBits != 32 && sampleBits != 64 || codec == "A_PCM/FLOAT/IEEE" && sampleBits != 32 && sampleBits != 64 || codec != "A_PCM/FLOAT/IEEE" && sampleBits == 64 {
 			return errMediaCodec
 		}
-		p.pcmAlign = int(ch * depth / 8)
+		p.pcmAlign = int(channels * sampleBits / 8)
 	default:
 		return errMediaCodec
 	}
 	p.codec = codec
-	p.audioRate, p.audioChannels = int(rate), int(ch)
+	p.audioRate, p.audioChannels = int(sampleRateHz), int(channels)
 	return nil
 }
 

@@ -457,7 +457,7 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 		if e != nil {
 			return e
 		}
-		if e = requalifyEpisode(ctx, r, scopedClient(ctx, client, budget), schedulerJob{slug: id, episode: req.Episode, generation: m.Generation, sourceGeneration: m.SourceGeneration}); e != nil {
+		if e = requalifyEpisode(ctx, r, scopedClient(ctx, client, budget), schedulerJob{podcastID: id, episode: req.Episode, generation: m.Generation, sourceGeneration: m.SourceGeneration}); e != nil {
 			return e
 		}
 		return encode(map[string]string{"status": "pending"})

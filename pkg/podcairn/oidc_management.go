@@ -253,13 +253,21 @@ func (o *oidcManagement) show(w http.ResponseWriter, r *http.Request, status int
 // sign-in page. Restrict it to registered, read-only management documents and
 // their bounded local query vocabulary. Unrecognized targets return home.
 func oidcDestination(u *url.URL) string {
-	if u == nil || u.IsAbs() || u.Host != "" || u.User != nil || u.Opaque != "" || u.Fragment != "" || u.RawPath != "" || u.ForceQuery || len(u.RequestURI()) > 2048 || path.Clean(u.Path) != u.Path || strings.ContainsAny(u.Path, "\\%\r\n\x00") {
+	if u == nil {
+		return "/"
+	}
+	// Require a local hierarchical URL, then its canonical bounded path.
+	if u.IsAbs() || u.Host != "" || u.User != nil || u.Opaque != "" || u.Fragment != "" || u.RawPath != "" || u.ForceQuery {
+		return "/"
+	}
+	if len(u.RequestURI()) > 2048 || path.Clean(u.Path) != u.Path || strings.ContainsAny(u.Path, "\\%\r\n\x00") {
 		return "/"
 	}
 	p := strings.Split(u.Path, "/")
 	public := func(s string) bool {
 		return strings.HasPrefix(s, "p-") && validRootBinding(strings.TrimPrefix(s, "p-"))
 	}
+	// This allowlist is intentionally narrower than managementDocument.
 	allowed := false
 	if slices.Contains([]string{"/", "/add", "/distribution", "/explorer", "/problems", "/storage", "/backup", "/settings/notifications", "/activity", "/bulk", "/labels"}, u.Path) {
 		allowed = true

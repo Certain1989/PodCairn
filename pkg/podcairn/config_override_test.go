@@ -263,7 +263,7 @@ func TestSupportedDeploymentConfigurationIdentity(t *testing.T) {
 		t.Fatal("obsolete worker setting persisted")
 	}
 	var settings archiveConfigFile
-	catMust(t, strictLegacyJSON(data, &settings))
+	catMust(t, strictJSONDocument(data, &settings))
 	if settings.Version != archiveConfigVersion {
 		t.Fatal("wrong configuration identity")
 	}
@@ -272,7 +272,7 @@ func TestSupportedDeploymentConfigurationIdentity(t *testing.T) {
 		t.Fatal("provisional configuration accepted")
 	}
 	old := bytes.Replace(data, []byte(`"version": 2`), []byte(`"version": 1, "download_workers": 1`), 1)
-	if bytes.Equal(old, data) || strictLegacyJSON(old, &settings) == nil {
+	if bytes.Equal(old, data) || strictJSONDocument(old, &settings) == nil {
 		t.Fatal("obsolete configuration field accepted")
 	}
 }

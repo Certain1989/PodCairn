@@ -479,6 +479,8 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 	if err != nil {
 		return err
 	}
+	// Connection close can make even a committed result uncertain. This
+	// defer runs after transaction cleanup but before the catalogue unlock.
 	defer func() {
 		if e := conn.Close(); e != nil && !errors.Is(e, sql.ErrConnDone) {
 			c.poison()
@@ -516,14 +518,18 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 	if err != nil {
 		rollbackErr := tx.Rollback()
 		var se *sqlite.Error
-		fatal := errors.As(err, &se) && (se.Code()&255 == 10 || se.Code()&255 == 13 || se.Code()&255 == 11)
-		if fatal || rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+		// Primary SQLite codes: IOERR, FULL and CORRUPT make the writer
+		// uncertain even if the driver reports a successful rollback.
+		const sqliteIOErr, sqliteFull, sqliteCorrupt = 10, 13, 11
+		fatalSQLite := errors.As(err, &se) && (se.Code()&255 == sqliteIOErr || se.Code()&255 == sqliteFull || se.Code()&255 == sqliteCorrupt)
+		if fatalSQLite || (rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone)) {
 			c.poison()
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 			return errors.Join(errCatalogueUncertain, err)
 		}
 		return err
 	}
+	// A failed commit does not prove rollback; require a fresh writer.
 	if err = tx.Commit(); err != nil {
 		c.poison()
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
