@@ -322,12 +322,7 @@ func TestPublisherReconciliationAccumulatedHistory(t *testing.T) {
 	if os.Getenv("PODCAIRN_RECONCILIATION_LOW_BUDGET") == "1" {
 		// Use the documented constrained-host delivery profile against the
 		// same accumulated history. Smaller caches must not truncate it.
-		budgets.FeedBytes, budgets.FeedItems = 10<<20, 10000
-		budgets.EpisodeMiB, budgets.CompanionMiB, budgets.PassMiB, budgets.PollFeeds = 512, 64, 1024, 10
-		budgets.QueueJobs, budgets.OPMLFeeds = 100, 100
-		budgets.RSSRequests, budgets.RSSStreams, budgets.RSSLongAssemblies, budgets.RSSProofWorkers = 8, 4, 1, 1
-		budgets.RSSCacheEntries, budgets.RSSPartialEntries = 16384, 8
-		budgets.ManagementRequests, budgets.ManagementHashWorkers, budgets.HTTPConnections = 4, 1, 32
+		budgets, _ = resourcePreset("constrained")
 	}
 	_, e = budgets.checked()
 	catMust(t, e)

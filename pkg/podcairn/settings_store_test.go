@@ -177,6 +177,19 @@ func TestSettingsStoreJournalRecovery(t *testing.T) {
 		reader.Close()
 		t.Fatal("read-only journal recovery accepted")
 	}
+	// The scratch copy may establish a valid saved vector whose explicit
+	// environment override is invalid. The refusal must preserve the original
+	// and permit a normal retry after correcting that override.
+	raw := mustReadForward(t, path)
+	if reopened, err := openSettingsStoreWithOverrides(ctx, dir, settingsTestID, false, preferenceValues{"RSS_MAX_REQUESTS": "1"}); err == nil {
+		reopened.Close()
+		t.Fatal("invalid effective vector admitted")
+	}
+	assertUpgradeBytes(t, path, raw)
+	assertUpgradeBytes(t, path+"-journal", journal)
+	if pathExistsAt(dir, settingsRecoveryScratch) {
+		t.Fatal("predictable refusal retained scratch")
+	}
 	recovered, err := openSettingsStore(ctx, dir, settingsTestID, false)
 	catMust(t, err)
 	defer recovered.Close()

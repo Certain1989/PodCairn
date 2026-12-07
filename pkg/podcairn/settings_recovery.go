@@ -141,18 +141,18 @@ func recoverSettingsStore(ctx context.Context, dir *os.File, id string, override
 	// Validate the full candidate before SQLite can touch the original.
 	_, effective, err := resolveLocalPreferences(expected.saved, overrides)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, removeVerifiedSettingsScratch(dir, scratch))
 	}
 	release()
 	release = nil
 	conservative.absolute = max(conservative.absolute, effective.reserve.absolute)
 	conservative.percent = max(conservative.percent, effective.reserve.percent)
 	if err = sharedDisk.setDeploymentPolicy(conservative); err != nil {
-		return nil, err
+		return nil, errors.Join(err, removeVerifiedSettingsScratch(dir, scratch))
 	}
 	release, err = reserveSharedDisk(dir, settingsWriteHeadroom)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, removeVerifiedSettingsScratch(dir, scratch))
 	}
 	// Verify that the checked source bytes have not changed during preflight.
 	current, err := readSettingsFile(dir, settingsName, settingsMaxBytes)
@@ -169,23 +169,45 @@ func recoverSettingsStore(ctx context.Context, dir *os.File, id string, override
 		store.Close()
 		return nil, errSettingsUncertain
 	}
-	// Verify the exact scratch directory identity before removing known files.
-	reopened, err := openChildDir(dir, name)
-	if err != nil {
-		store.Close()
-		return nil, errSettingsUncertain
-	}
-	a, ae := reopened.Stat()
-	b, be := scratch.Stat()
-	if errors.Join(ae, be, reopened.Close()) != nil || !os.SameFile(a, b) {
-		store.Close()
-		return nil, errSettingsUncertain
-	}
-	if unix.Unlinkat(int(scratch.Fd()), settingsName, 0) != nil || scratch.Sync() != nil || unix.Unlinkat(int(dir.Fd()), name, unix.AT_REMOVEDIR) != nil || dir.Sync() != nil {
+	if removeVerifiedSettingsScratch(dir, scratch) != nil {
 		store.Close()
 		return nil, errSettingsUncertain
 	}
 	return store, nil
+}
+
+// A fully verified scratch copy has exactly one private file and no journal.
+// This also permits cleanup on predictable preflight refusal, before the
+// original has been opened for recovery. Never clean an uncertain copy.
+func removeVerifiedSettingsScratch(dir, scratch *os.File) error {
+	reopened, err := openChildDir(dir, settingsRecoveryScratch)
+	if err != nil {
+		return errSettingsUncertain
+	}
+	a, ae := reopened.Stat()
+	b, be := scratch.Stat()
+	if errors.Join(ae, be, reopened.Close()) != nil || !os.SameFile(a, b) || !ownedPrivateDir(scratch) {
+		return errSettingsUncertain
+	}
+	if _, err = scratch.Seek(0, io.SeekStart); err != nil {
+		return errSettingsUncertain
+	}
+	entries, err := scratch.ReadDir(2)
+	if err != nil && err != io.EOF || len(entries) != 1 || entries[0].Name() != settingsName {
+		return errSettingsUncertain
+	}
+	f, err := openRegularAt(scratch, settingsName, unix.O_RDONLY, 0)
+	if err != nil {
+		return errSettingsUncertain
+	}
+	valid := settingsHeaderOK(f)
+	if f.Close() != nil || !valid {
+		return errSettingsUncertain
+	}
+	if unix.Unlinkat(int(scratch.Fd()), settingsName, 0) != nil || scratch.Sync() != nil || unix.Unlinkat(int(dir.Fd()), settingsRecoveryScratch, unix.AT_REMOVEDIR) != nil || dir.Sync() != nil {
+		return errSettingsUncertain
+	}
+	return nil
 }
 
 // A cold journal may remain after a read. Let SQLite complete an unchanged

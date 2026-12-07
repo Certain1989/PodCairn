@@ -32,8 +32,8 @@ func (e *diskReservationDenied) Unwrap() error { return errBudget }
 
 // A deployment can increase the absolute reserve and select a percentage,
 // including zero, but cannot eliminate the independent conservative floor.
-// This policy is set before any CLI or service operation, not stored in a
-// portable archive whose destination may have different storage constraints.
+// This policy is resolved before CLI or service admission. Source settings
+// in a portable backup do not automatically select a destination reserve.
 type diskReservePolicy struct {
 	absolute, percent int64
 }

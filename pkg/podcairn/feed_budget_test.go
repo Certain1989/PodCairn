@@ -114,9 +114,9 @@ func testFeedBudgetAtomicAdmission(t *testing.T, n int, note string) {
 	t.Logf("accepted %d rich items, %d XML bytes, gzip %d bytes in %s", n, len(raw), compressed.Len(), time.Since(start))
 	catalogueCount(t, r.catalogue, "accepted_items", n)
 	catalogueCount(t, r.catalogue, "episodes", n)
-	client.budgets.FeedItems = maxFeedItems
+	client.budgets, _ = resourcePreset("constrained")
 	if e = refreshCatalogue(ctx, r, client, id, nil); !errors.Is(e, errFeedCapacity) {
-		t.Fatal("lower budget did not refuse next fetch", e)
+		t.Fatal("constrained profile did not refuse next fetch", e)
 	}
 	catalogueCount(t, r.catalogue, "accepted_items", n)
 	catalogueCount(t, r.catalogue, "episodes", n)
@@ -182,4 +182,89 @@ func TestResourceBudgetReferenceExpansion(t *testing.T) {
 	catMust(t, refreshCatalogue(ctx, r, client, id, nil))
 	catalogueCount(t, r.catalogue, "media_context_restrictions", 0)
 	catMust(t, r.catalogue.fullIntegrity(ctx))
+}
+
+// Exercise actual concurrent checked inputs under the named Performance
+// vector, not only the size of its admission channel. Keep both parsed
+// representations alive through admission refusal and release.
+func TestSettingsPerformanceTwoInputs(t *testing.T) {
+	if os.Getenv("PODCAIRN_RECONCILIATION_HISTORY_STRESS") != "1" {
+		t.Skip("opt-in simultaneous rich publisher inputs")
+	}
+	ctx := t.Context()
+	budget, _ := resourcePreset("performance")
+	var b strings.Builder
+	b.WriteString(`<rss><channel><title>Synthetic concurrent feeds</title>`)
+	for i := range budget.FeedItems {
+		fmt.Fprintf(&b, `<item><guid>recording-%06d</guid><title>Recording %06d</title><description>%s</description><enclosure url="https://example.invalid/media/%06d.mp3" type="audio/mpeg" length="4096"/></item>`, i, i, strings.Repeat("Detailed notes for a synthetic recording. ", 6), i)
+	}
+	b.WriteString(`</channel></rss>`)
+	var compressed bytes.Buffer
+	z := gzip.NewWriter(&compressed)
+	_, e := z.Write([]byte(b.String()))
+	catMust(t, e)
+	catMust(t, z.Close())
+	b.Reset()
+	entered := make(chan struct{}, 2)
+	proceed := make(chan struct{})
+	var count atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if count.Add(1) <= 2 {
+			entered <- struct{}{}
+			select {
+			case <-proceed:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/rss+xml")
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(compressed.Bytes())
+	}))
+	defer server.Close()
+	client := fixtureCheckedClient(ctx, server)
+	client.budgets = budget
+	client.feedSlots = make(chan struct{}, budget.FeedWorkers)
+	type result struct {
+		feed *RSSFeed
+		err  error
+	}
+	results := make(chan result, 2)
+	start := time.Now()
+	for range 2 {
+		go func() { f, _, _, e := fetchCatalogueSnapshot(client, checkedFeedFixtureURL); results <- result{f, e} }()
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			close(proceed)
+			t.Fatal("both inputs did not enter")
+		}
+	}
+	close(proceed)
+	if f, _, _, e := fetchCatalogueSnapshot(client, checkedFeedFixtureURL); f != nil || !errors.Is(e, errWriterBusy) {
+		f.releaseCapacity()
+		t.Fatal("third input admitted", e)
+	}
+	var held []*RSSFeed
+	for range 2 {
+		r := <-results
+		defer r.feed.releaseCapacity()
+		catMust(t, r.err)
+		held = append(held, r.feed)
+		if len(r.feed.Channel.Items) != budget.FeedItems {
+			t.Fatal("truncated rich input")
+		}
+	}
+	if len(client.feedSlots) != 2 || count.Load() != 2 {
+		t.Fatal("input admission changed during concurrent parse")
+	}
+	for _, feed := range held {
+		feed.releaseCapacity()
+	}
+	if len(client.feedSlots) != 0 {
+		t.Fatal("profile slots leaked")
+	}
+	t.Logf("Performance admitted two complete %d-item rich inputs in %s", budget.FeedItems, time.Since(start))
 }

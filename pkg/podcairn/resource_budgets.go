@@ -6,7 +6,7 @@ import (
 )
 
 // Resource budgets describe deployment capacity, not archive eligibility.
-// They are read once before admission and are not saved in portable settings.
+// They are resolved once from local preferences before runtime admission.
 type resourceBudgets struct {
 	OPMLBytes, OPMLFeeds                                        int
 	FeedBytes, FeedItems, FeedWorkers                           int
