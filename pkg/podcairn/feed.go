@@ -356,7 +356,7 @@ func (item *RSSItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error 
 
 func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent feedBase) error {
 	base := parent.child(start.Attr)
-	var seen bool
+	var standardSeen bool
 	identityFields := make(map[string]publisherElement, 3)
 	var metadata []publisherElement
 	var roles feedRoles
@@ -365,6 +365,8 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 	companionSeen := make(map[companionDeclaration]int)
 	omitted := make(map[string]bool)
 	var omittedList []string
+	// Collect transport identities separately from relationship metadata and
+	// keep bounded evidence when the companion list overflows.
 	addCompanion := func(v companionDeclaration) {
 		// A relationship is not a second transport identity. Contradictory
 		// descriptions of one declaration cannot assert a caption role.
@@ -435,8 +437,8 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 					}
 					metadata = append(metadata, el)
 				}
-				if !seen {
-					item.Enclosure, seen = v, true
+				if !standardSeen {
+					item.Enclosure, standardSeen = v, true
 				}
 				if !slices.Contains(standard, v) {
 					if len(standard) >= maxStandardEnclosureDeclarations {
@@ -616,6 +618,7 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				continue
 			}
 		case xml.EndElement:
+			// Finalize publisher evidence before selecting the usable audio locator.
 			var e error
 			item.MediaImage = mediaArt.value()
 			item.PublisherMetadata, e = publisherMetadataJSON(roles.metadata(metadata))
@@ -640,11 +643,13 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 				}
 				item.AlternateJSON = string(b)
 			}
-			if !seen && mediaAudio.seen {
+			// Standard enclosures have authority. Only otherwise consider a
+			// Media RSS fallback or a unique bounded alternate.
+			if !standardSeen && mediaAudio.seen {
 				if e := mediaAudio.selectFallback(item, alternates); e != nil {
 					return e
 				}
-			} else if !seen && !item.AlternateOverflow {
+			} else if !standardSeen && !item.AlternateOverflow {
 				var candidate RSSEnclosure
 				ambiguous := false
 				for _, v := range alternates {

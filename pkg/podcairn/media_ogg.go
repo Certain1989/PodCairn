@@ -204,10 +204,11 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 	r := io.NewSectionReader(f, 0, size)
 	p := passthroughMetadata{ctx: ctx, meta: meta}
 	var family mediaFamily
-	var serial, seq uint32
+	var streamSerial, pageSequence uint32
 	seenSerial := map[uint32]bool{}
+	// Serial uniqueness and page count span all chained logical streams.
 	var chainFamily mediaFamily
-	var streams int
+	var opusStreamCount int
 	streamPages := 0
 	var lastGranule uint64
 	var preskip uint16
@@ -233,6 +234,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			return mediaGeneric, errMediaHeld
 		}
 		if eos {
+			// Finish the previous logical stream before resetting per-stream state.
 			duration := lastGranule
 			if family == mediaOpus {
 				duration -= uint64(preskip)
@@ -258,6 +260,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			eos = false
 			p.chapters = nil
 		}
+		// Page framing and CRC precede any packet interpretation.
 		pageCount++
 		streamPages++
 		h := page[:27]
@@ -278,14 +281,14 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 				return mediaGeneric, errMediaHeld
 			}
 			seenSerial[s] = true
-			serial = s
+			streamSerial = s
 			if number != 0 || flags != 2 || granule != 0 {
 				return mediaGeneric, errMediaHeld
 			}
-		} else if s != serial || number != seq+1 || flags&2 != 0 {
+		} else if s != streamSerial || number != pageSequence+1 || flags&2 != 0 {
 			return mediaGeneric, errMediaHeld
 		}
-		seq = number
+		pageSequence = number
 		if (flags&1 != 0) != continued {
 			return mediaGeneric, errMediaHeld
 		}
@@ -309,6 +312,8 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			return mediaGeneric, errMediaHeld
 		}
 		pos += int64(27 + n + total)
+		// Assemble complete packets across lacing segments; retain an incomplete
+		// packet for the next page.
 		completed := 0
 		before := audioPackets
 		var pageSamples uint64
@@ -356,7 +361,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 						return mediaGeneric, errMediaHeld
 					}
 					var ok bool
-					streams, ok = opusMapping(int(packet[9]), packet[18:])
+					opusStreamCount, ok = opusMapping(int(packet[9]), packet[18:])
 					if !ok {
 						return mediaGeneric, errMediaHeld
 					}
@@ -450,7 +455,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 						return mediaGeneric, errMediaHeld
 					}
 					if family == mediaOpus {
-						samples, ok := opusMultiSamples(packet, streams)
+						samples, ok := opusMultiSamples(packet, opusStreamCount)
 						if !ok {
 							return mediaGeneric, errMediaHeld
 						}
@@ -468,6 +473,7 @@ func inspectOgg(ctx context.Context, f *os.File, size int64, meta *PodcastMeta) 
 			packets++
 			packet = packet[:0]
 		}
+		// Prove granule progression against this page's completed audio packets.
 		if streamPages == 1 && (packets != 1 || continued) {
 			return mediaGeneric, errMediaHeld
 		}

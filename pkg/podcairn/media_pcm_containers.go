@@ -246,8 +246,8 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 	if string(head[:4]) != "caff" || bigEndian.Uint16(head[4:]) != 1 || bigEndian.Uint16(head[6:]) != 0 {
 		return errMediaHeld
 	}
-	var packet, frames, channels, bits, dataBytes uint64
-	var rate float64
+	var bytesPerPacket, framesPerPacket, channels, bitsPerSample, dataBytes uint64
+	var sampleRateHz float64
 	var codec string
 	var gotData, gotCookie, gotTable, gotChannels bool
 	var dataOffset, tableOffset, tableSize int64
@@ -298,36 +298,43 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 			if e != nil {
 				return e
 			}
-			rate = math.Float64frombits(bigEndian.Uint64(b))
+			sampleRateHz = math.Float64frombits(bigEndian.Uint64(b))
 			codec = string(b[8:12])
 			flags := bigEndian.Uint32(b[12:])
-			packet = uint64(bigEndian.Uint32(b[16:]))
-			frames = uint64(bigEndian.Uint32(b[20:]))
+			bytesPerPacket = uint64(bigEndian.Uint32(b[16:]))
+			framesPerPacket = uint64(bigEndian.Uint32(b[20:]))
 			channels = uint64(bigEndian.Uint32(b[24:]))
-			bits = uint64(bigEndian.Uint32(b[28:]))
-			if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 1 || rate > 768000 || frames == 0 || channels == 0 || channels > 64 || bits > 64 || codec != "alac" && codec != "opus" && (packet == 0 || bits == 0) {
+			bitsPerSample = uint64(bigEndian.Uint32(b[28:]))
+			if math.IsNaN(sampleRateHz) || math.IsInf(sampleRateHz, 0) || sampleRateHz < 1 || sampleRateHz > 768000 {
+				return errMediaHeld
+			}
+			if framesPerPacket == 0 || channels == 0 || channels > 64 || bitsPerSample > 64 {
+				return errMediaHeld
+			}
+			// Variable-byte codecs describe packet sizes in the packet table.
+			if codec != "alac" && codec != "opus" && (bytesPerPacket == 0 || bitsPerSample == 0) {
 				return errMediaHeld
 			}
 			switch codec {
 			case "lpcm":
-				if flags&^uint32(3) != 0 || flags&1 != 0 && bits != 32 && bits != 64 || packet != frames*channels*((bits+7)/8) {
+				if flags&^uint32(3) != 0 || flags&1 != 0 && bitsPerSample != 32 && bitsPerSample != 64 || bytesPerPacket != framesPerPacket*channels*((bitsPerSample+7)/8) {
 					return errMediaHeld
 				}
 			case "ulaw", "alaw":
-				if flags != 0 || packet != frames*channels || bits != 8 {
+				if flags != 0 || bytesPerPacket != framesPerPacket*channels || bitsPerSample != 8 {
 					return errMediaHeld
 				}
 			case "ima4":
-				if flags != 0 || frames != 64 || bits != 4 || packet != 34*channels || channels > 8 {
+				if flags != 0 || framesPerPacket != 64 || bitsPerSample != 4 || bytesPerPacket != 34*channels || channels > 8 {
 					return errMediaCodec
 				}
 			case "opus":
 				// Self-contained mono/stereo CAF Opus with constant packet duration.
-				if flags != 0 || rate != 48000 || channels > 2 || packet != 0 || bits != 0 || frames < 120 || frames > 5760 || frames%120 != 0 {
+				if flags != 0 || sampleRateHz != 48000 || channels > 2 || bytesPerPacket != 0 || bitsPerSample != 0 || framesPerPacket < 120 || framesPerPacket > 5760 || framesPerPacket%120 != 0 {
 					return errMediaCodec
 				}
 			case "alac":
-				if flags > 4 || frames > 65536 || channels > 8 || packet != 0 {
+				if flags > 4 || framesPerPacket > 65536 || channels > 8 || bytesPerPacket != 0 {
 					return errMediaCodec
 				}
 			default:
@@ -353,7 +360,7 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 			if e != nil {
 				return e
 			}
-			maxFrameBytes, e = cafALACCookie(b, rate, frames, channels, bits)
+			maxFrameBytes, e = cafALACCookie(b, sampleRateHz, framesPerPacket, channels, bitsPerSample)
 			if e != nil {
 				return e
 			}
@@ -374,7 +381,7 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 			tableOffset, tableSize = pos, n
 			gotTable = true
 		case "data":
-			if codec == "" || gotData || n <= 4 || packet != 0 && uint64(n-4)%packet != 0 {
+			if codec == "" || gotData || n <= 4 || bytesPerPacket != 0 && uint64(n-4)%bytesPerPacket != 0 {
 				return errMediaHeld
 			}
 			var edit [4]byte
@@ -442,6 +449,8 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 		}
 		pos += n
 	}
+	// Once all chunks are bounded, prove that the declared packets account
+	// for the complete data extent.
 	if !gotData {
 		return errMediaHeld
 	}
@@ -462,14 +471,14 @@ func inspectCAF(ctx context.Context, f *os.File, size int64, m *PodcastMeta) err
 					return errBodyRead
 				}
 				samples, ok := opusPacketSamples(buf[:length])
-				if !ok || samples != frames {
+				if !ok || samples != framesPerPacket {
 					return errMediaCodec
 				}
 				return nil
 			}
 		}
 		var e error
-		packetCount, validFrames, packetBytes, largestPacket, e = cafVariablePackets(ctx, f, tableOffset, tableSize, frames, check)
+		packetCount, validFrames, packetBytes, largestPacket, e = cafVariablePackets(ctx, f, tableOffset, tableSize, framesPerPacket, check)
 		if e != nil {
 			return e
 		}
