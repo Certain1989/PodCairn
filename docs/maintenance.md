@@ -115,8 +115,9 @@ Integrate it only after successful validation. Create the explicit version tag
 at the approved integrated revision, not at an unrelated or dirty checkout.
 The OCI index, archive checksum, successful Validate run and attempt must identify
 the same candidate. A release requires a coherent completed attempt, including
-archive-scale stress. A partial retry can diagnose or repair a failed job but
-is not release evidence if jobs or artifacts come from different attempts.
+archive-scale stress. Every required successful job must actually execute within
+that attempt. Failed-job retries are diagnostic only; use **Re-run all jobs**
+for canonical recovery, never a mixture of inherited jobs or artifacts.
 Dispatch Validate on exact main for a new nonpublishing qualification instead
 of making a dummy source commit; the dispatch requires the exact current revision. A successful main push does not itself authorize publication.
 

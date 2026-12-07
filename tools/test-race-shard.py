@@ -32,7 +32,8 @@ class Bundle(unittest.TestCase):
                 self.assertEqual(list(race.read_bundle(bundle, expected)), ["example.invalid/pkg"])
                 self.assertEqual(binary.stat().st_mode & 0o777, 0o700)
                 with patch.object(race, "source_identity", return_value=(root, dict(identity, attempt="2"))):
-                    self.assertEqual(list(race.read_bundle(bundle, expected, "1")), ["example.invalid/pkg"])
+                    with self.assertRaises(ValueError):
+                        race.read_bundle(bundle, expected, "1")
                     with self.assertRaises(ValueError):
                         race.read_bundle(bundle, expected, "3")
                     with self.assertRaises(ValueError):

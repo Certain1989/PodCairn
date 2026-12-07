@@ -400,12 +400,8 @@ def build_bundle(directory):
 def read_bundle(directory, expected, producer_attempt=None):
     root, identity = source_identity()
     if producer_attempt is not None:
-        require(re.fullmatch(r"[1-9][0-9]*", producer_attempt) and identity["attempt"].isdecimal()
-                and int(producer_attempt) <= int(identity["attempt"]), "invalid race producer attempt")
-        # A failed-job retry may reuse this same run's verified successful
-        # compiler output. Canonical release admission still requires a
-        # coherent complete attempt, not a mixture of job attempts.
-        identity = dict(identity, attempt=producer_attempt)
+        require(re.fullmatch(r"[1-9][0-9]*", producer_attempt) and producer_attempt == identity["attempt"],
+                "race producer is from another attempt; re-run all jobs")
     directory = directory.resolve()
     manifest = directory / "manifest.json"
     require(re.fullmatch(r"[a-f0-9]{64}", expected) and sha(manifest) == expected, "race manifest checksum mismatch")

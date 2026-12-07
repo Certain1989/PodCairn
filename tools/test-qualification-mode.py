@@ -62,13 +62,24 @@ class QualificationMode(unittest.TestCase):
             self.assertEqual(classify("push", base, head), "full")
         self.assertEqual(classify("push", self.base, self.base), "full")
 
-    def workflow_mode(self, event, base, head):
+    def workflow_mode(self, event, base, head, **changes):
         with tempfile.NamedTemporaryFile(mode="r", encoding="utf-8") as output:
             subprocess.run(["bash", "-e", "-c", CLASSIFY_SCRIPT],
-                           env=dict(os.environ, EVENT=event, BASE=base, HEAD=head,
-                                    GITHUB_OUTPUT=output.name),
+                           env=dict(dict(os.environ, EVENT=event, BASE=base, HEAD=head,
+                                         GITHUB_OUTPUT=output.name, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
+                                         GITHUB_REPOSITORY="Certain1989/PodCairn", GITHUB_REPOSITORY_ID="1476064868",
+                                         GITHUB_REF="refs/heads/main", GITHUB_ACTOR="Certain1989",
+                                         GITHUB_TRIGGERING_ACTOR="Certain1989", DISPATCH_REVISION=head), **changes),
                            capture_output=True, check=True, timeout=15)
-            return output.read().strip()
+            mode, origin = output.read().strip().splitlines()
+            self.assertEqual(origin, "origin=123:2:" + head)
+            return mode
+
+    def test_manual_dispatch_guard(self):
+        for key in ("GITHUB_REPOSITORY", "GITHUB_REPOSITORY_ID", "GITHUB_REF", "GITHUB_ACTOR",
+                    "GITHUB_TRIGGERING_ACTOR", "DISPATCH_REVISION"):
+            with self.subTest(key=key), self.assertRaises(subprocess.CalledProcessError):
+                self.workflow_mode("workflow_dispatch", self.base, self.base, **{key: "wrong"})
 
     def test_workflow_guard(self):
         self.write("README.md", "after\n")
