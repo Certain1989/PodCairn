@@ -31,6 +31,7 @@ const (
 
 var (
 	errLocalSettings     = errors.New("local settings unavailable or invalid")
+	errSettingsVersion   = errors.New("unsupported local settings version; use a compatible writer")
 	errSettingsUncertain = errors.New("local settings recovery required; reopen before mutation")
 	errSettingsConflict  = errors.New("local settings changed; reload before saving")
 )
@@ -143,15 +144,30 @@ func settingsFileSafe(f *os.File, limit int64) bool {
 
 func settingsHeaderOK(f *os.File) bool { return settingsHeaderVersionOK(f, settingsVersion) }
 
-func settingsHeaderVersionOK(f *os.File, version int) bool {
+// Recognize the format identity independently of the current size and journal
+// limits. An older reader cannot decide that an unfamiliar version is corrupt
+// merely because it exceeds those limits.
+func settingsVersionFromHeader(header []byte) (uint32, bool) {
+	if len(header) < 72 || string(header[:16]) != "SQLite format 3\x00" || binary.BigEndian.Uint32(header[68:72]) != settingsApplicationID {
+		return 0, false
+	}
+	return binary.BigEndian.Uint32(header[60:64]), true
+}
+
+func settingsFileVersion(f *os.File) (uint32, bool) {
 	var header [72]byte
+	if _, err := f.ReadAt(header[:], 0); err != nil {
+		return 0, false
+	}
+	return settingsVersionFromHeader(header[:])
+}
+
+func settingsHeaderVersionOK(f *os.File, version int) bool {
 	if !settingsFileSafe(f, settingsMaxBytes) || !catalogueHeaderOK(f) {
 		return false
 	}
-	if _, err := f.ReadAt(header[:], 0); err != nil {
-		return false
-	}
-	return binary.BigEndian.Uint32(header[60:64]) == uint32(version) && binary.BigEndian.Uint32(header[68:72]) == settingsApplicationID
+	found, known := settingsFileVersion(f)
+	return known && found == uint32(version)
 }
 
 func settingsJournalSafe(dir *os.File, readOnly bool) bool {
@@ -222,8 +238,14 @@ func openSettingsStoreFile(ctx context.Context, dir *os.File, id string, readOnl
 		return nil, errLocalSettings
 	}
 	if !settingsHeaderOK(f) {
+		refusal := errLocalSettings
+		if privateRegular(f) {
+			if version, known := settingsFileVersion(f); known && version != settingsVersion {
+				refusal = errSettingsVersion
+			}
+		}
 		f.Close()
-		return nil, errLocalSettings
+		return nil, refusal
 	}
 	db, err := cataloguePoolMode(filepath.Join(anchorDir(dir), settingsName), mode)
 	if err != nil {

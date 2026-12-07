@@ -77,6 +77,10 @@ func recoverSettingsStore(ctx context.Context, dir *os.File, id string, override
 	if err != nil {
 		return nil, err
 	}
+	// A recognizable unfamiliar version must not even enter recovery scratch.
+	if version, known := settingsVersionFromHeader(raw); known && version != settingsVersion {
+		return nil, errSettingsVersion
+	}
 	journal, err := readSettingsFile(dir, journalName, settingsJournalMaxBytes)
 	if err != nil || !recognizableSettingsJournal(journal) || !bytes.Contains(raw, []byte(id)) {
 		return nil, errLocalSettings

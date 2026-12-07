@@ -237,7 +237,9 @@ settings copy. Only after verifying an intact bound catalogue may the owner use
 `podcairn configure recover-defaults` with JSON containing the exact `archive_id`
 and `"confirm":true`. The operation preserves a corrupt private store under a
 unique visible recovery directory before creating a bound default record. A
-valid store must instead be reset through ordinary preference editing. Unsafe
-files, journals, recovery scratch and interrupted recovery markers are held for
+valid store must instead be reset through ordinary preference editing. An
+identifiable unsupported settings version is not corruption: use a compatible
+writer, not `recover-defaults`. Unsafe files, journals, recovery scratch and
+interrupted recovery markers are held for
 explicit investigation; do not remove them to force admission. Never initialize
 over an existing archive. External bootstrap is not changed by this operation.

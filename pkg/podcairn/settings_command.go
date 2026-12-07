@@ -148,6 +148,8 @@ func recoverLocalDefaults(ctx context.Context, cfg Config, id string, requireMou
 	if existing, e := openSettingsStore(ctx, r.config, id, true); e == nil {
 		existing.Close()
 		return errors.New("local settings are valid; use reset")
+	} else if errors.Is(e, errSettingsVersion) {
+		return e
 	}
 	// Do not discard a journal that may contain a recoverable generation.
 	for _, suffix := range []string{"-journal", "-wal", "-shm"} {

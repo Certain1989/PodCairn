@@ -381,7 +381,7 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	m := backupManifest{Version: backupBundleVersion, Kind: "v4", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
 	defer m.close()
 	cfg = r.configuration
-	m.Bootstrap, e = collectBootstrapEvidence(cfg)
+	m.Bootstrap, e = collectBootstrapEvidence(r)
 	if e != nil {
 		return e
 	}
@@ -412,6 +412,9 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 			return e
 		}
 		m.Trees[name] = inv
+	}
+	if e = verifyAbsentDirectoryReferences(ctx, cfg, m.Trees); e != nil {
+		return e
 	}
 	entry, ok, e := m.Trees["config"].entry(ctx, settingsName)
 	if e != nil || !ok {
@@ -483,7 +486,7 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 		}
 	}
 	// Revalidate externally provisioned references before writing the manifest.
-	if current, err := collectBootstrapEvidence(cfg); err != nil || !reflect.DeepEqual(current, m.Bootstrap) {
+	if current, err := collectBootstrapEvidence(r); err != nil || !reflect.DeepEqual(current, m.Bootstrap) {
 		return errManagementConfig
 	}
 

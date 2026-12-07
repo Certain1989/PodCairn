@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // Full bundles retain the source's local settings as recovery evidence, not
@@ -29,10 +31,62 @@ type bootstrapEvidence struct {
 	References map[string]bootstrapReference `json:"references,omitempty"`
 }
 
+// Directory lookup credentials are external-only. An invalid optional path
+// inside an archive root must not cause actual secret material to be copied
+// with that root. Only a checked absence permits the backup to proceed.
+func directoryReferenceRoot(cfg Config, path string) (root, relative string) {
+	if !filepath.IsAbs(path) {
+		return "", ""
+	}
+	for _, candidate := range []struct{ name, path string }{{"config", cfg.ConfigDir}, {"media", cfg.MediaDir}} {
+		if candidate.path != "" && pathWithin(candidate.path, path) {
+			relative, err := filepath.Rel(candidate.path, path)
+			if err != nil {
+				return candidate.name, ""
+			}
+			return candidate.name, relative
+		}
+	}
+	return "", ""
+}
+
+func absentDirectoryReference(root *os.File, relative string) bool {
+	if relative == "" {
+		return false
+	}
+	// Never follow a symlink or cross a mount. Only ENOENT proves absence;
+	// an inaccessible path, dangling link or any other occupant is unsafe.
+	fd, err := unix.Openat2(int(root.Fd()), relative, &unix.OpenHow{
+		Flags:   unix.O_PATH | unix.O_CLOEXEC | unix.O_NOFOLLOW,
+		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
+	})
+	if err == nil {
+		_ = unix.Close(fd)
+	}
+	return errors.Is(err, unix.ENOENT)
+}
+
+// Also refuse material captured by the inventory if an invalid reference
+// appeared after the initial absence check. Check before any output is made.
+func verifyAbsentDirectoryReferences(ctx context.Context, cfg Config, trees map[string]treeInventory) error {
+	for _, path := range []string{cfg.DirectoryIndexKeyFile, cfg.DirectoryIndexSecretFile} {
+		root, relative := directoryReferenceRoot(cfg, path)
+		if root == "" {
+			continue
+		}
+		_, present, err := trees[root].entry(ctx, relative)
+		if err != nil || present {
+			return errManagementConfig
+		}
+	}
+	return nil
+}
+
 // Only named external inputs and checked file references are described. The
 // environment password, verifier, OIDC credentials and arbitrary variable
 // values are not serialized into the manifest.
-func collectBootstrapEvidence(cfg Config) (bootstrapEvidence, error) {
+func collectBootstrapEvidence(r *archiveRoots) (bootstrapEvidence, error) {
+	cfg := r.configuration
 	b := bootstrapEvidence{Mode: cfg.ManagementMode, Inputs: []string{"CONFIG_DIR", "MEDIA_DIR", "MANAGEMENT_MODE", "MEDIA_PERMISSION_PROFILE"}, References: map[string]bootstrapReference{}}
 	if cfg.MediaPermissionProfile == "shared" {
 		b.Inputs = append(b.Inputs, "MEDIA_READER_GID")
@@ -78,6 +132,19 @@ func collectBootstrapEvidence(cfg Config) (bootstrapEvidence, error) {
 			continue
 		}
 		b.Inputs = append(b.Inputs, v.name)
+		if v.optional {
+			root, relative := directoryReferenceRoot(cfg, v.path)
+			if root != "" {
+				dir := r.config
+				if root == "media" {
+					dir = r.media
+				}
+				if !absentDirectoryReference(dir, relative) {
+					return b, errManagementConfig
+				}
+				continue
+			}
+		}
 		if !filepath.IsAbs(v.path) || filepath.Clean(v.path) != v.path || len(v.path) > 4096 {
 			if v.optional {
 				continue

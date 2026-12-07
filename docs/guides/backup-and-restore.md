@@ -39,7 +39,13 @@ are independent. The separately versioned SQLite local settings store is format 
 verified bytes and binding are source evidence in the bundle. Bootstrap mode,
 required external input names and verified file-reference evidence are recorded
 without storing environment credential values; external secrets must be retained
-separately. The former ineffective `DOWNLOAD_WORKERS` variable is refused. Acquisition scheduling is native.
+separately. Optional directory credentials must remain outside both archive
+roots. Missing or invalid external references do not prevent backup; missing
+in-root references are recorded only as configured input names. An existing or
+unsafe in-root credential path prevents backup rather than copying possible
+credential material. Correct the deployment configuration without discarding
+archive files. The former ineffective `DOWNLOAD_WORKERS` variable is refused.
+Acquisition scheduling is native.
 Earlier provisional bundles and unknown/newer versions are
 not supported. Restore reconstructs the verified source schema using embedded
 DDL before any supported forward transition; no backup-supplied SQL runs.
