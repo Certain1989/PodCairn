@@ -111,7 +111,7 @@ func TestRestartUnknownScratchScoped(t *testing.T) {
 // synthetic files test refusal before SQLite opens or replays their journal.
 func TestCatalogueUnsupportedVersionRefused(t *testing.T) {
 	ctx := t.Context()
-	for _, version := range []int{0, 2, 17, 18, 19, 20, 21, catalogueVersion + 1} {
+	for _, version := range []int{0, 2, 17, 18, 19, 20, 21, 27, catalogueVersion + 1} {
 		for _, journal := range []bool{false, true} {
 			t.Run(fmt.Sprintf("v%d/journal=%t", version, journal), func(t *testing.T) {
 				cfg, _, _, media := currentStartupFixture(t)
