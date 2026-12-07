@@ -60,7 +60,7 @@ view, including its query filters. A draft section is kept intact with an
 explicit stale-view notice; reload after saving or discarding it. Without
 JavaScript, use ordinary form submissions and the returned job details.
 Recorded problem counts are not a live filesystem scan or a certificate of
-unobserved files. The Storage page links to authenticated operational status
+unobserved files. The Archive page links to authenticated operational status
 and the catalogue-backup policy.
 
 ## Optional public directory lookup
@@ -272,7 +272,7 @@ job details remain bound to their management session.
 
 ![Archive storage totals and capacity (synthetic browser capture)](screenshots/archive-storage.png)
 
-**Storage** separates logical catalogue ownership (including protected audio,
+**Archive** separates logical catalogue ownership (including protected audio,
 retained companion versions and archive artwork) from physical allocations.
 Shared companion records are counted once, not once per declaration. Missing
 or damaged retained objects still contribute their recorded sizes. Sort the

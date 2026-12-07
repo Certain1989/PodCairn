@@ -89,6 +89,10 @@ func TestLocalSettingsManagement(t *testing.T) {
 			t.Fatalf("%s: %d", path, w.Code)
 		}
 	}
+	storage := request(h, protectedRequest("GET", "/settings/storage", nil))
+	if body := storage.Body.String(); storage.Code != 200 || !strings.Contains(body, `<a href="/storage">Archive</a>`) || !strings.Contains(body, `<a href="/settings/storage" aria-current="page">Storage</a>`) || !strings.Contains(body, `<h1>Storage reserves settings</h1>`) {
+		t.Fatal("storage reserve settings must remain distinct from the archive overview")
+	}
 	form := func(section string) url.Values {
 		v := url.Values{"action": {"patch"}, "archive": {roots.id}, "revision": {record.revision}, "overrides": {settingsOverrideToken(roots.configuration)}}
 		for _, label := range settingsLabels {

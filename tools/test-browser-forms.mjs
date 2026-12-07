@@ -299,7 +299,7 @@ try {
     }
     const background = () => evaluate('getComputedStyle(document.body).backgroundColor');
     const storage = '/storage?sort=audio';
-    await navigate(storage, 'Archive storage');
+    await navigate(storage, 'Archive');
     assert.equal(await evaluate('document.documentElement.dataset.theme'), 'system');
     const dark = await background();
     await choose('light', storage);
@@ -308,7 +308,7 @@ try {
     await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'light'}]});
     await choose('dark',storage);
     assert.equal(await background(),dark,'explicit dark must override light OS');
-    await navigate(storage,'Archive storage');
+    await navigate(storage,'Archive');
     assert.equal(await evaluate('document.documentElement.dataset.theme'),'dark','preference not persisted after navigation');
     await choose('system',storage);
     assert.equal(await background(),light,'system must follow light OS');
@@ -961,7 +961,7 @@ try {
   await page('Emulation.setScriptExecutionDisabled',{value:true});
   await navigate('/activity', 'Acquisition activity');
   assert(await evaluate(`!!document.querySelector('[data-activity-live]') && !!document.querySelector('a[href="/activity"]')`), 'activity manual reload unavailable');
-  await navigate('/storage', 'Archive storage');
+  await navigate('/storage', 'Archive');
   assert(await evaluate(`!!document.querySelector('[aria-label="Filesystem capacity"]') && document.documentElement.scrollWidth<=innerWidth+1`), 'narrow storage layout');
   await evaluate(`document.querySelector('#storage-sort').value='companions'; document.querySelector('form[action="/storage"]').requestSubmit(); true`);
   await waitFor(`location.search.includes('sort=companions') && document.querySelector('#storage-sort').value==='companions'`, 'native storage sorting');

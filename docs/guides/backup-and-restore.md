@@ -17,7 +17,7 @@
 | Restore to empty roots | `podcairn restore /backup` |
 | Rebuild from a verified logical export | `podcairn restore-logical /backup` |
 | New service identity or permission profile | Explicit `--remap` on restore |
-| Scheduled catalogue-only copy | Settings → Backups (policy); Storage → Catalogue backup status |
+| Scheduled catalogue-only copy | Settings → Backups (policy); Archive → Catalogue backup status |
 
 ### Complete backup
 
@@ -126,7 +126,7 @@ For example, add to the writer's existing run arguments:
 --mount type=bind,src=/path/to/private-backup,dst=/backup
 ```
 
-In management, open **Settings → Backups (policy); Storage → Catalogue backup status**. Select
+In management, open **Settings → Backups (policy); Archive → Catalogue backup status**. Select
 days, a local clock time, an explicit IANA timezone and the number of copies to
 retain. The offered default is daily at 03:00 UTC, seven copies, initially
 disabled. Zero disables the schedule and never deletes copies. Manual **Backup

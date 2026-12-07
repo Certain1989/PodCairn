@@ -7,7 +7,7 @@
 <p id="settings-pending" role="status">{{if .Pending}}<strong>Restart required.</strong> Saved effective values differ from the running configuration.{{else}}The running configuration matches the saved effective values.{{end}}</p>
 <dl><dt>Active revision</dt><dd><code class="wrap-value">{{.ActiveRevision}}</code></dd><dt>Saved revision</dt><dd><code class="wrap-value">{{.Revision}}</code></dd>{{if eq .Section "resources"}}<dt>Active profile</dt><dd>{{.ActiveProfile}}</dd><dt>Next-start profile</dt><dd>{{.Profile}}</dd>{{end}}</dl>
 </section>
-{{if eq .Section "storage"}}<p>Both free-space floors apply; the larger reserve wins. See <a href="/storage">storage status and deferred work</a>.</p>{{end}}
+{{if eq .Section "storage"}}<p>Both free-space floors apply; the larger reserve wins. See <a href="/storage">archive status and storage headroom</a>.</p>{{end}}
 {{if eq .Section "general"}}<p>Management credentials, listener and TLS, root paths and ownership, and directory service credentials are deployment controls, not browser settings.</p>{{end}}
 {{if eq .Section "resources"}}
 <section class="card management-panel"><h2>Resource profiles</h2><p>Standard is the built-in capacity vector. Constrained reduces incoming work and admission capacity; Performance increases selected concurrency. These are starting points, not hardware guarantees. None changes archive history, storage reserves, schedules or trust policies.</p>

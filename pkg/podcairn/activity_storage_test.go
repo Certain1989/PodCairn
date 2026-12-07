@@ -332,6 +332,9 @@ func TestStorageOverviewRecordedOwnership(t *testing.T) {
 	if res.Code != 200 || !strings.Contains(res.Body.String(), "Same device and observation") || !strings.Contains(res.Body.String(), "not measured here") || strings.Contains(res.Body.String(), "example.invalid") {
 		t.Fatal(res.Code, res.Body.String())
 	}
+	if body := res.Body.String(); !strings.Contains(body, `<a href="/storage" aria-current="page">Archive</a>`) || !strings.Contains(body, `<h1>Archive</h1>`) || !strings.Contains(body, `<title>Archive — PodCairn</title>`) {
+		t.Fatal("archive overview must be clearly distinguished from storage settings")
+	}
 	for _, path := range []string{"/storage?sort=raw", "/storage?sort=audio&sort=total", "/storage?after=" + testPodcastID, "/storage?bytes=5"} {
 		if res = request(h, protectedRequest("GET", path, nil)); res.Code != 400 {
 			t.Fatal(path, res.Code)
