@@ -140,9 +140,9 @@ class Admission(unittest.TestCase):
         self.assertIn("race-compile", p.JOBS)
         self.assertIn("needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]", workflow)
         self.assertEqual(p.RACE_JOBS, {f"race ({i})" for i in indices})
-        tests = sorted([("synthetic/package", name) for name in race.COST] +
-                       [("synthetic/package", name) for name, _ in race.ISOLATED] +
-                       [("synthetic/package", f"TestNew{i}") for i in range(100)])
+        tests = sorted({("synthetic/package", name) for name in race.COST} |
+                       {("synthetic/package", name) for name, _ in race.ISOLATED} |
+                       {("synthetic/package", f"TestNew{i}") for i in range(100)})
         shards = race.partition(tests, len(indices))
         self.assertEqual(sorted(t for shard in shards for t in shard), tests)
         self.assertEqual(shards, race.partition(list(reversed(tests)), len(indices)))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a deterministic, exhaustive shard of the default Go race suite."""
+"""Run deterministic, exhaustive, bounded batches of the default Go race suite."""
 
 import argparse
 import hashlib
@@ -40,260 +40,31 @@ SHARD_COUNT = GENERAL_SHARDS + len(ISOLATED)
 TEST_NAME = re.compile(r"(?:Test|Example|Fuzz)\w*\Z")
 BENCH_NAME = re.compile(r"Benchmark\w*\Z")
 
-# Rounded durations of costly top-level tests on native race CI. These
-# are scheduling estimates only; every discovered test (including unknown
-# new names) is required. Keep the
-# slow process-interruption and capacity tests on different workers.
-COST = {
-    "TestCompanionAcquisitionCloneReconciliation": 110,
-    "TestCompanionRepairCloneReconciliation": 105,
-    "TestCompanionMissingRepairCloneReconciliation": 30,
-    "TestLargeSubtitleTranscriptsNative": 100,
-    "TestLargeHTMLTranscriptNative": 55,
-    "TestArchiveVerificationCoverageAndOutcomes": 40,
-    "TestHTMLProjectionCancellation": 10,
-    "TestCompanionAssetsNative": 30,
-    "TestLargeEncodedJSONTranscriptNative": 40,
-    "TestArtworkIntentRecovery": 300,
-    # The 33 kill boundaries took 326s in native race CI. Independent
-    # raw/stage/finalize groups retain every boundary with headroom.
-    "TestAcquisitionPrepublicationKillRaw": 110,
-    "TestAcquisitionPrepublicationKillStage": 135,
-    "TestAcquisitionPrepublicationKillFinalize": 160,
-    "TestPassthroughReplacementRecovery": 165,
-    "TestPassthroughReplacementRecoveryRemaining": 180,
-    "TestAcquisitionPrepublicationFault": 240,
-    "TestDamagedRepairExchangeRestarts": 240,
-    "TestMediaProtectionDurableRecovery": 220,
-    "TestCompanionFileRepairInterruption": 205,
-    "TestRestartUnknownScratchScoped": 205,
-    "TestMissingRepairRestarts": 200,
-    "TestOriginalPublicationVariants": 175,
-    "TestAdditionalPublicationVariants": 70,
-    "TestVariablePacketPublicationVariants": 50,
-    "TestConfinedDecoderAC3Retention": 75,
-    "TestConfinedDecoderProcessLifecycle": 15,
-    "TestConfinedDecoderOperationalRecovery": 35,
-    "TestConfinedDecoderCancelledAcquisition": 15,
-    "TestConfinedDecoderMultipleAudioTracks": 30,
-    "TestConfinedDecoderInheritedAS": 15,
-    # Full long-media CPU refusal, recovery and RSS proof under race.
-    "TestConfinedDecoderInheritedCPU": 150,
-    "TestAcquisitionPublicationRestarts": 150,
-    "TestUpstreamPreviewInterruption": 135,
-    "TestCorruptCodecConfigurationNative": 115,
-    "TestRepairRawRemovalUncertainEvidence": 110,
-    "TestCopiedRepairJournalRemainsHeldAfterRestart": 105,
-    "TestFileBackedCompanionLifecycle": 100,
-    "TestRepairCancellationRestartEvidence": 100,
-    "TestMissingRepairRefusesChangedEvidence": 95,
-    "TestCompanionBlobExactBackupRepair": 90,
-    "TestCompanionFileIntentRecovery": 85,
-    "TestDeletionInterruptionRecovery": 85,
-    "TestForeignScratchInventoryRestartAndRecovery": 85,
-    "TestUnreadableOwnedStageScopedRecovery": 85,
-    "TestCopiedReplacementRetainsDamagedOriginal": 80,
-    "TestMediaProtectionInterruptedBackupRestore": 80,
-    "TestProtectedPromotionRecovery": 80,
-    "TestMissingRepairCopiedIntentHeld": 75,
-    "TestOfflineVerifyNeverRecoversPublication": 75,
-    "TestAcquisitionProcessKill": 70,
-    "TestArchiveExplorerLargeCatalogue": 320,
-    "TestExplorerConcurrentRSSMaintenance": 40,
-    "TestPagedMetadataCaptureScopes": 30,
-    "TestManagementCaptureWriteObservation": 10,
-    "TestFilterPreviewLargeCatalogue": 95,
-    "TestStorageOverviewPaginationAndLargeHistory": 120,
-    "TestActivityNativeAcquisitionAndPolling": 30,
-    "TestBulkLabelSelectionScale": 90,
-    "TestBulkManagementSelectionAndOutcomes": 30,
-    "TestAdminLabelsManagementAndFilters": 15,
-    "TestAdminLabelsBackupAndBounds": 15,
-    "TestAdminLabelsDeletionCascade": 10,
-    "TestFullIdentityCapacityKnownWork": 100,
-    "TestCatalogueAdvisorySizeCorrection": 40,
-    "TestRSSRetainsEffectiveMediaProtection": 70,
-    "TestHTTPOnlyCompanionFileJournalRecovery": 65,
-    "TestLargeCompanionArtworkAndChapters": 65,
-    "TestLargeWavPackCorrectionNative": 65,
-    "TestCapacityNeutralIdentitySnapshot": 60,
-    "TestCompactWitnessOmissionRecovery": 60,
-    "TestCompanionFileRepairNative": 60,
-    "TestMissingRepairPreviewInterruptions": 60,
-    "TestCompanionVersionRestartRestore": 60,
-    "TestCapacityLimitedConflictRecovery": 55,
-    "TestCopiedPreviouslyHeldDeletionRestart": 50,
-    "TestDeletionRestoreJournalHeld": 50,
-    "TestNativePassthrough": 50,
-    "TestPartialRepairCancelRestartAndCopiedHold": 50,
-    "TestBackupInternalReferenceRebased": 45,
-    "TestCompanionFileRepairCopiedJournalHeld": 45,
-    "TestMediaHTTPAdmissionNative": 45,
-    "TestOriginalPublicationAndProtectedRetention": 45,
-    "TestRecoveryApprovedRepairRechecked": 45,
-    "TestUpstreamReplacementRecovery": 70,
-    "TestWavPackCorrectionNative": 45,
-    "TestAdverseMediaNative": 60,
-    "TestDeletionFolderCleanupPreservesUnexpectedEntries": 40,
-    "TestEnvironmentPasswordBackupRestore": 40,
-    "TestLargeCompanionBackupRestore": 40,
-    "TestLargeJSONTranscriptNative": 40,
-    "TestOrdinaryEmbeddedArtworkNative": 40,
-    "TestProtectedOriginalAndCompanionBackupDeletion": 40,
-    "TestRestoreAdmissionIncludesFinalJournal": 40,
-    "TestRestoreNeverCreatedAcquisition": 40,
-    "TestStartupInvalidInitialManagement": 40,
-    "TestAlternateAudioFallbackNative": 35,
-    "TestPlayableMP3Native": 35,
-    "TestRestoreNativeAcquiredMedia": 35,
-    "TestCompanionVerificationAfterRestart": 35,
-    "TestCatalogueSchemaRegistry": 35,
-    "TestCatalogueSyntheticForwardTransition": 40,
-    "TestCatalogueUnsupportedVersionRefused": 30,
-    "TestHeadlessManagementUsesSameState": 25,
-    "TestCatalogueRefreshRedactionSurvivesRestart": 40,
-    "TestNearCapLegacyPressureAndAdmission": 30,
-    "TestCredentialCrossFieldAndSlugRedaction": 20,
-    "TestUnboundHTTPManagementCannotMutate": 10,
-    "TestProtectedRouteInventory": 10,
-    "TestProxyAndCSRF": 10,
-    "TestCompactPartialWitnessRecovery": 30,
-    "TestFailedRepairPreviewsReleaseReservations": 45,
-    "TestLargeEncodedCompanionTranscript": 30,
-    "TestMediaProtectionGuardRetry": 30,
-    "TestNativeSchedulerServicesOverduePollsAndQueuedWork": 70,
-    "TestCombinedNativePressure": 55,
-    "TestConcurrentAddImportPauseDuringPoll": 25,
-    "TestSchedulerSIGTERMDuringMedia": 25,
-    "TestDeletionRemainingPlanAndFullCompletion": 15,
-    "TestDeletionBatchRechecksPreparedEvidence": 22,
-    "TestDeletionWorkerCatalogueWaitAndCancellation": 5,
-    "TestNativeLargeDeletionKeepsPolling": 110,
-    "TestOPMLPagedSnapshotRejectsChangedEvidence": 20,
-    "TestOPMLCaptureObserverScope": 4,
-    "TestOPMLWriteObservation": 12,
-    "TestOPMLPagedSnapshotMaintenanceWrites": 125,
-    "TestRSSCountSelectedExpensiveProof": 32,
-    "TestRSSCountSelectedOrdinaryFallback": 40,
-    "TestOPMLPagedSnapshotSchedulerAdmission": 90,
-    "TestPassthroughUpstreamExactRepair": 30,
-    "TestPublicationFolderHoldBeforeLink": 30,
-    "TestRSSPlayableArchiveTLSLifecycle": 75,
-    "TestRSSURLCredentialLifecycle": 40,
-    "TestRSSGrantCapacity": 12,
-    "TestRSSURLRotationAdmission": 12,
-    "TestRecoveryLegacyHistoryScope": 30,
-    "TestRecoveryRetryStateRestart": 30,
-    "TestRepairRawRemovalContention": 30,
-    "TestHTTPOnlyCompanionEncoding": 30,
-    "TestCompanionGIFCompleteFrames": 13,
-    "TestRSSObsoleteNoteHistory": 90,
-    "TestUpstreamRepairRejectsStaleAndUnavailable": 25,
-    "TestWavPackCompanionJournalRestart": 25,
-    "TestCompanionRetentionBeyondRSSWorkingSet": 45,
-    "TestNativePollPassKeepsBudgetAndActualCursor": 60,
-    "TestSchedulerKeysetWalkMutationAndWrap": 5,
-    "TestNativeRetryLazyFailedPersistence": 5,
-    "TestDueCompanionDiscoveryAcrossPages": 40,
-    # Measured scale regressions; keep exhaustive inventory and timeouts.
-    # Full reconciliation scale cases are isolated above.
-    # Measured 53s / 23s / 24s for the semantic, artwork and advisory
-    # lifecycle regressions; retain headroom for runner variation.
-    "TestRSSSemanticFixtureDelivery": 135,
-    "TestMediaRSSArtworkRolesRestore": 30,
-    # Populated physical/logical/remapped restore took 70s in a complete
-    # race run and was still active after 78s on a timed-out shard.
-    # Account for the full matrix instead of the default two seconds.
-    "TestTrustedNetworkPopulatedRestore": 145,
-    # Measured 8.56s for the deletion rollback/restart regression.
-    "TestDeletionDeclarationCascadeRollback": 12,
-    "TestMalformedAdvisoryLengthDoesNotStarveFeed": 30,
-    "TestFeedPrivacyBeforeAllocation": 15,
-    "TestFeedRelativeNoteScopeArchive": 12,
-    "TestRepeatedItemAdvisoryLifecycle": 10,
-    "TestMediaRSSArchiveLifecycle": 10,
-    "TestMalformedAdvisoryUnknownTransport": 9,
-    "TestFeedScopedBaseArchiveLifecycle": 6,
-    "TestEquivalentStandardEnclosureArchiveLifecycle": 6,
-    "TestCompactIdentityBeyondHistoricalLimit": 70,
-    "TestPrivateLocatorRetentionBeyondHistoricalLimits": 190,
-    "TestCatalogueLabelProjectionMatchesFull": 8,
-    "TestCatalogueOverviewResumesAtLastComplete": 5,
-    "TestRSSLargeCompletePrivateEvidence": 45,
+# Reviewed timing estimates are data, not a coverage allowlist. Unknown
+# tests receive conservative weight and are included in every full plan.
+BATCH_TARGET = 210
+UNKNOWN_COST = 30
 
-    "TestCompanionOverflowWitnessHistory": 10,
-    "TestDistinctCompanionOverflowRecovery": 8,
-    "TestNativeOPMLAdmittedAssembly": 5,
-    "TestRSSCaptionDeclarationFidelity": 28,
-    "TestRSSPublisherMetadataSemanticProjection": 28,
-    "TestIndependentAdditionalAudio": 35,
-    "TestIndependentInlineChapterImageCache": 22,
-    "TestIndependentShowArtworkRoles": 32,
-    "TestIndependentSubtitleAndLargeText": 55,
-    "TestRSSLongGenericProofProgress": 28,
-    "TestRSSLongAssemblyPreemption": 6,
-    "TestRSSUnlinkedStaging": 5,
-    "TestRSSAdaptiveLongAdmission": 8,
-    "TestRSSSlowTLSStreamDeadlineAndDisconnect": 35,
-    "TestCatalogueEpisodeContinuationAndEligibility": 15,
-    "TestCompanionFileNoClobber": 15,
-    # Independently measured podcast/staging cases took 191s/149s on a
-    # slow race runner; the root case was still active after 124s. Schedule
-    # each full-size fixture separately with headroom, not one 8m process.
-    "TestForeignPodcastDirectoryInventoryBudgetScope": 220,
-    "TestForeignStagingDirectoryInventoryBudgetScope": 180,
-    "TestForeignRootDirectoryInventoryBudgetScope": 220,
-    "TestNativeAddRefreshAcquiresBacklogAndCover": 25,
-    "TestNativeVerificationObservations": 30,
-    "TestPausedAndRetiredNamespaceRecovery": 15,
-    "TestPremiumLongBacklog": 15,
-    "TestRSSManagementConfirmationScope": 15,
-    "TestRestartStaleStagingHold": 30,
-    "TestScheduledVerificationRestartAndRestore": 15,
-    "TestUnresolvedAcquisitionRequiresRestart": 25,
-    "TestRestartResolvedApprovedDeletion": 15,
-    "TestRestartResolvedEmptyAcquisition": 15,
-    "TestRestartResolvedPreparedAcquisition": 15,
-    "TestCompanionVersionRefresh": 25,
-    "TestID3AdverseChapterGraphNative": 10,
-    "TestNativeBacklogContinuesPastTransientFailure": 20,
-    # Previously underestimated tests observed in native race qualification.
-    "TestPrivateProtectedPromotionRecovery": 80,
-    "TestReconciliationHistoricalProjectionAndCompanions": 65,
-    "TestFeedPublisherReferencePrivacyLifecycle": 50,
-    "TestRestoreForwardBaseline": 40,
-    "TestCatalogueSnapshotOfflineRecovery": 40,
-    "TestSmallCompanionFilePresentation": 35,
-    "TestBoundMediaProfiles": 30,
-    "TestTrustedNetworkRestoreReview": 30,
-    "TestCatalogueSnapshotPruneFaults": 30,
-    "TestRestoreProfileRemap": 30,
-    "TestRSSCurrentCompanionPages": 30,
-    "TestTrustedNetworkAlternateAndCorrection": 25,
-    "TestHistoricalEpisodePublisherConflictAndLocalDamage": 25,
-    "TestVisibleStorageNamespace": 25,
-    "TestEncodedCompanionTranscriptsNative": 25,
-    "TestDeploymentOverlayBackupRestore": 25,
-    "TestCatalogueSnapshotRetention": 20,
-    "TestConfinedVorbisCodebookNative": 20,
-    "TestSimpleChaptersNative": 20,
-    "TestRSSCachedCompanionBodyIntegrity": 20,
-    "TestTrustedNetworkArchiveLifecycle": 20,
-    "TestFeedRedirectPrivacyFailedRefresh": 20,
-    "TestRestoreRemapRefusalAndInterruption": 20,
-    "TestCatalogueSnapshotOfflineRecoveryFaults": 20,
-    "TestConsequentialSettingsRejectStaleForms": 15,
-    "TestBrowserRepairReplacement": 15,
-    "TestCompanionVerificationAndRecovery": 15,
-    "TestPublisherReconciliationContradictoryTurnover": 15,
-    "TestPortableLogicalFormatAdmission": 15,
-    "TestDirectDeletionConfirmation": 15,
-    "TestNotificationProducerRecovery": 15,
-}
+
+def load_costs(path):
+    result = {}
+    for line in path.read_text().splitlines():
+        if line.startswith("#"):
+            continue
+        name, value = line.split("\t")
+        if not TEST_NAME.fullmatch(name) or name in result or not re.fullmatch(r"[1-9][0-9]{0,3}", value):
+            raise ValueError("invalid or duplicate race scheduling estimate")
+        result[name] = int(value)
+    if not result:
+        raise ValueError("empty race scheduling estimates")
+    return result
+
+
+COST = load_costs(Path(__file__).with_name("race-weights.tsv"))
 
 
 def cost(test):
-    return COST.get(test[1], 2)
+    return COST.get(test[1], UNKNOWN_COST)
 
 
 def command(*args, cwd=None):
@@ -453,6 +224,33 @@ def partition(tests, count):
     return shards
 
 
+def batch_plan(tests):
+    """Deterministic package-local batches; expensive tests execute alone."""
+    require(tests and len(tests) == len(set(tests)), "invalid race batch inventory")
+    groups = defaultdict(list)
+    for package, name in tests:
+        groups[package].append(name)
+    result = []
+    for package, names in sorted(groups.items()):
+        bins = []
+        for name in sorted(names, key=lambda n: (-cost((package, n)), n)):
+            weight = cost((package, name))
+            for i, (load, batch) in enumerate(bins):
+                if load + weight <= BATCH_TARGET:
+                    batch.append(name)
+                    bins[i] = (load + weight, batch)
+                    break
+            else:
+                bins.append((weight, [name]))
+        for load, names in bins:
+            require(load <= BATCH_TARGET or len(names) == 1, "unbounded race batch estimate")
+            result.append((package, sorted(names)))
+    executed = [(package, name) for package, names in result for name in names]
+    require(all(names for _, names in result) and sorted(executed) == sorted(tests),
+            "race batches do not exactly cover shard inventory")
+    return result
+
+
 # These tests are deliberately exercised in separate actual qualification modes.
 DEEP = {"TestRSSLargeAggregateProofProgress", "TestRSSLargeEpisodeHistory",
         "TestExplorerConcurrentRSSMaintenance",
@@ -505,8 +303,8 @@ def check_events(events, expected=None, deep=False, filesystem=False, allow_opti
                 raise ValueError(f"duplicate test start: {key}")
             started.add(key)
         elif action in ("pass", "fail", "skip"):
-            if key in terminal:
-                raise ValueError(f"duplicate test terminal result: {key}")
+            if key not in started or key in terminal:
+                raise ValueError(f"invalid test terminal result: {key}")
             terminal[key] = action
             if action == "skip":
                 skips.append(key)
@@ -588,6 +386,21 @@ def discover_ordinary():
     return ordinary_inventory(packages, listing)
 
 
+def check_race_events(events, package, names):
+    require(events and len(names) == len(set(names)) and names, "empty or duplicate race batch inventory")
+    require(all(isinstance(e, dict) and e.get("Package") == package
+                and e.get("Action") in ("start", "run", "pause", "cont", "output", "pass", "fail", "skip")
+                and isinstance(e.get("Test", ""), str) for e in events), "malformed or foreign race output")
+    require(events[0]["Action"] == "start" and not events[0].get("Test")
+            and events[-1]["Action"] == "pass" and not events[-1].get("Test"),
+            "missing complete successful race package execution")
+    expected = set(names)
+    require(all(not e.get("Test") or e["Test"].split("/", 1)[0] in expected for e in events),
+            "unexpected test or subtest in race batch")
+    package_results(events, {package: True})
+    check_events(events, names, allow_optional_media=True)
+
+
 def run_package(package, binary, cwd, names, timeout):
     # Go normally executes from the package directory. Preserve that and its
     # JSON protocol, test flags, self-spawned helpers and fuzz seed execution.
@@ -603,10 +416,7 @@ def run_package(package, binary, cwd, names, timeout):
                 print(event["Output"], end="", flush=True)
         if process.wait():
             raise subprocess.CalledProcessError(process.returncode, cmd)
-    require(all(e.get("Package") == package for e in events), "unexpected package in race output")
-    require([e["Action"] for e in events if not e.get("Test") and e["Action"] in ("pass", "fail", "skip")] == ["pass"],
-            "missing successful package result")
-    check_events(events, names, allow_optional_media=True)
+    check_race_events(events, package, names)
 
 
 def main():
@@ -646,19 +456,27 @@ def main():
     selected = partition(inventory, args.count)[args.shard]
     print(f"Race inventory: {len(inventory)} tests; shard {args.shard + 1}/{args.count}: "
           f"{len(selected)} tests; estimated cost {sum(map(cost, selected))}s", flush=True)
-    chosen = defaultdict(list)
     for package, name in selected:
         print(f"{package} {name}", flush=True)
-        chosen[package].append(name)
-    if not args.plan:
-        for package, names in chosen.items():
+    timeout = args.timeout
+    if args.shard < len(ISOLATED):
+        name, timeout = ISOLATED[args.shard]
+        require(len(selected) == 1 and selected[0][1] == name,
+                "isolated race workload must execute alone")
+        plan = [(selected[0][0], [name])]
+    else:
+        plan = batch_plan(selected)
+    for i, (package, names) in enumerate(plan, 1):
+        print(f"Race batch {i}/{len(plan)}: {package}, {len(names)} tests, "
+              f"estimate {sum(cost((package, n)) for n in names)}s, deadline {timeout}", flush=True)
+        if not args.plan:
             binary, cwd, _ = packages[package]
-            timeout = args.timeout
-            if args.shard < len(ISOLATED):
-                name, timeout = ISOLATED[args.shard]
-                require(names == [name] and len(chosen) == 1,
-                        "isolated race workload must execute alone")
-            run_package(package, binary, cwd, names, timeout)
+            try:
+                run_package(package, binary, cwd, names, timeout)
+            except (ValueError, subprocess.SubprocessError):
+                remaining = sum(len(batch) for _, batch in plan[i:])
+                print(f"Race batch {i}/{len(plan)} failed; {remaining} later tests not run", file=sys.stderr, flush=True)
+                raise
 
 
 if __name__ == "__main__":
