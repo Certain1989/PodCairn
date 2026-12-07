@@ -141,7 +141,9 @@ func settingsFileSafe(f *os.File, limit int64) bool {
 	return err == nil && privateRegular(f) && st.Size() <= limit
 }
 
-func settingsHeaderOK(f *os.File) bool {
+func settingsHeaderOK(f *os.File) bool { return settingsHeaderVersionOK(f, settingsVersion) }
+
+func settingsHeaderVersionOK(f *os.File, version int) bool {
 	var header [72]byte
 	if !settingsFileSafe(f, settingsMaxBytes) || !catalogueHeaderOK(f) {
 		return false
@@ -149,7 +151,7 @@ func settingsHeaderOK(f *os.File) bool {
 	if _, err := f.ReadAt(header[:], 0); err != nil {
 		return false
 	}
-	return binary.BigEndian.Uint32(header[60:64]) == settingsVersion && binary.BigEndian.Uint32(header[68:72]) == settingsApplicationID
+	return binary.BigEndian.Uint32(header[60:64]) == uint32(version) && binary.BigEndian.Uint32(header[68:72]) == settingsApplicationID
 }
 
 func settingsJournalSafe(dir *os.File, readOnly bool) bool {
@@ -169,7 +171,9 @@ func settingsJournalSafe(dir *os.File, readOnly bool) bool {
 	return f.Close() == nil && ok
 }
 
-func (s *settingsStore) checkFile() error {
+func (s *settingsStore) checkFile() error { return s.checkFileVersion(settingsVersion) }
+
+func (s *settingsStore) checkFileVersion(version int) error {
 	if !ownedPrivateDir(s.dir) || !settingsJournalSafe(s.dir, !s.recovering) {
 		return errLocalSettings
 	}
@@ -179,7 +183,7 @@ func (s *settingsStore) checkFile() error {
 	}
 	a, ae := f.Stat()
 	b, be := s.file.Stat()
-	ok := ae == nil && be == nil && os.SameFile(a, b) && settingsHeaderOK(f)
+	ok := ae == nil && be == nil && os.SameFile(a, b) && settingsHeaderVersionOK(f, version)
 	if f.Close() != nil || !ok {
 		return errLocalSettings
 	}
