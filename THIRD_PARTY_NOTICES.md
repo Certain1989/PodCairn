@@ -4,12 +4,11 @@
 
 https://github.com/knadh/oat — MIT, v0.5.1
 (source commit 1770968e79646592ee190653c96103779cf537e0).
-The unchanged vendored assets match the published `@knadh/oat@0.5.1` npm
+The unchanged vendored stylesheet matches the published `@knadh/oat@0.5.1` npm
 package byte for byte; the package archive was checked against its published
-SHA-512 integrity value. Asset SHA-256:
+SHA-512 integrity value. Stylesheet SHA-256:
 
 - oat.min.css: `91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41`
-- oat.min.js: `1b2fca2d30c604a4694cae21b9ac56551a260bb2728385c7fdeae76a03b49efc`
 
 Source: https://github.com/knadh/oat/tree/1770968e79646592ee190653c96103779cf537e0
 

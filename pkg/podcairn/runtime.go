@@ -15,9 +15,9 @@ import (
 	"time"
 )
 
-// The checked client still sends unconditional requests. Record the actual
-// effective resource, never a caller-invented redirect scope. An unsolicited
-// 304 is rejected rather than acknowledging a prior generation.
+// Initial snapshots are unconditional. Scoped refreshes may send validators
+// from the accepted generation; a redirect or unsolicited 304 cannot confirm
+// that generation. Record the effective resource from the checked response.
 func fetchCatalogueSnapshot(client HTTPClient, locator string) (*RSSFeed, string, FeedValidators, error) {
 	return fetchScopedCatalogueSnapshot(client, locator, FeedValidators{})
 }

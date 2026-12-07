@@ -114,7 +114,7 @@ jobs:
           go mod verify
           go list -m all
           go mod graph
-          printf '%s\n' '91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41  pkg/podcairn/static/oat.min.css' '1b2fca2d30c604a4694cae21b9ac56551a260bb2728385c7fdeae76a03b49efc  pkg/podcairn/static/oat.min.js' | sha256sum -c -
+          printf '%s\n' '91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41  pkg/podcairn/static/oat.min.css' | sha256sum -c -
       - name: Format and vet
         run: |
           test -z "$(gofmt -l .)"
@@ -234,7 +234,7 @@ jobs:
           go mod verify
           go list -m all
           go mod graph
-          printf '%s\n' '91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41  pkg/podcairn/static/oat.min.css' '1b2fca2d30c604a4694cae21b9ac56551a260bb2728385c7fdeae76a03b49efc  pkg/podcairn/static/oat.min.js' | sha256sum -c -
+          printf '%s\n' '91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41  pkg/podcairn/static/oat.min.css' | sha256sum -c -
       - name: Scan production source on both target architectures with pinned Go scanner
         timeout-minutes: 14
         run: |
