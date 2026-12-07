@@ -18,7 +18,7 @@ import (
 
 func fetchLargeStructuredTranscript(t *testing.T, typ, header string, original []byte) ([]byte, string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	if int64(len(original)) <= maxCompanionBytes {
 		t.Fatal("fixture too small")
 	}
@@ -202,9 +202,9 @@ func TestLargeNonJSONProjectionAdverse(t *testing.T) {
 			defer f.Close()
 			v := companionFilePresentation{f: &intentFile{file: f, size: int64(len(tc.body))}, typ: tc.typ, encoding: "utf-8", meta: meta}
 			if subtitleMIME(tc.typ) {
-				e = projectLargeSubtitle(context.Background(), v, io.Discard)
+				e = projectLargeSubtitle(t.Context(), v, io.Discard)
 			} else {
-				e = projectLargeHTML(context.Background(), v, io.Discard)
+				e = projectLargeHTML(t.Context(), v, io.Discard)
 			}
 			if !errors.Is(e, errMediaHeld) {
 				t.Fatal("unsafe projection qualified", e)
@@ -214,7 +214,7 @@ func TestLargeNonJSONProjectionAdverse(t *testing.T) {
 }
 
 func TestSubtitleSemanticQualification(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	m := &PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: []string{"boundary-private-value"}}
 	for _, tc := range []struct {
 		name, typ, text string
@@ -252,7 +252,7 @@ func TestSubtitleSemanticQualification(t *testing.T) {
 }
 
 func TestTranscriptTokenWindowParity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	meta := &PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: []string{"boundary-private-value", "secret phrase"}, privateNoteURLs: map[string]bool{"example.invalid/private": true}}
 	for _, tc := range []struct {
 		name, value string
@@ -298,7 +298,7 @@ func TestTranscriptTokenWindowParity(t *testing.T) {
 // starts must terminate and join the private projection worker.
 func TestHTMLProjectionCancellation(t *testing.T) {
 	meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	for _, body := range []string{"ordinary plain text", "<p>ordinary markup</p>"} {
 		if out, e := publisherPlainText(ctx, []byte(body), 1024, 1024); out != "" || !errors.Is(e, context.Canceled) {
@@ -320,7 +320,7 @@ func TestHTMLProjectionCancellation(t *testing.T) {
 			f, e := os.Open(path)
 			catMust(t, e)
 			defer f.Close()
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			dst := &cancelProjectionWriter{cancel: cancel}
 			v := companionFilePresentation{f: &intentFile{file: f, size: int64(len(raw))}, typ: "text/html", encoding: encoding, meta: meta}

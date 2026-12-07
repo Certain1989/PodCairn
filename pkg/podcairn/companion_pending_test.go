@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -15,7 +14,7 @@ import (
 )
 
 func companionPendingFixture(t *testing.T, item string) (*archiveRoots, string) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -26,7 +25,7 @@ func companionPendingFixture(t *testing.T, item string) (*archiveRoots, string) 
 	return r, media
 }
 func TestCompanionBeforeAudio(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	seen := 0
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -59,7 +58,7 @@ func TestCompanionBeforeAudio(t *testing.T) {
 }
 
 func TestDuplicateCompanionDeclarations(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	decl := `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`
 	r, _ := companionPendingFixture(t, strings.Repeat(decl, maxEpisodeCompanionDeclarations+1))
 	catalogueCount(t, r.catalogue, "companion_limits", 0)
@@ -76,7 +75,7 @@ func TestDuplicateCompanionDeclarations(t *testing.T) {
 }
 
 func TestPrivateWebPOriginal(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<itunes:image xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" href="https://example.invalid/art.webp"/>`)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
@@ -112,7 +111,7 @@ func TestPrivateWebPOriginal(t *testing.T) {
 }
 
 func TestRSSObsoleteNoteHistory(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _ := companionPendingFixture(t, "")
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
@@ -149,7 +148,7 @@ func TestRSSObsoleteNoteHistory(t *testing.T) {
 }
 
 func TestCompanionSharedRetry(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/a.txt" type="text/plain"/><podcast:transcript url="https://example.invalid/b.txt" type="text/plain"/>`)
 	seen := 0
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
@@ -178,7 +177,7 @@ func TestCompanionSharedRetry(t *testing.T) {
 }
 
 func TestDistinctCompanionOverflowRecovery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	var declarations strings.Builder
 	for i := 0; i < maxEpisodeCompanionDeclarations; i++ {
 		fmt.Fprintf(&declarations, `<podcast:transcript url="https://example.invalid/transcript-%d.txt" type="text/plain"/>`, i)

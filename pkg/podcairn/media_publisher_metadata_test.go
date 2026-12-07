@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -21,7 +20,7 @@ func TestPublisherMetadataNative(t *testing.T) {
 		{"audio.flac", "audio/flac", true}, {"vorbis.ogg", "audio/ogg", true}, {"audio.opus", "audio/opus", true}, {"aac.m4a", "audio/mp4", false},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -92,7 +91,7 @@ func TestPublisherMetadataNative(t *testing.T) {
 func TestPublisherMetadataRestrictions(t *testing.T) {
 	meta := PodcastMeta{FeedURL: "https://example.invalid/feed?token=SyntheticSecretValue123", descriptiveMetadata: true}
 	classifyMetadata(&meta, &EpisodeIndex{})
-	p := passthroughMetadata{ctx: context.Background(), meta: &meta}
+	p := passthroughMetadata{ctx: t.Context(), meta: &meta}
 	if !p.notes("ordinary prose\nhttps://example.org/article") {
 		t.Fatal("ordinary notes rejected")
 	}

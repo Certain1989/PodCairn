@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"fmt"
 	"io"
@@ -26,7 +25,7 @@ func (f fixtureHTTP) Get(s string) (*http.Response, error) {
 	return f(r)
 }
 func TestCatalogueIngestQualifiedMP3(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -54,7 +53,7 @@ func TestCatalogueIngestQualifiedMP3(t *testing.T) {
 	catalogueCount(t, r.catalogue, "intents", 0)
 }
 func TestCatalogueAdvisoryLengthIsNotTransportLength(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -156,7 +155,7 @@ func TestCatalogueConditionalScopeTransport(t *testing.T) {
 // Same day and normalized title are not an identity. All path reservations
 // remain independent of the episode ID and include unrelated occupants.
 func TestCatalogueReadableFilenameCollisions(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	folder := filepath.Join(media, "Example")
@@ -223,7 +222,7 @@ func TestCatalogueReadableFilenameCollisions(t *testing.T) {
 }
 
 func TestCatalogueReadableFilenameManyUndatedCollisions(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	folder := filepath.Join(media, "Example")
@@ -257,7 +256,7 @@ func TestCatalogueReadableFilenameManyUndatedCollisions(t *testing.T) {
 }
 
 func TestCataloguePreviouslyReservedFilenameRetained(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 1)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)

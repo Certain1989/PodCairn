@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -102,7 +101,7 @@ func TestExtendedMediaRejectsMalformedOriginals(t *testing.T) {
 			defer f.Close()
 			for _, protected := range []bool{false, true} {
 				m := PodcastMeta{metadataClassified: true, descriptiveMetadata: true, retentionOnly: protected}
-				if q, e := inspectCatalogueMedia(context.Background(), f, int64(len(b)), mediaGeneric, catalogueJob{meta: m}); e == nil {
+				if q, e := inspectCatalogueMedia(t.Context(), f, int64(len(b)), mediaGeneric, catalogueJob{meta: m}); e == nil {
 					t.Fatalf("malformed media admitted: %+v, protected=%t", q, protected)
 				}
 			}
@@ -130,11 +129,11 @@ func TestExtendedMediaMetadataProtection(t *testing.T) {
 			st, e := f.Stat()
 			catMust(t, e)
 			m := PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: []string{"synthetic-private-token"}}
-			if _, e = inspectCatalogueMedia(context.Background(), f, st.Size(), mediaGeneric, catalogueJob{meta: m}); e == nil {
+			if _, e = inspectCatalogueMedia(t.Context(), f, st.Size(), mediaGeneric, catalogueJob{meta: m}); e == nil {
 				t.Fatal("known private metadata exposed")
 			}
 			m.retentionOnly = true
-			if _, e = inspectCatalogueMedia(context.Background(), f, st.Size(), mediaGeneric, catalogueJob{meta: m}); e != nil {
+			if _, e = inspectCatalogueMedia(t.Context(), f, st.Size(), mediaGeneric, catalogueJob{meta: m}); e != nil {
 				t.Fatal("valid original not retained privately", e)
 			}
 		})
@@ -170,7 +169,7 @@ func TestASFVideoNotAudio(t *testing.T) {
 	catMust(t, e)
 	for _, retention := range []bool{false, true} {
 		m := PodcastMeta{metadataClassified: true, descriptiveMetadata: true, retentionOnly: retention}
-		if _, e = inspectCatalogueMedia(context.Background(), f, st.Size(), mediaASF, catalogueJob{meta: m}); e == nil {
+		if _, e = inspectCatalogueMedia(t.Context(), f, st.Size(), mediaASF, catalogueJob{meta: m}); e == nil {
 			t.Fatal("ASF video accepted as audio")
 		}
 	}

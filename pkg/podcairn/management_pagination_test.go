@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"slices"
@@ -10,7 +9,7 @@ import (
 )
 
 func TestEpisodeKeysetDateBoundaries(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)

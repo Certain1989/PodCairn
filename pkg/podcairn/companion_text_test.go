@@ -26,7 +26,7 @@ func encodedTranscriptFixture(t *testing.T, text, encoding string) []byte {
 }
 
 func TestEncodedCompanionTranscriptsNative(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	const unicodeText = "Ordinary synthetic transcript. Grüße, κόσμε, 世界. 😀\n"
 	const latinText = "Ordinary transcript, Grüße, déjà vu.\n"
 	const windowsText = "Ordinary transcript, Grüße, € and “quotes”.\n"
@@ -126,7 +126,7 @@ func TestEncodedCompanionTranscriptsNative(t *testing.T) {
 }
 
 func TestLargeEncodedCompanionTranscript(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	const line = "Ordinary synthetic transcript, Grüße, 世界, 😀.\n"
 	unit := encodedTranscriptFixture(t, line, "UTF-16LE")
 	original := bytes.Repeat(unit, int(maxCompanionBytes)/len(unit)+2)
@@ -216,7 +216,7 @@ func TestLargeEncodedCompanionTranscript(t *testing.T) {
 }
 
 func TestEncodedTranscriptRejectsMalformed(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, tc := range []struct {
 		body []byte
 		typ  string
@@ -256,20 +256,20 @@ func TestInterruptedCompanionTextProof(t *testing.T) {
 	st, e := file.Stat()
 	catMust(t, e)
 	f := &intentFile{file: file, size: st.Size()}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	e = scanCompanionText(ctx, f, 64, func(_ []byte) bool { cancel(); return false })
 	if !errors.Is(e, context.Canceled) {
 		t.Fatalf("interrupted proof became negative evidence: %v", e)
 	}
-	e = scanCompanionText(context.Background(), f, 64, func(_ []byte) bool { return false })
+	e = scanCompanionText(t.Context(), f, 64, func(_ []byte) bool { return false })
 	if !errors.Is(e, errMediaHeld) {
 		t.Fatalf("actual negative proof not held: %v", e)
 	}
 }
 
 func TestLargeEncodedPresentationWindows(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: []string{"synthetic-private-marker"}}
 	for _, tc := range []struct {
 		name, encoding string
@@ -315,7 +315,7 @@ func TestLargeEncodedPresentationWindows(t *testing.T) {
 // are retained only in the original; a late invalid record fails the whole
 // projection instead of publishing a prefix.
 func TestLargeJSONTranscriptNative(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	const count = 2800
 	text := strings.Repeat("Ordinary multilingual synthetic transcript. Grüße. ", 100)
 	var raw bytes.Buffer
@@ -410,7 +410,7 @@ func TestLargeStructuredProjectionRejectsIncomplete(t *testing.T) {
 			defer f.Close()
 			v := companionFilePresentation{f: &intentFile{file: f, size: int64(len(tc.raw))}, kind: tc.kind, meta: meta}
 			d := &rssDelivery{}
-			if e = d.projectLargeJSON(context.Background(), v, io.Discard, d.origin+"/archive/"+v.podcast); !errors.Is(e, errMediaHeld) {
+			if e = d.projectLargeJSON(t.Context(), v, io.Discard, d.origin+"/archive/"+v.podcast); !errors.Is(e, errMediaHeld) {
 				t.Fatal("incomplete document qualified", e)
 			}
 		})
@@ -420,7 +420,7 @@ func TestLargeStructuredProjectionRejectsIncomplete(t *testing.T) {
 // A server can be the sole publisher of encoding information. Retain the
 // exact original and its interpretation separately from the feed declaration.
 func TestHTTPOnlyCompanionEncoding(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
@@ -578,7 +578,7 @@ func TestHTTPOnlyCompanionEncodingConflicts(t *testing.T) {
 }
 
 func TestHTTPOnlyCompanionFileJournalRecovery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, step := range []string{"companion-prepared", "companion-published"} {
 		t.Run(step, func(t *testing.T) {
 			r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)

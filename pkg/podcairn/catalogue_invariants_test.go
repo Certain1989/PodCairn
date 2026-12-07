@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -12,7 +11,7 @@ import (
 )
 
 func TestCatalogueInvariantDependencyPlan(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	plan, e := compileCatalogueInvariants(ctx)
 	catMust(t, e)
 	if len(plan) != len(catalogueInvariantQueries()) || len(plan) == 0 {
@@ -51,7 +50,7 @@ func TestCatalogueInvariantDependencyPlan(t *testing.T) {
 }
 
 func TestCatalogueInvariantObservedWrites(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -112,7 +111,7 @@ func TestCatalogueInvariantObservedWrites(t *testing.T) {
 }
 
 func TestCatalogueInvariantUnclassifiedFallback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -145,7 +144,7 @@ func TestCatalogueInvariantUnclassifiedFallback(t *testing.T) {
 }
 
 func TestCatalogueInvariantKeyScope(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -248,7 +247,7 @@ func TestCatalogueInvariantKeyScope(t *testing.T) {
 }
 
 func TestCatalogueInvariantCascadeKeys(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)

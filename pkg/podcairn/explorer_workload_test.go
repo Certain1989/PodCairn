@@ -29,7 +29,7 @@ func TestExplorerConcurrentRSSMaintenance(t *testing.T) {
 	}
 	r, _ := rssScaleArchive(t, retained, 1)
 	c := r.catalogue
-	ctx := context.Background()
+	ctx := t.Context()
 	other := fmt.Sprintf("%032x", retained+1)
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
 		if _, e := tx.Exec(`INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,title,next_ordinal) VALUES(?,'Second','second','https://example.invalid/second','Synthetic archive',?)`, other, pending+1); e != nil {

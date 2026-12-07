@@ -23,7 +23,7 @@ func testApp(t *testing.T) (*App, string) {
 	if err := os.Mkdir(filepath.Join(dir, "podcasts"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	app := &App{DataDir: dir, Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
@@ -40,7 +40,7 @@ func nativeManagementApp(t *testing.T, feed string) (*App, string) {
 func nativeManagementAppWithPrivacy(t *testing.T, feed string, strict bool) (*App, string) {
 	t.Helper()
 	r, _, _ := syntheticArchive(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, []byte(feed), "application/rss+xml"), nil
@@ -166,7 +166,7 @@ func TestProtectedRouteInventory(t *testing.T) {
 }
 func TestProxyAndCSRF(t *testing.T) {
 	app, id := nativeManagementApp(t, nativeManagementFeed)
-	before, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	before, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
 	catMust(t, e)
 	g := testGate(t, app)
 	session := sessionFor(t, g)
@@ -196,7 +196,7 @@ func TestProxyAndCSRF(t *testing.T) {
 	if w := request(h, postRequest(p, session, pauseForm(before, nil))); w.Code != 303 {
 		t.Fatalf("pause: %d", w.Code)
 	}
-	m, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	m, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
 	catMust(t, e)
 	if !m.Paused || m.Generation != before.Generation+1 {
 		t.Fatal("pause not durable")
@@ -206,7 +206,7 @@ func TestProxyAndCSRF(t *testing.T) {
 	if w := request(h, postRequest(p, session, pauseForm(before, nil))); w.Code != 303 {
 		t.Fatalf("repeated pause: %d", w.Code)
 	}
-	paused, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	paused, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
 	catMust(t, e)
 	if !paused.Paused || paused.Generation != m.Generation {
 		t.Fatal("repeated pause changed state or generation")
@@ -220,7 +220,7 @@ func TestProxyAndCSRF(t *testing.T) {
 			t.Fatalf("resume: %d", w.Code)
 		}
 	}
-	resumed, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+	resumed, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
 	catMust(t, e)
 	if resumed.Paused || resumed.Generation != m.Generation+1 {
 		t.Fatal("resume not idempotent")
@@ -244,7 +244,7 @@ func TestProxyAndCSRF(t *testing.T) {
 	}
 }
 func TestAcquisitionRuleIdentityAcrossStaleForms(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	g := testGate(t, app)
 	session := sessionFor(t, g)
@@ -283,7 +283,7 @@ func TestAcquisitionRuleIdentityAcrossStaleForms(t *testing.T) {
 }
 
 func TestQueuedManagementAndRotation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	id, e := createCatalogueSubscription(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, []byte(`<rss><channel><title>Synthetic</title></channel></rss>`), "application/rss+xml"), nil
@@ -492,7 +492,7 @@ func pauseForm(m PodcastMeta, v url.Values) url.Values {
 }
 func currentPauseForm(t *testing.T, c *catalogue, id string, v url.Values) url.Values {
 	t.Helper()
-	m, e := loadCatalogueMeta(context.Background(), c, id)
+	m, e := loadCatalogueMeta(t.Context(), c, id)
 	catMust(t, e)
 	return pauseForm(m, v)
 }
@@ -504,7 +504,7 @@ func TestConsequentialSettingsRejectStaleForms(t *testing.T) {
 			g := testGate(t, app)
 			h := g.middleware(app.routes())
 			session := sessionFor(t, g)
-			ctx := context.Background()
+			ctx := t.Context()
 			base := "/podcasts/" + publicID(id)
 			meta := func() PodcastMeta { m, e := loadCatalogueMeta(ctx, app.Roots.catalogue, id); catMust(t, e); return m }
 			form := func(action string, values url.Values) url.Values {

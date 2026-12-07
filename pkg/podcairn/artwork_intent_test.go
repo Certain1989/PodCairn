@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -37,7 +36,7 @@ func artworkFixtureClient(t *testing.T) HTTPClient {
 	})
 }
 func runArtworkBoundary(t *testing.T, r *archiveRoots, id string, fault acquisitionFault) error {
-	ctx := context.Background()
+	ctx := t.Context()
 	_, data := syntheticArtwork(t)
 	var scope feedControl
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error { var e error; scope, e = loadFeedControl(ctx, q, id); return e }))
@@ -53,7 +52,7 @@ func TestArtworkKillHelper(t *testing.T) {
 	if os.Getenv("PODCAIRN_TEST_ARTWORK") != "1" {
 		return
 	}
-	r, e := acquireArchiveRoots(context.Background(), os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
+	r, e := acquireArchiveRoots(t.Context(), os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
 	catMust(t, e)
 	defer r.Close()
 	e = runArtworkBoundary(t, r, os.Getenv("PODCAIRN_TEST_ID"), func(step string) error {
@@ -68,7 +67,7 @@ func TestArtworkIntentRecovery(t *testing.T) {
 	for _, step := range []string{"artwork-intent", "artwork-created", "artwork-identified", "artwork-staged", "artwork-prepared", "artwork-linked", "artwork-final-synced", "artwork-committed", "artwork-unlinked", "artwork-cleanup-synced"} {
 		for _, kill := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/kill=%t", step, kill), func(t *testing.T) {
-				ctx := context.Background()
+				ctx := t.Context()
 				r, config, media := syntheticArchive(t)
 				client := artworkFixtureClient(t)
 				id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")
@@ -158,7 +157,7 @@ func TestArtworkIntentRecovery(t *testing.T) {
 }
 
 func TestArtworkPreparedCollisionAndPausedRecovery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	client := artworkFixtureClient(t)
 	id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")

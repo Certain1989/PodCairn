@@ -15,7 +15,7 @@ import (
 )
 
 func TestNativeVerificationObservations(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, kind := range []string{"verified", "missing", "mismatch", "ambiguous", "unstable", "cancelled", "deferred", "replacement"} {
 		t.Run(kind, func(t *testing.T) {
 			r, _, media := syntheticArchive(t)
@@ -104,7 +104,7 @@ func TestNativeVerificationObservations(t *testing.T) {
 }
 
 func TestScheduledVerificationRestartAndRestore(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour, VerifyInterval: 24 * time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -179,7 +179,7 @@ func TestScheduledVerificationRestartAndRestore(t *testing.T) {
 }
 
 func TestVerificationManagementAndStatus(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	id := seedAcquisition(t, r, media)
 	data := syntheticPrepared(t, r, id)
@@ -273,7 +273,7 @@ func TestVerificationManagementAndStatus(t *testing.T) {
 // Exercise actual stored objects across the row budget, then a second pass.
 // A refused or cancelled observation must never report status complete.
 func TestArchiveVerificationCoverageAndOutcomes(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := rssScaleArchive(t, 35, 1)
 	c := r.catalogue
 	folder := filepath.Join(media, "Example")

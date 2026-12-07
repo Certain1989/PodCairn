@@ -14,7 +14,7 @@ import (
 )
 
 func TestCatalogueSnapshotConcurrentWriter(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	// The actual source spans many steps; commit a correlated pair of values
@@ -88,7 +88,7 @@ func TestCatalogueSnapshotConcurrentWriter(t *testing.T) {
 }
 
 func TestCatalogueSnapshotPublicationRefusals(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
@@ -164,7 +164,7 @@ func assertEmptyDirectorySnapshot(t *testing.T, path string) {
 }
 
 func TestCatalogueSnapshotEvidence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
@@ -214,7 +214,7 @@ func TestCatalogueSnapshotEvidence(t *testing.T) {
 }
 
 func TestCatalogueSnapshotRetention(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
@@ -266,7 +266,7 @@ func TestCatalogueSnapshotRetention(t *testing.T) {
 func TestCatalogueSnapshotPruneFaults(t *testing.T) {
 	for _, point := range []string{"snapshot-prune-renamed", "snapshot-prune-database", "snapshot-prune-manifest"} {
 		t.Run(point, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, _ := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
@@ -315,7 +315,7 @@ func TestCatalogueSnapshotPruneFaults(t *testing.T) {
 }
 
 func TestCatalogueSnapshotReserveFailure(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))

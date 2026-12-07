@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,7 +9,7 @@ import (
 )
 
 func TestRSSDigestResumesAndInvalidates(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := t.TempDir()
 	dfd, e := os.Open(dir)
 	catMust(t, e)
@@ -76,7 +75,7 @@ func TestRSSDigestResumesAndInvalidates(t *testing.T) {
 }
 
 func TestRSSPartialDigestCacheBound(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := t.TempDir()
 	dfd, e := os.Open(dir)
 	catMust(t, e)
@@ -106,7 +105,7 @@ func TestRSSPartialDigestCacheBound(t *testing.T) {
 // real, distinct files (even identical contents need separate inode evidence).
 // Neither feed can publish a complete snapshot while any digest is partial.
 func TestRSSInterleavedDigestProgress(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	d := newRSSDelivery(ctx, nil, "https://example.invalid")
 	data := bytes.Repeat([]byte("synthetic digest evidence"), 10000)
 	const filesPerFeed = 3

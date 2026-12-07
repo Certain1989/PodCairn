@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"net/http/httptest"
@@ -23,7 +22,7 @@ func putForeignInventoryNames(t *testing.T, dir string, names []string) {
 }
 
 func TestForeignScratchInventoryRestartAndRecovery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, _, _, historical := currentStartupFixture(t)
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
@@ -66,7 +65,7 @@ func TestForeignScratchInventoryRestartAndRecovery(t *testing.T) {
 }
 
 func TestForeignMediaInventoryProgressAndStemProtection(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 2)
 	folder := filepath.Join(media, "Example")
@@ -125,7 +124,7 @@ func TestForeignMediaInventoryProgressAndStemProtection(t *testing.T) {
 }
 
 func TestForeignMediaBlocksWholeFolderDeletion(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media, id, gen := deletionFixture(t)
 	folder, e := catalogueFolder(ctx, r.catalogue, id)
 	catMust(t, e)
@@ -168,7 +167,7 @@ func TestForeignRootDirectoryInventoryBudgetScope(t *testing.T) {
 
 func foreignDirectoryInventoryBudgetScope(t *testing.T, scope string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	id := seedAcquisition(t, r, media)
 	data := syntheticPrepared(t, r, id)

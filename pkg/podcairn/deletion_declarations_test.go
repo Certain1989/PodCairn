@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -16,7 +15,7 @@ import (
 // A failure after that statement must roll back every affected association;
 // the durable journal still authorizes a restart, not an unrelated archive.
 func TestDeletionDeclarationCascadeRollback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := rssScaleArchive(t, 3, 2)
 	config := filepath.Join(filepath.Dir(media), "config")
 	c := r.catalogue

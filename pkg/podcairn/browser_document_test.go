@@ -18,7 +18,7 @@ func browserDocumentApp(t *testing.T) *App {
 	t.Helper()
 	roots, _, _ := syntheticArchive(t)
 	seedCatalogue(t, roots.catalogue)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	app := &App{Roots: roots, DataDir: anchorDir(roots.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)

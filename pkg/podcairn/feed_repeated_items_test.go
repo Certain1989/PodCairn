@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -69,7 +68,7 @@ func TestRepeatedItemAdvisoryConsensus(t *testing.T) {
 }
 
 func TestRepeatedItemAdvisoryLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
@@ -184,7 +183,7 @@ func TestRepeatedItemAdvisoryLifecycle(t *testing.T) {
 // A new feed's matching relative spelling and even the same resolved URL
 // cannot reinterpret a previously allocated identity across source rotation.
 func TestScopedBlankGUIDSourceRotation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)

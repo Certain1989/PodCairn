@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/xml"
 	"net/http"
@@ -15,7 +14,7 @@ import (
 )
 
 func TestPrivateRSSNative(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	nativeIngestFixture(t, r, media, 1)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)

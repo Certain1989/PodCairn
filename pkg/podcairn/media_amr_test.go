@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/base64"
 	"net/http"
@@ -22,7 +21,7 @@ func TestAMRNative(t *testing.T) {
 		size       int
 	}{{"speech.amr", "audio/amr", false, 16000}, {"speech.awb", "audio/amr-wb", true, 32000}} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			encoded, e := os.ReadFile("testdata/media/" + tc.name + ".b64")
 			catMust(t, e)
 			raw, e := base64.StdEncoding.DecodeString(string(encoded))
@@ -97,7 +96,7 @@ func TestAMR3GPNative(t *testing.T) {
 		fragment string
 	}{{"speech.amr", false, ""}, {"speech.awb", true, ""}, {"speech.amr", false, "+empty_moov+default_base_moof+frag_keyframe"}, {"speech.awb", true, "+empty_moov+default_base_moof+frag_keyframe"}, {"speech.amr", false, "+empty_moov+frag_keyframe"}, {"speech.awb", true, "+empty_moov+frag_keyframe"}} {
 		t.Run(tc.name+tc.fragment, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			dir := t.TempDir()
 			encoded, e := os.ReadFile("testdata/media/" + tc.name + ".b64")
 			catMust(t, e)
@@ -184,7 +183,7 @@ func Test3GPVideoRejected(t *testing.T) {
 	st, e := f.Stat()
 	catMust(t, e)
 	for _, retention := range []bool{false, true} {
-		if _, e = inspectMP4(context.Background(), f, st.Size(), &PodcastMeta{retentionOnly: retention, metadataClassified: true, descriptiveMetadata: true}); e == nil {
+		if _, e = inspectMP4(t.Context(), f, st.Size(), &PodcastMeta{retentionOnly: retention, metadataClassified: true, descriptiveMetadata: true}); e == nil {
 			t.Fatal("video qualified as an audio original")
 		}
 	}

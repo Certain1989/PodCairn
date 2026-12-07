@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"encoding/xml"
@@ -23,7 +22,7 @@ import (
 // former lifetime limit. Long escaped source URLs also cross the old export
 // byte limit; those URLs must never occur in the local archive export.
 func TestNativeSubscriptionRegistryBeyondHistoricalLimit(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	const oldLimit = 200
 	const title = "Publisher"

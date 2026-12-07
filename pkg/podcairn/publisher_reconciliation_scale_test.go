@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"encoding/xml"
@@ -25,7 +24,7 @@ func TestPublisherReconciliationScale5000(t *testing.T)  { testPublisherReconcil
 func TestPublisherReconciliationScale10000(t *testing.T) { testPublisherReconciliationScale(t, 10000) }
 
 func testPublisherReconciliationScale(t *testing.T, n int) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	raw, err := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, err)
@@ -196,7 +195,7 @@ type reconciliationScaleOriginal struct{ id, name string }
 
 func seedReconciliationScaleFiles(t *testing.T, r *archiveRoots, id, media, folder string, raw []byte, n int) []reconciliationScaleOriginal {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	old := make([]reconciliationScaleOriginal, 0, n)
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		rows, e := q.QueryContext(ctx, `SELECT episode_id,ordinal FROM episodes WHERE podcast_id=? ORDER BY ordinal`, id)
@@ -243,7 +242,7 @@ func TestPublisherReconciliationAccumulatedHistory(t *testing.T) {
 	if os.Getenv("PODCAIRN_RECONCILIATION_HISTORY_STRESS") != "1" {
 		t.Skip("opt-in accumulated publisher history stress")
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
@@ -401,7 +400,7 @@ func verifyReconciledScaleRSS(t *testing.T, r *archiveRoots, id string, count in
 // history, without introducing any receiver or per-episode event queue.
 func assertScaleNotificationProjection(t *testing.T, r *archiveRoots, id string, impaired bool) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	now := time.Now()
 	c := r.catalogue
 	w := newNotificationWorker(ctx, &App{Roots: r})

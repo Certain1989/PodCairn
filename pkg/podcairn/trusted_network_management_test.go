@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -15,7 +14,7 @@ import (
 )
 
 func TestTrustedNetworkManagementForms(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app, _ := nativeManagementApp(t, nativeManagementFeed)
 	app.Client = fixtureHTTP(func(*http.Request) (*http.Response, error) {
 		t.Fatal("network settings contacted an upstream destination")
@@ -161,7 +160,7 @@ func TestTrustedNetworkManagementForms(t *testing.T) {
 }
 
 func TestTrustedNetworkHeadlessManagement(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
 	catMust(t, writeArchiveConfig(r, cfg, true))

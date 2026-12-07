@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -26,12 +25,12 @@ func TestInspectPlayablePassthrough(t *testing.T) {
 			catMust(t, e)
 			meta := PodcastMeta{metadataClassified: true, descriptiveMetadata: true}
 			if tc.family == mediaFLAC {
-				catMust(t, inspectFLAC(context.Background(), f, st.Size(), &meta))
+				catMust(t, inspectFLAC(t.Context(), f, st.Size(), &meta))
 			} else if tc.family == mediaMP4 {
-				_, e := inspectMP4(context.Background(), f, st.Size(), &meta)
+				_, e := inspectMP4(t.Context(), f, st.Size(), &meta)
 				catMust(t, e)
 			} else {
-				family, e := inspectOgg(context.Background(), f, st.Size(), &meta)
+				family, e := inspectOgg(t.Context(), f, st.Size(), &meta)
 				catMust(t, e)
 				if family != tc.family {
 					t.Fatal(family)
@@ -45,7 +44,7 @@ func TestInspectPlayablePassthrough(t *testing.T) {
 func TestNativePassthrough(t *testing.T) {
 	for _, tc := range []struct{ name, mime, format string }{{"audio.flac", "audio/flac", "flac"}, {"vorbis.ogg", "application/ogg", "ogg"}, {"audio.opus", "audio/opus", "opus"}, {"aac.m4a", "audio/mp4", "m4a"}, {"alac.m4a", "audio/x-m4a", "m4a"}, {"audio.m4b", "audio/mp4", "m4b"}, {"chapters.m4b", "audio/mp4", "m4b"}, {"chapters-cover.m4b", "audio/mp4", "m4b"}, {"audio.mp4", "video/mp4", "mp4"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -111,7 +110,7 @@ func TestNativePassthrough(t *testing.T) {
 func TestPassthroughUpstreamExactRepair(t *testing.T) {
 	for _, tc := range []struct{ name, mime string }{{"aac.m4a", "audio/mp4"}, {"audio.flac", "audio/flac"}, {"vorbis.ogg", "audio/ogg"}, {"audio.opus", "audio/opus"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -167,7 +166,7 @@ func TestAdverseMediaNative(t *testing.T) {
 		{"aac.m4a", "audio/mp4", func(b []byte) []byte { return bytes.Replace(b, []byte("Synthetic tone"), []byte("https://bad.xx"), 1) }},
 	} {
 		t.Run(tc.name+"/"+tc.mime, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			nativeIngestFixture(t, r, media, 1)
 			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)

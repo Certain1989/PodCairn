@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"os"
@@ -12,7 +11,7 @@ import (
 )
 
 func TestCompanionBlobExactBackupRepair(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<description>Original publisher note</description>`)
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)

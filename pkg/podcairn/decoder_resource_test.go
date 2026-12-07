@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -36,7 +35,7 @@ int main(int argc, char **argv) {
 }
 
 func TestConfinedDecoderInheritedAS(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	original := decoderExecutable
 	defer func() { decoderExecutable = original }()
 	limited := constrainedDecoderFixture(t, "RLIMIT_AS", 6<<20)
@@ -77,7 +76,7 @@ func TestConfinedDecoderInheritedAS(t *testing.T) {
 // presentation and authorization, and recover without replacing the inode.
 func checkConstrainedRetention(t *testing.T, original string, raw []byte, name, mime, wantReason string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	limited := decoderExecutable
 	defer func() { decoderExecutable = limited }()
 	r, config, media := syntheticArchive(t)
@@ -171,7 +170,7 @@ func TestConfinedDecoderInheritedCPU(t *testing.T) {
 		t.Fatal("missing long candidate")
 	}
 	defer input.close()
-	ctx := context.Background()
+	ctx := t.Context()
 	decoderExecutable = limited
 	outcome, e := validateDecoderFile(ctx, input)
 	catMust(t, e)

@@ -27,7 +27,7 @@ import (
 // and the production proxy/auth middleware. Only synthetic local fixtures.
 func TestRealBrowserForms(t *testing.T) {
 	roots, _, episode, _, _, _, _ := upstreamRepairFixture(t)
-	appCtx, appCancel := context.WithCancel(context.Background())
+	appCtx, appCancel := context.WithCancel(t.Context())
 	defer appCancel()
 	var count atomic.Int32
 	count.Store(1)
@@ -172,7 +172,7 @@ func TestRealBrowserForms(t *testing.T) {
 	scratch := t.TempDir()
 	opml := filepath.Join(scratch, "synthetic.opml")
 	catMust(t, os.WriteFile(opml, []byte(`<opml><body><outline xmlUrl="https://import.invalid/feed"/></body></opml>`), 0600))
-	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 110*time.Second)
 	defer cancel()
 	browser := os.Getenv("BROWSER_BIN")
 	if browser == "" {
@@ -238,7 +238,7 @@ func browserPaginationArchive(t *testing.T, ctx context.Context, r *archiveRoots
 
 // Exercise the actual management routes with browser forms, not reconstructed HTML.
 func TestRealBrowserRSSManagement(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	r, _, media := syntheticArchive(t)
 	nativeIngestFixture(t, r, media, 2)
@@ -291,7 +291,7 @@ func TestRealBrowserRSSManagement(t *testing.T) {
 // with scripts disabled. The fixture's isolated directory is deliberately not
 // the service's production backup mount.
 func TestRealBrowserBackup(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
@@ -337,7 +337,7 @@ func TestRealBrowserBackup(t *testing.T) {
 // upstream requests or application scripting. The initial review hold is
 // the same durable state used by the restore seal.
 func TestRealBrowserTrustedNetwork(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	r, _, _ := syntheticArchive(t)
 	p, e := loadTrustedNetworkPolicy(ctx, r.catalogue)
@@ -405,7 +405,7 @@ func TestRealBrowserOIDC(t *testing.T) {
 	if browser == "" {
 		t.Fatal("BROWSER_BIN required for actual browser regression")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 70*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, t.TempDir(), "", "", "", "", "oidc", f.server.URL)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -426,7 +426,7 @@ func TestRealBrowserOIDC(t *testing.T) {
 // Public directory fixtures are injected server-side; the actual browser never
 // contacts a directory or fetches a remote directory image.
 func TestRealBrowserDirectory(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
@@ -472,7 +472,7 @@ func TestRealBrowserDirectory(t *testing.T) {
 // Exercise the real filtered management view, the browser-owned theme cookie,
 // and a resolved missing-file problem using the native verification worker.
 func TestRealBrowserThemeAndScope(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	r, _, episode, path, _, original, _ := upstreamRepairFixture(t)
 	status, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, episode, 1<<30)
@@ -545,7 +545,7 @@ func TestRealBrowserThemeAndScope(t *testing.T) {
 // Actual native forms exercise the same authority as headless reconciliation.
 // A fixed synthetic publisher supplies one conflict and a changed show image.
 func TestRealBrowserReconciliation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	r, _, media := syntheticArchive(t)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
@@ -648,7 +648,7 @@ func TestRealBrowserReconciliation(t *testing.T) {
 // Actual no-script administrator workflow, synthetic receiver at the transport
 // boundary. The separate TLS fixture qualifies real receiver exchanges.
 func TestRealBrowserNotifications(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	r, _, media := syntheticArchive(t)
 	capture := os.Getenv("PODCAIRN_PRIVATE_SCREENSHOTS") != ""

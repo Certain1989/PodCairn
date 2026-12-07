@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"net/http"
 	"strings"
@@ -14,7 +13,7 @@ import (
 // the actual late-failure boundary and offline output on the native archive,
 // including durable historical artwork privacy after a successful later poll.
 func TestCatalogueRefreshRedactionSurvivesRestart(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))

@@ -16,7 +16,7 @@ import (
 // schema. This does not register a production migration or admit future
 // catalogues to the running application.
 func TestCatalogueSyntheticForwardTransition(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	const next = catalogueVersion + 1
 	const ddl = `CREATE TABLE future_metadata (podcast_id TEXT PRIMARY KEY REFERENCES podcasts(podcast_id), label TEXT NOT NULL) STRICT;`
 	for _, scenario := range []string{"rollback-retry", "destination-refusal", "foreign-backup", "partial-backup", "symlink-backup", "wrong-binding-backup", "insufficient-space", "late-preflight-refusal", "wrong-direction", "populated"} {

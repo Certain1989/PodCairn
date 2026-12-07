@@ -16,7 +16,7 @@ import (
 
 func deletionFixture(t *testing.T) (*archiveRoots, string, string, string, uint64) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	var count atomic.Int32
 	count.Store(2)
@@ -38,7 +38,7 @@ func deletionFixture(t *testing.T) (*archiveRoots, string, string, string, uint6
 	return r, config, media, id, m.Generation
 }
 func TestDeletionOwnedArchiveAndUnknownRefusal(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media, id, gen := deletionFixture(t)
 	folder, e := catalogueFolder(ctx, r.catalogue, id)
 	catMust(t, e)
@@ -89,7 +89,7 @@ func TestDeletionOwnedArchiveAndUnknownRefusal(t *testing.T) {
 func TestDeletionInterruptionRecovery(t *testing.T) {
 	for _, step := range []string{"deletion-unlinking", "deletion-unlinked", "deletion-dir-synced", "deletion-folder-ready", "deletion-folder-removed", "deletion-root-synced"} {
 		t.Run(step, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media, id, gen := deletionFixture(t)
 			folder, e := catalogueFolder(ctx, r.catalogue, id)
 			catMust(t, e)
@@ -123,7 +123,7 @@ func TestDeletionInterruptionRecovery(t *testing.T) {
 	}
 }
 func TestDeletionChangedFileHeld(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media, id, gen := deletionFixture(t)
 	catMust(t, beginDeletion(ctx, r, id, gen, 2))
 	p, e := loadDeletionPlan(ctx, r.catalogue, id)
@@ -149,7 +149,7 @@ func TestDeletionChangedFileHeld(t *testing.T) {
 	p.close()
 }
 func TestDeletionRestoreJournalHeld(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media, id, gen := deletionFixture(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -194,7 +194,7 @@ func TestDeletionManagementAuthorization(t *testing.T) {
 	if w := request(h, postRequest(path, s, nil)); w.Code != 400 {
 		t.Fatalf("delete without explicit confirmation status %d", w.Code)
 	}
-	m, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, testPodcastID)
+	m, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, testPodcastID)
 	catMust(t, e)
 	v := url.Values{"confirm": {"DELETE"}, "generation": {strconv.FormatUint(m.Generation, 10)}, "owned": {"0"}}
 	r := postRequest(path, s, v)
@@ -212,7 +212,7 @@ func TestDeletionManagementAuthorization(t *testing.T) {
 }
 
 func TestDeletionReleasesDirectoryForResubscription(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media, id, gen := deletionFixture(t)
 	folder, e := catalogueFolder(ctx, r.catalogue, id)
 	catMust(t, e)
@@ -254,7 +254,7 @@ func TestDeletionReleasesDirectoryForResubscription(t *testing.T) {
 func TestDeletionFolderCleanupPreservesUnexpectedEntries(t *testing.T) {
 	for _, scenario := range []string{"new-file", "replacement", "portable-alias", "symlink"} {
 		t.Run(scenario, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media, id, gen := deletionFixture(t)
 			folder, e := catalogueFolder(ctx, r.catalogue, id)
 			catMust(t, e)
@@ -321,7 +321,7 @@ func TestDeletionBeyondHistoricalDirectoryLimit(t *testing.T) {
 	if os.Getenv("PODCAIRN_DIRECTORY_STRESS") != "1" {
 		t.Skip("deep directory qualification")
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	n := maxDirectoryEntries + 1
 	r, media := rssScaleArchive(t, n, 0)
 	id := testPodcastID
@@ -375,7 +375,7 @@ func TestDeletionBeyondHistoricalDirectoryLimit(t *testing.T) {
 }
 
 func TestDeletionRemainingPlanAndFullCompletion(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	n := 3*deletionPassFiles + 1
 	r, media := rssScaleArchive(t, n, 0)
 	id := testPodcastID
@@ -427,7 +427,7 @@ func TestDeletionRemainingPlanAndFullCompletion(t *testing.T) {
 func TestDeletionBatchRechecksPreparedEvidence(t *testing.T) {
 	for _, kind := range []string{"foreign-name", "changed-bytes"} {
 		t.Run(kind, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media, id, gen := deletionFixture(t)
 			catMust(t, beginDeletion(ctx, r, id, gen, 2))
 			p, e := loadDeletionPlan(ctx, r.catalogue, id)
@@ -499,7 +499,7 @@ func TestDeletionWorkerCatalogueWaitAndCancellation(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	for _, cancelled := range []bool{false, true} {
-		ctx, cancel := context.WithCancel(context.WithValue(context.Background(), catalogueQueuedContext{}, true))
+		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), catalogueQueuedContext{}, true))
 		c.mu.Lock()
 		started := make(chan struct{})
 		finished := make(chan error, 1)
@@ -514,7 +514,7 @@ func TestDeletionWorkerCatalogueWaitAndCancellation(t *testing.T) {
 		}()
 		<-started
 		// The same busy mutex does not expand management admission.
-		if e := c.read(context.Background(), func(*sql.Conn) error { return nil }); !errors.Is(e, errWriterBusy) {
+		if e := c.read(t.Context(), func(*sql.Conn) error { return nil }); !errors.Is(e, errWriterBusy) {
 			c.mu.Unlock()
 			cancel()
 			<-finished

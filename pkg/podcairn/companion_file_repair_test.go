@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -25,7 +24,7 @@ func companionRepairFixture(t *testing.T) (Config, string, string, []byte) {
 
 func companionRepairFixtureBody(t *testing.T, original []byte) (Config, string, string, []byte) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
@@ -50,7 +49,7 @@ func TestCompanionFileRepairNative(t *testing.T) {
 }
 
 func testCompanionFileRepairNative(t *testing.T, body []byte) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, backup, asset, original := companionRepairFixtureBody(t, body)
 	t.Setenv("REPAIR_BACKUP_DIR", backup)
 	path := companionRepairPath(cfg, asset)
@@ -155,7 +154,7 @@ func TestCompanionFileRepairKillHelper(t *testing.T) {
 	if os.Getenv("PODCAIRN_TEST_COMPANION_REPAIR") != "1" {
 		return
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	r, e := acquireArchiveRoots(ctx, os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
 	catMust(t, e)
 	defer r.Close()
@@ -174,7 +173,7 @@ func TestCompanionFileRepairKillHelper(t *testing.T) {
 	t.Fatal("kill point not reached", e)
 }
 func TestCompanionFileRepairInterruption(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, backup, asset, original := companionRepairFixture(t)
 	t.Setenv("REPAIR_BACKUP_DIR", backup)
 	damaged := []byte("Damaged synthetic transcript")
@@ -277,7 +276,7 @@ func TestCompanionFileRepairInterruption(t *testing.T) {
 }
 
 func TestCompanionFileRepairCopiedJournalHeld(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, backup, asset, original := companionRepairFixture(t)
 	t.Setenv("REPAIR_BACKUP_DIR", backup)
 	path := companionRepairPath(cfg, asset)

@@ -91,7 +91,7 @@ func TestTrustedNetworkPolicyConjunction(t *testing.T) {
 }
 
 func TestTrustedNetworkRulePersistence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	p, e := loadTrustedNetworkPolicy(ctx, r.catalogue)
 	catMust(t, e)
@@ -144,7 +144,7 @@ func TestTrustedNetworkRulePersistence(t *testing.T) {
 }
 
 func TestTrustedNetworkRuleBound(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		for i := 0; i < maxTrustedNetworkRules; i++ {
@@ -212,7 +212,7 @@ func TestTrustedNetworkRuleBound(t *testing.T) {
 }
 
 func TestTrustedNetworkRestoreReview(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
 	catMust(t, writeArchiveConfig(r, cfg, true))

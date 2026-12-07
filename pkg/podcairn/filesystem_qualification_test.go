@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -36,7 +35,7 @@ func TestCompanionActualFilesystemRepair(t *testing.T) {
 		t.Fatalf("requested %s, got filesystem magic %#x", fs, st.Type)
 	}
 	t.Logf("verified test data filesystem %s (magic %#x)", fs, st.Type)
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, backup, asset, original := companionRepairFixture(t)
 	t.Setenv("REPAIR_BACKUP_DIR", backup)
 	for _, step := range []string{"companion-repair-before-publication", "companion-repair-after-publication", "companion-repair-committed"} {

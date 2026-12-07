@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"encoding/xml"
@@ -219,7 +218,7 @@ func TestRSSURLCredentialLifecycle(t *testing.T) {
 	var diagnostics rssDiagnosticBuffer
 	slog.SetDefault(slog.New(slog.NewTextHandler(&diagnostics, nil)))
 	t.Cleanup(func() { slog.SetDefault(previousLog) })
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -452,7 +451,7 @@ func TestRSSURLCredentialLifecycle(t *testing.T) {
 }
 
 func TestRSSGrantCapacity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	id, e := rssRandom(16)
@@ -512,7 +511,7 @@ func TestRSSGrantCapacity(t *testing.T) {
 // relying on TCP buffer sizes or an arbitrary race sleep. The normal TLS
 // endpoint admits management changes while the already pinned file streams.
 func TestRSSURLRotationAdmission(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media, id, _ := deletionFixture(t)
 	g := newRSSNativeTLS(t, r)
 	manage := "/podcasts/" + publicID(id) + "/distribution"

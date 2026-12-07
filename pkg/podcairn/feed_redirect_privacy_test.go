@@ -35,7 +35,7 @@ func redirectFeedFixture(t *testing.T, ctx context.Context, handler http.Handler
 }
 
 func TestFeedRedirectPrivacyBeforeAllocationAndQuietRefresh(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	const first = "sample-hop-marker-238"
 	const later = "sample-hop-marker-659"
@@ -109,7 +109,7 @@ func TestFeedRedirectPrivacyFailedRefresh(t *testing.T) {
 		{"loop", "/start?token=sample-refused-hop", "https://publisher.example/start?token=sample-refused-hop", false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, _ := syntheticArchive(t)
 			const source = "https://publisher.example/start"
 			var redirect atomic.Bool

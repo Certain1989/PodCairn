@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -45,7 +44,7 @@ func TestMediaReaderFixtureHelper(t *testing.T) {
 		if os.Geteuid() != readerWriterUID || os.Getegid() != readerWriterGID {
 			t.Fatal("wrong service identity")
 		}
-		ctx := context.Background()
+		ctx := t.Context()
 		p := currentArchivePermissions(profile)
 		config := filepath.Join(root, "config")
 		catMust(t, os.Mkdir(config, privateDirMode))

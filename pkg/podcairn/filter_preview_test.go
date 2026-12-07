@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"fmt"
 	"net/url"
@@ -49,7 +48,7 @@ func TestPreviewFilterDecisionMatchesAcquisition(t *testing.T) {
 }
 
 func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
@@ -145,7 +144,7 @@ func TestAcquisitionFilterPreviewDocuments(t *testing.T) {
 }
 
 func TestFilterPreviewRejectsConcurrentSettingsChange(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
@@ -169,7 +168,7 @@ func TestFilterPreviewRejectsConcurrentSettingsChange(t *testing.T) {
 }
 
 func TestFilterPreviewLargeCatalogue(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app := browserDocumentApp(t)
 	c := app.Roots.catalogue
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {

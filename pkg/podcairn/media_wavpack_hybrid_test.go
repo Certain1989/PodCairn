@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/base64"
 	"net/http"
@@ -15,7 +14,7 @@ import (
 // sine tones (440/731 Hz), 24 kHz mono signed 16-bit, 2.5 bits/sample hybrid
 // and optional correction stream. No downloaded publisher material.
 func TestHybridWavPackNative(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	read := func(name string) []byte {
 		t.Helper()
 		b, e := os.ReadFile("testdata/media/" + name + ".b64")

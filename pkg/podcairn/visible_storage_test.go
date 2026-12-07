@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -33,7 +32,7 @@ func assertVisibleOwnedTree(t *testing.T, root string) {
 func TestVisibleStorageNamespace(t *testing.T) {
 	for _, profile := range []string{"private", "shared"} {
 		t.Run(profile, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchiveWithProfile(t, profile)
 			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour, MediaPermissionProfile: profile}
 			catMust(t, writeArchiveConfig(r, cfg, true))
@@ -95,7 +94,7 @@ func TestVisibleStorageRefusesMixedNamespace(t *testing.T) {
 			catMust(t, os.Mkdir(dir, 0700))
 			path := filepath.Join(dir, "foreign")
 			catMust(t, os.WriteFile(path, []byte("preserve"), 0600))
-			if opened, e := acquireArchiveRoots(context.Background(), config, media, false); e == nil {
+			if opened, e := acquireArchiveRoots(t.Context(), config, media, false); e == nil {
 				opened.Close()
 				t.Fatal("mixed namespace admitted")
 			}
@@ -107,7 +106,7 @@ func TestVisibleStorageRefusesMixedNamespace(t *testing.T) {
 // A complete backup preserves foreign hidden data as foreign data. A visible
 // naming policy is not permission to delete or adopt pre-existing objects.
 func TestVisibleNamespacePreservesForeignHiddenFiles(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -153,7 +152,7 @@ func TestVisibleNamespacePreservesForeignHiddenFiles(t *testing.T) {
 }
 
 func TestVisibleNamespaceTransientFiles(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -220,7 +219,7 @@ func openDescriptorTargets(t *testing.T) map[string]bool {
 }
 
 func TestVisibleNamespaceRejectsOwnedHiddenPaths(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	for _, name := range []string{".hidden", "..hidden", "podcairn-private", "PODCAIRN-PRIVATE"} {
@@ -242,7 +241,7 @@ func TestVisibleNamespaceRejectsOwnedHiddenPaths(t *testing.T) {
 func TestVisibleNamespaceProvisionalMarkers(t *testing.T) {
 	for _, name := range []string{".restore-pending", restoreMarker, ".podcairn-metadata-uncertain", metadataHoldName} {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			cfg := remapConfig(config, media, "shared")
 			catMust(t, writeArchiveConfig(r, cfg, true))

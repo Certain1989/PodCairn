@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/binary"
 	"errors"
@@ -29,7 +28,7 @@ func TestConfinedDecoderAC3Retention(t *testing.T) {
 		{"opaque.eac3", "audio/eac3", []string{"-c:a", "eac3", "-b:a", "640k"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			input := filepath.Join(t.TempDir(), tc.name)
 			source := "sine=sample_rate=48000:duration=2"
 			if tc.opaque {

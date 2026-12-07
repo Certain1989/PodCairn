@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
@@ -17,7 +16,7 @@ import (
 )
 
 func TestRecoveryAcquisitionJournalRechecked(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	id := seedAcquisition(t, r, media)
 	data := syntheticPrepared(t, r, id)
@@ -55,7 +54,7 @@ func TestRecoveryAcquisitionJournalRechecked(t *testing.T) {
 func TestRecoveryStaleAcquisitionPreAndPost(t *testing.T) {
 	for _, linked := range []bool{false, true} {
 		t.Run(fmt.Sprint(linked), func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			id := seedAcquisition(t, r, media)
 			data := syntheticPrepared(t, r, id)
@@ -92,7 +91,7 @@ func TestRecoveryStaleAcquisitionPreAndPost(t *testing.T) {
 func TestRecoveryApprovedRepairRechecked(t *testing.T) {
 	for _, stale := range []bool{false, true} {
 		t.Run(fmt.Sprint(stale), func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, cfg, backup, path, data := missingRepairFixture(t)
 			p, e := previewMissingRepair(ctx, r, testPodcastID, testEpisodeID, backup, nil)
 			catMust(t, e)
@@ -133,7 +132,7 @@ func TestRecoveryApprovedRepairRechecked(t *testing.T) {
 }
 
 func TestRecoveryIdentityCurrentEvidence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	a := sampleItem("recoverable", "Episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a.mp3")
@@ -173,7 +172,7 @@ func TestRecoveryIdentityCurrentEvidence(t *testing.T) {
 }
 
 func TestRecoveryUnallocatedIdentityCapacity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	a := sampleItem("unallocated-overflow", "Ambiguous", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a.mp3")
@@ -225,7 +224,7 @@ func TestRecoveryUnallocatedIdentityCapacity(t *testing.T) {
 }
 
 func TestRecoveryCompactEvidenceResolvesAndReleasesCapacity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	a := sampleItem("compact-one", "First", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a.mp3")
@@ -266,7 +265,7 @@ func TestRecoveryCompactEvidenceResolvesAndReleasesCapacity(t *testing.T) {
 }
 
 func TestRecoveryRetryStateRestart(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -331,7 +330,7 @@ func TestRecoveryRetryStateRestart(t *testing.T) {
 }
 
 func TestRecoveryQuietIdentityEvidence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	a := sampleItem("quiet", "Episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/a.mp3")

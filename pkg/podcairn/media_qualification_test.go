@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"io"
@@ -91,7 +90,7 @@ func TestMediaHTTPAdmissionNative(t *testing.T) {
 		{name: "truncated", mime: "audio/mpeg", status: 200, truncate: true, want: "incomplete-response"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			nativeIngestFixture(t, r, media, 1)
 			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
@@ -143,7 +142,7 @@ func TestMediaHTTPAdmissionNative(t *testing.T) {
 }
 
 func TestEffectiveRedirectCredentialClassification(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 1)
 	const sentinel = "SyntheticRedirectCredential123"
@@ -174,11 +173,11 @@ func TestUnrecognizedAudioDiagnostic(t *testing.T) {
 	defer f.Close()
 	st, e := f.Stat()
 	catMust(t, e)
-	_, e = inspectCatalogueMedia(context.Background(), f, st.Size(), mediaGeneric, catalogueJob{})
+	_, e = inspectCatalogueMedia(t.Context(), f, st.Size(), mediaGeneric, catalogueJob{})
 	if !errors.Is(e, errMediaHeld) || failureReason(e) != "unrecognized-audio-format" {
 		t.Fatalf("unexpected classification: %v", e)
 	}
-	_, e = inspectCatalogueMedia(context.Background(), f, st.Size(), mediaMP3, catalogueJob{})
+	_, e = inspectCatalogueMedia(t.Context(), f, st.Size(), mediaMP3, catalogueJob{})
 	if !errors.Is(e, errMediaHeld) || failureReason(e) != "unqualified-media" {
 		t.Fatalf("unexpected declared MP3 classification: %v", e)
 	}

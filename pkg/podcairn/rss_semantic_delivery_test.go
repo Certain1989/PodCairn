@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"encoding/xml"
@@ -127,7 +126,7 @@ func semanticNoteText(t *testing.T, note string) string {
 }
 
 func TestRSSSemanticFixtureDelivery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
 	catMust(t, writeArchiveConfig(r, cfg, true))

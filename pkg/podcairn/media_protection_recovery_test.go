@@ -28,7 +28,7 @@ const protectionPrior = "https://example.com/retained?token=SyntheticEarlierProt
 // absent. Only the private accepted title is changed for the privacy probe.
 func protectionRecoveryFixture(t *testing.T, repair bool) (*archiveRoots, Config, string, string, []byte, rssTestCredential) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -90,7 +90,7 @@ func protectionRecoveryFixture(t *testing.T, repair bool) (*archiveRoots, Config
 // This helper also runs in a child that can be killed at an exact boundary.
 func protectionRequest(t *testing.T, r *archiveRoots, target string, repair bool, fault acquisitionFault) error {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -135,7 +135,7 @@ func protectionRequest(t *testing.T, r *archiveRoots, target string, repair bool
 
 func assertMediaProtectionState(t *testing.T, r *archiveRoots, unknown, marker, newHistory int) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {
 		var u, m, prior, retained int
 		e := c.QueryRowContext(ctx, `SELECT metadata_history_unknown OR EXISTS(SELECT 1 FROM media_context_restrictions WHERE podcast_id=p.podcast_id),(SELECT count(*) FROM intents WHERE held_reason IN `+mediaProtectionStatesSQL+`),(SELECT count(*) FROM private_locators WHERE podcast_id=p.podcast_id AND value=?),(SELECT count(*) FROM private_locators WHERE podcast_id=p.podcast_id AND value=?) FROM podcasts p WHERE podcast_id=?`, protectionPrior, "https://example.com/final?token="+protectionSentinel, testPodcastID).Scan(&u, &m, &prior, &retained)
@@ -151,7 +151,7 @@ func assertMediaProtectionState(t *testing.T, r *archiveRoots, unknown, marker, 
 
 func assertMediaProtectionOutputsHeld(t *testing.T, r *archiveRoots, cred rssTestCredential, status int) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	g := newRSSNativeTLS(t, r)
 	defer g.server.Close()
 	base := "/archive/" + testPodcastID
@@ -194,7 +194,7 @@ func TestMediaProtectionKillHelper(t *testing.T) {
 	if os.Getenv("PODCAIRN_TEST_MEDIA_PROTECTION") != "1" {
 		return
 	}
-	r, e := acquireArchiveRoots(context.Background(), os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
+	r, e := acquireArchiveRoots(t.Context(), os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
 	catMust(t, e)
 	e = protectionRequest(t, r, os.Getenv("PODCAIRN_TEST_EPISODE"), os.Getenv("PODCAIRN_TEST_REPAIR") == "true", func(step string) error {
 		if step == os.Getenv("PODCAIRN_TEST_STEP") {
@@ -209,7 +209,7 @@ func TestMediaProtectionDurableRecovery(t *testing.T) {
 	for _, repair := range []bool{false, true} {
 		for _, step := range []string{"double-rollback", "poisoned-first", "after-media-protection-begin", "after-media-redirect-observed", "before-media-history-commit", "before-media-protection-clear-commit"} {
 			t.Run(fmt.Sprintf("repair=%t/%s", repair, step), func(t *testing.T) {
-				ctx := context.Background()
+				ctx := t.Context()
 				r, cfg, target, path, retained, cred := protectionRecoveryFixture(t, repair)
 				if step == "double-rollback" || step == "poisoned-first" {
 					first, fallback := false, false
@@ -307,7 +307,7 @@ func TestMediaProtectionDurableRecovery(t *testing.T) {
 func TestMediaProtectionGuardRetry(t *testing.T) {
 	for _, repair := range []bool{false, true} {
 		t.Run(fmt.Sprint("repair=", repair), func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, cfg, target, path, retained, cred := protectionRecoveryFixture(t, repair)
 			hit := false
 			e := protectionRequest(t, r, target, repair, func(step string) error {
@@ -352,7 +352,7 @@ func TestMediaProtectionGuardRetry(t *testing.T) {
 func TestMediaProtectionInterruptedBackupRestore(t *testing.T) {
 	for _, repair := range []bool{false, true} {
 		t.Run(fmt.Sprint("repair=", repair), func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, cfg, target, path, retained, cred := protectionRecoveryFixture(t, repair)
 			e := protectionRequest(t, r, target, repair, func(step string) error {
 				if step == "after-media-redirect-observed" {
@@ -406,7 +406,7 @@ func TestMediaProtectionInterruptedBackupRestore(t *testing.T) {
 
 func assertRestrictedProtection(t *testing.T, r *archiveRoots, cred rssTestCredential, want int) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	var legacy, restricted bool
 	var archived string
 	catMust(t, r.catalogue.read(ctx, func(c *sql.Conn) error {

@@ -36,7 +36,7 @@ func TestCheckedDNSRejectsMixedAndPrivate(t *testing.T) {
 				t.Error("forbidden DNS answer reached dial")
 				return nil, io.EOF
 			})
-			if _, err := dial(context.Background(), "tcp", "example.invalid:443"); !errors.Is(err, errOutboundPolicy) {
+			if _, err := dial(t.Context(), "tcp", "example.invalid:443"); !errors.Is(err, errOutboundPolicy) {
 				t.Fatalf("got %v", err)
 			}
 		})
@@ -56,7 +56,7 @@ func TestCheckedDNSDialsVettedLiteralOnce(t *testing.T) {
 		}
 		return nil, io.EOF
 	})
-	_, _ = dial(context.Background(), "tcp", "example.invalid:443")
+	_, _ = dial(t.Context(), "tcp", "example.invalid:443")
 	if calls != 1 {
 		t.Fatal("DNS resolved more than once")
 	}
@@ -78,7 +78,7 @@ func TestRedirectAndTransportPolicy(t *testing.T) {
 	if checkedRedirect(req, make([]*http.Request, 6)) == nil {
 		t.Fatal("redirect limit bypass")
 	}
-	c := newCheckedClient(context.Background())
+	c := newCheckedClient(t.Context())
 	tr := c.http.Transport.(*http.Transport)
 	if tr.Proxy != nil || !tr.DisableCompression || tr.TLSClientConfig.InsecureSkipVerify {
 		t.Fatal("unsafe default transport")
@@ -123,7 +123,7 @@ func TestGzipValidPrefixOverCap(t *testing.T) {
 // A rejected response cannot manufacture a successful scheduler heartbeat.
 // Exercise the real scoped validator and native catalogue path after rotation.
 func TestNativeUnsolicited304Heartbeat(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	id, e := createCatalogueSubscription(ctx, r, fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		return syntheticResponse(req, []byte(`<rss><channel><title>Synthetic</title><item><guid>synthetic-first</guid><title>Recording</title><enclosure url="https://example.invalid/audio" type="audio/mpeg"/></item></channel></rss>`), "application/rss+xml"), nil
@@ -261,7 +261,7 @@ func TestCheckedTransportTLSAndRedirect(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	client := newCheckedClient(context.Background())
+	client := newCheckedClient(t.Context())
 	tr := client.http.Transport.(*http.Transport)
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
@@ -317,7 +317,7 @@ func TestCoverBoundsAndNoMetadataPropagation(t *testing.T) {
 	}
 }
 func TestExplicitNewSubscriptionNeverAdopts(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	foreign := filepath.Join(media, "synthetic")
 	catMust(t, os.Mkdir(foreign, 0750))

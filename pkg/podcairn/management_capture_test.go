@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -22,7 +21,7 @@ func TestPagedMetadataCaptureScopes(t *testing.T) {
 		{"preview incomplete evidence", true, false, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, releaseMetadata := withMetadataScope(context.Background())
+			ctx, releaseMetadata := withMetadataScope(t.Context())
 			defer releaseMetadata()
 			r, _, _ := syntheticArchive(t)
 			c := r.catalogue
@@ -107,7 +106,7 @@ func TestPagedMetadataCaptureScopes(t *testing.T) {
 }
 
 func TestManagementCaptureWriteObservation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)

@@ -48,7 +48,7 @@ func TestSnapshotCivilSchedule(t *testing.T) {
 }
 
 func TestSnapshotSchedulePersistence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	s := newSnapshotScheduler(ctx, r, filepath.Join(t.TempDir(), "absent"), false)
@@ -119,12 +119,13 @@ func TestSnapshotSchedulePersistence(t *testing.T) {
 }
 
 func TestSnapshotSchedulerManualAndDisabledRetention(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	s := newSnapshotScheduler(ctx, r, root, false)
+	defer func() { cancel(); s.wg.Wait() }()
 	now := time.Now()
 	p := defaultSnapshotPolicy()
 	p.Keep = 1
@@ -189,12 +190,12 @@ func TestSnapshotSchedulerManualAndDisabledRetention(t *testing.T) {
 }
 
 func TestSnapshotManagementForms(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	app := browserDocumentApp(t)
 	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	app.backup = newSnapshotScheduler(ctx, app.Roots, root, false)
-	defer app.backup.wg.Wait()
+	defer func() { cancel(); app.backup.wg.Wait() }()
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	s := sessionFor(t, g)
@@ -249,18 +250,18 @@ func TestSnapshotManagementForms(t *testing.T) {
 
 func currentSnapshotPolicyToken(t *testing.T, c *catalogue) string {
 	t.Helper()
-	state, e := loadSnapshotSchedule(context.Background(), c)
+	state, e := loadSnapshotSchedule(t.Context(), c)
 	catMust(t, e)
 	return state.snapshotPolicy.token()
 }
 
 func TestSnapshotStalePolicyPreservesCopies(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	app := browserDocumentApp(t)
 	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	app.backup = newSnapshotScheduler(ctx, app.Roots, root, false)
-	defer app.backup.wg.Wait()
+	defer func() { cancel(); app.backup.wg.Wait() }()
 	g := testGate(t, app)
 	h := g.middleware(app.routes())
 	session := sessionFor(t, g)

@@ -59,7 +59,7 @@ func open(t *testing.T, path, mode string) *sql.DB {
 
 func conn(t *testing.T, db *sql.DB) *sql.Conn {
 	t.Helper()
-	c, err := db.Conn(context.Background())
+	c, err := db.Conn(t.Context())
 	must(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 	return c
@@ -69,7 +69,7 @@ func checkSettings(t *testing.T, c *sql.Conn) {
 	t.Helper()
 	for k, want := range map[string]string{"foreign_keys": "1", "journal_mode": "delete", "synchronous": "3", "busy_timeout": "5000"} {
 		var got string
-		must(t, c.QueryRowContext(context.Background(), "PRAGMA "+k).Scan(&got))
+		must(t, c.QueryRowContext(t.Context(), "PRAGMA "+k).Scan(&got))
 		if got != want {
 			t.Fatalf("PRAGMA %s=%q, want %q", k, got, want)
 		}
@@ -78,14 +78,14 @@ func checkSettings(t *testing.T, c *sql.Conn) {
 
 func exec(t *testing.T, c *sql.Conn, query string, args ...any) {
 	t.Helper()
-	_, err := c.ExecContext(context.Background(), query, args...)
+	_, err := c.ExecContext(t.Context(), query, args...)
 	must(t, err)
 }
 
 func count(t *testing.T, c *sql.Conn, table string, want int) {
 	t.Helper()
 	var got int
-	must(t, c.QueryRowContext(context.Background(), "SELECT count(*) FROM "+table).Scan(&got))
+	must(t, c.QueryRowContext(t.Context(), "SELECT count(*) FROM "+table).Scan(&got))
 	if got != want {
 		t.Fatalf("%s count=%d want %d", table, got, want)
 	}
@@ -97,7 +97,7 @@ func discard(t *testing.T, c *sql.Conn) {
 	if !errors.Is(err, driver.ErrBadConn) {
 		t.Fatalf("discard result=%v", err)
 	}
-	if err = c.PingContext(context.Background()); !errors.Is(err, sql.ErrConnDone) {
+	if err = c.PingContext(t.Context()); !errors.Is(err, sql.ErrConnDone) {
 		t.Fatalf("discarded physical connection still available: %v", err)
 	}
 }
@@ -121,9 +121,9 @@ func TestReconnectConstraintsBackup(t *testing.T) {
 	c := conn(t, db)
 	checkSettings(t, c)
 	var version, source string
-	must(t, c.QueryRowContext(context.Background(), "SELECT sqlite_version(), sqlite_source_id()").Scan(&version, &source))
+	must(t, c.QueryRowContext(t.Context(), "SELECT sqlite_version(), sqlite_source_id()").Scan(&version, &source))
 	t.Logf("SQLite version=%s source=%s", version, source)
-	rows, err := c.QueryContext(context.Background(), "PRAGMA compile_options")
+	rows, err := c.QueryContext(t.Context(), "PRAGMA compile_options")
 	must(t, err)
 	for rows.Next() {
 		var option string
@@ -132,7 +132,7 @@ func TestReconnectConstraintsBackup(t *testing.T) {
 	}
 	must(t, rows.Err())
 	must(t, rows.Close())
-	_, err = c.ExecContext(context.Background(), "INSERT INTO parent VALUES(2,'initial')")
+	_, err = c.ExecContext(t.Context(), "INSERT INTO parent VALUES(2,'initial')")
 	code(t, err, constraint)
 	before := db.Stats().MaxIdleClosed
 	must(t, c.Close())
@@ -151,11 +151,11 @@ func TestReconnectConstraintsBackup(t *testing.T) {
 	count(t, r, "parent", 1)
 	count(t, r, "child", 0)
 	var check string
-	must(t, r.QueryRowContext(context.Background(), "PRAGMA integrity_check").Scan(&check))
+	must(t, r.QueryRowContext(t.Context(), "PRAGMA integrity_check").Scan(&check))
 	if check != "ok" {
 		t.Fatal(check)
 	}
-	fk, err := r.QueryContext(context.Background(), "PRAGMA foreign_key_check")
+	fk, err := r.QueryContext(t.Context(), "PRAGMA foreign_key_check")
 	must(t, err)
 	if fk.Next() {
 		t.Fatal("foreign key violation in backup")
@@ -167,7 +167,7 @@ func TestReconnectConstraintsBackup(t *testing.T) {
 func TestFailedCommitDiscard(t *testing.T) {
 	_, db := seed(t)
 	c := conn(t, db)
-	ctx := context.Background()
+	ctx := t.Context()
 	tx, err := c.BeginTx(ctx, nil)
 	must(t, err)
 	_, err = tx.ExecContext(ctx, "INSERT INTO child VALUES(1,999)")
@@ -186,7 +186,7 @@ func TestBusyCommitDiscard(t *testing.T) {
 	readerDB := open(t, p, "rw")
 	reader := conn(t, readerDB)
 	checkSettings(t, reader)
-	ctx := context.Background()
+	ctx := t.Context()
 	rtx, err := reader.BeginTx(ctx, nil)
 	must(t, err)
 	defer rtx.Rollback()
@@ -209,7 +209,7 @@ func TestBusyCommitDiscard(t *testing.T) {
 func TestFullAndCancellation(t *testing.T) {
 	_, db := seed(t)
 	c := conn(t, db)
-	ctx := context.Background()
+	ctx := t.Context()
 	var pages int
 	must(t, c.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages))
 	exec(t, c, fmt.Sprintf("PRAGMA max_page_count=%d", pages))
@@ -236,7 +236,7 @@ func TestFullAndCancellation(t *testing.T) {
 func TestJournalDeletionIOError(t *testing.T) {
 	p, db := seed(t)
 	c := conn(t, db)
-	ctx := context.Background()
+	ctx := t.Context()
 	tx, err := c.BeginTx(ctx, nil)
 	must(t, err)
 	_, err = tx.ExecContext(ctx, "INSERT INTO parent VALUES(2,'uncertain')")

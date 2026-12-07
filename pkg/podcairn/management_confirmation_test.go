@@ -26,7 +26,7 @@ func managementHidden(t *testing.T, body, name string) string {
 }
 
 func TestRSSManagementConfirmationScope(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	nativeIngestFixture(t, r, media, 1)
 	var count atomic.Int32
@@ -178,7 +178,7 @@ func TestRSSManagementConfirmationScope(t *testing.T) {
 }
 
 func TestRequalificationManagementSelection(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	nativeIngestFixture(t, r, media, 2)
 	catMust(t, os.Remove(filepath.Join(media, "Example", "retained.mp3")))

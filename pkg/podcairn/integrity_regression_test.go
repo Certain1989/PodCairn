@@ -29,7 +29,7 @@ func localFixtureCommand(t *testing.T, cfg Config, req localRequest) ([]byte, er
 }
 
 func TestOfflineVerifyNeverRecoversPublication(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, damaged := range []bool{false, true} {
 		t.Run(fmt.Sprintf("damaged=%t", damaged), func(t *testing.T) {
 			r, cfg, backup, path, original := missingRepairFixture(t)
@@ -158,7 +158,7 @@ func (r *cancelAfterRead) Read(p []byte) (int, error) {
 }
 
 func TestFailedRepairPreviewsReleaseReservations(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, cfg, episode, path, raw, final, item := upstreamRepairFixture(t)
 	// Add two independently acquired episodes in the same current accepted feed.
 	more := []RSSItem{item}
@@ -265,7 +265,7 @@ func TestFailedRepairPreviewsReleaseReservations(t *testing.T) {
 	pressureCtx = context.WithValue(pressureCtx, catalogueQueuedContext{}, true)
 	go func() { _, e := preview(pressureCtx, ids[2], blockedClient); results <- e }()
 	go func() {
-		done, e := reserveCatalogueJob(context.Background(), r)
+		done, e := reserveCatalogueJob(t.Context(), r)
 		if done != nil {
 			done()
 		}
@@ -352,7 +352,7 @@ func TestFailedRepairPreviewsReleaseReservations(t *testing.T) {
 }
 
 func TestRepairCancellationRestartEvidence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, scenario := range []string{"after-cancel-approval", "after-cancel-stage-unlink", "after-cancel-sync", "changed-bytes", "foreign-inode", "alias"} {
 		t.Run(scenario, func(t *testing.T) {
 			r, cfg, backup, path, data := missingRepairFixture(t)
@@ -417,7 +417,7 @@ func TestRepairCancellationRestartEvidence(t *testing.T) {
 }
 
 func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -544,7 +544,7 @@ func TestCatalogueEpisodeContinuationAndEligibility(t *testing.T) {
 }
 
 func TestPartialRepairCancelRestartAndCopiedHold(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, cfg, episode, path, raw, _, item := upstreamRepairFixture(t)
 	injected := errors.New("synthetic stop")
 	_, e := previewRepair(ctx, r, testPodcastID, episode, "", "missing-exact", "upstream", localRepairAuthority(), repairFixtureClient(t, item.Enclosure.URL, raw), qualifiedRepairExchange, func(s string) error {

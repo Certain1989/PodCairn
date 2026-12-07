@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +10,7 @@ import (
 )
 
 func TestExplicitDeploymentOverridesAreTransientAndFailClosed(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := environmentBasicConfig(t)
 	r, _, e := openStartupArchive(ctx, cfg, false, true)
 	catMust(t, e)
@@ -87,7 +86,7 @@ func TestLoadConfigRecordsExplicitDeploymentPresence(t *testing.T) {
 }
 
 func TestExplicitStoppedConfiguration(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := environmentBasicConfig(t)
 	r, _, e := openStartupArchive(ctx, cfg, false, true)
 	catMust(t, e)
@@ -123,7 +122,7 @@ func TestExplicitStoppedConfiguration(t *testing.T) {
 // Backups preserve the explicitly saved deployment configuration, even
 // when the actual invocation uses a different management/credential mode.
 func TestDeploymentOverlayBackupRestore(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, fileMode := range []bool{false, true} {
 		name := "password"
 		if fileMode {
@@ -200,7 +199,7 @@ func TestDeploymentOverlayBackupRestore(t *testing.T) {
 }
 
 func TestDeploymentOverlayRestoresSavedCredentialReference(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := environmentBasicConfig(t)
 	r, _, e := openStartupArchive(ctx, cfg, false, true)
 	catMust(t, e)
@@ -251,7 +250,7 @@ func TestDeploymentOverlayRestoresSavedCredentialReference(t *testing.T) {
 }
 
 func TestSupportedDeploymentConfigurationIdentity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := environmentBasicConfig(t)
 	r, _, e := openStartupArchive(ctx, cfg, false, true)
 	catMust(t, e)

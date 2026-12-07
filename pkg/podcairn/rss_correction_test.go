@@ -22,7 +22,7 @@ import (
 func TestRSSRetainsEffectiveMediaProtection(t *testing.T) {
 	for _, scenario := range []string{"success", "upstream-status", "redirect-dial-failure"} {
 		t.Run(scenario, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, config, media := syntheticArchive(t)
 			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 			catMust(t, writeArchiveConfig(r, cfg, true))
@@ -188,7 +188,7 @@ func TestRSSRetainsEffectiveMediaProtection(t *testing.T) {
 // Exercise a real kernel descriptor-exhaustion boundary without modifying
 // the archive. Restore the process limit before reporting or retrying.
 func TestRSSFeedDescriptorExhaustion(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 1)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
@@ -263,7 +263,7 @@ func TestRSSFeedDescriptorExhaustion(t *testing.T) {
 }
 
 func TestMediaProtectionOverflow(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	raw := nativeIngestFixture(t, r, media, 1)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)

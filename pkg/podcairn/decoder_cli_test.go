@@ -81,7 +81,7 @@ func checkDecoderNative(t *testing.T, name, mime string, positive, negative []by
 		protected bool
 	}{{"positive", positive, false}, {"negative", negative, true}} {
 		t.Run(fixture.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			catMust(t, r.createMediaDirectory("Example"))
@@ -253,7 +253,7 @@ func TestConfinedDecoderRawALAC(t *testing.T) {
 				t.Fatal("missing fixture")
 			}
 			defer f.close()
-			got, e := validateDecoderFile(context.Background(), f)
+			got, e := validateDecoderFile(t.Context(), f)
 			catMust(t, e)
 			if got != tc.want {
 				t.Fatalf("decode outcome %s, expected %s", got, tc.want)
@@ -296,7 +296,7 @@ func TestDecoderAdmissionAndMissingExecutable(t *testing.T) {
 		t.Fatal("missing fixture")
 	}
 	defer input.close()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if result, e := validateDecoderFile(ctx, input); result != decoderInterrupted || !errors.Is(e, context.Canceled) {
 		t.Fatalf("cancelled decoder admission: %v %v", result, e)
@@ -304,11 +304,11 @@ func TestDecoderAdmissionAndMissingExecutable(t *testing.T) {
 	original := decoderExecutable
 	decoderExecutable = filepath.Join(p, "missing")
 	defer func() { decoderExecutable = original }()
-	if result, e := validateDecoderFile(context.Background(), input); result != decoderUnavailable || e != nil {
+	if result, e := validateDecoderFile(t.Context(), input); result != decoderUnavailable || e != nil {
 		t.Fatalf("missing decoder: %v %v", result, e)
 	}
 	decoderExecutable = original
-	if result, e := validateDecoderFile(context.Background(), input); result != decoderQualified || e != nil {
+	if result, e := validateDecoderFile(t.Context(), input); result != decoderQualified || e != nil {
 		t.Fatalf("decoder did not recover: %v %v", result, e)
 	}
 }
@@ -366,7 +366,7 @@ func TestConfinedDecoderMultipleAudioTracks(t *testing.T) {
 		defer f.Close()
 		st, e := f.Stat()
 		catMust(t, e)
-		_, e = inspectMP4(context.Background(), f, st.Size(), &PodcastMeta{retentionOnly: true})
+		_, e = inspectMP4(t.Context(), f, st.Size(), &PodcastMeta{retentionOnly: true})
 		return e
 	}
 	catMust(t, inspect(reordered))
@@ -379,7 +379,7 @@ func TestConfinedDecoderMultipleAudioTracks(t *testing.T) {
 		t.Fatal("reordered fixture missing")
 	}
 	defer input.close()
-	if got, e := validateDecoderFile(context.Background(), input); got != decoderQualified || e != nil {
+	if got, e := validateDecoderFile(t.Context(), input); got != decoderQualified || e != nil {
 		t.Fatal("reordered decode", got, e)
 	}
 	// Ordinary dual-track support must not admit duplicate track identity

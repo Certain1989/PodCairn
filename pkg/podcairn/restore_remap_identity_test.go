@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -30,7 +29,7 @@ func TestRestoreRemapIdentityHelper(t *testing.T) {
 	}
 	base := os.Getenv("PODCAIRN_TEST_REMAP_BASE")
 	profile := os.Getenv("PODCAIRN_TEST_REMAP_PROFILE")
-	ctx := context.Background()
+	ctx := t.Context()
 	unix.Umask(077)
 	cfg := remapConfig(filepath.Join(base, "config"), filepath.Join(base, "media"), profile)
 	prepare := func() {

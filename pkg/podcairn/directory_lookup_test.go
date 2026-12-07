@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"crypto/sha1"
 	"fmt"
 	"io"
@@ -43,7 +42,7 @@ func TestDirectoryProviderIsolation(t *testing.T) {
 			return nil, errDirectory
 		}
 	})
-	report, e := d.search(context.Background(), "Field Notes", "DE", "all")
+	report, e := d.search(t.Context(), "Field Notes", "DE", "all")
 	catMust(t, e)
 	if len(report.Results) != 8 || len(report.Unavailable) != 0 {
 		t.Fatalf("unexpected result counts %d/%d", len(report.Results), len(report.Unavailable))
@@ -51,13 +50,13 @@ func TestDirectoryProviderIsolation(t *testing.T) {
 	if report.Results[0].locator == report.Results[1].locator || report.Results[2].locator != "" || report.Results[2].Title != "Podcast" || report.Results[3].locator != "" || report.Results[4].locator != "" || report.Results[5].Author != "" || report.Results[6].locator != "" || report.Results[7].locator != "" || report.Results[7].Title != "Podcast" {
 		t.Fatal("unsafe or merged results")
 	}
-	report, e = d.search(context.Background(), "Field Notes", "DE", "all")
+	report, e = d.search(t.Context(), "Field Notes", "DE", "all")
 	catMust(t, e)
 	if len(report.Unavailable) != 2 || len(report.Results) != 0 {
 		t.Fatal("provider rate bound lost")
 	}
 	for _, q := range []string{"https://publisher.example/rss?token=private", "hello?token=private", "synthetic-key", "synthetic%2dsecret", "", strings.Repeat("x", 201)} {
-		if _, e = d.search(context.Background(), q, "DE", "all"); e == nil {
+		if _, e = d.search(t.Context(), q, "DE", "all"); e == nil {
 			t.Fatal("unsafe search admitted")
 		}
 	}
@@ -79,7 +78,7 @@ func TestDirectoryProviderFailureAndRedirect(t *testing.T) {
 		res.Header.Set("Location", "https://other.example/collect")
 		return res, nil
 	})
-	report, e := d.search(context.Background(), "Public show", "US", "all")
+	report, e := d.search(t.Context(), "Public show", "US", "all")
 	catMust(t, e)
 	if len(report.Unavailable) != 1 || report.Unavailable[0] != "Podcast Index" {
 		t.Fatal("partial failure not isolated")
@@ -89,13 +88,13 @@ func TestDirectoryProviderFailureAndRedirect(t *testing.T) {
 		res.ContentLength = -1
 		return res, nil
 	})
-	if _, e = d.request(context.Background(), p, "Public show", "US", time.Now()); e == nil {
+	if _, e = d.request(t.Context(), p, "Public show", "US", time.Now()); e == nil {
 		t.Fatal("oversized response accepted")
 	}
 	d.client.Transport = directoryTestTransport(func(r *http.Request) (*http.Response, error) {
 		return directoryTestResponse(r, 200, `{"status":true,"feeds":[{"title":"x","url":"https://publisher.example/rss"}]} trailing`), nil
 	})
-	if _, e = d.request(context.Background(), p, "Public show", "US", time.Now()); e == nil {
+	if _, e = d.request(t.Context(), p, "Public show", "US", time.Now()); e == nil {
 		t.Fatal("malformed response accepted")
 	}
 	d.client.Transport = directoryTestTransport(func(r *http.Request) (*http.Response, error) {
@@ -103,7 +102,7 @@ func TestDirectoryProviderFailureAndRedirect(t *testing.T) {
 		res.Header.Set("Retry-After", "120")
 		return res, nil
 	})
-	if _, e = d.request(context.Background(), p, "Public show", "US", time.Now()); e == nil {
+	if _, e = d.request(t.Context(), p, "Public show", "US", time.Now()); e == nil {
 		t.Fatal("rate limit accepted")
 	}
 	if time.Until(d.next[p.name]) < 110*time.Second {

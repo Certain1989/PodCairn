@@ -12,7 +12,7 @@ import (
 // A clean inventory must not prepare unused writes: the catalogue observes
 // statement preparation for capture invalidation and scoped validation.
 func TestRootInventoryCaptureObservation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -49,7 +49,7 @@ func TestRootInventoryCaptureObservation(t *testing.T) {
 // Multiple executions of the same prepared statement must preserve checked
 // transaction rollback, scope observation and trigger effects.
 func TestTransactionStatementCaptureAndRollback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)

@@ -16,7 +16,7 @@ import (
 // Take the real catalogue mutex at a synthetic lifecycle boundary. The
 // production TryLock path, not a fabricated SQL/commit error, supplies busy.
 func TestRepairRawRemovalContention(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, cfg, episode, path, raw, final, item := upstreamRepairFixture(t)
 	check := func() {
 		t.Helper()
@@ -133,7 +133,7 @@ func (b *repairCloseHook) Close() error {
 }
 
 func TestRepairRawRemovalUncertainEvidence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, scenario := range []string{"changed-raw", "foreign-raw", "raw-alias", "changed-stage", "foreign-after-unlink", "copied", "poisoned"} {
 		t.Run(scenario, func(t *testing.T) {
 			r, cfg, episode, path, raw, final, item := upstreamRepairFixture(t)

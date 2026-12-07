@@ -72,7 +72,7 @@ func nativeTestArchived(ctx context.Context, r *archiveRoots) (int, error) {
 }
 func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
 	r, _, media := syntheticArchive(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var count atomic.Int32
 	count.Store(3)
@@ -148,7 +148,7 @@ func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
 	catMust(t, e)
 	wait(4)
 	stop()
-	storage, e := readStorageOverview(context.Background(), r, "total", "", 0)
+	storage, e := readStorageOverview(t.Context(), r, "total", "", 0)
 	catMust(t, e)
 	if storage.Total.Artwork != int64(len(cover)) || storage.Total.Archived != 4 {
 		t.Fatalf("storage sidecar accounting: %+v", storage.Total)
@@ -159,8 +159,8 @@ func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
 		t.Fatalf("staging not empty: %d", len(entries))
 	}
 	// Verify the recorded file size and digest against actual archived bytes.
-	catMust(t, r.catalogue.read(context.Background(), func(c *sql.Conn) error {
-		rows, e := c.QueryContext(context.Background(), `SELECT exact_name,final_size,final_sha256 FROM path_claims p JOIN episodes e ON p.episode_id=e.episode_id`)
+	catMust(t, r.catalogue.read(t.Context(), func(c *sql.Conn) error {
+		rows, e := c.QueryContext(t.Context(), `SELECT exact_name,final_size,final_sha256 FROM path_claims p JOIN episodes e ON p.episode_id=e.episode_id`)
 		if e != nil {
 			return e
 		}
@@ -184,7 +184,7 @@ func TestNativeAddRefreshAcquiresBacklogAndCover(t *testing.T) {
 }
 func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	var count atomic.Int32
 	count.Store(3)
 	var reject atomic.Bool
@@ -242,7 +242,7 @@ func TestNativeBacklogContinuesPastTransientFailure(t *testing.T) {
 func TestNativeAcquisitionRejectsIncompleteHTTP(t *testing.T) {
 	for _, size := range []int64{2, -1, maxEpisodeBytes + 1} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))

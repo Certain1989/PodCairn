@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"image"
 	"image/color"
@@ -24,7 +23,7 @@ func TestOpaquePublisherMetadataNative(t *testing.T) {
 		{"opaque.wma", "audio/x-ms-wma", "unqualified-media-metadata"},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			dir := t.TempDir()
 			input := filepath.Join(dir, tc.file)
 			notes := strings.Repeat("Ordinary synthetic long publisher notes. ", 2000)

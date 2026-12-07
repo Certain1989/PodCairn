@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/binary"
 	"os"
@@ -107,7 +106,7 @@ func TestPrivatePermissionAdmission(t *testing.T) {
 }
 
 func TestPrivatePermissionArchiveAdmission(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := emptyStartupConfig(t)
 	r, _, e := openStartupArchive(ctx, cfg, false, true)
 	catMust(t, e)
@@ -139,7 +138,7 @@ func TestPrivatePermissionArchiveAdmission(t *testing.T) {
 // Actual retained companion bytes stay private through backup and repair. An
 // externally introduced ACL is not silently discarded by the backup format.
 func TestPrivateCompanionPermissionLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, backup, asset, original := companionRepairFixtureBody(t, []byte("Small synthetic transcript."))
 	name := companionRepairPath(cfg, asset)
 	f, e := os.Open(name)
@@ -207,7 +206,7 @@ func TestPrivateCompanionPermissionLifecycle(t *testing.T) {
 }
 
 func TestMediaDirectoryAdmission(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := emptyStartupConfig(t)
 	for _, mode := range []os.FileMode{0550, 0755, 0770, 0750 | os.ModeSetgid} {
 		catMust(t, os.Chmod(cfg.MediaDir, mode))
@@ -254,7 +253,7 @@ func TestMediaDirectoryAdmission(t *testing.T) {
 }
 
 func TestMediaPermissionLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	nativeIngestFixture(t, r, media, 1)
 	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
@@ -332,7 +331,7 @@ func TestMediaPermissionLifecycle(t *testing.T) {
 }
 
 func TestBoundMediaProfiles(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, profile := range []string{"private", "shared"} {
 		t.Run(profile, func(t *testing.T) {
 			cfg := emptyStartupConfig(t)

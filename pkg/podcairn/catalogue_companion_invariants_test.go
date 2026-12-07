@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -9,7 +8,7 @@ import (
 )
 
 func TestCatalogueAcquisitionRuleIntegrity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -51,7 +50,7 @@ func TestCatalogueAcquisitionRuleIntegrity(t *testing.T) {
 }
 
 func TestCatalogueCompanionObservationIntegrity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -143,7 +142,7 @@ func TestCatalogueCompanionObservationIntegrity(t *testing.T) {
 }
 
 func TestCatalogueRejectsEmptyRetainedInlineBody(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)

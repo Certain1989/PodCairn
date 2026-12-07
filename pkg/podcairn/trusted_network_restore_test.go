@@ -31,7 +31,7 @@ import (
 // consumer credentials require separate review. Only synthetic DNS and peer
 // mapping are substituted; the TLS verifier and HTTP exchanges are real.
 func TestTrustedNetworkPopulatedRestore(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
 	catMust(t, writeArchiveConfig(r, cfg, true))

@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"slices"
@@ -14,7 +13,7 @@ import (
 // row used to detect partial coverage. Include audio and both observation
 // kinds, show-level material, unrelated history and an unretained asset.
 func TestVerificationQueueObservationJoins(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _ := rssScaleArchive(t, 3, 1)
 	c := r.catalogue
 	episode := fmt.Sprintf("%032x", 1)

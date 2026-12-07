@@ -48,7 +48,7 @@ func TestCredentialCrossFieldAndSlugRedaction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, id := nativeManagementAppWithPrivacy(t, tc.feed, tc.strict)
-			meta, e := loadCatalogueMeta(context.Background(), app.Roots.catalogue, id)
+			meta, e := loadCatalogueMeta(t.Context(), app.Roots.catalogue, id)
 			catMust(t, e)
 			if meta.descriptiveMetadata == tc.strict {
 				t.Fatal("privacy mode not persisted")
@@ -108,7 +108,7 @@ func TestSessionContextsAndExpiry(t *testing.T) {
 }
 
 func TestHeadlessManagementUsesSameState(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
 	catMust(t, writeArchiveConfig(r, cfg, true))
@@ -294,7 +294,7 @@ func TestActualBodyIdleAndTotalDeadlines(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
-	c := fixtureCheckedClient(context.Background(), srv)
+	c := fixtureCheckedClient(t.Context(), srv)
 	for _, idle := range []bool{false, true} {
 		req, _ := http.NewRequest("GET", "https://example.com/stall", nil)
 		total := 100 * time.Millisecond

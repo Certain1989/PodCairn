@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,7 +10,7 @@ import (
 )
 
 func TestBrowserRepairReplacement(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, episode, path, raw, original, item := upstreamRepairFixture(t)
 	changed := append([]byte(nil), raw...)
 	changed[len(changed)-1] ^= 1

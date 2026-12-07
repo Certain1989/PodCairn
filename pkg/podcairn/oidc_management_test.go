@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -494,7 +493,7 @@ func TestOIDCDeploymentConfigAndBackup(t *testing.T) {
 	cfg.ConfigDir = privateTestDir(t, filepath.Join(t.TempDir(), "config"))
 	cfg.MediaDir = privateTestDir(t, filepath.Join(t.TempDir(), "media"))
 	cfg.MediaPermissionProfile = "private"
-	ctx := context.Background()
+	ctx := t.Context()
 	f.offline.Store(true)
 	r, _, e := openStartupArchive(ctx, cfg, false, true)
 	catMust(t, e)
@@ -565,7 +564,7 @@ func TestOIDCDeploymentConfigAndBackup(t *testing.T) {
 }
 
 func TestOIDCRSSIndependenceAndAutoLogin(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	roots, _, media := syntheticArchive(t)
 	nativeIngestFixture(t, roots, media, 1)
 	j, e := nextCatalogueJob(ctx, roots.catalogue, testPodcastID)

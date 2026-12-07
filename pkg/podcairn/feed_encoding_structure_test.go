@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -193,7 +192,7 @@ func TestFeedNamespaceAttributeAuthority(t *testing.T) {
 }
 
 func TestFeedEncodingCatalogueLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	const body = `<rss><channel><title>Café</title><item><guid>opaque-é</guid><title>Recording</title><pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate><enclosure url="https://media.example/one.mp3"/></item></channel></rss>`
 	data := encodedFeedUTF16(`<?xml version="1.0" encoding="UTF-16"?>`+body, true, true)

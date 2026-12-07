@@ -1,14 +1,13 @@
 package podcairn
 
 import (
-	"context"
 	"math"
 	"testing"
 )
 
 func TestArchiveCapacityAccounting(t *testing.T) {
 	const tib int64 = 1 << 40
-	ctx := context.Background()
+	ctx := t.Context()
 	makeInv := func(v inventoryEntry) treeInventory {
 		db, e := newInventoryIndex(ctx)
 		catMust(t, e)

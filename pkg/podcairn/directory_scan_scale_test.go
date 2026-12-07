@@ -17,7 +17,7 @@ func TestCollisionScansBeyondHistoricalDirectoryLimit(t *testing.T) {
 	if os.Getenv("PODCAIRN_DIRECTORY_STRESS") != "1" {
 		t.Skip("opt-in large physical directory stress")
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := t.TempDir()
 	for i := range maxDirectoryEntries + 1 {
 		catMust(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("entry-%06d", i)), nil, 0600))

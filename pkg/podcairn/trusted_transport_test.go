@@ -111,7 +111,7 @@ func TestTrustedNetworkCheckedDial(t *testing.T) {
 				}
 				return q, nil
 			})
-			c, e := d(context.Background(), "tcp", tc.target)
+			c, e := d(t.Context(), "tcp", tc.target)
 			if c != nil {
 				c.Close()
 			}
@@ -146,7 +146,7 @@ func trustedNetworkTLS(t *testing.T) (tls.Certificate, *x509.CertPool) {
 }
 
 func TestTrustedNetworkHTTPSRevocation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	policy, e := loadTrustedNetworkPolicy(ctx, r.catalogue)
 	catMust(t, e)
@@ -286,7 +286,7 @@ func TestTrustedNetworkHTTPSRevocation(t *testing.T) {
 }
 
 func TestTrustedNetworkRevokedDuringResolution(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	r, _, _ := syntheticArchive(t)
 	p, e := loadTrustedNetworkPolicy(ctx, r.catalogue)
@@ -325,7 +325,7 @@ func TestTrustedNetworkRevokedDuringResolution(t *testing.T) {
 }
 
 func TestTrustedNetworkArchiveLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	audio := readSemanticFixture(t, "media/plain.mp3")
 	captions := readSemanticFixture(t, "rss-semantics/transcript.vtt")

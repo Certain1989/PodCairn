@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,7 +20,7 @@ func TestCatalogueSnapshotMountHelper(t *testing.T) {
 		t.Fatal("wrong backup service identity")
 	}
 	unix.Umask(077)
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := remapConfig(filepath.Join(base, "config"), filepath.Join(base, "media"), "private")
 	r, e := initializeEmptyArchive(ctx, cfg.ConfigDir, cfg.MediaDir, true, currentArchivePermissions("private"))
 	catMust(t, e)

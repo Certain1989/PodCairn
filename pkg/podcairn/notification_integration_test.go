@@ -7,12 +7,13 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 func TestNotificationSourceEvidence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -53,7 +54,7 @@ func TestNotificationSourceEvidence(t *testing.T) {
 }
 
 func TestNotificationManagementAndExplicitTest(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app, _ := nativeManagementApp(t, nativeManagementFeed)
 	c := app.Roots.catalogue
 	app.notifications = newNotificationWorker(ctx, app)
@@ -139,8 +140,8 @@ func TestNotificationManagementAndExplicitTest(t *testing.T) {
 func notificationEvidenceForTest(t *testing.T, c *catalogue, id, rule string, now time.Time) notificationObservation {
 	t.Helper()
 	var got notificationObservation
-	catMust(t, c.read(context.Background(), func(q *sql.Conn) error {
-		return readPodcastNotificationEvidence(context.Background(), q, id, now, func(_, r string, o notificationObservation) error {
+	catMust(t, c.read(t.Context(), func(q *sql.Conn) error {
+		return readPodcastNotificationEvidence(t.Context(), q, id, now, func(_, r string, o notificationObservation) error {
 			if r == rule {
 				got = o
 			}
@@ -151,7 +152,7 @@ func notificationEvidenceForTest(t *testing.T, c *catalogue, id, rule string, no
 }
 
 func TestNotificationProducerRecovery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app, id := nativeManagementApp(t, nativeManagementFeed)
 	c := app.Roots.catalogue
 	now := time.Now()
@@ -226,7 +227,7 @@ func TestNotificationProducerRecovery(t *testing.T) {
 }
 
 func TestNotificationCompanionProducer(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	decl := `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`
 	r, media := companionPendingFixture(t, decl)
 	c := r.catalogue
@@ -279,7 +280,7 @@ func TestNotificationCompanionProducer(t *testing.T) {
 }
 
 func TestNotificationWorkerSourceAdmissionAndIsolation(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	app, id := nativeManagementApp(t, nativeManagementFeed)
 	c := app.Roots.catalogue
@@ -323,7 +324,9 @@ func TestNotificationWorkerSourceAdmissionAndIsolation(t *testing.T) {
 	now := time.Now()
 	w.nextGlobal = now.Add(time.Hour)
 	finished := make(chan error, 1)
-	go func() { finished <- w.step(now) }()
+	var wg sync.WaitGroup
+	defer func() { cancel(); wg.Wait() }()
+	wg.Go(func() { finished <- w.step(now) })
 	select {
 	case <-entered:
 	case e := <-finished:
@@ -334,7 +337,7 @@ func TestNotificationWorkerSourceAdmissionAndIsolation(t *testing.T) {
 	// The worker is blocked at a simulated receiver boundary. Real archive
 	// work and management writes must proceed while it is outstanding.
 	work := make(chan error, 1)
-	go func() { work <- refreshCatalogue(ctx, app.Roots, app.Client, id, nil) }()
+	wg.Go(func() { work <- refreshCatalogue(ctx, app.Roots, app.Client, id, nil) })
 	select {
 	case e := <-work:
 		catMust(t, e)

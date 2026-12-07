@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -27,7 +26,7 @@ func snapshotRecoveryCopy(t *testing.T, r *archiveRoots) string {
 	root := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	s, e := openSnapshotStore(r, root, false)
 	catMust(t, e)
-	m, e := s.publish(context.Background(), time.Now(), nil)
+	m, e := s.publish(t.Context(), time.Now(), nil)
 	s.close()
 	catMust(t, e)
 	assertVisibleOwnedTree(t, root)
@@ -41,7 +40,7 @@ func snapshotRemoveSyntheticDB(t *testing.T, r *archiveRoots, cfg Config) {
 	catMust(t, os.Rename(filepath.Join(cfg.ConfigDir, catalogueName), filepath.Join(t.TempDir(), "original.sqlite")))
 }
 func TestCatalogueSnapshotOfflineRecovery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, profile := range []string{"private", "shared"} {
 		t.Run(profile, func(t *testing.T) {
 			r, cfg, f, id := snapshotRecoveryFixture(t, profile)
@@ -127,7 +126,7 @@ func TestCatalogueSnapshotOfflineRecovery(t *testing.T) {
 }
 
 func TestCatalogueSnapshotOfflineRecoveryFaults(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, step := range []string{"snapshot-restore-marked", "snapshot-restore-copied", "snapshot-restore-sealed", "snapshot-restore-validated"} {
 		t.Run(step, func(t *testing.T) {
 			r, config, media := syntheticArchive(t)
@@ -162,7 +161,7 @@ func TestCatalogueSnapshotOfflineRecoveryFaults(t *testing.T) {
 }
 
 func TestCatalogueSnapshotOfflineRecoveryCompanionAndIntent(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)

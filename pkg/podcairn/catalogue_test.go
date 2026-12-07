@@ -38,14 +38,14 @@ func syntheticArchiveWithProfile(t *testing.T, profile string) (*archiveRoots, s
 	catMust(t, os.Mkdir(config, 0700))
 	catMust(t, os.Mkdir(media, os.FileMode(p.dirMode())))
 	catMust(t, os.Chmod(media, os.FileMode(p.dirMode())))
-	r, err := initializeEmptyArchive(context.Background(), config, media, false, p)
+	r, err := initializeEmptyArchive(t.Context(), config, media, false, p)
 	catMust(t, err)
 	t.Cleanup(func() { _ = r.Close() })
 	return r, config, media
 }
 func seedCatalogue(t *testing.T, c *catalogue) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO podcasts(podcast_id,folder_name,folder_claim_key,source_url,next_ordinal) VALUES(?,'Example','example','https://example.invalid/feed',2)`, testPodcastID); err != nil {
 			return err
@@ -60,8 +60,8 @@ func seedCatalogue(t *testing.T, c *catalogue) {
 func catalogueCount(t *testing.T, c *catalogue, table string, want int) {
 	t.Helper()
 	var got int
-	catMust(t, c.read(context.Background(), func(conn *sql.Conn) error {
-		return conn.QueryRowContext(context.Background(), "SELECT count(*) FROM "+table).Scan(&got)
+	catMust(t, c.read(t.Context(), func(conn *sql.Conn) error {
+		return conn.QueryRowContext(t.Context(), "SELECT count(*) FROM "+table).Scan(&got)
 	}))
 	if got != want {
 		t.Fatalf("%s count=%d want %d", table, got, want)
@@ -69,7 +69,7 @@ func catalogueCount(t *testing.T, c *catalogue, table string, want int) {
 }
 
 func TestCatalogueRootBindingAndNoImplicitCreate(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	id := r.id
 	if _, err := acquireArchiveRoots(ctx, config, media, false); !errors.Is(err, errWriterBusy) {
@@ -116,7 +116,7 @@ func TestCatalogueRootBindingAndNoImplicitCreate(t *testing.T) {
 }
 
 func TestFreshInitializationRefusesExistingRoots(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, occupied := range []string{"config", "media"} {
 		t.Run(occupied, func(t *testing.T) {
 			root := t.TempDir()
@@ -157,7 +157,7 @@ func TestFreshInitializationRefusesExistingRoots(t *testing.T) {
 }
 
 func TestCatalogueSchemaConstraintsAndReconnect(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -216,7 +216,7 @@ func TestCatalogueSchemaConstraintsAndReconnect(t *testing.T) {
 }
 
 func TestCatalogueRefusesSchemaTampering(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	catMust(t, r.Close())
 	db, err := cataloguePool(filepath.Join(config, catalogueName))
@@ -230,7 +230,7 @@ func TestCatalogueRefusesSchemaTampering(t *testing.T) {
 }
 
 func TestCatalogueBusyCommitRequiresReopen(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	reader, err := cataloguePool(filepath.Join(config, catalogueName))
@@ -276,7 +276,7 @@ func TestCatalogueBusyCommitRequiresReopen(t *testing.T) {
 }
 
 func TestCatalogueFullAndCancelRollback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	c := r.catalogue
@@ -317,7 +317,7 @@ func TestCatalogueFullAndCancelRollback(t *testing.T) {
 }
 
 func TestCatalogueJournalIOErrorHoldsOriginal(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	p := filepath.Join(config, catalogueName)

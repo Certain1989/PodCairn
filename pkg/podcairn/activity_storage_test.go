@@ -31,7 +31,7 @@ func TestActivityResponseLengthAndBoundedHistory(t *testing.T) {
 		{"unknown", -1, "sample", -1, nil}, {"matching", 6, "sample", 6, nil}, {"too-long", 8, "sample", -1, errMediaLength}, {"too-short", 3, "sample", -1, errMediaLength},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, op := activity.begin(context.Background(), "Audio acquisition", testPodcastID, testEpisodeID)
+			ctx, op := activity.begin(t.Context(), "Audio acquisition", testPodcastID, testEpisodeID)
 			r := &http.Response{StatusCode: 200, ContentLength: tc.declared, Body: io.NopCloser(strings.NewReader(tc.body))}
 			observeAcquisitionResponse(ctx, r)
 			b, e := io.ReadAll(r.Body)
@@ -51,7 +51,7 @@ func TestActivityResponseLengthAndBoundedHistory(t *testing.T) {
 	// More terminal observations and simultaneous operations than the window.
 	var ops []*activityOperation
 	for i := 0; i < activityActiveLimit+3; i++ {
-		_, op := activity.begin(context.Background(), "Companion acquisition", testPodcastID, "")
+		_, op := activity.begin(t.Context(), "Companion acquisition", testPodcastID, "")
 		ops = append(ops, op)
 	}
 	v := activity.snapshot()
@@ -74,7 +74,7 @@ func TestActivityResponseLengthAndBoundedHistory(t *testing.T) {
 		t.Fatal(v)
 	}
 	for i := 0; i < activityHistorySize+10; i++ {
-		_, op := activity.begin(context.Background(), "Feed refresh", testPodcastID, "")
+		_, op := activity.begin(t.Context(), "Feed refresh", testPodcastID, "")
 		op.finish("Feed refresh complete (not media acquisition)")
 	}
 	if v = activity.snapshot(); len(v.Recent) != activityHistorySize {
@@ -125,7 +125,7 @@ func TestActivityNativeAcquisitionAndPolling(t *testing.T) {
 		{"known", 0, false, true}, {"unknown", -1, false, true}, {"mismatch", 1, false, false}, {"interrupted", 0, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			roots, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt?key=synthetic-secret" type="text/plain"/>`)
 			raw, e := os.ReadFile("testdata/media/plain.mp3")
@@ -210,7 +210,7 @@ func TestActivityNativeAcquisitionAndPolling(t *testing.T) {
 			if len(v.Running) != 0 || len(v.Recent) < 2 || v.Recent[0].Kind != "Audio acquisition" || strings.Contains(v.Recent[0].State, "Episode archived") != tc.wantArchive {
 				t.Fatal(v)
 			}
-			n, e := nativeTestArchived(context.Background(), roots)
+			n, e := nativeTestArchived(t.Context(), roots)
 			catMust(t, e)
 			if (n == 1) != tc.wantArchive {
 				t.Fatal("terminal observation disagrees with catalogue", n)
@@ -221,7 +221,7 @@ func TestActivityNativeAcquisitionAndPolling(t *testing.T) {
 
 func TestActivityOverviewJobScopeAndRetry(t *testing.T) {
 	app := browserDocumentApp(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	c := app.Roots.catalogue
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
 		if _, e := tx.Exec(`UPDATE podcasts SET title='Example Publisher',paused=1,source_url='https://example.invalid/feed?key=synthetic-secret' WHERE podcast_id=?`, testPodcastID); e != nil {
@@ -275,7 +275,7 @@ func TestActivityOverviewJobScopeAndRetry(t *testing.T) {
 }
 
 func TestStorageOverviewRecordedOwnership(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/one.txt" type="text/plain" language="en"/><podcast:transcript url="https://example.invalid/two.txt" type="text/plain" language="en"/><podcast:transcript url="https://example.invalid/large.txt" type="text/plain" language="de"/>`)
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
@@ -340,7 +340,7 @@ func TestStorageOverviewRecordedOwnership(t *testing.T) {
 }
 
 func TestStorageOverviewProtectedAudio(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _ := companionPendingFixture(t, "")
 	raw, e := os.ReadFile("testdata/media/chapters-v3.mp3")
 	catMust(t, e)
@@ -450,7 +450,7 @@ func TestStorageDeviceLedgerAndSparseCatalogue(t *testing.T) {
 
 func TestStorageOverviewPaginationAndLargeHistory(t *testing.T) {
 	app := browserDocumentApp(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	c := app.Roots.catalogue
 	const episodes = 32769
 	const archives = 201

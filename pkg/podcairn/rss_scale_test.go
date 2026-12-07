@@ -25,7 +25,7 @@ import (
 // (covered separately by the native companion/episode regressions).
 func rssScaleArchive(t *testing.T, episodes, representations int) (*archiveRoots, string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -227,7 +227,7 @@ func TestRSSCurrentCompanionPages(t *testing.T) {
 
 func TestRSSAnonymousSpool(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	s := &rssSpool{ctx: ctx, dir: r.private}
 	defer s.close()
@@ -264,7 +264,7 @@ func TestRSSAnonymousSpool(t *testing.T) {
 	}
 	// Explicit fallback has the previous memory limit and does not silently
 	// truncate when no anonymous spool is available.
-	fallback := &rssSpool{ctx: context.Background(), dir: r.private, noSpill: true, size: maxRSSOutputBytes}
+	fallback := &rssSpool{ctx: t.Context(), dir: r.private, noSpill: true, size: maxRSSOutputBytes}
 	if _, e = fallback.Write([]byte("extra")); e == nil {
 		t.Fatal("fallback exceeded budget")
 	}
@@ -296,13 +296,13 @@ func TestRSSLongAssemblyPreemption(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture lock unavailable")
 	}
-	ctx, finish, ok := g.delivery.beginLongAssembly(context.Background(), testPodcastID, unlock)
+	ctx, finish, ok := g.delivery.beginLongAssembly(t.Context(), testPodcastID, unlock)
 	if !ok {
 		unlock()
 		t.Fatal("long assembly admission failed")
 	}
 	defer finish()
-	if _, otherFinish, ok := g.delivery.beginLongAssembly(context.Background(), "different-synthetic-podcast", func() {}); ok {
+	if _, otherFinish, ok := g.delivery.beginLongAssembly(t.Context(), "different-synthetic-podcast", func() {}); ok {
 		otherFinish()
 		t.Fatal("second long assembly admitted")
 	}
@@ -314,7 +314,7 @@ func TestRSSLongAssemblyPreemption(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("assembly did not yield to management")
 	}
-	if _, nextFinish, ok := g.delivery.beginLongAssembly(context.Background(), "different-synthetic-podcast", func() {}); !ok {
+	if _, nextFinish, ok := g.delivery.beginLongAssembly(t.Context(), "different-synthetic-podcast", func() {}); !ok {
 		t.Fatal("assembly slot leaked")
 	} else {
 		nextFinish()
@@ -340,7 +340,7 @@ func TestRSSLargeEpisodeHistory(t *testing.T) {
 
 func TestRSSUnlinkedStaging(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	f, e := openUnlinkedSpool(r.private)
 	catMust(t, e)
@@ -384,7 +384,7 @@ func TestRSSAdaptiveLongAdmission(t *testing.T) {
 	// Reuse the same advisory hint recorded when an authorized short
 	// assembly exhausts its budget. The count is below every large threshold.
 	g.delivery.noteLongFeed(testPodcastID)
-	_, finish, ok := g.delivery.beginLongAssembly(context.Background(), "synthetic-other", func() {})
+	_, finish, ok := g.delivery.beginLongAssembly(t.Context(), "synthetic-other", func() {})
 	if !ok {
 		t.Fatal("slot unavailable")
 	}
@@ -415,7 +415,7 @@ func TestRSSCountSelectedOrdinaryFallback(t *testing.T) {
 	g.action(t, path, "enable", "", 303)
 	cred := g.action(t, path, "create", "", 200)
 	feed := "/archive/" + testPodcastID + "/feed.xml"
-	_, finish, ok := g.delivery.beginLongAssembly(context.Background(), "other-synthetic-archive", func() {})
+	_, finish, ok := g.delivery.beginLongAssembly(t.Context(), "other-synthetic-archive", func() {})
 	if !ok {
 		t.Fatal("rival slot unavailable")
 	}
@@ -456,7 +456,7 @@ func TestRSSCountSelectedOrdinaryFallback(t *testing.T) {
 // references, including bodies which cannot share its byte budget. These
 // synthetic rows test proof inputs, not publisher admission.
 func TestRSSInlineProofBatchScope(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)

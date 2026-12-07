@@ -20,7 +20,7 @@ import (
 // A publisher-declared alternative or correction is a separate acquisition,
 // not an extension of the authority granted for its feed or primary media.
 func TestTrustedNetworkAlternateAndCorrection(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	audio := readSemanticFixture(t, "media/plain.mp3")
 	base, correction := readHybridPair(t)

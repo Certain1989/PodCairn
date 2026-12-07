@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"image"
@@ -19,7 +18,7 @@ import (
 )
 
 func TestCompanionAssetsNative(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -276,7 +275,7 @@ func TestUniqueAudioAlternateEnclosure(t *testing.T) {
 	alternate := `<podcast:alternateEnclosure type="audio/wav"><podcast:source uri="audio.wav"/></podcast:alternateEnclosure>`
 	raw, e := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, e)
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -326,7 +325,7 @@ func TestAlternateAudioFallbackNative(t *testing.T) {
 		{name: "not-found", status: 404, want: true}, {name: "broken-audio", status: 200, malformed: true, want: true}, {name: "auth", status: 401}, {name: "throttle", status: 429}, {name: "retry-after", status: 503, retry: true}, {name: "ambiguous", status: 404, ambiguous: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			seedCatalogue(t, r.catalogue)
 			catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -399,7 +398,7 @@ func TestAlternateAudioFallbackNative(t *testing.T) {
 }
 
 func TestLargePublisherNotesAcceptedSnapshot(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -448,7 +447,7 @@ func TestLargePublisherNotesAcceptedSnapshot(t *testing.T) {
 // extension fields are unusable. Retain the original and its explicitly
 // declared artwork, but never advertise an invented timeline.
 func TestExternalChapterRetentionWithoutTimeline(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))

@@ -92,7 +92,7 @@ func TestReadinessBindingFaults(t *testing.T) {
 }
 
 func TestOperationalStatusRecordedAndDevices(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	app, id := nativeManagementApp(t, nativeManagementFeed)
 	r := app.Roots
 	now := time.Now()
@@ -157,7 +157,7 @@ func TestOperationalStatusRecordedAndDevices(t *testing.T) {
 }
 
 func TestOperationalStatusQueryPlan(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		rows, e := q.QueryContext(ctx, "EXPLAIN QUERY PLAN "+operationalRecordedSQL, 1, 2)
@@ -185,7 +185,7 @@ func TestOperationalStatusQueryPlan(t *testing.T) {
 
 func TestOperationalSchedulerIdleAndStop(t *testing.T) {
 	r, _, _ := syntheticArchive(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	app := &App{Roots: r, Heartbeat: NewPollHeartbeat()}
 	s := newScheduler(ctx, app)
 	app.scheduler = s
@@ -213,7 +213,7 @@ func TestOperationalSchedulerIdleAndStop(t *testing.T) {
 }
 
 func TestOperationalFileCompanionObservation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	original := []byte("Synthetic transcript. Only ordinary public words.\n")
 	app := &App{Roots: r}

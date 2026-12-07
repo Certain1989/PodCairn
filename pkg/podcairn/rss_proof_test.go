@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/xml"
 	"fmt"
@@ -62,7 +61,7 @@ func longProofFixture(t *testing.T, duration int) []byte {
 
 func runRSSLongProof(t *testing.T, duration, count int, wait time.Duration) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -219,7 +218,7 @@ func TestRSSDisputedOriginalProofContextChanges(t *testing.T) {
 
 func testRSSOriginalProofContextChanges(t *testing.T, disputed bool) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
@@ -277,7 +276,7 @@ func TestRSSCountSelectedExpensiveProof(t *testing.T) {
 	const count = rssLargeEpisodeThreshold + 1
 	raw := longProofFixture(t, 120)
 	r, _ := rssScaleArchive(t, count, 0)
-	ctx := context.Background()
+	ctx := t.Context()
 	item := sampleItem("additional-long", "Long synthetic episode", "Mon, 05 Jan 2026 00:00:00 GMT", "https://example.invalid/audio/long.flac")
 	item.Enclosure.Type = "audio/flac"
 	item.Enclosure.Length = fmt.Sprint(len(raw))

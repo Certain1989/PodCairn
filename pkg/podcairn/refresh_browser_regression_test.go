@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,7 +13,7 @@ import (
 // Match the browser's synthetic refresh and direct deletion sequence. The
 // descriptive labels remain readable even when the enclosure has a numeric path.
 func TestInlineRefreshView(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _, _, _, _, _ := upstreamRepairFixture(t)
 	var count atomic.Int32
 	count.Store(1)

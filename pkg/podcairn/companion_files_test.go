@@ -22,7 +22,7 @@ import (
 )
 
 func TestFileBackedCompanionLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain" language="en"/>`)
 	config := anchorDir(r.config)
 	config, e := os.Readlink(config)
@@ -257,7 +257,7 @@ func runCompanionBoundary(t *testing.T, r *archiveRoots, fault acquisitionFault)
 
 func runCompanionBoundaryBody(t *testing.T, r *archiveRoots, b []byte, fault acquisitionFault) error {
 	t.Helper()
-	return runCompanionBoundaryBodyContext(context.Background(), t, r, b, fault)
+	return runCompanionBoundaryBodyContext(t.Context(), t, r, b, fault)
 }
 
 func runCompanionBoundaryBodyContext(ctx context.Context, t *testing.T, r *archiveRoots, b []byte, fault acquisitionFault) error {
@@ -280,7 +280,7 @@ func TestCompanionFileKillHelper(t *testing.T) {
 	if os.Getenv("PODCAIRN_TEST_COMPANION") != "1" {
 		return
 	}
-	r, e := acquireArchiveRoots(context.Background(), os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
+	r, e := acquireArchiveRoots(t.Context(), os.Getenv("PODCAIRN_TEST_CONFIG"), os.Getenv("PODCAIRN_TEST_MEDIA"), false)
 	catMust(t, e)
 	defer r.Close()
 	e = runCompanionBoundary(t, r, func(step string) error {
@@ -293,7 +293,7 @@ func TestCompanionFileKillHelper(t *testing.T) {
 }
 
 func TestCompanionFileIntentRecovery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, step := range []string{"companion-intent", "companion-created", "companion-identified", "companion-staged", "companion-prepared", "companion-published", "companion-committed"} {
 		t.Run(step, func(t *testing.T) {
 			r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
@@ -349,7 +349,7 @@ func TestCompanionFileNoClobber(t *testing.T) {
 }
 
 func testCompanionFileNoClobber(t *testing.T, original []byte) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	interrupted := errors.New("synthetic interruption")
 	e := runCompanionBoundaryBody(t, r, original, func(s string) error {
@@ -410,7 +410,7 @@ func testCompanionFileNoClobber(t *testing.T, original []byte) {
 }
 
 func TestLargeCompanionArtworkAndChapters(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, media := companionPendingFixture(t, `<podcast:chapters url="https://example.invalid/chapters.json" type="application/json+chapters"/>`)
 	var chapter bytes.Buffer
 	chapter.WriteString(`{"version":"1.2.0","author":"File Publisher","chapters":[`)
@@ -576,7 +576,7 @@ func TestLargeCompanionArtworkAndChapters(t *testing.T) {
 }
 
 func TestLargeCompanionPrivacyWindow(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, secret := range []string{"boundary-private-value", "https://example.invalid/secret", "%73ecret"} {
 		t.Run(secret, func(t *testing.T) {
 			meta := &PodcastMeta{metadataClassified: true, descriptiveMetadata: true, privateMetadata: []string{"boundary-private-value"}}
@@ -599,7 +599,7 @@ func TestCompanionCancellationDuringScratchOwnership(t *testing.T) {
 	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/>`)
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	e = runCompanionBoundaryBodyContext(ctx, t, r, []byte("Small synthetic transcript."), func(step string) error {
 		if step == "companion-created" {
@@ -610,7 +610,7 @@ func TestCompanionCancellationDuringScratchOwnership(t *testing.T) {
 	if !errors.Is(e, context.Canceled) {
 		t.Fatal(e)
 	}
-	v, e := loadCompanionFileIntent(context.Background(), r.catalogue, testPodcastID)
+	v, e := loadCompanionFileIntent(t.Context(), r.catalogue, testPodcastID)
 	catMust(t, e)
 	f, e := inspectIntentFile(r.staging, v.stage)
 	catMust(t, e)
@@ -620,10 +620,10 @@ func TestCompanionCancellationDuringScratchOwnership(t *testing.T) {
 	}
 	f.close()
 	catMust(t, r.Close())
-	rest, e := acquireArchiveRoots(context.Background(), config, media, false)
+	rest, e := acquireArchiveRoots(t.Context(), config, media, false)
 	catMust(t, e)
 	defer rest.Close()
-	catMust(t, recoverAcquisitions(context.Background(), rest))
+	catMust(t, recoverAcquisitions(t.Context(), rest))
 	catalogueCount(t, rest.catalogue, "companion_file_intents", 0)
 	catalogueCount(t, rest.catalogue, "companion_files", 0)
 	catalogueCount(t, rest.catalogue, "staging_holds", 0)
@@ -645,7 +645,7 @@ func TestSmallCompanionFilePresentation(t *testing.T) {
 		{"private", `<podcast:transcript url="https://example.invalid/transcript" type="text/plain"/>`, "Private https://example.invalid/transcript", "", "", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, media := companionPendingFixture(t, tc.declaration)
 			catMust(t, runCompanionBoundaryBody(t, r, []byte(tc.original), nil))
 			var id string

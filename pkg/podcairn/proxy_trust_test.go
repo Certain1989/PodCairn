@@ -73,7 +73,7 @@ func TestProxyHostConfiguration(t *testing.T) {
 func TestProxyHostPeerAndForwardingTrust(t *testing.T) {
 	g, err := managementGate(namedProxyConfig())
 	catMust(t, err)
-	ctx := context.Background()
+	ctx := t.Context()
 	h := g.middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
 	check := func(peer string, change func(*http.Request), want int) {
 		t.Helper()
@@ -125,7 +125,7 @@ func TestProxyHostPeerAndForwardingTrust(t *testing.T) {
 
 func TestProxyHostInvalidAnswerAndWorker(t *testing.T) {
 	p := &proxyHostTrust{name: "synthetic-proxy."}
-	ctx := context.Background()
+	ctx := t.Context()
 	ip := netip.MustParseAddr("172.20.0.2")
 	for _, answer := range [][]string{nil, {"172.20.0.2", "8.8.8.8"}, {"127.0.0.1"}, {"::1"}, {"169.254.169.254"}, {"0.0.0.0"}, {"224.0.0.1"}, {"fd00::2%eth0"}, {"::ffff:127.0.0.1"}, {"100.64.0.2"}} {
 		p.refresh(ctx, proxyAnswer(ip.String()))
@@ -198,14 +198,14 @@ func TestProxyHostSavedSettings(t *testing.T) {
 	proxy := namedProxyConfig()
 	cfg.ManagementMode, cfg.AuthUser, cfg.PublicOrigin = proxy.ManagementMode, proxy.AuthUser, proxy.PublicOrigin
 	cfg.TrustedProxyHost, cfg.ListenAddr = proxy.TrustedProxyHost, proxy.ListenAddr
-	r, saved, err := openStartupArchive(context.Background(), cfg, false, true)
+	r, saved, err := openStartupArchive(t.Context(), cfg, false, true)
 	catMust(t, err)
 	if saved.TrustedProxyHost != cfg.TrustedProxyHost {
 		t.Fatal("initial settings lost")
 	}
 	catMust(t, r.Close())
 	cfg.TrustedProxyHost, cfg.TrustedProxyIP = "", "172.20.0.9"
-	r, saved, err = openStartupArchive(context.Background(), cfg, false, false)
+	r, saved, err = openStartupArchive(t.Context(), cfg, false, false)
 	catMust(t, err)
 	defer r.Close()
 	if saved.TrustedProxyHost != proxy.TrustedProxyHost || saved.TrustedProxyIP != "" || saved.ListenAddr != "0.0.0.0:8080" {

@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"testing"
@@ -9,7 +8,7 @@ import (
 )
 
 func TestCatalogueRetryMillisecondDeadline(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	// The next deadline falls strictly between two integer milliseconds.
@@ -47,7 +46,7 @@ func TestCatalogueRetryMillisecondDeadline(t *testing.T) {
 }
 
 func TestCatalogueObservationMillisecondBoundary(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, media := syntheticArchive(t)
 	id := seedAcquisition(t, r, media)
 	syntheticPrepared(t, r, id)

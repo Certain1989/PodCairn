@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"strings"
@@ -66,7 +65,7 @@ func TestPublicationDateDeterministicZones(t *testing.T) {
 }
 
 func TestPublicationDateAcquisitionCutoff(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	c := r.catalogue
 	seedCatalogue(t, c)
@@ -131,7 +130,7 @@ func TestXMLDeclarationPreservesPublisherContent(t *testing.T) {
 }
 
 func TestPublicationDateProvenanceAndCorrection(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))

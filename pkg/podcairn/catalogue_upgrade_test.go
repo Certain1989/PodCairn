@@ -2,7 +2,6 @@ package podcairn
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/binary"
 	"errors"
@@ -16,7 +15,7 @@ import (
 
 func currentStartupFixture(t *testing.T) (Config, string, []byte, string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := emptyStartupConfig(t)
 	r, _, e := openStartupArchive(ctx, cfg, false, true)
 	catMust(t, e)
@@ -41,7 +40,7 @@ func assertUpgradeBytes(t *testing.T, path string, expected []byte) {
 }
 
 func TestRestartStaleStagingHold(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg, _, _, media := currentStartupFixture(t)
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
@@ -60,7 +59,7 @@ func TestRestartStaleStagingHold(t *testing.T) {
 }
 
 func TestRestartUnknownScratchScoped(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, recorded := range []bool{false, true} {
 		t.Run(fmt.Sprintf("recorded=%t", recorded), func(t *testing.T) {
 			cfg, _, _, media := currentStartupFixture(t)
@@ -111,7 +110,7 @@ func TestRestartUnknownScratchScoped(t *testing.T) {
 // A version field is not a schema proof. These deliberately mismatched
 // synthetic files test refusal before SQLite opens or replays their journal.
 func TestCatalogueUnsupportedVersionRefused(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, version := range []int{0, 2, 17, 18, 19, 20, 21, catalogueVersion + 1} {
 		for _, journal := range []bool{false, true} {
 			t.Run(fmt.Sprintf("v%d/journal=%t", version, journal), func(t *testing.T) {

@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -11,7 +10,7 @@ import (
 )
 
 func TestSchedulerKeysetWalkMutationAndWrap(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	id := func(i int) string { return fmt.Sprintf("%032x", i) }
 	add := func(tx *sql.Tx, i int) error {
@@ -87,7 +86,7 @@ func TestSchedulerKeysetWalkMutationAndWrap(t *testing.T) {
 }
 
 func TestNativeRetryLazyFailedPersistence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	seedCatalogue(t, r.catalogue)
 	s := newScheduler(ctx, &App{Roots: r, Heartbeat: NewPollHeartbeat()})
@@ -121,7 +120,7 @@ func TestNativeRetryLazyFailedPersistence(t *testing.T) {
 }
 
 func TestDueCompanionDiscoveryAcrossPages(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	r, _, _ := syntheticArchive(t)
 	body := []byte(`<rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Publisher</title><item><title>Episode</title><guid>synthetic</guid><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/><podcast:transcript url="https://example.invalid/transcript.txt" type="text/plain"/></item></channel></rss>`)
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
