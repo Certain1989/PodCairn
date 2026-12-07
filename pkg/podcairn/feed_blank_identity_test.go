@@ -166,7 +166,7 @@ func TestBlankGUIDCapacityRequalificationAndRepair(t *testing.T) {
 	catMust(t, e)
 	catMust(t, prepareBlankGUIDs(ctx, r.catalogue, id, feed, false))
 	catMust(t, revalidateCapacityLimitedFeed(ctx, r.catalogue, id, scope, feed))
-	catMust(t, requalifyCapacityLimited(ctx, r, schedulerJob{slug: id, episode: j.id}, scope, feed))
+	catMust(t, requalifyCapacityLimited(ctx, r, schedulerJob{podcastID: id, episode: j.id}, scope, feed))
 	next, e := nextCatalogueJob(ctx, r.catalogue, id)
 	catMust(t, e)
 	if next.id != j.id || next.ep.EnclosureURL != loc {

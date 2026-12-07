@@ -232,7 +232,7 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 	// turn; keep enough distinct work to maintain the sustained fixture.
 	var jobs []schedulerJob
 	for _, id := range ids {
-		jobs = append(jobs, schedulerJob{kind: "verify", slug: id})
+		jobs = append(jobs, schedulerJob{kind: "verify", podcastID: id})
 	}
 	catMust(t, r.catalogue.read(context.WithValue(ctx, catalogueQueuedContext{}, true), func(q *sql.Conn) error {
 		rows, e := q.QueryContext(ctx, `SELECT podcast_id,episode_id FROM episodes WHERE phase='pending' ORDER BY podcast_id,ordinal`)
@@ -245,7 +245,7 @@ func TestNativeSchedulerServicesOverduePollsAndQueuedWork(t *testing.T) {
 			if e = rows.Scan(&id, &episode); e != nil {
 				return e
 			}
-			jobs = append(jobs, schedulerJob{kind: "verify", slug: id, episode: episode})
+			jobs = append(jobs, schedulerJob{kind: "verify", podcastID: id, episode: episode})
 		}
 		return rows.Err()
 	}))

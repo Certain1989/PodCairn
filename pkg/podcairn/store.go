@@ -282,8 +282,8 @@ func validFilters(patterns []string) bool {
 
 // Reject unknown or duplicate fields in supported configuration and recovery
 // documents rather than silently dropping information during a rewrite.
-func strictLegacyJSON(data []byte, v any) error {
-	if err := preflightLegacyJSON(data); err != nil {
+func strictJSONDocument(data []byte, v any) error {
+	if err := preflightJSONDocument(data); err != nil {
 		return err
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
@@ -296,7 +296,7 @@ func strictLegacyJSON(data []byte, v any) error {
 
 // Inspect structure before decoding typed values. Bound nesting, object keys,
 // and collection cardinality before allocating typed values.
-func preflightLegacyJSON(data []byte) error {
+func preflightJSONDocument(data []byte) error {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	var walk func(json.Token, int) error

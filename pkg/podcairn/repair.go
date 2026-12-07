@@ -485,9 +485,9 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 			return report, errRepairHeld
 		}
 	} else {
-		tagCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		qualificationCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		job.allowProtected = v.protected
-		qualified, qualErr := qualifyCatalogueMedia(tagCtx, f, raw, rawSize, declared, job, fault)
+		qualified, qualErr := qualifyCatalogueMedia(qualificationCtx, f, raw, rawSize, declared, job, fault)
 		e = qualErr
 		cancel()
 		if e != nil {

@@ -19,6 +19,7 @@ import (
 	"strings"
 )
 
+// Current full archive bundle format; independent of the catalogue schema.
 const backupBundleVersion = 3
 const backupManifestName = "manifest.json"
 const logicalExportName = "catalogue.jsonl"
@@ -368,7 +369,7 @@ func readBackupSettings(d *os.File) (archiveConfigFile, error) {
 		return s, errMetadataUncertain
 	}
 	raw, e := privateInput(d, archiveConfigName, maxMetaJSON)
-	if e != nil || strictLegacyJSON(raw, &s) != nil {
+	if e != nil || strictJSONDocument(raw, &s) != nil {
 		return s, errManagementConfig
 	}
 	return s, nil
@@ -784,7 +785,7 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, r
 		}
 		header, he := bufio.NewReaderSize(f, 4096).ReadSlice('\n')
 		var rec logicalRecord
-		if he != nil || strictLegacyJSON(header, &rec) != nil || validateLogicalHeader(ctx, rec) != nil {
+		if he != nil || strictJSONDocument(header, &rec) != nil || validateLogicalHeader(ctx, rec) != nil {
 			f.Close()
 			return errCatalogue
 		}

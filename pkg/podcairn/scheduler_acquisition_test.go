@@ -99,7 +99,7 @@ func TestSchedulerBlockedAcquisitionDoesNotBlockOtherArchives(t *testing.T) {
 				t.Fatal("media request not reached")
 			}
 			before := polls.Load()
-			ids, e := s.enqueue([]schedulerJob{{kind: "refresh", slug: a, generation: ma.Generation, sourceGeneration: ma.SourceGeneration}, {kind: "refresh", slug: b, generation: mb.Generation, sourceGeneration: mb.SourceGeneration}})
+			ids, e := s.enqueue([]schedulerJob{{kind: "refresh", podcastID: a, generation: ma.Generation, sourceGeneration: ma.SourceGeneration}, {kind: "refresh", podcastID: b, generation: mb.Generation, sourceGeneration: mb.SourceGeneration}})
 			catMust(t, e)
 			deadline := time.Now().Add(15 * time.Second)
 			for s.jobStatus(ids[1]) != "complete" || polls.Load() < before+2 {

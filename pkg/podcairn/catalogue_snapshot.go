@@ -57,7 +57,7 @@ func writeSnapshotJSON(dir *os.File, name string, value any) error {
 
 func readSnapshotJSON(dir *os.File, name string, value any) error {
 	data, e := privateInput(dir, name, 4096)
-	if e != nil || strictLegacyJSON(data, value) != nil {
+	if e != nil || strictJSONDocument(data, value) != nil {
 		return errCatalogueSnapshot
 	}
 	return nil

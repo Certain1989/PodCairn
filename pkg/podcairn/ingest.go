@@ -373,9 +373,9 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 		return e
 	}
 	defer stage.Close()
-	tagCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	qualificationCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	qualified, e := qualifyCatalogueMedia(tagCtx, stage, raw, n, declared, j, fault)
+	qualified, e := qualifyCatalogueMedia(qualificationCtx, stage, raw, n, declared, j, fault)
 	if e != nil {
 		return e
 	}

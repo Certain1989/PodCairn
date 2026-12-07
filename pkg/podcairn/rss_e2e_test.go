@@ -258,7 +258,7 @@ func TestRSSPlayableArchiveTLSLifecycle(t *testing.T) {
 	m, e := loadCatalogueMeta(readCtx, r.catalogue, id)
 	stopRead()
 	catMust(t, e)
-	_, e = s.enqueue([]schedulerJob{{kind: "refresh", slug: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
+	_, e = s.enqueue([]schedulerJob{{kind: "refresh", podcastID: id, generation: m.Generation, sourceGeneration: m.SourceGeneration}})
 	catMust(t, e)
 	wait(len(fixtures))
 	cancel()

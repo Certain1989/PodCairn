@@ -165,7 +165,7 @@ func TestVisibleNamespaceTransientFiles(t *testing.T) {
 			catMust(t, os.WriteFile(p, old, 0600))
 			hit := false
 			fail := errors.New("synthetic interruption")
-			e := writeLegacyJSONWithFault(p, append(append([]byte(nil), old...), '\n'), func(step string) error {
+			e := writeMetadataJSONWithFault(p, append(append([]byte(nil), old...), '\n'), func(step string) error {
 				assertVisibleOwnedTree(t, d)
 				if step == point {
 					hit = true
@@ -286,7 +286,7 @@ func TestMetadataFaultBoundariesHoldUncertainGeneration(t *testing.T) {
 			catMust(t, e)
 			data = append(data, '\n')
 			hit := false
-			e = writeLegacyJSONWithFault(path, data, func(step string) error {
+			e = writeMetadataJSONWithFault(path, data, func(step string) error {
 				if step == point {
 					hit = true
 					return errors.New("synthetic interruption")

@@ -435,7 +435,7 @@ func TestManualRequalificationSharesRetryState(t *testing.T) {
 		_, e := tx.Exec(`UPDATE episodes SET phase='held',error_code='media-or-name-unqualified' WHERE episode_id=?`, j.id)
 		return e
 	}))
-	job := schedulerJob{slug: testPodcastID, episode: j.id, generation: uint64(j.generation), sourceGeneration: uint64(j.source)}
+	job := schedulerJob{podcastID: testPodcastID, episode: j.id, generation: uint64(j.generation), sourceGeneration: uint64(j.source)}
 	calls := 0
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		calls++

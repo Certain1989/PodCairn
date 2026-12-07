@@ -239,7 +239,7 @@ func TestDeletionJobTerminalStatus(t *testing.T) {
 	app := &App{Roots: r, DataDir: anchorDir(r.media), Client: newCheckedClient(ctx), Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat(), coverSlots: make(chan struct{}, 2)}
 	app.scheduler = newScheduler(ctx, app)
 	h := testGate(t, app).middleware(app.routes())
-	_, e := app.scheduler.enqueue([]schedulerJob{{kind: "delete", slug: id, generation: gen, deleteOwned: 2}})
+	_, e := app.scheduler.enqueue([]schedulerJob{{kind: "delete", podcastID: id, generation: gen, deleteOwned: 2}})
 	catMust(t, e)
 	job, ok := app.scheduler.pop()
 	if !ok {

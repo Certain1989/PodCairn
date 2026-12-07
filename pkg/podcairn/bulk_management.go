@@ -183,7 +183,7 @@ func (app *App) applyBulk(ctx context.Context, state bulkState) []bulkResult {
 			// Refresh rechecks both generations in the scheduler. Verification deliberately
 			// retains the existing identity-scoped, current-evidence semantics (including
 			// coalescing with single-target requests); generation is checked at admission.
-			ids, e := app.scheduler.enqueue([]schedulerJob{{kind: state.Action, slug: t.ID, generation: t.Generation, sourceGeneration: t.Source}})
+			ids, e := app.scheduler.enqueue([]schedulerJob{{kind: state.Action, podcastID: t.ID, generation: t.Generation, sourceGeneration: t.Source}})
 			if e != nil {
 				r.Outcome = "Not admitted: scheduler capacity or service unavailable"
 			} else {
@@ -194,7 +194,7 @@ func (app *App) applyBulk(ctx context.Context, state bulkState) []bulkResult {
 			changed, e := setCataloguePause(ctx, app.Roots, t.ID, state.Action == "pause", &t)
 			if e == nil {
 				if changed {
-					app.scheduler.cancelSlug(t.ID)
+					app.scheduler.cancelPodcast(t.ID)
 					if c, ok := app.Client.(*checkedClient); ok {
 						c.http.CloseIdleConnections()
 					}
@@ -203,7 +203,7 @@ func (app *App) applyBulk(ctx context.Context, state bulkState) []bulkResult {
 				r.Outcome = "Settings saved"
 			} else {
 				if errors.Is(e, errMetadataUncertain) {
-					app.scheduler.cancelSlug(t.ID)
+					app.scheduler.cancelPodcast(t.ID)
 					app.Heartbeat.Forget(t.ID)
 				}
 				r.Outcome = "Not confirmed: busy, changed or unavailable"

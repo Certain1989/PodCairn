@@ -91,7 +91,7 @@ func TestRealBrowserForms(t *testing.T) {
 			// live coordinator: unrelated subscription admissions must stay
 			// queued, not be drained and marked failed by this test seam.
 			matches := func(job schedulerJob) bool {
-				return runVerify && job.kind == "verify" && job.slug == testPodcastID && (job.episode == episode || homeVerify && job.episode == "") || runLifecycle && job.slug == deletionID && job.kind == strings.TrimPrefix(r.URL.Path, deletionPath+"/")
+				return runVerify && job.kind == "verify" && job.podcastID == testPodcastID && (job.episode == episode || homeVerify && job.episode == "") || runLifecycle && job.podcastID == deletionID && job.kind == strings.TrimPrefix(r.URL.Path, deletionPath+"/")
 			}
 			app.scheduler.mu.Lock()
 			found := false
@@ -116,7 +116,7 @@ func TestRealBrowserForms(t *testing.T) {
 				if job.kind == "delete" {
 					// Split the synthetic worker at a real journal boundary
 					// to exercise monitoring beyond the first pass.
-					if e := beginConfirmedDeletion(appCtx, roots, job.slug, job.generation, job.deleteOwned, job.deleteRetire); e != nil {
+					if e := beginConfirmedDeletion(appCtx, roots, job.podcastID, job.generation, job.deleteOwned, job.deleteRetire); e != nil {
 						t.Error("synthetic deletion admission failed", e)
 						app.scheduler.finish(job, deletionRefusal(e))
 					} else {
@@ -493,7 +493,7 @@ func TestRealBrowserThemeAndScope(t *testing.T) {
 			next.ServeHTTP(w, req)
 			if req.Method == http.MethodPost && req.URL.Path == detail+"/verify" && req.Header.Get("Accept") == "application/json" {
 				job, ok := a.scheduler.pop()
-				if !ok || job.kind != "verify" || job.slug != testPodcastID {
+				if !ok || job.kind != "verify" || job.podcastID != testPodcastID {
 					t.Error("unexpected verification job")
 					return
 				}

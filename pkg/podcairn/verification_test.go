@@ -250,13 +250,13 @@ func TestVerificationManagementAndStatus(t *testing.T) {
 		t.Fatalf("card %d %s", w.Code, w.Body.String())
 	}
 	catMust(t, os.WriteFile(filepath.Join(media, "Example", testFinalName), data, 0640))
-	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "verify", slug: testPodcastID, episode: testEpisodeID}})
+	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "verify", podcastID: testPodcastID, episode: testEpisodeID}})
 	catMust(t, e)
 	if !app.scheduler.cancelVerify(ids[0]) || app.scheduler.jobStatus(ids[0]) != "cancelled" {
 		t.Fatal("queue cancellation")
 	}
 	check("Missing")
-	ids, e = app.scheduler.enqueue([]schedulerJob{{kind: "verify", slug: testPodcastID, episode: testEpisodeID}})
+	ids, e = app.scheduler.enqueue([]schedulerJob{{kind: "verify", podcastID: testPodcastID, episode: testEpisodeID}})
 	catMust(t, e)
 	job, ok = app.scheduler.pop()
 	if !ok || !app.scheduler.cancelVerify(ids[0]) {

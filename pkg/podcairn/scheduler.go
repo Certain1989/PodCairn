@@ -16,14 +16,14 @@ const maxQueuedJobs = 200
 var errQueueBusy = errors.New("management job queue busy")
 
 type schedulerJob struct {
-	id, kind, slug, locator, episode string
-	generation, sourceGeneration     uint64
-	deleteOwned                      int
-	deleteCompanionFiles             int
-	deleteRetire                     bool
-	strictMetadata                   bool
-	verifyCtx                        context.Context
-	repair                           repairJobSpec
+	id, kind, podcastID, locator, episode string
+	generation, sourceGeneration          uint64
+	deleteOwned                           int
+	deleteCompanionFiles                  int
+	deleteRetire                          bool
+	strictMetadata                        bool
+	verifyCtx                             context.Context
+	repair                                repairJobSpec
 }
 
 func (j schedulerJob) key() string {
@@ -31,45 +31,45 @@ func (j schedulerJob) key() string {
 		return j.repairKey()
 	}
 	if j.kind == "requalify" {
-		return fmt.Sprintf("requalify:%s:%s:%d:%d", j.slug, j.episode, j.generation, j.sourceGeneration)
+		return fmt.Sprintf("requalify:%s:%s:%d:%d", j.podcastID, j.episode, j.generation, j.sourceGeneration)
 	}
 	if j.kind == "verify" {
-		return "verify:" + j.slug + ":" + j.episode
+		return "verify:" + j.podcastID + ":" + j.episode
 	}
 	if j.kind == "delete" {
-		return fmt.Sprintf("delete:%s:%d:%d:%d:%t", j.slug, j.generation, j.deleteOwned, j.deleteCompanionFiles, j.deleteRetire)
+		return fmt.Sprintf("delete:%s:%d:%d:%d:%t", j.podcastID, j.generation, j.deleteOwned, j.deleteCompanionFiles, j.deleteRetire)
 	}
 	if j.kind == "add" {
 		return fmt.Sprintf("add:%t:%s", j.strictMetadata, j.locator)
 	}
-	return fmt.Sprintf("refresh:%s:%d:%d", j.slug, j.generation, j.sourceGeneration)
+	return fmt.Sprintf("refresh:%s:%d:%d", j.podcastID, j.generation, j.sourceGeneration)
 }
 
 type jobNavigation struct{ back, kind, deletionID, verificationSummary string }
 
 type archiveScheduler struct {
-	retryClock                         func() time.Time // optional deterministic scheduler clock
-	app                                *App
-	ctx                                context.Context
-	nativeRunning                      atomic.Bool
-	mu                                 sync.Mutex
-	queue                              []schedulerJob
-	keys                               map[string]string
-	status                             map[string]string
-	navigation                         map[string]jobNavigation
-	completed                          []string
-	repairViews                        map[string]repairJobView
-	runningRepairID                    string
-	runningRepairCancel                context.CancelFunc
-	active                             map[string]context.CancelFunc
-	wake                               chan struct{}
-	verifyInterval, pollInterval       time.Duration
-	runningVerifyID, runningVerifySlug string
-	runningVerifyCancel                context.CancelFunc
-	retryMu                            sync.Mutex // protects retry fallback across coordinator and acquisition worker
-	retries, mediaRetries              map[string]retryState
-	serverRetries                      map[string]retryState
-	coverRetries                       map[string]retryState
+	retryClock                              func() time.Time // optional deterministic scheduler clock
+	app                                     *App
+	ctx                                     context.Context
+	nativeRunning                           atomic.Bool
+	mu                                      sync.Mutex
+	queue                                   []schedulerJob
+	keys                                    map[string]string
+	status                                  map[string]string
+	navigation                              map[string]jobNavigation
+	completed                               []string
+	repairViews                             map[string]repairJobView
+	runningRepairID                         string
+	runningRepairCancel                     context.CancelFunc
+	active                                  map[string]context.CancelFunc
+	wake                                    chan struct{}
+	verifyInterval, pollInterval            time.Duration
+	runningVerifyID, runningVerifyPodcastID string
+	runningVerifyCancel                     context.CancelFunc
+	retryMu                                 sync.Mutex // protects retry fallback across coordinator and acquisition worker
+	retries, mediaRetries                   map[string]retryState
+	serverRetries                           map[string]retryState
+	coverRetries                            map[string]retryState
 	// Owned exclusively by the scheduler goroutine; bounded by subscriptions.
 	mediaReady                                       map[string]bool
 	mediaAfter                                       map[string]uint32
@@ -85,7 +85,7 @@ type archiveScheduler struct {
 	promotionCursor                                  string
 	mediaDue                                         bool
 	mediaResults                                     chan mediaWorkResult
-	mediaActive                                      string // coordinator-owned active acquisition slug
+	mediaActive                                      string // coordinator-owned active acquisition podcast ID
 	pollRecoveryDue                                  bool
 	// Management readers see only fixed diagnostic categories.
 	mediaState map[string]string
@@ -164,7 +164,7 @@ func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
 		s.status[job.id] = "queued"
 		info := jobNavigation{back: "/", kind: "Subscription"}
 		if job.kind == "refresh" || job.kind == "verify" || job.kind == "requalify" {
-			info.back = "/podcasts/" + publicID(job.slug)
+			info.back = "/podcasts/" + publicID(job.podcastID)
 			info.kind = "Feed refresh"
 			if job.kind == "requalify" {
 				info.kind = "Episode requalification"
@@ -174,11 +174,11 @@ func (s *archiveScheduler) enqueue(jobs []schedulerJob) ([]string, error) {
 			}
 		}
 		if job.kind == "delete" {
-			info = jobNavigation{back: "/", kind: "Confirmed deletion", deletionID: job.slug}
+			info = jobNavigation{back: "/", kind: "Confirmed deletion", deletionID: job.podcastID}
 		}
 		s.navigation[job.id] = info
 		if job.isRepair() {
-			s.repairViews[job.id] = repairJobView{spec: job.repair, podcast: job.slug, episode: job.episode, operation: job.kind}
+			s.repairViews[job.id] = repairJobView{spec: job.repair, podcast: job.podcastID, episode: job.episode, operation: job.kind}
 		}
 	}
 	select {
@@ -196,7 +196,7 @@ func (s *archiveScheduler) pop() (schedulerJob, bool) {
 	// Work targeting the active acquisition or deletion slot must wait,
 	// without preventing unrelated management jobs from progressing.
 	index := 0
-	for index < len(s.queue) && ((s.deletionActive && s.queue[index].kind == "delete") || (s.mediaActive != "" && s.queue[index].slug == s.mediaActive)) {
+	for index < len(s.queue) && ((s.deletionActive && s.queue[index].kind == "delete") || (s.mediaActive != "" && s.queue[index].podcastID == s.mediaActive)) {
 		index++
 	}
 	if index == len(s.queue) {
@@ -212,7 +212,7 @@ func (s *archiveScheduler) pop() (schedulerJob, bool) {
 		s.runningRepairID = job.id
 	} else if job.kind == "verify" {
 		job.verifyCtx, s.runningVerifyCancel = context.WithCancel(s.turnContext())
-		s.runningVerifyID, s.runningVerifySlug = job.id, job.slug
+		s.runningVerifyID, s.runningVerifyPodcastID = job.id, job.podcastID
 	}
 	return job, true
 }
@@ -231,7 +231,7 @@ func (s *archiveScheduler) finishLocked(job schedulerJob, state string) {
 		s.runningVerifyCancel()
 		s.runningVerifyCancel = nil
 		s.runningVerifyID = ""
-		s.runningVerifySlug = ""
+		s.runningVerifyPodcastID = ""
 	}
 	delete(s.keys, job.key())
 	s.status[job.id] = state
@@ -257,13 +257,13 @@ func (s *archiveScheduler) jobInfo(id string) jobNavigation {
 	}
 	return info
 }
-func (s *archiveScheduler) cancelSlug(slug string) {
+func (s *archiveScheduler) cancelPodcast(podcastID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.runningVerifySlug == slug && s.runningVerifyCancel != nil {
+	if s.runningVerifyPodcastID == podcastID && s.runningVerifyCancel != nil {
 		s.runningVerifyCancel()
 	}
-	if cancel := s.active[slug]; cancel != nil {
+	if cancel := s.active[podcastID]; cancel != nil {
 		cancel()
 	}
 }
@@ -302,14 +302,14 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 	var readyID string
 	switch job.kind {
 	case "delete":
-		s.dispatchDeletion(job.slug, &job, false)
+		s.dispatchDeletion(job.podcastID, &job, false)
 		return
 	case "verify":
 		ctx := job.verifyCtx
 		if ctx == nil {
 			ctx = s.turnContext()
 		}
-		report, e := verifyPodcast(ctx, s.app.Roots, job.slug, job.episode)
+		report, e := verifyPodcast(ctx, s.app.Roots, job.podcastID, job.episode)
 		state := report.Status
 		if e != nil {
 			state = "failed"
@@ -327,11 +327,11 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 	case "requalify":
 		ctx, cancel := context.WithTimeout(s.turnContext(), 5*time.Minute)
 		defer cancel()
-		if s.retryBlocked(job.slug, "feed", s.retryNow()) {
+		if s.retryBlocked(job.podcastID, "feed", s.retryNow()) {
 			s.finish(job, "upstream retry deferred")
 			return
 		}
-		ctx, activity := s.app.activity.begin(ctx, "Episode requalification", job.slug, job.episode)
+		ctx, activity := s.app.activity.begin(ctx, "Episode requalification", job.podcastID, job.episode)
 		e := requalifyEpisode(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job)
 		activity.finish(activityOutcome(e, "Requalification complete"))
 		if errors.Is(e, errUpstreamDeferred) {
@@ -340,12 +340,12 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 		}
 		success = e == nil
 		if success {
-			readyID = job.slug
+			readyID = job.podcastID
 		}
 	case "refresh":
-		success = s.refreshArchive(job.slug, budget, &job)
+		success = s.refreshArchive(job.podcastID, budget, &job)
 		if success {
-			readyID = job.slug
+			readyID = job.podcastID
 		}
 	case "add":
 		var err error
@@ -485,7 +485,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		worked := servicedDeletion
 		if job, ok := s.pop(); ok {
 			s.runJob(job)
-			invalidateMedia(job.slug)
+			invalidateMedia(job.podcastID)
 			worked = true
 		}
 		if s.ctx.Err() != nil {

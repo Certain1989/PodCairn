@@ -164,7 +164,7 @@ func TestCapacityLimitedConflictRecovery(t *testing.T) {
 	catMust(t, inventoryPodcastClaims(ctx, r, testPodcastID))
 	rotated := d
 	rotated.Enclosure.URL = "https://example.invalid/rotated"
-	if e := requalifyCapacityLimited(ctx, r, schedulerJob{slug: testPodcastID, episode: mediaID}, scope, feedWith(x, z, a, b, c, rotated)); !errors.Is(e, errAcquisitionHeld) {
+	if e := requalifyCapacityLimited(ctx, r, schedulerJob{podcastID: testPodcastID, episode: mediaID}, scope, feedWith(x, z, a, b, c, rotated)); !errors.Is(e, errAcquisitionHeld) {
 		t.Fatalf("rotated locator granted authority: %v", e)
 	}
 	if code, phase, _ := check(d.GUID); code != "unqualified-media" || phase != "held" {

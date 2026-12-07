@@ -302,7 +302,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 	}
 	if e = mergeCatalogueFeed(ctx, r.catalogue, id, scope, feed); e != nil {
 		if episode != "" && errors.Is(e, errIdentityCapacity) {
-			re := requalifyCapacityLimited(ctx, r, schedulerJob{slug: id, episode: episode}, scope, feed)
+			re := requalifyCapacityLimited(ctx, r, schedulerJob{podcastID: id, episode: episode}, scope, feed)
 			if re != nil && !errors.Is(re, errAcquisitionHeld) && !errors.Is(re, sql.ErrNoRows) && !errors.Is(re, errOccupied) {
 				return re
 			}
@@ -310,7 +310,7 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 		return e
 	}
 	if episode != "" {
-		e = requalifyAccepted(ctx, r, schedulerJob{slug: id, episode: episode}, scope, feed)
+		e = requalifyAccepted(ctx, r, schedulerJob{podcastID: id, episode: episode}, scope, feed)
 		if e != nil && !errors.Is(e, errAcquisitionHeld) && !errors.Is(e, sql.ErrNoRows) && !errors.Is(e, errOccupied) {
 			return e
 		}

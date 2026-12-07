@@ -22,7 +22,7 @@ type repairJobView struct {
 
 func (j schedulerJob) isRepair() bool { return j.repair.authority != "" }
 func (j schedulerJob) repairKey() string {
-	return "repair:" + j.kind + ":" + j.slug + ":" + j.episode + ":" + j.repair.authority + ":" + j.repair.source + ":" + j.repair.mode + ":" + j.repair.prior
+	return "repair:" + j.kind + ":" + j.podcastID + ":" + j.episode + ":" + j.repair.authority + ":" + j.repair.source + ":" + j.repair.mode + ":" + j.repair.prior
 }
 func (s *archiveScheduler) repairView(id string) (repairJobView, string, bool) {
 	s.mu.Lock()
@@ -40,7 +40,7 @@ func (s *archiveScheduler) runRepairJob(job schedulerJob) {
 	var report repairReport
 	var e error
 	if job.kind == "repair-preview" && job.repair.source == "upstream" && s.app.Roots != nil {
-		if s.retryBlocked(job.slug, "media", s.retryNow()) {
+		if s.retryBlocked(job.podcastID, "media", s.retryNow()) {
 			e = errUpstreamDeferred
 		}
 	}
@@ -61,7 +61,7 @@ func (s *archiveScheduler) runRepairJob(job schedulerJob) {
 	// Paths were generated at acquisition, but a later source may change the
 	// privacy context. Reclassify even these names before displaying them.
 	if s.app.Roots != nil {
-		report.Path = repairDisplayPath(ctx, s.app.Roots.catalogue, job.slug, report.Path)
+		report.Path = repairDisplayPath(ctx, s.app.Roots.catalogue, job.podcastID, report.Path)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -90,16 +90,16 @@ func executeRepairJob(ctx context.Context, app *App, job schedulerJob) (repairRe
 	root := os.Getenv("REPAIR_BACKUP_DIR") // operator only, never request input
 	switch job.kind {
 	case "repair-plan":
-		unlock, ok := tryLockPodcast(job.slug)
+		unlock, ok := tryLockPodcast(job.podcastID)
 		if !ok {
 			return repairReport{}, errWriterBusy
 		}
 		defer unlock()
-		return planRepair(ctx, r, job.slug, job.episode, root, spec.mode, spec.source, qualifiedRepairExchange)
+		return planRepair(ctx, r, job.podcastID, job.episode, root, spec.mode, spec.source, qualifiedRepairExchange)
 	case "repair-preview":
-		return previewRepair(ctx, r, job.slug, job.episode, root, spec.mode, spec.source, spec.authority, scopedClient(ctx, app.Client, newPassBudget(anchorDir(r.media))), qualifiedRepairExchange, nil)
+		return previewRepair(ctx, r, job.podcastID, job.episode, root, spec.mode, spec.source, spec.authority, scopedClient(ctx, app.Client, newPassBudget(anchorDir(r.media))), qualifiedRepairExchange, nil)
 	case "repair-confirm":
-		e := confirmRepair(ctx, r, job.slug, job.episode, spec.transaction, spec.token, spec.mode, spec.authority, qualifiedRepairExchange, nil)
+		e := confirmRepair(ctx, r, job.podcastID, job.episode, spec.transaction, spec.token, spec.mode, spec.authority, qualifiedRepairExchange, nil)
 		if e != nil {
 			return repairReport{}, e
 		}
@@ -109,13 +109,13 @@ func executeRepairJob(ctx context.Context, app *App, job schedulerJob) (repairRe
 		}
 		return repairReport{Episode: job.episode, Status: status, Transaction: spec.transaction, Mode: spec.mode, Source: spec.source}, nil
 	case "repair-cancel":
-		unlock, ok := tryLockPodcast(job.slug)
+		unlock, ok := tryLockPodcast(job.podcastID)
 		if !ok {
 			return repairReport{}, errWriterBusy
 		}
 		defer unlock()
 		v, e := loadRepair(ctx, r.catalogue, spec.transaction)
-		if e != nil || v.podcast != job.slug || v.episode != job.episode || v.authority != spec.authority {
+		if e != nil || v.podcast != job.podcastID || v.episode != job.episode || v.authority != spec.authority {
 			return repairReport{}, errRepairHeld
 		}
 		if e = cancelRepairPreview(ctx, r, v); e != nil {
@@ -232,7 +232,7 @@ func (app *App) handleRepairAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "repair-" + action, slug: podcast, episode: episode, repair: spec}})
+	ids, e := app.scheduler.enqueue([]schedulerJob{{kind: "repair-" + action, podcastID: podcast, episode: episode, repair: spec}})
 	if e != nil {
 		app.managementRefusal(w, r, "repair queue busy", 503, "/problems")
 		return

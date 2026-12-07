@@ -36,7 +36,16 @@ func (p snapshotPolicy) token() string {
 
 func defaultSnapshotPolicy() snapshotPolicy { return snapshotPolicy{false, 127, 180, 7, "UTC"} }
 func (p snapshotPolicy) location() (*time.Location, error) {
-	if p.Weekdays < 1 || p.Weekdays > 127 || p.Minute < 0 || p.Minute > 1439 || p.Keep < 0 || p.Keep > maxSnapshotRetention || p.Enabled && p.Keep == 0 || p.Zone == "" || len(p.Zone) > 128 || p.Zone == "Local" || strings.ContainsAny(p.Zone, "\\\x00") || strings.HasPrefix(p.Zone, "/") || strings.Contains(p.Zone, "..") {
+	if p.Weekdays < 1 || p.Weekdays > 127 {
+		return nil, errSnapshotPolicy
+	}
+	if p.Minute < 0 || p.Minute > 1439 {
+		return nil, errSnapshotPolicy
+	}
+	if p.Keep < 0 || p.Keep > maxSnapshotRetention || p.Enabled && p.Keep == 0 {
+		return nil, errSnapshotPolicy
+	}
+	if p.Zone == "" || len(p.Zone) > 128 || p.Zone == "Local" || strings.ContainsAny(p.Zone, "\\\x00") || strings.HasPrefix(p.Zone, "/") || strings.Contains(p.Zone, "..") {
 		return nil, errSnapshotPolicy
 	}
 	l, e := time.LoadLocation(p.Zone)

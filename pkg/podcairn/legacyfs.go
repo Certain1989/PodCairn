@@ -16,9 +16,9 @@ import (
 )
 
 const (
-	maxLegacyJSON    = 8 << 20
-	metadataHoldName = "podcairn-metadata-uncertain"
-	fdPrefix         = "/proc/self/fd/"
+	maxMetadataJSONBytes = 8 << 20
+	metadataHoldName     = "podcairn-metadata-uncertain"
+	fdPrefix             = "/proc/self/fd/"
 )
 
 var (
@@ -139,20 +139,20 @@ func readRegularAt(dir *os.File, name string, max int64) ([]byte, error) {
 	return data, nil
 }
 
-// Metadata files are the only replaceable legacy objects. Only a known
+// Metadata files are the only replaceable owned objects. Only a known
 // regular, single-link file may be replaced; all other occupants are held.
 // A unique exclusive temp file, checked fsync/close and parent sync prevent
 // false success. Existing bytes are never truncated in place.
-func writeLegacyJSON(path string, data []byte) error {
-	return writeLegacyJSONWithFault(path, data, nil)
+func writeMetadataJSON(path string, data []byte) error {
+	return writeMetadataJSONWithFault(path, data, nil)
 }
 
 // The fault hook is passed only by tests, at actual operation boundaries. A
 // durable pre-rename marker is conservative: a surviving marker always holds
 // this archive, even if the final metadata is readable. Never auto-clear it.
-func writeLegacyJSONWithFault(path string, data []byte, fault func(string) error) error {
+func writeMetadataJSONWithFault(path string, data []byte, fault func(string) error) error {
 	fail := func(step string) bool { return fault != nil && fault(step) != nil }
-	if len(data) > maxLegacyJSON {
+	if len(data) > maxMetadataJSONBytes {
 		return errLegacyState
 	}
 	dir, err := openArchiveDir(filepath.Dir(path))
@@ -164,7 +164,7 @@ func writeLegacyJSONWithFault(path string, data []byte, fault func(string) error
 		return errMetadataUncertain
 	}
 	name := filepath.Base(path)
-	old, err := readRegularAt(dir, name, maxLegacyJSON)
+	old, err := readRegularAt(dir, name, maxMetadataJSONBytes)
 	exists := err == nil
 	if err != nil && !errors.Is(err, unix.ENOENT) {
 		return errLegacyState
@@ -224,7 +224,7 @@ func writeLegacyJSONWithFault(path string, data []byte, fault func(string) error
 	if exists {
 		// Writers are serialized by the root and podcast locks. Refuse a
 		// changed occupant even if an unsupported external writer intervened.
-		current, e := readRegularAt(dir, name, maxLegacyJSON)
+		current, e := readRegularAt(dir, name, maxMetadataJSONBytes)
 		if e != nil || !bytes.Equal(current, old) {
 			return errOccupied
 		}
