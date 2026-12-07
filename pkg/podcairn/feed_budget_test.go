@@ -188,14 +188,17 @@ func TestResourceBudgetReferenceExpansion(t *testing.T) {
 // vector, not only the size of its admission channel. Keep both parsed
 // representations alive through admission refusal and release.
 func TestSettingsPerformanceTwoInputs(t *testing.T) {
-	if os.Getenv("PODCAIRN_RECONCILIATION_HISTORY_STRESS") != "1" {
-		t.Skip("opt-in simultaneous rich publisher inputs")
-	}
 	ctx := t.Context()
 	budget, _ := resourcePreset("performance")
+	// Exercise actual concurrent admission in every ordinary and race run.
+	// The deep workload additionally fills both inputs to the profile limit.
+	items := 12000
+	if os.Getenv("PODCAIRN_RECONCILIATION_HISTORY_STRESS") == "1" {
+		items = budget.FeedItems
+	}
 	var b strings.Builder
 	b.WriteString(`<rss><channel><title>Synthetic concurrent feeds</title>`)
-	for i := range budget.FeedItems {
+	for i := range items {
 		fmt.Fprintf(&b, `<item><guid>recording-%06d</guid><title>Recording %06d</title><description>%s</description><enclosure url="https://example.invalid/media/%06d.mp3" type="audio/mpeg" length="4096"/></item>`, i, i, strings.Repeat("Detailed notes for a synthetic recording. ", 6), i)
 	}
 	b.WriteString(`</channel></rss>`)
@@ -253,7 +256,7 @@ func TestSettingsPerformanceTwoInputs(t *testing.T) {
 		defer r.feed.releaseCapacity()
 		catMust(t, r.err)
 		held = append(held, r.feed)
-		if len(r.feed.Channel.Items) != budget.FeedItems {
+		if len(r.feed.Channel.Items) != items {
 			t.Fatal("truncated rich input")
 		}
 	}
@@ -266,5 +269,5 @@ func TestSettingsPerformanceTwoInputs(t *testing.T) {
 	if len(client.feedSlots) != 0 {
 		t.Fatal("profile slots leaked")
 	}
-	t.Logf("Performance admitted two complete %d-item rich inputs in %s", budget.FeedItems, time.Since(start))
+	t.Logf("Performance admitted two complete %d-item rich inputs in %s", items, time.Since(start))
 }
