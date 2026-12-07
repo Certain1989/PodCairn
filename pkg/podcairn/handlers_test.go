@@ -20,7 +20,7 @@ import (
 func testApp(t *testing.T) (*App, string) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, podcastsDir), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "podcasts"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -54,19 +54,6 @@ func nativeManagementAppWithPrivacy(t *testing.T, feed string, strict bool) (*Ap
 
 const nativeManagementFeed = `<rss><channel><title>Archive synthetic-secret</title><item><guid>synthetic-guid</guid><title>Recording</title><enclosure url="https://example.invalid/audio.mp3" type="audio/mpeg"/></item></channel></rss>`
 
-func seedPodcast(t *testing.T, dir, slug string) {
-	t.Helper()
-	dir = PodcastDir(dir, slug)
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveMeta(dir, &PodcastMeta{FeedURL: "https://example.invalid/feed?token=synthetic-secret", Title: "Archive synthetic-secret", Author: "Author", AddedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveIndex(dir, &EpisodeIndex{Episodes: []EpisodeEntry{{GUID: "synthetic-guid", Title: "synthetic-guid", Filename: "first.mp3", FileSize: 1000}, {GUID: "ep2", Title: "Second"}}}); err != nil {
-		t.Fatal(err)
-	}
-}
 func testGate(t *testing.T, app *App) *authGate {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "hash")
@@ -383,7 +370,7 @@ func TestUnboundSchedulerCannotMutate(t *testing.T) {
 			t.Fatal("unbound job not refused")
 		}
 	}
-	entries, e := os.ReadDir(filepath.Join(dir, podcastsDir))
+	entries, e := os.ReadDir(filepath.Join(dir, "podcasts"))
 	catMust(t, e)
 	if len(entries) != 0 {
 		t.Fatal("unbound scheduler created archive")
@@ -392,12 +379,15 @@ func TestUnboundSchedulerCannotMutate(t *testing.T) {
 
 func TestUnboundHTTPManagementCannotMutate(t *testing.T) {
 	app, dir := testApp(t)
-	seedPodcast(t, dir, "test")
-	pd := PodcastDir(dir, "test")
-	before, e := os.ReadFile(filepath.Join(pd, metaFilename))
-	catMust(t, e)
-	index, e := os.ReadFile(filepath.Join(pd, indexFilename))
-	catMust(t, e)
+	// These are foreign historical-looking files, not a second archive
+	// implementation. Unbound management must not interpret or change them.
+	pd := filepath.Join(dir, "podcasts", "test")
+	catMust(t, os.Mkdir(pd, 0700))
+	const metaFilename, indexFilename = ".podcairn.meta.json", ".podcairn.index.json"
+	before := []byte(`{"title":"Foreign synthetic metadata"}`)
+	index := []byte(`{"episodes":[{"filename":"foreign.mp3"}]}`)
+	catMust(t, os.WriteFile(filepath.Join(pd, metaFilename), before, 0600))
+	catMust(t, os.WriteFile(filepath.Join(pd, indexFilename), index, 0600))
 	app.Client = fixtureHTTP(func(req *http.Request) (*http.Response, error) {
 		t.Fatal("unbound HTTP management contacted upstream")
 		return nil, nil

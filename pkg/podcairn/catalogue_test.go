@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -364,4 +365,83 @@ func TestCatalogueJournalIOErrorHoldsOriginal(t *testing.T) {
 	if title != "" {
 		t.Fatalf("journal rollback not recovered: %q", title)
 	}
+}
+
+func TestWriterLockAndRoot(t *testing.T) {
+	if config := os.Getenv("PODCAIRN_TEST_WRITER_CONFIG"); config != "" {
+		media := os.Getenv("PODCAIRN_TEST_WRITER_MEDIA")
+		if r, e := acquireArchiveRoots(t.Context(), config, media, false); !errors.Is(e, errWriterBusy) {
+			if r != nil {
+				r.Close()
+			}
+			t.Fatalf("second writer: %v", e)
+		}
+		for _, path := range []string{config, filepath.Join(media, archivePrivate)} {
+			d, e := openAbsoluteDir(path)
+			catMust(t, e)
+			lock, e := takeStableArchiveLock(d, false)
+			catMust(t, d.Close())
+			if !errors.Is(e, errWriterBusy) {
+				if lock != nil {
+					lock.Close()
+				}
+				t.Fatalf("second process acquired root lock: %v", e)
+			}
+		}
+		return
+	}
+	ctx := t.Context()
+	r, config, media := syntheticArchive(t)
+	paths := []string{filepath.Join(config, archiveLock), filepath.Join(media, archivePrivate, archiveLock)}
+	var before []os.FileInfo
+	for _, path := range paths {
+		info, e := os.Stat(path)
+		catMust(t, e)
+		before = append(before, info)
+	}
+	childCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(childCtx, os.Args[0], "-test.run=^TestWriterLockAndRoot$")
+	cmd.Env = append(os.Environ(), "PODCAIRN_TEST_WRITER_CONFIG="+config, "PODCAIRN_TEST_WRITER_MEDIA="+media)
+	if output, e := cmd.CombinedOutput(); e != nil {
+		t.Fatalf("second process: %v\n%s", e, output)
+	}
+	catMust(t, r.Close())
+	r2, e := acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	catMust(t, r2.Close())
+	for i, path := range paths {
+		info, e := os.Stat(path)
+		catMust(t, e)
+		if !os.SameFile(info, before[i]) {
+			t.Fatal("writer lock recreated")
+		}
+	}
+}
+
+func TestArchivePathAliases(t *testing.T) {
+	r, config, media := syntheticArchive(t)
+	catMust(t, r.Close())
+	ctx := t.Context()
+	alias := filepath.Join(t.TempDir(), "alias")
+	catMust(t, os.Symlink(config, alias))
+	if opened, e := acquireArchiveRoots(ctx, alias, media, false); e == nil {
+		opened.Close()
+		t.Fatal("symlink root followed")
+	}
+	path := filepath.Join(config, catalogueName)
+	original, e := os.ReadFile(path)
+	catMust(t, e)
+	other := filepath.Join(config, "foreign.sqlite")
+	catMust(t, os.Link(path, other))
+	if opened, e := acquireArchiveRoots(ctx, config, media, false); e == nil {
+		opened.Close()
+		t.Fatal("hardlinked catalogue accepted")
+	}
+	repairBytes(t, path, original)
+	repairBytes(t, other, original)
+	catMust(t, os.Remove(other))
+	opened, e := acquireArchiveRoots(ctx, config, media, false)
+	catMust(t, e)
+	catMust(t, opened.Close())
 }

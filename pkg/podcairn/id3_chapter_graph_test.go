@@ -1,14 +1,25 @@
 package podcairn
 
 import (
-	"bytes"
-	"context"
 	"database/sql"
 	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+// These independently authored fixture helpers construct source bytes; they
+// are not a parser or a second media publication implementation.
+func id3SyncSize(n int) []byte {
+	return []byte{byte(n>>21) & 127, byte(n>>14) & 127, byte(n>>7) & 127, byte(n) & 127}
+}
+func id3Frame(id string, data []byte) []byte {
+	out := make([]byte, 10+len(data))
+	copy(out, id)
+	copy(out[4:8], id3SyncSize(len(data)))
+	copy(out[10:], data)
+	return out
+}
 
 func chapterTestFrame(version byte, id string, payload []byte) []byte {
 	b := id3Frame(id, payload)
@@ -59,7 +70,7 @@ func TestID3UnsynchronisedChapterAndOffsets(t *testing.T) {
 				frame = chapterTestFrame(version, "CHAP", chapterTestPayload(version, "source-id", 0, 3000, first, last, title))
 			}
 			raw := chapterTestTag(version, flags, frame, audio)
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			nativeIngestFixture(t, r, media, 1)
 			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
@@ -70,41 +81,9 @@ func TestID3UnsynchronisedChapterAndOffsets(t *testing.T) {
 				return c.QueryRowContext(ctx, `SELECT exact_name FROM path_claims WHERE episode_id=?`, j.id).Scan(&name)
 			}))
 			path := filepath.Join(media, j.folder, name)
-			f, e := os.Open(path)
-			catMust(t, e)
-			defer f.Close()
-			st, e := f.Stat()
-			catMust(t, e)
-			start, end, frames, e := inspectMP3Tag(f, st.Size())
-			catMust(t, e)
-			p := id3Preserver{ctx: ctx, meta: &PodcastMeta{metadataClassified: true, descriptiveMetadata: true}}
-			n := 0
-			for _, v := range frames {
-				if v.id != "CHAP" {
-					continue
-				}
-				n++
-				c, e := p.chapter(v)
-				catMust(t, e)
-				if c.times != [2]uint32{0, 3000} || !bytes.Contains(c.nested, []byte("Synthetic chapter")) {
-					t.Fatal("chapter title or time changed")
-				}
-				want := [2]uint32{unknownChapterOffset, unknownChapterOffset}
-				if version == 4 {
-					want = [2]uint32{uint32(start), uint32(end)}
-				}
-				if c.offsets != want {
-					t.Fatal("offset translation", c.offsets, want)
-				}
-			}
-			if n != 1 {
-				t.Fatal("chapter missing")
-			}
-			final, e := os.ReadFile(path)
-			catMust(t, e)
-			if !bytes.HasSuffix(final, audio) {
-				t.Fatal("MPEG bytes changed")
-			}
+			// Compare to the independently authored complete tag and audio, not
+			// to a tag rewritten or interpreted by the retired fixture writer.
+			repairBytes(t, path, raw)
 		})
 	}
 }
@@ -126,7 +105,7 @@ func TestID3AdverseChapterGraphNative(t *testing.T) {
 		{"cycle", append(toc("a", "b"), toc("b", "a")...)}, {"missing-child", append(chapter("one", 3000), toc("root", "missing")...)}, {"duplicate-id", append(chapter("one", 3000), chapter("one", 3000)...)}, {"outside-duration", chapter("one", 10000000)}, {"linked-picture", id3Frame("APIC", []byte("\x00-->\x00\x03\x00https://example.invalid/cover"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			r, _, media := syntheticArchive(t)
 			nativeIngestFixture(t, r, media, 1)
 			j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)

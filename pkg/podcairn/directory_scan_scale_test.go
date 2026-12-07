@@ -9,6 +9,10 @@ import (
 	"testing"
 )
 
+// Test-only reference threshold: the native catalogue and physical scans must
+// work beyond the former directory cap. It is not a runtime limit.
+const maxDirectoryEntries = 32768
+
 func TestCollisionScansBeyondHistoricalDirectoryLimit(t *testing.T) {
 	if os.Getenv("PODCAIRN_DIRECTORY_STRESS") != "1" {
 		t.Skip("opt-in large physical directory stress")
@@ -24,12 +28,8 @@ func TestCollisionScansBeyondHistoricalDirectoryLimit(t *testing.T) {
 	defer d.Close()
 	catMust(t, checkFinalNames(ctx, d, "available.mp3", false))
 	catMust(t, checkFolderName(ctx, d, "Podcast"))
-	stage := legacyStage{parent: d}
-	if stage.occupiedContext(ctx, "available.mp3") {
-		t.Fatal("free name held solely by directory size")
-	}
 	catMust(t, os.WriteFile(filepath.Join(dir, "Available.MP3"), nil, 0600))
-	if !errors.Is(checkFinalNames(ctx, d, "available.mp3", false), errOccupied) || !stage.occupiedContext(ctx, "available.mp3") {
+	if !errors.Is(checkFinalNames(ctx, d, "available.mp3", false), errOccupied) {
 		t.Fatal("case alias missed")
 	}
 	catMust(t, os.Mkdir(filepath.Join(dir, "PODCAST"), 0700))
@@ -38,7 +38,7 @@ func TestCollisionScansBeyondHistoricalDirectoryLimit(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if !errors.Is(checkFinalNames(cancelled, d, "free.mp3", false), context.Canceled) || !stage.occupiedContext(cancelled, "free.mp3") {
+	if !errors.Is(checkFinalNames(cancelled, d, "free.mp3", false), context.Canceled) {
 		t.Fatal("cancellation ignored")
 	}
 }

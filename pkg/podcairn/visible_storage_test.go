@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -258,6 +259,65 @@ func TestVisibleNamespaceProvisionalMarkers(t *testing.T) {
 			}
 			assertEmptyDirectorySnapshot(t, backup)
 			assertUpgradeBytes(t, marker, []byte("preserve"))
+		})
+	}
+}
+
+func TestMetadataFaultBoundariesHoldUncertainGeneration(t *testing.T) {
+	for _, point := range []string{"write", "file-sync", "close", "marker-sync", "rename", "parent-sync"} {
+		t.Run(point, func(t *testing.T) {
+			ctx := t.Context()
+			r, config, media := syntheticArchive(t)
+			cfg := remapConfig(config, media, "shared")
+			catMust(t, writeArchiveConfig(r, cfg, true))
+			path := filepath.Join(config, archiveConfigName)
+			old := mustReadForward(t, path)
+			before, e := os.Stat(path)
+			catMust(t, e)
+			catMust(t, writeArchiveConfig(r, cfg, false))
+			after, e := os.Stat(path)
+			catMust(t, e)
+			if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+				t.Fatal("identical settings rewritten")
+			}
+			updated := cfg
+			updated.PollInterval += time.Hour
+			settings := settingsFile(updated, r.id)
+			data, e := json.MarshalIndent(settings, "", "  ")
+			catMust(t, e)
+			data = append(data, '\n')
+			hit := false
+			e = writeLegacyJSONWithFault(path, data, func(step string) error {
+				if step == point {
+					hit = true
+					return errors.New("synthetic interruption")
+				}
+				return nil
+			})
+			if e == nil || !hit {
+				t.Fatal("fault not exercised or false success")
+			}
+			want := old
+			if point == "parent-sync" {
+				want = data
+			}
+			repairBytes(t, path, want)
+			catMust(t, r.Close())
+			uncertain := point == "marker-sync" || point == "rename" || point == "parent-sync"
+			for range 2 {
+				r, e := acquireArchiveRoots(ctx, config, media, false)
+				catMust(t, e)
+				loaded, e := readArchiveSettings(r)
+				if uncertain {
+					if !errors.Is(e, errMetadataUncertain) || !errors.Is(writeArchiveConfig(r, updated, false), errMetadataUncertain) {
+						t.Fatal("uncertain settings readable or replaced")
+					}
+				} else if e != nil || loaded.PollInterval != cfg.PollInterval.String() {
+					t.Fatal("old settings not preserved", e)
+				}
+				catMust(t, r.Close())
+			}
+			repairBytes(t, path, want)
 		})
 	}
 }

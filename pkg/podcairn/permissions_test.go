@@ -209,7 +209,7 @@ func TestPrivateCompanionPermissionLifecycle(t *testing.T) {
 func TestMediaDirectoryAdmission(t *testing.T) {
 	ctx := context.Background()
 	cfg := emptyStartupConfig(t)
-	for _, mode := range []os.FileMode{0755, 0770, 0750 | os.ModeSetgid} {
+	for _, mode := range []os.FileMode{0550, 0755, 0770, 0750 | os.ModeSetgid} {
 		catMust(t, os.Chmod(cfg.MediaDir, mode))
 		if r, _, e := openStartupArchive(ctx, cfg, false, true); e == nil {
 			r.Close()

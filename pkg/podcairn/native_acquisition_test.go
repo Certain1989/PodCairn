@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -11,6 +12,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -266,4 +268,70 @@ func TestNativeAcquisitionRejectsIncompleteHTTP(t *testing.T) {
 			catalogueCount(t, r.catalogue, "intents", 0)
 		})
 	}
+}
+
+func TestDownloadEpisodeNetworkError(t *testing.T) {
+	ctx := t.Context()
+	r, _, media := syntheticArchive(t)
+	nativeIngestFixture(t, r, media, 1)
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("closed fixture contacted") }))
+	client := fixtureCheckedClient(ctx, srv)
+	srv.Close()
+	if e = ingestCatalogueEpisode(ctx, r, client, j); e == nil {
+		t.Fatal("network failure accepted")
+	}
+	n, e := nativeTestArchived(ctx, r)
+	catMust(t, e)
+	if n != 0 {
+		t.Fatal("false archived state")
+	}
+	catalogueCount(t, r.catalogue, "path_claims", 0)
+	catalogueCount(t, r.catalogue, "intents", 0)
+	entries, e := os.ReadDir(filepath.Join(media, archivePrivate, archiveStaging))
+	catMust(t, e)
+	if len(entries) != 0 {
+		t.Fatal("network failure retained scratch")
+	}
+}
+
+func TestDownloadEpisodeSkipsExisting(t *testing.T) {
+	ctx := t.Context()
+	r, _, media := syntheticArchive(t)
+	raw := nativeIngestFixture(t, r, media, 1)
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(raw), j))
+	v, e := loadVerificationTarget(ctx, r.catalogue, j.podcast, j.id)
+	catMust(t, e)
+	path := filepath.Join(media, v.folder, v.name)
+	repairBytes(t, path, raw)
+	catMust(t, os.Remove(path))
+	status, _, e := verifyCatalogueEpisode(ctx, r, j.podcast, j.id, verificationPassBytes)
+	catMust(t, e)
+	if status != "missing" {
+		t.Fatal("claimed missing file not detected", status)
+	}
+	if _, e = nextCatalogueJob(ctx, r.catalogue, j.podcast); !errors.Is(e, sql.ErrNoRows) {
+		t.Fatal("archived missing file silently queued for replacement", e)
+	}
+	repairAbsent(t, path)
+	catalogueCount(t, r.catalogue, "path_claims", 1)
+	catalogueCount(t, r.catalogue, "intents", 0)
+}
+
+func TestDownloadEpisodeEmptyURL(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+	item := sampleItem("missing", "Missing enclosure", "Mon, 05 Jan 2026 00:00:00 GMT", "")
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), feedWith(item)))
+	catalogueCount(t, r.catalogue, "accepted_items", 1)
+	if _, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID); !errors.Is(e, sql.ErrNoRows) {
+		t.Fatal("missing enclosure queued for acquisition", e)
+	}
+	catalogueCount(t, r.catalogue, "path_claims", 0)
+	catalogueCount(t, r.catalogue, "intents", 0)
 }
