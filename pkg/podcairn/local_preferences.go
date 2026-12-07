@@ -1,0 +1,166 @@
+package podcairn
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"time"
+)
+
+// localPreferences is the nonsecret, restart-applied portion of deployment
+// configuration. Archive-scoped policies and bootstrap credentials are not
+// preferences. A preference is absent until explicitly saved or overridden.
+type localPreferences struct {
+	poll, verify   time.Duration
+	logFormat      string
+	directoryApple bool
+	reserve        diskReservePolicy
+	budgets        resourceBudgets
+}
+
+func defaultLocalPreferences() localPreferences {
+	return localPreferences{poll: time.Hour, logFormat: "text", reserve: defaultDiskReserve(), budgets: defaultResourceBudgets()}
+}
+
+// Only the bounded set of known names may occur in this transient input or
+// display representation. The persistent record uses individual typed columns.
+type preferenceValues map[string]string
+
+type preferenceField struct {
+	name             string
+	minimum, maximum int64
+	budget           *int
+	wide             *int64
+	duration         *time.Duration
+	allowOff         bool
+	text             *string
+	boolean          *bool
+}
+
+func (p *localPreferences) fields() []preferenceField {
+	fields := []preferenceField{
+		{name: "POLL_INTERVAL", duration: &p.poll, minimum: int64(time.Minute), maximum: math.MaxInt64},
+		{name: "VERIFY_INTERVAL", duration: &p.verify, minimum: int64(24 * time.Hour), maximum: math.MaxInt64, allowOff: true},
+		{name: "LOG_FORMAT", text: &p.logFormat},
+		{name: "DIRECTORY_APPLE", boolean: &p.directoryApple},
+		{name: "DISK_RESERVE_BYTES", wide: &p.reserve.absolute, minimum: maxEpisodeBytes, maximum: math.MaxInt64},
+		{name: "DISK_RESERVE_PERCENT", wide: &p.reserve.percent, maximum: 99},
+	}
+	for _, f := range p.budgets.fields() {
+		fields = append(fields, preferenceField{name: f.name, budget: f.value, minimum: int64(f.min), maximum: int64(f.max)})
+	}
+	return fields
+}
+
+func (f preferenceField) set(raw string) error {
+	switch {
+	case f.duration != nil:
+		if f.allowOff && raw == "off" {
+			*f.duration = 0
+			return nil
+		}
+		d, err := time.ParseDuration(raw)
+		if err != nil || int64(d) < f.minimum || int64(d) > f.maximum {
+			hint := ""
+			if f.allowOff {
+				hint = " or off"
+			}
+			return fmt.Errorf("%s must be at least %s%s", f.name, time.Duration(f.minimum), hint)
+		}
+		*f.duration = d
+	case f.text != nil:
+		if raw != "text" && raw != "json" {
+			return fmt.Errorf("%s must be text or json", f.name)
+		}
+		*f.text = raw
+	case f.boolean != nil:
+		if raw != "true" && raw != "false" {
+			return fmt.Errorf("%s must be true or false", f.name)
+		}
+		*f.boolean = raw == "true"
+	default:
+		n, err := strconv.ParseUint(raw, 10, 63)
+		if err != nil || n < uint64(f.minimum) || n > uint64(f.maximum) {
+			return fmt.Errorf("%s must be an integer in %d..%d", f.name, f.minimum, f.maximum)
+		}
+		if f.budget != nil {
+			*f.budget = int(n)
+		} else {
+			*f.wide = int64(n)
+		}
+	}
+	return nil
+}
+
+func (f preferenceField) value() string {
+	switch {
+	case f.duration != nil:
+		if f.allowOff && *f.duration == 0 {
+			return "off"
+		}
+		return f.duration.String()
+	case f.text != nil:
+		return *f.text
+	case f.boolean != nil:
+		return strconv.FormatBool(*f.boolean)
+	case f.budget != nil:
+		return strconv.Itoa(*f.budget)
+	default:
+		return strconv.FormatInt(*f.wide, 10)
+	}
+}
+
+func (p localPreferences) values() preferenceValues {
+	out := make(preferenceValues, 28)
+	for _, f := range p.fields() {
+		out[f.name] = f.value()
+	}
+	return out
+}
+
+// Parse supplied fields against the same vocabulary and ranges regardless of
+// source. Whole-vector validation occurs only after all edits have been applied.
+func (p *localPreferences) apply(values preferenceValues) error {
+	matched := 0
+	for _, f := range p.fields() {
+		if raw, ok := values[f.name]; ok {
+			if err := f.set(raw); err != nil {
+				return err
+			}
+			matched++
+		}
+	}
+	if matched != len(values) {
+		return fmt.Errorf("unknown preference field")
+	}
+	return nil
+}
+
+// Validate the saved fallback independently, even when an environment override
+// would hide its invalidity. Never save the effective override vector.
+func resolveLocalPreferences(saved, overrides preferenceValues) (fallback, effective localPreferences, err error) {
+	fallback = defaultLocalPreferences()
+	if err = fallback.apply(saved); err != nil {
+		return
+	}
+	if _, err = fallback.budgets.checked(); err != nil {
+		return
+	}
+	effective = fallback
+	if err = effective.apply(overrides); err != nil {
+		return
+	}
+	_, err = effective.budgets.checked()
+	return
+}
+
+func localPreferenceOverrides(lookup func(string) (string, bool)) preferenceValues {
+	p := defaultLocalPreferences()
+	out := make(preferenceValues)
+	for _, f := range p.fields() {
+		if value, present := lookup(f.name); present {
+			out[f.name] = value
+		}
+	}
+	return out
+}
