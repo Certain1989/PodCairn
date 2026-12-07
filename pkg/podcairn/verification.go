@@ -303,6 +303,7 @@ type verificationReport struct {
 	Coverage           string         `json:"coverage"`
 	AudioOutcomes      map[string]int `json:"audio_outcomes,omitempty"`
 	CompanionOutcomes  map[string]int `json:"companion_outcomes,omitempty"`
+	CoverStatus        string         `json:"cover_status,omitempty"`
 }
 
 // Observed outcomes and completeness are independent: a complete pass can find damage.
@@ -325,6 +326,9 @@ func (r *verificationReport) recordCompanion(status string) {
 }
 func (r verificationReport) summary() string {
 	parts := []string{fmt.Sprintf("coverage: %s; audio checked: %d; companions checked: %d", r.Coverage, r.Observed, r.CompanionsObserved)}
+	if r.CoverStatus != "" {
+		parts = append(parts, "owned cover: "+r.CoverStatus)
+	}
 	for _, group := range []struct {
 		label  string
 		counts map[string]int
@@ -366,7 +370,7 @@ func verifyPodcast(ctx context.Context, r *archiveRoots, podcast, episode string
 // One bounded native pass, after acquisition and only while the existing
 // scheduler is idle. Persist the start before reading any media; restart
 // cannot reset its interval or byte budget. No writes when disabled or empty.
-func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.Duration, now time.Time, capBytes int64, yield func() bool) error {
+func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.Duration, now time.Time, capBytes int64, yield func() bool) (result error) {
 	if interval == 0 {
 		return nil
 	}
@@ -428,6 +432,27 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 	if e != nil {
 		return e
 	}
+	advanced := false
+	// Only an actual admitted pass can affect the persistent outcome.
+	defer func() {
+		if errors.Is(result, context.Canceled) || errors.Is(result, errWriterBusy) {
+			return
+		}
+		// Queue arrival can interrupt further work but cannot erase an
+		// already attempted failure. Preserve the existing conservative
+		// positive-progress requirement for clearing a previous failure.
+		queued := yield()
+		if result == nil && (queued || !advanced) {
+			return
+		}
+		statusCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		e := r.catalogue.write(statusCtx, func(tx *sql.Tx) error {
+			_, e := tx.ExecContext(statusCtx, `UPDATE archive SET verification_failed=? WHERE singleton=1 AND verification_started=? AND verification_failed!=?`, result != nil, catalogueDeadline(now), result != nil)
+			return e
+		})
+		result = errors.Join(result, e)
+	}()
 	remaining := capBytes
 	rowBudget := maxVerificationRows
 	if companionFirst && len(companions) > 0 {
@@ -437,6 +462,7 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 		}
 		remaining -= n
 		rowBudget -= observed
+		advanced = observed > 0
 	}
 	for _, row := range rows[:min(len(rows), rowBudget)] {
 		if yield() {
@@ -450,6 +476,7 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 			// commit. A partially consumed pass leaves it for next time.
 			if remaining == capBytes && capBytes == verificationPassBytes && !yield() {
 				_, _, e = verifyCatalogueEpisodeCursor(ctx, r, row.podcast, row.episode, maxEpisodeBytes, true)
+				advanced = advanced || e == nil
 				return e
 			}
 			// A smaller explicitly supplied cap must still be respected.
@@ -463,13 +490,15 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 		if e != nil {
 			return e
 		}
+		advanced = true
 		rowBudget--
 		if remaining == 0 {
 			return nil
 		}
 	}
 	if !companionFirst && len(companions) > 0 && rowBudget > 0 && remaining > 0 {
-		_, _, _, _, e := verifyCompanionPass(ctx, r, companions[:min(len(companions), rowBudget)], remaining, yield)
+		observed, _, _, _, e := verifyCompanionPass(ctx, r, companions[:min(len(companions), rowBudget)], remaining, yield)
+		advanced = advanced || observed > 0
 		return e
 	}
 	return nil

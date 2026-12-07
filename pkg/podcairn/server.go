@@ -168,6 +168,7 @@ func run(cfg Config, initIfEmpty bool) error {
 	app.scheduler = newScheduler(ctx, app)
 	app.backup = newSnapshotScheduler(ctx, root, catalogueSnapshotRoot, true)
 	app.scheduler.verifyInterval = cfg.VerifyInterval
+	app.notifications = newNotificationWorker(ctx, app)
 	var srv *http.Server
 	var listener net.Listener
 	if gate != nil {
@@ -193,6 +194,7 @@ func run(cfg Config, initIfEmpty bool) error {
 	done := make(chan struct{})
 	go func() { defer close(done); app.scheduler.run(cfg.PollInterval) }()
 	go app.backup.run()
+	go app.notifications.run()
 	failed := make(chan error, 1)
 	if srv != nil {
 		go func() {
@@ -226,6 +228,7 @@ func run(cfg Config, initIfEmpty bool) error {
 	}
 	<-done
 	<-app.backup.done
+	<-app.notifications.done
 	if proxyDone != nil {
 		<-proxyDone
 	}
@@ -256,6 +259,8 @@ func (app *App) routes() http.Handler {
 	mux.HandleFunc("GET /explorer", app.expensivePage(app.handleArchiveExplorer))
 	mux.HandleFunc("GET /problems", app.expensivePage(app.handleProblemOverview))
 	mux.HandleFunc("GET /storage", app.expensivePage(app.handleStorageOverview))
+	mux.HandleFunc("GET /settings/notifications", app.handleNotifications)
+	mux.HandleFunc("POST /settings/notifications", app.handleNotifications)
 	mux.HandleFunc("GET /settings/network", app.handleTrustedNetwork)
 	mux.HandleFunc("POST /settings/network", app.handleTrustedNetwork)
 	mux.HandleFunc("GET /backup", app.handleSnapshotPolicy)

@@ -157,39 +157,39 @@ func (app *App) handleDirectoryPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !directoryForm(r, "choice") || !validRootBinding(field(r, "choice")) {
-		http.Error(w, "invalid directory selection", 400)
+		app.managementRefusal(w, r, "invalid directory selection", 400, "/add")
 		return
 	}
 	if !app.directory.enter() {
-		http.Error(w, "directory busy", 429)
+		app.managementRefusal(w, r, "directory busy", 429, "/add")
 		return
 	}
 	defer app.directory.leave()
 	choice, ok := app.directory.takeChoice(csrfToken(r), field(r, "choice"), false)
 	if !ok {
-		http.Error(w, "directory selection expired", 409)
+		app.managementRefusal(w, r, "directory selection expired", 409, "/add")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), directoryTimeout)
 	defer cancel()
 	existing, e := app.directoryDuplicate(ctx, choice.locator)
 	if e != nil || existing {
-		http.Error(w, "feed already subscribed or archive unavailable", 409)
+		app.managementRefusal(w, r, "feed already subscribed or archive unavailable", 409, "/add")
 		return
 	}
 	// This is the ordinary checked feed parser and observation validator, not
 	// directory-supplied metadata or a new acquisition implementation.
 	feed, effective, _, e := fetchCatalogueSnapshot(scopedClient(ctx, app.Client, nil), choice.locator)
 	if e != nil || feed == nil || ctx.Err() != nil || directoryPrivateLocator(effective) {
-		http.Error(w, "original public RSS feed unavailable", 422)
+		app.managementRefusal(w, r, "original public RSS feed unavailable", 422, "/add")
 		return
 	}
 	if e = prepareBlankGUIDs(ctx, nil, "", feed, true); e != nil {
-		http.Error(w, "original RSS feed invalid", 422)
+		app.managementRefusal(w, r, "original RSS feed invalid", 422, "/add")
 		return
 	}
 	if _, _, _, e = validatedFeedObservations(feed); e != nil {
-		http.Error(w, "original RSS feed invalid", 422)
+		app.managementRefusal(w, r, "original RSS feed invalid", 422, "/add")
 		return
 	}
 	// The preview contains only independently qualified publisher metadata.
@@ -198,7 +198,7 @@ func (app *App) handleDirectoryPreview(w http.ResponseWriter, r *http.Request) {
 	data := app.directoryAddData(r)
 	token, e := app.directory.putChoice(data.CSRF, choice.locator, true)
 	if e != nil {
-		http.Error(w, "directory selection unavailable", 503)
+		app.managementRefusal(w, r, "directory selection unavailable", 503, "/add")
 		return
 	}
 	data.DirectoryPreview = &directoryPreviewView{Title: publicText(&meta, feed.Channel.Title, "Podcast"), Author: publicText(&meta, feed.Channel.Author(), ""), Episodes: len(feed.Channel.Items), Token: token}
@@ -213,17 +213,17 @@ func (app *App) handleDirectoryConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !directoryForm(r, "choice", "confirm") || !validRootBinding(field(r, "choice")) || field(r, "confirm") != "yes" {
-		http.Error(w, "explicit confirmation required", 400)
+		app.managementRefusal(w, r, "explicit confirmation required", 400, "/add")
 		return
 	}
 	choice, ok := app.directory.takeChoice(csrfToken(r), field(r, "choice"), true)
 	if !ok {
-		http.Error(w, "directory preview expired", 409)
+		app.managementRefusal(w, r, "directory preview expired", 409, "/add")
 		return
 	}
 	existing, e := app.directoryDuplicate(r.Context(), choice.locator)
 	if e != nil || existing {
-		http.Error(w, "feed already subscribed or archive unavailable", 409)
+		app.managementRefusal(w, r, "feed already subscribed or archive unavailable", 409, "/add")
 		return
 	}
 	app.enqueue(w, r, []schedulerJob{{kind: "add", locator: choice.locator}})

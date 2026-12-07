@@ -348,6 +348,11 @@ func ingestCatalogueEpisodeOnce(ctx context.Context, r *archiveRoots, client HTT
 	if e = finishAcquisition(ctx, r, id, nil); e != nil {
 		return e
 	}
+	if notificationActualFailure(err) {
+		if e = recordEpisodeNotificationFailure(ctx, r.catalogue, j, err, time.Now()); e != nil {
+			return errors.Join(err, e)
+		}
+	}
 	if holdMediaFailure && errors.Is(err, errMediaHeld) || errors.Is(err, errOccupied) {
 		if e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 			return exactlyOne(tx.ExecContext(ctx, `UPDATE episodes SET phase='held',error_code=? WHERE episode_id=? AND phase='pending'`, failureReason(err), j.id))
@@ -416,15 +421,15 @@ func streamCatalogueEpisodeWithFault(ctx context.Context, r *archiveRoots, clien
 // Keep config/journal and media/scratch reservations in the same conservative
 // ledger when they share a physical device. Independent devices have
 // independent capacity and reserved counters.
-func reserveCatalogueJob(r *archiveRoots) (func(), error) {
-	release, e := reserveSharedDisk(r.media, 3*maxEpisodeBytes)
+func reserveCatalogueJob(ctx context.Context, r *archiveRoots) (func(), error) {
+	release, e := reserveArchiveDisk(ctx, r, r.media, 3*maxEpisodeBytes)
 	if e != nil {
 		return nil, e
 	}
 	configRelease, e := reserveSharedDisk(r.config, 64<<20)
 	if e != nil {
 		release()
-		return nil, e
+		return nil, recordArchiveDiskError(ctx, r, e)
 	}
 	return func() { configRelease(); release() }, nil
 }

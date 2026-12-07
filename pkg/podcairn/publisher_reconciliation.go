@@ -358,7 +358,7 @@ func retainPublisherDeferral(ctx context.Context, tx feedMutationQuery, podcast 
 	digest := catalogueDigest(witness)
 	var count int
 	var exists bool
-	if err = scanFeedRow(ctx, tx, `SELECT count(*),coalesce(max(digest=?),0) FROM publisher_deferral_witnesses WHERE podcast_id=? AND kind=? AND value=?`, []any{digest, podcast, entry.kind, entry.value}, &count, &exists); err != nil {
+	if err = scanCatalogueRow(ctx, tx, `SELECT count(*),coalesce(max(digest=?),0) FROM publisher_deferral_witnesses WHERE podcast_id=? AND kind=? AND value=?`, []any{digest, podcast, entry.kind, entry.value}, &count, &exists); err != nil {
 		return err
 	}
 	if exists {

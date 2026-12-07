@@ -25,6 +25,7 @@ type App struct {
 	Heartbeat       *PollHeartbeat
 	scheduler       *archiveScheduler
 	backup          *snapshotScheduler
+	notifications   *notificationWorker
 	directory       *directoryLookup
 	coverSlots      chan struct{}
 	pageBusy        atomic.Bool
@@ -338,15 +339,15 @@ func (app *App) applySettings(w http.ResponseWriter, r *http.Request, change fun
 		}
 		switch {
 		case errors.Is(err, errWriterBusy):
-			http.Error(w, "archive busy; settings not changed; retry after current work finishes", 409)
+			app.managementRefusal(w, r, "archive busy; settings not changed; retry after current work finishes", 409, "/podcasts/"+publicID(slug)+"#settings")
 		case errors.Is(err, errLegacyState), errors.Is(err, errAcquisitionHeld):
-			http.Error(w, "archive held; settings not changed", 409)
+			app.managementRefusal(w, r, "archive held; settings not changed", 409, "/podcasts/"+publicID(slug)+"#settings")
 		case errors.Is(err, errStaleSettings):
-			http.Error(w, "archive settings changed; reload before retrying", 409)
+			app.managementRefusal(w, r, "archive settings changed; reload before retrying", 409, "/podcasts/"+publicID(slug)+"#settings")
 		case errors.Is(err, errSettings):
-			http.Error(w, "invalid settings", 400)
+			app.managementRefusal(w, r, "invalid settings", 400, "/podcasts/"+publicID(slug)+"#settings")
 		default:
-			http.Error(w, "settings not confirmed", 500)
+			app.managementRefusal(w, r, "settings not confirmed", 500, "/podcasts/"+publicID(slug)+"#settings")
 		}
 		return
 	}
@@ -462,7 +463,7 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 	}
 	locator := field(r, "url")
 	if field(r, "confirm") != "yes" || !validNewLocator(locator) {
-		http.Error(w, "explicit confirmation and valid HTTPS locator required", 400)
+		app.managementRefusal(w, r, "explicit confirmation and valid HTTPS locator required", 400, "/problems")
 		return
 	}
 	if field(r, "mode") == "rotate" {
@@ -470,7 +471,7 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if field(r, "mode") != "new" {
-		http.Error(w, "invalid source action", 400)
+		app.managementRefusal(w, r, "invalid source action", 400, "/problems")
 		return
 	}
 	slug, ok := app.resolve(w, r)
@@ -479,7 +480,7 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 	}
 	expected, e := expectedSettings(r, slug)
 	if e != nil {
-		http.Error(w, "invalid settings", 400)
+		app.managementRefusal(w, r, "invalid settings", 400, "/problems")
 		return
 	}
 	if _, e = changeCatalogueMeta(r.Context(), app.Roots, slug, func(m *PodcastMeta) (bool, error) {
@@ -493,9 +494,9 @@ func (app *App) handleSource(w http.ResponseWriter, r *http.Request) {
 		return true, nil
 	}); e != nil {
 		if errors.Is(e, errStaleSettings) {
-			http.Error(w, "archive settings changed; reload before retrying", 409)
+			app.managementRefusal(w, r, "archive settings changed; reload before retrying", 409, "/problems")
 		} else {
-			http.Error(w, "archive held or busy", 409)
+			app.managementRefusal(w, r, "archive held or busy", 409, "/problems")
 		}
 		return
 	}

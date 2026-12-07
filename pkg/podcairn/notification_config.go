@@ -1,0 +1,188 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+// The private catalogue is the sole configuration authority. The credential
+// is not a consumer token: only this transport reads it, and portable backup
+// copies retain the catalogue's existing private access controls. Every
+// restore clears the credential and disables the destination pending review.
+type notificationSettings struct {
+	Destination                                         notificationDestination
+	Revision                                            string
+	Enabled, Recovery, IncludeTitle, ReviewRequired     bool
+	LastSuccess, LastFailure, BlockedUntil, TestAttempt sql.NullInt64
+	Failure, TestResult                                 string
+}
+
+const notificationSettingsSQL = `SELECT revision,provider,endpoint,token,enabled,recovery,include_title,review_required,last_success,last_failure,coalesce(failure,''),blocked_until,test_attempt,coalesce(test_result,'') FROM notification_settings WHERE singleton=1`
+
+func readNotificationSettings(ctx context.Context, q catalogueQuery) (notificationSettings, error) {
+	s := notificationSettings{Recovery: true}
+	e := q.QueryRowContext(ctx, notificationSettingsSQL).Scan(&s.Revision, &s.Destination.Provider, &s.Destination.Endpoint, &s.Destination.Token, &s.Enabled, &s.Recovery, &s.IncludeTitle, &s.ReviewRequired, &s.LastSuccess, &s.LastFailure, &s.Failure, &s.BlockedUntil, &s.TestAttempt, &s.TestResult)
+	if errors.Is(e, sql.ErrNoRows) {
+		return s, nil
+	}
+	if e != nil {
+		return notificationSettings{}, e
+	}
+	normalized, e := normalizeNotificationConfiguration(s.Destination, s.Enabled)
+	if e != nil || normalized != s.Destination || !rssID(s.Revision) || s.Enabled && s.ReviewRequired {
+		return notificationSettings{}, errNotificationConfig
+	}
+	return s, nil
+}
+func loadNotificationSettings(ctx context.Context, c *catalogue) (s notificationSettings, e error) {
+	e = c.read(ctx, func(q *sql.Conn) error { var e error; s, e = readNotificationSettings(ctx, q); return e })
+	return
+}
+
+type notificationSettingsChange struct {
+	Expected, Provider, Endpoint, Token, CredentialAction string
+	Enabled, Recovery, IncludeTitle, Review               bool
+}
+
+// Save a complete new revision only for a material settings change. A token
+// cannot silently follow an edit to the receiver URL or provider.
+func saveNotificationSettings(ctx context.Context, c *catalogue, change notificationSettingsChange) error {
+	return c.write(ctx, func(tx *sql.Tx) error {
+		old, e := readNotificationSettings(ctx, tx)
+		if e != nil {
+			return e
+		}
+		if old.Revision != change.Expected {
+			return errStaleSettings
+		}
+		d, e := normalizeNotificationConfiguration(notificationDestination{Provider: change.Provider, Endpoint: change.Endpoint}, false)
+		if e != nil {
+			return e
+		}
+		switch change.CredentialAction {
+		case "keep":
+			if change.Token != "" || old.Destination.Token != "" && (old.Destination.Provider != d.Provider || old.Destination.Endpoint != d.Endpoint) {
+				return errNotificationConfig
+			}
+			d.Token = old.Destination.Token
+		case "replace":
+			if change.Token == "" {
+				return errNotificationConfig
+			}
+			d.Token = change.Token
+		case "clear":
+			if change.Token != "" {
+				return errNotificationConfig
+			}
+		default:
+			return errNotificationConfig
+		}
+		if d, e = normalizeNotificationConfiguration(d, change.Enabled); e != nil {
+			return e
+		}
+		if old.ReviewRequired && !change.Review {
+			return errNotificationConfig
+		}
+		if old.Revision != "" && old.Destination == d && old.Enabled == change.Enabled && old.Recovery == change.Recovery && old.IncludeTitle == change.IncludeTitle && !old.ReviewRequired {
+			return nil
+		}
+		revision, e := randomName("")
+		if e != nil {
+			return e
+		}
+		if _, e = tx.ExecContext(ctx, `INSERT INTO notification_settings(singleton,revision,provider,endpoint,token,enabled,recovery,include_title,review_required) VALUES(1,?,?,?,?,?,?,?,0) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,provider=excluded.provider,endpoint=excluded.endpoint,token=excluded.token,enabled=excluded.enabled,recovery=excluded.recovery,include_title=excluded.include_title,review_required=0,last_success=NULL,last_failure=NULL,failure=NULL,blocked_until=NULL,test_result=CASE WHEN test_attempt IS NULL THEN NULL ELSE 'superseded' END`, revision, d.Provider, d.Endpoint, d.Token, change.Enabled, change.Recovery, change.IncludeTitle); e != nil {
+			return e
+		}
+		return resetNotificationDelivery(ctx, tx)
+	})
+}
+
+// Reconfiguration preserves unresolved occurrence identities but removes all
+// historical delivery authority. Active issues are re-admitted by a current
+// evidence observation before they can be sent to a different destination.
+func resetNotificationDelivery(ctx context.Context, tx *sql.Tx) error {
+	_, e := tx.ExecContext(ctx, `DELETE FROM notification_incidents WHERE state='resolved'; UPDATE notification_incidents SET delivery_revision='',delivered_severity=0,pending='',due_at=NULL,event_at=NULL,attempts=0 WHERE delivery_revision!=''`)
+	return e
+}
+
+func sealRestoredNotifications(ctx context.Context, tx *sql.Tx) error {
+	revision, e := randomName("")
+	if e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET revision=?,enabled=0,review_required=1,token='',last_success=NULL,last_failure=NULL,failure=NULL,blocked_until=NULL,test_attempt=NULL,test_result=NULL`, revision); e != nil {
+		return e
+	}
+	return resetNotificationDelivery(ctx, tx)
+}
+
+// A revision and the full exact endpoint/credential must still match at each
+// transport admission. Test attempts are explicit and may run disabled but
+// never on an unreviewed restored destination.
+type notificationGuard func(context.Context, catalogueQuery) error
+
+func notificationAdmissionFor(c *catalogue, revision string, test bool, guards ...notificationGuard) notificationAdmission {
+	return func(ctx context.Context, d notificationDestination) (p trustedNetworkPolicy, e error) {
+		e = c.read(ctx, func(q *sql.Conn) error {
+			s, e := readNotificationSettings(ctx, q)
+			if e != nil {
+				return e
+			}
+			if s.Revision != revision || s.Destination != d || s.ReviewRequired || !test && !s.Enabled {
+				return errOutboundPolicy
+			}
+			for _, guard := range guards {
+				if e := guard(ctx, q); e != nil {
+					return e
+				}
+			}
+			p, e = readTrustedNetworkPolicy(ctx, q)
+			return e
+		})
+		return
+	}
+}
+
+var errNotificationTestRate = errors.New("notification test recently requested")
+
+// Durable rate admission applies across edits and restarts. A crashed test
+// is never automatically retried and is reported as interrupted on startup.
+func claimNotificationTest(ctx context.Context, c *catalogue, expected string, now time.Time) (s notificationSettings, e error) {
+	e = c.write(ctx, func(tx *sql.Tx) error {
+		var e error
+		s, e = readNotificationSettings(ctx, tx)
+		if e != nil {
+			return e
+		}
+		if s.Revision == "" || s.Revision != expected || s.ReviewRequired {
+			return errStaleSettings
+		}
+		if _, e = normalizeNotificationDestination(s.Destination); e != nil {
+			return e
+		}
+		if s.TestAttempt.Valid && (s.TestResult == "pending" || now.Before(catalogueTime(s.TestAttempt).Add(30*time.Second))) {
+			return errNotificationTestRate
+		}
+		_, e = tx.ExecContext(ctx, `UPDATE notification_settings SET test_attempt=?,test_result='pending' WHERE singleton=1 AND revision=?`, now.UnixMilli(), s.Revision)
+		return e
+	})
+	return
+}
+func finishNotificationTest(ctx context.Context, c *catalogue, revision string, now time.Time, status string) error {
+	return c.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `UPDATE notification_settings SET test_result=? WHERE singleton=1 AND revision=? AND test_attempt=? AND test_result='pending'`, status, revision, now.UnixMilli())
+		return e
+	})
+}
+func interruptNotificationTest(ctx context.Context, c *catalogue) error {
+	s, e := loadNotificationSettings(ctx, c)
+	if e != nil || s.TestResult != "pending" {
+		return e
+	}
+	return c.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `UPDATE notification_settings SET test_result='interrupted' WHERE test_result='pending'`)
+		return e
+	})
+}

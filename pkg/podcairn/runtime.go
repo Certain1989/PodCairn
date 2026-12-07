@@ -224,7 +224,7 @@ func resolveCatalogue(ctx context.Context, c *catalogue, id string) (string, err
 	return found, nil
 }
 
-func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) error {
+func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, id string, expected *schedulerJob) (result error) {
 	p, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil || p.Paused || p.Deleting {
 		return errAcquisitionHeld
@@ -277,6 +277,12 @@ func refreshCatalogue(ctx context.Context, r *archiveRoots, client HTTPClient, i
 	if episode != "" {
 		sent = FeedValidators{}
 	}
+	// Failure evidence begins only at an actual fetch, not at local admission.
+	defer func() {
+		if result != nil && notificationActualFailure(result) && ctx.Err() == nil {
+			result = errors.Join(result, recordSubscriptionFailure(ctx, r.catalogue, id, "feed", int64(p.SourceGeneration), int64(p.Generation), result, time.Now()))
+		}
+	}()
 	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, r.catalogue, id, client, p.FeedURL, sent)
 	if e != nil {
 		return e
@@ -330,7 +336,7 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 	if _, _, _, e = validatedFeedObservations(feed); e != nil {
 		return "", e
 	}
-	release, e := reserveSharedDisk(r.media, 64<<10)
+	release, e := reserveArchiveDisk(ctx, r, r.media, 64<<10)
 	if e != nil {
 		return "", e
 	}
@@ -838,7 +844,7 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 		v.finished = true
 		return
 	}
-	release, e := reserveCatalogueJob(r)
+	release, e := reserveCatalogueJob(ctx, r)
 	if e != nil {
 		s.setMediaState(id, failureReason(e))
 		logAcquisitionFailure(id, "", e)
@@ -1123,11 +1129,13 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
 			return errInspectionUncertain
 		}
 
+		batch := &transactionStatements{Tx: tx, statements: make(map[string]*sql.Stmt)}
+		defer batch.close()
 		if e := pruneDirectoryRecords(ctx, tx, snap, `SELECT f.claim_key FROM folder_claims f WHERE f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key) AND f.claim_key>? ORDER BY f.claim_key LIMIT 512`, nil, true, func(key string) error {
-			if _, e := tx.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key=? AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.claim_key=? AND f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key))`, key, key); e != nil {
+			if _, e := batch.ExecContext(ctx, `DELETE FROM folder_aliases WHERE claim_key=? AND EXISTS(SELECT 1 FROM folder_claims f WHERE f.claim_key=? AND f.reason='unknown' AND f.podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=f.claim_key))`, key, key); e != nil {
 				return e
 			}
-			_, e := tx.ExecContext(ctx, `DELETE FROM folder_claims WHERE claim_key=? AND reason='unknown' AND podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=folder_claims.claim_key)`, key)
+			_, e := batch.ExecContext(ctx, `DELETE FROM folder_claims WHERE claim_key=? AND reason='unknown' AND podcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM podcasts p WHERE p.folder_claim_key=folder_claims.claim_key)`, key)
 			return e
 		}); e != nil {
 			return e
@@ -1142,9 +1150,9 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
 			key := foldName(name)
 			var exact, reason string
 			var owner sql.NullString
-			e := tx.QueryRowContext(ctx, `SELECT exact_name,reason,podcast_id FROM folder_claims WHERE claim_key=?`, key).Scan(&exact, &reason, &owner)
+			e := scanCatalogueRow(ctx, batch, `SELECT exact_name,reason,podcast_id FROM folder_claims WHERE claim_key=?`, []any{key}, &exact, &reason, &owner)
 			if errors.Is(e, sql.ErrNoRows) {
-				if _, e = tx.ExecContext(ctx, `INSERT INTO folder_claims VALUES(?,?,NULL,'unknown')`, key, name); e != nil {
+				if _, e = batch.ExecContext(ctx, `INSERT INTO folder_claims VALUES(?,?,NULL,'unknown')`, key, name); e != nil {
 					return e
 				}
 				return nil
@@ -1153,17 +1161,17 @@ func inventoryRootClaims(ctx context.Context, r *archiveRoots) (result error) {
 				return e
 			}
 			if exact != name {
-				if _, e = tx.ExecContext(ctx, `INSERT INTO folder_aliases(claim_key,exact_name) VALUES(?,?) ON CONFLICT DO NOTHING`, key, name); e != nil {
+				if _, e = batch.ExecContext(ctx, `INSERT INTO folder_aliases(claim_key,exact_name) VALUES(?,?) ON CONFLICT DO NOTHING`, key, name); e != nil {
 					return e
 				}
 				if owner.Valid {
-					if _, e = tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-alias') WHERE podcast_id=?`, owner.String); e != nil {
+					if _, e = batch.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-alias') WHERE podcast_id=?`, owner.String); e != nil {
 						return e
 					}
 				}
 			}
 			if owner.Valid && (!entry.IsDir() || entry.Type()&os.ModeSymlink != 0) {
-				if _, e = tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, owner.String); e != nil {
+				if _, e = batch.ExecContext(ctx, `UPDATE podcasts SET held_reason=coalesce(held_reason,'folder-unavailable') WHERE podcast_id=?`, owner.String); e != nil {
 					return e
 				}
 			}
@@ -1244,11 +1252,13 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 		if _, e := tx.ExecContext(ctx, `UPDATE podcasts SET held_reason=NULL WHERE podcast_id=? AND held_reason IN ('folder-alias','folder-unavailable') AND EXISTS(SELECT 1 FROM folder_claims WHERE podcast_id=? AND reason='owned' AND exact_name=?) `, id, id, folder); e != nil {
 			return e
 		}
+		batch := &transactionStatements{Tx: tx, statements: make(map[string]*sql.Stmt)}
+		defer batch.close()
 		if e := pruneDirectoryRecords(ctx, tx, snap, `SELECT exact_name FROM (SELECT exact_name FROM path_aliases WHERE podcast_id=? UNION SELECT exact_name FROM path_claims WHERE podcast_id=? AND reason='unknown' AND episode_id IS NULL) WHERE exact_name>? ORDER BY exact_name LIMIT 512`, []any{id, id}, false, func(name string) error {
-			if _, e := tx.ExecContext(ctx, `DELETE FROM path_aliases WHERE podcast_id=? AND exact_name=?`, id, name); e != nil {
+			if _, e := batch.ExecContext(ctx, `DELETE FROM path_aliases WHERE podcast_id=? AND exact_name=?`, id, name); e != nil {
 				return e
 			}
-			_, e := tx.ExecContext(ctx, `DELETE FROM path_claims WHERE podcast_id=? AND claim_key=? AND exact_name=? AND reason='unknown' AND episode_id IS NULL`, id, foldName(name), name)
+			_, e := batch.ExecContext(ctx, `DELETE FROM path_claims WHERE podcast_id=? AND claim_key=? AND exact_name=? AND reason='unknown' AND episode_id IS NULL`, id, foldName(name), name)
 			return e
 		}); e != nil {
 			return e
@@ -1264,7 +1274,7 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 				// openable path. Keep a comparable valid stem for collision
 				// checks, including a foreign extension on an owned stem.
 				key, stem := inventoryName(name), inventoryStemKey(name)
-				if _, e = tx.ExecContext(ctx, `INSERT INTO path_aliases VALUES(?,?,?,?,'nonportable-name') ON CONFLICT(podcast_id,exact_name) DO NOTHING`, id, inventoryName(name), key, stem); e != nil {
+				if _, e = batch.ExecContext(ctx, `INSERT INTO path_aliases VALUES(?,?,?,?,'nonportable-name') ON CONFLICT(podcast_id,exact_name) DO NOTHING`, id, inventoryName(name), key, stem); e != nil {
 					return e
 				}
 				return nil
@@ -1272,12 +1282,12 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 			key, stem := foldName(name), claimStem(name)
 			var exact, reason string
 			var owner sql.NullString
-			e := tx.QueryRowContext(ctx, `SELECT exact_name,reason,episode_id FROM path_claims WHERE podcast_id=? AND claim_key=?`, id, key).Scan(&exact, &reason, &owner)
+			e := scanCatalogueRow(ctx, batch, `SELECT exact_name,reason,episode_id FROM path_claims WHERE podcast_id=? AND claim_key=?`, []any{id, key}, &exact, &reason, &owner)
 			if errors.Is(e, sql.ErrNoRows) {
-				e = tx.QueryRowContext(ctx, `SELECT exact_name,reason,episode_id FROM path_claims WHERE podcast_id=? AND stem_key=? AND reason='owned' ORDER BY claim_key LIMIT 1`, id, stem).Scan(&exact, &reason, &owner)
+				e = scanCatalogueRow(ctx, batch, `SELECT exact_name,reason,episode_id FROM path_claims WHERE podcast_id=? AND stem_key=? AND reason='owned' ORDER BY claim_key LIMIT 1`, []any{id, stem}, &exact, &reason, &owner)
 			}
 			if errors.Is(e, sql.ErrNoRows) {
-				if _, e = tx.ExecContext(ctx, `INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,reason) VALUES(?,?,?,?,'unknown')`, id, name, key, stem); e != nil {
+				if _, e = batch.ExecContext(ctx, `INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,reason) VALUES(?,?,?,?,'unknown')`, id, name, key, stem); e != nil {
 					return e
 				}
 				return nil
@@ -1287,16 +1297,16 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 			}
 			protected := false
 			if owner.Valid {
-				if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=? AND NOT EXISTS(SELECT 1 FROM protected_promotions WHERE episode_id=?))`, owner.String, owner.String).Scan(&protected); e != nil {
+				if e = scanCatalogueRow(ctx, batch, `SELECT EXISTS(SELECT 1 FROM protected_originals WHERE episode_id=? AND NOT EXISTS(SELECT 1 FROM protected_promotions WHERE episode_id=?))`, []any{owner.String, owner.String}, &protected); e != nil {
 					return e
 				}
 			}
 			if exact != name || protected {
-				if _, e = tx.ExecContext(ctx, `INSERT INTO path_aliases VALUES(?,?,?,?,'portable-alias') ON CONFLICT DO NOTHING`, id, name, key, stem); e != nil {
+				if _, e = batch.ExecContext(ctx, `INSERT INTO path_aliases VALUES(?,?,?,?,'portable-alias') ON CONFLICT DO NOTHING`, id, name, key, stem); e != nil {
 					return e
 				}
 				if owner.Valid {
-					if _, e = tx.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN phase IN ('archived','skipped') THEN phase ELSE 'held' END,error_code=coalesce(error_code,'physical-name-alias'),verification_status=CASE WHEN phase='archived' THEN 'ambiguous' ELSE verification_status END WHERE episode_id=? AND phase NOT IN ('prepared','acquiring')`, owner.String); e != nil {
+					if _, e = batch.ExecContext(ctx, `UPDATE episodes SET phase=CASE WHEN phase IN ('archived','skipped') THEN phase ELSE 'held' END,error_code=coalesce(error_code,'physical-name-alias'),verification_status=CASE WHEN phase='archived' THEN 'ambiguous' ELSE verification_status END WHERE episode_id=? AND phase NOT IN ('prepared','acquiring')`, owner.String); e != nil {
 						return e
 					}
 				}
@@ -1311,7 +1321,7 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 		// For archived files, clearing the namespace diagnostic is not a
 		// successful digest check. Verification must re-establish integrity.
 		// Never change an owned path, phase or immutable digest here.
-		_, e = tx.ExecContext(ctx, `UPDATE episodes SET error_code=NULL,verification_status=CASE WHEN phase='archived' THEN 'unknown' ELSE verification_status END WHERE podcast_id=? AND phase IN ('archived','skipped') AND error_code='physical-name-alias' AND (NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id) OR (phase='archived' AND EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id AND kind='repair'))) AND EXISTS(SELECT 1 FROM path_claims n WHERE n.episode_id=episodes.episode_id AND n.reason='owned' AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=n.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, id)
+		_, e = batch.ExecContext(ctx, `UPDATE episodes SET error_code=NULL,verification_status=CASE WHEN phase='archived' THEN 'unknown' ELSE verification_status END WHERE podcast_id=? AND phase IN ('archived','skipped') AND error_code='physical-name-alias' AND (NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id) OR (phase='archived' AND EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id AND kind='repair'))) AND EXISTS(SELECT 1 FROM path_claims n WHERE n.episode_id=episodes.episode_id AND n.reason='owned' AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=n.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, id)
 		return e
 	})
 }

@@ -381,6 +381,19 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 	checkRSS(t, g, old)
 	g.server.Close()
 	g.delivery.stopAndWait()
+	notificationNow := time.Now().UTC()
+	catMust(t, saveNotificationSettings(ctx, r.catalogue, notificationSettingsChange{Provider: "gotify", Endpoint: "https://notify.example.invalid/message", Token: "synthetic-notification-restore", CredentialAction: "replace", Enabled: true, Recovery: true}))
+	notificationSaved, e := loadNotificationSettings(ctx, r.catalogue)
+	catMust(t, e)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		return observeNotification(ctx, tx, notificationSaved, id, "identity", notificationImpaired(1, 1), notificationNow)
+	}))
+	var occurrence notificationIncident
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var e error
+		occurrence, e = nextNotification(ctx, q, notificationSaved, notificationNow)
+		return e
+	}))
 	snapshot := snapshotRecoveryCopy(t, r)
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "bundle"))
@@ -390,6 +403,18 @@ func TestTrustedNetworkPopulatedRestore(t *testing.T) {
 		t.Helper()
 		defer rr.Close()
 		checkOriginals(t, rr, dst.MediaDir)
+		ns, e := loadNotificationSettings(ctx, rr.catalogue)
+		catMust(t, e)
+		if ns.Enabled || !ns.ReviewRequired || ns.Destination.Token != "" || ns.Revision == notificationSaved.Revision || ns.Destination.Endpoint != notificationSaved.Destination.Endpoint {
+			t.Fatal("restored notification authority not sealed")
+		}
+		catMust(t, rr.catalogue.read(ctx, func(q *sql.Conn) error {
+			v, e := scanNotificationIncident(q.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule='identity'`, id))
+			if e == nil && (v.occurrence != occurrence.occurrence || v.pending != "" || v.revision != "" || v.delivered != 0) {
+				t.Fatal("restored incident retained delivery authority or lost occurrence")
+			}
+			return e
+		}))
 		q, e := loadTrustedNetworkPolicy(ctx, rr.catalogue)
 		catMust(t, e)
 		if !q.ReviewRequired || !reflect.DeepEqual(q.Rules, p.Rules) {

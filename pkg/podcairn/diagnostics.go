@@ -119,6 +119,8 @@ func failureReason(err error) string {
 		return "name-occupied"
 	case errors.Is(err, errUnsafePath):
 		return "unsafe-path"
+	case errors.Is(err, errStorageEvidenceUnavailable):
+		return "resource-budget-evidence-unavailable"
 	case errors.Is(err, errBudget), errors.Is(err, syscall.ENOSPC):
 		return "resource-budget"
 	case errors.Is(err, errWriterBusy):

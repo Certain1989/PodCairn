@@ -119,13 +119,13 @@ func newCompanionID() (string, error) {
 
 func companionDeclarationID(ctx context.Context, q catalogueQuery, key string) (string, error) {
 	var id string
-	err := scanFeedRow(ctx, q, `SELECT declaration_id FROM companion_declarations WHERE recognition_key=?`, []any{key}, &id)
+	err := scanCatalogueRow(ctx, q, `SELECT declaration_id FROM companion_declarations WHERE recognition_key=?`, []any{key}, &id)
 	return id, err
 }
 
 func standaloneCompanionID(ctx context.Context, q catalogueQuery, key string) (string, error) {
 	var id string
-	err := scanFeedRow(ctx, q, `SELECT asset_id FROM companion_assets WHERE recognition_key=?`, []any{key}, &id)
+	err := scanCatalogueRow(ctx, q, `SELECT asset_id FROM companion_assets WHERE recognition_key=?`, []any{key}, &id)
 	return id, err
 }
 
@@ -385,7 +385,7 @@ func recordShowCompanions(ctx context.Context, tx feedMutationQuery, batch *comp
 // association, not from a guessed replacement locator. The exact old role
 // generation is retained alongside the fallback asset.
 func priorArtworkRole(ctx context.Context, tx catalogueQuery, podcast, episode, role string) (asset string, generation, source int64, e error) {
-	e = scanFeedRow(ctx, tx, `SELECT coalesce(a.asset_id,''),`+artworkPresentationGenerationSQL+`,r.source_generation FROM (SELECT ?3 AS role) k`+currentArtworkJoin("?1", "?2"), []any{podcast, episode, role}, &asset, &generation, &source)
+	e = scanCatalogueRow(ctx, tx, `SELECT coalesce(a.asset_id,''),`+artworkPresentationGenerationSQL+`,r.source_generation FROM (SELECT ?3 AS role) k`+currentArtworkJoin("?1", "?2"), []any{podcast, episode, role}, &asset, &generation, &source)
 	if errors.Is(e, sql.ErrNoRows) {
 		e = nil
 	}
@@ -591,7 +591,7 @@ func companionSelected(f catalogueFilters, title, description string, published 
 // A failed fetch never changes an audio episode's phase or deletes a prior asset.
 func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, podcast string, budget *passBudget) (bool, error) {
 
-	release, e := reserveSharedDisk(r.config, 4*maxCompanionBytes+64<<20)
+	release, e := reserveArchiveDisk(ctx, r, r.config, 4*maxCompanionBytes+64<<20)
 	if e != nil {
 		return false, e
 	}
@@ -599,7 +599,8 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 
 	releaseMedia, err := reserveSharedDisk(r.media, maxLargeCompanionBytes+64<<20)
 	if err != nil {
-		return false, err
+		release()
+		return false, recordArchiveDiskError(ctx, r, err)
 	}
 	defer releaseMedia()
 
@@ -684,6 +685,16 @@ func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, p
 			}
 			if e := exactlyOne(tx.ExecContext(ctx, query, catalogueDeadline(retry), a.id, a.generation)); e != nil {
 				return e
+			}
+			if notificationActualFailure(err) {
+				now := time.Now().UnixMilli()
+				query := `UPDATE companion_assets SET failed_at=CASE WHEN failure_state='stale' OR failed_at IS NULL OR failed_at>? THEN ? ELSE failed_at END,failures=CASE WHEN failure_state='stale' OR failed_at>? THEN 1 ELSE min(failures+1,2) END,failure_state=? WHERE asset_id=? AND state='pending' AND generation=?`
+				if a.current != "" {
+					query = `UPDATE companion_declarations SET failed_at=CASE WHEN failure_state='stale' OR failed_at IS NULL OR failed_at>? THEN ? ELSE failed_at END,failures=CASE WHEN failure_state='stale' OR failed_at>? THEN 1 ELSE min(failures+1,2) END,failure_state=? WHERE declaration_id=? AND generation=? AND current_id IS NOT NULL`
+				}
+				if e := exactlyOne(tx.ExecContext(ctx, query, now, now, now, notificationFailureState(err), a.id, a.generation)); e != nil {
+					return e
+				}
 			}
 			if hf != nil && (hf.status == http.StatusTooManyRequests || hf.status == http.StatusServiceUnavailable) {
 				_, shared, e := readNativeRetryPair(ctx, tx, podcast, "server")

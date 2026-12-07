@@ -21,14 +21,15 @@ func (s *archiveScheduler) acquireCover(ctx context.Context, id string, budget *
 	if m.Paused || m.Invalid || m.MetadataContextRestricted || m.ImageURL == "" {
 		return true, nil
 	}
-	release, e := reserveSharedDisk(r.media, 3*maxCoverBytes)
+	release, e := reserveArchiveDisk(ctx, r, r.media, 3*maxCoverBytes)
 	if e != nil {
 		return false, e
 	}
 	defer release()
 	cfgRelease, e := reserveSharedDisk(r.config, 64<<20)
 	if e != nil {
-		return false, e
+		release()
+		return false, recordArchiveDiskError(ctx, r, e)
 	}
 	defer cfgRelease()
 	unlock, ok := tryLockPodcast(id)
@@ -93,6 +94,18 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	if e != nil {
 		return false, e
 	}
+	// Retained sidecars are independent of current publisher authority. Verify
+	// the established claim before any decision to acquire or replace artwork.
+	status, _, e := verifyOwnedCoverLocked(ctx, r, id, maxCoverBytes, false)
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return false, e
+	}
+	if e == nil {
+		if status != "verified" {
+			return true, errAcquisitionHeld
+		}
+		return true, nil
+	}
 	if !acceptedArtwork(scope) {
 		return true, nil
 	}
@@ -128,13 +141,8 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 		return false, errUnsafePath
 	}
 	if sidecar {
-		f, e := inspectIntentFile(target, coverFilename)
-		if e != nil || f == nil || f.links != 1 || f.size <= 0 || f.size > maxCoverBytes {
-			f.close()
-			return true, errAcquisitionHeld
-		}
-		f.close()
-		return true, nil
+		// A claim without committed artwork evidence is not healthy material.
+		return true, errAcquisitionHeld
 	}
 	if occupied {
 		return true, errOccupied
@@ -148,6 +156,11 @@ func acquireCatalogueCover(ctx context.Context, r *archiveRoots, client HTTPClie
 	if !budget.attempt() {
 		return false, errBudget
 	}
+	defer func() {
+		if result != nil && notificationActualFailure(result) && ctx.Err() == nil {
+			result = errors.Join(result, recordSubscriptionFailure(ctx, r.catalogue, id, "cover", scope.source, scope.generation, result, time.Now()))
+		}
+	}()
 	resp, e := fetchAncillary(ctx, r.catalogue, client, id, scope.image, time.Minute)
 	if e != nil {
 		return false, safeFetchFailure(e)

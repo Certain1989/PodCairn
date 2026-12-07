@@ -46,6 +46,11 @@ func snapshotDirectory(ctx context.Context, d *os.File) (out *directoryIndex, re
 		return nil, e
 	}
 	defer tx.Rollback()
+	insert, e := tx.PrepareContext(ctx, `INSERT INTO names VALUES(?,?,?,?,?)`)
+	if e != nil {
+		return nil, e
+	}
+	defer insert.Close()
 	for {
 		entries, re := fresh.ReadDir(256)
 		if re != nil && re != io.EOF {
@@ -57,7 +62,7 @@ func snapshotDirectory(ctx context.Context, d *os.File) (out *directoryIndex, re
 			}
 			name := entry.Name()
 			evidence := inventoryName(name)
-			if _, e = tx.ExecContext(ctx, `INSERT INTO names VALUES(?,?,?,?,?)`, []byte(name), evidence, inventoryComparisonKey(evidence), inventoryStemKey(name), uint32(entry.Type())); e != nil {
+			if _, e = insert.ExecContext(ctx, []byte(name), evidence, inventoryComparisonKey(evidence), inventoryStemKey(name), uint32(entry.Type())); e != nil {
 				return nil, e
 			}
 		}
@@ -77,15 +82,6 @@ func (v *directoryIndex) close() { _ = v.db.Close() }
 func (v *directoryIndex) stable(d *os.File) bool {
 	var st unix.Stat_t
 	return unix.Fstat(int(d.Fd()), &st) == nil && statStable(v.stat, st)
-}
-func (v *directoryIndex) contains(ctx context.Context, name string, fold bool) (bool, error) {
-	key := "name"
-	if fold {
-		key = "comparison"
-	}
-	var yes bool
-	e := v.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM names WHERE `+key+`=?)`, name).Scan(&yes)
-	return yes, e
 }
 func (v *directoryIndex) stemCount(ctx context.Context, stem string) (int64, error) {
 	var n int64
@@ -117,10 +113,24 @@ func (v *directoryIndex) each(ctx context.Context, fn func(directoryRecord) erro
 // Read catalogue keys in bounded pages, close the cursor before modifying
 // the same transaction, and prune only names absent from the complete snapshot.
 func pruneDirectoryRecords(ctx context.Context, tx *sql.Tx, snap *directoryIndex, query string, args []any, fold bool, remove func(string) error) error {
+	key := "name"
+	if fold {
+		key = "comparison"
+	}
+	contains, e := snap.db.PrepareContext(ctx, `SELECT EXISTS(SELECT 1 FROM names WHERE `+key+`=?)`)
+	if e != nil {
+		return e
+	}
+	defer contains.Close()
+	page, e := tx.PrepareContext(ctx, query)
+	if e != nil {
+		return e
+	}
+	defer page.Close()
 	after := ""
 	for {
 		params := append(append([]any(nil), args...), after)
-		rows, e := tx.QueryContext(ctx, query, params...)
+		rows, e := page.QueryContext(ctx, params...)
 		if e != nil {
 			return e
 		}
@@ -145,8 +155,8 @@ func pruneDirectoryRecords(ctx context.Context, tx *sql.Tx, snap *directoryIndex
 			return nil
 		}
 		for _, key := range keys {
-			present, e := snap.contains(ctx, key, fold)
-			if e != nil {
+			var present bool
+			if e := contains.QueryRowContext(ctx, key).Scan(&present); e != nil {
 				return e
 			}
 			if !present {

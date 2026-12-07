@@ -20,6 +20,17 @@ const (
 
 var errBudget = errors.New("acquisition resource budget exhausted")
 
+// A real capacity decision is distinct from ledger contention or an invalid
+// request. Keep the existing public error classification and pass only bounded,
+// nonsecret evidence to the owning archive after the ledger has unlocked.
+type diskReservationDenied struct {
+	device   uint64
+	deferral diskDeferral
+}
+
+func (e *diskReservationDenied) Error() string { return errBudget.Error() }
+func (e *diskReservationDenied) Unwrap() error { return errBudget }
+
 // A deployment can increase the absolute reserve and select a percentage,
 // including zero, but cannot eliminate the independent conservative floor.
 // This policy is set before any CLI or service operation, not stored in a
@@ -147,8 +158,13 @@ func (l *diskLedger) reserveDevice(device uint64, space diskSpace, n int64) (fun
 		if l.deferred == nil {
 			l.deferred = make(map[uint64]diskDeferral)
 		}
-		l.deferred[device] = diskDeferral{n, reason, time.Now().UTC()}
-		return nil, errBudget
+		observed := diskDeferral{n, reason, time.Now().UTC()}
+		// A later smaller denial is not proof the earlier requirement fits.
+		if last, ok := l.deferred[device]; ok && last.Reason == "insufficient-headroom" && reason == last.Reason {
+			observed.Bytes = max(observed.Bytes, last.Bytes)
+		}
+		l.deferred[device] = observed
+		return nil, &diskReservationDenied{device: device, deferral: diskDeferral{n, reason, observed.Observed}}
 	}
 	if last, ok := l.deferred[device]; ok && n >= last.Bytes {
 		delete(l.deferred, device)

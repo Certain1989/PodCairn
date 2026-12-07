@@ -50,7 +50,7 @@ func reconcileCompanionOverflow(ctx context.Context, tx feedMutationQuery, podca
 	// Only retained declarations can remove a witness. With none, no
 	// history query is needed; omitted declarations are still retained below.
 	if len(retained) != 0 {
-		if e := scanFeedRow(ctx, tx, `SELECT EXISTS(SELECT 1 FROM companion_overflow WHERE podcast_id=?1 AND episode_id=?2 AND source_generation=?3) AND (?4 OR NOT EXISTS(SELECT 1 FROM observations WHERE podcast_id=?1 AND episode_id=?2 AND kind='conflict'))`, []any{podcast, episode, source, corroborated}, &mayResolve); e != nil {
+		if e := scanCatalogueRow(ctx, tx, `SELECT EXISTS(SELECT 1 FROM companion_overflow WHERE podcast_id=?1 AND episode_id=?2 AND source_generation=?3) AND (?4 OR NOT EXISTS(SELECT 1 FROM observations WHERE podcast_id=?1 AND episode_id=?2 AND kind='conflict'))`, []any{podcast, episode, source, corroborated}, &mayResolve); e != nil {
 			return e
 		}
 	}

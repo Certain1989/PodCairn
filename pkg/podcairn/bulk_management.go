@@ -419,7 +419,7 @@ func (app *App) handleBulk(w http.ResponseWriter, r *http.Request) {
 		case "preview":
 			action := field(r, "action")
 			if !bulkActionValid(action) || len(state.Targets) == 0 {
-				http.Error(w, "Select targets and a valid action", 400)
+				app.managementRefusal(w, r, "Select targets and a valid action", 400, "/bulk")
 				return
 			}
 			state.Action = action
@@ -434,20 +434,20 @@ func (app *App) handleBulk(w http.ResponseWriter, r *http.Request) {
 			}
 		case "apply":
 			if !state.Preview || !bulkActionValid(state.Action) || len(state.Results) != len(state.Targets) {
-				http.Error(w, "Preview the exact selection first", 409)
+				app.managementRefusal(w, r, "Preview the exact selection first", 409, "/bulk")
 				return
 			}
 			state.Preview = false
 			state.Running = true
 			state, e = app.bulk.replace(session, state.Revision, state)
 			if e != nil {
-				http.Error(w, "Selection changed; no actions submitted", 409)
+				app.managementRefusal(w, r, "Selection changed; no actions submitted", 409, "/bulk")
 				return
 			}
 			state.Results = app.applyBulk(ctx, state)
 			e = app.bulk.complete(session, state)
 			if e != nil {
-				http.Error(w, "Actions may have been submitted; inspect activity", 409)
+				app.managementRefusal(w, r, "Actions may have been submitted; inspect activity", 409, "/bulk")
 				return
 			}
 			http.Redirect(w, r, bulkURL(label, after), 303)

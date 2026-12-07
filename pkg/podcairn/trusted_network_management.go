@@ -134,6 +134,7 @@ func (app *App) handleTrustedNetwork(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	app.notifications.interrupt()
 	http.Redirect(w, r, "/settings/network", http.StatusSeeOther)
 }
 

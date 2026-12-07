@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from collections import defaultdict
 
-# Keep the existing 24 general shards and isolate the three expensive full
+# Isolate the expensive full
 # catalogue workloads. The 10k reconciliation test took 615s under race,
 # including all ten quiet refreshes, the cap refusal and reopen verification.
 # The 5k test reached its second authenticated delivery at the 8m limit,
@@ -23,8 +23,18 @@ ISOLATED = (
     ("TestPublisherReconciliationScale10000", "15m"),
     ("TestMixedScopedCatalogueScale", "8m"),
     ("TestPublisherReconciliationScale5000", "12m"),
+    # The 1k and subscription registry workloads exhausted complete general
+    # shard budgets on slow native runners. Run each alone within 8m.
+    ("TestPublisherReconciliationScale1000", "8m"),
+    ("TestNativeSubscriptionRegistryBeyondHistoricalLimit", "8m"),
 )
-SHARD_COUNT = 24 + len(ISOLATED)
+# The general shards are weighted from observed native race durations.
+# At 24 general shards the estimated loads were already above the 480s
+# process deadline (507–509s); an explorer fixture took 268s against a
+# 140s estimate and exhausted its shard. Rebalance the measured outliers
+# and reserve headroom for runner variance, without changing test limits.
+GENERAL_SHARDS = 32
+SHARD_COUNT = GENERAL_SHARDS + len(ISOLATED)
 
 
 TEST_NAME = re.compile(r"(?:Test|Example|Fuzz)\w*\Z")
@@ -88,11 +98,11 @@ COST = {
     "TestMissingRepairCopiedIntentHeld": 75,
     "TestOfflineVerifyNeverRecoversPublication": 75,
     "TestAcquisitionProcessKill": 70,
-    "TestArchiveExplorerLargeCatalogue": 140,
+    "TestArchiveExplorerLargeCatalogue": 320,
     "TestExplorerConcurrentRSSMaintenance": 40,
     "TestPagedMetadataCaptureScopes": 30,
     "TestManagementCaptureWriteObservation": 10,
-    "TestFilterPreviewLargeCatalogue": 65,
+    "TestFilterPreviewLargeCatalogue": 95,
     "TestStorageOverviewPaginationAndLargeHistory": 120,
     "TestActivityNativeAcquisitionAndPolling": 30,
     "TestBulkLabelSelectionScale": 90,
@@ -148,7 +158,7 @@ COST = {
     "TestProtectedRouteInventory": 10,
     "TestProxyAndCSRF": 10,
     "TestCompactPartialWitnessRecovery": 30,
-    "TestFailedRepairPreviewsReleaseReservations": 30,
+    "TestFailedRepairPreviewsReleaseReservations": 45,
     "TestLargeEncodedCompanionTranscript": 30,
     "TestMediaProtectionGuardRetry": 30,
     "TestNativeSchedulerServicesOverduePollsAndQueuedWork": 70,
@@ -158,14 +168,14 @@ COST = {
     "TestDeletionRemainingPlanAndFullCompletion": 15,
     "TestDeletionBatchRechecksPreparedEvidence": 22,
     "TestDeletionWorkerCatalogueWaitAndCancellation": 5,
-    "TestNativeLargeDeletionKeepsPolling": 80,
+    "TestNativeLargeDeletionKeepsPolling": 110,
     "TestOPMLPagedSnapshotRejectsChangedEvidence": 20,
     "TestOPMLCaptureObserverScope": 4,
     "TestOPMLWriteObservation": 12,
     "TestOPMLPagedSnapshotMaintenanceWrites": 125,
     "TestRSSCountSelectedExpensiveProof": 32,
     "TestRSSCountSelectedOrdinaryFallback": 40,
-    "TestOPMLPagedSnapshotSchedulerAdmission": 60,
+    "TestOPMLPagedSnapshotSchedulerAdmission": 90,
     "TestPassthroughUpstreamExactRepair": 30,
     "TestPublicationFolderHoldBeforeLink": 30,
     "TestRSSPlayableArchiveTLSLifecycle": 75,
@@ -180,23 +190,21 @@ COST = {
     "TestRSSObsoleteNoteHistory": 90,
     "TestUpstreamRepairRejectsStaleAndUnavailable": 25,
     "TestWavPackCompanionJournalRestart": 25,
-    "TestCompanionRetentionBeyondRSSWorkingSet": 20,
-    "TestNativePollPassKeepsBudgetAndActualCursor": 40,
+    "TestCompanionRetentionBeyondRSSWorkingSet": 45,
+    "TestNativePollPassKeepsBudgetAndActualCursor": 60,
     "TestSchedulerKeysetWalkMutationAndWrap": 5,
     "TestNativeRetryLazyFailedPersistence": 5,
     "TestDueCompanionDiscoveryAcrossPages": 40,
     # Measured scale regressions; keep exhaustive inventory and timeouts.
-    # The full-scale cases are isolated above; the remaining small scale case
-    # participates in ordinary weighted balancing.
-    "TestPublisherReconciliationScale1000": 80,
+    # Full reconciliation scale cases are isolated above.
     # Measured 53s / 23s / 24s for the semantic, artwork and advisory
     # lifecycle regressions; retain headroom for runner variation.
-    "TestRSSSemanticFixtureDelivery": 65,
+    "TestRSSSemanticFixtureDelivery": 135,
     "TestMediaRSSArtworkRolesRestore": 30,
     # Populated physical/logical/remapped restore took 70s in a complete
     # race run and was still active after 78s on a timed-out shard.
     # Account for the full matrix instead of the default two seconds.
-    "TestTrustedNetworkPopulatedRestore": 100,
+    "TestTrustedNetworkPopulatedRestore": 145,
     # Measured 8.56s for the deletion rollback/restart regression.
     "TestDeletionDeclarationCascadeRollback": 12,
     "TestMalformedAdvisoryLengthDoesNotStarveFeed": 30,
@@ -212,7 +220,7 @@ COST = {
     "TestCatalogueLabelProjectionMatchesFull": 8,
     "TestCatalogueOverviewResumesAtLastComplete": 5,
     "TestRSSLargeCompletePrivateEvidence": 45,
-    "TestNativeSubscriptionRegistryBeyondHistoricalLimit": 80,
+
     "TestCompanionOverflowWitnessHistory": 10,
     "TestDistinctCompanionOverflowRecovery": 8,
     "TestNativeOPMLAdmittedAssembly": 5,
@@ -242,13 +250,45 @@ COST = {
     "TestRSSManagementConfirmationScope": 15,
     "TestRestartStaleStagingHold": 30,
     "TestScheduledVerificationRestartAndRestore": 15,
-    "TestUnresolvedAcquisitionRequiresRestart": 15,
+    "TestUnresolvedAcquisitionRequiresRestart": 25,
     "TestRestartResolvedApprovedDeletion": 15,
     "TestRestartResolvedEmptyAcquisition": 15,
     "TestRestartResolvedPreparedAcquisition": 15,
-    "TestCompanionVersionRefresh": 10,
+    "TestCompanionVersionRefresh": 25,
     "TestID3AdverseChapterGraphNative": 10,
     "TestNativeBacklogContinuesPastTransientFailure": 20,
+    # Previously underestimated tests observed in native race qualification.
+    "TestPrivateProtectedPromotionRecovery": 80,
+    "TestReconciliationHistoricalProjectionAndCompanions": 65,
+    "TestFeedPublisherReferencePrivacyLifecycle": 50,
+    "TestRestoreForwardBaseline": 40,
+    "TestCatalogueSnapshotOfflineRecovery": 40,
+    "TestSmallCompanionFilePresentation": 35,
+    "TestBoundMediaProfiles": 30,
+    "TestTrustedNetworkRestoreReview": 30,
+    "TestCatalogueSnapshotPruneFaults": 30,
+    "TestRestoreProfileRemap": 30,
+    "TestRSSCurrentCompanionPages": 30,
+    "TestTrustedNetworkAlternateAndCorrection": 25,
+    "TestHistoricalEpisodePublisherConflictAndLocalDamage": 25,
+    "TestVisibleStorageNamespace": 25,
+    "TestEncodedCompanionTranscriptsNative": 25,
+    "TestDeploymentOverlayBackupRestore": 25,
+    "TestCatalogueSnapshotRetention": 20,
+    "TestConfinedVorbisCodebookNative": 20,
+    "TestSimpleChaptersNative": 20,
+    "TestRSSCachedCompanionBodyIntegrity": 20,
+    "TestTrustedNetworkArchiveLifecycle": 20,
+    "TestFeedRedirectPrivacyFailedRefresh": 20,
+    "TestRestoreRemapRefusalAndInterruption": 20,
+    "TestCatalogueSnapshotOfflineRecoveryFaults": 20,
+    "TestConsequentialSettingsRejectStaleForms": 15,
+    "TestBrowserRepairReplacement": 15,
+    "TestCompanionVerificationAndRecovery": 15,
+    "TestPublisherReconciliationContradictoryTurnover": 15,
+    "TestPortableLogicalFormatAdmission": 15,
+    "TestDirectDeletionConfirmation": 15,
+    "TestNotificationProducerRecovery": 15,
 }
 
 

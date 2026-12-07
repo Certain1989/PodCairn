@@ -42,8 +42,8 @@ func sameProbeObject(opened, held *os.File) bool {
 // Recheck only the fixed retained root objects, binding marker and active
 // catalogue row, not media inventory, upstream or optional tasks. Readiness
 // is not liveness; a busy catalogue or a failed binding check may be temporary.
-func archiveReady(ctx context.Context, r *archiveRoots) bool {
-	if r == nil || r.catalogue == nil || r.catalogue.recoveryRequired() || !ownedPrivateDir(r.config) || !r.permissions.directory(r.media) {
+func archiveRootBindingReady(r *archiveRoots) bool {
+	if r == nil || !ownedPrivateDir(r.config) || !r.permissions.directory(r.media) {
 		return false
 	}
 	for _, d := range []struct {
@@ -79,9 +79,16 @@ func archiveReady(ctx context.Context, r *archiveRoots) bool {
 	if e != nil || id != r.id {
 		return false
 	}
+	return true
+}
+
+func archiveReady(ctx context.Context, r *archiveRoots) bool {
+	if r == nil || r.catalogue == nil || r.catalogue.recoveryRequired() || !archiveRootBindingReady(r) {
+		return false
+	}
 	return r.catalogue.read(ctx, func(q *sql.Conn) error {
 		var present int
-		return q.QueryRowContext(ctx, `SELECT 1 FROM archive WHERE singleton=1 AND archive_id=? AND state='active' AND permission_profile=? AND owner_uid=? AND owner_gid=?`, id, r.permissions.profile, r.permissions.uid, r.permissions.gid).Scan(&present)
+		return q.QueryRowContext(ctx, `SELECT 1 FROM archive WHERE singleton=1 AND archive_id=? AND state='active' AND permission_profile=? AND owner_uid=? AND owner_gid=?`, r.id, r.permissions.profile, r.permissions.uid, r.permissions.gid).Scan(&present)
 	}) == nil
 }
 

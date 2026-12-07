@@ -301,14 +301,15 @@ func previewRepair(ctx context.Context, r *archiveRoots, podcast, episode, root,
 		reserved = maxEpisodeBytes
 		disk = 2*maxEpisodeBytes + 1
 	}
-	release, e := reserveSharedDisk(r.staging, disk)
+	release, e := reserveArchiveDisk(ctx, r, r.staging, disk)
 	if e != nil {
 		return report, e
 	}
 	defer release()
 	configRelease, e := reserveSharedDisk(r.config, 64<<20)
 	if e != nil {
-		return report, e
+		release()
+		return report, recordArchiveDiskError(ctx, r, e)
 	}
 	defer configRelease()
 	unlock, ok := tryLockPodcast(podcast)
@@ -765,7 +766,7 @@ func confirmRepair(ctx context.Context, r *archiveRoots, podcast, episode, id, t
 	if !validRootBinding(id) || !validRootBinding(token) {
 		return errSettings
 	}
-	configRelease, e := reserveSharedDisk(r.config, 64<<20)
+	configRelease, e := reserveArchiveDisk(ctx, r, r.config, 64<<20)
 	if e != nil {
 		return e
 	}

@@ -1,0 +1,14 @@
+{{define "title"}}{{.Title}} — PodCairn{{end}}
+{{define "content"}}
+<h1>{{.Title}}</h1>
+<section class="card management-panel" aria-labelledby="refusal-reason">
+  <h2 id="refusal-reason">What happened</h2>
+  <p>{{.Reason}}</p>
+  <p>Return to the current management view to inspect the state before starting another action. A previous preview cannot authorize a new action.</p>
+  <div class="archive-actions">
+    <a class="action-link" href="{{.Back}}">Return to management</a>
+    {{if ne .Back "/problems"}}<a class="action-link" href="/problems">Problems</a>{{end}}
+    <a class="action-link" href="/">Podcasts</a>
+  </div>
+</section>
+{{end}}

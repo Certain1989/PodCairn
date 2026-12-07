@@ -366,12 +366,12 @@ func (app *App) handleFilterPreview(w http.ResponseWriter, r *http.Request) {
 	// Unlike mutation resolution, preview must not interrupt RSS assembly.
 	id, e := resolveCatalogue(r.Context(), app.Roots.catalogue, r.PathValue("slug"))
 	if e != nil {
-		http.Error(w, "archive unavailable", http.StatusServiceUnavailable)
+		app.managementRefusal(w, r, "archive unavailable", http.StatusServiceUnavailable, "/problems")
 		return
 	}
 	m, e := loadCatalogueMeta(r.Context(), app.Roots.catalogue, id)
 	if e != nil || m.Deleting {
-		http.Error(w, "archive unavailable", http.StatusConflict)
+		app.managementRefusal(w, r, "archive unavailable", http.StatusConflict, "/problems")
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -385,14 +385,14 @@ func (app *App) handleFilterPreview(w http.ResponseWriter, r *http.Request) {
 	var p filterProposal
 	continuation := len(r.PostForm["proposal"]) != 0
 	if len(r.PostForm["proposal"]) > 1 || len(r.PostForm["after"]) > 1 || continuation && (!validRootBinding(field(r, "proposal")) || !validRootBinding(field(r, "after"))) || !continuation && len(r.PostForm["after"]) != 0 {
-		http.Error(w, "invalid preview continuation", http.StatusBadRequest)
+		app.managementRefusal(w, r, "invalid preview continuation", http.StatusBadRequest, "/problems")
 		return
 	}
 	if continuation {
 		var ok bool
 		p, ok = app.filterPreviews.get(field(r, "proposal"), id, csrfToken(r), false)
 		if !ok {
-			http.Error(w, "preview expired; start a new preview", http.StatusConflict)
+			app.managementRefusal(w, r, "preview expired; start a new preview", http.StatusConflict, "/problems")
 			return
 		}
 	} else {
@@ -409,9 +409,9 @@ func (app *App) handleFilterPreview(w http.ResponseWriter, r *http.Request) {
 	v, e := readFilterPreview(r.Context(), app.Roots.catalogue, p, field(r, "after"))
 	if e != nil {
 		if errors.Is(e, errPreviewChanged) || errors.Is(e, errWriterBusy) {
-			http.Error(w, "catalogue changed or busy; retry the preview", http.StatusConflict)
+			app.managementRefusal(w, r, "catalogue changed or busy; retry the preview", http.StatusConflict, "/problems")
 		} else {
-			http.Error(w, "complete preview unavailable; retry", http.StatusServiceUnavailable)
+			app.managementRefusal(w, r, "complete preview unavailable; retry", http.StatusServiceUnavailable, "/problems")
 		}
 		return
 	}
@@ -429,12 +429,12 @@ func (app *App) handleApplyFilterPreview(w http.ResponseWriter, r *http.Request)
 	}
 	id, e := resolveCatalogue(r.Context(), app.Roots.catalogue, r.PathValue("slug"))
 	if e != nil {
-		http.Error(w, "archive unavailable", http.StatusServiceUnavailable)
+		app.managementRefusal(w, r, "archive unavailable", http.StatusServiceUnavailable, "/problems")
 		return
 	}
 	p, ok := app.filterPreviews.get(field(r, "proposal"), id, csrfToken(r), true)
 	if !ok {
-		http.Error(w, "preview expired; start a new preview", http.StatusConflict)
+		app.managementRefusal(w, r, "preview expired; start a new preview", http.StatusConflict, "/problems")
 		return
 	}
 	app.edit(w, r, func(m *PodcastMeta) bool {

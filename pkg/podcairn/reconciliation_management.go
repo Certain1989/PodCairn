@@ -100,11 +100,11 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 	}
 	expected, err := expectedSettings(r, id)
 	if err != nil {
-		http.Error(w, "invalid preview scope", 400)
+		app.managementRefusal(w, r, "invalid preview scope", 400, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	if !app.reconciliations.busy.CompareAndSwap(false, true) {
-		http.Error(w, "preview busy; retry", 429)
+		app.managementRefusal(w, r, "preview busy; retry", 429, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	defer app.reconciliations.busy.Store(false)
@@ -114,14 +114,14 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 	var p feedControl
 	err = c.read(ctx, func(q *sql.Conn) error { var e error; p, e = loadFeedControl(ctx, q, id); return e })
 	if err != nil || p.source < 0 || p.generation < 0 || uint64(p.generation) != expected.Generation || uint64(p.source) != expected.Source || p.held != "" || p.filters.Retired {
-		http.Error(w, "archive changed, retired or held; reload", 409)
+		app.managementRefusal(w, r, "archive changed, retired or held; reload", 409, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	if locator == "" && field(r, "selection") == "suggested" {
 		var hint relocationHint
 		err = c.read(ctx, func(q *sql.Conn) error { var e error; hint, e = currentRelocationHint(ctx, q, id, p); return e })
 		if err != nil || hint.target == "" || hint.target == p.locator {
-			http.Error(w, "relocation indication changed", 409)
+			app.managementRefusal(w, r, "relocation indication changed", 409, "/podcasts/"+publicID(id)+"#settings")
 			return
 		}
 		locator = hint.target
@@ -133,7 +133,7 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 	if rotating {
 		existing, e := app.directoryDuplicate(ctx, locator)
 		if e != nil || existing {
-			http.Error(w, "feed already subscribed or archive unavailable", 409)
+			app.managementRefusal(w, r, "feed already subscribed or archive unavailable", 409, "/podcasts/"+publicID(id)+"#settings")
 			return
 		}
 	}
@@ -141,11 +141,11 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 	// response is admitted as current authority during a preview.
 	feed, effective, _, err := fetchCatalogueSnapshotForPodcast(ctx, c, id, scopedClient(ctx, app.Client, nil), locator, FeedValidators{})
 	if err != nil || feed == nil || ctx.Err() != nil {
-		http.Error(w, "prospective RSS feed unavailable", 422)
+		app.managementRefusal(w, r, "prospective RSS feed unavailable", 422, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	if err = prepareBlankGUIDs(ctx, c, id, feed, false); err != nil {
-		http.Error(w, "publisher identity ambiguous", 422)
+		app.managementRefusal(w, r, "publisher identity ambiguous", 422, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	scope := feedScope{requested: locator, effective: effective, source: p.source, generation: p.generation}
@@ -197,12 +197,12 @@ func (app *App) previewReconciliation(w http.ResponseWriter, r *http.Request, lo
 		return nil
 	})
 	if err != nil {
-		http.Error(w, "preview unavailable or changed; retry", 409)
+		app.managementRefusal(w, r, "preview unavailable or changed; retry", 409, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	token, err := app.reconciliations.put(preview)
 	if err != nil {
-		http.Error(w, "preview capacity reached; cancel an existing preview or retry later", 429)
+		app.managementRefusal(w, r, "preview capacity reached; cancel an existing preview or retry later", 429, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	http.Redirect(w, r, "/podcasts/"+publicID(id)+"/reconciliation/"+token, http.StatusSeeOther)
@@ -215,24 +215,24 @@ func (app *App) handleReconciliationView(w http.ResponseWriter, r *http.Request)
 	token := r.PathValue("preview")
 	p, ok := app.reconciliations.get(csrfToken(r), id, token, false)
 	if !ok {
-		http.Error(w, "preview expired; recompute", 409)
+		app.managementRefusal(w, r, "preview expired; recompute", 409, "/problems")
 		return
 	}
 	page := 0
 	query, e := url.ParseQuery(r.URL.RawQuery)
 	if e != nil || len(query) > 1 {
-		http.Error(w, "invalid page", 400)
+		app.managementRefusal(w, r, "invalid page", 400, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	if len(query) != 0 {
 		values := query["page"]
 		if len(values) != 1 {
-			http.Error(w, "invalid page", 400)
+			app.managementRefusal(w, r, "invalid page", 400, "/podcasts/"+publicID(id)+"#settings")
 			return
 		}
 		page, e = strconv.Atoi(values[0])
 		if e != nil || strconv.Itoa(page) != values[0] || page < 0 || page > max(0, (len(p.rows)-1)/reconciliationPageSize) {
-			http.Error(w, "invalid page", 400)
+			app.managementRefusal(w, r, "invalid page", 400, "/podcasts/"+publicID(id)+"#settings")
 			return
 		}
 	}
@@ -257,17 +257,17 @@ func (app *App) handleReconciliationConfirm(w http.ResponseWriter, r *http.Reque
 	}
 	action := field(r, "action")
 	if action != "cancel" && (field(r, "confirm") != "yes" || action != "apply" && action != "distinct" && action != "distinct-all") {
-		http.Error(w, "explicit confirmation required", 400)
+		app.managementRefusal(w, r, "explicit confirmation required", 400, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	if !app.reconciliations.busy.CompareAndSwap(false, true) {
-		http.Error(w, "reconciliation busy; retry", 429)
+		app.managementRefusal(w, r, "reconciliation busy; retry", 429, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	defer app.reconciliations.busy.Store(false)
 	p, ok := app.reconciliations.get(csrfToken(r), id, r.PathValue("preview"), true)
 	if !ok {
-		http.Error(w, "preview expired; recompute", 409)
+		app.managementRefusal(w, r, "preview expired; recompute", 409, "/problems")
 		return
 	}
 	back := "/podcasts/" + publicID(id) + "#settings"
@@ -290,7 +290,7 @@ func (app *App) handleReconciliationConfirm(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		if len(c.distinct) == 0 {
-			http.Error(w, "invalid distinct selection", 400)
+			app.managementRefusal(w, r, "invalid distinct selection", 400, "/podcasts/"+publicID(id)+"#settings")
 			return
 		}
 	}
@@ -298,18 +298,18 @@ func (app *App) handleReconciliationConfirm(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 	feed, effective, validators, e := fetchCatalogueSnapshotForPodcast(ctx, app.Roots.catalogue, id, scopedClient(ctx, app.Client, nil), p.locator, FeedValidators{})
 	if e != nil || feed == nil || effective != p.effective || ctx.Err() != nil {
-		http.Error(w, "prospective feed changed or unavailable; recompute", 409)
+		app.managementRefusal(w, r, "prospective feed changed or unavailable; recompute", 409, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	unlock, ok := tryLockPodcast(id)
 	if !ok {
-		http.Error(w, "archive busy; recompute", 409)
+		app.managementRefusal(w, r, "archive busy; recompute", 409, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	defer unlock()
 	p.scope.validators = validators
 	if e = commitCatalogueFeedReconciled(ctx, app.Roots.catalogue, id, p.scope, feed, nil, &c); e != nil {
-		http.Error(w, "archive or proposal changed; recompute", 409)
+		app.managementRefusal(w, r, "archive or proposal changed; recompute", 409, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	http.Redirect(w, r, back, http.StatusSeeOther)
@@ -347,17 +347,17 @@ func (app *App) handleReconciliationResources(w http.ResponseWriter, r *http.Req
 	}
 	expected, e := expectedSettings(r, id)
 	if e != nil || field(r, "confirm") != "yes" {
-		http.Error(w, "explicit confirmation required", 400)
+		app.managementRefusal(w, r, "explicit confirmation required", 400, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	unlock, ok := tryLockPodcast(id)
 	if !ok {
-		http.Error(w, "archive busy; retry", 409)
+		app.managementRefusal(w, r, "archive busy; retry", 409, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	defer unlock()
 	if _, e = releaseMigratedCompanions(r.Context(), app.Roots.catalogue, id, expected.Generation, expected.Source); e != nil {
-		http.Error(w, "archive changed; reload", 409)
+		app.managementRefusal(w, r, "archive changed; reload", 409, "/podcasts/"+publicID(id)+"#settings")
 		return
 	}
 	http.Redirect(w, r, "/podcasts/"+publicID(id)+"#settings", 303)

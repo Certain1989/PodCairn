@@ -193,7 +193,12 @@ try {
       label.startsWith('Episode pagination') ? '.episode-pagination' :
       label === 'directory results mobile' ? '#directory-results' :
       label === 'directory preview mobile' ? '#directory-preview h3' :
-      label.startsWith('network edit') ? '.network-rule details[open] summary' : null;
+      label.startsWith('network edit') ? '.network-rule details[open] summary' :
+      label.startsWith('notification test result') || label.startsWith('notification test rejected') ? '#notification-test-result' :
+      label.startsWith('notification disabled and credential cleared') ? '#notification-credential-label' :
+      label.startsWith('notification destination disabled') ? '#notification-destination-status' :
+      label.startsWith('notification active incident') || label.startsWith('notification recovered incident') ? '#notification-current-incidents' :
+      label.startsWith('notification operational acceptance') ? '#notification-operational-result' : null;
     const scroll = target ? await evaluate(`({x:scrollX,y:scrollY})`) : null;
     if (target) {
       assert(await evaluate(`(() => {const e=document.querySelector(${JSON.stringify(target)});if(!e)return false;e.scrollIntoView({block:'start'});return true;})()`), `${label}: capture target absent`);
@@ -368,6 +373,89 @@ try {
     await evaluate(`(() => {const rule=(${hostRule});rule.querySelector('details').open=true;const f=rule.querySelector('input[name=action][value=remove]').form;f.elements.confirm.checked=true;f.requestSubmit();return true;})()`);
     await waitFor(`document.readyState==='complete' && document.querySelectorAll('.network-rule').length===1 && !(${hostRule})`, 'network rule removed');
     console.log('Real browser: restored trust review, canonical add/edit/remove, responsive forms and no-script operation passed.');
+  } else if (mode === 'notifications') {
+    const captureStates = async (label) => {
+      if (!captureDir) return;
+      for (const scheme of ['dark','light']) {
+        await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+        for (const width of [1440,375]) {
+          await viewport(width); await settle();
+          assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1`),`${label}: overflow`);
+          if (scheme==='light' && width===375 && ['notification test result','notification test rejected','notification disabled and credential cleared'].includes(label)) continue;
+          await capture(scheme==='light' && width===375 ? label : `${label} ${scheme} ${width}`);
+        }
+      }
+    };
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    await navigate('/settings/notifications','Administrator notifications');
+    for (const scheme of ['dark','light']) {
+      await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+      for (const width of [1440,375]) { await viewport(width); if (captureDir) await settle(); await typography(`notification settings ${scheme} ${width}`); }
+    }
+    await settle();
+    assert(await evaluate(`!document.querySelector('input[name=action][value=test]')`),'unconfigured test admitted');
+    await evaluate(`(() => {const f=document.querySelector('input[name=action][value=save]').form; f.elements.provider.value='gotify'; f.elements.endpoint.value='https://notify.example.invalid/message'; f.elements.credential.value='replace'; f.elements.token.value='synthetic-browser-notification'; f.elements.confirm.checked=true; f.requestSubmit(); return true;})()`);
+    await waitFor(`document.readyState==='complete' && document.querySelector('input[name=action][value=test]') && document.querySelector('#notification-token').value===''`,'saved test destination');
+    assert(await evaluate(`!document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'saved token reflected');
+    await settle();
+    await evaluate(`document.querySelector('input[name=action][value=test]').form.requestSubmit(); true`);
+    await waitFor(`document.readyState==='complete' && document.body.innerText.includes('Last test:') && (document.body.innerText.includes('pending')||document.body.innerText.includes('accepted'))`,'explicit test admitted');
+    for(let i=0;i<8;i++){if(await evaluate(`document.body.innerText.includes('— accepted')`))break;await navigate('/settings/notifications','Administrator notifications');}
+    assert(await evaluate(`document.body.innerText.includes('— accepted') && document.body.innerText.includes('Operational delivery disabled') && !document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'independent test result missing or token exposed');
+    if (captureDir) await settle();
+    await typography('notification test result');
+    await captureStates('notification test result');
+    const revision = await evaluate(`document.querySelector('input[name=action][value=save]').form.elements.revision.value`);
+    // Repeat immediately; the native form must refuse without starting a second delivery.
+    await settle();
+    await evaluate(`document.querySelector('input[name=action][value=test]').form.requestSubmit(); true`);
+    await waitFor(`document.readyState==='complete' && document.body.innerText.includes('A test is pending or was requested recently')`,'test rate refusal');
+    assert(responseStatuses.includes('Document:429'),'test rate refusal status');
+    assert(await evaluate(`!document.querySelector('input[name=action][value=test]') && !!document.querySelector('a[href="/settings/notifications"]') && !document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'refusal retained action authority or secret');
+    await captureStates('Notification test rate refusal');
+    await navigate('/settings/notifications','Administrator notifications');
+    // The test clock is real; never bypass the persisted 30-second admission limit.
+    await delay(31000);
+    await evaluate(`document.querySelector('input[name=action][value=test]').form.requestSubmit(); true`);
+    await waitFor(`document.readyState==='complete' && (document.body.innerText.includes('— pending')||document.body.innerText.includes('— authentication-rejected'))`,'second explicit test');
+    for(let i=0;i<8;i++){if(await evaluate(`document.body.innerText.includes('— authentication-rejected')`))break;await navigate('/settings/notifications','Administrator notifications');}
+    assert(await evaluate(`document.body.innerText.includes('— authentication-rejected') && document.body.innerText.includes('Operational delivery disabled')`),'failed explicit test missing or enabled delivery');
+    if (captureDir) await settle();
+    await typography('notification test rejected');
+    await captureStates('notification test rejected');
+    const save = async (change, condition, label) => {
+      await settle();
+      await evaluate(`(() => {const f=document.querySelector('input[name=action][value=save]').form; ${change}; f.elements.confirm.checked=true; f.requestSubmit(); return true;})()`);
+      await waitFor(`document.readyState==='complete' && (${condition})`,label);
+    };
+    await save('f.elements.enabled.checked=true',`document.body.innerText.includes('Operational delivery enabled')`,'explicit enable');
+    if (captureDir) {
+      const accepted = `document.querySelector('#notification-last-acceptance')?.textContent.trim()!=='never UTC'`;
+      for(let i=0;i<30;i++){if(await evaluate(accepted))break;await navigate('/settings/notifications','Administrator notifications');}
+      assert(await evaluate(`${accepted} && document.body.innerText.includes('Confirmed archive integrity problem')`),'active incident and real receiver acceptance missing');
+      await captureStates('notification active incident');
+      await captureStates('notification operational acceptance');
+      await navigate('/problems?issue=cover','Current problems');
+      assert(await evaluate(`document.body.innerText.includes('Owned cover: missing') && document.body.innerText.includes('Confirmed archive integrity problem')`),'recorded cover problem missing');
+      await evaluate(`document.querySelector('form[action$="/verify"]').requestSubmit(); true`);
+      await waitFor(`location.pathname!='/problems' && document.readyState==='complete'`,'native cover verification');
+      await navigate('/settings/notifications','Administrator notifications');
+      for(let i=0;i<35;i++){if(await evaluate(`document.body.innerText.includes('No current actionable incidents recorded.')`))break;await navigate('/settings/notifications','Administrator notifications');}
+      assert(await evaluate(`${accepted} && document.body.innerText.includes('No current actionable incidents recorded.')`),'verified incident did not recover');
+      await captureStates('notification recovered incident');
+    }
+    await save(`f.elements.enabled.checked=false; f.elements.revision.value=${JSON.stringify(revision)}`,`document.body.innerText.includes('Settings changed or require review')`,'stale settings refusal');
+    assert(responseStatuses.includes('Document:409'),'stale settings refusal status');
+    await captureStates('Stale notification settings refusal');
+    await navigate('/settings/notifications','Administrator notifications');
+    assert(await evaluate(`document.body.innerText.includes('Operational delivery enabled')`),'stale save mutated settings');
+    await save('f.elements.enabled.checked=false; f.elements.credential.value="clear"; f.elements.provider.value="webhook"; f.elements.endpoint.value="https://notify.example.invalid/hook"',`document.body.innerText.includes('Operational delivery disabled') && document.body.innerText.includes('Credential action (none saved)')`,'disable and clear saved destination');
+    if (captureDir) await settle();
+    await typography('notification disabled and credential cleared');
+    await captureStates('notification disabled and credential cleared');
+    await captureStates('notification destination disabled');
+    assert(await evaluate(`!document.documentElement.outerHTML.includes('synthetic-browser-notification')`),'credential reflected after clear');
+    console.log('Real browser: no-script save, explicit tests, independent rejection and rate refusal, enable, stale revision, disable and credential clearing.');
   } else if (mode === 'backup') {
     await page('Emulation.setScriptExecutionDisabled',{value:true});
     await navigate('/backup', 'Catalogue backups');
@@ -432,6 +520,26 @@ try {
     const action = value => `button[name=action][value="${value}"]`;
     const failure = value => `document.readyState==='complete' && document.body.innerText.includes(${JSON.stringify(value)})`;
     const safe = () => evaluate(`!document.documentElement.outerHTML.includes('private-identity-marker') && !document.documentElement.outerHTML.includes('https://example.invalid/') && !document.documentElement.outerHTML.includes('synthetic-source-marker')`);
+    const refusal = async label => {
+      assert(await safe(),`${label}: private evidence leaked`);
+      assert(await evaluate(`!!document.querySelector('#refusal-reason') && !document.querySelector('form') && document.querySelector('link[rel=icon]')?.getAttribute('href')==='/static/favicon.svg'`),`${label}: missing read-only themed document`);
+      for (const scheme of ['dark','light']) {
+        await page('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:scheme}]});
+        for (const width of [1440,390]) {
+          await viewport(width);
+          assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1 && !!document.querySelector('main a[href="/problems"]')`),`${label}: overflow or missing recovery link`);
+          assert.equal(await evaluate('getComputedStyle(document.body).fontFamily'),family,`${label}: inconsistent font`);
+          if (captureDir) await settle();
+          await capture(`${label} ${scheme} ${width}`);
+        }
+      }
+      await viewport(1440);
+      await settle();
+      await evaluate(`document.querySelector('main a[href="/problems"]').focus(); true`);
+      await page('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:'\r',unmodifiedText:'\r'});
+      await page('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
+      await waitFor(`location.pathname==='/problems' && document.readyState==='complete'`,'keyboard recovery navigation');
+    };
     await navigate(detail,title);
     await currentPreview();
     assert(await safe(),'preview leaked private publisher evidence');
@@ -454,11 +562,14 @@ try {
     await waitFor(back,'keyboard cancellation');
     await page('Page.navigate',{url:origin+cancelled});
     await waitFor(failure('preview expired; recompute'),'cancelled preview cannot replay');
+    await refusal('Expired reconciliation preview');
     await navigate(detail,title);
     await sourcePreview('unavailable',failure('prospective RSS feed unavailable'),'refused prospective source');
+    await refusal('Prospective source refused');
     await navigate(detail,title);
     await sourcePreview('stale',preview,'prospective preview');
     await submit(action('apply'),failure('prospective feed changed or unavailable'),'stale confirmation refused');
+    await refusal('Stale reconciliation confirmation');
     await navigate(detail,title);
     await currentPreview();
     await submit(action('apply'),back,'current-source mapping confirmation');

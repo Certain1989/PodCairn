@@ -53,7 +53,7 @@ func opmlIrrelevantAction(action sqlite.AuthorizerActionCode, table, column, db 
 		if db != "main" {
 			return false
 		}
-		if table == "upstream_retry" || table == "requalification_retry" || table == "admin_labels" || table == "admin_label_assignments" {
+		if table == "notification_settings" || table == "notification_incidents" || table == "upstream_retry" || table == "requalification_retry" || table == "admin_labels" || table == "admin_label_assignments" {
 			return true
 		}
 		if action == sqlite.AuthUpdate {
@@ -84,7 +84,7 @@ func managementIrrelevantAction(action sqlite.AuthorizerActionCode, table, colum
 		if db != "main" {
 			return false
 		}
-		if table == "companion_verification_schedule" {
+		if table == "companion_verification_schedule" || table == "notification_settings" || table == "notification_incidents" {
 			return true
 		}
 		if action == sqlite.AuthUpdate {

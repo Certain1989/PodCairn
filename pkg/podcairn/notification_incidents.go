@@ -1,0 +1,227 @@
+package podcairn
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+// A source observation is explicit: absence of positive evidence is not
+// recovery. Suppression (for example a paused subscription) is not recovery.
+type notificationObservation struct {
+	state                       string
+	severity                    int
+	count                       int64
+	storageConfig, storageMedia int64
+}
+
+func notificationImpaired(severity int, count int64) notificationObservation {
+	return notificationObservation{state: "active", severity: severity, count: count}
+}
+
+var notificationHealthy = notificationObservation{state: "healthy"}
+var notificationUnknown = notificationObservation{state: "uncertain"}
+var notificationSuppressed = notificationObservation{state: "suppressed"}
+
+type notificationIncident struct {
+	scope, rule, occurrence, state, revision, pending string
+	first, count, storageConfig, storageMedia         int64
+	severity, delivered, attempts                     int
+	due, eventAt                                      sql.NullInt64
+}
+
+const notificationIncidentColumns = `scope,rule,occurrence,first_at,state,severity,affected_count,delivery_revision,delivered_severity,pending,due_at,event_at,attempts,storage_config_need,storage_media_need`
+
+func scanNotificationIncident(row interface{ Scan(...any) error }) (v notificationIncident, e error) {
+	e = row.Scan(&v.scope, &v.rule, &v.occurrence, &v.first, &v.state, &v.severity, &v.count, &v.revision, &v.delivered, &v.pending, &v.due, &v.eventAt, &v.attempts, &v.storageConfig, &v.storageMedia)
+	return
+}
+func (v *notificationIncident) queue(transition string, now time.Time) {
+	v.pending = transition
+	v.attempts = 0
+	v.eventAt = sql.NullInt64{Int64: now.UnixMilli(), Valid: true}
+	v.due = v.eventAt
+}
+func (v *notificationIncident) clearPending() {
+	v.pending = ""
+	v.attempts = 0
+	v.eventAt = sql.NullInt64{}
+	v.due = sql.NullInt64{}
+}
+func deleteNotificationIncident(ctx context.Context, tx *sql.Tx, scope, rule string) error {
+	_, e := tx.ExecContext(ctx, `DELETE FROM notification_incidents WHERE scope=? AND rule=?`, scope, rule)
+	return e
+}
+func writeNotificationIncident(ctx context.Context, tx *sql.Tx, v notificationIncident) error {
+	_, e := tx.ExecContext(ctx, `INSERT INTO notification_incidents(scope,podcast_id,rule,occurrence,first_at,state,severity,affected_count,delivery_revision,delivered_severity,pending,due_at,event_at,attempts,storage_config_need,storage_media_need) VALUES(?,nullif(?,''),?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,rule) DO UPDATE SET occurrence=excluded.occurrence,first_at=excluded.first_at,state=excluded.state,severity=excluded.severity,affected_count=excluded.affected_count,delivery_revision=excluded.delivery_revision,delivered_severity=excluded.delivered_severity,pending=excluded.pending,due_at=excluded.due_at,event_at=excluded.event_at,attempts=excluded.attempts,storage_config_need=excluded.storage_config_need,storage_media_need=excluded.storage_media_need`, v.scope, v.scope, v.rule, v.occurrence, v.first, v.state, v.severity, v.count, v.revision, v.delivered, v.pending, v.due, v.eventAt, v.attempts, v.storageConfig, v.storageMedia)
+	return e
+}
+
+// Called in the same short transaction as source evidence selection. At most
+// one row per scope/rule; a repeated observation never creates a new event.
+func observeNotification(ctx context.Context, tx *sql.Tx, s notificationSettings, scope, rule string, o notificationObservation, now time.Time) error {
+	_, e := projectNotification(ctx, tx, tx, s, scope, rule, o, now)
+	return e
+}
+
+// A read-only probe avoids idle journal reservation and writes. The worker
+// repeats the source queries under write admission before changing evidence.
+func projectNotification(ctx context.Context, q catalogueQuery, tx *sql.Tx, s notificationSettings, scope, rule string, o notificationObservation, now time.Time) (bool, error) {
+	v, e := scanNotificationIncident(q.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule=?`, scope, rule))
+	exists := e == nil
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
+		return false, e
+	}
+	old := v
+	remove := func() (bool, error) {
+		if tx == nil {
+			return true, nil
+		}
+		return true, deleteNotificationIncident(ctx, tx, scope, rule)
+	}
+	switch o.state {
+	case "suppressed":
+		if exists {
+			return remove()
+		}
+		return false, nil
+	case "uncertain":
+		if !exists {
+			return false, nil
+		}
+		if v.state == "resolved" {
+			return remove()
+		}
+		v.state = "uncertain"
+	case "healthy":
+		if !exists {
+			return false, nil
+		}
+		if v.state == "resolved" {
+			if now.Sub(catalogueTime(v.eventAt)) > 7*24*time.Hour {
+				return remove()
+			}
+			return false, nil
+		}
+		if !s.Enabled || !s.Recovery || v.revision != s.Revision || v.delivered == 0 {
+			return remove()
+		}
+		v.state = "resolved"
+		v.queue("recovery", now)
+	case "active":
+		if !exists || v.state == "resolved" {
+			if tx == nil {
+				return true, nil
+			}
+			occurrence, e := randomName("")
+			if e != nil {
+				return false, e
+			}
+			v = notificationIncident{scope: scope, rule: rule, occurrence: occurrence, first: now.UnixMilli()}
+		}
+		v.state = "active"
+		v.severity = max(v.severity, o.severity)
+		v.count = min(max(o.count, 1), 1000000000)
+		if s.Enabled && (v.revision != s.Revision || v.delivered == 0 && v.pending == "") {
+			v.revision = s.Revision
+			v.delivered = 0
+			v.queue("opening", now)
+		} else if s.Enabled && v.delivered == 1 && v.severity == 2 && v.pending == "" {
+			v.queue("escalation", now)
+		}
+	default:
+		return false, errNotificationConfig
+	}
+	if rule == "storage" {
+		v.storageConfig, v.storageMedia = o.storageConfig, o.storageMedia
+	}
+	if v == old {
+		return false, nil
+	}
+	if tx == nil {
+		return true, nil
+	}
+	return true, writeNotificationIncident(ctx, tx, v)
+}
+
+func (v notificationIncident) event() notificationEvent {
+	category := v.rule
+	severity := "warning"
+	if v.severity == 2 {
+		severity = "critical"
+	}
+	count := v.count
+	if v.pending == "recovery" {
+		severity = "info"
+		count = 0
+	}
+	return notificationEvent{ID: catalogueDigest([]byte(v.occurrence + "\x00" + v.revision + "\x00" + v.pending))[:32], Category: category, Transition: v.pending, Severity: severity, Count: count, OccurredAt: catalogueTime(v.eventAt)}
+}
+
+func nextNotification(ctx context.Context, q catalogueQuery, s notificationSettings, now time.Time) (notificationIncident, error) {
+	if !s.Enabled || s.BlockedUntil.Valid && now.UnixMilli() < s.BlockedUntil.Int64 {
+		return notificationIncident{}, sql.ErrNoRows
+	}
+	return scanNotificationIncident(q.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE delivery_revision=? AND pending!='' AND state!='uncertain' AND due_at<=? ORDER BY due_at,occurrence LIMIT 1`, s.Revision, now.UnixMilli()))
+}
+
+// A single sender owns attempts; commit only if its exact pending transition
+// still exists. Never mark an older destination or superseded event delivered.
+func finishNotification(ctx context.Context, c *catalogue, attempt notificationIncident, result notificationResult, now time.Time) error {
+	return c.write(ctx, func(tx *sql.Tx) error {
+		s, e := readNotificationSettings(ctx, tx)
+		if e != nil {
+			return e
+		}
+		if !s.Enabled || s.Revision != attempt.revision {
+			return nil
+		}
+		v, e := scanNotificationIncident(tx.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule=?`, attempt.scope, attempt.rule))
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		if v.occurrence != attempt.occurrence || v.revision != attempt.revision || v.pending != attempt.pending || v.eventAt != attempt.eventAt || v.attempts != attempt.attempts {
+			return nil
+		}
+		if result.Status == "accepted" {
+			if v.pending == "recovery" {
+				e = deleteNotificationIncident(ctx, tx, v.scope, v.rule)
+			} else {
+				// The attempted severity, not the current possibly escalated severity.
+				v.delivered = attempt.severity
+				v.clearPending()
+				if v.delivered < v.severity {
+					v.queue("escalation", now)
+				}
+				e = writeNotificationIncident(ctx, tx, v)
+			}
+			if e != nil {
+				return e
+			}
+			_, e = tx.ExecContext(ctx, `UPDATE notification_settings SET last_success=?,last_failure=NULL,failure=NULL,blocked_until=NULL WHERE singleton=1 AND revision=?`, now.UnixMilli(), s.Revision)
+			return e
+		}
+		v.attempts = min(v.attempts+1, 7)
+		delay := min(time.Hour, time.Minute*time.Duration(1<<(v.attempts-1)))
+		var blocked any
+		switch result.Status {
+		case "invalid-configuration", "invalid-event", "destination-denied", "tls-rejected", "authentication-rejected", "redirect-rejected", "request-rejected":
+			delay = time.Hour
+			blocked = now.Add(delay).UnixMilli()
+		}
+		delay = max(delay, min(result.RetryAfter, time.Hour))
+		if result.Status == "rate-limited" {
+			blocked = now.Add(delay).UnixMilli()
+		}
+		v.due = sql.NullInt64{Int64: now.Add(delay).UnixMilli(), Valid: true}
+		if e = writeNotificationIncident(ctx, tx, v); e != nil {
+			return e
+		}
+		_, e = tx.ExecContext(ctx, `UPDATE notification_settings SET last_failure=?,failure=?,blocked_until=? WHERE singleton=1 AND revision=?`, now.UnixMilli(), result.Status, blocked, s.Revision)
+		return e
+	})
+}

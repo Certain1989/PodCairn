@@ -25,15 +25,15 @@ import (
 )
 
 const catalogueName = "podcairn.sqlite"
-const catalogueVersion = 25
+const catalogueVersion = 26
 
-//go:embed catalogue_v25.sql
+//go:embed catalogue_v26.sql
 var catalogueBaseline string
 
 // Keep each admitted source schema frozen when a later schema is registered.
 func catalogueSchemaSQL(version int) string {
 	switch version {
-	case 25:
+	case 26:
 		return catalogueBaseline
 	default:
 		return ""
@@ -466,6 +466,12 @@ func (c *catalogue) writeTransaction(ctx context.Context, fn func(*sql.Tx) error
 	}
 	release, err := reserveSharedDisk(c.dir, need)
 	if err != nil {
+		// The catalogue cannot reserve its own safe transaction. Never
+		// recursively write or bypass the reservation to record a denial.
+		var denied *diskReservationDenied
+		if ordinary && errors.As(err, &denied) {
+			return errors.Join(err, errStorageEvidenceUnavailable)
+		}
 		return err
 	}
 	defer release()
@@ -557,6 +563,8 @@ func catalogueInvariantQueries() []catalogueInvariant {
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM publisher_identity_links l JOIN podcasts p ON p.podcast_id=l.podcast_id WHERE /*affected*/ (l.source_generation>p.source_generation OR l.generation>p.generation))`, "l.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM publisher_deferrals d JOIN podcasts p ON p.podcast_id=d.podcast_id WHERE /*affected*/ (d.source_generation>p.source_generation OR d.generation>p.generation OR NOT EXISTS(SELECT 1 FROM publisher_deferral_witnesses w WHERE w.podcast_id=d.podcast_id AND w.kind=d.kind AND w.value=d.value)))`, "d.podcast_id"),
 		{query: trustedNetworkRows, networkRules: true},
+		{query: notificationSettingsSQL, notificationConfig: true},
+		globalInvariant(`SELECT EXISTS(SELECT 1 FROM notification_incidents i WHERE i.delivery_revision!='' AND NOT EXISTS(SELECT 1 FROM notification_settings s WHERE s.singleton=1 AND s.enabled=1 AND s.revision=i.delivery_revision))`),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts WHERE /*affected*/ (retired NOT IN (0,1) OR (retired=1 AND paused!=1)))`, "podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts p WHERE /*affected*/ ((p.accepted_generation IS NOT NULL AND p.observed_item_count!=(SELECT count(*) FROM accepted_items a WHERE a.podcast_id=p.podcast_id)) OR (p.accepted_generation IS NULL AND EXISTS(SELECT 1 FROM accepted_items a WHERE a.podcast_id=p.podcast_id))))`, "p.podcast_id"),
 		podcastInvariant(`SELECT EXISTS(SELECT 1 FROM podcasts p LEFT JOIN folder_claims f ON f.podcast_id=p.podcast_id WHERE /*affected*/ (f.podcast_id IS NULL OR f.claim_key!=p.folder_claim_key OR f.exact_name!=p.folder_name))`, "p.podcast_id"),
@@ -622,6 +630,10 @@ func checkCatalogueInvariantVersion(ctx context.Context, q catalogueQuery) error
 }
 
 func checkCatalogueInvariant(ctx context.Context, q catalogueQuery, check catalogueInvariant, query string, args ...any) error {
+	if check.notificationConfig {
+		_, e := readNotificationSettings(ctx, q)
+		return e
+	}
 	if check.networkRules {
 		rows, e := q.QueryContext(ctx, query, args...)
 		if e != nil {

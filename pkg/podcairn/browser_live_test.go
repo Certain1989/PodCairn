@@ -643,3 +643,118 @@ func TestRealBrowserReconciliation(t *testing.T) {
 	}
 	catMust(t, r.catalogue.fullIntegrity(ctx))
 }
+
+// Actual no-script administrator workflow, synthetic receiver at the transport
+// boundary. The separate TLS fixture qualifies real receiver exchanges.
+func TestRealBrowserNotifications(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, _, media := syntheticArchive(t)
+	capture := os.Getenv("PODCAIRN_PRIVATE_SCREENSHOTS") != ""
+	var coverPath string
+	var original []byte
+	if capture {
+		var count atomic.Int32
+		count.Store(1)
+		var reject atomic.Bool
+		client := nativeTestClient(t, ctx, &count, &reject)
+		id, e := createCatalogueSubscription(ctx, r, client, "https://media.invalid/feed")
+		catMust(t, e)
+		folder, e := catalogueFolder(ctx, r.catalogue, id)
+		catMust(t, e)
+		_, e = acquireCatalogueCover(ctx, r, client, id, newPassBudget(media))
+		catMust(t, e)
+		coverPath = filepath.Join(media, folder, coverFilename)
+		original, e = os.ReadFile(coverPath)
+		catMust(t, e)
+		catMust(t, os.Remove(coverPath))
+		status, _, e := verifyOwnedCover(ctx, r, id, maxCoverBytes)
+		catMust(t, e)
+		if status != "missing" {
+			t.Fatal("fixture did not observe missing cover")
+		}
+		_, e = setCataloguePause(ctx, r, id, true, nil)
+		catMust(t, e)
+	}
+	var calls, openings, recoveries atomic.Int32
+	var worker *notificationWorker
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	defer stopWorker()
+	g := newRSSNativeTLSConfigured(t, r, func(server *httptest.Server, a *App) {
+		a.notifications = newNotificationWorker(workerCtx, a)
+		worker = a.notifications
+		if capture {
+			a.scheduler = newScheduler(ctx, a)
+			h := server.Config.Handler
+			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				h.ServeHTTP(w, req)
+				// Execute only the actual admitted synthetic verification job.
+				if req.Method == "POST" && strings.HasSuffix(req.URL.Path, "/verify") {
+					if job, ok := a.scheduler.pop(); ok {
+						a.scheduler.runJob(job)
+					}
+				}
+			})
+		}
+		worker.send = func(ctx context.Context, d notificationDestination, event notificationEvent, admit notificationAdmission) notificationResult {
+			if _, e := admit(ctx, d); e != nil || d.Token != "synthetic-browser-notification" {
+				t.Error("unexpected receiver admission")
+				return notificationResult{Status: "destination-denied"}
+			}
+			if capture && event.Category == "integrity" {
+				switch event.Transition {
+				case "opening":
+					openings.Add(1)
+					// Restore only fixture bytes; explicit verification is still required.
+					if e := os.WriteFile(coverPath, original, 0640); e != nil {
+						t.Error(e)
+						return notificationResult{Status: "destination-denied"}
+					}
+				case "recovery":
+					recoveries.Add(1)
+				default:
+					t.Error("unexpected fixture transition")
+				}
+				return notificationResult{Status: "accepted"}
+			}
+			if event.Category != "test" {
+				t.Error("unexpected fixture event")
+				return notificationResult{Status: "destination-denied"}
+			}
+			if calls.Add(1) == 1 {
+				return notificationResult{Status: "accepted"}
+			}
+			return notificationResult{Status: "authentication-rejected"}
+		}
+		go worker.run()
+	})
+	defer func() { stopWorker(); <-worker.done }()
+	browser := os.Getenv("BROWSER_BIN")
+	if browser == "" {
+		t.Fatal("BROWSER_BIN required for actual browser regression")
+	}
+	limit := 60 * time.Second
+	if capture {
+		limit = 105 * time.Second
+	}
+	timeout, stop := context.WithTimeout(ctx, limit)
+	defer stop()
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "notifications")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 7 * time.Second
+	output, e := cmd.CombinedOutput()
+	t.Log(string(output))
+	catMust(t, e)
+	// The browser has finished. Join the sender before the final nonblocking
+	// catalogue read so a periodic reconciliation cannot contend with it.
+	stopWorker()
+	<-worker.done
+	s, e := loadNotificationSettings(ctx, r.catalogue)
+	catMust(t, e)
+	if capture && (openings.Load() != 1 || recoveries.Load() != 1) {
+		t.Fatal("missing operational opening/recovery evidence")
+	}
+	if calls.Load() != 2 || s.Enabled || s.TestResult != "superseded" || s.LastSuccess.Valid || s.Destination.Token != "" {
+		t.Fatal("browser test affected operational status or repeated")
+	}
+}

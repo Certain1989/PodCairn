@@ -70,7 +70,7 @@ func TestVerificationQueueObservationJoins(t *testing.T) {
 				}
 				defer rows.Close()
 				for rows.Next() {
-					var v companionVerificationRow
+					v := companionVerificationRow{kind: "companion"}
 					if e = rows.Scan(&v.podcast, &v.asset); e != nil {
 						return e
 					}

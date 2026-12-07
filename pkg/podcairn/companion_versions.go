@@ -78,7 +78,11 @@ func companionDueSQL() string {
 	// Only initial acquisition survives withdrawal. Revalidation requires the
 	// declaration to be present in the current accepted snapshot, including its
 	// chapter parent. Retired and stale source/generation are excluded outside.
-	return `(a.migration_deferred=0 AND ((a.current_id IS NULL AND pending.retry_at<=?1) OR (a.current_id IS NOT NULL AND a.generation=p.generation AND a.next_at<=?1 AND a.retry_at<=?1 AND (a.parent_id IS NULL OR EXISTS(SELECT 1 FROM companion_declarations parent WHERE parent.current_id=a.parent_id AND parent.source_generation=p.source_generation AND parent.generation=p.generation) OR EXISTS(SELECT 1 FROM companion_assets parent WHERE parent.asset_id=a.parent_id AND parent.locator LIKE 'inline:%' AND parent.generation=p.generation)))))`
+	return `(a.migration_deferred=0 AND ((a.current_id IS NULL AND pending.retry_at<=?1) OR (a.current_id IS NOT NULL AND a.next_at<=?1 AND a.retry_at<=?1 AND ` + companionRefreshAuthoritySQL() + `)))`
+}
+
+func companionRefreshAuthoritySQL() string {
+	return `(a.generation=p.generation AND (a.parent_id IS NULL OR EXISTS(SELECT 1 FROM companion_declarations parent WHERE parent.current_id=a.parent_id AND parent.source_generation=p.source_generation AND parent.generation=p.generation) OR EXISTS(SELECT 1 FROM companion_assets parent WHERE parent.asset_id=a.parent_id AND parent.locator LIKE 'inline:%' AND parent.generation=p.generation)))`
 }
 
 // A stable retained association may have several distinct effective locators
@@ -182,7 +186,7 @@ func acceptCompanionNotModified(ctx context.Context, r *archiveRoots, a companio
 		if _, e = tx.ExecContext(ctx, `UPDATE companion_versions SET last_generation=? WHERE declaration_id=? AND asset_id=? AND source_generation=? AND effective=? AND last_generation<?`, a.generation, a.id, a.current, a.source, a.locator, a.generation); e != nil {
 			return e
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=?,retry_at=0 WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, catalogueDeadline(time.Now().Add(companionRefreshInterval)), a.id, a.source, a.generation, a.current))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE companion_declarations SET next_at=?,retry_at=0,failed_at=NULL,failures=0,failure_state='none' WHERE declaration_id=? AND source_generation=? AND generation=? AND current_id=?`, catalogueDeadline(time.Now().Add(companionRefreshInterval)), a.id, a.source, a.generation, a.current))
 	})
 }
 

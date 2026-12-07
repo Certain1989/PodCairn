@@ -160,13 +160,14 @@ func (r *restoreRemap) bindDestination(ctx context.Context, roots *archiveRoots)
 		}
 		var id, state, cursor string
 		var started sql.NullInt64
-		if e = tx.QueryRowContext(ctx, `SELECT archive_id,state,verification_started,verification_cursor FROM archive WHERE singleton=1`).Scan(&id, &state, &started, &cursor); e != nil || id != roots.id || state != "active" {
+		var verificationFailed bool
+		if e = tx.QueryRowContext(ctx, `SELECT archive_id,state,verification_started,verification_cursor,verification_failed FROM archive WHERE singleton=1`).Scan(&id, &state, &started, &cursor, &verificationFailed); e != nil || id != roots.id || state != "active" {
 			return errCatalogue
 		}
 		if _, e = tx.ExecContext(ctx, `DELETE FROM archive WHERE singleton=1`); e != nil {
 			return e
 		}
-		_, e = tx.ExecContext(ctx, `INSERT INTO archive(singleton,archive_id,state,permission_profile,owner_uid,owner_gid,verification_started,verification_cursor) VALUES(1,?,?,?,?,?,?,?)`, id, state, r.target.profile, r.target.uid, r.target.gid, started, cursor)
+		_, e = tx.ExecContext(ctx, `INSERT INTO archive(singleton,archive_id,state,permission_profile,owner_uid,owner_gid,verification_started,verification_cursor,verification_failed) VALUES(1,?,?,?,?,?,?,?,?)`, id, state, r.target.profile, r.target.uid, r.target.gid, started, cursor, verificationFailed)
 		return e
 	}, func(ctx context.Context, q catalogueQuery) error {
 		p, e := readArchivePermissions(ctx, q)
