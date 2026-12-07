@@ -257,7 +257,13 @@ func TestFailedRepairPreviewsReleaseReservations(t *testing.T) {
 	catMust(t, e)
 	results := make(chan error, 2)
 	blockedClient := fixtureHTTP(func(*http.Request) (*http.Response, error) { return nil, errors.New("unexpected network work") })
-	go func() { _, e := preview(ctx, ids[2], blockedClient); results <- e }()
+	// Both operations must reach the disk ledger. Recording a confirmed
+	// denial now takes a short checked catalogue write; do not let an
+	// unrelated try-lock refusal mask the repair's pressure admission.
+	pressureCtx, cancelPressure := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelPressure()
+	pressureCtx = context.WithValue(pressureCtx, catalogueQueuedContext{}, true)
+	go func() { _, e := preview(pressureCtx, ids[2], blockedClient); results <- e }()
 	go func() {
 		done, e := reserveCatalogueJob(context.Background(), r)
 		if done != nil {
