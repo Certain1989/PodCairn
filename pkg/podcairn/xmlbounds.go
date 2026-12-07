@@ -54,6 +54,11 @@ func validateXMLWithReferences(data []byte, root string, countElement string, ma
 		if err != nil {
 			return errXMLBounds
 		}
+		// There is no accepted prefix. Stop as soon as the evidence pass
+		// proves a refusal, rather than doing the rest of the expansion work.
+		if refs != nil && refs.refusal != nil {
+			return refs.refusal
+		}
 		if n >= tokenLimit {
 			if root == "rss" && refs != nil {
 				return errFeedCapacity

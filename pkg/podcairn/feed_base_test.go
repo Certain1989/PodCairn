@@ -241,8 +241,31 @@ func TestFeedScopedBaseAmplificationBound(t *testing.T) {
 		fmt.Fprintf(&b, `<item><guid>%d</guid><enclosure url="recording.mp3"/></item>`, i)
 	}
 	b.WriteString(`</channel></rss>`)
-	if f, e := parseFeedScoped([]byte(b.String()), nil, scopedFeedEffective); f != nil || !errors.Is(e, errXMLBounds) {
-		t.Fatal("inherited scope amplification escaped bounds", e)
+	raw := []byte(b.String())
+	for _, limit := range []int{64 << 20, maxSupportedFeedBytes} {
+		budget := defaultResourceBudgets()
+		budget.FeedBytes = limit
+		if f, e := parseFeedScopedWithBudgets(raw, nil, scopedFeedEffective, budget); f != nil || !errors.Is(e, errXMLBounds) || errors.Is(e, errFeedCapacity) {
+			t.Fatal("inherited scope amplification escaped structural bounds", limit, e)
+		}
+	}
+}
+
+func TestFeedScopedReferenceAmplificationBound(t *testing.T) {
+	// Unknown publisher extensions are private evidence, so the preflight
+	// pass must also enforce the actual-document expansion bound even if
+	// typed decoding would skip all these elements.
+	var b strings.Builder
+	b.WriteString(`<rss xmlns:x="urn:synthetic" xml:base="https://assets.example/` + strings.Repeat("a", 6000) + `/"><channel>`)
+	for i := 0; i < 8000; i++ {
+		fmt.Fprintf(&b, `<x:resource uri="recording-%d.mp3"/>`, i)
+	}
+	b.WriteString(`</channel></rss>`)
+	raw := []byte(b.String())
+	budget := defaultResourceBudgets()
+	budget.FeedBytes = maxSupportedFeedBytes
+	if f, e := parseFeedScopedWithBudgets(raw, nil, scopedFeedEffective, budget); f != nil || !errors.Is(e, errXMLBounds) || errors.Is(e, errFeedCapacity) {
+		t.Fatal("preflight reference amplification escaped structural bounds", e)
 	}
 }
 

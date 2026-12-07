@@ -225,6 +225,7 @@ func TestTrustedNetworkHTTPSRevocation(t *testing.T) {
 	fetch := func(path string, success bool) {
 		t.Helper()
 		f, effective, _, e := fetchCatalogueSnapshot(scoped, base+path)
+		defer f.releaseCapacity()
 		if success {
 			catMust(t, e)
 			if f.Channel.Items[0].Enclosure.URL != base+"/audio.mp3" || !strings.HasPrefix(effective, base) {

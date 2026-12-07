@@ -91,6 +91,17 @@ screenshot edits; see [the qualification policy](docs/maintenance.md#candidate-a
 for the precise path/type boundary. All other changes use the existing application
 checks. Documentation acceptance does not qualify an application
 revision for release. Old-head evidence does not establish exact new-head
+qualification. For a local controlled-memory repeat of the existing accumulated
+history stress test with the constrained-host RSS budgets:
+
+```bash
+PODCAIRN_RECONCILIATION_HISTORY_STRESS=1 PODCAIRN_RECONCILIATION_LOW_BUDGET=1 \
+  GOMAXPROCS=2 GOMEMLIMIT=384MiB go test -count=1 -v \
+  -run '^TestPublisherReconciliationAccumulatedHistory$' ./pkg/podcairn/
+```
+
+This selects a smaller delivery cache and concurrency profile; `GOMEMLIMIT`
+is a soft Go runtime target, not a hard system memory limit or physical hardware
 qualification.
 Container smoke tests run locally
 on the matching runner architecture with a read-only root filesystem and two

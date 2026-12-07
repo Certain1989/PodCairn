@@ -81,7 +81,7 @@ type feedReferenceEvidence struct {
 	scopedWork                           int
 	byteLimit, entryLimit                int
 	scopedExhausted                      bool
-	capacityExceeded                     bool
+	byteLimitError, refusal              error
 	refs                                 map[string]feedReferenceKind
 	bytes                                int
 	incomplete                           bool
@@ -100,6 +100,20 @@ func (r *feedReferenceEvidence) maxEntries() int {
 	return maxFeedContextEntries
 }
 
+// Incoming evidence exhaustion must refuse the entire snapshot, not restrict
+// previously accepted history. Legacy contexts without an input budget retain
+// the existing conservative incomplete-evidence behavior.
+func (r *feedReferenceEvidence) refuseCapacity(bytesExceeded bool) {
+	r.incomplete = true
+	if r.refusal != nil || r.byteLimit == 0 && r.entryLimit == 0 {
+		return
+	}
+	r.refusal = errFeedCapacity
+	if bytesExceeded && r.byteLimitError != nil {
+		r.refusal = r.byteLimitError
+	}
+}
+
 func (r *feedReferenceEvidence) add(raw string, kind feedReferenceKind) {
 	if raw == "" {
 		return
@@ -112,11 +126,9 @@ func (r *feedReferenceEvidence) add(raw string, kind feedReferenceKind) {
 		r.incomplete = true
 		return
 	}
-	if len(r.refs) >= r.maxEntries() || r.bytes+len(raw) > r.maxBytes() {
-		r.incomplete = true
-		// An adjustable snapshot limit is a refusal, not evidence that an
-		// already retained archive has an incomplete disclosure history.
-		r.capacityExceeded = r.byteLimit > 0 || r.entryLimit > 0
+	bytesExceeded := len(raw) > r.maxBytes()-r.bytes
+	if len(r.refs) >= r.maxEntries() || bytesExceeded {
+		r.refuseCapacity(bytesExceeded)
 		return
 	}
 	if r.refs == nil {
@@ -157,8 +169,7 @@ func (r *feedReferenceEvidence) scopedReference(base feedBase, raw string, kind 
 		n := len(base.value()) + len(raw)
 		if n > r.maxBytes()-r.scopedWork {
 			r.scopedExhausted = true
-			r.incomplete = true
-			r.capacityExceeded = r.byteLimit > 0 || r.entryLimit > 0
+			r.refuseCapacity(true)
 			return
 		}
 		r.scopedWork += n
@@ -373,7 +384,10 @@ func collectFeedPrivacy(feed *RSSFeed, requested, effective string) *feedReferen
 			refs.publisherMetadata(item.PublisherMetadata)
 		}
 	}
-	r := &feedReferenceEvidence{incomplete: refs.incomplete, capacityExceeded: refs.capacityExceeded, byteLimit: refs.maxBytes(), entryLimit: refs.maxEntries()}
+	r := &feedReferenceEvidence{
+		incomplete: refs.incomplete, refusal: refs.refusal,
+		byteLimit: refs.maxBytes(), byteLimitError: refs.byteLimitError, entryLimit: refs.maxEntries(),
+	}
 	// Redirect references are already resolved against their own hop, not
 	// the final XML document. Keep their exact raw and resolved forms.
 	if redirects := feed.redirectRefs; redirects != nil {
@@ -464,8 +478,8 @@ func classifyFeedPrivacy(meta *PodcastMeta, r *feedReferenceEvidence) {
 }
 
 func retainFeedPrivacy(ctx context.Context, tx *sql.Tx, podcast string, r *feedReferenceEvidence, previous ...string) error {
-	if r.capacityExceeded {
-		return errFeedCapacity
+	if r.refusal != nil {
+		return r.refusal
 	}
 	values := make(map[string]bool, len(r.refs)+len(previous))
 	for raw := range r.refs {

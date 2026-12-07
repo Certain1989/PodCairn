@@ -61,7 +61,11 @@ accepted only in the XML 1.0-compatible subset. Processing instructions
 are inert; no stylesheet, DTD, external entity or arbitrary named HTML
 entity is fetched or expanded. The raw transfer and decoded and normalized document are
 each bounded by `FEED_MAX_BYTES` (gzip wire overhead up to 64 KiB is allowed).
-The item count is bounded by `FEED_MAX_ITEMS`. A malformed or excessive
+The item count is bounded by `FEED_MAX_ITEMS`. Resolved-reference expansion
+and evidence also have a structural bound of four times the actual normalized
+XML size (with the established 40 MiB allowance for small feeds), further
+limited by four times `FEED_MAX_BYTES`. A larger configured allowance alone
+cannot admit disproportionate expansion of a small document. A malformed or excessive
 refresh preserves the prior accepted snapshot and archive; no prefix is
 accepted. Raise the deployment limits only after considering available memory.
 

@@ -102,6 +102,7 @@ type RSSFeed struct {
 	encoding     feedEncodingEvidence
 	documentURL  string
 	inputBudget  resourceBudgets
+	expansion    feedExpansionBudget
 	releaseInput func()
 }
 
@@ -710,14 +711,18 @@ func parseFeedScopedWithBudgets(data []byte, header http.Header, effective strin
 	if err != nil {
 		return nil, err
 	}
-	refs := &feedReferenceEvidence{documentBase: documentFeedBase(effective), byteLimit: 4 * budget.FeedBytes, entryLimit: max(maxFeedContextEntries, 8*budget.FeedItems)}
+	expansion := boundedFeedExpansion(len(data), budget.FeedBytes)
+	refs := &feedReferenceEvidence{
+		documentBase: documentFeedBase(effective), byteLimit: expansion.limit,
+		byteLimitError: expansion.refusal, entryLimit: max(maxFeedContextEntries, 8*budget.FeedItems),
+	}
 	if err := validateXMLWithReferences(data, "rss", "item", budget.FeedItems, max(maxXMLTokens, budget.FeedBytes/8), refs); err != nil {
 		return nil, err
 	}
-	if refs.capacityExceeded {
-		return nil, errFeedCapacity
+	if refs.refusal != nil {
+		return nil, refs.refusal
 	}
-	feed := RSSFeed{documentURL: effective, inputBudget: budget}
+	feed := RSSFeed{documentURL: effective, inputBudget: budget, expansion: expansion}
 	if err := xml.NewDecoder(bytes.NewReader(data)).Decode(&feed); err != nil {
 		if errors.Is(err, errFeedCapacity) {
 			return nil, errFeedCapacity

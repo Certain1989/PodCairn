@@ -5,16 +5,34 @@ import (
 	"net/url"
 )
 
+// Limit expansion by the normalized input actually present, not merely the
+// operator's maximum input size. Preserve the established allowance for small
+// feeds while allowing larger real documents proportionately more evidence.
+// A smaller deployment budget can further constrain that safety envelope.
+type feedExpansionBudget struct {
+	limit   int
+	refusal error
+}
+
+func boundedFeedExpansion(normalizedBytes, configuredBytes int) feedExpansionBudget {
+	deployment := 4 * configuredBytes
+	structural := max(maxFeedContextBytes, 4*normalizedBytes)
+	if structural < deployment {
+		return feedExpansionBudget{structural, errXMLBounds}
+	}
+	return feedExpansionBudget{deployment, errFeedCapacity}
+}
+
 // A document base is interpretation context, never a request target. The
 // lexical declarations stay private; only the resolved locator can acquire.
 // A bad inherited base cannot be replaced with the document URL implicitly.
 type feedBase struct {
-	url      *url.URL
-	resolved string
-	declared []string
-	invalid  bool
-	budget   *int
-	limit    int
+	url       *url.URL
+	resolved  string
+	declared  []string
+	invalid   bool
+	budget    *int
+	expansion feedExpansionBudget
 }
 
 func documentFeedBase(raw string) feedBase {
@@ -37,7 +55,7 @@ func (b feedBase) child(attrs []xml.Attr) feedBase {
 		if a.Name != (xml.Name{Space: xmlNamespaceURI, Local: "base"}) {
 			continue
 		}
-		next := feedBase{declared: append(append([]string(nil), b.declared...), a.Value), budget: b.budget, limit: b.limit}
+		next := feedBase{declared: append(append([]string(nil), b.declared...), a.Value), budget: b.budget, expansion: b.expansion}
 		u, e := url.Parse(a.Value)
 		if e != nil || len(a.Value) > maxLocatorBytes {
 			next.invalid = true
@@ -70,8 +88,8 @@ func (b feedBase) charge(n int) error {
 	if b.budget == nil {
 		return nil
 	}
-	if n > b.limit-*b.budget {
-		return errFeedCapacity
+	if n > b.expansion.limit-*b.budget {
+		return b.expansion.refusal
 	}
 	*b.budget += n
 	return nil
@@ -155,7 +173,11 @@ func (f *RSSFeed) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	f.XMLName = start.Name
 	base := documentFeedBase(f.documentURL)
 	base.budget = new(int)
-	base.limit = 4 * f.feedLimits().FeedBytes
+	base.expansion = f.expansion
+	if base.expansion.limit == 0 {
+		// Direct standalone XML decoding has no measured source-size budget.
+		base.expansion = feedExpansionBudget{maxFeedContextBytes, errXMLBounds}
+	}
 	base = base.child(start.Attr)
 	for {
 		tok, e := d.Token()

@@ -18,6 +18,8 @@ import (
 // Initial snapshots are unconditional. Scoped refreshes may send validators
 // from the accepted generation; a redirect or unsolicited 304 cannot confirm
 // that generation. Record the effective resource from the checked response.
+// A successful non-nil result owns the input slot through its last use;
+// callers defer releaseCapacity immediately, including on later errors.
 func fetchCatalogueSnapshot(client HTTPClient, locator string) (*RSSFeed, string, FeedValidators, error) {
 	return fetchScopedCatalogueSnapshot(client, locator, FeedValidators{})
 }
@@ -373,8 +375,8 @@ func createCatalogueSubscriptionWithPrivacy(ctx context.Context, r *archiveRoots
 	}
 	meta := &PodcastMeta{Title: feed.Channel.Title, FeedURL: locator, ImageURL: feed.Channel.ImageURL(), descriptiveMetadata: !strictMetadata}
 	privacy := collectFeedPrivacy(feed, locator, effective)
-	if privacy.capacityExceeded {
-		return "", errFeedCapacity
+	if privacy.refusal != nil {
+		return "", privacy.refusal
 	}
 	classifyFeedPrivacy(meta, privacy)
 	base := publicFolderName(meta)

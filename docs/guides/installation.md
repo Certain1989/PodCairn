@@ -184,7 +184,9 @@ compressed wire data can include at most 64 KiB extra encoding overhead.
 The product of feed bytes and workers must not exceed 256 MiB; item count
 must not exceed feed bytes divided by 32. XML parsing and catalogue
 acceptance require additional memory (several times the source bytes), not
-merely the byte allowance itself. Feed workers bound concurrent outstanding
+merely the byte allowance itself. Expanded reference evidence is additionally
+bounded by the size of the actual normalized document (see [ingestion](ingestion.md#feed-compatibility-and-acquisition-limits)).
+Feed workers bound concurrent outstanding
 input including parsing/acceptance; the native scheduler still serializes
 its own feed refresh turns and media acquisition turns.
 

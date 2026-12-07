@@ -322,6 +322,35 @@ func TestResourceBudgetFeedSlots(t *testing.T) {
 	release2, e := c.reserveFeed()
 	catMust(t, e)
 	release2()
+
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/rss+xml")
+		fmt.Fprint(w, `<rss><channel><title>Synthetic</title></channel></rss>`)
+	}))
+	defer srv.Close()
+	client := fixtureCheckedClient(ctx, srv)
+	client.budgets = defaultResourceBudgets()
+	client.feedSlots = make(chan struct{}, 1)
+	feed, _, _, e := fetchCatalogueSnapshot(client, checkedFeedFixtureURL)
+	defer feed.releaseCapacity()
+	catMust(t, e)
+	if other, _, _, e := fetchCatalogueSnapshot(client, checkedFeedFixtureURL); other != nil || !errors.Is(e, errWriterBusy) || requests.Load() != 1 {
+		t.Fatal("outstanding accepted input did not reserve the slot", e)
+	}
+	feed.releaseCapacity()
+	feed.releaseCapacity()
+	next, _, _, e := fetchCatalogueSnapshot(client, checkedFeedFixtureURL)
+	defer next.releaseCapacity()
+	catMust(t, e)
+	if requests.Load() != 2 || len(client.feedSlots) != 1 {
+		t.Fatal("input admission did not recover")
+	}
+	next.releaseCapacity()
+	if len(client.feedSlots) != 0 {
+		t.Fatal("feed slot leaked after use")
+	}
 }
 
 func TestResourceBudgetAncillaryAcquisition(t *testing.T) {

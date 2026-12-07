@@ -500,8 +500,8 @@ func commitCatalogueFeedReconciled(ctx context.Context, c *catalogue, podcast st
 		return e
 	}
 	privacy := collectFeedPrivacy(feed, scope.requested, scope.effective)
-	if privacy.capacityExceeded {
-		return errFeedCapacity
+	if privacy.refusal != nil {
+		return privacy.refusal
 	}
 	hint := feedRelocationHint(feed, scope.requested, scope.effective)
 	etag := boundedValidator(scope.validators.ETag)
