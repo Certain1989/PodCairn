@@ -1,6 +1,6 @@
 # PodCairn operator guide
 
-[Quick start](../README.md) · [Release notes](releases/README.md)
+[Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Development documentation.** This guide describes the unreleased canonical
 schema-26 baseline, not the published v1.0.0 release. For v1.0.0 use the
@@ -23,6 +23,8 @@ conversion. Preserve both roots and their backups.
 | Integrity verification and recovery | [Recovery](guides/recovery.md) |
 | Private archive RSS | [Private RSS](guides/private-rss.md) |
 | Add feeds, operate and monitor the archive | [Daily operation](#daily-operation) |
+| Reconcile publisher changes or rotate a source | [Feed changes and source rotation](guides/ingestion.md#publisher-feed-changes-and-source-rotation) |
+| Configure or test administrator notifications | [Administrator notifications](#administrator-notifications) |
 | Maintain or release the software | [Maintenance](maintenance.md) · [Development](../DEVELOPMENT.md) |
 
 ## Daily operation
@@ -37,6 +39,7 @@ conversion. Preserve both roots and their backups.
 - [Filtering episodes](#filtering-episodes)
 - [Subscription lifecycle and acquisition](#subscription-lifecycle-and-acquisition)
 - [Bulk actions and local labels](#bulk-actions-and-local-labels)
+- [Administrator notifications](#administrator-notifications)
 
 ## Management appearance and feedback
 
@@ -462,6 +465,8 @@ when an archive is deleted. They never alter publisher metadata, acquisition
 policy, archive paths or consumer RSS/OPML. Do not put credentials in labels.
 
 ## Administrator notifications
+
+![Administrator notification settings (synthetic browser capture)](screenshots/notifications.png)
 
 Open **Notifications** in management tools. Delivery is disabled by default;
 select one receiver and save the exact HTTPS endpoint with explicit approval.
