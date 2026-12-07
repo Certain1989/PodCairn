@@ -1125,6 +1125,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B tools/decoder/test-lock.py
+          python3 -B tools/decoder/test-fetch-source.py
           python3 -B tools/decoder/test-native-artifacts.py
           bash tools/install-media-packages.sh deep
           bash tools/decoder/qualify-native.sh "$RUNNER_TEMP/native-qualified"

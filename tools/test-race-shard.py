@@ -1,6 +1,8 @@
 """Synthetic race transport and execution-accounting regressions."""
 import importlib.util
 import json
+import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -117,6 +119,25 @@ class Bundle(unittest.TestCase):
         for names in ([], ["TestOne", "TestOne"], ["TestOne", "TestMissing"]):
             with self.assertRaises(ValueError):
                 race.check_race_events(valid, "app", names)
+
+    def test_child_process_admission(self):
+        valid = [dict(Package="app", Action=action, **({"Test": name} if name else {}))
+                 for action, name in (("start", None), ("run", "TestOne"), ("pass", "TestOne"), ("pass", None))]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake = root / "go"
+            fake.write_text('#!/bin/sh\ncat "$EVENTS"\nexit "$CHILD_STATUS"\n')
+            fake.chmod(0o700)
+            events = root / "events"
+            with patch.dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", EVENTS=str(events), CHILD_STATUS="0"):
+                events.write_text("\n".join(map(json.dumps, valid)) + "\n")
+                race.run_package("app", root / "test", root, ["TestOne"], "1s")
+                with patch.dict(os.environ, CHILD_STATUS="1"), self.assertRaises(subprocess.CalledProcessError):
+                    race.run_package("app", root / "test", root, ["TestOne"], "1s")
+                for invalid in ("", "not JSON\n", "null\n", "\n".join(map(json.dumps, valid[:-1])) + "\n"):
+                    events.write_text(invalid)
+                    with self.assertRaises(ValueError):
+                        race.run_package("app", root / "test", root, ["TestOne"], "1s")
 
     def test_build_metadata(self):
         go = {"GOVERSION": "go1.27.4", "GOOS": "linux", "GOARCH": "amd64"}

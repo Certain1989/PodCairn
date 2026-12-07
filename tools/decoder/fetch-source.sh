@@ -3,13 +3,40 @@
 # Fetch the fixed upstream release. build.sh authenticates the exact bytes
 # and release signature before unpacking or building anything.
 set -eu
+export LC_ALL=C
 [ "$#" = 1 ] || exit 1
 script=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 mkdir "$1"
 cd "$1"
-wget -q -T 60 -O ffmpeg-9.1.tar.xz https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
-wget -q -T 60 -O ffmpeg-9.1.tar.xz.asc https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz.asc
-wget -q -T 60 -O ffmpeg-devel.asc https://ffmpeg.org/ffmpeg-devel.asc
+# The pinned Alpine BusyBox wget has no distinct transient exit code.
+# Retry only explicit transport failures, never TLS, HTTP, or unknown errors.
+# Each attempt owns a new temporary directory; build.sh still checks the exact
+# release, signature and key pins and GPG identity offline before extraction.
+fetch() (
+    dest=$1; url=$2
+    for attempt in 1 2; do
+        scratch=$(mktemp -d download.XXXXXX)
+        trap 'rm -rf -- "$scratch"' EXIT
+        if wget -q -T 60 -O "$scratch/body" "$url" 2>"$scratch/error"; then
+            test ! -e "$dest"
+            mv "$scratch/body" "$dest"
+            exit 0
+        fi
+        cat "$scratch/error" >&2
+        if [ "$attempt" = 2 ] || [ "$(wc -l < "$scratch/error")" -ne 1 ] ||
+            ! grep -Eq "^wget: (download timed out|can't connect to remote host \([^)]*\): (Connection refused|Connection timed out|Network is unreachable|No route to host)|error getting response: (Connection reset by peer|Connection timed out))$" "$scratch/error"; then
+            echo "Source acquisition failed: $dest; inspect transport or upstream availability" >&2
+            exit 1
+        fi
+        echo "Transient source acquisition failure: $dest; retrying once" >&2
+        rm -rf -- "$scratch"
+        trap - EXIT
+        sleep 2
+    done
+)
+fetch ffmpeg-9.1.tar.xz https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+fetch ffmpeg-9.1.tar.xz.asc https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz.asc
+fetch ffmpeg-devel.asc https://ffmpeg.org/ffmpeg-devel.asc
 # Exact runtime notices are small, pinned release-revision bytes. The native
 # source-availability job independently verifies these against the upstream
 # tar archives selected by the signed Alpine package source recipes.
@@ -23,6 +50,6 @@ while read -r hash origin name commit; do
     printf '%s\n' "$hash $commit" | grep -Eq '^[0-9a-f]{64} [0-9a-f]{40}$'
     dest="native-notices/$origin-$name"
     test ! -e "$dest"
-    wget -q -T 60 -O "$dest" "https://raw.githubusercontent.com/$repo/$commit/$name"
+    fetch "$dest" "https://raw.githubusercontent.com/$repo/$commit/$name"
     printf '%s  %s\n' "$hash" "$dest" | sha256sum -c -
 done < "$script/native-notices.lock"

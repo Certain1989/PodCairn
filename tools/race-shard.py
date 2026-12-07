@@ -411,6 +411,7 @@ def run_package(package, binary, cwd, names, timeout):
     with subprocess.Popen(cmd, cwd=cwd, text=True, stdout=subprocess.PIPE) as process:
         for line in process.stdout:
             event = json.loads(line)
+            require(isinstance(event, dict), "malformed race event")
             events.append(event)
             if event.get("Action") == "output":
                 print(event["Output"], end="", flush=True)
