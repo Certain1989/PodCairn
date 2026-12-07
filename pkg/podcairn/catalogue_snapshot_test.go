@@ -327,7 +327,10 @@ func TestCatalogueSnapshotReserveFailure(t *testing.T) {
 	t.Setenv("DISK_RESERVE_BYTES", "9223372036854775807")
 	t.Setenv("DISK_RESERVE_PERCENT", "0")
 	defer func() { catMust(t, sharedDisk.setDeploymentPolicy(defaultDiskReserve())) }()
-	_ = LoadConfig()
+	cfg := LoadConfig()
+	_, effective, e := resolveLocalPreferences(nil, cfg.preferenceOverrides)
+	catMust(t, e)
+	catMust(t, sharedDisk.setDeploymentPolicy(effective.reserve))
 	if next, e := s.publish(ctx, time.Now(), nil); !errors.Is(e, errBudget) || next != (snapshotManifest{}) {
 		t.Fatal("space reserve ignored", e)
 	}

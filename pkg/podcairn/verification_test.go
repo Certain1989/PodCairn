@@ -107,7 +107,6 @@ func TestScheduledVerificationRestartAndRestore(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour, VerifyInterval: 24 * time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	raw := nativeIngestFixture(t, r, media, 3)
 	for range 3 {
 		catMust(t, runIngestBoundary(ctx, r, raw, nil))

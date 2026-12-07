@@ -14,7 +14,6 @@ func TestArchiveInventoryBeyondHistoricalLimits(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, r.Close())
 	t.Setenv("SQLITE_TMPDIR", config)

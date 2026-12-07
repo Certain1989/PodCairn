@@ -132,6 +132,9 @@ func (l *diskLedger) setDeploymentPolicy(p diskReservePolicy) error {
 	l.Lock()
 	defer l.Unlock()
 	if len(l.reserved) != 0 {
+		if l.policy.effective() == p.effective() {
+			return nil
+		}
 		return errBudget
 	}
 	l.policy = p

@@ -64,7 +64,6 @@ func TestBackupRestoreArchive(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	seedCatalogue(t, r.catalogue)
 	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0700))
 	catMust(t, os.WriteFile(filepath.Join(media, "Example", "unknown"), []byte("fixture"), 0600))

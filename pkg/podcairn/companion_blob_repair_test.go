@@ -29,7 +29,6 @@ func TestCompanionBlobExactBackupRepair(t *testing.T) {
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	var asset, baseline string
 	var original []byte
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -38,8 +37,8 @@ func TestCompanionBlobExactBackupRepair(t *testing.T) {
 	catMust(t, r.Close())
 	backup := privateTestDir(t, filepath.Join(t.TempDir(), "backup"))
 	catMust(t, backupArchive(ctx, cfg, backup, false))
-	t.Setenv("REPAIR_BACKUP_DIR", backup)
-	r, e = acquireArchiveRoots(ctx, config, media, false)
+	cfg.RepairBackupDir = backup
+	r, e = acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	change := func(body []byte) {
 		catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
@@ -72,7 +71,7 @@ func TestCompanionBlobExactBackupRepair(t *testing.T) {
 		t.Fatal(plan)
 	}
 	// Read-only plan did not allocate a preview or change the retained bytes.
-	r, e = acquireArchiveRoots(ctx, config, media, false)
+	r, e = acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	catalogueCount(t, r.catalogue, "companion_blob_repair_previews", 0)
 	catMust(t, r.Close())
@@ -94,7 +93,7 @@ func TestCompanionBlobExactBackupRepair(t *testing.T) {
 		t.Fatal("wrong token accepted")
 	}
 	req.Token = preview.Token
-	r, e = acquireArchiveRoots(ctx, config, media, false)
+	r, e = acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	change([]byte("Changed after preview"))
 	catMust(t, r.Close())
@@ -110,7 +109,7 @@ func TestCompanionBlobExactBackupRepair(t *testing.T) {
 	catMust(t, e)
 	req.Transaction = preview.Transaction
 	req.Token = preview.Token
-	r, e = acquireArchiveRoots(ctx, config, media, false)
+	r, e = acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.Exec(`UPDATE podcasts SET generation=generation+1 WHERE podcast_id=?`, testPodcastID)
@@ -126,7 +125,7 @@ func TestCompanionBlobExactBackupRepair(t *testing.T) {
 	catMust(t, e)
 	req.Transaction = preview.Transaction
 	req.Token = preview.Token
-	r, e = acquireArchiveRoots(ctx, config, media, false)
+	r, e = acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	catMust(t, expireCompanionBlobPreviews(ctx, r.catalogue, time.Now().Add(repairPreviewLifetime+time.Minute)))
 	catalogueCount(t, r.catalogue, "companion_blob_repair_previews", 0)
@@ -146,7 +145,7 @@ func TestCompanionBlobExactBackupRepair(t *testing.T) {
 	if _, e = command("companion-repair-confirm"); e == nil {
 		t.Fatal("confirmation replay accepted")
 	}
-	r, e = acquireArchiveRoots(ctx, config, media, false)
+	r, e = acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	var got []byte
 	var hash, status, old string
@@ -181,7 +180,7 @@ func TestCompanionBlobExactBackupRepair(t *testing.T) {
 	_, e = f.Write([]byte("tamper"))
 	catMust(t, e)
 	catMust(t, f.Close())
-	r, e = acquireArchiveRoots(ctx, config, media, false)
+	r, e = acquireConfiguredRoots(ctx, cfg, false, false, false)
 	catMust(t, e)
 	defer r.Close()
 	change(damaged)

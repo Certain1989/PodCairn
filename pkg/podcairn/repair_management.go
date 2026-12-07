@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"os"
 	"time"
 )
 
@@ -87,7 +86,7 @@ func executeRepairJob(ctx context.Context, app *App, job schedulerJob) (repairRe
 		return repairReport{}, errRepairHeld
 	}
 	spec := job.repair
-	root := os.Getenv("REPAIR_BACKUP_DIR") // operator only, never request input
+	root := r.configuration.RepairBackupDir // operator only, never request input
 	switch job.kind {
 	case "repair-plan":
 		unlock, ok := tryLockPodcast(job.podcastID)

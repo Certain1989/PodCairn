@@ -208,16 +208,11 @@ func TestProxyHostSavedSettings(t *testing.T) {
 	r, saved, err = openStartupArchive(t.Context(), cfg, false, false)
 	catMust(t, err)
 	defer r.Close()
-	if saved.TrustedProxyHost != proxy.TrustedProxyHost || saved.TrustedProxyIP != "" || saved.ListenAddr != "0.0.0.0:8080" {
-		t.Fatal("saved trust overridden by environment")
+	if saved.TrustedProxyHost != "" || saved.TrustedProxyIP != "172.20.0.9" || saved.ListenAddr != "0.0.0.0:8080" {
+		t.Fatal("external trust not applied")
 	}
-	// Legacy settings have no hostname field; loading them must clear any
-	// hostname provided by the current environment.
-	s := settingsFile(cfg, r.id)
 	cfg.TrustedProxyHost = "unexpected-host"
-	saved, err = checkedSettings(s, cfg, r.id)
-	catMust(t, err)
-	if saved.TrustedProxyIP != "172.20.0.9" || saved.TrustedProxyHost != "" {
-		t.Fatal("old static settings changed")
+	if validateExternalBootstrap(cfg) == nil {
+		t.Fatal("ambiguous trust accepted")
 	}
 }

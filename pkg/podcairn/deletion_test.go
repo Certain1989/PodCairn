@@ -152,7 +152,6 @@ func TestDeletionRestoreJournalHeld(t *testing.T) {
 	ctx := t.Context()
 	r, config, media, id, gen := deletionFixture(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	catMust(t, beginDeletion(ctx, r, id, gen, 2))
 	catMust(t, r.Close())
 	base := t.TempDir()

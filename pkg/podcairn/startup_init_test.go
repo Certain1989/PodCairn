@@ -19,7 +19,7 @@ import (
 func emptyStartupConfig(t *testing.T) Config {
 	t.Helper()
 	root := t.TempDir()
-	cfg := Config{ConfigDir: filepath.Join(root, "config"), MediaDir: filepath.Join(root, "media"), ManagementMode: "headless", ListenAddr: "127.0.0.1:8080", PollInterval: time.Hour, LogFormat: "json", MediaPermissionProfile: "shared", MediaReaderGID: strconv.Itoa(os.Getegid())}
+	cfg := Config{ConfigDir: filepath.Join(root, "config"), MediaDir: filepath.Join(root, "media"), ManagementMode: "headless", ListenAddr: "127.0.0.1:8080", PollInterval: time.Hour, LogFormat: "json", preferenceOverrides: preferenceValues{"LOG_FORMAT": "json"}, MediaPermissionProfile: "shared", MediaReaderGID: strconv.Itoa(os.Getegid())}
 	catMust(t, os.Mkdir(cfg.ConfigDir, 0700))
 	catMust(t, os.Mkdir(cfg.MediaDir, 0750))
 	catMust(t, os.Chmod(cfg.MediaDir, 0750))
@@ -63,16 +63,20 @@ func TestStartupInitializationOptIn(t *testing.T) {
 		t.Fatal("second writer accepted")
 	}
 	catMust(t, r.Close())
-	settingsPath := filepath.Join(cfg.ConfigDir, archiveConfigName)
+	settingsPath := filepath.Join(cfg.ConfigDir, settingsName)
 	before, err := os.ReadFile(settingsPath)
 	catMust(t, err)
-	cfg.PollInterval = 2 * time.Hour
-	cfg.LogFormat = "text"
-	cfg.ManagementMode = "basic" // no new credentials; existing saved settings must win.
+	cfg.preferenceOverrides = preferenceValues{"POLL_INTERVAL": "2h", "LOG_FORMAT": "text"}
+	bad := cfg
+	bad.ManagementMode = "basic"
+	if r, _, e := openStartupArchive(ctx, bad, false, true); e == nil {
+		r.Close()
+		t.Fatal("missing external credentials admitted")
+	}
 	for _, optIn := range []bool{true, false, true} {
 		r, saved, err := openStartupArchive(ctx, cfg, false, optIn)
 		catMust(t, err)
-		if r.id != id || saved.PollInterval != time.Hour || saved.LogFormat != "json" || saved.ManagementMode != "headless" {
+		if r.id != id || saved.PollInterval != 2*time.Hour || saved.LogFormat != "text" || saved.ManagementMode != "headless" {
 			_ = r.Close()
 			t.Fatal("existing binding or saved settings changed")
 		}
@@ -152,7 +156,7 @@ func TestStartupInitializationRefusesIncompleteArchive(t *testing.T) {
 			var absent string
 			switch scenario {
 			case "missing-config":
-				absent = filepath.Join(cfg.ConfigDir, archiveConfigName)
+				absent = filepath.Join(cfg.ConfigDir, settingsName)
 			case "missing-catalogue":
 				absent = filepath.Join(cfg.ConfigDir, catalogueName)
 			case "missing-sentinel":
@@ -284,16 +288,18 @@ func TestStartupInvalidInitialManagement(t *testing.T) {
 			id := r.id
 			seedCatalogue(t, r.catalogue)
 			catMust(t, r.Close())
-			configPath := filepath.Join(good.ConfigDir, archiveConfigName)
+			configPath := filepath.Join(good.ConfigDir, settingsName)
 			before, err := os.ReadFile(configPath)
 			catMust(t, err)
-			// Even invalid new environment settings are ignored for an existing
-			// archive, which must retain its valid saved listener and binding.
-			r, savedAgain, err := openStartupArchive(ctx, bad, false, true)
+			if r, _, err := openStartupArchive(ctx, bad, false, true); err == nil {
+				r.Close()
+				t.Fatal("invalid bootstrap admitted")
+			}
+			r, savedAgain, err := openStartupArchive(ctx, good, false, true)
 			catMust(t, err)
 			defer r.Close()
-			if r.id != id || savedAgain.ListenAddr != saved.ListenAddr || savedAgain.TLSCertFile != saved.TLSCertFile || savedAgain.TLSKeyFile != saved.TLSKeyFile {
-				t.Fatal("existing archive or saved settings changed")
+			if r.id != id || savedAgain.ListenAddr != saved.ListenAddr {
+				t.Fatal("binding changed")
 			}
 			catalogueCount(t, r.catalogue, "episodes", 1)
 			after, err := os.ReadFile(configPath)

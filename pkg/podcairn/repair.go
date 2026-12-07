@@ -945,7 +945,7 @@ func runLocalRepair(ctx context.Context, r *archiveRoots, client HTTPClient, pod
 	if !validRootBinding(req.Episode) {
 		return repairReport{}, errSettings
 	}
-	root := os.Getenv("REPAIR_BACKUP_DIR")
+	root := r.configuration.RepairBackupDir
 	source := req.RepairSource
 	if source == "" {
 		source = "backup"

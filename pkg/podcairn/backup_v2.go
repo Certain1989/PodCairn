@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -14,13 +13,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"strconv"
 	"strings"
 )
 
 // Current full archive bundle format; independent of the catalogue schema.
-const backupBundleVersion = 3
+const backupBundleVersion = 4
 const backupManifestName = "manifest.json"
 const logicalExportName = "catalogue.jsonl"
 const restoreMarker = "restore-pending"
@@ -32,14 +31,14 @@ func restorePending(dir *os.File) bool {
 }
 
 type backupManifest struct {
-	Version            int                      `json:"version"`
-	Kind               string                   `json:"kind"`
-	ArchiveID          string                   `json:"archive_id"`
-	Trees              map[string]treeInventory `json:"trees"`
-	LogicalSHA256      string                   `json:"logical_sha256,omitempty"`
-	ConfigRoot         string                   `json:"config_root"`
-	ReferenceHashes    map[string]string        `json:"reference_hashes,omitempty"`
-	ExternalReferences []string                 `json:"external_references,omitempty"`
+	Version       int                      `json:"version"`
+	Kind          string                   `json:"kind"`
+	ArchiveID     string                   `json:"archive_id"`
+	Trees         map[string]treeInventory `json:"trees"`
+	LogicalSHA256 string                   `json:"logical_sha256,omitempty"`
+	ConfigRoot    string                   `json:"config_root"`
+	LocalSettings settingsBackupEvidence   `json:"local_settings"`
+	Bootstrap     bootstrapEvidence        `json:"bootstrap"`
 }
 
 func privateOutput(dir *os.File, name string, write func(io.Writer) error) error {
@@ -153,6 +152,12 @@ func readBackupMode(ctx context.Context, d *os.File, remap *restoreRemap) (m bac
 			m.close()
 		}
 	}()
+	if e = m.verifyLocalEvidence(ctx); e != nil {
+		return m, e
+	}
+	if e = m.verifyBootstrapEvidence(ctx); e != nil {
+		return m, e
+	}
 	var transport inventoryMapping
 	if remap != nil {
 		remap.source, e = manifestSourcePermissions(m)
@@ -264,122 +269,12 @@ func referenceDigest(path string, secret bool) (string, error) {
 	}
 	return catalogueDigest(data), nil
 }
-func mapBackupSettings(s archiveConfigFile, cfg Config, m backupManifest, configRoot string, compare bool) (archiveConfigFile, error) {
-	refs := []*string{&s.AuthHashFile, &s.TLSCertFile, &s.TLSKeyFile}
-	var external []string
-	hashes := map[string]string{}
-	for i, p := range refs {
-		if *p == "" {
-			continue
-		}
-		original := *p
-		if !filepath.IsAbs(original) || filepath.Clean(original) != original {
-			return s, errManagementConfig
-		}
-		if pathWithin(m.ConfigRoot, original) {
-			rel, e := filepath.Rel(m.ConfigRoot, original)
-			if e != nil || rel == "." {
-				return s, errManagementConfig
-			}
-			*p = filepath.Join(configRoot, rel)
-		} else {
-			external = append(external, original)
-		}
-		h, e := referenceDigest(*p, i != 1)
-		if e != nil {
-			return s, e
-		}
-		hashes[original] = h
-	}
-	if compare {
-		if !slices.Equal(external, m.ExternalReferences) || len(hashes) != len(m.ReferenceHashes) {
-			return s, errManagementConfig
-		}
-		for p, h := range hashes {
-			if m.ReferenceHashes[p] != h {
-				return s, errManagementConfig
-			}
-		}
-	}
-	// Validate saved credential references even when the effective deployment
-	// overrides them. They remain part of the backup contract.
-	if s.ManagementMode == "basic" && s.AuthHashFile != "" {
-		if _, e := readPasswordHash(s.AuthHashFile); e != nil {
-			return s, errManagementConfig
-		}
-	}
-	if s.TLSCertFile != "" || s.TLSKeyFile != "" {
-		if _, e := tls.LoadX509KeyPair(s.TLSCertFile, s.TLSKeyFile); e != nil {
-			return s, errManagementConfig
-		}
-	}
-	// During restore preflight, an explicitly supplied deployment path under
-	// the destination config root must be checked against its verified copy
-	// in the backup, not the as-yet empty destination. These paths are never
-	// written to the saved settings or added to the manifest.
-	for _, ref := range []struct {
-		key  string
-		path *string
-	}{{"AUTH_HASH_FILE", &cfg.AuthHashFile}, {"TLS_CERT_FILE", &cfg.TLSCertFile}, {"TLS_KEY_FILE", &cfg.TLSKeyFile}} {
-		if !cfg.deploymentOverrides[ref.key] || *ref.path == "" {
-			continue
-		}
-		if !filepath.IsAbs(*ref.path) || filepath.Clean(*ref.path) != *ref.path {
-			return s, errManagementConfig
-		}
-		if pathWithin(cfg.ConfigDir, *ref.path) {
-			rel, e := filepath.Rel(cfg.ConfigDir, *ref.path)
-			if e != nil || rel == "." {
-				return s, errManagementConfig
-			}
-			*ref.path = filepath.Join(configRoot, rel)
-		}
-	}
-	settings, e := effectiveDeploymentSettings(s, cfg, m.ArchiveID)
-	if e != nil {
-		return s, e
-	}
-	if (settings.TLSCertFile != s.TLSCertFile || settings.TLSKeyFile != s.TLSKeyFile) && (settings.TLSCertFile != "" || settings.TLSKeyFile != "") {
-		if _, e = tls.LoadX509KeyPair(settings.TLSCertFile, settings.TLSKeyFile); e != nil {
-			return s, errManagementConfig
-		}
-	}
-	return s, nil
-}
-func backupReferences(s archiveConfigFile, m *backupManifest) error {
-	m.ReferenceHashes = map[string]string{}
-	for i, p := range []string{s.AuthHashFile, s.TLSCertFile, s.TLSKeyFile} {
-		if p == "" {
-			continue
-		}
-		h, e := referenceDigest(p, i != 1)
-		if e != nil {
-			return e
-		}
-		m.ReferenceHashes[p] = h
-		if !pathWithin(m.ConfigRoot, p) {
-			m.ExternalReferences = append(m.ExternalReferences, p)
-		}
-	}
-	return nil
-}
-func readBackupSettings(d *os.File) (archiveConfigFile, error) {
-	var s archiveConfigFile
-	if metadataWritePending(d) {
-		return s, errMetadataUncertain
-	}
-	raw, e := privateInput(d, archiveConfigName, maxMetaJSON)
-	if e != nil || strictJSONDocument(raw, &s) != nil {
-		return s, errManagementConfig
-	}
-	return s, nil
-}
-func preflightBackupConfig(ctx context.Context, d *os.File, cfg Config, m backupManifest) (archiveConfigFile, int64, archivePermissions, error) {
+func preflightBackupConfig(ctx context.Context, d *os.File, cfg Config, m backupManifest) (settingsRecord, int64, archivePermissions, error) {
 	return preflightBackupConfigMode(ctx, d, cfg, m, nil)
 }
 
-func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m backupManifest, remap *restoreRemap) (archiveConfigFile, int64, archivePermissions, error) {
-	var s archiveConfigFile
+func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m backupManifest, remap *restoreRemap) (settingsRecord, int64, archivePermissions, error) {
+	var s settingsRecord
 	var permissions archivePermissions
 	n, e := verifyLogicalEvidence(ctx, d, m.LogicalSHA256)
 	if e != nil {
@@ -454,7 +349,7 @@ func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m ba
 		return s, 0, permissions, errCatalogue
 	}
 
-	s, e = readBackupSettings(c)
+	s, e = readBackupLocalSettings(ctx, c, m.ArchiveID)
 	if e != nil {
 		return s, 0, permissions, e
 	}
@@ -462,7 +357,7 @@ func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m ba
 	if e != nil {
 		return s, 0, permissions, e
 	}
-	_, e = mapBackupSettings(s, cfg, m, root, true)
+	e = preflightDestinationBootstrap(ctx, cfg, root)
 	if e == nil && remap != nil {
 		e = remap.plan(ctx, db, m)
 	}
@@ -470,7 +365,7 @@ func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m ba
 }
 
 func backupArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
-	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, requireMount)
+	r, e := acquireConfiguredRoots(ctx, cfg, requireMount, false, false)
 	if e != nil {
 		return e
 	}
@@ -483,20 +378,22 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	if !emptyDir(d) {
 		return errOccupied
 	}
-	m := backupManifest{Version: backupBundleVersion, Kind: "v3", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
+	m := backupManifest{Version: backupBundleVersion, Kind: "v4", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
 	defer m.close()
-	if _, e = readArchiveConfig(r, cfg); e != nil {
-		return e
-	}
-	settings, e := readBackupSettings(r.config)
+	cfg = r.configuration
+	m.Bootstrap, e = collectBootstrapEvidence(cfg)
 	if e != nil {
 		return e
 	}
-	if e = backupReferences(settings, &m); e != nil {
+	if _, e = r.settings.read(ctx); e != nil {
 		return e
 	}
-	if _, e = mapBackupSettings(settings, cfg, m, cfg.ConfigDir, true); e != nil {
+	if e = r.settings.Close(); e != nil {
 		return e
+	}
+	r.settings = nil
+	if !settingsJournalSafe(r.config, true) {
+		return errLocalSettings
 	}
 	if e = r.catalogue.fullIntegrity(ctx); e != nil {
 		return e
@@ -515,6 +412,17 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 			return e
 		}
 		m.Trees[name] = inv
+	}
+	entry, ok, e := m.Trees["config"].entry(ctx, settingsName)
+	if e != nil || !ok {
+		return errLocalSettings
+	}
+	m.LocalSettings = settingsBackupEvidence{Version: settingsVersion, Schema: settingsSchemaFingerprint, SHA256: entry.SHA256}
+	if e = m.verifyLocalEvidence(ctx); e != nil {
+		return e
+	}
+	if e = m.verifyBootstrapEvidence(ctx); e != nil {
+		return e
 	}
 	if e = verifyCompanionInventory(ctx, r.catalogue, m.Trees["media"]); e != nil {
 		return e
@@ -575,8 +483,8 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 		}
 	}
 	// Revalidate externally provisioned references before writing the manifest.
-	if _, e = mapBackupSettings(settings, cfg, m, cfg.ConfigDir, true); e != nil {
-		return e
+	if current, err := collectBootstrapEvidence(cfg); err != nil || !reflect.DeepEqual(current, m.Bootstrap) {
+		return errManagementConfig
 	}
 
 	return privateOutput(d, backupManifestName, func(w io.Writer) error { return writeBackupManifest(ctx, w, m) })
@@ -619,9 +527,10 @@ func restoreSpaceBudget(m backupManifest, logicalBytes int64, logical bool) (con
 }
 
 type archiveRestoreOptions struct {
-	requireMount     bool // require distinct qualified mount roots
-	logical          bool // rebuild the catalogue from verified logical evidence
-	remapPermissions bool // explicitly remap ownership and permission profile
+	requireMount       bool // require distinct qualified mount roots
+	logical            bool // rebuild the catalogue from verified logical evidence
+	remapPermissions   bool // explicitly remap ownership and permission profile
+	reuseLocalSettings bool // explicitly reuse verified source local settings
 }
 
 func restoreArchiveWithOptions(ctx context.Context, cfg Config, dir string, options archiveRestoreOptions, fault acquisitionFault) error {
@@ -631,7 +540,7 @@ func restoreArchiveWithOptions(ctx context.Context, cfg Config, dir string, opti
 // The transition is executable-owned. Tests can exercise a synthetic successor
 // without registering a fictitious production schema or accepting backup SQL.
 func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, options archiveRestoreOptions, fault acquisitionFault, transition func(context.Context, *archiveRoots) error) error {
-	if transition == nil {
+	if transition == nil || options.remapPermissions && options.reuseLocalSettings {
 		return errUpgradeSchema
 	}
 	var remap *restoreRemap
@@ -656,6 +565,10 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 		return e
 	}
 	defer d.Close()
+	cfg, e = destinationRestorePreferences(ctx, cfg, d, options.reuseLocalSettings)
+	if e != nil {
+		return e
+	}
 	m, e := readBackupMode(ctx, d, remap)
 	if e != nil {
 		return e
@@ -667,6 +580,12 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 	settings, logicalBytes, permissions, e := preflightBackupConfigMode(ctx, d, cfg, m, remap)
 	if e != nil {
 		return e
+	}
+	if options.reuseLocalSettings {
+		_, effective, err := resolveLocalPreferences(settings.saved, cfg.preferenceOverrides)
+		if err != nil || effective != cfg.activePreferences {
+			return errLocalSettings
+		}
 	}
 	if !permissions.directory(r.media) {
 		return errUnsafePath
@@ -731,6 +650,9 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 		if options.logical && name == "config" {
 			inv = inv.without(catalogueName)
 		}
+		if name == "config" && !options.reuseLocalSettings {
+			inv = inv.without(settingsName)
+		}
 		if e == nil {
 			e = copyInventoryTreeMapped(ctx, src, root, inv, map[string]bool{archiveLock: true, archivePrivate: true, archivePrivate + "/" + archiveLock: true}, destination)
 		}
@@ -748,6 +670,9 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 		}
 		if options.logical && name == "config" {
 			want = want.without(catalogueName)
+		}
+		if name == "config" && !options.reuseLocalSettings {
+			want = want.without(settingsName)
 		}
 		same := samePortableInventory(ctx, want, got)
 		got.close()
@@ -767,6 +692,17 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 	// catalogue wrapper separately reserves its journal/write growth.
 	releaseConfig()
 	releaseMedia()
+	if options.reuseLocalSettings {
+		r.settings, e = openSettingsStore(ctx, r.config, id, false)
+	} else {
+		r.settings, e = initSettingsStore(ctx, r.config, id)
+	}
+	if e != nil {
+		return e
+	}
+	if e = r.resolveSettings(ctx, cfg, false); e != nil {
+		return e
+	}
 	if options.logical {
 		rebuildRelease, e := reserveSharedDisk(r.config, rebuildLimit)
 		if e != nil {
@@ -837,16 +773,10 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 	if e = sealRestoredCatalogue(ctx, r.catalogue, false); e != nil {
 		return e
 	}
-	mapped, e := mapBackupSettings(settings, cfg, m, cfg.ConfigDir, true)
-	if e != nil {
+	if e = r.permissions.checkRequested(cfg); e != nil {
 		return e
 	}
-	if mapped != settings {
-		if e = writeArchiveSettings(r, mapped, false); e != nil {
-			return e
-		}
-	}
-	if _, e = readArchiveConfig(r, cfg); e != nil {
+	if e = validateExternalBootstrap(r.configuration); e != nil {
 		return e
 	}
 	// Seal copied identities and review-required credentials in the admitted
@@ -869,6 +799,10 @@ func BackupArchive(cfg Config, dir string) error {
 }
 func RestoreArchive(cfg Config, dir string) error {
 	return restoreArchiveWithOptions(context.Background(), cfg, dir, archiveRestoreOptions{requireMount: true}, nil)
+}
+
+func RestoreArchiveReuseLocalSettings(cfg Config, dir string, logical bool) error {
+	return restoreArchiveWithOptions(context.Background(), cfg, dir, archiveRestoreOptions{requireMount: true, logical: logical, reuseLocalSettings: true}, nil)
 }
 
 func RestoreLogicalArchive(cfg Config, dir string) error {

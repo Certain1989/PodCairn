@@ -334,10 +334,6 @@ func (app *App) applySettings(w http.ResponseWriter, r *http.Request, change fun
 	}
 	changed, err := change(slug)
 	if err != nil {
-		if errors.Is(err, errMetadataUncertain) {
-			app.scheduler.cancelPodcast(slug)
-			app.Heartbeat.Forget(slug)
-		}
 		switch {
 		case errors.Is(err, errWriterBusy):
 			app.managementRefusal(w, r, "archive busy; settings not changed; retry after current work finishes", 409, "/podcasts/"+publicID(slug)+"#settings")

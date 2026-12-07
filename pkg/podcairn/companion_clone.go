@@ -127,7 +127,7 @@ func runCompanionClone(ctx context.Context, r *archiveRoots, podcast string, req
 	defer unlock()
 	// The operator supplies the original, independently verified in-flight
 	// backup, not an arbitrary new backup of the held clone.
-	bd, e := externalRoot(os.Getenv("REPAIR_BACKUP_DIR"), r.config, r.media)
+	bd, e := externalRoot(r.configuration.RepairBackupDir, r.config, r.media)
 	if e != nil {
 		return report, e
 	}

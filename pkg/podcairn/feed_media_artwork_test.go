@@ -49,7 +49,6 @@ func TestMediaRSSArtworkRolesRestore(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	audio := readSemanticFixture(t, "media/plain.mp3")
 	const source = "https://publisher.example/series/feed.xml"
 	const shared = "https://assets.example/episode.png"

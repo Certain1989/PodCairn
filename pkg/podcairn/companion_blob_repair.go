@@ -195,7 +195,7 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 			report.Status = "already-exact"
 			return report, nil
 		}
-		body, manifest, e := backupCompanionBlob(ctx, r, podcast, asset, t.hash, os.Getenv("REPAIR_BACKUP_DIR"))
+		body, manifest, e := backupCompanionBlob(ctx, r, podcast, asset, t.hash, r.configuration.RepairBackupDir)
 		if e != nil {
 			report.Status = "exact-backup-unavailable"
 			return report, e

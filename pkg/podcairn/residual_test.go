@@ -16,7 +16,6 @@ func TestCatalogueRefreshRedactionSurvivesRestart(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	const token = "synthetic-artwork-private-value"
 	const oldArt = "https://artwork.invalid/old.jpg"
 	const newArt = "https://artwork.invalid/" + token + "/cover.jpg?key=" + token
@@ -113,7 +112,11 @@ func TestCatalogueRefreshRedactionSurvivesRestart(t *testing.T) {
 
 func TestStrictJSONStructuralPreflight(t *testing.T) {
 	// Use supported settings/command shapes, not a retired index schema.
-	var cfg archiveConfigFile
+	var cfg struct {
+		Version      int    `json:"version"`
+		ArchiveID    string `json:"archive_id"`
+		PollInterval string `json:"poll_interval"`
+	}
 	catMust(t, strictJSONDocument([]byte(`{"version":2,"archive_id":"synthetic","poll_interval":"1h"}`), &cfg))
 	if cfg.Version != 2 || cfg.ArchiveID != "synthetic" || cfg.PollInterval != "1h" {
 		t.Fatal("settings not decoded")

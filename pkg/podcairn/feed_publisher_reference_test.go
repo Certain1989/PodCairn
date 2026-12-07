@@ -147,7 +147,6 @@ func TestFeedPublisherReferencePrivacyLifecycle(t *testing.T) {
 			presentationBase := "https://feeds.example/"
 			r, config, media := syntheticArchiveWithProfile(t, profile)
 			cfg := remapConfig(config, media, profile)
-			catMust(t, writeArchiveConfig(r, cfg, true))
 			plain, e := os.ReadFile("testdata/media/plain.mp3")
 			catMust(t, e)
 			tagged := chapterTestTag(4, 0, chapterTestFrame(4, "TIT2", append([]byte{3}, []byte(itemMarker)...)), plain)

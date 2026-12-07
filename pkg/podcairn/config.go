@@ -12,7 +12,7 @@ import (
 // Config holds application configuration from environment variables.
 // All configuration is read once at startup via LoadConfig().
 type Config struct {
-	Port, LogFormat                                          string
+	LogFormat                                                string
 	ConfigDir, MediaDir                                      string
 	PollInterval, VerifyInterval                             time.Duration
 	ManagementMode, ListenAddr, PublicOrigin                 string
@@ -23,43 +23,32 @@ type Config struct {
 	OIDCIssuer, OIDCClientID, OIDCClientSecretFile        string
 	OIDCAllowedSubject, OIDCGroupClaim, OIDCRequiredGroup string
 	OIDCScopes, OIDCProviderName, OIDCAutoLogin           string
-	// Optional directory providers: deployment-only, never archived.
+	// Directory provider credentials and the repair root are external bootstrap.
 	DirectoryApple, DirectoryIndexKeyFile, DirectoryIndexSecretFile string
+	RepairBackupDir                                                 string
 	// Runtime-only verifier; never serialized in archive settings or backups.
 	authPasswordHash *passwordHash
 	budgets          resourceBudgets
 	// Presence, not zero values, distinguishes deployment overrides from defaults.
 	deploymentOverrides map[string]bool
+	preferenceOverrides preferenceValues
+	activePreferences   localPreferences
+	settingsRevision    string
 }
 
 // LoadConfig reads configuration from environment variables.
 func LoadConfig() Config {
-	budgets, budgetErr := loadResourceBudgets(os.LookupEnv)
-	if budgetErr != nil {
-		fmt.Fprintln(os.Stderr, "invalid resource budget:", budgetErr)
-		os.Exit(1)
-	}
-	// These deployment-only settings govern every reservation, including
-	// stopped-writer commands. Neither startup nor restore saves them.
-	absolute, present := os.LookupEnv("DISK_RESERVE_BYTES")
-	if !present {
-		absolute = strconv.FormatInt(maxEpisodeBytes, 10)
-	}
-	percent, present := os.LookupEnv("DISK_RESERVE_PERCENT")
-	if !present {
-		percent = "5"
-	}
-	policy, err := parseDiskReserve(absolute, percent)
-	if err != nil || sharedDisk.setDeploymentPolicy(policy) != nil {
-		fmt.Fprintln(os.Stderr, "invalid disk reserve: DISK_RESERVE_BYTES must be at least 2147483648; DISK_RESERVE_PERCENT must be 0..99")
+	overrides := localPreferenceOverrides(os.LookupEnv)
+	// Individual fields can be parsed before acquiring the bound store. The
+	// complete fallback and effective vectors are validated after reading it.
+	p := defaultLocalPreferences()
+	if err := p.apply(overrides); err != nil {
+		fmt.Fprintln(os.Stderr, "invalid operating preference:", err)
 		os.Exit(1)
 	}
 	cfg := Config{
-		budgets:   budgets,
-		ConfigDir: cmp.Or(os.Getenv("CONFIG_DIR"), "/config"), MediaDir: cmp.Or(os.Getenv("MEDIA_DIR"), "/media"),
-		Port:                   cmp.Or(os.Getenv("PORT"), "8080"),
-		PollInterval:           60 * time.Minute,
-		LogFormat:              cmp.Or(os.Getenv("LOG_FORMAT"), "text"),
+		preferenceOverrides: overrides,
+		ConfigDir:           cmp.Or(os.Getenv("CONFIG_DIR"), "/config"), MediaDir: cmp.Or(os.Getenv("MEDIA_DIR"), "/media"),
 		ManagementMode:         cmp.Or(os.Getenv("MANAGEMENT_MODE"), "basic"),
 		PublicOrigin:           os.Getenv("PUBLIC_ORIGIN"),
 		AuthUser:               os.Getenv("AUTH_USER"),
@@ -70,7 +59,7 @@ func LoadConfig() Config {
 		TLSKeyFile:             os.Getenv("TLS_KEY_FILE"),
 		MediaPermissionProfile: os.Getenv("MEDIA_PERMISSION_PROFILE"),
 		MediaReaderGID:         os.Getenv("MEDIA_READER_GID"),
-		DirectoryApple:         os.Getenv("DIRECTORY_APPLE"), DirectoryIndexKeyFile: os.Getenv("DIRECTORY_PODCAST_INDEX_KEY_FILE"), DirectoryIndexSecretFile: os.Getenv("DIRECTORY_PODCAST_INDEX_SECRET_FILE"),
+		RepairBackupDir:        os.Getenv("REPAIR_BACKUP_DIR"), DirectoryIndexKeyFile: os.Getenv("DIRECTORY_PODCAST_INDEX_KEY_FILE"), DirectoryIndexSecretFile: os.Getenv("DIRECTORY_PODCAST_INDEX_SECRET_FILE"),
 		OIDCIssuer: os.Getenv("OIDC_ISSUER"), OIDCClientID: os.Getenv("OIDC_CLIENT_ID"),
 		OIDCClientSecretFile: os.Getenv("OIDC_CLIENT_SECRET_FILE"), OIDCAllowedSubject: os.Getenv("OIDC_ALLOWED_SUBJECT"),
 		OIDCGroupClaim: os.Getenv("OIDC_GROUP_CLAIM"), OIDCRequiredGroup: os.Getenv("OIDC_REQUIRED_GROUP"),
@@ -78,10 +67,10 @@ func LoadConfig() Config {
 	}
 
 	cfg.deploymentOverrides = make(map[string]bool)
-	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "AUTH_HASH_FILE", "AUTH_PASSWORD", "TRUSTED_PROXY_IP", "TRUSTED_PROXY_HOST", "TLS_CERT_FILE", "TLS_KEY_FILE", "LISTEN_ADDR", "PORT", "POLL_INTERVAL", "VERIFY_INTERVAL", "LOG_FORMAT", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"} {
+	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "AUTH_HASH_FILE", "AUTH_PASSWORD", "TRUSTED_PROXY_IP", "TRUSTED_PROXY_HOST", "TLS_CERT_FILE", "TLS_KEY_FILE", "LISTEN_ADDR", "CONFIG_DIR", "MEDIA_DIR", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"} {
 		_, cfg.deploymentOverrides[key] = os.LookupEnv(key)
 	}
-	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "LISTEN_ADDR", "PORT", "POLL_INTERVAL", "VERIFY_INTERVAL", "LOG_FORMAT", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"} {
+	for _, key := range []string{"MANAGEMENT_MODE", "PUBLIC_ORIGIN", "AUTH_USER", "LISTEN_ADDR", "CONFIG_DIR", "MEDIA_DIR", "MEDIA_PERMISSION_PROFILE", "MEDIA_READER_GID"} {
 		if cfg.deploymentOverrides[key] && os.Getenv(key) == "" {
 			fmt.Fprintf(os.Stderr, "empty %s\n", key)
 			os.Exit(1)
@@ -102,17 +91,12 @@ func LoadConfig() Config {
 		cfg.authPasswordHash = &hash
 	}
 
-	cfg.ListenAddr = cmp.Or(os.Getenv("LISTEN_ADDR"), "127.0.0.1:"+cfg.Port)
-	if s := os.Getenv("POLL_INTERVAL"); s != "" {
-		cfg.PollInterval = parseDuration("POLL_INTERVAL", s)
+	cfg.ListenAddr = cmp.Or(os.Getenv("LISTEN_ADDR"), "127.0.0.1:8080")
+	if _, present := os.LookupEnv("PORT"); present {
+		fmt.Fprintln(os.Stderr, "PORT is retired; use LISTEN_ADDR")
+		os.Exit(1)
 	}
-	if s := os.Getenv("VERIFY_INTERVAL"); s != "" && s != "off" {
-		cfg.VerifyInterval = parseDuration("VERIFY_INTERVAL", s)
-		if cfg.VerifyInterval < 24*time.Hour {
-			fmt.Fprintln(os.Stderr, "VERIFY_INTERVAL must be at least 24h or off")
-			os.Exit(1)
-		}
-	}
+	cfg = cfg.withPreferences(p, "")
 	if _, present := os.LookupEnv("DOWNLOAD_WORKERS"); present {
 		fmt.Fprintln(os.Stderr, "DOWNLOAD_WORKERS is retired; acquisition scheduling is native")
 		os.Exit(1)
@@ -125,13 +109,14 @@ func LoadConfig() Config {
 	return cfg
 }
 
-func parseDuration(name, s string) time.Duration {
-	d, err := time.ParseDuration(s)
-	if err != nil || d <= 0 {
-		fmt.Fprintf(os.Stderr, "invalid %s\n", name)
-		os.Exit(1)
-	}
-	return d
+// A bound open applies exactly one validated vector. The runtime keeps it
+// unchanged even when pending preferences are saved.
+func (cfg Config) withPreferences(p localPreferences, revision string) Config {
+	cfg.PollInterval, cfg.VerifyInterval, cfg.LogFormat = p.poll, p.verify, p.logFormat
+	cfg.DirectoryApple = strconv.FormatBool(p.directoryApple)
+	cfg.budgets = p.budgets
+	cfg.activePreferences, cfg.settingsRevision = p, revision
+	return cfg
 }
 
 // InitLogger sets up slog with the configured format.

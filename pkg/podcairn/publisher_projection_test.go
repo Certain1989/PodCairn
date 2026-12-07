@@ -16,7 +16,6 @@ func TestReconciliationHistoricalProjectionAndCompanions(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	raw, err := os.ReadFile("testdata/media/plain.mp3")
 	catMust(t, err)
 	red := independentArt(t, color.RGBA{R: 255, A: 255})

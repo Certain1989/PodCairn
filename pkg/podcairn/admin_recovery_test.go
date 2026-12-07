@@ -51,7 +51,7 @@ func TestStoppedAdministratorRecoveryPreservesArchive(t *testing.T) {
 		t.Fatal("second writer opened during recovery")
 	}
 	catMust(t, r.Close())
-	savedPath := filepath.Join(cfg.ConfigDir, archiveConfigName)
+	savedPath := filepath.Join(cfg.ConfigDir, settingsName)
 	savedBytes, e := os.ReadFile(savedPath)
 	catMust(t, e)
 	// Simulate separately lost deployment material, not damage to the archive.
@@ -94,13 +94,6 @@ func TestStoppedAdministratorRecoveryPreservesArchive(t *testing.T) {
 	changed.TLSCertFile, changed.TLSKeyFile = startupTLSFixtureAt(t, now.Add(time.Hour), now.Add(2*time.Hour))
 	refuse(changed)
 	changed.TLSCertFile, changed.TLSKeyFile = startupTLSFixture(t)
-	// Acquire the existing bound archive without reading broken management
-	// settings, as the explicit stopped-writer configure command does.
-	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
-	catMust(t, e)
-	catMust(t, configureLockedArchive(ctx, r, changed))
-	catMust(t, r.Close())
-	changed.deploymentOverrides = nil
 	r, effective, e = openStartupArchive(ctx, changed, false, false)
 	catMust(t, e)
 	defer r.Close()

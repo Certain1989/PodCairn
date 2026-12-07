@@ -194,7 +194,6 @@ func TestRSSCaptionDeclarationFidelity(t *testing.T) {
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	g.server.Close()
 	g.delivery.stopAndWait()
 	catMust(t, r.Close())

@@ -163,7 +163,6 @@ func TestTrustedNetworkHeadlessManagement(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	// Unowned entries must not be scanned or changed by settings commands.
 	foreign := filepath.Join(media, "foreign-synthetic.mp3")
 	catMust(t, os.WriteFile(foreign, []byte("foreign"), 0600))

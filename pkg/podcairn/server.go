@@ -106,10 +106,12 @@ func startupError(phase string, cause error) error {
 		category = "nonempty or ambiguous archive state"
 	case errors.Is(cause, errWriterBusy):
 		category = "archive writer lock unavailable"
-	case errors.Is(cause, errMetadataUncertain), errors.Is(cause, errCatalogueUncertain):
+	case errors.Is(cause, errCatalogueUncertain), errors.Is(cause, errSettingsUncertain):
 		category = "durable state uncertain; recovery required"
 	case errors.Is(cause, errArchiveNotFound), errors.Is(cause, errCatalogue), errors.Is(cause, errLegacyState):
 		category = "archive or catalogue unavailable or invalid"
+	case errors.Is(cause, errLocalSettings):
+		category = "local operating preferences unavailable or invalid; preserve the store and use stopped recovery"
 	case errors.Is(cause, errManagementConfig):
 		category = "management configuration or listener invalid"
 	}
@@ -126,11 +128,6 @@ func StartupDiagnostic(err error) string {
 }
 
 func run(cfg Config, initIfEmpty bool) error {
-	budgets, err := cfg.budgets.checked()
-	if err != nil {
-		return startupError("resource budgets", err)
-	}
-	cfg.budgets = budgets
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	root, cfg, err := openStartupArchive(ctx, cfg, true, initIfEmpty)
@@ -138,6 +135,7 @@ func run(cfg Config, initIfEmpty bool) error {
 		return startupError("open bound archive and settings", err)
 	}
 	defer root.Close()
+	budgets := cfg.budgets
 	InitLogger(cfg.LogFormat)
 	gate, err := managementGate(cfg)
 	if err != nil {

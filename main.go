@@ -11,6 +11,13 @@ func main() {
 		fmt.Println("PodCairn " + podcairn.Version())
 		return
 	}
+	if len(os.Args) == 3 && os.Args[1] == "set-password" {
+		if podcairn.SetPasswordFile(os.Args[2], os.Stdin) == nil {
+			return
+		}
+		fmt.Fprintln(os.Stderr, "password setup failed")
+		os.Exit(1)
+	}
 	cfg := podcairn.LoadConfig()
 	// SQLite scratch indexes are anonymous files. The private config mount is
 	// the default writable filesystem in the read-only container.
@@ -33,6 +40,8 @@ func main() {
 			offlineErr = podcairn.RestoreCatalogueSnapshot(cfg, os.Args[2])
 		case len(os.Args) == 3 && os.Args[1] == "restore-logical":
 			offlineErr = podcairn.RestoreLogicalArchive(cfg, os.Args[2])
+		case len(os.Args) == 4 && (os.Args[1] == "restore" || os.Args[1] == "restore-logical") && os.Args[2] == "--reuse-local-settings":
+			offlineErr = podcairn.RestoreArchiveReuseLocalSettings(cfg, os.Args[3], os.Args[1] == "restore-logical")
 		case len(os.Args) == 4 && (os.Args[1] == "restore" || os.Args[1] == "restore-logical") && os.Args[2] == "--remap":
 			offlineErr = podcairn.RestoreArchiveRemapped(cfg, os.Args[3], os.Args[1] == "restore-logical")
 		default:
@@ -56,8 +65,8 @@ func main() {
 			os.Exit(1)
 		}
 
-		if len(os.Args) == 2 && os.Args[1] == "configure" {
-			if podcairn.ConfigureArchive(cfg) == nil {
+		if len(os.Args) == 3 && os.Args[1] == "configure" {
+			if podcairn.RunConfigure(cfg, os.Args[2], os.Stdin, os.Stdout) == nil {
 				return
 			}
 			fmt.Fprintln(os.Stderr, "archive settings not confirmed")
@@ -69,9 +78,6 @@ func main() {
 			}
 			fmt.Fprintln(os.Stderr, "local management incomplete; archive preserved or held")
 			os.Exit(1)
-		}
-		if len(os.Args) == 3 && os.Args[1] == "set-password" && podcairn.SetPasswordFile(os.Args[2], os.Stdin) == nil {
-			return
 		}
 		fmt.Fprintln(os.Stderr, "password setup failed or invalid command")
 		os.Exit(1)

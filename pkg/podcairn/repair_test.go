@@ -34,7 +34,6 @@ func missingRepairFixture(t *testing.T) (*archiveRoots, Config, string, string, 
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	id := seedAcquisition(t, r, media)
 	data := syntheticPrepared(t, r, id)
 	catMust(t, finishAcquisition(ctx, r, id, nil))

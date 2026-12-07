@@ -425,7 +425,6 @@ func TestHTTPOnlyCompanionEncoding(t *testing.T) {
 	config, e := os.Readlink(anchorDir(r.config))
 	catMust(t, e)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	text := "Synthetic transcript. Grüße, déjà vu.\n"
 	original := encodedTranscriptFixture(t, text, "ISO-8859-1")
 	contentType := "text/plain; charset=ISO-8859-1; synthetic=ignored"
@@ -585,7 +584,6 @@ func TestHTTPOnlyCompanionFileJournalRecovery(t *testing.T) {
 			config, e := os.Readlink(anchorDir(r.config))
 			catMust(t, e)
 			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-			catMust(t, writeArchiveConfig(r, cfg, true))
 			unit := encodedTranscriptFixture(t, "Synthetic transcript. Grüße, déjà vu.\n", "ISO-8859-1")
 			original := bytes.Repeat(unit, int(maxCompanionBytes)/len(unit)+1)
 			var a companionAsset

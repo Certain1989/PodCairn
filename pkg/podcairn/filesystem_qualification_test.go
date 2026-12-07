@@ -37,14 +37,14 @@ func TestCompanionActualFilesystemRepair(t *testing.T) {
 	t.Logf("verified test data filesystem %s (magic %#x)", fs, st.Type)
 	ctx := t.Context()
 	cfg, backup, asset, original := companionRepairFixture(t)
-	t.Setenv("REPAIR_BACKUP_DIR", backup)
+	cfg.RepairBackupDir = backup
 	for _, step := range []string{"companion-repair-before-publication", "companion-repair-after-publication", "companion-repair-committed"} {
 		t.Run(step, func(t *testing.T) {
 			target := emptyRestoreTargets(t, cfg)
 			catMust(t, restoreArchive(ctx, target, backup, false))
 			path := companionRepairPath(target, asset)
 			catMust(t, os.WriteFile(path, []byte("Damaged synthetic transcript"), privateFileMode))
-			r, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+			r, e := acquireConfiguredRoots(ctx, target, false, false, false)
 			catMust(t, e)
 			req := localRequest{Companion: asset, RepairMode: "damaged-exact", Action: "companion-repair-preview"}
 			preview, e := runLocalCompanionFileRepair(ctx, r, testPodcastID, req, qualifiedRepairExchange, nil)
@@ -55,14 +55,14 @@ func TestCompanionActualFilesystemRepair(t *testing.T) {
 			raw, e := json.Marshal(req)
 			catMust(t, e)
 			cmd := exec.Command(os.Args[0], "-test.run=^TestCompanionFileRepairKillHelper$")
-			cmd.Env = append(os.Environ(), "PODCAIRN_TEST_COMPANION_REPAIR=1", "PODCAIRN_TEST_CONFIG="+target.ConfigDir, "PODCAIRN_TEST_MEDIA="+target.MediaDir, "PODCAIRN_TEST_REPAIR_REQUEST="+string(raw), "PODCAIRN_TEST_STEP="+step)
+			cmd.Env = append(os.Environ(), "PODCAIRN_TEST_COMPANION_REPAIR=1", "PODCAIRN_TEST_CONFIG="+target.ConfigDir, "REPAIR_BACKUP_DIR="+target.RepairBackupDir, "PODCAIRN_TEST_MEDIA="+target.MediaDir, "PODCAIRN_TEST_REPAIR_REQUEST="+string(raw), "PODCAIRN_TEST_STEP="+step)
 			out, e := cmd.CombinedOutput()
 			var exit *exec.ExitError
 			if !errors.As(e, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
 				t.Fatalf("child was not killed: %v %s", e, out)
 			}
 			for range 2 {
-				r, e := acquireArchiveRoots(ctx, target.ConfigDir, target.MediaDir, false)
+				r, e := acquireConfiguredRoots(ctx, target, false, false, false)
 				catMust(t, e)
 				catMust(t, recoverAcquisitions(ctx, r))
 				repairBytes(t, path, original)

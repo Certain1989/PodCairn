@@ -202,10 +202,6 @@ func (app *App) applyBulk(ctx context.Context, state bulkState) []bulkResult {
 				}
 				r.Outcome = "Settings saved"
 			} else {
-				if errors.Is(e, errMetadataUncertain) {
-					app.scheduler.cancelPodcast(t.ID)
-					app.Heartbeat.Forget(t.ID)
-				}
 				r.Outcome = "Not confirmed: busy, changed or unavailable"
 			}
 		default:

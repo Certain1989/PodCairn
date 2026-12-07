@@ -419,7 +419,7 @@ func TestBoundMediaProfiles(t *testing.T) {
 			if profile == "private" {
 				conflict = currentArchivePermissions("shared").effectiveConfig(conflict)
 			}
-			if e = configureLockedArchive(ctx, r, conflict); e == nil {
+			if e = r.permissions.checkRequested(conflict); e == nil {
 				t.Fatal("configure changed bound profile")
 			}
 			id := r.id

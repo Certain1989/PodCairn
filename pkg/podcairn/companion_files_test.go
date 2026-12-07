@@ -28,7 +28,6 @@ func TestFileBackedCompanionLifecycle(t *testing.T) {
 	config, e := os.Readlink(config)
 	catMust(t, e)
 	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	line := []byte("Ordinary synthetic transcript. Café and other spoken words.\n")
 	original := bytes.Repeat(line, int(maxCompanionBytes)/len(line)+20000)
 	if !utf8.Valid(original) || int64(len(original)) <= maxCompanionBytes {

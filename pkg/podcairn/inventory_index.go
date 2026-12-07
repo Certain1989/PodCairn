@@ -60,7 +60,17 @@ func (v treeInventory) close() {
 		_ = v.index.Close()
 	}
 }
-func (v treeInventory) without(path string) treeInventory { v.exclude = path; return v }
+func (v treeInventory) without(path string) treeInventory {
+	if v.exclude[0] == "" || v.exclude[0] == path {
+		v.exclude[0] = path
+	} else if v.exclude[1] == "" || v.exclude[1] == path {
+		v.exclude[1] = path
+	} else {
+		// More than two omissions are not supported. Fail every subsequent inventory operation.
+		v.index = nil
+	}
+	return v
+}
 func scanInventoryRow(s interface{ Scan(...any) error }) (inventoryEntry, error) {
 	var v inventoryEntry
 	var raw []byte
@@ -76,7 +86,7 @@ func scanInventoryRow(s interface{ Scan(...any) error }) (inventoryEntry, error)
 	return v, nil
 }
 func (v treeInventory) entry(ctx context.Context, path string) (inventoryEntry, bool, error) {
-	if path == v.exclude {
+	if path == v.exclude[0] || path == v.exclude[1] {
 		return inventoryEntry{}, false, nil
 	}
 	if v.index == nil {
@@ -93,7 +103,7 @@ func (v treeInventory) count(ctx context.Context) (int64, error) {
 	if v.index == nil {
 		return n, errCatalogue
 	}
-	e := v.index.QueryRowContext(ctx, `SELECT count(*) FROM inventory WHERE path!=?`, v.exclude).Scan(&n)
+	e := v.index.QueryRowContext(ctx, `SELECT count(*) FROM inventory WHERE path NOT IN (?,?)`, v.exclude[0], v.exclude[1]).Scan(&n)
 	return n, e
 }
 func (v treeInventory) each(ctx context.Context, reverse bool, fn func(inventoryEntry) error) error {
@@ -104,7 +114,7 @@ func (v treeInventory) each(ctx context.Context, reverse bool, fn func(inventory
 	if reverse {
 		order = "DESC"
 	}
-	rows, e := v.index.QueryContext(ctx, `SELECT record,alias FROM inventory WHERE path!=? ORDER BY path `+order, v.exclude)
+	rows, e := v.index.QueryContext(ctx, `SELECT record,alias FROM inventory WHERE path NOT IN (?,?) ORDER BY path `+order, v.exclude[0], v.exclude[1])
 	if e != nil {
 		return e
 	}

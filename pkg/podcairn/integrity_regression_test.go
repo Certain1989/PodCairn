@@ -103,7 +103,6 @@ func TestOfflineVerifyNeverRecoversPublication(t *testing.T) {
 	t.Run("pending acquisition and journal", func(t *testing.T) {
 		r, config, media := syntheticArchive(t)
 		cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-		catMust(t, writeArchiveConfig(r, cfg, true))
 		id := seedAcquisition(t, r, media)
 		data := syntheticPrepared(t, r, id)
 		catMust(t, r.Close())

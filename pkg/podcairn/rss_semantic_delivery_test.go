@@ -129,7 +129,6 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	cfg := remapConfig(config, media, "shared")
-	catMust(t, writeArchiveConfig(r, cfg, true))
 	source := readSemanticFixture(t, "rss-semantics/source.xml")
 	var want semanticFixtureWant
 	catMust(t, json.Unmarshal(readSemanticFixture(t, "rss-semantics/expected.json"), &want))

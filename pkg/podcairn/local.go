@@ -64,25 +64,9 @@ func RunLocal(cfg Config, importOPML bool, in io.Reader, out io.Writer) error {
 
 // The mount flag is false only in isolated filesystem tests.
 func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer, requireMount bool) error {
-	budgets, budgetErr := cfg.budgets.checked()
-	if budgetErr != nil {
-		return budgetErr
-	}
-	cfg.budgets = budgets
 	var req localRequest
 	var locators []string
-	if importOPML {
-		var err error
-		locators, err = parseOPMLWithBudgets(in, budgets)
-		if err != nil || len(locators) == 0 {
-			return errSettings
-		}
-		for _, u := range locators {
-			if !validNewLocator(u) {
-				return errSettings
-			}
-		}
-	} else {
+	if !importOPML {
 		data, err := readBounded(in, maxFormBytes)
 		if err != nil || strictJSONDocument(data, &req) != nil {
 			return errSettings
@@ -99,6 +83,18 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	defer root.Close()
 	if cfg.ManagementMode != "headless" {
 		return errManagementConfig
+	}
+	budgets := cfg.budgets
+	if importOPML {
+		locators, err = parseOPMLWithBudgets(in, budgets)
+		if err != nil || len(locators) == 0 {
+			return errSettings
+		}
+		for _, u := range locators {
+			if !validNewLocator(u) {
+				return errSettings
+			}
+		}
 	}
 	// Network settings do not acquire, inventory or reconcile media. The
 	// same exclusive archive binding and saved headless policy still apply.

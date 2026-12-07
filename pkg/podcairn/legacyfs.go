@@ -1,7 +1,6 @@
 package podcairn
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -22,12 +21,11 @@ const (
 )
 
 var (
-	errArchiveNotFound   = errors.New("archive not found")
-	errUnsafePath        = errors.New("unsafe or inaccessible archive path")
-	errOccupied          = errors.New("archive name occupied or ownership uncertain")
-	errLegacyState       = errors.New("legacy state missing, invalid or exceeds limits")
-	errWriterBusy        = errors.New("archive writer lock unavailable")
-	errMetadataUncertain = errors.New("metadata commit uncertain; archive held")
+	errArchiveNotFound = errors.New("archive not found")
+	errUnsafePath      = errors.New("unsafe or inaccessible archive path")
+	errOccupied        = errors.New("archive name occupied or ownership uncertain")
+	errLegacyState     = errors.New("legacy state missing, invalid or exceeds limits")
+	errWriterBusy      = errors.New("archive writer lock unavailable")
 )
 
 func openAbsoluteDir(path string) (*os.File, error) {
@@ -137,113 +135,6 @@ func readRegularAt(dir *os.File, name string, max int64) ([]byte, error) {
 		return nil, errBodyRead
 	}
 	return data, nil
-}
-
-// Metadata files are the only replaceable owned objects. Only a known
-// regular, single-link file may be replaced; all other occupants are held.
-// A unique exclusive temp file, checked fsync/close and parent sync prevent
-// false success. Existing bytes are never truncated in place.
-func writeMetadataJSON(path string, data []byte) error {
-	return writeMetadataJSONWithFault(path, data, nil)
-}
-
-// The fault hook is passed only by tests, at actual operation boundaries. A
-// durable pre-rename marker is conservative: a surviving marker always holds
-// this archive, even if the final metadata is readable. Never auto-clear it.
-func writeMetadataJSONWithFault(path string, data []byte, fault func(string) error) error {
-	fail := func(step string) bool { return fault != nil && fault(step) != nil }
-	if len(data) > maxMetadataJSONBytes {
-		return errLegacyState
-	}
-	dir, err := openArchiveDir(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	if metadataWritePending(dir) {
-		return errMetadataUncertain
-	}
-	name := filepath.Base(path)
-	old, err := readRegularAt(dir, name, maxMetadataJSONBytes)
-	exists := err == nil
-	if err != nil && !errors.Is(err, unix.ENOENT) {
-		return errLegacyState
-	}
-	if exists && bytes.Equal(old, data) {
-		return nil
-	}
-	// Nonblocking shared admission covers temp JSON plus the hold marker,
-	// including writes initiated by HTTP while acquisition reserves space.
-	release, err := reserveSharedDisk(dir, int64(len(data))+8192)
-	if err != nil {
-		return err
-	}
-	defer release()
-	tmp, err := randomName("podcairn-json-")
-	if err != nil {
-		return errLegacyState
-	}
-	f, err := openRegularAt(dir, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
-	if err != nil {
-		return errLegacyState
-	}
-	defer unix.Unlinkat(int(dir.Fd()), tmp, 0)
-	n, writeErr := 0, error(nil)
-	if fail("write") {
-		writeErr = errLegacyState
-	} else {
-		n, writeErr = f.Write(data)
-	}
-	syncErr := error(nil)
-	if fail("file-sync") {
-		syncErr = errLegacyState
-	} else {
-		syncErr = f.Sync()
-	}
-	closeErr := f.Close()
-	if fail("close") {
-		closeErr = errLegacyState
-	}
-	if n != len(data) || writeErr != nil || syncErr != nil || closeErr != nil {
-		return errLegacyState
-	}
-	// Sync the marker before any namespace change. If the process or disk
-	// fails afterwards, a subsequent reader refuses to use either generation.
-	marker, err := openRegularAt(dir, metadataHoldName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
-	if err != nil {
-		return errMetadataUncertain
-	}
-	markerSync := marker.Sync()
-	markerClose := marker.Close()
-	if markerSync != nil || markerClose != nil || fail("marker-sync") || dir.Sync() != nil {
-		return errMetadataUncertain
-	}
-	if fail("rename") {
-		return errMetadataUncertain
-	}
-	if exists {
-		// Writers are serialized by the root and podcast locks. Refuse a
-		// changed occupant even if an unsupported external writer intervened.
-		current, e := readRegularAt(dir, name, maxMetadataJSONBytes)
-		if e != nil || !bytes.Equal(current, old) {
-			return errOccupied
-		}
-		err = unix.Renameat(int(dir.Fd()), tmp, int(dir.Fd()), name)
-	} else {
-		err = unix.Renameat2(int(dir.Fd()), tmp, int(dir.Fd()), name, unix.RENAME_NOREPLACE)
-	}
-	if err != nil {
-		return errMetadataUncertain
-	}
-	if fail("parent-sync") || dir.Sync() != nil {
-		return errMetadataUncertain
-	}
-	// New metadata is now durable. If marker cleanup fails it can only
-	// result in a conservative hold, never stale state or a false success.
-	if unix.Unlinkat(int(dir.Fd()), metadataHoldName, 0) != nil || dir.Sync() != nil {
-		return errMetadataUncertain
-	}
-	return nil
 }
 
 func pathExistsAt(dir *os.File, name string) bool {
