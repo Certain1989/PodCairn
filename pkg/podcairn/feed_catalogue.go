@@ -296,7 +296,10 @@ func insertFeedObservationBounded(ctx context.Context, tx *sql.Tx, podcast, epis
 	if v, ok := item.(RSSItem); ok {
 		guid, locator = dbText(v.GUID), dbText(v.Enclosure.URL)
 	}
-	_, e = tx.ExecContext(ctx, `INSERT INTO observations(observation_id,podcast_id,episode_id,source_generation,kind,fingerprint,private_data,reason,identity_guid,identity_locator) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, podcast, dbText(episode), source, kind, fingerprint, data, reason, guid, locator)
+	_, e = tx.ExecContext(ctx, `INSERT INTO observations(observation_id,podcast_id,episode_id,source_generation,kind,fingerprint,private_data,reason,identity_guid,identity_locator) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		id, podcast, dbText(episode), source,
+		kind, fingerprint, data, reason,
+		guid, locator)
 	if e == nil && (episode == "") {
 		budget.count++
 		budget.bytes += int64(len(data))
