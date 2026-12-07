@@ -1,10 +1,9 @@
+<h1 align="center">
+  <img src="docs/screenshots/podcairn-banner.png" width="960" alt="PodCairn — Your podcasts. Your archive. Your choice. Self-hosted podcast archiving and private RSS delivery.">
+</h1>
 <p align="center">
-  <img src="pkg/podcairn/static/favicon.svg" width="72" alt="PodCairn logo">
+  <strong>Linux · amd64 / arm64 · Docker · <a href="LICENSE">MIT</a></strong>
 </p>
-
-<h1 align="center">PodCairn</h1>
-<p align="center"><strong>Your podcasts. Your archive. Your player.</strong></p>
-<p align="center">Self-hosted, autonomous podcast preservation with private RSS delivery.</p>
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#what-it-does">Features</a> ·
@@ -20,7 +19,18 @@
 
 PodCairn keeps your podcasts on **your own storage**, even when a publisher changes or withdraws an episode. Subscribe to public or premium RSS feeds, let the native scheduler acquire and verify available material, and listen through your existing podcast client.
 
-It is an **archive writer, not a player**: no playback history, recommendations, external database or external scheduler.
+It is an **archive writer, not a player**. Use your preferred compatible podcast client. PodCairn requires no external database server or scheduler.
+
+<table>
+  <tr>
+    <td width="50%"><strong>Preserve</strong><br>Original audio, artwork, chapters, transcripts and notes where available and supported.</td>
+    <td width="50%"><strong>Automate</strong><br>Scheduled acquisition and verification, with controlled publisher identity reconciliation.</td>
+  </tr>
+  <tr>
+    <td width="50%"><strong>Listen your way</strong><br>Opt-in authenticated RSS for your preferred compatible podcast client.</td>
+    <td width="50%"><strong>Protect</strong><br>Integrity evidence, controlled recovery, backups and administrator notifications.</td>
+  </tr>
+</table>
 
 ## What it does
 
