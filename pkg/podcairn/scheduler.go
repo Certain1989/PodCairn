@@ -299,7 +299,7 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 	}
 	budget := newPassBudget(anchorDir(s.app.Roots.media))
 	success := false
-	var readyID string
+	var readyPodcastID string
 	switch job.kind {
 	case "delete":
 		s.dispatchDeletion(job.podcastID, &job, false)
@@ -340,19 +340,19 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 		}
 		success = e == nil
 		if success {
-			readyID = job.podcastID
+			readyPodcastID = job.podcastID
 		}
 	case "refresh":
 		success = s.refreshArchive(job.podcastID, budget, &job)
 		if success {
-			readyID = job.podcastID
+			readyPodcastID = job.podcastID
 		}
 	case "add":
 		var err error
 		ctx, activity := s.app.activity.begin(s.turnContext(), "Subscription feed", "", "")
-		readyID, err = createCatalogueSubscriptionWithPrivacy(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job.locator, job.strictMetadata)
-		if validRootBinding(readyID) {
-			activity.update(func(v *acquisitionObservation) { v.Archive = publicID(readyID) })
+		readyPodcastID, err = createCatalogueSubscriptionWithPrivacy(ctx, s.app.Roots, scopedClient(ctx, s.app.Client, budget), job.locator, job.strictMetadata)
+		if validRootBinding(readyPodcastID) {
+			activity.update(func(v *acquisitionObservation) { v.Archive = publicID(readyPodcastID) })
 		}
 		activity.finish(activityOutcome(err, "Subscription created (not media acquisition)"))
 		success = err == nil
@@ -363,14 +363,14 @@ func (s *archiveScheduler) runJob(job schedulerJob) {
 	} else if s.ctx.Err() != nil {
 		state = "cancelled"
 	}
-	if success && job.kind == "add" && readyID != "" {
+	if success && job.kind == "add" && readyPodcastID != "" {
 		s.mu.Lock()
-		s.navigation[job.id] = jobNavigation{back: "/podcasts/" + publicID(readyID), kind: "Subscription"}
+		s.navigation[job.id] = jobNavigation{back: "/podcasts/" + publicID(readyPodcastID), kind: "Subscription"}
 		s.mu.Unlock()
 	}
 	s.finish(job, state)
-	if success && readyID != "" {
-		s.mediaReady[readyID] = true
+	if success && readyPodcastID != "" {
+		s.mediaReady[readyPodcastID] = true
 		s.mediaDue = true
 	}
 }
@@ -482,6 +482,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			continuationDue = true
 		default:
 		}
+		// Service one management job before advancing the bounded poll cursor.
 		worked := servicedDeletion
 		if job, ok := s.pop(); ok {
 			s.runJob(job)
@@ -491,6 +492,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		if s.ctx.Err() != nil {
 			return
 		}
+		// Start a coalesced poll only when no previous pass is active.
 		if poll == nil && pollDue {
 			pollDue = false
 			s.app.activity.pass(true)
@@ -548,6 +550,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			}
 			worked = true
 		}
+		// Discover companion readiness in bounded pages without resetting media.
 		if companionScan {
 			ids, next, err := dueCompanionPodcastPage(s.turnContext(), s.app.Roots.catalogue, companionNow, companionAfter)
 			if err != nil {
@@ -568,6 +571,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		// turn until after another possibly slow poll.
 		collectMedia()
 		s.drainNativeRemovals()
+		// Transfer the pending budget only when starting a new media pass.
 		if media == nil && s.mediaDue {
 			s.mediaDue = false
 			if pendingBudget == nil {
