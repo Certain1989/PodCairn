@@ -501,7 +501,9 @@ func changeCatalogueMeta(ctx context.Context, r *archiveRoots, id string, change
 				}
 			}
 		}
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`, m.Paused, m.Retired, !m.descriptiveMetadata, cutoff, id, old.Generation))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET paused=?,retired=?,strict_metadata=?,download_after=?,generation=generation+1,accepted_source_generation=NULL,accepted_generation=NULL,snapshot_sha256=NULL,validator_requested=NULL,validator_effective=NULL,validator_representation=NULL,validator_auth_generation=NULL,etag=NULL,last_modified=NULL WHERE podcast_id=? AND generation=?`,
+			m.Paused, m.Retired, !m.descriptiveMetadata, cutoff,
+			id, old.Generation))
 	})
 	return e == nil, e
 }
