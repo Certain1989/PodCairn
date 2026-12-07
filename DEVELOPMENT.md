@@ -59,6 +59,9 @@ go test -run TestFunctionName ./pkg/podcairn/
 
 ## Contributing changes
 
+Read [Architecture and design decisions](docs/guides/architecture.md) for the
+component map, design trade-offs and archival invariants before changing the code.
+
 ### Commit Format
 
 Use [Conventional Commits](https://www.conventionalcommits.org/):

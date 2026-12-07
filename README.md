@@ -133,6 +133,6 @@ Episode paths are human-readable, collision-safe and stable. The catalogue recor
 
 PodCairn is a hobby project developed with substantial LLM-assisted implementation, testing and review. It is offered as-is; automated qualification is not a guarantee of defect-free operation, maintenance or universal client compatibility. Use synthetic reproductions for public reports; see [security reporting](SECURITY.md).
 
-[Development](DEVELOPMENT.md) · [Contributor conventions](AGENTS.md) · [Maintenance](docs/maintenance.md) · [Release notes](docs/releases/README.md)
+[Architecture and design decisions](docs/guides/architecture.md) · [Development](DEVELOPMENT.md) · [Contributor conventions](AGENTS.md) · [Maintenance](docs/maintenance.md) · [Release notes](docs/releases/README.md)
 
 Application code is [MIT licensed](LICENSE), derived from [Podstash by Lucas Roesler](https://github.com/lucasroesler/podstash), with retained copyright and [third-party notices](THIRD_PARTY_NOTICES.md). The development image uses a separate LGPL-2.1-or-later FFmpeg CLI for validation only. Compliant distribution requires the exact build inputs, notices and corresponding source; no GPL or nonfree decoder build is admitted. See the [decoder documentation](tools/decoder/README.md).
