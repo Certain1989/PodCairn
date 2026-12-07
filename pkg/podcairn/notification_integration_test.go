@@ -87,6 +87,23 @@ func TestNotificationManagementAndExplicitTest(t *testing.T) {
 	if body := get(); strings.Contains(body, credential) || !strings.Contains(body, "Send test notification") {
 		t.Fatal("credential disclosure or missing test control")
 	}
+	// Contention must produce a safe refusal without granting any mutation
+	// authority. Once admission is free, that same stale request must get 409.
+	stale := url.Values{"action": {"save"}, "revision": {""}, "provider": {"gotify"}, "endpoint": {"https://notify.example.invalid/message"}, "credential": {"keep"}, "enabled": {"yes"}, "recovery": {"yes"}, "confirm": {"yes"}}
+	c.mu.Lock()
+	busy := request(h, postRequest(path, session, stale))
+	c.mu.Unlock()
+	if busy.Code != 503 || !strings.Contains(busy.Body.String(), "Notification action not confirmed") || strings.Contains(busy.Body.String(), credential) {
+		t.Fatal("contended notification save did not safely refuse", busy.Code)
+	}
+	if w := request(h, postRequest(path, session, stale)); w.Code != 409 || !strings.Contains(w.Body.String(), "Settings changed or require review") || strings.Contains(w.Body.String(), credential) {
+		t.Fatal("stale notification save did not safely refuse", w.Code)
+	}
+	unchanged, e := loadNotificationSettings(ctx, c)
+	catMust(t, e)
+	if unchanged != s {
+		t.Fatal("refused notification save mutated settings")
+	}
 	test := url.Values{"action": {"test"}, "revision": {s.Revision}}
 	if w := request(h, postRequest(path, testSession{session.cookie, "bad"}, test)); w.Code != 403 {
 		t.Fatal("CSRF", w.Code)

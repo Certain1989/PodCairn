@@ -44,7 +44,12 @@ func (w *notificationWorker) interrupt() {
 		w.cancel()
 	}
 }
-func (w *notificationWorker) run() {
+func (w *notificationWorker) run() { w.runWithStep(w.step) }
+
+// Keep worker lifecycle and scheduling independent of the step implementation.
+// A synthetic browser fixture can serialize its steps with local requests
+// without changing catalogue admission or the production worker's behavior.
+func (w *notificationWorker) runWithStep(step func(time.Time) error) {
 	defer close(w.done)
 	c := w.app.Roots.catalogue
 	// A previous process may have died after sending a test; never auto-replay it.
@@ -66,7 +71,7 @@ func (w *notificationWorker) run() {
 		case <-w.ctx.Done():
 			return
 		case <-ticker.C:
-			if e := w.step(time.Now()); e != nil && !errors.Is(e, errWriterBusy) && !errors.Is(e, context.Canceled) {
+			if e := step(time.Now()); e != nil && !errors.Is(e, errWriterBusy) && !errors.Is(e, context.Canceled) {
 				slog.Warn("notification reconciliation incomplete", "reason", failureReason(e))
 			}
 		}
