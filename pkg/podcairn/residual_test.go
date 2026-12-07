@@ -112,24 +112,33 @@ func TestCatalogueRefreshRedactionSurvivesRestart(t *testing.T) {
 	checkOffline(1)
 }
 
-func TestLegacyIndexStructuralPreflight(t *testing.T) {
-	for _, input := range []string{
-		`{"episodes":null}`, `{"episodes":[]}`, `{"episodes":[],"metadata_history_unknown":true}`, `{"metadata_history_unknown":true,"episodes":[]}`,
-	} {
-		var idx EpisodeIndex
-		if err := strictLegacyJSON([]byte(input), &idx); err != nil {
-			t.Fatal("valid index rejected", err)
-		}
-		if strings.Contains(input, "true") && !idx.MetadataHistoryUnknown {
-			t.Fatal("guard not decoded")
-		}
+func TestStrictJSONStructuralPreflight(t *testing.T) {
+	// Use supported settings/command shapes, not a retired index schema.
+	var cfg archiveConfigFile
+	catMust(t, strictLegacyJSON([]byte(`{"version":2,"archive_id":"synthetic","poll_interval":"1h"}`), &cfg))
+	if cfg.Version != 2 || cfg.ArchiveID != "synthetic" || cfg.PollInterval != "1h" {
+		t.Fatal("settings not decoded")
 	}
 	for _, input := range []string{
-		`{}`, `{"episodes":{}}`, `{"episodes":[null]}`, `{"episodes":[],"Episodes":[]}`, `{"episodes":[{"guid":"a","GUID":"b"}]}`, `{"episodes":[{"skipped":true,"ſkipped":false}]}`, `{"episodes":[],"metadata_history_unknown":null}`, `{"episodes":[],"metadata_history_unknown":true,"metadata_history_unknown":false}`, `{"episodes":[]} []`, `{"episodes":[]} ` + strings.Repeat("[", 100000) + `0` + strings.Repeat("]", 100000), `{"episodes":[{"guid":` + strings.Repeat("[", 17) + `0` + strings.Repeat("]", 17) + `}]}`, `{"episodes":[{}]`,
+		`{"version":3,"Version":4}`,
+		`{"version":3,"liſten_addr":"synthetic"}`,
+		`{"version":3} []`,
+		`{"version":3} ` + strings.Repeat("[", 100000) + `0` + strings.Repeat("]", 100000),
+		`{"version":3,"extra":` + strings.Repeat("[", 17) + `0` + strings.Repeat("]", 17) + `}`,
+		`{"version":3,"extra":[{}]`,
+		`{"version":3,"extra":[` + strings.Repeat(`{},`, maxJSONCollectionEntries) + `{}]}`,
 	} {
-		idx := EpisodeIndex{MetadataHistoryUnknown: true, Episodes: []EpisodeEntry{{GUID: "unchanged"}}}
-		if err := strictLegacyJSON([]byte(input), &idx); err == nil || !idx.MetadataHistoryUnknown || len(idx.Episodes) != 1 || idx.Episodes[0].GUID != "unchanged" {
+		before := cfg
+		if err := strictLegacyJSON([]byte(input), &cfg); err == nil || cfg != before {
 			t.Fatal("structural validation occurred after typed mutation")
 		}
+	}
+	var req localRequest
+	catMust(t, strictLegacyJSON([]byte(`{"action":"list"}`), &req))
+	if req.Action != "list" {
+		t.Fatal("command not decoded")
+	}
+	if strictLegacyJSON([]byte(`{"action":"list","unknown":true}`), &req) == nil {
+		t.Fatal("unknown command field accepted")
 	}
 }

@@ -1,11 +1,13 @@
 package podcairn
 
 import (
-	"errors"
+	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -174,263 +176,198 @@ func TestParseFeedDates(t *testing.T) {
 	}
 }
 
+const checkedFeedFixtureURL = "https://example.com/feed"
+
 func TestFetchFeed(t *testing.T) {
 	data, err := os.ReadFile("testdata/feed_simple.xml")
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	catMust(t, err)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/rss+xml")
 		w.Write(data)
 	}))
 	defer srv.Close()
-
-	feed, err := FetchFeed(srv.Client(), srv.URL)
-	if err != nil {
-		t.Fatalf("FetchFeed: %v", err)
-	}
-	if feed.Channel.Title != "Test Podcast" {
-		t.Errorf("Title = %q", feed.Channel.Title)
+	feed, effective, _, err := fetchCatalogueSnapshot(fixtureCheckedClient(t.Context(), srv), checkedFeedFixtureURL)
+	catMust(t, err)
+	if feed.Channel.Title != "Test Podcast" || effective != checkedFeedFixtureURL {
+		t.Fatal("wrong feed or scope")
 	}
 }
 
 func TestFetchFeedError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-
-	_, err := FetchFeed(srv.Client(), srv.URL)
-	if err == nil {
+	if f, _, _, err := fetchCatalogueSnapshot(fixtureCheckedClient(t.Context(), srv), checkedFeedFixtureURL); err == nil || f != nil {
 		t.Fatal("expected error for 500 response")
 	}
 }
 
 func TestFetchFeedConditionalSendsValidators(t *testing.T) {
 	data, err := os.ReadFile("testdata/feed_simple.xml")
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-
-	const etag = `"abc123"`
-	const lastMod = "Tue, 21 Oct 2025 07:28:00 GMT"
-
-	var gotINM, gotIMS string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotINM = r.Header.Get("If-None-Match")
-		gotIMS = r.Header.Get("If-Modified-Since")
-		w.Header().Set("ETag", etag)
-		w.Header().Set("Last-Modified", lastMod)
-		if gotINM == etag {
+	catMust(t, err)
+	want := FeedValidators{ETag: `"abc123"`, LastModified: "Tue, 21 Oct 2025 07:28:00 GMT"}
+	seen := make(chan FeedValidators, 2)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := FeedValidators{ETag: r.Header.Get("If-None-Match"), LastModified: r.Header.Get("If-Modified-Since")}
+		seen <- v
+		w.Header().Set("ETag", want.ETag)
+		w.Header().Set("Last-Modified", want.LastModified)
+		if v == want {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 		w.Write(data)
 	}))
 	defer srv.Close()
-
-	// First fetch: no validators to send, full body returned.
-	feed, validators, err := FetchFeedConditional(srv.Client(), srv.URL, FeedValidators{})
-	if err != nil {
-		t.Fatalf("first fetch: %v", err)
+	client := fixtureCheckedClient(t.Context(), srv)
+	feed, effective, validators, err := fetchCatalogueSnapshot(client, checkedFeedFixtureURL)
+	catMust(t, err)
+	if feed == nil || effective != checkedFeedFixtureURL || validators != want || <-seen != (FeedValidators{}) {
+		t.Fatal("initial snapshot or validators wrong")
 	}
-	if feed == nil {
-		t.Fatal("first fetch returned no feed")
-	}
-	if gotINM != "" || gotIMS != "" {
-		t.Errorf("first fetch sent validators: If-None-Match=%q If-Modified-Since=%q", gotINM, gotIMS)
-	}
-	if validators.ETag != etag {
-		t.Errorf("ETag = %q, want %q", validators.ETag, etag)
-	}
-	if validators.LastModified != lastMod {
-		t.Errorf("Last-Modified = %q, want %q", validators.LastModified, lastMod)
-	}
-
-	// Second fetch: validators echoed back, server answers 304.
-	feed, next, err := FetchFeedConditional(srv.Client(), srv.URL, validators)
-	if !errors.Is(err, ErrFeedNotModified) {
-		t.Fatalf("second fetch err = %v, want ErrFeedNotModified", err)
-	}
-	if feed != nil {
-		t.Error("304 returned a parsed feed, want nil")
-	}
-	if gotINM != etag {
-		t.Errorf("If-None-Match = %q, want %q", gotINM, etag)
-	}
-	if gotIMS != lastMod {
-		t.Errorf("If-Modified-Since = %q, want %q", gotIMS, lastMod)
-	}
-	if next.ETag != etag {
-		t.Errorf("validators not carried through 304: ETag = %q, want %q", next.ETag, etag)
+	feed, effective, next, err := fetchScopedCatalogueSnapshot(client, checkedFeedFixtureURL, validators)
+	catMust(t, err)
+	if feed != nil || effective != checkedFeedFixtureURL || next != want || <-seen != want {
+		t.Fatal("conditional scope or validators wrong")
 	}
 }
 
-// A 304 response need not repeat the validators, so the ones that produced the
-// hit must be carried forward or the next poll would fetch unconditionally.
+// A bare 304 must preserve the durable validators of the accepted snapshot.
 func TestFetchFeedConditionalKeepsValidatorsOnBare304(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotModified)
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	want := FeedValidators{ETag: `"kept"`, LastModified: "Tue, 21 Oct 2025 07:28:00 GMT"}
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if requests.Add(1) > 1 {
+			if req.Header.Get("If-None-Match") != want.ETag || req.Header.Get("If-Modified-Since") != want.LastModified {
+				t.Error("durable validators absent")
+			}
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", want.ETag)
+		w.Header().Set("Last-Modified", want.LastModified)
+		w.Write([]byte(`<rss><channel><title>Recording archive</title></channel></rss>`))
 	}))
 	defer srv.Close()
-
-	prev := FeedValidators{ETag: `"kept"`, LastModified: "Tue, 21 Oct 2025 07:28:00 GMT"}
-	_, next, err := FetchFeedConditional(srv.Client(), srv.URL, prev)
-	if !errors.Is(err, ErrFeedNotModified) {
-		t.Fatalf("err = %v, want ErrFeedNotModified", err)
+	client := fixtureCheckedClient(ctx, srv)
+	id, err := createCatalogueSubscription(ctx, r, client, checkedFeedFixtureURL)
+	catMust(t, err)
+	for range 2 {
+		catMust(t, refreshCatalogue(ctx, r, client, id, nil))
 	}
-	if next.ETag != prev.ETag {
-		t.Errorf("ETag = %q, want %q", next.ETag, prev.ETag)
+	if requests.Load() != 3 {
+		t.Fatal("expected three wire requests")
 	}
-	if next.LastModified != prev.LastModified {
-		t.Errorf("Last-Modified = %q, want %q", next.LastModified, prev.LastModified)
-	}
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		p, e := loadFeedControl(ctx, q, id)
+		if e == nil && (p.etag != want.ETag || p.lastModified != want.LastModified) {
+			t.Fatal("durable validators lost on 304")
+		}
+		return e
+	}))
 }
 
-// A server that stops sending validators must not leave the old ones stored:
-// echoing a validator the server no longer recognises would be meaningless at
-// best and could suppress a real update at worst. Only the 304 branch carries
-// validators forward; a 200 always takes them fresh from the response.
+// A quiet 200 preserves the durable validator without writing the catalogue;
+// a newly accepted generation takes its validators from the new response.
 func TestFetchFeedConditionalClearsValidatorsWhenServerStopsSendingThem(t *testing.T) {
-	data, err := os.ReadFile("testdata/feed_simple.xml")
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-
-	sendETag := true
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if sendETag {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		title := "Recording archive"
+		switch requests.Add(1) {
+		case 1:
 			w.Header().Set("ETag", `"v1"`)
+		case 2, 3:
+			if req.Header.Get("If-None-Match") != `"v1"` {
+				t.Error("accepted validator missing")
+			}
+		case 4:
+			if req.Header.Get("If-None-Match") != "" {
+				t.Error("stale validator resent after new generation")
+			}
 		}
-		w.Write(data)
+		if requests.Load() >= 3 {
+			title = "Updated recording archive"
+		}
+		fmt.Fprintf(w, `<rss><channel><title>%s</title></channel></rss>`, title)
 	}))
 	defer srv.Close()
-
-	_, first, err := FetchFeedConditional(srv.Client(), srv.URL, FeedValidators{})
-	if err != nil {
-		t.Fatalf("first fetch: %v", err)
+	client := fixtureCheckedClient(ctx, srv)
+	id, err := createCatalogueSubscription(ctx, r, client, checkedFeedFixtureURL)
+	catMust(t, err)
+	for range 3 {
+		catMust(t, refreshCatalogue(ctx, r, client, id, nil))
 	}
-	if first.ETag != `"v1"` {
-		t.Fatalf("ETag = %q, want %q", first.ETag, `"v1"`)
+	if requests.Load() != 4 {
+		t.Fatal("expected four wire requests")
 	}
-
-	sendETag = false
-	_, second, err := FetchFeedConditional(srv.Client(), srv.URL, first)
-	if err != nil {
-		t.Fatalf("second fetch: %v", err)
-	}
-	if second.ETag != "" {
-		t.Errorf("stale ETag retained on 200: %q, want cleared", second.ETag)
-	}
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		p, e := loadFeedControl(ctx, q, id)
+		if e == nil && (p.etag != "" || p.lastModified != "") {
+			t.Fatal("obsolete validator retained in new generation")
+		}
+		return e
+	}))
 }
 
-// Validators are persisted and resent every poll, so an implausibly long one
-// from a hostile or broken server is dropped rather than stored.
+// Exercise the checked production request and response path rather than
+// validating the bounded-header helper in isolation.
 func TestFetchFeedConditionalDropsOversizedValidators(t *testing.T) {
-	data, err := os.ReadFile("testdata/feed_simple.xml")
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-
-	atLimit := strings.Repeat("a", maxValidatorLen)
-	overLimit := strings.Repeat("a", maxValidatorLen+1)
-
-	var sendETagRef, sendLMRef *string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("ETag", *sendETagRef)
-		w.Header().Set("Last-Modified", *sendLMRef)
-		w.Write(data)
-	}))
-	defer srv.Close()
-
-	// Drive the real fetch path: calling boundedValidator directly here would
-	// still pass if the production code stopped calling it.
-	var sendETag, sendLM string
-	sendETagRef, sendLMRef = &sendETag, &sendLM
-	fetch := func(t *testing.T, etag, lastMod string) FeedValidators {
-		t.Helper()
-		sendETag, sendLM = etag, lastMod
-		_, validators, err := FetchFeedConditional(srv.Client(), srv.URL, FeedValidators{})
-		if err != nil {
-			t.Fatalf("fetch: %v", err)
-		}
-		return validators
-	}
-
-	// Exactly at the limit is kept; one byte over is dropped. Pins the boundary
-	// so a > / >= slip is caught.
-	if got := fetch(t, atLimit, atLimit); got.ETag != atLimit {
-		t.Errorf("ETag at the limit (%d bytes) was dropped", maxValidatorLen)
-	} else if got.LastModified != atLimit {
-		t.Errorf("Last-Modified at the limit (%d bytes) was dropped", maxValidatorLen)
-	}
-
-	got := fetch(t, overLimit, overLimit)
-	if got.ETag != "" {
-		t.Errorf("oversized ETag stored (%d bytes), want dropped", len(got.ETag))
-	}
-	if got.LastModified != "" {
-		t.Errorf("oversized Last-Modified stored (%d bytes), want dropped", len(got.LastModified))
+	for _, n := range []int{maxValidatorLen, maxValidatorLen + 1} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			value := strings.Repeat("a", n)
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("ETag", value)
+				w.Header().Set("Last-Modified", value)
+				w.Write([]byte(`<rss><channel><title>Series</title></channel></rss>`))
+			}))
+			defer srv.Close()
+			_, _, got, err := fetchCatalogueSnapshot(fixtureCheckedClient(t.Context(), srv), checkedFeedFixtureURL)
+			catMust(t, err)
+			want := FeedValidators{}
+			if n == maxValidatorLen {
+				want = FeedValidators{ETag: value, LastModified: value}
+			}
+			if got != want {
+				t.Fatal("validator bound not enforced")
+			}
+		})
 	}
 }
 
-// A future-dated Last-Modified must not be stored: an origin that honours
-// If-Modified-Since would answer 304 for everything until that date arrives,
-// so a feed stamped years ahead by a skewed clock would stop delivering
-// episodes with no way back.
 func TestFetchFeedConditionalDropsFutureLastModified(t *testing.T) {
-	data, err := os.ReadFile("testdata/feed_simple.xml")
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-
-	var serveDate string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Last-Modified", serveDate)
-		w.Write(data)
-	}))
-	defer srv.Close()
-
 	past := time.Now().AddDate(0, 0, -1).UTC().Format(http.TimeFormat)
 	future := time.Now().AddDate(4, 0, 0).UTC().Format(http.TimeFormat)
-
-	serveDate = past
-	if _, validators, err := FetchFeedConditional(srv.Client(), srv.URL, FeedValidators{}); err != nil {
-		t.Fatalf("fetch with a past date: %v", err)
-	} else if validators.LastModified != past {
-		t.Errorf("past Last-Modified = %q, want it kept", validators.LastModified)
-	}
-
-	serveDate = future
-	if _, validators, err := FetchFeedConditional(srv.Client(), srv.URL, FeedValidators{}); err != nil {
-		t.Fatalf("fetch with a future date: %v", err)
-	} else if validators.LastModified != "" {
-		t.Errorf("future Last-Modified = %q, want dropped", validators.LastModified)
+	for _, tc := range []struct{ sent, want string }{{past, past}, {future, ""}} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			w.Header().Set("Last-Modified", tc.sent)
+			w.Write([]byte(`<rss><channel><title>Series</title></channel></rss>`))
+		}))
+		_, _, got, err := fetchCatalogueSnapshot(fixtureCheckedClient(t.Context(), srv), checkedFeedFixtureURL)
+		srv.Close()
+		catMust(t, err)
+		if got.LastModified != tc.want {
+			t.Fatal("date validator admission")
+		}
 	}
 }
 
-// An unparseable Last-Modified is kept: the origin may recognise the exact
-// bytes it sent even when Go cannot parse them.
+// Preserve the existing bounded opaque validator policy for nonstandard dates.
 func TestFetchFeedConditionalKeepsUnparseableLastModified(t *testing.T) {
-	data, err := os.ReadFile("testdata/feed_simple.xml")
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-
 	const odd = "not-a-http-date"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Last-Modified", odd)
-		w.Write(data)
+		w.Write([]byte(`<rss><channel><title>Series</title></channel></rss>`))
 	}))
 	defer srv.Close()
-
-	_, validators, err := FetchFeedConditional(srv.Client(), srv.URL, FeedValidators{})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if validators.LastModified != odd {
-		t.Errorf("Last-Modified = %q, want %q kept", validators.LastModified, odd)
+	_, _, got, err := fetchCatalogueSnapshot(fixtureCheckedClient(t.Context(), srv), checkedFeedFixtureURL)
+	catMust(t, err)
+	if got.LastModified != odd {
+		t.Fatal("bounded opaque validator changed")
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
-	"fmt"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -42,8 +41,8 @@ type HTTPClient interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
-// ErrFeedNotModified reports that the server answered 304 Not Modified, so the
-// feed is byte-identical to the one behind the validators we sent.
+// ErrFeedNotModified reports a not-modified response that cannot be accepted
+// against the current catalogue generation.
 var ErrFeedNotModified = errors.New("feed not modified")
 
 // FeedValidators are the HTTP cache validators a server gave us for a feed.
@@ -720,78 +719,6 @@ func parseFeedScoped(data []byte, header http.Header, effective string) (*RSSFee
 	feed.privateRefs = refs
 	feed.encoding = evidence
 	return &feed, nil
-}
-
-// FetchFeed downloads and parses an RSS feed from the given URL.
-func FetchFeed(client HTTPClient, url string) (*RSSFeed, error) {
-	feed, _, err := FetchFeedConditional(client, url, FeedValidators{})
-	return feed, err
-}
-
-// FetchFeedConditional downloads and parses a feed, sending any validators the
-// server previously gave us. A server that recognises them answers 304 with an
-// empty body, which skips the download and the XML parse entirely; that is
-// returned as ErrFeedNotModified.
-//
-// The returned validators are the ones to send next time. A 304 response need
-// not repeat them, so the ones passed in are echoed back when it does not.
-func FetchFeedConditional(client HTTPClient, url string, prev FeedValidators) (*RSSFeed, FeedValidators, error) {
-	req, err := http.NewRequest(http.MethodGet, url, nil)
-	if err != nil {
-		return nil, FeedValidators{}, errOutboundPolicy
-	}
-	// Keep the original coding declarations visible to the shared reader.
-	req.Header.Set("Accept-Encoding", "gzip, identity")
-	if prev.ETag != "" {
-		req.Header.Set("If-None-Match", prev.ETag)
-	}
-	if prev.LastModified != "" {
-		req.Header.Set("If-Modified-Since", prev.LastModified)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, FeedValidators{}, safeFetchFailure(err)
-	}
-	defer resp.Body.Close()
-
-	next := FeedValidators{
-		ETag:         boundedValidator(resp.Header.Get("ETag")),
-		LastModified: usableLastModified(resp.Header.Get("Last-Modified"), url),
-	}
-
-	if resp.StatusCode == http.StatusNotModified {
-		if _, checked := client.(*checkedClient); checked || (prev.ETag == "" && prev.LastModified == "") {
-			return nil, FeedValidators{}, errors.New("unexpected not-modified response")
-		}
-		// 304 bodies are empty and the response may omit the validators, so
-		// keep the ones that produced the hit.
-		if next.ETag == "" {
-			next.ETag = prev.ETag
-		}
-		if next.LastModified == "" {
-			next.LastModified = prev.LastModified
-		}
-		return nil, next, ErrFeedNotModified
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, FeedValidators{}, fmt.Errorf("fetch feed: status %d", resp.StatusCode)
-	}
-
-	data, err := readFeedBody(resp)
-	if err != nil {
-		return nil, FeedValidators{}, err
-	}
-	effective := url
-	if resp.Request != nil && resp.Request.URL != nil {
-		effective = resp.Request.URL.String()
-	}
-	feed, err := parseFeedScoped(data, resp.Header, effective)
-	if err != nil {
-		return nil, FeedValidators{}, fmt.Errorf("parse feed: %w", err)
-	}
-	return feed, next, nil
 }
 
 // Author returns the best available author string from the feed.

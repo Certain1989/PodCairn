@@ -109,6 +109,28 @@ func TestCatalogueConditionalScopeTransport(t *testing.T) {
 		catalogueCount(t, r.catalogue, "episodes", 1)
 		catalogueCount(t, r.catalogue, "accepted_items", 1)
 	})
+	t.Run("redirected-304", func(t *testing.T) {
+		var redirected atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/feed" {
+				if req.Header.Get("If-None-Match") != `"accepted"` {
+					t.Error("initial scoped validator absent")
+				}
+				http.Redirect(w, req, "/other-feed", http.StatusFound)
+				return
+			}
+			redirected.Add(1)
+			if req.Header.Get("If-None-Match") != "" || req.Header.Get("If-Modified-Since") != "" {
+				t.Error("redirect leaked scoped validators")
+			}
+			w.WriteHeader(http.StatusNotModified)
+		}))
+		defer srv.Close()
+		f, _, _, e := fetchScopedCatalogueSnapshot(fixtureCheckedClient(t.Context(), srv), checkedFeedFixtureURL, FeedValidators{ETag: `"accepted"`})
+		if e == nil || f != nil || redirected.Load() != 1 {
+			t.Fatal("redirected unsolicited 304 accepted or not exercised")
+		}
+	})
 	sent := FeedValidators{ETag: "synthetic"}
 	loc := "https://example.invalid/feed"
 	client := fixtureHTTP(func(req *http.Request) (*http.Response, error) {

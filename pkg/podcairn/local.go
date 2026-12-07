@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"math"
 	"os"
 	"os/signal"
 	"strings"
@@ -13,18 +12,6 @@ import (
 )
 
 var errSettings = errors.New("invalid archive settings")
-
-func rotateSource(m *PodcastMeta, locator string) bool {
-	if m.SourceGeneration == math.MaxUint64 || locator == m.FeedURL || !validNewLocator(locator) {
-		return false
-	}
-	m.SourceGeneration++
-	m.FeedURL = locator
-	m.ImageURL = ""
-	m.ETag = ""
-	m.LastModified = ""
-	return true
-}
 
 // Local operations require the stopped service's exact provisioned root and
 // exclusive writer lock. The operating system's access to that root and stdin

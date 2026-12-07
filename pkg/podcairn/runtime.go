@@ -88,7 +88,7 @@ func fetchScopedCatalogueSnapshotObserved(client HTTPClient, locator string, sen
 		return nil, "", FeedValidators{}, e
 	}
 	feed.redirectRefs = redirects
-	return feed, effective, FeedValidators{ETag: boundedValidator(resp.Header.Get("ETag")), LastModified: usableLastModified(resp.Header.Get("Last-Modified"), effective)}, nil
+	return feed, effective, validators, nil
 }
 
 func catalogueMeta(ctx context.Context, q catalogueQuery, id string) (PodcastMeta, error) {

@@ -110,12 +110,12 @@ func TestGzipValidPrefixOverCap(t *testing.T) {
 	io.WriteString(z, "<rss><channel/></rss>")
 	io.CopyN(z, strings.NewReader(strings.Repeat(" ", maxFeedSize+1)), maxFeedSize+1)
 	z.Close()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Write(b.Bytes())
 	}))
 	defer srv.Close()
-	if _, err := FetchFeed(srv.Client(), srv.URL); !errors.Is(err, errBodyLimit) {
+	if _, _, _, err := fetchCatalogueSnapshot(fixtureCheckedClient(t.Context(), srv), checkedFeedFixtureURL); !errors.Is(err, errBodyLimit) {
 		t.Fatalf("oversized decoded feed: %v", err)
 	}
 }
@@ -293,7 +293,7 @@ func TestCheckedTransportTLSAndRedirect(t *testing.T) {
 		t.Fatal("logical origin not preserved")
 	}
 	for _, u := range []string{"https://example.com/down", "https://example.com/private", "https://example.com/loop", "https://mismatch.invalid/final"} {
-		if _, err := FetchFeed(client, u); err == nil {
+		if _, _, _, err := fetchCatalogueSnapshot(client, u); err == nil {
 			t.Fatal("unsafe redirect or TLS mismatch accepted")
 		}
 	}
