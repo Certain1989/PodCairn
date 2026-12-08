@@ -134,6 +134,16 @@ func TestPublisherReconciliationHeadless(t *testing.T) {
 	}
 	req.Action = "reconcile-confirm"
 	req.Token = "invalid-confirmation"
+	beforeRequests := requests
+	if e = runCatalogueLocal(ctx, r, client, req, nil, io.Discard); !errors.Is(e, errStaleReconciliation) || requests != beforeRequests {
+		t.Fatal("invalid confirmation shape was not refused before fetching", e)
+	}
+	// Keep the independent stale-proof control: a well-formed but wrong
+	// token must still be checked against the actual fresh proposal.
+	req.Token = strings.Repeat("a", 64)
+	if req.Token == preview.Token {
+		req.Token = strings.Repeat("b", 64)
+	}
 	before, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	catMust(t, e)
 	if e = runCatalogueLocal(ctx, r, client, req, nil, io.Discard); !errors.Is(e, errStaleReconciliation) {

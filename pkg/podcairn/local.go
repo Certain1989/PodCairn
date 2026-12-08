@@ -2,6 +2,7 @@ package podcairn
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"os"
@@ -77,6 +78,14 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	if cfg.ManagementMode != "headless" {
 		return errManagementConfig
 	}
+	// Validate pure request shape before either recovery store is opened.
+	// Network management and verification retain their stricter journal
+	// refusal policy; their command checks run after that admission gate.
+	if !importOPML && req.Action != "verify" && !strings.HasPrefix(req.Action, "network-") {
+		if err := validateLocalCatalogueRequest(req); err != nil {
+			return err
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Offline writer-exclusive work can traverse the complete archive.
@@ -102,6 +111,11 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 		// Network management already requires both journals to be absent.
 		if strings.HasPrefix(req.Action, "network-") {
 			return nil
+		}
+		if req.Action == "verify" {
+			if err := validateLocalCatalogueRequest(req); err != nil {
+				return err
+			}
 		}
 		return admitLocalCatalogueCommand(ctx, r.catalogue, req)
 	})
@@ -129,30 +143,180 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	return runCatalogueLocal(ctx, root, newCatalogueCheckedClientWithBudgets(ctx, root.catalogue, budgets), req, locators, out)
 }
 
-// Check the command and its archive selection before recovery. The operation
-// still checks its own current state, eligibility and confirmation evidence
-// when executed; this is admission, not a dry run of archive mutations.
-func admitLocalCatalogueCommand(ctx context.Context, c *catalogue, req localRequest) error {
+// Validate the state-independent request shape, using the same predicates as
+// the operation implementations. Do not fetch, plan or mutate archive state
+// here. State-dependent eligibility and confirmation evidence still belong
+// to the actual operation.
+func validateLocalCatalogueRequest(req localRequest) error {
 	switch req.Action {
-	case "list":
-		return nil
-	case "export":
+	case "list", "refresh", "pause", "resume", "unsubscribe", "resubscribe":
+	case "export", "reconcile-companions":
 		if !req.Confirm {
 			return errSettings
 		}
-		return nil
 	case "add":
 		if !validNewLocator(req.Locator) {
 			return errOutboundPolicy
 		}
-		return nil
-	case "show", "refresh", "pause", "resume", "unsubscribe", "resubscribe", "date", "filter-add", "filter-remove", "new",
-		"reconcile-companions", "reconcile-preview", "reconcile-confirm", "rotate", "requalify-plan", "requalify", "companion-list",
-		"companion-clone-plan", "companion-clone-confirm", "companion-repair-plan", "companion-repair-preview", "companion-repair-confirm", "companion-repair-cancel",
-		"repair-plan", "repair-preview", "repair-confirm", "repair-cancel", "verify":
-		_, err := resolveCatalogue(ctx, c, req.Archive)
-		return err
+	case "new":
+		if !req.Confirm || !validNewLocator(req.Locator) {
+			return errSettings
+		}
+	case "date":
+		if req.Date != "" {
+			if _, err := time.Parse("2006-01-02", req.Date); err != nil {
+				return errSettings
+			}
+		}
+	case "filter-add":
+		if req.Pattern == "" || !validFilters([]string{req.Pattern}) {
+			return errSettings
+		}
+	case "filter-remove":
+		if !validRootBinding(req.Rule) {
+			return errSettings
+		}
+	case "show":
+		if req.After != "" && !validRootBinding(req.After) {
+			return errSettings
+		}
+	case "verify":
+		if req.Episode != "" && !validRootBinding(req.Episode) {
+			return errSettings
+		}
+	case "reconcile-preview", "reconcile-confirm", "rotate":
+		if req.Locator != "" && !validNewLocator(req.Locator) {
+			return errSettings
+		}
+		if req.Action == "reconcile-preview" {
+			if req.After != "" && !validCompanionID(req.After) {
+				return errSettings
+			}
+			break
+		}
+		if !req.Confirm || req.Token == "" {
+			return errSettings
+		}
+		switch req.ReconciliationMode {
+		case "", "apply", "distinct-all":
+		case "distinct":
+			if !validCompanionID(req.Episode) {
+				return errSettings
+			}
+		default:
+			return errSettings
+		}
+		if !validCompanionID(req.Token) {
+			return errStaleReconciliation
+		}
+	case "requalify-plan", "requalify":
+		if req.Action == "requalify" && !req.Confirm {
+			return errSettings
+		}
+		if !validRootBinding(req.Episode) {
+			return sql.ErrNoRows
+		}
+	case "companion-list":
+		if req.After != "" && !validCompanionID(req.After) {
+			return errSettings
+		}
+	case "companion-clone-plan", "companion-clone-confirm":
+		switch req.RepairMode {
+		case "acquisition":
+			if req.Transaction != "" || req.Action == "companion-clone-confirm" {
+				id, ok := strings.CutPrefix(req.Transaction, "companion-")
+				if !ok || !validRootBinding(id) {
+					return errRepairHeld
+				}
+			}
+		case "repair":
+			if !validRootBinding(req.Transaction) {
+				return errSettings
+			}
+			if !validCompanionID(req.Companion) {
+				return errRepairHeld
+			}
+		default:
+			return errSettings
+		}
+		if req.Action == "companion-clone-confirm" && (!req.Confirm || !validCompanionID(req.Token)) {
+			return errRepairHeld
+		}
+	case "companion-repair-plan", "companion-repair-preview", "companion-repair-confirm", "companion-repair-cancel":
+		if !validCompanionID(req.Companion) || req.RepairSource != "" && req.RepairSource != "backup" ||
+			req.RepairMode != "" && req.RepairMode != "missing-exact" && req.RepairMode != "damaged-exact" {
+			return errSettings
+		}
+		if (req.Action == "companion-repair-confirm" || req.Action == "companion-repair-cancel") && !validRootBinding(req.Transaction) {
+			return errSettings
+		}
+		// The remaining shape checks depend on whether the selected
+		// representation is a file or a catalogue body (see admission).
+	case "repair-plan", "repair-preview", "repair-confirm", "repair-cancel":
+		if !validRootBinding(req.Episode) || req.RepairSource != "" && req.RepairSource != "backup" && req.RepairSource != "upstream" ||
+			req.RepairMode != "" && !validRepairMode(req.RepairMode) {
+			return errSettings
+		}
+		if (req.Action == "repair-plan" || req.Action == "repair-preview") && req.RepairSource != "upstream" && repairReplacement(req.RepairMode) {
+			return errSettings
+		}
+		if req.Action == "repair-confirm" && (!req.Confirm || !validRootBinding(req.Transaction) || !validRootBinding(req.Token)) {
+			return errSettings
+		}
+		if req.Action == "repair-cancel" && !validRootBinding(req.Transaction) {
+			return sql.ErrNoRows
+		}
 	default:
 		return errSettings
 	}
+	return nil
+}
+
+// Check the selected archive and the bounded facts needed for command
+// admission before the authoritative settings recovery. The operation must
+// still recheck current eligibility, identity and confirmation when executed.
+func admitLocalCatalogueCommand(ctx context.Context, c *catalogue, req localRequest) error {
+	switch req.Action {
+	case "list", "export", "add":
+		return nil
+	}
+	id, err := resolveCatalogue(ctx, c, req.Archive)
+	if err != nil {
+		return err
+	}
+	switch req.Action {
+	case "companion-repair-plan", "companion-repair-preview", "companion-repair-confirm", "companion-repair-cancel":
+		_, err := companionClaim(ctx, c, id, req.Companion)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return validateLocalCompanionRepairShape(req, err == nil)
+	case "new":
+		var current string
+		if err := c.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT source_url FROM podcasts WHERE podcast_id=?`, id).Scan(&current)
+		}); err != nil {
+			return err
+		}
+		if req.Locator == current {
+			return errSettings
+		}
+	}
+	return nil
+}
+
+// File and inline companion repair have different default modes and existing
+// refusal identities. Share their representation-dependent shape checks
+// between staged admission and actual local repair.
+func validateLocalCompanionRepairShape(req localRequest, file bool) error {
+	if !file && req.RepairMode != "" && req.RepairMode != "damaged-exact" {
+		return errSettings
+	}
+	if req.Action == "companion-repair-confirm" && (!req.Confirm || !validRootBinding(req.Token)) {
+		if file {
+			return errRepairHeld
+		}
+		return errSettings
+	}
+	return nil
 }
