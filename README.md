@@ -81,7 +81,7 @@ Copy the [headless Compose example](docs/guides/installation.md#docker-compose),
 
 ### Enable browser management and private RSS
 
-Follow the [HTTPS management Compose example](docs/guides/installation.md#docker-compose) for a trusted reverse proxy, or the [authentication guide](docs/guides/authentication.md) for native TLS and OIDC. Do not publish an unauthenticated backend port. Headless mode opens no listener.
+Follow the [HTTPS management Compose example](docs/guides/installation.md#https-management-with-docker-compose) for a trusted reverse proxy, or the [authentication guide](docs/guides/authentication.md) for native TLS and OIDC. Do not publish an unauthenticated backend port. Headless mode opens no listener.
 
 Open your authenticated HTTPS origin, add feeds, and enable [private RSS](docs/guides/private-rss.md) for selected archives if desired. Check your actual client's feed and resource authentication before relying on delivery.
 

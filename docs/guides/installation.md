@@ -4,7 +4,7 @@
 
 **Development baseline (schema 29).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
-[Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example)
+[Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example)
 
 ## Running the archive writer
 
@@ -112,12 +112,15 @@ UID as the service:
 ```bash
 # In a trusted terminal; no echo, history entry or plaintext file.
 read -rs password
-printf '%s\n' "$password" | podcairn set-password /config/auth.hash
+printf '%s\n' "$password" | podcairn set-password /run/podcairn-secrets/auth.hash
 unset password
 ```
 
-Use a protected, pre-existing directory; the new hash is exclusive and mode
-0600. A file-mode reset creates a new hash file and selects it on restart
+Use a protected, pre-existing directory outside both archive roots, owned by
+the service UID. In a container, bind-mount this separate directory writable
+only while creating the verifier, then read-only for normal operation. The
+new hash is exclusive and mode 0600. Set `AUTH_HASH_FILE` to the absolute
+path of that file inside the service. Back up the verifier separately. A file-mode reset creates a new hash file and selects it on restart
 with `AUTH_HASH_FILE`. Supply exactly one credential source on every relevant
 invocation; conflicting sources are rejected. No password or derived verifier is
 persisted in local preferences.
@@ -382,13 +385,16 @@ mount-management capabilities. No private configuration mount or supplementary
 writer authority is needed. The private permission profile is for RSS-only or
 owner-only access and does not permit designated group traversal.
 
+#### HTTPS management with Docker Compose
+
 For browser management, supply a complete valid management configuration at
 initialization (proxy authentication requires a trusted proxy IP or hostname,
 HTTPS origin and administrator identity). With `AUTH_PASSWORD`, Basic Auth
 works directly on first start. For hash-file mode, initialize headless then
-create the hash with the writer stopped and set `AUTH_HASH_FILE` on every start,
-or provision the hash through a separate external reference. Do not prepopulate the empty config
-root for initialization. Do not expose an unauthenticated HTTP port. Explicit
+create the hash in a separate protected directory with the writer stopped and
+set `AUTH_HASH_FILE` on every start. Alternatively, provision the external
+verifier before initialization. Never prepopulate an empty archive root with
+a credential file. Do not expose an unauthenticated HTTP port. Explicit
 Compose preference overrides take precedence on later starts; omitted preferences
 use saved values or defaults. Omitted bootstrap variables do not inherit anything.
 Empty required values are errors. Remove unused proxy/TLS references when changing
