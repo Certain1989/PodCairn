@@ -1,72 +1,65 @@
-# PodCairn in pictures
+# Screenshots
 
 [Project overview](../../README.md) · [Operator guide](../operator-guide.md)
 
-These are unmodified, 1440 × 900 browser captures of the development application at
-[2a7d3a6](https://github.com/Certain1989/PodCairn/tree/2a7d3a61d32efa4cc25c94522a32d719b73051b8).
-These depict an earlier development interface; the current source includes
-additional settings and revised navigation. Refer to the current operator and
-installation guides for controls and behavior. All data and
-artwork are synthetic fixtures. Screens deliberately show incomplete and
-unhealthy states as well as ordinary controls; they are not production
-archive evidence or the published v1.0.0 interface.
+These are unmodified browser captures of synthetic fixtures from the schema-29 development application. Desktop views are 1440 × 900; the private RSS view is a narrow mobile viewport. They illustrate recorded status and controls, not production archive evidence or the published v1.0.0 interface. Open images for full-size views.
 
-## Catalogue and archive history
+## Catalogue and subscription
 
-**Subscriptions.** See recorded acquisition, verification and associated-material status at a glance.
+### Catalogue
 
-![Dark subscription catalogue](../screenshots/catalogue.png)
+[![Dark subscription catalogue](../screenshots/catalogue.png)](../screenshots/catalogue.png)
 
-| Explorer | Episode inspection |
-| --- | --- |
-| [![Search and filter known episodes](../screenshots/explorer.png)](../screenshots/explorer.png) | [![Inspect associated material and recorded evidence](../screenshots/episode-inspection.png)](../screenshots/episode-inspection.png) |
+### Subscription details
 
-**Large histories.** Move between bounded pages without an artificial lifetime episode limit.
+[![Dark subscription detail showing archive status and acquisition controls](../screenshots/subscription-detail.png)](../screenshots/subscription-detail.png)
 
-![Light episode table showing 100 of 205 synthetic episode entries](../screenshots/episode-pagination.png)
+### Episode pagination
 
-## Acquisition and publisher changes
+[![Dark episode table showing 100 of 205 synthetic episode entries](../screenshots/episode-pagination.png)](../screenshots/episode-pagination.png)
 
-| Preview filters | Reconcile publisher identities |
-| --- | --- |
-| [![Light filter preview showing recorded effects](../screenshots/filter-preview.png)](../screenshots/filter-preview.png) | [![Light reconciliation preview showing proposed mappings](../screenshots/reconciliation.png)](../screenshots/reconciliation.png) |
+### Publisher reconciliation
 
-Preview date and regex exclusions before applying them. Review a proposed
-publisher identity mapping before explicitly confirming; original local
-identity, paths and retained bytes remain independent of current publisher
-agreement. See [feed ingestion](ingestion.md#publisher-feed-changes-and-source-rotation).
+[![Dark reconciliation preview with mapping counts](../screenshots/reconciliation.png)](../screenshots/reconciliation.png)
 
-## Observe and monitor
+### Acquisition activity
 
-| Problems | Activity |
-| --- | --- |
-| [![Dark problem overview](../screenshots/current-problems.png)](../screenshots/current-problems.png) | [![Dark scheduler and management job observations](../screenshots/activity.png)](../screenshots/activity.png) |
+[![Light scheduler and management job observations](../screenshots/activity.png)](../screenshots/activity.png)
 
-| Notification settings | Test notification and incident observations |
-| --- | --- |
-| [![Dark administrator notifications with Gotify selected](../screenshots/notifications.png)](../screenshots/notifications.png) | [![Light saved-destination test and delivery status](../screenshots/notification-test.png)](../screenshots/notification-test.png) |
+### Archive storage
 
-Delivery is optional. Configure a webhook, Gotify or ntfy receiver, test the
-saved destination, and review recorded problems in PodCairn.
-See [administrator notifications](../operator-guide.md#administrator-notifications).
+[![Light archive storage totals and admission headroom](../screenshots/archive-storage.png)](../screenshots/archive-storage.png)
 
-## Storage and recovery
+### Catalogue backups
 
-| Storage | Catalogue backups |
-| --- | --- |
-| [![Light logical archive totals and filesystem capacity](../screenshots/archive-storage.png)](../screenshots/archive-storage.png) | [![Light catalogue snapshot schedule and manual confirmation](../screenshots/catalogue-backups.png)](../screenshots/catalogue-backups.png) |
+[![Light catalogue snapshot policy and schedule](../screenshots/catalogue-backups.png)](../screenshots/catalogue-backups.png)
 
-Recorded ownership and live filesystem capacity are separate observations.
-Catalogue snapshots do not include media; keep complete verified backups of
-both roots. See [backup and restore](backup-and-restore.md).
+### Resource settings
 
-## Access and network trust
+[![Light resource profile preview and restart status](../screenshots/resource-settings.png)](../screenshots/resource-settings.png)
 
-| Private RSS | Trusted private HTTPS |
-| --- | --- |
-| [![Dark archive RSS distribution status and Basic Auth feed address](../screenshots/private-rss.png)](../screenshots/private-rss.png) | [![Light restored network rules requiring review](../screenshots/network-settings.png)](../screenshots/network-settings.png) |
+### Notifications
 
-Private RSS is explicitly enabled, per archive. Trusted private HTTPS
-destinations require explicit authorization; restored network authority
-requires review. See [private RSS](private-rss.md) and
-[authentication and network policy](authentication.md).
+[![Dark notification destination settings with Gotify selected](../screenshots/notifications.png)](../screenshots/notifications.png)
+
+### Network trust
+
+[![Light restored network rules requiring review](../screenshots/network-settings.png)](../screenshots/network-settings.png)
+
+### Public directory
+
+[![Light public podcast directory search](../screenshots/directory.png)](../screenshots/directory.png)
+
+### Private RSS on mobile
+
+<a href="../screenshots/private-rss.png"><img width="390" src="../screenshots/private-rss.png" alt="Dark mobile private RSS distribution status"></a>
+
+## Earlier interface captures
+
+The following synthetic desktop views depict an earlier development revision. Their navigation and presentation may differ from the current interface. Consult the current operator guide for behavior.
+
+- [Archive explorer](../screenshots/explorer.png)
+- [Episode inspection](../screenshots/episode-inspection.png)
+- [Acquisition filter preview](../screenshots/filter-preview.png)
+- [Problem overview](../screenshots/current-problems.png)
+- [Notification test status](../screenshots/notification-test.png)

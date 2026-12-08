@@ -37,20 +37,20 @@ It is an **archive writer, not a player**. Use your preferred compatible podcast
 
 ## Screenshots
 
-Actual browser captures of synthetic fixtures from an earlier development revision; the interface has since evolved. Pending, incomplete and damaged states are intentionally represented. Open any image for the full-size view.
+Actual browser captures of synthetic fixtures on the schema-29 development baseline. Pending and incomplete states are intentionally represented. Open any image for the full-size view.
 
 <table>
   <tr>
-    <td width="50%"><strong>Explore your archive</strong><br><a href="docs/screenshots/explorer.png"><img src="docs/screenshots/explorer.png" alt="Light archive explorer with search, filters and recorded episode results"></a><br>Search known history and inspect retained material.</td>
-    <td width="50%"><strong>Reconcile publisher changes</strong><br><a href="docs/screenshots/reconciliation.png"><img src="docs/screenshots/reconciliation.png" alt="Light publisher identity reconciliation preview with mapping counts and explicit confirmation"></a><br>Review proposed mappings before changing acquisition.</td>
+    <td width="50%"><strong>Manage a subscription</strong><br><a href="docs/screenshots/subscription-detail.png"><img src="docs/screenshots/subscription-detail.png" alt="Dark subscription detail with archive status and acquisition controls"></a><br>Inspect recorded archive status and manage acquisition.</td>
+    <td width="50%"><strong>Reconcile publisher changes</strong><br><a href="docs/screenshots/reconciliation.png"><img src="docs/screenshots/reconciliation.png" alt="Dark publisher identity reconciliation preview with mapping counts and explicit confirmation"></a><br>Review proposed mappings before changing acquisition.</td>
   </tr>
   <tr>
-    <td width="50%"><strong>Private RSS</strong><br><a href="docs/screenshots/private-rss.png"><img src="docs/screenshots/private-rss.png" alt="Dark private RSS settings with independent archive access and Basic Auth feed address"></a><br>Choose which archives your podcast client can access.</td>
+    <td width="50%"><strong>Resource budgets</strong><br><a href="docs/screenshots/resource-settings.png"><img src="docs/screenshots/resource-settings.png" alt="Light resource settings with profile preview and restart status"></a><br>Review capacity settings before restarting.</td>
     <td width="50%"><strong>Administrator notifications</strong><br><a href="docs/screenshots/notifications.png"><img src="docs/screenshots/notifications.png" alt="Dark notification destination settings with Gotify selected and delivery disabled"></a><br>Configure a receiver for actionable problems.</td>
   </tr>
 </table>
 
-[**Full screenshot gallery**](docs/guides/screenshots.md) — episode details, pagination, acquisition filters, problems, activity, storage, backup scheduling, trusted networks and notification testing.
+[**Full screenshot gallery**](docs/guides/screenshots.md) — catalogue, subscription details, pagination, activity, storage, backups, private RSS, trusted networks, directory lookup and resource settings.
 
 ## Quick start
 
