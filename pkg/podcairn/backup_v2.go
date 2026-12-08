@@ -365,26 +365,33 @@ func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m ba
 }
 
 func backupArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
-	r, e := acquireConfiguredRoots(ctx, cfg, requireMount, false, false)
+	var d *os.File
+	var bootstrap bootstrapEvidence
+	r, e := acquireAdmittedRoots(ctx, cfg, requireMount, false, false, func(r *archiveRoots, _ Config, _ settingsRecord) error {
+		var err error
+		d, err = externalRoot(dir, r.config, r.media)
+		if err != nil {
+			return err
+		}
+		if !emptyDir(d) {
+			return errOccupied
+		}
+		bootstrap, err = collectBootstrapEvidence(r)
+		if err != nil {
+			return err
+		}
+		return r.catalogue.fullIntegrity(ctx)
+	})
+	if d != nil {
+		defer d.Close()
+	}
 	if e != nil {
 		return e
 	}
 	defer r.Close()
-	d, e := externalRoot(dir, r.config, r.media)
-	if e != nil {
-		return e
-	}
-	defer d.Close()
-	if !emptyDir(d) {
-		return errOccupied
-	}
-	m := backupManifest{Version: backupBundleVersion, Kind: "v4", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
+	m := backupManifest{Version: backupBundleVersion, Kind: "v4", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir, Bootstrap: bootstrap}
 	defer m.close()
 	cfg = r.configuration
-	m.Bootstrap, e = collectBootstrapEvidence(r)
-	if e != nil {
-		return e
-	}
 	if _, e = r.settings.read(ctx); e != nil {
 		return e
 	}
@@ -394,9 +401,6 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	r.settings = nil
 	if !settingsJournalSafe(r.config, true) {
 		return errLocalSettings
-	}
-	if e = r.catalogue.fullIntegrity(ctx); e != nil {
-		return e
 	}
 	// Measure exact export length before opening any destination file. Locks
 	// prevent a writer from changing the catalogue or either inventory.

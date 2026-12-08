@@ -18,6 +18,10 @@ Fresh means checked within the past seven days. Verification never repairs or
 registers a new baseline. Offline verification does not run inventory or
 interrupted publication recovery, and refuses to open a catalogue with a
 remaining SQLite journal. Use normal writer startup for reconciliation.
+Native crash recovery assumes the original database and its matching journal
+remain together. Manually mixing independently copied generations is unsupported
+and can silently alter catalogue or settings state; follow the
+[database and journal backup precautions](backup-and-restore.md#complete-backup).
 
 ### Schedule and run checks
 

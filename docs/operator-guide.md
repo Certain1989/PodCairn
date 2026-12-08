@@ -215,7 +215,9 @@ rule (including any such enabled rule in a restored policy) also requires
 new state reviewed before retrying. Network settings actions do not scan or
 modify media or contact publishers; a pending SQLite journal must be resolved
 by normal writer recovery first. These actions share the browser policy,
-validation, and confirmation requirements. Never edit SQLite manually.
+validation, and confirmation requirements. Never edit SQLite manually. Never mix
+SQLite database and journal files from different copies or generations; use
+the [supported backup and recovery procedure](guides/backup-and-restore.md#complete-backup).
 
 For a published version use an immutable verified image digest, not a moving tag.
 

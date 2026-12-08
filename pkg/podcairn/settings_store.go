@@ -213,6 +213,12 @@ func openSettingsStore(ctx context.Context, dir *os.File, id string, readOnly bo
 const settingsRecoveryScratch = "settings-recovery-check"
 
 func openSettingsStoreWithOverrides(ctx context.Context, dir *os.File, id string, readOnly bool, overrides preferenceValues) (*settingsStore, error) {
+	return openAdmittedSettingsStore(ctx, dir, id, readOnly, overrides, nil)
+}
+
+// Admission sees the verified recovered record before the authoritative store
+// is changed. The caller retains both archive locks throughout.
+func openAdmittedSettingsStore(ctx context.Context, dir *os.File, id string, readOnly bool, overrides preferenceValues, admit func(settingsRecord) error) (*settingsStore, error) {
 	if pathExistsAt(dir, settingsRecoveryScratch) {
 		return nil, errSettingsUncertain
 	}
@@ -220,9 +226,20 @@ func openSettingsStoreWithOverrides(ctx context.Context, dir *os.File, id string
 		return nil, errLocalSettings
 	}
 	if pathExistsAt(dir, settingsName+"-journal") {
-		return recoverSettingsStore(ctx, dir, id, overrides)
+		return recoverSettingsStore(ctx, dir, id, overrides, admit)
 	}
-	return openSettingsStoreFile(ctx, dir, id, readOnly, false)
+	s, err := openSettingsStoreFile(ctx, dir, id, readOnly, false)
+	if err != nil || admit == nil {
+		return s, err
+	}
+	record, err := s.read(ctx)
+	if err == nil {
+		err = admit(record)
+	}
+	if err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	return s, nil
 }
 
 func openSettingsStoreFile(ctx context.Context, dir *os.File, id string, readOnly, recovering bool) (*settingsStore, error) {
@@ -408,6 +425,38 @@ func (s *settingsStore) read(ctx context.Context) (settingsRecord, error) {
 	return record, nil
 }
 
+// Validate the exact candidate without mutating either SQLite store.
+func validateSettingsPatch(current settingsRecord, expected string, patch map[string]*string, overrides preferenceValues) (preferenceValues, localPreferences, error) {
+	if expected != current.revision {
+		return nil, localPreferences{}, errSettingsConflict
+	}
+	next := maps.Clone(current.saved)
+	known := defaultLocalPreferences().values()
+	for name, value := range patch {
+		if _, ok := known[name]; !ok {
+			return nil, localPreferences{}, errors.New("unknown preference field")
+		}
+		if _, locked := overrides[name]; locked {
+			return nil, localPreferences{}, fmt.Errorf("%s is locked by the environment", name)
+		}
+		if value == nil {
+			delete(next, name)
+		} else {
+			next[name] = *value
+		}
+	}
+	fallback, _, err := resolveLocalPreferences(next, overrides)
+	if err != nil {
+		return nil, localPreferences{}, err
+	}
+	// Canonicalize textual representations without materializing absent fields.
+	canonical := fallback.values()
+	for name := range next {
+		next[name] = canonical[name]
+	}
+	return next, fallback, nil
+}
+
 // A nil patch value resets one saved field. Environment-locked fields cannot
 // be modified, and validation of both complete vectors precedes every write.
 func (s *settingsStore) save(ctx context.Context, expected string, patch map[string]*string, overrides preferenceValues) (settingsRecord, error) {
@@ -425,32 +474,9 @@ func (s *settingsStore) save(ctx context.Context, expected string, patch map[str
 	if err != nil {
 		return settingsRecord{}, err
 	}
-	if expected != current.revision {
-		return settingsRecord{}, errSettingsConflict
-	}
-	next := maps.Clone(current.saved)
-	known := defaultLocalPreferences().values()
-	for name, value := range patch {
-		if _, ok := known[name]; !ok {
-			return settingsRecord{}, errors.New("unknown preference field")
-		}
-		if _, locked := overrides[name]; locked {
-			return settingsRecord{}, fmt.Errorf("%s is locked by the environment", name)
-		}
-		if value == nil {
-			delete(next, name)
-		} else {
-			next[name] = *value
-		}
-	}
-	fallback, _, err := resolveLocalPreferences(next, overrides)
+	next, fallback, err := validateSettingsPatch(current, expected, patch, overrides)
 	if err != nil {
 		return settingsRecord{}, err
-	}
-	// Canonicalize textual representations without materializing absent fields.
-	canonical := fallback.values()
-	for name := range next {
-		next[name] = canonical[name]
 	}
 	if maps.Equal(current.saved, next) {
 		return current, nil

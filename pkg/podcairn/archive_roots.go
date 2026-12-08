@@ -291,6 +291,13 @@ func lockBoundArchiveRoots(ctx context.Context, cfg Config, requireMount bool) (
 }
 
 func acquireConfiguredRoots(ctx context.Context, cfg Config, requireMount, readOnly, refuseJournal bool) (*archiveRoots, error) {
+	return acquireAdmittedRoots(ctx, cfg, requireMount, readOnly, refuseJournal, nil)
+}
+
+// Validate the bound catalogue, actual permissions and caller-specific
+// admission against the recovered settings preview before consuming the
+// original settings journal.
+func acquireAdmittedRoots(ctx context.Context, cfg Config, requireMount, readOnly, refuseJournal bool, admit func(*archiveRoots, Config, settingsRecord) error) (*archiveRoots, error) {
 	r, err := lockBoundArchiveRoots(ctx, cfg, requireMount)
 	if err != nil {
 		return nil, err
@@ -310,20 +317,27 @@ func acquireConfiguredRoots(ctx context.Context, cfg Config, requireMount, readO
 	if f.Close() != nil || !valid || !catalogueJournalSafe(r.config) {
 		return fail(errCatalogue)
 	}
-	if err = r.resolveSettings(ctx, cfg, readOnly || refuseJournal); err != nil {
-		return fail(err)
-	}
-	r.catalogue, err = openCatalogueMode(ctx, r.config, r.id, false, readOnly)
+	err = r.resolveAdmittedSettings(ctx, cfg, readOnly || refuseJournal, func(resolved Config, record settingsRecord) error {
+		var e error
+		r.catalogue, e = openCatalogueMode(ctx, r.config, r.id, false, readOnly)
+		if e != nil {
+			return e
+		}
+		if e = r.loadPermissions(ctx); e != nil {
+			return e
+		}
+		if e = r.permissions.checkRequested(cfg); e != nil {
+			return e
+		}
+		r.configuration = r.permissions.effectiveConfig(resolved)
+		if admit != nil {
+			return admit(r, r.configuration, record)
+		}
+		return nil
+	})
 	if err != nil {
 		return fail(err)
 	}
-	if err = r.loadPermissions(ctx); err != nil {
-		return fail(err)
-	}
-	if err = r.permissions.checkRequested(cfg); err != nil {
-		return fail(err)
-	}
-	r.configuration = r.permissions.effectiveConfig(r.configuration)
 	return r, nil
 }
 
