@@ -72,30 +72,44 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 			return errSettings
 		}
 	}
+	// Management mode is external bootstrap, not a saved preference. Refuse
+	// an incompatible command before opening either recovery store.
+	if cfg.ManagementMode != "headless" {
+		return errManagementConfig
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Offline writer-exclusive work can traverse the complete archive.
 	// The signal context controls cancellation; network/object budgets remain.
-	root, cfg, err := openConfiguredArchivePolicy(ctx, cfg, requireMount, req.Action == "reconcile-preview" || req.Action == "repair-plan" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" || req.Action == "network-list", req.Action == "verify" || strings.HasPrefix(req.Action, "network-"))
+	readOnly := req.Action == "reconcile-preview" || req.Action == "repair-plan" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" || req.Action == "network-list"
+	refuseJournal := req.Action == "verify" || strings.HasPrefix(req.Action, "network-")
+	// Use the checked settings preview for caller-specific admission. A
+	// refused local command must not consume the original settings journal.
+	root, err := acquireAdmittedRoots(ctx, cfg, requireMount, readOnly, refuseJournal, func(r *archiveRoots, resolved Config, _ settingsRecord) error {
+		if importOPML {
+			var err error
+			locators, err = parseOPMLWithBudgets(in, resolved.budgets)
+			if err != nil || len(locators) == 0 {
+				return errSettings
+			}
+			for _, u := range locators {
+				if !validNewLocator(u) {
+					return errSettings
+				}
+			}
+			return nil
+		}
+		// Network management already requires both journals to be absent.
+		if strings.HasPrefix(req.Action, "network-") {
+			return nil
+		}
+		return admitLocalCatalogueCommand(ctx, r.catalogue, req)
+	})
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	if cfg.ManagementMode != "headless" {
-		return errManagementConfig
-	}
-	budgets := cfg.budgets
-	if importOPML {
-		locators, err = parseOPMLWithBudgets(in, budgets)
-		if err != nil || len(locators) == 0 {
-			return errSettings
-		}
-		for _, u := range locators {
-			if !validNewLocator(u) {
-				return errSettings
-			}
-		}
-	}
+	budgets := root.configuration.budgets
 	// Network settings do not acquire, inventory or reconcile media. The
 	// same exclusive archive binding and saved headless policy still apply.
 	if strings.HasPrefix(req.Action, "network-") {
@@ -113,4 +127,32 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 		return err
 	}
 	return runCatalogueLocal(ctx, root, newCatalogueCheckedClientWithBudgets(ctx, root.catalogue, budgets), req, locators, out)
+}
+
+// Check the command and its archive selection before recovery. The operation
+// still checks its own current state, eligibility and confirmation evidence
+// when executed; this is admission, not a dry run of archive mutations.
+func admitLocalCatalogueCommand(ctx context.Context, c *catalogue, req localRequest) error {
+	switch req.Action {
+	case "list":
+		return nil
+	case "export":
+		if !req.Confirm {
+			return errSettings
+		}
+		return nil
+	case "add":
+		if !validNewLocator(req.Locator) {
+			return errOutboundPolicy
+		}
+		return nil
+	case "show", "refresh", "pause", "resume", "unsubscribe", "resubscribe", "date", "filter-add", "filter-remove", "new",
+		"reconcile-companions", "reconcile-preview", "reconcile-confirm", "rotate", "requalify-plan", "requalify", "companion-list",
+		"companion-clone-plan", "companion-clone-confirm", "companion-repair-plan", "companion-repair-preview", "companion-repair-confirm", "companion-repair-cancel",
+		"repair-plan", "repair-preview", "repair-confirm", "repair-cancel", "verify":
+		_, err := resolveCatalogue(ctx, c, req.Archive)
+		return err
+	default:
+		return errSettings
+	}
 }
