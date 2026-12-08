@@ -219,6 +219,11 @@ func (r *archiveRoots) openPrivateDirs(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return r.openPrivateWorkDirs()
+}
+
+func (r *archiveRoots) openPrivateWorkDirs() error {
+	var err error
 	r.staging, err = openChildDir(r.private, archiveStaging)
 	if err != nil || !ownedPrivateDir(r.staging) {
 		return errUnsafePath

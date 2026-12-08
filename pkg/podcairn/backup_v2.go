@@ -691,6 +691,11 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 		return errCatalogue
 	}
 	r.id = id
+	// Retain the copied private directories independently of their names
+	// so final admission can recheck their identities without relocking.
+	if e = r.openPrivateWorkDirs(); e != nil {
+		return e
+	}
 	// Copy reservations cover allocations now reflected in free space. The
 	// catalogue wrapper separately reserves its journal/write growth.
 	releaseConfig()
@@ -791,10 +796,35 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 	if e = tripAcquisition(fault, "restore-validated"); e != nil {
 		return e
 	}
+	if e = verifyRestoreDestination(ctx, r, cfg, options.requireMount); e != nil {
+		return e
+	}
 	if e = unix.Unlinkat(int(r.config.Fd()), restoreMarker, 0); e != nil {
 		return e
 	}
 	return r.config.Sync()
+}
+
+// Final admission is shared by full and catalogue-only restores. The paths
+// must still name the qualified mount objects under the retained writer
+// locks, not merely a directory that remains accessible through an old fd.
+func verifyRestoreDestination(ctx context.Context, r *archiveRoots, cfg Config, requireMount bool) error {
+	current, err := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
+	if err != nil {
+		return err
+	}
+	defer current.Close()
+	for _, pair := range [][2]*os.File{{r.config, current.config}, {r.media, current.media}} {
+		a, err := directoryIdentity(pair[0])
+		b, otherErr := directoryIdentity(pair[1])
+		if err != nil || otherErr != nil || a != b {
+			return errUnsafePath
+		}
+	}
+	if !archiveReady(ctx, r) || r.settings == nil || r.settings.checkFile() != nil {
+		return errCatalogue
+	}
+	return nil
 }
 
 func BackupArchive(cfg Config, dir string) error {

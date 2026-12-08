@@ -77,21 +77,8 @@ func decodeCoverReader(ctx context.Context, source io.ReaderAt, size int64) (ima
 	if kind == "gif" {
 		return decodeCompleteGIF(ctx, reader, cfg)
 	}
-	var suffix []byte
-	switch kind {
-	case "jpeg":
-		suffix = []byte{0xff, 0xd9}
-	case "png":
-		suffix = []byte{0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82}
-	default:
-		return nil, errCover
-	}
-	if size < int64(len(suffix)) {
-		return nil, errCover
-	}
-	end := make([]byte, len(suffix))
-	if _, err = source.ReadAt(end, size-int64(len(end))); err != nil || !bytes.Equal(end, suffix) {
-		return nil, errCover
+	if err = completeRasterExtent(ctx, reader(), kind); err != nil {
+		return nil, err
 	}
 	im, actual, err := image.Decode(reader())
 	if ctx.Err() != nil {

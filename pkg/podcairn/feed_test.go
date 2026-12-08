@@ -158,6 +158,9 @@ func TestParseFeedDates(t *testing.T) {
 		t.Fatalf("ParseFeed: %v", err)
 	}
 
+	if got := len(feed.Channel.Items); got != 5 {
+		t.Fatalf("parsed %d items, want 5", got)
+	}
 	want := time.Date(2025, 3, 3, 14, 30, 0, 0, time.UTC)
 
 	for i, item := range feed.Channel.Items {

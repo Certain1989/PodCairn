@@ -364,3 +364,71 @@ func TestNotificationWorkerSourceAdmissionAndIsolation(t *testing.T) {
 	catMust(t, w.reconcile(time.Now(), id))
 	catalogueCount(t, c, "notification_incidents", 0)
 }
+
+func TestConditionalFeedRecoversRecordedFailure(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	const etag = `"synthetic-revision"`
+	full := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		resp := syntheticResponse(req, []byte(nativeManagementFeed), "application/rss+xml")
+		resp.Header.Set("ETag", etag)
+		return resp, nil
+	})
+	id, err := createCatalogueSubscription(ctx, r, full, "https://example.invalid/feed")
+	catMust(t, err)
+	c := r.catalogue
+	now := time.Now()
+	catMust(t, saveNotificationSettings(ctx, c, notificationSettingsChange{Provider: "webhook", Endpoint: "https://notify.example.invalid/events", CredentialAction: "clear", Enabled: true, Recovery: true}))
+	failure := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		resp := syntheticResponse(req, nil, "text/plain")
+		resp.StatusCode = http.StatusForbidden
+		return resp, nil
+	})
+	if err := refreshCatalogue(ctx, r, failure, id, nil); err == nil {
+		t.Fatal("failed response accepted")
+	}
+	project := func() notificationIncident {
+		t.Helper()
+		var incident notificationIncident
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+			s, err := readNotificationSettings(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if err = observePodcastNotifications(ctx, tx, s, id, now); err != nil {
+				return err
+			}
+			incident, err = scanNotificationIncident(tx.QueryRowContext(ctx, `SELECT `+notificationIncidentColumns+` FROM notification_incidents WHERE scope=? AND rule='feed'`, id))
+			return err
+		}))
+		return incident
+	}
+	opening := project()
+	if opening.pending != "opening" {
+		t.Fatal("missing opening incident", opening.pending)
+	}
+	catMust(t, finishNotification(ctx, c, opening, notificationResult{Status: "accepted"}, now))
+	before, err := loadCatalogueMeta(ctx, c, id)
+	catMust(t, err)
+	unchanged := fixtureHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("If-None-Match") != etag {
+			t.Fatal("accepted validator missing")
+		}
+		resp := syntheticResponse(req, nil, "application/rss+xml")
+		resp.StatusCode = http.StatusNotModified
+		return resp, nil
+	})
+	catMust(t, refreshCatalogue(ctx, r, unchanged, id, nil))
+	after, err := loadCatalogueMeta(ctx, c, id)
+	catMust(t, err)
+	if after.Generation != before.Generation || after.SourceGeneration != before.SourceGeneration {
+		t.Fatal("conditional refresh changed accepted identity")
+	}
+	if got := notificationEvidenceForTest(t, c, id, "feed", now); got != notificationHealthy {
+		t.Fatal("conditional success left failure evidence", got)
+	}
+	recovery := project()
+	if recovery.pending != "recovery" || recovery.occurrence != opening.occurrence {
+		t.Fatal("incorrect incident recovery", recovery.pending)
+	}
+}
