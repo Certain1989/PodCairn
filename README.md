@@ -45,7 +45,7 @@ Actual browser captures of synthetic fixtures on the schema-29 development basel
     <td width="50%"><strong>Reconcile publisher changes</strong><br><a href="docs/screenshots/reconciliation.png"><img src="docs/screenshots/reconciliation.png" alt="Dark publisher identity reconciliation preview with mapping counts and explicit confirmation"></a><br>Review proposed mappings before changing acquisition.</td>
   </tr>
   <tr>
-    <td width="50%"><strong>Resource budgets</strong><br><a href="docs/screenshots/resource-settings.png"><img src="docs/screenshots/resource-settings.png" alt="Light resource settings with profile preview and restart status"></a><br>Review capacity settings before restarting.</td>
+    <td width="50%"><strong>Resource budgets</strong><br><a href="docs/screenshots/resource-settings.png"><img src="docs/screenshots/resource-settings.png" alt="Light resource settings with profile selector and restart status"></a><br>Review capacity settings before restarting.</td>
     <td width="50%"><strong>Administrator notifications</strong><br><a href="docs/screenshots/notifications.png"><img src="docs/screenshots/notifications.png" alt="Dark notification destination settings with Gotify selected and delivery disabled"></a><br>Configure a receiver for actionable problems.</td>
   </tr>
 </table>

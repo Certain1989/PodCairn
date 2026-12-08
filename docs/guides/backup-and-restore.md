@@ -13,9 +13,9 @@
 
 | Task | Supported command or control |
 |---|---|
-| Complete stopped-writer backup | `podcairn backup /backup` |
-| Restore to empty roots | `podcairn restore /backup` |
-| Rebuild from a verified logical export | `podcairn restore-logical /backup` |
+| Complete stopped-writer backup | `podcairn backup /full-backup` |
+| Restore to empty roots | `podcairn restore /full-backup` |
+| Rebuild from a verified logical export | `podcairn restore-logical /full-backup` |
 | New service identity or permission profile | Explicit `--remap` on restore |
 | Scheduled catalogue-only copy | Settings → Backups (policy); Archive → Catalogue backup status |
 
@@ -40,8 +40,12 @@ roots and incomplete restore markers are refused, not migrated or deleted.
 > preserve the complete original database and journal together before
 > attempting recovery; do not delete, substitute or mix journal files.
 
-With the writer stopped, use `podcairn backup /backup` into an empty private
-external directory. It contains both trees, a content/alias manifest, and
+With the writer stopped, use `podcairn backup /full-backup` into a pre-existing,
+empty, private service-owned external directory, separate from both archive
+roots. In this example `/full-backup` is a separately provisioned full-bundle
+destination, not the scheduled `/backup/catalogue` snapshot location. Never
+reuse a populated snapshot directory as a full-bundle destination. It contains both trees,
+a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
 lossless, BLOBs base64). The first supported bundle manifest is version 4,
@@ -51,10 +55,15 @@ verified bytes and binding are source evidence in the bundle. Bootstrap mode,
 required external input names and verified file-reference evidence are recorded
 without storing environment credential values; external secrets must be retained
 separately. Optional directory credentials must remain outside both archive
-roots. Missing or invalid external references do not prevent backup; missing
-in-root references are recorded only as configured input names. An existing or
-unsafe in-root credential path prevents backup rather than copying possible
-credential material. Correct the deployment configuration without discarding
+roots. Missing or invalid optional external directory credential references
+do not prevent backup; a configured in-root directory credential path is
+accepted only if its absence is proved and remains consistent with the
+inventory. An existing or unsafe in-root directory credential path prevents
+backup rather than copying possible credential material. Required active Basic
+verifier and TLS file references must qualify; supported references to protected
+files within config are verified against the copied inventory. OIDC secret files
+remain external. Prefer separate private credential mounts for all modes and
+back them up independently. Correct deployment configuration without discarding
 archive files. The former ineffective `DOWNLOAD_WORKERS` variable is refused.
 Acquisition scheduling is native.
 Earlier provisional bundles and unknown/newer versions are
@@ -68,14 +77,14 @@ Keep this entire bundle private.
 
 ### Restore a verified bundle
 
-`podcairn restore /backup` targets distinct empty config/media mounts and
+`podcairn restore /full-backup` targets distinct empty config/media mounts and
 preflights the manifest, logical export, full SQLite integrity and reference
 files before copying. Inventory and manifest records are traversed incrementally;
 there is no fixed aggregate entry count, manifest byte limit or archive byte
 ceiling. Individual records, path depth, safe ownership, checked arithmetic and
 actual disk-space admission remain bounded. Restore verifies copied contents and
 alias topology, then checks the restored catalogue and settings before clearing the restore hold.
-`podcairn restore-logical /backup` performs the same checks on a coherent native
+`podcairn restore-logical /full-backup` performs the same checks on a coherent native
 backup and rebuilds the initial schema from its bounded JSONL export on empty
 clone mounts instead of copying the database file. It is not a salvage command
 for a damaged or incomplete bundle. In-flight intent identities remain held
@@ -97,12 +106,13 @@ and are reported as degraded health without exposing their names.
 
 ### Restore to a different service identity or permission profile
 
-Use `podcairn restore --remap /backup` or `podcairn restore-logical --remap /backup`
+Use `podcairn restore --remap /full-backup` or `podcairn restore-logical --remap /full-backup`
 only for a deliberate new destination. Stop the destination writer and prepare
 separate empty config and media mounts for the new non-root service UID/GID.
 Explicitly select `MEDIA_PERMISSION_PROFILE=private` (both roots 0700) or
 `shared` (config 0700, media 0750); for shared specify `MEDIA_READER_GID`
-equal to the new service primary GID. Run the restore as that service, never
+equal to the new service primary GID. Leave `MEDIA_READER_GID` unset for a
+private destination. Run the restore as that service, never
 as root. The command does not change ownership of existing files or mounts.
 
 Keep the original complete backup unchanged. Provision a separate private

@@ -29,7 +29,8 @@ initialization/restore is an error, not a reason to initialize. The archive ID
 binds both roots. Never recreate a lock or sentinel to bypass a hold.
 
 The default `MEDIA_PERMISSION_PROFILE=private` requires both roots at 0700;
-published directories are 0700 and published files are 0600. To provide
+leave `MEDIA_READER_GID` unset (an explicitly empty value is not valid).
+Published directories are 0700 and published files are 0600. To provide
 read-only filesystem access to a dedicated reader group, choose `shared`
 when provisioning empty roots, set `MEDIA_READER_GID` to the service's
 explicit numeric primary GID, and provision `/media` at 0750. Published
@@ -84,9 +85,13 @@ printf '%s\n' '{"archive_id":"EXAMPLE","revision":"EXAMPLE","values":{"POLL_INTE
 `configure reset` takes `archive_id`, `revision` and a `fields` array of preference
 names. Both operations reject stale revisions, invalid combinations, unknown fields
 and locked values atomically. Use `configure backup-policy-list` and
-`configure backup-policy-set` for the stopped schedule (archive ID, policy revision,
-`enabled`, `weekdays` bitmask, `minute` of day, `keep`, `zone` IANA timezone; enabling
-requires a qualified private backup mount). The complete external bootstrap and
+`configure backup-policy-set` for the stopped schedule. Both use the bound
+roots, service identity and compatible preference overrides. Supply all fields
+in the set request: `archive_id` and `revision` returned by the list, boolean
+`enabled`, integer `weekdays` bitmask 1–127 (Sunday is bit zero), integer
+`minute` 0–1439 since local midnight, integer `keep` 0–3650 (zero disables the
+schedule) and `zone` (an IANA timezone, not `Local`, at most 128 bytes).
+Enabling requires a qualified private backup mount. The complete external bootstrap and
 separate secret files must be backed up securely outside the archive. Full backups
 contain verified local settings evidence; the destination uses its own defaults by
 default, not the source's capacity preferences.
@@ -157,22 +162,41 @@ without any management listener.
 | `CONFIG_DIR` | `/config`, private configuration mount |
 | `MEDIA_DIR` | `/media`, separate media mount |
 | `MEDIA_PERMISSION_PROFILE` | `private` by default at initialization; `shared` for read-only group publication |
-| `MEDIA_READER_GID` | Required explicit primary service GID when initializing `shared`; not used in `private` |
+| `MEDIA_READER_GID` | Required explicit primary service GID when initializing `shared`; if supplied on restart, must match the binding. Unset for `private`. |
 | `MANAGEMENT_MODE` | `basic`; alternatively `oidc`, `external` or `headless` |
 | `LISTEN_ADDR` | `127.0.0.1:8080` (`PORT` is retired); private/loopback or explicit `0.0.0.0`/`[::]` bind for proxy mode |
-| `PUBLIC_ORIGIN` | Required HTTPS origin, no path/query/fragment |
+| `PUBLIC_ORIGIN` | Required HTTPS origin for Basic, OIDC or external listener modes, no path/query/fragment; omit in headless mode |
 | `AUTH_USER` | Required single administrator name for Basic or external mode |
 | `AUTH_PASSWORD` | Runtime Basic Auth password, 12–1024 bytes; alternatively use `AUTH_HASH_FILE` |
 | `AUTH_HASH_FILE` | Absolute private hash file, mutually exclusive with `AUTH_PASSWORD` |
 | `TRUSTED_PROXY_IP` | Exact trusted proxy IP; mutually exclusive with hostname |
 | `TRUSTED_PROXY_HOST` | Unique trusted private-network proxy hostname; mutually exclusive with IP |
 | `TLS_CERT_FILE`, `TLS_KEY_FILE` | Required for native TLS |
-| `DISK_RESERVE_BYTES` | Local preference; default and minimum 2147483648 (2 GiB) |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET_FILE`, `OIDC_ALLOWED_SUBJECT`, `OIDC_GROUP_CLAIM`, `OIDC_REQUIRED_GROUP`, `OIDC_SCOPES`, `OIDC_PROVIDER_NAME`, `OIDC_AUTO_LOGIN` | Deployment-only OIDC inputs; see [native OIDC configuration](authentication.md#native-openid-connect-oidc) for exact requirements and defaults |
+| `DIRECTORY_PODCAST_INDEX_KEY_FILE`, `DIRECTORY_PODCAST_INDEX_SECRET_FILE` | Optional external private file references; supply both to enable Podcast Index lookup. See [directory lookup](../operator-guide.md#optional-public-directory-lookup). |
+| `REPAIR_BACKUP_DIR` | Optional separate private native backup root for [controlled repair](recovery.md#controlled-repair) |
+| `DISK_RESERVE_BYTES` | Local preference; integer bytes, default and minimum 2147483648 (2 GiB), maximum 9223372036854775807 |
 | `DISK_RESERVE_PERCENT` | Local preference; default 5, integer 0–99 |
-| `POLL_INTERVAL` | `60m`, minimum `1m` |
-| `VERIFY_INTERVAL` | `off`; optional interval of at least `24h` |
-| `LOG_FORMAT` | `text` or `json` |
-| `DIRECTORY_APPLE` | `false` by default; `true` enables directory lookup |
+| `POLL_INTERVAL` | Local preference; Go duration, default `60m`, minimum `1m`, maximum representable signed 64-bit nanosecond duration |
+| `VERIFY_INTERVAL` | Local preference; literal `off` (default), or Go duration of at least `24h` up to the same maximum |
+| `LOG_FORMAT` | Local preference; `text` (default) or `json` |
+| `DIRECTORY_APPLE` | Local preference; literal `false` (default) or `true` to enable directory lookup |
+
+The six local preferences above and the 22 resource budgets below form the
+complete saved preference set. Explicitly empty preference values are invalid.
+Omit an environment override to inherit its saved value or default. Unset
+unused bootstrap inputs rather than setting empty strings: explicit empty
+`CONFIG_DIR`, `MEDIA_DIR`, `MEDIA_PERMISSION_PROFILE` and `MEDIA_READER_GID`
+are refused; ordinary runtime and management loading also refuse explicit
+empty `MANAGEMENT_MODE`, `PUBLIC_ORIGIN`, `AUTH_USER` and `LISTEN_ADDR`.
+Stopped `configure` has a separate recovery admission path that does not require
+HTTP credentials. `PORT`, `DOWNLOAD_WORKERS` and `HTTP_TIMEOUT` are retired;
+even an empty value for any of these names is refused.
+
+SQLite uses anonymous scratch indexes; `SQLITE_TMPDIR` defaults to the private
+configuration root when unset or empty. Leave this internal scratch location
+at its default; it is not a saved preference or an additional archive storage
+interface.
 
 ### Deployment resource budgets
 
@@ -262,7 +286,7 @@ network and storage pressure before increasing concurrency. Go heap limits are s
 targets, not process or container memory limits. Smaller input budgets refuse new
 oversized inputs in full, without invalidating previously qualified history; smaller
 caches may increase re-verification time. Use [ingestion diagnostics](ingestion.md)
-and Storage/Activity to decide whether to increase limits. There is no fixed lifetime
+and **Archive** / **Activity** to decide whether to increase limits. There is no fixed lifetime
 archive-size or accumulated episode-count ceiling.
 
 Fixed safety ceilings include XML field size, depth and namespace structure,

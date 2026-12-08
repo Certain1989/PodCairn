@@ -36,7 +36,7 @@ These are unmodified browser captures of synthetic fixtures from the schema-29 d
 
 ### Resource settings
 
-[![Light resource profile preview and restart status](../screenshots/resource-settings.png)](../screenshots/resource-settings.png)
+[![Light resource profile selector and restart status](../screenshots/resource-settings.png)](../screenshots/resource-settings.png)
 
 ### Notifications
 

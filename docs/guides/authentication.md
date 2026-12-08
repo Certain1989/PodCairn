@@ -154,11 +154,15 @@ Never disable certificate verification or trust arbitrary forwarded headers.
 
 When the provider or proxy is unavailable, an explicit Basic deployment
 configuration can recover management without contacting OIDC. Alternatively
-select `MANAGEMENT_MODE=headless`, remove any runtime `AUTH_PASSWORD`, and use
-protected local management with the writer stopped:
+stop the writer and supply a headless deployment for the one-off command.
+Retain both bound roots, numeric service UID/GID, profile and any required
+external input mounts; omit listener and authentication inputs, especially
+`AUTH_PASSWORD`. After adjusting the Compose service environment accordingly,
+use protected local management:
 
 ```bash
-printf '%s\n' '{"action":"list"}' | docker compose run --rm --no-deps -T podcairn manage
+printf '%s\n' '{"action":"list"}' | docker compose run --rm --no-deps -T \
+  -e MANAGEMENT_MODE=headless podcairn manage
 ```
 
 Headless mode opens no listener (including RSS), and does not create an

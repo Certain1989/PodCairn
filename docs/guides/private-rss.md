@@ -11,8 +11,9 @@
 ![Private RSS settings (synthetic browser capture).](../screenshots/private-rss.png)
 
 This feature is disabled globally and for every podcast on initialization and
-copied restore. Open **Private RSS** in management to enable distribution
-globally, then enable individual podcasts and create per-archive credentials.
+copied restore. Open **Settings → Distribution** to enable distribution
+globally. Open each archive’s **Private RSS** settings to enable that archive
+and create its credentials.
 Choose HTTP Basic Auth (the default) or a private RSS access URL. Both can
 be used for the same archive, with separate grants per client.
 
@@ -63,8 +64,9 @@ No backup can establish changes that happened after it was taken. Earlier
 provisional schemas and bundles are not admitted by this baseline. A future
 supported in-place forward transition must preserve the current archive's
 identities, grants and distribution state; that is distinct from copied restore.
-The archive OPML export contains only credential-free local feed addresses;
-it is distinct from sensitive upstream-subscription OPML.
+Use **Settings → Distribution** to export local archive OPML. It contains
+local feed addresses without consumer grant secrets; authenticate the client
+separately. This export is distinct from sensitive upstream-subscription OPML.
 
 Only the configured HTTPS host and existing trusted TLS/proxy boundary are
 accepted. A reverse proxy must allow the archive path to reach PodCairn's own

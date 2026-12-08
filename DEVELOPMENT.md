@@ -19,27 +19,64 @@ private profile and initializes them headlessly using the host user's numeric
 UID/GID. Existing directories are not chmodded or chowned; both roots must
 already satisfy the application's ownership, permissions and empty-root checks.
 If initialization refuses an existing root, preserve its contents and diagnose
-the refusal rather than automatically changing its permissions. Run
-`task docker:run` against the successfully initialized roots. Alternatively,
-follow the [fresh-archive Docker instructions](README.md#quick-start) for manual
+the refusal rather than automatically changing its permissions. Start the
+initialized synthetic archive using the same local image and explicit headless
+bootstrap (run from the same checkout):
+
+```bash
+version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$(pwd)/temp/config,dst=/config" \
+  --mount "type=bind,src=$(pwd)/temp/media,dst=/media" \
+  -e MANAGEMENT_MODE=headless "podcairn:$version"
+```
+
+The current `task docker:run` helper does not supply headless mode or a
+complete listener configuration, so it is not the follow-up to `docker:init`.
+Alternatively, follow the [fresh-archive Docker instructions](README.md#quick-start) for manual
 provisioning. Headless operation opens no web listener; use the
 [operator guide](docs/operator-guide.md) for protected management.
 
 
 ## Command reference
 
-Uses [Task](https://taskfile.dev) as the build system:
+Uses [Task](https://taskfile.dev) as the build system. Before ordinary Go
+tests, obtain the compatible confined native decoder using the pinned,
+signature-verified [decoder build and qualification](tools/decoder/README.md)
+procedure for the selected checkout and native architecture. For the native
+`decoder-artifacts` export, run `python3 tools/decoder/verify-artifacts.py
+/path/to/new-output amd64` (use `arm64` on arm64). Verify the export
+and use an absolute path to its `podcairn-ffmpeg` executable, readable and
+executable by the non-root test identity, owned by that identity with no
+group/other write permission. For example:
+
+```bash
+export PODCAIRN_TEST_DECODER=/path/to/verified-test/podcairn-ffmpeg
+export PODCAIRN_REQUIRE_MEDIA_TOOLS=1
+export PODCAIRN_REQUIRE_HEAAC_ENCODER=1
+```
+
+`PODCAIRN_TEST_DECODER` is test-only; an arbitrary host FFmpeg executable is
+not a substitute. Independent fixture-generation and comparison tools include
+FFmpeg/FFprobe, `metaflac`, `iconv`, a native C compiler, Python 3 with libwavpack
+available for the paired WavPack check, and `xaacenc` for HE-AAC. Set
+`PODCAIRN_REQUIRE_MEDIA_TOOLS=1` to require the independent tools rather than
+allow tool-dependent tests to skip; `PODCAIRN_REQUIRE_HEAAC_ENCODER=1` also
+requires the independent HE-AAC encoder. Use the native qualification instructions
+for the complete format matrix. Run ordinary tests as a non-root user; they
+are not the tagged browser, actual mounted-filesystem, native image, or full CI
+qualification.
 
 ```bash
 task check          # Format source, lint and run ordinary Go tests (not full CI)
-task test           # Run all tests (no cache)
-task test:verbose   # Run tests with verbose output
+task test           # Run ordinary Go tests (no cache)
+task test:verbose   # Run ordinary Go tests with verbose output
 task lint           # go vet + gofmt check
 task fmt            # Format code
 task build          # Build binary
 task docker:build   # Build Docker image
 task docker:init    # Provision missing private roots and initialize once
-task docker:run     # Run pre-provisioned compatible development mounts
 task clean          # Remove the binary; retain archive data
 ```
 
@@ -92,7 +129,8 @@ for the precise path/type boundary. All other changes use the existing applicati
 checks. Documentation acceptance does not qualify an application
 revision for release. Old-head evidence does not establish exact new-head
 qualification. For a local controlled-memory repeat of the existing accumulated
-history stress test with the constrained-host RSS budgets:
+history stress test with the constrained-host RSS budgets, first set the
+verified test decoder and independent media-tool environment as above:
 
 ```bash
 PODCAIRN_RECONCILIATION_HISTORY_STRESS=1 PODCAIRN_RECONCILIATION_LOW_BUDGET=1 \
