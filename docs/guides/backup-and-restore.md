@@ -143,9 +143,10 @@ For example, add to the writer's existing run arguments:
 --mount type=bind,src=/path/to/private-backup,dst=/backup
 ```
 
-In management, open **Settings → Backups (policy); Archive → Catalogue backup status**. Select
+In management, open **Settings → Backups** to configure the policy, then select
 days, a local clock time, an explicit IANA timezone and the number of copies to
-retain. The offered default is daily at 03:00 UTC, seven copies, initially
+retain. Use **Archive → Catalogue backup status** or the policy page's
+**Backup status and manual attempts** link for status and manual snapshots. The offered default is daily at 03:00 UTC, seven copies, initially
 disabled. Zero disables the schedule and never deletes copies. Manual **Backup
 now** is explicitly confirmed and works without enabling automatic snapshots;
 when disabled it never rotates copies. Missed runs coalesce into one attempt;

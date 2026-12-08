@@ -4,9 +4,9 @@
 
 These are unmodified, 1440 × 900 browser captures of the development application at
 [2a7d3a6](https://github.com/Certain1989/PodCairn/tree/2a7d3a61d32efa4cc25c94522a32d719b73051b8).
-The application interface is unchanged in the subsequently integrated
-[revision a2173f2](https://github.com/Certain1989/PodCairn/tree/a2173f2469611de75619e72b17efd9b5091f3e96);
-the intervening application-tree difference is a regression test. All data and
+These depict an earlier development interface; the current source includes
+additional settings and revised navigation. Refer to the current operator and
+installation guides for controls and behavior. All data and
 artwork are synthetic fixtures. Screens deliberately show incomplete and
 unhealthy states as well as ordinary controls; they are not production
 archive evidence or the published v1.0.0 interface.

@@ -53,13 +53,14 @@ Changing owner/profile in place is not supported.
 
 ### Deployment configuration
 
-PodCairn stores 28 deployment-local preferences in private `/config/settings.sqlite`.
+PodCairn supports 28 nonsecret deployment-local preferences. Explicitly saved
+values live in private `/config/settings.sqlite` (local settings format 1).
 Authentication, listeners, proxy/TLS, directory credentials, root paths and numeric
 ownership remain explicit deployment configuration, never browser-editable settings.
 Each preference resolves as built-in default, saved local value, then an explicitly
 supplied environment override. Environment overrides are never saved. Both the
 saved fallback and effective vector must be valid; removing an override reveals the
-saved preference. Invalid or incompatible configuration refuses admission.
+saved preference or the built-in default if no preference was saved. Invalid or incompatible configuration refuses admission.
 
 Open **Settings** for General, Resources, Storage, Backups, Notifications, Network
 and Distribution. General, Resources and Storage edits are pending until restart;

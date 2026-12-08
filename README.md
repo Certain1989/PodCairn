@@ -13,24 +13,13 @@
 </p>
 
 > [!WARNING]
-> **Experimental development version.** The interface and features below describe the unreleased schema-29 baseline, not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this development build.
+> **Experimental development version.** This documentation describes the unreleased schema-29 baseline (source version 1.1.0), not the published [v1.0.0](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) MP3-focused release. There is no supported in-place conversion from earlier archives. Keep verified backups of both roots; never initialize over existing data or entrust irreplaceable material to this development build.
 
 <a href="docs/screenshots/catalogue.png"><img width="960" src="docs/screenshots/catalogue.png" alt="Dark PodCairn catalogue showing subscriptions, integrity and associated-material observations, and acquisition controls"></a>
 
-PodCairn keeps your podcasts on **your own storage**, even when a publisher changes or withdraws an episode. Subscribe to public or premium RSS feeds, let the native scheduler acquire and verify available material, and listen through your existing podcast client.
+PodCairn keeps successfully archived podcasts on **your own storage**, independent of later publisher changes or withdrawals. Subscribe to public or premium RSS feeds, let the native scheduler acquire and verify available material, and use your existing compatible podcast client.
 
 It is an **archive writer, not a player**. Use your preferred compatible podcast client. PodCairn requires no external database server or scheduler.
-
-<table>
-  <tr>
-    <td width="50%"><strong>Preserve</strong><br>Original audio, artwork, chapters, transcripts and notes where available and supported.</td>
-    <td width="50%"><strong>Automate</strong><br>Scheduled acquisition and verification, with controlled publisher identity reconciliation.</td>
-  </tr>
-  <tr>
-    <td width="50%"><strong>Listen your way</strong><br>Opt-in authenticated RSS for your preferred compatible podcast client.</td>
-    <td width="50%"><strong>Protect</strong><br>Integrity evidence, controlled recovery, backups and administrator notifications.</td>
-  </tr>
-</table>
 
 ## What it does
 
@@ -39,15 +28,16 @@ It is an **archive writer, not a player**. Use your preferred compatible podcast
 | **Acquire** | Direct RSS, OPML import, optional public feed discovery, scheduled acquisition, date and regex filters with previews, pause/resume. |
 | **Preserve** | Qualified original audio bytes, embedded metadata, chapters, chapter artwork, episode/show artwork, notes and transcripts where available and supported. No transcoding or mandatory retagging. |
 | **Handle publisher changes** | Stable local episode identities and paths; preview and confirm corroborated publisher mappings or distinct acquisitions, including source rotation. Preserve historical material without mandatory archive duplication. |
-| **Listen privately** | Opt-in authenticated RSS over HTTPS, per-archive Basic credentials or revocable private access URLs; separate management and resource authorization. |
+| **Listen privately** | Opt-in authenticated RSS over HTTPS, enabled globally and per archive; Basic credentials or revocable private access URLs, separate from management access. |
 | **Manage** | Search and filter archives, inspect episodes and associated material, local labels, bulk refresh/verify/pause/resume, activity, storage and problem views. Light, Dark and System themes. |
+| **Configure** | Built-in defaults, saved local preferences and explicit deployment overrides; configurable acquisition, interface and storage budgets. General, Resources and Storage changes take effect after restart. |
 | **Monitor** | Optional actionable administrator alerts via webhook, Gotify or ntfy, with a test notification, bounded retries and optional recovery notices. |
 | **Recover** | Digest verification, durable operation evidence, explicit repair and confirmed deletion, full stopped-writer backups and scheduled catalogue-only snapshots. |
 | **Deploy** | Native Linux amd64/arm64 containers, non-root, ordinary files and embedded SQLite. Headless, Basic, trusted external identity or native OIDC management; opt-in trusted private HTTPS destinations. |
 
 ## Screenshots
 
-Actual browser captures of synthetic fixtures; pending, incomplete and damaged states are intentionally represented. Open any image for the full-size view.
+Actual browser captures of synthetic fixtures from an earlier development revision; the interface has since evolved. Pending, incomplete and damaged states are intentionally represented. Open any image for the full-size view.
 
 <table>
   <tr>
@@ -69,7 +59,7 @@ Actual browser captures of synthetic fixtures; pending, incomplete and damaged s
 | Version | Start here |
 | --- | --- |
 | Published v1.0.0 | [Release and immutable image digest](https://github.com/Certain1989/PodCairn/releases/tag/v1.0.0) · [Tagged instructions](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md) |
-| Unreleased development source | Fresh disposable archive only; [installation and Compose examples](docs/guides/installation.md#docker-compose) |
+| Unreleased development source | Fresh disposable archive only; [installation and Compose examples](docs/guides/installation.md#docker-compose) · [Development notes and release status](docs/releases/README.md) |
 
 ### Run a fresh headless archive with Docker Compose
 
@@ -94,6 +84,8 @@ Copy the [headless Compose example](docs/guides/installation.md#docker-compose),
 Follow the [HTTPS management Compose example](docs/guides/installation.md#docker-compose) for a trusted reverse proxy, or the [authentication guide](docs/guides/authentication.md) for native TLS and OIDC. Do not publish an unauthenticated backend port. Headless mode opens no listener.
 
 Open your authenticated HTTPS origin, add feeds, and enable [private RSS](docs/guides/private-rss.md) for selected archives if desired. Check your actual client's feed and resource authentication before relying on delivery.
+
+Use [Settings](docs/guides/installation.md#deployment-configuration) to adjust polling, verification, resource budgets and storage reserves. Saved local preferences take effect on the next normal restart; explicitly supplied environment variables override and lock their corresponding preferences. Backup schedules, notification destinations, network trust and RSS grants are separate catalogue policies.
 
 ## How your archive is stored
 
@@ -120,7 +112,7 @@ Episode paths are human-readable, collision-safe and stable. The catalogue recor
 
 ## Backups, limitations and safe operation
 
-- Keep verified, independent backups of **both** roots. Optional scheduled catalogue snapshots to `/backup` and OPML are not full archive backups.
+- Keep verified, independent backups of **both** roots and external deployment secrets. Optional scheduled catalogue snapshots to `/backup/catalogue` and OPML are not full archive backups. Use the supported [backup and restore procedures](docs/guides/backup-and-restore.md); never mix a SQLite database with a journal from a different copy or point in time.
 - Preserve original media and independent deployment secrets. An unavailable publisher episode cannot be reconstructed if it was never archived; verification records evidence, not a guarantee of complete health.
 - Keep upstream locators, configuration, backups and private access URLs secret. Metadata filtering is best effort. Use conservative redaction for sensitive feeds.
 - Filesystem consumers need a qualified read-only shared mount with the private subtree independently masked. Never expose `/config`, protected originals or staging.
@@ -130,7 +122,7 @@ Episode paths are human-readable, collision-safe and stable. The catalogue recor
 
 | Task | Guide |
 | --- | --- |
-| Install or configure | [Installation](docs/guides/installation.md) |
+| Install or configure | [Installation](docs/guides/installation.md) · [Resource budgets](docs/guides/installation.md#deployment-resource-budgets) |
 | Authenticate, use OIDC or authorize private HTTPS | [Authentication](docs/guides/authentication.md) |
 | Subscribe, understand compatibility or reconcile a changed feed | [Ingestion](docs/guides/ingestion.md) |
 | Explore, manage, monitor and configure alerts | [Operator guide](docs/operator-guide.md) |

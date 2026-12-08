@@ -2,7 +2,7 @@
 
 [Project overview](../../README.md) · [Development](../../DEVELOPMENT.md) · [Operator guide](../operator-guide.md)
 
-This describes the unreleased development architecture, not the published v1.0.0 implementation or a release qualification. The development storage baseline is incompatible with that release. See the [release index](../releases/README.md) and the beta warning in the project overview before operating an archive. These decisions explain the present design and its constraints; they are not a promise that the implementation will never change.
+This describes the unreleased development architecture, not the published v1.0.0 implementation or a release qualification. The development storage baseline is incompatible with that release. See the [release index](../releases/README.md) and the development warning in the project overview before operating an archive. These decisions explain the present design and its constraints; they are not a promise that the implementation will never change.
 
 ## At a glance
 

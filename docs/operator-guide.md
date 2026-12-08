@@ -16,6 +16,7 @@ conversion. Preserve both roots and their backups.
 | I want to… | Read |
 |---|---|
 | Installation and configuration | [Installation](guides/installation.md) |
+| Change schedules, capacity or disk reserves | [Deployment configuration](guides/installation.md#deployment-configuration) · [Resource budgets](guides/installation.md#deployment-resource-budgets) |
 | Management authentication and network policy | [Authentication](guides/authentication.md) |
 | Feed compatibility and acquisition limits | [Ingestion](guides/ingestion.md) |
 | Archive storage and media qualification | [Storage](guides/storage.md) |
@@ -60,8 +61,9 @@ view, including its query filters. A draft section is kept intact with an
 explicit stale-view notice; reload after saving or discarding it. Without
 JavaScript, use ordinary form submissions and the returned job details.
 Recorded problem counts are not a live filesystem scan or a certificate of
-unobserved files. The Archive page links to authenticated operational status
-and the catalogue-backup policy.
+unobserved files. The Archive page links to authenticated operational status, storage reserve
+settings and catalogue backup status. Use Settings → Backups to edit the
+snapshot policy.
 
 ## Optional public directory lookup
 
@@ -427,7 +429,8 @@ folder cannot authorize work without a complete namespace check. The reserved
 recovery directory is left untouched. Full offline tree backup requires
 representable names; a refused backup does not modify or omit foreign bytes.
 Retain independent verified backups of both roots. Never blindly replace a
-catalogue with an older copy after new writes.
+catalogue with an older copy after new writes or mix SQLite databases and
+journals from different points in time. See [complete backup](guides/backup-and-restore.md#complete-backup) for the supported recovery boundary.
 
 Adding or refreshing a feed schedules acquisition promptly. The native
 coordinator drains eligible backlogs in fair bounded passes, continues pending
@@ -455,7 +458,7 @@ Selections and results are private to the
 management session, bounded to 16 sessions and expire ten minutes after the last selection or action change, or on process
 restart. Re-select refused targets after reviewing outcomes.
 
-Use **Local labels** to create, rename or remove private groups, and the archive's
+Use **Labels** to create, rename or remove private groups, and the archive's
 label page to change its assignments. Names are trimmed, valid UTF-8, at most
 64 Unicode code points and 256 bytes; control and format characters are rejected.
 Uniqueness uses Unicode lowercase, not locale-dependent or canonical Unicode
