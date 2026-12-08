@@ -1,4 +1,4 @@
--- Canonical fresh catalogue schema (v28).
+-- Canonical fresh catalogue schema (v29).
 CREATE TABLE archive (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     archive_id TEXT NOT NULL UNIQUE CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*'),
@@ -883,6 +883,8 @@ CREATE TABLE companion_file_repair_history (
 CREATE INDEX companion_asset_parent ON companion_assets(podcast_id,parent_id);
 
 CREATE INDEX companion_ready ON companion_assets(podcast_id,state,retry_at,generation,asset_id);
+-- Sparse index for bounded correction of pending retry deadlines.
+CREATE INDEX companion_pending_retry ON companion_assets(retry_at,asset_id) WHERE state='pending' AND retry_at>0;
 
 CREATE INDEX companion_rss ON companion_assets(podcast_id,episode_id,state,generation,asset_id);
 
@@ -1030,7 +1032,7 @@ CREATE TRIGGER admin_label_limit BEFORE INSERT ON admin_labels WHEN (SELECT coun
 
 CREATE TRIGGER admin_label_assignment_limit BEFORE INSERT ON admin_label_assignments WHEN (SELECT count(*) FROM admin_label_assignments WHERE podcast_id=NEW.podcast_id)>=32 BEGIN SELECT RAISE(ABORT,'assignment limit'); END;
 
-PRAGMA user_version=28;
+PRAGMA user_version=29;
 
 -- Existence probes for operational status never enumerate a complete archive.
 CREATE INDEX podcast_operational_active ON podcasts(podcast_id) WHERE paused=0 AND retired=0;
@@ -1081,11 +1083,15 @@ CREATE TABLE notification_settings (
     failure TEXT CHECK(failure IN ('invalid-configuration','invalid-event','destination-denied','cancelled','timeout','tls-rejected','connection-failed','response-incomplete','authentication-rejected','rate-limited','redirect-rejected','receiver-failed','request-rejected')),
     blocked_until INTEGER CHECK(blocked_until BETWEEN 0 AND 253402300799999),
     test_attempt INTEGER CHECK(test_attempt BETWEEN 0 AND 253402300799999),
+    test_not_before INTEGER CHECK(test_not_before BETWEEN 0 AND 253402300799999),
     test_result TEXT CHECK(test_result IN ('pending','accepted','interrupted','superseded','invalid-configuration','invalid-event','destination-denied','cancelled','timeout','tls-rejected','connection-failed','response-incomplete','authentication-rejected','rate-limited','redirect-rejected','receiver-failed','request-rejected')),
     CHECK(enabled=0 OR (review_required=0 AND (provider!='gotify' OR token!=''))),
     CHECK((last_failure IS NULL)=(failure IS NULL)),
-    CHECK(blocked_until IS NULL OR (last_failure IS NOT NULL AND blocked_until>=last_failure)),
-    CHECK((test_attempt IS NULL)=(test_result IS NULL))
+    -- A corrected wall clock can put a scheduling deadline before an
+    -- earlier observed failure time. Keep those responsibilities separate.
+    CHECK(blocked_until IS NULL OR last_failure IS NOT NULL),
+    CHECK((test_attempt IS NULL)=(test_result IS NULL)),
+    CHECK((test_attempt IS NULL)=(test_not_before IS NULL))
 ) STRICT;
 
 -- A bounded projection of unresolved actionable evidence, not an event log.

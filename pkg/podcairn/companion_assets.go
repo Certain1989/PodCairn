@@ -596,7 +596,42 @@ func companionSelected(f catalogueFilters, title, description string, published 
 
 // The private catalogue owns inline and file-backed ancillary originals.
 // A failed fetch never changes an audio episode's phase or deletes a prior asset.
+// Initial companion failures use a five-minute retry or a bounded upstream
+// Retry-After (at most one hour). A corrected clock must not strand them.
+// The sparse deadline index makes the healthy probe independent of archive
+// size; correction writes at most 256 records per transaction and observes
+// cancellation between batches. No publisher evidence or retry history changes.
+func correctPendingCompanionClock(ctx context.Context, c *catalogue, now time.Time, podcast string) error {
+	limit := catalogueDeadline(now.Add(time.Hour))
+	where := `state='pending' AND retry_at>0 AND retry_at>?1`
+	args := []any{limit}
+	if podcast != "" {
+		where += ` AND podcast_id=?2`
+		args = append(args, podcast)
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var future bool
+		if e := c.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM companion_assets WHERE `+where+`)`, args...).Scan(&future)
+		}); e != nil || !future {
+			return e
+		}
+		if e := c.write(ctx, func(tx *sql.Tx) error {
+			_, e := tx.ExecContext(ctx, `UPDATE companion_assets SET retry_at=?1 WHERE asset_id IN (SELECT asset_id FROM companion_assets WHERE `+where+` ORDER BY retry_at,asset_id LIMIT 256)`, args...)
+			return e
+		}); e != nil {
+			return e
+		}
+	}
+}
+
 func acquireCompanion(ctx context.Context, r *archiveRoots, client HTTPClient, podcast string, budget *passBudget) (bool, error) {
+	if e := correctPendingCompanionClock(ctx, r.catalogue, time.Now(), podcast); e != nil {
+		return false, e
+	}
 
 	release, e := reserveArchiveDisk(ctx, r, r.config, 4*maxCompanionBytes+64<<20)
 	if e != nil {
@@ -1050,6 +1085,11 @@ func validCompanionLanguage(s string) bool {
 // the coordinator. A subsequent continuation starts again at the beginning.
 func dueCompanionPodcastPage(ctx context.Context, c *catalogue, now time.Time, after string) (ids []string, next string, result error) {
 
+	if after == "" {
+		if result = correctPendingCompanionClock(ctx, c, now, ""); result != nil {
+			return
+		}
+	}
 	result = c.read(ctx, func(q *sql.Conn) error {
 		due := companionDueSQL()
 

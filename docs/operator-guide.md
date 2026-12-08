@@ -3,7 +3,7 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Development documentation.** This guide describes the unreleased canonical
-schema-28 baseline, not the published v1.0.0 release. For v1.0.0 use the
+schema-29 baseline, not the published v1.0.0 release. For v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 The current development version is experimental; earlier archive formats are
 not admitted. Do not initialize over existing data or attempt an implicit
@@ -498,7 +498,10 @@ separate from operational delivery status. Receiver acceptance does not prove
 phone delivery. Attempts have a 10-second deadline; operational failures retry
 with bounded backoff (up to one hour); permanent receiver rejection and rate
 limiting defer the entire operational destination rather than cycling through
-other incidents. Confirmed denied archive-work allocations are recorded before returning when
+other incidents. After a backward clock correction, outstanding operational
+retry deadlines are durably bounded to one hour, and the explicit test
+throttle to 30 seconds; prior observations and event identities are preserved.
+An interrupted test is not replayed. Confirmed denied archive-work allocations are recorded before returning when
 the catalogue can safely commit; the bounded requirement survives restart and
 is rechecked against available headroom. A failed catalogue reservation or
 unavailable catalogue can prevent recording; external monitoring is necessary.

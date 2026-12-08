@@ -12,18 +12,18 @@ import (
 // copies retain the catalogue's existing private access controls. Every
 // restore clears the credential and disables the destination pending review.
 type notificationSettings struct {
-	Destination                                         notificationDestination
-	Revision                                            string
-	Enabled, Recovery, IncludeTitle, ReviewRequired     bool
-	LastSuccess, LastFailure, BlockedUntil, TestAttempt sql.NullInt64
-	Failure, TestResult                                 string
+	Destination                                                        notificationDestination
+	Revision                                                           string
+	Enabled, Recovery, IncludeTitle, ReviewRequired                    bool
+	LastSuccess, LastFailure, BlockedUntil, TestAttempt, TestNotBefore sql.NullInt64
+	Failure, TestResult                                                string
 }
 
-const notificationSettingsSQL = `SELECT revision,provider,endpoint,token,enabled,recovery,include_title,review_required,last_success,last_failure,coalesce(failure,''),blocked_until,test_attempt,coalesce(test_result,'') FROM notification_settings WHERE singleton=1`
+const notificationSettingsSQL = `SELECT revision,provider,endpoint,token,enabled,recovery,include_title,review_required,last_success,last_failure,coalesce(failure,''),blocked_until,test_attempt,test_not_before,coalesce(test_result,'') FROM notification_settings WHERE singleton=1`
 
 func readNotificationSettings(ctx context.Context, q catalogueQuery) (notificationSettings, error) {
 	s := notificationSettings{Recovery: true}
-	e := q.QueryRowContext(ctx, notificationSettingsSQL).Scan(&s.Revision, &s.Destination.Provider, &s.Destination.Endpoint, &s.Destination.Token, &s.Enabled, &s.Recovery, &s.IncludeTitle, &s.ReviewRequired, &s.LastSuccess, &s.LastFailure, &s.Failure, &s.BlockedUntil, &s.TestAttempt, &s.TestResult)
+	e := q.QueryRowContext(ctx, notificationSettingsSQL).Scan(&s.Revision, &s.Destination.Provider, &s.Destination.Endpoint, &s.Destination.Token, &s.Enabled, &s.Recovery, &s.IncludeTitle, &s.ReviewRequired, &s.LastSuccess, &s.LastFailure, &s.Failure, &s.BlockedUntil, &s.TestAttempt, &s.TestNotBefore, &s.TestResult)
 	if errors.Is(e, sql.ErrNoRows) {
 		return s, nil
 	}
@@ -112,7 +112,7 @@ func sealRestoredNotifications(ctx context.Context, tx *sql.Tx) error {
 	if e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET revision=?,enabled=0,review_required=1,token='',last_success=NULL,last_failure=NULL,failure=NULL,blocked_until=NULL,test_attempt=NULL,test_result=NULL`, revision); e != nil {
+	if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET revision=?,enabled=0,review_required=1,token='',last_success=NULL,last_failure=NULL,failure=NULL,blocked_until=NULL,test_attempt=NULL,test_not_before=NULL,test_result=NULL`, revision); e != nil {
 		return e
 	}
 	return resetNotificationDelivery(ctx, tx)
@@ -149,7 +149,10 @@ var errNotificationTestRate = errors.New("notification test recently requested")
 
 // Durable rate admission applies across edits and restarts. A crashed test
 // is never automatically retried and is reported as interrupted on startup.
+const notificationTestInterval = 30 * time.Second
+
 func claimNotificationTest(ctx context.Context, c *catalogue, expected string, now time.Time) (s notificationSettings, e error) {
+	corrected := false
 	e = c.write(ctx, func(tx *sql.Tx) error {
 		var e error
 		s, e = readNotificationSettings(ctx, tx)
@@ -162,14 +165,29 @@ func claimNotificationTest(ctx context.Context, c *catalogue, expected string, n
 		if _, e = normalizeNotificationDestination(s.Destination); e != nil {
 			return e
 		}
-		if s.TestAttempt.Valid && (s.TestResult == "pending" || now.Before(catalogueTime(s.TestAttempt).Add(30*time.Second))) {
+		if s.TestResult == "pending" {
 			return errNotificationTestRate
 		}
-		_, e = tx.ExecContext(ctx, `UPDATE notification_settings SET test_attempt=?,test_result='pending' WHERE singleton=1 AND revision=?`, now.UnixMilli(), s.Revision)
+		limit := catalogueDeadline(now.Add(notificationTestInterval))
+		if s.TestNotBefore.Valid && s.TestNotBefore.Int64 > limit {
+			// Persist once before refusing this request. Returning a rate
+			// error inside the transaction would roll back the correction.
+			_, e = tx.ExecContext(ctx, `UPDATE notification_settings SET test_not_before=? WHERE singleton=1 AND revision=?`, limit, s.Revision)
+			corrected = e == nil
+			return e
+		}
+		if s.TestNotBefore.Valid && now.UnixMilli() < s.TestNotBefore.Int64 {
+			return errNotificationTestRate
+		}
+		_, e = tx.ExecContext(ctx, `UPDATE notification_settings SET test_attempt=?,test_not_before=?,test_result='pending' WHERE singleton=1 AND revision=?`, now.UnixMilli(), limit, s.Revision)
 		return e
 	})
+	if e == nil && corrected {
+		e = errNotificationTestRate
+	}
 	return
 }
+
 func finishNotificationTest(ctx context.Context, c *catalogue, revision string, now time.Time, status string) error {
 	return c.write(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `UPDATE notification_settings SET test_result=? WHERE singleton=1 AND revision=? AND test_attempt=? AND test_result='pending'`, status, revision, now.UnixMilli())
