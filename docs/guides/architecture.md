@@ -46,6 +46,20 @@ The separate config and media roots are bound to an archive identity and held un
 
 See [storage](storage.md), [root binding](../../pkg/podcairn/archive_roots.go), [permissions](../../pkg/podcairn/permissions.go) and [schema](../../pkg/podcairn/catalogue_v29.sql).
 
+### State and configuration boundaries
+
+| Responsibility | Authority |
+| --- | --- |
+| Bootstrap and service identity | Explicit deployment inputs: roots, numeric identity, listeners, authentication and proxy/TLS configuration. |
+| Machine-local preferences | Independently versioned, archive-bound `settings.sqlite` (format 1): saved nonsecret schedules, logging, optional directory access, resource budgets and disk reserves. |
+| Archive state and policy | Canonical catalogue (schema 29): retained evidence, identities, durable intents, subscriptions, backup policy, notifications, network rules and distribution grants. |
+| Retained objects | Owned ordinary files under the media root, including protected originals and associated material. |
+| Transient state | In-memory sessions, queues, caches and work progress; not an alternative source of durable archive truth. |
+
+The catalogue uses typed SQLite tables, scoped constraints and indexed identities. Keep durable facts and policy in their responsible store rather than duplicating them in sidecar files or caches. The local settings store is a typed singleton, not a general key-value store. Built-in defaults are overlaid by explicitly saved preferences, then explicit environment overrides. Overrides are never written back; the effective configuration is fixed for the running writer, with validated pending changes applied on restart. Revision-checked edits prevent stale settings forms from silently replacing newer values. Authentication and mount authority remain outside browser-editable preferences.
+
+Full backups preserve source local settings as independently versioned evidence. Ordinary restore creates destination defaults; catalogue-only recovery retains the independently bound current settings store. Machine-local capacity is therefore not silently changed by restoring an older archive catalogue. See [deployment configuration](installation.md#deployment-configuration), [local preferences](../../pkg/podcairn/local_preferences.go) and [settings store](../../pkg/podcairn/settings_store.go).
+
 ## 3. Acquire original material and qualify before exposure
 
 **Context.** A successful HTTP transfer or recognizable media header does not establish a complete, safe or usable episode.
@@ -90,7 +104,9 @@ See [authentication and network policy](authentication.md), [private RSS](privat
 
 Maintain a canonical development schema and explicit forward transition machinery from a supported baseline, with refusal of incompatible earlier formats rather than automatic conversion or downgrade. Full stopped-writer backups preserve both roots with physical and independently versioned portable logical representations. Optional scheduled catalogue-only snapshots use a separate private backup location and are not copies of media. Restore checks identity, inventory and permissions; changing service UID/GID or permission profile requires explicit remapping. External deployment secrets must be retained separately. Catalogue-only recovery needs independent roots and conservative reconciliation, not blind replacement of a newer catalogue.
 
-**Consequences.** Recovery can require an administrator, additional disk space and a verified backup. No automatic reset or conversion is implied by a new schema. Snapshot retention concerns owned successful snapshots, not archive retention. Test backup and restore, including failure and interruption, rather than assuming a copied database is a complete recovery plan.
+Catalogue schema 29 and local settings format 1 are distinct from the full backup bundle (4), portable logical representation (1) and catalogue snapshot format (2). Version the representations independently; an application schema change need not redefine the portable backup encoding. Future supported upgrades must validate the source, preserve recoverable evidence and establish the target invariants before normal operation. Existing incompatible archive formats are not automatically converted.
+
+**Consequences.** Recovery can require an administrator, additional disk space and a verified backup. No automatic reset or conversion is implied by a new schema. Snapshot retention concerns owned successful snapshots, not archive retention. A SQLite database and its rollback journal must be preserved as one recovery unit; native recovery of correctly paired files is distinct from manually combining files from different copies or points in time. Archive binding and integrity checks cannot guarantee detection of every mismatched generation. Such recombination is unsupported. Use the documented backup and restore procedures; test recovery, including failure and interruption, rather than assuming a copied database is a complete recovery plan.
 
 See [recovery](recovery.md), [backup and restore](backup-and-restore.md), [catalogue upgrades](../../pkg/podcairn/catalogue_upgrade.go), [full backup](../../pkg/podcairn/backup_v2.go) and [snapshot restore](../../pkg/podcairn/catalogue_snapshot_restore.go).
 
@@ -116,6 +132,16 @@ Prefer focused Go code, small interfaces, the standard library where appropriate
 
 See [templates](../../pkg/podcairn/templates/), [theme](../../pkg/podcairn/theme.go), [refusals](../../pkg/podcairn/management_refusal.go), [contributor conventions](../../AGENTS.md) and [maintenance](../maintenance.md).
 
+## 9. Bound work rather than impose an archive-size quota
+
+**Context.** Publishers can expose large histories and deployments differ substantially in memory, CPU, network and storage capacity. A fixed per-deployment workload is not an appropriate measure of what has already been archived.
+
+**Decision and rationale.** Separate supported-format and security ceilings from configurable deployment capacity. Validate the resource vector together before runtime admission: feed input and concurrent parsing, per-object input, acquisition turns and poll slices, queues, RSS requests and streams, background proofs, cache sizes and management requests. Reserve capacity for useful work beyond feed refresh and for short requests alongside long streams. Keep durable disk reservations and free-space policy distinct from these workload controls. A smaller incoming-object budget can defer new acquisitions; it does not invalidate already qualified originals or redefine the limits used by verification, repair and restore.
+
+Use indexed, bounded catalogue traversal, bounded work batches, resumable native scheduling and evictable derived evidence. An administration page may paginate a history; RSS delivery must not quietly truncate eligible history to match a cache or page limit. Resource profiles are starting points, not hardware guarantees. Limits and concurrency must be measured against the actual deployment, and overloaded requests or deferred work must be reported honestly rather than treated as success.
+
+**Consequences.** Larger limits can consume more memory, CPU, temporary space and I/O; cache eviction can require evidence to be recomputed. Configuration cannot waive transport, decoder, parser, authentication or disclosure safeguards. No external scheduler, database server or shared cache is needed. See [deployment resource budgets](installation.md#deployment-resource-budgets), [resource validation](../../pkg/podcairn/resource_budgets.go) and [budget accounting](../../pkg/podcairn/budget.go).
+
 ## Component map
 
 The thin [main entry point](../../main.go) invokes the Go application package. The following links are starting points, not a complete file inventory.
@@ -124,6 +150,7 @@ The thin [main entry point](../../main.go) invokes the Go application package. T
 | --- | --- |
 | Runtime and native work | [runtime](../../pkg/podcairn/runtime.go), [scheduler](../../pkg/podcairn/scheduler.go), [budget](../../pkg/podcairn/budget.go) |
 | Roots, configuration and catalogue | [archive config](../../pkg/podcairn/archive_config.go), [catalogue](../../pkg/podcairn/catalogue.go), [schema](../../pkg/podcairn/catalogue_v29.sql), [upgrades](../../pkg/podcairn/catalogue_upgrade.go) |
+| Local preferences and resource admission | [preferences](../../pkg/podcairn/local_preferences.go), [settings store](../../pkg/podcairn/settings_store.go), [settings recovery](../../pkg/podcairn/settings_recovery.go), [resource budgets](../../pkg/podcairn/resource_budgets.go) |
 | Publisher evidence and acquisition | [feed catalogue](../../pkg/podcairn/feed_catalogue.go), [acquisition](../../pkg/podcairn/acquisition.go), [publisher reconciliation](../../pkg/podcairn/publisher_reconciliation.go) |
 | Network and media boundaries | [trusted network](../../pkg/podcairn/trusted_network.go), [media qualification](../../pkg/podcairn/media_qualification.go), [decoder](../../pkg/podcairn/decoder_cli.go) |
 | Delivery and management | [server](../../pkg/podcairn/server.go), [RSS assembly](../../pkg/podcairn/rss_assembly.go), [local delivery](../../pkg/podcairn/local.go), [templates](../../pkg/podcairn/templates/) |
@@ -136,15 +163,3 @@ The thin [main entry point](../../main.go) invokes the Go application package. T
 - Check bounds, authorization, privacy, negative cases and concurrent operations. Use synthetic reproductions; never publish real subscriptions, credentials or archive data.
 - Discuss changes to required infrastructure, archive or disclosure guarantees, identity, security, migration or dependency/licence boundaries before implementing a new design.
 - Add focused regression evidence and follow [development](../../DEVELOPMENT.md) and [maintenance](../maintenance.md) guidance. Explain the trade-off rather than treating the existing design as immutable.
-
-### Deployment-local preferences and portable evidence
-
-Authentication, mounts and deployment identity are external bootstrap inputs. A
-separate checked SQLite singleton stores only typed deployment-local preferences;
-its bound identity, revision and schema are verified before catalogue recovery.
-The active vector is immutable for a running writer, with explicit pending values
-and environment locks. Archive policy and evidence remain exclusively in the
-catalogue. Full backups preserve the source local store as independently versioned
-evidence, while ordinary restore creates destination defaults and catalogue-only
-restore retains the current local store. This separation prevents stale catalogue
-recovery from changing machine capacity or authentication.
