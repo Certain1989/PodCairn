@@ -73,6 +73,7 @@ func remapFixtureMedia(t *testing.T, r *archiveRoots, cfg Config, raw, protected
 		t.Fatal("strict original was not protected")
 	}
 	f.Protected = filepath.Join(archivePrivate, protectedFolder(id), v.name)
+	f.ProtectedHash = catalogueDigest(protected)
 	repairBytes(t, filepath.Join(cfg.MediaDir, f.Protected), protected)
 	return f
 }
@@ -83,6 +84,9 @@ func checkRemappedFixture(t *testing.T, cfg Config, f readerFixture, id string) 
 	r, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
 	catMust(t, e)
 	defer r.Close()
+	if f.ProtectedHash == "" {
+		t.Fatal("missing protected-original digest oracle")
+	}
 	if r.id != id || r.permissions != currentArchivePermissions(cfg.MediaPermissionProfile) {
 		t.Fatal("wrong restored binding")
 	}
@@ -90,7 +94,7 @@ func checkRemappedFixture(t *testing.T, cfg Config, f readerFixture, id string) 
 	for _, v := range []struct {
 		path, hash string
 		mode       uint32
-	}{{f.Audio, f.AudioHash, r.permissions.fileMode(false)}, {f.Artwork, f.ArtworkHash, r.permissions.fileMode(false)}, {f.Protected, "", privateFileMode}, {filepath.Join(filepath.Dir(f.Audio), "unknown.mp3"), f.AudioHash, privateFileMode}} {
+	}{{f.Audio, f.AudioHash, r.permissions.fileMode(false)}, {f.Artwork, f.ArtworkHash, r.permissions.fileMode(false)}, {f.Protected, f.ProtectedHash, privateFileMode}, {filepath.Join(filepath.Dir(f.Audio), "unknown.mp3"), f.AudioHash, privateFileMode}} {
 		path := filepath.Join(cfg.MediaDir, v.path)
 		st, e := os.Stat(path)
 		catMust(t, e)

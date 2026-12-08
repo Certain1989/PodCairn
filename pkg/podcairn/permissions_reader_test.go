@@ -25,8 +25,8 @@ const (
 )
 
 type readerFixture struct {
-	Audio, Artwork, Protected string
-	AudioHash, ArtworkHash    string
+	Audio, Artwork, Protected             string
+	AudioHash, ArtworkHash, ProtectedHash string
 }
 
 func TestMediaReaderFixtureHelper(t *testing.T) {

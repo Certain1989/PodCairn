@@ -402,7 +402,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 26. This baseline does not
+Fresh archives use the canonical catalogue version 29. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the
@@ -450,7 +450,8 @@ or ineligible subscriptions and queue refusals. Refresh admission is not a
 successful download. Verification examines current retained evidence; pause and
 resume explicitly set the requested state rather than toggle it. No bulk deletion,
 repair approval or other destructive operation is offered. A batch is limited to
-200 targets (the existing queue bound). Selections and results are private to the
+200 targets, independently of the configurable scheduler queue capacity.
+Selections and results are private to the
 management session, bounded to 16 sessions and expire ten minutes after the last selection or action change, or on process
 restart. Re-select refused targets after reviewing outcomes.
 

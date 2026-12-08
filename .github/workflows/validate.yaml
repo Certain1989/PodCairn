@@ -622,6 +622,7 @@ jobs:
           python3 -B tools/test-release-ci.py
           python3 -B tools/test-qualification-mode.py
           python3 -B tools/test-check-documentation.py
+          python3 -B tools/test-generate-media-fixtures.py
           python3 -B tools/check-documentation.py
           python3 -B tools/test-race-shard.py
           python3 -B tools/test-maintenance.py
