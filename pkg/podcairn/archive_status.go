@@ -166,15 +166,23 @@ func readArchiveStatus(ctx context.Context, conn *sql.Conn, id string, now time.
 	if e != nil {
 		return a, e
 	}
-	if e = conn.QueryRowContext(ctx, `SELECT coalesce((SELECT verification_status FROM artwork_evidence WHERE podcast_id=?),'')`, id).Scan(&a.CoverStatus); e != nil {
+	if e = conn.QueryRowContext(ctx, `SELECT coalesce((SELECT CASE
+ WHEN verification_status!='verified' THEN verification_status
+ WHEN checked_at IS NULL THEN 'unchecked'
+ WHEN checked_at>? THEN 'future'
+ WHEN checked_at<? THEN 'stale'
+ ELSE 'verified' END FROM artwork_evidence WHERE podcast_id=?),'')`, until, cutoff, id).Scan(&a.CoverStatus); e != nil {
 		return a, e
 	}
+	coverUnchecked := a.CoverStatus == "unchecked"
+	coverStale := a.CoverStatus == "stale" || a.CoverStatus == "future"
+	coverFault := a.CoverStatus != "" && a.CoverStatus != "verified" && !coverUnchecked && !coverStale
 	a.Health = "Unchecked"
-	if privacyHeld || a.CoverStatus != "" && a.CoverStatus != "verified" || a.Held+a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.Conflicts+a.UnknownPaths+a.IntentHeld+a.RepairPending+a.CleanupPending+a.CompanionIncomplete > 0 {
+	if privacyHeld || coverFault || a.Held+a.Missing+a.Damaged+a.Unreadable+a.Ambiguous+a.Conflicts+a.UnknownPaths+a.IntentHeld+a.RepairPending+a.CleanupPending+a.CompanionIncomplete > 0 {
 		a.Health = "Degraded"
-	} else if a.Owned > 0 && a.Verified == a.Owned && a.Pending == 0 && a.Preview == 0 && a.CompanionUnchecked == 0 && a.CompanionStale == 0 {
+	} else if a.Owned > 0 && a.Verified == a.Owned && a.Pending == 0 && a.Preview == 0 && a.CompanionUnchecked == 0 && a.CompanionStale == 0 && !coverUnchecked && !coverStale {
 		a.Health = "Healthy"
-	} else if a.Stale+a.CompanionStale > 0 {
+	} else if a.Stale+a.CompanionStale > 0 || coverStale {
 		a.Health = "Stale"
 	}
 	return a, nil

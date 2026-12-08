@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 28).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 29).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Integrity verification](#integrity-verification) · [Controlled repair](#controlled-repair) · [Operational recovery and retry limits](#operational-recovery-and-retry-limits)
 
@@ -18,6 +18,10 @@ Fresh means checked within the past seven days. Verification never repairs or
 registers a new baseline. Offline verification does not run inventory or
 interrupted publication recovery, and refuses to open a catalogue with a
 remaining SQLite journal. Use normal writer startup for reconciliation.
+Native crash recovery assumes the original database and its matching journal
+remain together. Manually mixing independently copied generations is unsupported
+and can silently alter catalogue or settings state; follow the
+[database and journal backup precautions](backup-and-restore.md#complete-backup).
 
 ### Schedule and run checks
 

@@ -105,3 +105,43 @@ func TestRestoreRejectsUnsupportedBackupBeforeWriting(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoreRechecksConfiguredDestination(t *testing.T) {
+	cfg, backup := nativeBackupFixture(t, "")
+	for _, logical := range []bool{false, true} {
+		for _, root := range []string{"config", "media"} {
+			target := emptyRestoreTargets(t, cfg)
+			path := target.ConfigDir
+			mode := os.FileMode(0700)
+			if root == "media" {
+				path = target.MediaDir
+				mode = os.FileMode(sharedDirMode)
+			}
+			retained := path + "-retained"
+			err := restoreArchiveWithFault(t.Context(), target, backup, false, logical, func(step string) error {
+				if step != "restore-validated" {
+					return nil
+				}
+				if err := os.Rename(path, retained); err != nil {
+					return err
+				}
+				return os.Mkdir(path, mode)
+			})
+			if err == nil {
+				t.Fatalf("restore reported success with changed %s destination (logical=%v)", root, logical)
+			}
+			markerRoot := target.ConfigDir
+			if root == "config" {
+				markerRoot = retained
+			}
+			if _, err := os.Stat(filepath.Join(markerRoot, restoreMarker)); err != nil {
+				t.Fatal("pending evidence missing", err)
+			}
+			entries, err := os.ReadDir(path)
+			catMust(t, err)
+			if len(entries) != 0 {
+				t.Fatal("replacement root modified")
+			}
+		}
+	}
+}

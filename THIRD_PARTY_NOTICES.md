@@ -90,7 +90,7 @@ availability for this exact package before registry distribution.
 
 ## Embedded SQLite driver and linked dependencies
 
-The following notices are from the pinned Go module distributions. SQLite is compiled into the executable; no external database service is needed.
+The following notices are from the pinned Go module distributions. SQLite is compiled into the executable; no external database service is needed. In the reproduced upstream SQLite driver notices, references to `LICENSE`, `LICENSE-SQLITE` and other licence files refer to the upstream module, not this application's MIT `LICENSE`. The applicable texts are reproduced below.
 
 ### github.com/dustin/go-humanize v1.1.0
 

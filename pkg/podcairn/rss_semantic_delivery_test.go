@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -149,9 +150,11 @@ func TestRSSSemanticFixtureDelivery(t *testing.T) {
 		var b bytes.Buffer
 		catMust(t, png.Encode(&b, im))
 		images[name] = b.Bytes()
-		projected, e := safeCover(b.Bytes())
-		catMust(t, e)
-		projections[name] = projected
+		// Independently encode the known, complete synthetic raster. Do not
+		// use the production qualification path to compute its own oracle.
+		var projected bytes.Buffer
+		catMust(t, jpeg.Encode(&projected, im, &jpeg.Options{Quality: 85}))
+		projections[name] = projected.Bytes()
 	}
 	var requests, missingRequests atomic.Int64
 	var feed = source

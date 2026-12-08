@@ -351,6 +351,9 @@ func (p *passthroughMetadata) metadataFreeJPEG(b []byte) bool {
 		for len(b) > 1 && b[1] == 0xff {
 			b = b[1:]
 		}
+		if len(b) < 2 {
+			return false
+		}
 		m := b[1]
 		b = b[2:]
 		if m == 0xd9 {

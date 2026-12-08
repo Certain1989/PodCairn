@@ -71,7 +71,7 @@ func readSettingsFile(dir *os.File, name string, limit int64) ([]byte, error) {
 // independently checked private copy and validate its exact schema and
 // archive binding. Do not remove suspect source bytes. The two archive locks
 // remain held by the caller; scratch never becomes an authority.
-func recoverSettingsStore(ctx context.Context, dir *os.File, id string, overrides preferenceValues) (*settingsStore, error) {
+func recoverSettingsStore(ctx context.Context, dir *os.File, id string, overrides preferenceValues, admit func(settingsRecord) error) (*settingsStore, error) {
 	journalName := settingsName + "-journal"
 	raw, err := readSettingsFile(dir, settingsName, settingsMaxBytes)
 	if err != nil {
@@ -149,6 +149,14 @@ func recoverSettingsStore(ctx context.Context, dir *os.File, id string, override
 	}
 	release()
 	release = nil
+	// All deterministic archive/command admission must succeed before the
+	// original journal is presented to SQLite. The scratch record is evidence,
+	// not a replacement authority.
+	if admit != nil {
+		if err = admit(expected); err != nil {
+			return nil, errors.Join(err, removeVerifiedSettingsScratch(dir, scratch))
+		}
+	}
 	conservative.absolute = max(conservative.absolute, effective.reserve.absolute)
 	conservative.percent = max(conservative.percent, effective.reserve.percent)
 	if err = sharedDisk.setDeploymentPolicy(conservative); err != nil {

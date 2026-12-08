@@ -73,20 +73,11 @@ func runConfigure(ctx context.Context, cfg Config, action string, input io.Reade
 		}
 		return recoverLocalDefaults(ctx, cfg, request.ArchiveID, requireMount)
 	}
-	r, err := acquireConfiguredRoots(ctx, cfg, requireMount, action == "list", action == "list")
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	record, err := r.settings.read(ctx)
-	if err != nil {
-		return err
-	}
+	patch := request.Values
 	if action != "list" {
-		if request.ArchiveID != r.id || !validRootBinding(request.Revision) || request.Confirm {
+		if !validRootBinding(request.Revision) || request.Confirm {
 			return errLocalSettings
 		}
-		patch := request.Values
 		if action == "reset" {
 			if len(request.Fields) == 0 || request.Values != nil {
 				return errLocalSettings
@@ -101,6 +92,26 @@ func runConfigure(ctx context.Context, cfg Config, action string, input io.Reade
 		} else if len(patch) == 0 || request.Fields != nil {
 			return errLocalSettings
 		}
+	}
+	r, err := acquireAdmittedRoots(ctx, cfg, requireMount, action == "list", action == "list", func(r *archiveRoots, _ Config, record settingsRecord) error {
+		if action == "list" {
+			return nil
+		}
+		if request.ArchiveID != r.id {
+			return errLocalSettings
+		}
+		_, _, err := validateSettingsPatch(record, request.Revision, patch, cfg.preferenceOverrides)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	record, err := r.settings.read(ctx)
+	if err != nil {
+		return err
+	}
+	if action != "list" {
 		record, err = r.settings.save(ctx, request.Revision, patch, cfg.preferenceOverrides)
 		if err != nil {
 			return err

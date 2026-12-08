@@ -366,22 +366,8 @@ func restoreCatalogueSnapshot(ctx context.Context, cfg Config, path string, requ
 	if e = tripAcquisition(fault, "snapshot-restore-validated"); e != nil {
 		return e
 	}
-	// The paths must still name the same qualified mount objects, and the
-	// stable lock files and media sentinel must remain the held objects.
-	current, e := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
-	if e != nil {
+	if e = verifyRestoreDestination(ctx, r, cfg, requireMount); e != nil {
 		return e
-	}
-	defer current.Close()
-	for _, pair := range [][2]*os.File{{r.config, current.config}, {r.media, current.media}} {
-		a, e := directoryIdentity(pair[0])
-		b, e2 := directoryIdentity(pair[1])
-		if e != nil || e2 != nil || a != b {
-			return errUnsafePath
-		}
-	}
-	if !archiveReady(ctx, r) {
-		return errCatalogueSnapshot
 	}
 	if e = unix.Unlinkat(int(r.config.Fd()), restoreMarker, 0); e != nil {
 		return e

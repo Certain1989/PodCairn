@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 28).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 29).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Optional scheduled catalogue snapshots](#optional-scheduled-catalogue-snapshots) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery)
 
@@ -29,12 +29,23 @@ globs; use the supported complete both-root backup procedure. Unknown hidden
 files are not removed automatically. Earlier provisional dot-prefixed archive
 roots and incomplete restore markers are refused, not migrated or deleted.
 
+> [!WARNING]
+> SQLite database and rollback-journal files form one recovery unit. Never
+> replace a catalogue or settings database while retaining a journal from
+> another copy or point in time, even when both belong to the same archive.
+> Native SQLite recovery cannot reliably detect such a mixed generation and
+> may replay unrelated pages. This manual recombination is unsupported.
+> Use the verified backup and restore commands, or a coherent filesystem copy
+> of both roots after a clean writer shutdown. If shutdown was unclean,
+> preserve the complete original database and journal together before
+> attempting recovery; do not delete, substitute or mix journal files.
+
 With the writer stopped, use `podcairn backup /backup` into an empty private
 external directory. It contains both trees, a content/alias manifest, and
 `catalogue.jsonl` (portable encoding version 1, separate source schema version
 and exact schema fingerprint, typed row records and end count; integers
 lossless, BLOBs base64). The first supported bundle manifest is version 4,
-kind `v4`, and the first supported source schema is v28. These three identities
+kind `v4`, and the first supported source schema is v29. These three identities
 are independent. The separately versioned SQLite local settings store is format 1. Its closed,
 verified bytes and binding are source evidence in the bundle. Bootstrap mode,
 required external input names and verified file-reference evidence are recorded

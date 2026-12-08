@@ -3,7 +3,7 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Development documentation.** This guide describes the unreleased canonical
-schema-28 baseline, not the published v1.0.0 release. For v1.0.0 use the
+schema-29 baseline, not the published v1.0.0 release. For v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 The current development version is experimental; earlier archive formats are
 not admitted. Do not initialize over existing data or attempt an implicit
@@ -215,7 +215,9 @@ rule (including any such enabled rule in a restored policy) also requires
 new state reviewed before retrying. Network settings actions do not scan or
 modify media or contact publishers; a pending SQLite journal must be resolved
 by normal writer recovery first. These actions share the browser policy,
-validation, and confirmation requirements. Never edit SQLite manually.
+validation, and confirmation requirements. Never edit SQLite manually. Never mix
+SQLite database and journal files from different copies or generations; use
+the [supported backup and recovery procedure](guides/backup-and-restore.md#complete-backup).
 
 For a published version use an immutable verified image digest, not a moving tag.
 
@@ -400,7 +402,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 26. This baseline does not
+Fresh archives use the canonical catalogue version 29. This baseline does not
 admit catalogues from previous schema versions or unknown future schemas.
 Startup refuses unsupported schemas rather than converting or resetting them.
 Do not use a different writer to change a refused catalogue. Retain the
@@ -448,7 +450,8 @@ or ineligible subscriptions and queue refusals. Refresh admission is not a
 successful download. Verification examines current retained evidence; pause and
 resume explicitly set the requested state rather than toggle it. No bulk deletion,
 repair approval or other destructive operation is offered. A batch is limited to
-200 targets (the existing queue bound). Selections and results are private to the
+200 targets, independently of the configurable scheduler queue capacity.
+Selections and results are private to the
 management session, bounded to 16 sessions and expire ten minutes after the last selection or action change, or on process
 restart. Re-select refused targets after reviewing outcomes.
 
@@ -496,7 +499,10 @@ separate from operational delivery status. Receiver acceptance does not prove
 phone delivery. Attempts have a 10-second deadline; operational failures retry
 with bounded backoff (up to one hour); permanent receiver rejection and rate
 limiting defer the entire operational destination rather than cycling through
-other incidents. Confirmed denied archive-work allocations are recorded before returning when
+other incidents. After a backward clock correction, outstanding operational
+retry deadlines are durably bounded to one hour, and the explicit test
+throttle to 30 seconds; prior observations and event identities are preserved.
+An interrupted test is not replayed. Confirmed denied archive-work allocations are recorded before returning when
 the catalogue can safely commit; the bounded requirement survives restart and
 is rechecked against available headroom. A failed catalogue reservation or
 unavailable catalogue can prevent recording; external monitoring is necessary.

@@ -967,15 +967,10 @@ func acceptCatalogueNotModified(ctx context.Context, c *catalogue, podcast strin
 	}
 	etag, lm := boundedValidator(scope.validators.ETag), usableLastModified(scope.validators.LastModified, scope.requested)
 	if (p.etag != "" || etag == "") && (p.lastModified != "" || lm == "") {
-		var failed bool
-		if e = c.read(ctx, func(q *sql.Conn) error {
-			return q.QueryRowContext(ctx, `SELECT feed_failures>0 FROM podcasts WHERE podcast_id=?`, podcast).Scan(&failed)
-		}); e != nil || !failed {
-			return e
-		}
+		return clearAcceptedFeedFailure(ctx, c, podcast, scope, p.hash)
 	}
 	return c.write(ctx, func(tx *sql.Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET etag=coalesce(etag,?),last_modified=coalesce(last_modified,?) WHERE podcast_id=? AND source_generation=? AND generation=? AND snapshot_sha256=?`, dbText(etag), dbText(lm), podcast, p.source, p.generation, p.hash))
+		return exactlyOne(tx.ExecContext(ctx, `UPDATE podcasts SET etag=coalesce(etag,?),last_modified=coalesce(last_modified,?),feed_failed_at=NULL,feed_failures=0,feed_failure_state='none' WHERE podcast_id=? AND source_generation=? AND generation=? AND snapshot_sha256=?`, dbText(etag), dbText(lm), podcast, p.source, p.generation, p.hash))
 	})
 }
 

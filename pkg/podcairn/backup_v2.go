@@ -365,26 +365,33 @@ func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m ba
 }
 
 func backupArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
-	r, e := acquireConfiguredRoots(ctx, cfg, requireMount, false, false)
+	var d *os.File
+	var bootstrap bootstrapEvidence
+	r, e := acquireAdmittedRoots(ctx, cfg, requireMount, false, false, func(r *archiveRoots, _ Config, _ settingsRecord) error {
+		var err error
+		d, err = externalRoot(dir, r.config, r.media)
+		if err != nil {
+			return err
+		}
+		if !emptyDir(d) {
+			return errOccupied
+		}
+		bootstrap, err = collectBootstrapEvidence(r)
+		if err != nil {
+			return err
+		}
+		return r.catalogue.fullIntegrity(ctx)
+	})
+	if d != nil {
+		defer d.Close()
+	}
 	if e != nil {
 		return e
 	}
 	defer r.Close()
-	d, e := externalRoot(dir, r.config, r.media)
-	if e != nil {
-		return e
-	}
-	defer d.Close()
-	if !emptyDir(d) {
-		return errOccupied
-	}
-	m := backupManifest{Version: backupBundleVersion, Kind: "v4", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir}
+	m := backupManifest{Version: backupBundleVersion, Kind: "v4", ArchiveID: r.id, Trees: map[string]treeInventory{}, ConfigRoot: cfg.ConfigDir, Bootstrap: bootstrap}
 	defer m.close()
 	cfg = r.configuration
-	m.Bootstrap, e = collectBootstrapEvidence(r)
-	if e != nil {
-		return e
-	}
 	if _, e = r.settings.read(ctx); e != nil {
 		return e
 	}
@@ -394,9 +401,6 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	r.settings = nil
 	if !settingsJournalSafe(r.config, true) {
 		return errLocalSettings
-	}
-	if e = r.catalogue.fullIntegrity(ctx); e != nil {
-		return e
 	}
 	// Measure exact export length before opening any destination file. Locks
 	// prevent a writer from changing the catalogue or either inventory.
@@ -691,6 +695,11 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 		return errCatalogue
 	}
 	r.id = id
+	// Retain the copied private directories independently of their names
+	// so final admission can recheck their identities without relocking.
+	if e = r.openPrivateWorkDirs(); e != nil {
+		return e
+	}
 	// Copy reservations cover allocations now reflected in free space. The
 	// catalogue wrapper separately reserves its journal/write growth.
 	releaseConfig()
@@ -791,10 +800,35 @@ func restoreArchiveWithTransition(ctx context.Context, cfg Config, dir string, o
 	if e = tripAcquisition(fault, "restore-validated"); e != nil {
 		return e
 	}
+	if e = verifyRestoreDestination(ctx, r, cfg, options.requireMount); e != nil {
+		return e
+	}
 	if e = unix.Unlinkat(int(r.config.Fd()), restoreMarker, 0); e != nil {
 		return e
 	}
 	return r.config.Sync()
+}
+
+// Final admission is shared by full and catalogue-only restores. The paths
+// must still name the qualified mount objects under the retained writer
+// locks, not merely a directory that remains accessible through an old fd.
+func verifyRestoreDestination(ctx context.Context, r *archiveRoots, cfg Config, requireMount bool) error {
+	current, err := openDistinctRoots(cfg.ConfigDir, cfg.MediaDir, requireMount)
+	if err != nil {
+		return err
+	}
+	defer current.Close()
+	for _, pair := range [][2]*os.File{{r.config, current.config}, {r.media, current.media}} {
+		a, err := directoryIdentity(pair[0])
+		b, otherErr := directoryIdentity(pair[1])
+		if err != nil || otherErr != nil || a != b {
+			return errUnsafePath
+		}
+	}
+	if !archiveReady(ctx, r) || r.settings == nil || r.settings.checkFile() != nil {
+		return errCatalogue
+	}
+	return nil
 }
 
 func BackupArchive(cfg Config, dir string) error {

@@ -9,30 +9,47 @@ import (
 // recovery, inventory or service admission. No bootstrap values are read
 // from the local store.
 func (r *archiveRoots) resolveSettings(ctx context.Context, cfg Config, readOnly bool) error {
-	var err error
-	if r.settings == nil {
-		r.settings, err = openSettingsStoreWithOverrides(ctx, r.config, r.id, readOnly, cfg.preferenceOverrides)
+	return r.resolveAdmittedSettings(ctx, cfg, readOnly, nil)
+}
+
+func (r *archiveRoots) resolveAdmittedSettings(ctx context.Context, cfg Config, readOnly bool, admit func(Config, settingsRecord) error) error {
+	var effective localPreferences
+	prepare := func(record settingsRecord) error {
+		var err error
+		_, effective, err = resolveLocalPreferences(record.saved, cfg.preferenceOverrides)
 		if err != nil {
 			return err
 		}
+		resolved := cfg.withPreferences(effective, record.revision)
+		if err = validateExternalBootstrap(resolved); err != nil {
+			return err
+		}
+		if err = sharedDisk.setDeploymentPolicy(effective.reserve); err != nil {
+			return err
+		}
+		r.configuration = resolved
+		if admit != nil {
+			return admit(resolved, record)
+		}
+		return nil
 	}
-	record, err := r.settings.read(ctx)
-	if err != nil {
-		return err
+	if r.settings == nil {
+		var err error
+		r.settings, err = openAdmittedSettingsStore(ctx, r.config, r.id, readOnly, cfg.preferenceOverrides, prepare)
+		if err != nil {
+			return err
+		}
+	} else {
+		record, err := r.settings.read(ctx)
+		if err != nil {
+			return err
+		}
+		if err = prepare(record); err != nil {
+			return err
+		}
 	}
-	_, effective, err := resolveLocalPreferences(record.saved, cfg.preferenceOverrides)
-	if err != nil {
-		return err
-	}
-	cfg = cfg.withPreferences(effective, record.revision)
-	if err = validateExternalBootstrap(cfg); err != nil {
-		return err
-	}
-	if err = sharedDisk.setDeploymentPolicy(effective.reserve); err != nil {
-		return err
-	}
-	r.configuration = cfg
-	return nil
+	// Recovery temporarily reinstates its conservative scratch reserve.
+	return sharedDisk.setDeploymentPolicy(effective.reserve)
 }
 
 func validateExternalBootstrap(cfg Config) error {
@@ -57,17 +74,18 @@ func readArchiveConfig(ctx context.Context, r *archiveRoots, cfg Config) (Config
 	return r.permissions.effectiveConfig(r.configuration), nil
 }
 func openRuntimeArchive(ctx context.Context, cfg Config, requireMount bool) (*archiveRoots, Config, error) {
-	r, e := acquireConfiguredRoots(ctx, cfg, requireMount, false, false)
+	r, e := acquireAdmittedRoots(ctx, cfg, requireMount, false, false, func(_ *archiveRoots, resolved Config, _ settingsRecord) error {
+		if err := validateInitialListener(ctx, resolved); err != nil {
+			return err
+		}
+		_, err := managementTLSConfig(resolved)
+		return err
+	})
 	if e != nil {
 		return nil, cfg, e
 	}
 	cfg = r.configuration
-	if e = validateInitialListener(ctx, cfg); e == nil {
-		_, e = managementTLSConfig(cfg)
-	}
-	if e == nil {
-		e = upgradeLockedCatalogue(ctx, r)
-	}
+	e = upgradeLockedCatalogue(ctx, r)
 	if e != nil {
 		_ = r.Close()
 		return nil, cfg, e

@@ -105,3 +105,54 @@ func TestArchiveStatusCompanionObservationCounts(t *testing.T) {
 		return nil
 	}))
 }
+
+func TestArchiveStatusOwnedCoverFreshness(t *testing.T) {
+	ctx := t.Context()
+	r, _ := rssScaleArchive(t, 1, 0)
+	c := r.catalogue
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	cutoff, until := catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli()
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE episodes SET checked_at=? WHERE podcast_id=?`, until, testPodcastID)
+		return err
+	}))
+	check := func(status, health string, problems int) {
+		t.Helper()
+		catMust(t, c.read(ctx, func(q *sql.Conn) error {
+			a, err := readArchiveStatus(ctx, q, testPodcastID, now, false)
+			if err != nil {
+				return err
+			}
+			if a.CoverStatus != status || a.Health != health || (problemArchive{Integrity: a}).count("cover") != problems {
+				t.Fatalf("cover=%q health=%q, want %q/%q", a.CoverStatus, a.Health, status, health)
+			}
+			return nil
+		}))
+	}
+	check("", "Healthy", 0)
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO path_claims(podcast_id,exact_name,claim_key,stem_key,reason) VALUES(?,?,?,?,'sidecar')`, testPodcastID, coverFilename, foldName(coverFilename), claimStem(coverFilename)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO artwork_evidence(podcast_id,claim_key,sha256,size) VALUES(?,?,?,?)`, testPodcastID, foldName(coverFilename), catalogueDigest([]byte("synthetic cover")), 15)
+		return err
+	}))
+	check("unchecked", "Unchecked", 1)
+	for _, tc := range []struct {
+		status, stored, health string
+		checked                int64
+		problems               int
+	}{
+		{"verified", "verified", "Healthy", cutoff, 0},
+		{"stale", "verified", "Stale", cutoff - 1, 1},
+		{"future", "verified", "Stale", until + 1, 1},
+		{"mismatch", "mismatch", "Degraded", cutoff - 1, 1},
+		{"verified", "verified", "Healthy", until, 0},
+	} {
+		catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE artwork_evidence SET verification_status=?,checked_at=? WHERE podcast_id=?`, tc.stored, tc.checked, testPodcastID)
+			return err
+		}))
+		check(tc.status, tc.health, tc.problems)
+	}
+}

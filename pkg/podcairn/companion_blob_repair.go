@@ -159,12 +159,15 @@ func runLocalCompanionRepair(ctx context.Context, r *archiveRoots, podcast strin
 		return report, errSettings
 	}
 	if _, e := companionClaim(ctx, r.catalogue, podcast, req.Companion); e == nil {
+		if e = validateLocalCompanionRepairShape(req, true); e != nil {
+			return report, e
+		}
 		return runLocalCompanionFileRepair(ctx, r, podcast, req, qualifiedRepairExchange, nil)
 	} else if !errors.Is(e, sql.ErrNoRows) {
 		return report, e
 	}
-	if req.RepairMode != "" && req.RepairMode != "damaged-exact" {
-		return report, errSettings
+	if e := validateLocalCompanionRepairShape(req, false); e != nil {
+		return report, e
 	}
 
 	unlock, ok := tryLockPodcast(podcast)

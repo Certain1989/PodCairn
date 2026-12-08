@@ -339,6 +339,11 @@ func (app *App) catalogueDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, req localRequest, locators []string, out io.Writer) error {
+	if len(locators) == 0 {
+		if err := validateLocalCatalogueRequest(req); err != nil {
+			return err
+		}
+	}
 	encode := func(v any) error { return json.NewEncoder(out).Encode(v) }
 	budget := newAcquisitionPassBudget(anchorDir(r.media), clientResourceBudgets(client))
 	add := func(locator string) error {

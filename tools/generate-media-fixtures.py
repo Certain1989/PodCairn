@@ -52,6 +52,25 @@ def chapters(version=4):
     return result + frame("CTOC", b"private-toc\0\x03\x02private-element-0\0private-element-1\0", version)
 
 
+# These are the outputs owned by this generator. The intentionally truncated
+# control, encoded supplemental inputs, raster and correction files have
+# separate qualification oracles; never decode them as standalone audio.
+GENERATED_AUDIO = (
+    "aac.m4a", "alac.m4a", "audio.flac", "audio.m4b", "audio.mp4", "audio.opus",
+    "chapters-cover.m4b", "chapters-v3.mp3", "chapters-v4.mp3", "chapters.m4b",
+    "extended-v3.mp3", "footer-v4.mp3", "picture-v2.mp3", "plain.mp3",
+    "unsafe-cover.m4b", "vorbis.ogg",
+)
+
+
+def verify_generated_audio(directory):
+    for name in GENERATED_AUDIO:
+        path = directory / name
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-xerror", "-nostdin", "-i", str(path), "-map", "0:a:0", "-f", "null", "-"], check=True, timeout=30)
+
+
 def main():
     version = subprocess.check_output(["ffmpeg", "-version"], text=True).splitlines()[0]
     print(version)
@@ -97,10 +116,7 @@ def main():
             cover = pathlib.Path(tmp) / "cover.png"
             cover.write_bytes(picture(with_metadata))
             run("-i", OUT / "chapters.m4b", "-i", cover, "-map", "0:a:0", "-map", "1:v:0", "-map_metadata", "0", "-map_chapters", "0", "-c:a", "copy", "-c:v", "copy", "-disposition:v:0", "attached_pic", OUT / name)
-    for path in sorted(OUT.iterdir()):
-        if path.name == "truncated.mp3" or not path.is_file():
-            continue
-        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-xerror", "-nostdin", "-i", str(path), "-map", "0:a:0", "-f", "null", "-"], check=True, timeout=30)
+    verify_generated_audio(OUT)
 
 
 if __name__ == "__main__":

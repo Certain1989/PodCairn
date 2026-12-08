@@ -261,7 +261,7 @@ func TestNotificationSQLConstraints(t *testing.T) {
 	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
 		return observeNotification(ctx, tx, s, testPodcastID, "feed", notificationImpaired(1, 1), time.Now())
 	}))
-	for _, stmt := range []string{`UPDATE notification_incidents SET scope=''`, `UPDATE notification_incidents SET occurrence=NULL`, `UPDATE notification_incidents SET storage_media_need=1`, `UPDATE notification_incidents SET pending='recovery'`, `UPDATE notification_settings SET blocked_until=1`, `UPDATE podcasts SET feed_failure_state='blocked'`, `UPDATE episodes SET acquisition_failures=2`} {
+	for _, stmt := range []string{`UPDATE notification_incidents SET scope=''`, `UPDATE notification_incidents SET occurrence=NULL`, `UPDATE notification_incidents SET storage_media_need=1`, `UPDATE notification_incidents SET pending='recovery'`, `UPDATE notification_settings SET blocked_until=1`, `UPDATE notification_settings SET test_not_before=1`, `UPDATE notification_settings SET test_attempt=1,test_result='accepted'`, `UPDATE podcasts SET feed_failure_state='blocked'`, `UPDATE episodes SET acquisition_failures=2`} {
 		catMust(t, c.read(ctx, func(q *sql.Conn) error {
 			tx, e := q.BeginTx(ctx, nil)
 			if e != nil {

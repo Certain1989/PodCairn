@@ -387,6 +387,16 @@ func scheduledVerification(ctx context.Context, r *archiveRoots, interval time.D
 	if e != nil {
 		return e
 	}
+	if started.Valid && started.Int64 > catalogueDeadline(now) {
+		if yield() {
+			return nil
+		}
+		// This field is the schedule anchor, not an observation timestamp.
+		// Rebase once on clock rollback and retain the cursor and outcome.
+		return r.catalogue.write(ctx, func(tx *sql.Tx) error {
+			return exactlyOne(tx.ExecContext(ctx, `UPDATE archive SET verification_started=? WHERE singleton=1 AND verification_started IS ? AND verification_cursor=?`, catalogueDeadline(now), started, cursor))
+		})
+	}
 	if started.Valid && now.Before(time.UnixMilli(started.Int64).Add(interval)) {
 		return nil
 	}

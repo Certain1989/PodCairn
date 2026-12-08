@@ -159,6 +159,55 @@ func (v notificationIncident) event() notificationEvent {
 	return notificationEvent{ID: catalogueDigest([]byte(v.occurrence + "\x00" + v.revision + "\x00" + v.pending))[:32], Category: category, Transition: v.pending, Severity: severity, Count: count, OccurredAt: catalogueTime(v.eventAt)}
 }
 
+// Correct implausibly future scheduling deadlines without altering event
+// identity, occurrence time or the observed receiver failure. The worker
+// checks a sparse due index and writes only when correction is necessary.
+// A bounded batch leaves unrelated eligible work available each turn.
+func loadNotificationSchedule(ctx context.Context, c *catalogue, now time.Time) (s notificationSettings, err error) {
+	limit := catalogueDeadline(now.Add(time.Hour))
+	testLimit := catalogueDeadline(now.Add(notificationTestInterval))
+	var future bool
+	err = c.read(ctx, func(q *sql.Conn) error {
+		var e error
+		s, e = readNotificationSettings(ctx, q)
+		if e != nil || !s.Enabled {
+			return e
+		}
+		return q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notification_incidents WHERE delivery_revision=? AND pending!='' AND state!='uncertain' AND due_at>?)`, s.Revision, limit).Scan(&future)
+	})
+	if err != nil {
+		return
+	}
+	if !future && (!s.Enabled || !s.BlockedUntil.Valid || s.BlockedUntil.Int64 <= limit) && (!s.TestNotBefore.Valid || s.TestNotBefore.Int64 <= testLimit || s.TestResult == "pending") {
+		return
+	}
+	err = c.write(ctx, func(tx *sql.Tx) error {
+		var e error
+		s, e = readNotificationSettings(ctx, tx)
+		if e != nil {
+			return e
+		}
+		if s.Enabled && s.BlockedUntil.Valid && s.BlockedUntil.Int64 > limit {
+			if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET blocked_until=? WHERE singleton=1 AND revision=?`, limit, s.Revision); e != nil {
+				return e
+			}
+			s.BlockedUntil.Int64 = limit
+		}
+		if s.TestNotBefore.Valid && s.TestNotBefore.Int64 > testLimit && s.TestResult != "pending" {
+			if _, e = tx.ExecContext(ctx, `UPDATE notification_settings SET test_not_before=? WHERE singleton=1 AND revision=?`, testLimit, s.Revision); e != nil {
+				return e
+			}
+			s.TestNotBefore.Int64 = testLimit
+		}
+		if !s.Enabled {
+			return nil
+		}
+		_, e = tx.ExecContext(ctx, `UPDATE notification_incidents SET due_at=?1 WHERE occurrence IN (SELECT occurrence FROM notification_incidents WHERE delivery_revision=?2 AND pending!='' AND state!='uncertain' AND due_at>?1 ORDER BY due_at,occurrence LIMIT 256)`, limit, s.Revision)
+		return e
+	})
+	return
+}
+
 func nextNotification(ctx context.Context, q catalogueQuery, s notificationSettings, now time.Time) (notificationIncident, error) {
 	if !s.Enabled || s.BlockedUntil.Valid && now.UnixMilli() < s.BlockedUntil.Int64 {
 		return notificationIncident{}, sql.ErrNoRows

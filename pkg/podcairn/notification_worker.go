@@ -140,6 +140,11 @@ func (w *notificationWorker) globalObservations(now time.Time) (storageNotificat
 func (w *notificationWorker) step(now time.Time) error {
 	c := w.app.Roots.catalogue
 	ctx := w.ctx
+	// In-process timers ordinarily carry monotonic readings. Bound a
+	// non-monotonic clock too, without extending an already clamped wait.
+	w.nextGlobal = minTime(w.nextGlobal, now.Add(30*time.Second))
+	w.nextScopes = minTime(w.nextScopes, now.Add(15*time.Second))
+	w.nextAttempt = minTime(w.nextAttempt, now.Add(time.Second))
 	if !now.Before(w.nextGlobal) {
 		if e := w.reconcile(now, ""); e != nil {
 			return e
@@ -178,7 +183,7 @@ func (w *notificationWorker) step(now time.Time) error {
 			w.nextScopes = now.Add(15 * time.Second)
 		}
 	}
-	s, e := loadNotificationSettings(ctx, c)
+	s, e := loadNotificationSchedule(ctx, c, now)
 	if e != nil {
 		return e
 	}
