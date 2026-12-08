@@ -459,13 +459,17 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 					return e
 				}
 				typ, length := unqualifiedAttribute(el.Attr, "type"), unqualifiedAttribute(el.Attr, "length")
-				preserve := name != t.Name
+				// The typed locators below are acquisition evidence only. Keep the
+				// complete bounded declaration, including publisher attributes and
+				// nested extension content, in the private metadata representation.
+				if e := preservePublisherScope(&el, scope); e != nil {
+					return e
+				}
 				for _, part := range el.Parts {
 					src := part.Element
 					if src == nil || canonicalFeedName(src.Name) != (xml.Name{Space: podcastNamespace, Local: "source"}) {
 						continue
 					}
-					preserve = preserve || canonicalFeedName(src.Name) != src.Name
 					uri := unqualifiedAttribute(src.Attr, "uri")
 					childScope := scope.child(src.Attr)
 					loc, e := childScope.acquisition(uri)
@@ -476,7 +480,6 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 						if e := childScope.evidence(src); e != nil {
 							return e
 						}
-						preserve = true
 					}
 					if len(alternates) >= 64 || len(loc) > maxLocatorBytes || len(typ) > 128 || len(length) > 32 {
 						item.AlternateOverflow = true
@@ -484,9 +487,7 @@ func (item *RSSItem) decodeScoped(d *xml.Decoder, start xml.StartElement, parent
 					}
 					alternates = append(alternates, RSSEnclosure{URL: loc, Type: typ, Length: length})
 				}
-				if preserve {
-					metadata = append(metadata, el)
-				}
+				metadata = append(metadata, el)
 				continue
 			case t.Name.Space == simpleChaptersNamespace && t.Name.Local == "chapters":
 				v, err := decodeSimpleChapterSource(d, t, scope)

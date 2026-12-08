@@ -140,3 +140,49 @@ func TestFeedSingletonRoleArchiveProjection(t *testing.T) {
 	}
 	assertUpgradeBytes(t, filepath.Join(media, v.folder, v.name), raw)
 }
+
+func TestAlternateDeclarationPrivateFidelity(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	seedCatalogue(t, r.catalogue)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error { _, e := tx.Exec(`DELETE FROM episodes`); return e }))
+	parse := func(label string, prefix string, locator string) *RSSFeed {
+		t.Helper()
+		body := roleFeedNamespaces + `<channel><title>Example</title><item><guid>recording</guid><title>Recording</title><enclosure url="https://example.invalid/primary.mp3" type="audio/mpeg"/><` + prefix + `:alternateEnclosure type="audio/mpeg" title="` + label + `" bitrate="128000"><` + prefix + `:source uri="` + locator + `"/><` + prefix + `:integrity type="example" value="publisher evidence"/></` + prefix + `:alternateEnclosure></item></channel></rss>`
+		f, e := parseFeedScoped([]byte(body), nil, "https://example.invalid/feed")
+		catMust(t, e)
+		return f
+	}
+	first := parse("First edition", "p", "https://example.invalid/alternate.mp3")
+	second := parse("Second edition", "p", "https://example.invalid/alternate.mp3")
+	for _, f := range []*RSSFeed{first, second, parse("Scoped edition", "pi", "alternate.mp3")} {
+		item := f.Channel.Items[0]
+		if item.Enclosure.URL != "https://example.invalid/primary.mp3" || item.AlternateJSON != first.Channel.Items[0].AlternateJSON {
+			t.Fatal("declaration altered acquisition selection")
+		}
+		var nodes []publisherElement
+		catMust(t, json.Unmarshal([]byte(item.PublisherMetadata), &nodes))
+		if len(nodes) != 1 || unqualifiedAttribute(nodes[0].Attr, "bitrate") != "128000" || len(nodes[0].Parts) != 2 || nodes[0].Parts[1].Element == nil || nodes[0].Parts[1].Element.Name.Local != "integrity" {
+			t.Fatal("declaration semantics lost")
+		}
+	}
+	a, e := acceptedFeedDigest(first, maxFeedContextBytes)
+	catMust(t, e)
+	b, e := acceptedFeedDigest(second, maxFeedContextBytes)
+	catMust(t, e)
+	if a == b {
+		t.Fatal("metadata-only change compared equal")
+	}
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(0), first))
+	catMust(t, mergeCatalogueFeed(ctx, r.catalogue, testPodcastID, testCatalogueFeedScope(1), second))
+	catalogueCount(t, r.catalogue, "episodes", 1)
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var count int
+		e := q.QueryRowContext(ctx, `SELECT count(*) FROM companion_assets WHERE mime=? AND body=?`, publisherMetadataMIME, []byte(second.Channel.Items[0].PublisherMetadata)).Scan(&count)
+		if e == nil && count != 1 {
+			t.Fatal("changed private declaration not retained")
+		}
+		return e
+	}))
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+}
