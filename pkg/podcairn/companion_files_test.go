@@ -704,12 +704,12 @@ func testCompanionOriginal(t *testing.T, r *archiveRoots, id string) []byte {
 }
 
 func testFileCompanionContent(ctx context.Context, r *archiveRoots, id string) ([]byte, string, error) {
-	v, e := openCompanionFilePresentation(ctx, r, testPodcastID, id, nil)
+	d := newRSSDelivery(ctx, r, "https://example.invalid")
+	defer d.stopAndWait()
+	v, e := d.openCompanionFilePresentation(ctx, r, testPodcastID, id, nil)
 	if e != nil {
 		return nil, "", e
 	}
 	defer v.f.close()
-	d := newRSSDelivery(ctx, r, "https://example.invalid")
-	defer d.stopAndWait()
 	return d.qualifyCompanionFile(ctx, v, nil, "https://example.invalid/archive")
 }

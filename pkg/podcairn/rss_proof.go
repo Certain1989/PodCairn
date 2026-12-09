@@ -27,6 +27,7 @@ type rssProofKey struct {
 
 type rssProofEvidence struct {
 	stat    unix.Stat_t
+	change  *rssChangeToken
 	allowed bool
 	checked time.Time
 }
@@ -50,12 +51,12 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 	}
 	d.mu.Lock()
 	verified, ok := d.verified.get(key.digest)
-	if !ok || !statStable(verified, before) {
+	if !ok || verified.change != f.change || !statStable(verified.stat, before) || !d.changes.valid(f.change) {
 		d.mu.Unlock()
 		return false, errRSSVerificationIncomplete
 	}
 	if proof, ok := d.proofs.get(key); ok {
-		if statStable(proof.stat, before) && (proof.allowed || time.Since(proof.checked) < time.Minute) {
+		if proof.change == f.change && statStable(proof.stat, before) && (proof.allowed || time.Since(proof.checked) < time.Minute) {
 			d.mu.Unlock()
 			return proof.allowed, nil
 		}
@@ -76,10 +77,13 @@ func (d *rssDelivery) archiveProof(ctx context.Context, f *intentFile, item rssF
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(d.proofBusy, key)
+		if !d.changes.valid(f.change) {
+			return false, errRSSProofIncomplete
+		}
 		if e != nil {
 			return false, e
 		}
-		d.proofs.put(key, rssProofEvidence{after, allowed, time.Now()})
+		d.proofs.put(key, rssProofEvidence{after, f.change, allowed, time.Now()})
 		return allowed, nil
 	}
 

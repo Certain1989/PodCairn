@@ -975,9 +975,13 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 
 	_, e := companionClaim(ctx, d.roots.catalogue, podcast, id)
 	if e == nil {
-		v, e := openCompanionFilePresentation(ctx, d.roots, podcast, id, nil)
+		v, e := d.openCompanionFilePresentation(ctx, d.roots, podcast, id, nil)
 		unlock()
 		if e != nil {
+			if errors.Is(e, errInspectionUncertain) {
+				http.Error(w, "archive unavailable", 503)
+				return
+			}
 			http.NotFound(w, r)
 			return
 		}
@@ -1019,6 +1023,10 @@ func serveCompanion(ctx context.Context, d *rssDelivery, w http.ResponseWriter, 
 		}
 		defer d.releaseStream()
 		if !authorized() {
+			return
+		}
+		if !d.currentChange(v.f) {
+			http.Error(w, "archive unavailable", 503)
 			return
 		}
 		w.Header().Set("Content-Type", typ)

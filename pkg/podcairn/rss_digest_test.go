@@ -6,9 +6,17 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestRSSDigestResumesAndInvalidates(t *testing.T) {
+	t.Run("ordinary", func(t *testing.T) { testRSSDigestResumesAndInvalidates(t, false) })
+	t.Run("equal-metadata", func(t *testing.T) { testRSSDigestResumesAndInvalidates(t, true) })
+}
+
+func testRSSDigestResumesAndInvalidates(t *testing.T, collision bool) {
+	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 	dfd, e := os.Open(dir)
@@ -18,12 +26,37 @@ func TestRSSDigestResumesAndInvalidates(t *testing.T) {
 	name := "sample.mp3"
 	path := filepath.Join(dir, name)
 	catMust(t, os.WriteFile(path, data, 0640))
+	catMust(t, os.Chmod(path, sharedFileMode))
 	item := rssFile{name: name, size: int64(len(data)), hash: catalogueDigest(data)}
 	d := newRSSDelivery(ctx, nil, "https://example.invalid")
+	forceEqual := false
 	step := func(budget int64) error {
-		f, e := rssOpenAt(dfd, item, sharedFileMode)
+		f, e := d.openRSSFileAt(dfd, item, sharedFileMode)
 		catMust(t, e)
 		defer f.close()
+		if collision && forceEqual {
+			// Simulate the metadata returned by a filesystem whose change
+			// timestamps collide. Mutate actual bytes with ordinary syscalls;
+			// only the previous evidence's stat fields are substituted.
+			var st unix.Stat_t
+			catMust(t, unix.Fstat(int(f.file.Fd()), &st))
+			key := rssDigestKey{f.id, item.hash}
+			d.mu.Lock()
+			old, complete := d.verified.get(key)
+			if complete {
+				old.stat = st
+				d.verified.put(key, old)
+			}
+			p := d.partial[key]
+			if p != nil {
+				p.stat = st
+			}
+			d.mu.Unlock()
+			if !complete && p == nil {
+				t.Fatal("missing prior evidence for collision control")
+			}
+		}
+		forceEqual = false
 		return d.verifyStep(ctx, f, item.hash, budget)
 	}
 	// Multiple opens must advance, not restart or admit an incomplete prefix.
@@ -50,6 +83,7 @@ func TestRSSDigestResumesAndInvalidates(t *testing.T) {
 	modified := bytes.Clone(data)
 	modified[0] ^= 1
 	catMust(t, os.WriteFile(path, modified, 0640))
+	forceEqual = true
 	if e := step(65536); !errors.Is(e, errRSSVerificationIncomplete) {
 		t.Fatalf("changed file: %v", e)
 	}
@@ -58,6 +92,7 @@ func TestRSSDigestResumesAndInvalidates(t *testing.T) {
 	}
 	modified[1] ^= 1
 	catMust(t, os.WriteFile(path, modified, 0640))
+	forceEqual = true
 	if e := step(65536); !errors.Is(e, errRSSVerificationIncomplete) {
 		t.Fatalf("changed prefix: %v", e)
 	}
@@ -72,6 +107,16 @@ func TestRSSDigestResumesAndInvalidates(t *testing.T) {
 	if len(d.partial) != 0 || len(d.verified.entries) != 0 {
 		t.Fatal("failed evidence retained")
 	}
+	catMust(t, os.WriteFile(path, data, 0640))
+	catMust(t, step(int64(len(data))))
+	// Atomic replacement is a different file even if the size is the same.
+	replacement := filepath.Join(dir, "replacement.mp3")
+	catMust(t, os.WriteFile(replacement, modified, 0640))
+	catMust(t, os.Chmod(replacement, sharedFileMode))
+	catMust(t, os.Rename(replacement, path))
+	if e := step(int64(len(data))); !errors.Is(e, errRSSDigestMismatch) {
+		t.Fatalf("replacement: %v", e)
+	}
 }
 
 func TestRSSPartialDigestCacheBound(t *testing.T) {
@@ -85,7 +130,7 @@ func TestRSSPartialDigestCacheBound(t *testing.T) {
 		name := string(rune('a'+i)) + ".mp3"
 		data := []byte("synthetic bytes")
 		catMust(t, os.WriteFile(filepath.Join(dir, name), data, 0640))
-		f, e := rssOpenAt(dfd, rssFile{name: name, size: int64(len(data))}, sharedFileMode)
+		f, e := d.openRSSFileAt(dfd, rssFile{name: name, size: int64(len(data))}, sharedFileMode)
 		catMust(t, e)
 		e = d.verifyStep(ctx, f, catalogueDigest(data), 1)
 		f.close()
@@ -128,7 +173,7 @@ func TestRSSInterleavedDigestProgress(t *testing.T) {
 		for feed, dir := range dirs {
 			complete := true
 			for _, item := range items[feed] {
-				f, e := rssOpenAt(dir, item, sharedFileMode)
+				f, e := d.openRSSFileAt(dir, item, sharedFileMode)
 				catMust(t, e)
 				e = d.verifyStep(ctx, f, item.hash, 64<<10)
 				f.close()

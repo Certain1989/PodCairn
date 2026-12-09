@@ -268,7 +268,10 @@ func nextCompanionRSSRef(ctx context.Context, c *catalogue, podcast, episode str
 	return v, e
 }
 
-type companionProofKey struct{ id, hash, context string }
+type companionProofKey struct {
+	id, hash, context string
+	change            *rssChangeToken
+}
 type companionProof struct {
 	key           companionProofKey
 	allowed       bool
@@ -431,9 +434,9 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		// selection and projection. The selected page contains live evidence;
 		// other callers and historical fallbacks still query by asset ID.
 		if a.evidence.size > 0 {
-			current, e = openCompanionFileEvidence(ctx, d.roots, podcast, a.id, *meta, a.evidence)
+			current, e = d.openCompanionFileEvidence(ctx, d.roots, podcast, a.id, *meta, a.evidence)
 		} else {
-			current, e = openCompanionFilePresentation(ctx, d.roots, podcast, a.id, meta)
+			current, e = d.openCompanionFilePresentation(ctx, d.roots, podcast, a.id, meta)
 		}
 		if errors.Is(e, errMediaHeld) || errors.Is(e, errAcquisitionHeld) || errors.Is(e, sql.ErrNoRows) {
 			return companionProof{}, nil
@@ -444,13 +447,20 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		physicalKey = current.key
 		defer current.f.close()
 	}
-	key := companionProofKey{a.id, a.hash, contextKey + "\x00" + physicalKey}
+	key := companionProofKey{id: a.id, hash: a.hash, context: contextKey + "\x00" + physicalKey}
+	if a.file {
+		key.change = current.f.change
+	}
 
 	zero := companionProof{key: key}
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
 	}
 	d.mu.Lock()
+	if a.file && !d.changes.valid(key.change) {
+		d.mu.Unlock()
+		return zero, errRSSProofIncomplete
+	}
 	c := &d.companionProofs
 	if c.entries == nil {
 		c.entries = map[companionProofKey]*list.Element{}
@@ -481,13 +491,13 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 			if !foreground {
 				// The request may have released its podcast lock. Reopen
 				// against current catalogue and physical evidence.
-				v, e = openCompanionFilePresentation(work, d.roots, podcast, a.id, meta)
+				v, e = d.openCompanionFilePresentation(work, d.roots, podcast, a.id, meta)
 				if e == nil {
 					defer v.f.close()
 				}
 			}
 			if e == nil {
-				if v.key != physicalKey || v.hash != a.hash || v.representation != current.representation || v.episode != current.episode || v.effective != current.effective {
+				if v.f.change != key.change || v.key != physicalKey || v.hash != a.hash || v.representation != current.representation || v.episode != current.episode || v.effective != current.effective {
 					return p, errRSSProofIncomplete
 				}
 				_, p.mime, e = d.qualifyCompanionFile(work, v, nil, base)
@@ -543,6 +553,9 @@ func (d *rssDelivery) companionProof(ctx context.Context, podcast, base string, 
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(c.busy, key)
+		if a.file && !d.changes.valid(key.change) {
+			return zero, errRSSProofIncomplete
+		}
 		if e != nil {
 			return zero, e
 		}

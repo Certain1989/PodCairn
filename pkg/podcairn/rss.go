@@ -42,8 +42,13 @@ var errRSSVerificationIncomplete = errors.New("archive digest verification incom
 // so an unfinished verification cannot displace all evidence for a feed.
 const rssPartialLimit = 16
 
-type rssDigestProgress struct {
+type rssDigestEvidence struct {
 	stat   unix.Stat_t
+	change *rssChangeToken
+}
+
+type rssDigestProgress struct {
+	rssDigestEvidence
 	hash   hash.Hash
 	offset int64
 	busy   bool
@@ -71,7 +76,8 @@ type rssDelivery struct {
 	longHints        rssEvidenceCache[string, bool]
 	limiter          authGate
 	mu               sync.Mutex
-	verified         rssEvidenceCache[rssDigestKey, unix.Stat_t]
+	changes          rssChanges
+	verified         rssEvidenceCache[rssDigestKey, rssDigestEvidence]
 	partial          map[rssDigestKey]*rssDigestProgress
 	proofs           rssEvidenceCache[rssProofKey, rssProofEvidence]
 	proofBusy        map[rssProofKey]bool
@@ -86,17 +92,20 @@ func newRSSDelivery(ctx context.Context, roots *archiveRoots, origin string) *rs
 
 func newRSSDeliveryWithBudgets(ctx context.Context, roots *archiveRoots, origin string, budgets resourceBudgets) *rssDelivery {
 	work, cancel := context.WithCancel(ctx)
-	return &rssDelivery{
+	d := &rssDelivery{
 		ctx: work, cancel: cancel, roots: roots, origin: origin, budgets: budgets,
 		requests: make(chan struct{}, budgets.RSSRequests), streams: make(chan struct{}, budgets.RSSStreams),
 		feeds: make(chan struct{}, budgets.RSSRequests-budgets.RSSStreams), longFeeds: make(chan struct{}, budgets.RSSLongAssemblies),
 		proofWorkerLimit: budgets.RSSProofWorkers, assemblies: make(map[string]*rssAssembly),
 		limiter: authGate{clients: make(map[netip.Addr]*clientLimit), requestBurst: max(32, budgets.RSSRequests), requestRate: budgets.RSSRequestsPerSecond},
 		partial: make(map[rssDigestKey]*rssDigestProgress), proofBusy: make(map[rssProofKey]bool),
-		verified:  rssEvidenceCache[rssDigestKey, unix.Stat_t]{limit: budgets.RSSCacheEntries},
+		changes:   rssChanges{dirs: rssEvidenceCache[[2]uint64, *rssWatchedDir]{limit: budgets.RSSCacheEntries}, names: rssEvidenceCache[rssWatchedName, *rssChangeToken]{limit: budgets.RSSCacheEntries + budgets.RSSPartialEntries + budgets.RSSProofWorkers}},
+		verified:  rssEvidenceCache[rssDigestKey, rssDigestEvidence]{limit: budgets.RSSCacheEntries},
 		proofs:    rssEvidenceCache[rssProofKey, rssProofEvidence]{limit: budgets.RSSCacheEntries},
 		longHints: rssEvidenceCache[string, bool]{limit: budgets.RSSCacheEntries},
 	}
+	context.AfterFunc(work, func() { d.mu.Lock(); d.changes.reset(); d.mu.Unlock() })
+	return d
 }
 
 // Join bounded proof workers before closing archive descriptors. Admission and
@@ -105,6 +114,7 @@ func (d *rssDelivery) stopAndWait() {
 	d.mu.Lock()
 	d.stopping = true
 	d.cancel()
+	d.changes.reset()
 	d.mu.Unlock()
 	d.proofDone.Wait()
 }
@@ -339,6 +349,10 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	if !d.authorize(w, ctx, p[2], cred) {
 		return
 	}
+	if !d.currentChange(f) {
+		http.Error(w, "archive unavailable", 503)
+		return
+	}
 	w.Header().Set("Content-Type", item.mime)
 	w.Header().Set("ETag", `"`+item.hash+`"`)
 	w.Header().Set("Accept-Ranges", "bytes")
@@ -482,7 +496,18 @@ func (d *rssDelivery) open(ctx context.Context, item rssFile) (*intentFile, erro
 	if e = checkFinalNames(ctx, dir, item.name, true); e != nil {
 		return nil, e
 	}
-	return rssOpenAt(dir, item, d.roots.permissions.fileMode(false))
+	return d.openRSSFileAt(dir, item, d.roots.permissions.fileMode(false))
+}
+func (d *rssDelivery) openRSSFileAt(dir *os.File, item rssFile, mode uint32) (*intentFile, error) {
+	change, e := d.watchName(dir, item.name)
+	if e != nil {
+		return nil, e
+	}
+	f, e := rssOpenAt(dir, item, mode)
+	if e == nil {
+		f.change = change
+	}
+	return f, e
 }
 func rssOpenAt(dir *os.File, item rssFile, mode uint32) (*intentFile, error) {
 	f, e := inspectIntentFile(dir, item.name)
@@ -516,8 +541,12 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 	}
 	key := rssDigestKey{f.id, expected}
 	d.mu.Lock()
+	if !d.changes.valid(f.change) {
+		d.mu.Unlock()
+		return errRSSVerificationIncomplete
+	}
 	if old, ok := d.verified.get(key); ok {
-		if statStable(old, before) {
+		if old.change == f.change && statStable(old.stat, before) {
 			d.mu.Unlock()
 			return nil
 		}
@@ -528,7 +557,7 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 		d.mu.Unlock()
 		return errRSSVerificationIncomplete
 	}
-	if p != nil && !statStable(p.stat, before) {
+	if p != nil && (p.change != f.change || !statStable(p.stat, before)) {
 		delete(d.partial, key)
 		p = nil
 	}
@@ -548,7 +577,7 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 			}
 			delete(d.partial, oldest)
 		}
-		p = &rssDigestProgress{stat: before, hash: sha256.New()}
+		p = &rssDigestProgress{rssDigestEvidence: rssDigestEvidence{before, f.change}, hash: sha256.New()}
 		d.partial[key] = p
 	}
 	p.busy = true
@@ -589,6 +618,11 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 	if unix.Fstat(int(f.file.Fd()), &after) != nil || !statStable(before, after) {
 		return errAcquisitionHeld
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.changes.valid(f.change) {
+		return errRSSVerificationIncomplete
+	}
 	if stopped != nil {
 		keep = true
 		return stopped
@@ -596,9 +630,7 @@ func (d *rssDelivery) verifyStep(ctx context.Context, f *intentFile, expected st
 	if hex.EncodeToString(p.hash.Sum(nil)) != expected {
 		return errRSSDigestMismatch
 	}
-	d.mu.Lock()
-	d.verified.put(key, after)
-	d.mu.Unlock()
+	d.verified.put(key, rssDigestEvidence{after, f.change})
 	return ctx.Err()
 }
 
@@ -931,7 +963,7 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 			if n != 1 {
 				continue
 			}
-			f, e := rssOpenAt(dir, item, d.roots.permissions.fileMode(false))
+			f, e := d.openRSSFileAt(dir, item, d.roots.permissions.fileMode(false))
 			if errors.Is(e, errInspectionUncertain) {
 				http.Error(w, "archive feed unavailable", 503)
 				return
