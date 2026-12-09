@@ -93,7 +93,7 @@ case "${1:-}" in
         cmp before-other.txt after-other.txt
         while IFS= read -r item; do grep -Fx "$item" after.txt; done < expected.txt
         sha256sum -c runtime-files.sha256
-        test "$(go env GOVERSION)" = go1.27.4
+        test "$(go env GOVERSION)" = go1.27.5
         cd /
         rm -rf "$dir"
         ;;

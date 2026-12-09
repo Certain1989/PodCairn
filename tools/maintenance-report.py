@@ -182,8 +182,9 @@ def pinned(pattern, source):
 
 
 def builder_drift(dockerfile, overlay, lock, unavailable=None):
-    tag, digest = pinned(r"golang:([0-9.]+-alpine)@(sha256:[a-f0-9]{64})", dockerfile)
+    tag, digest = pinned(r"golang:(\d+\.\d+\.\d+-alpine(?:\d+\.\d+)?)@(sha256:[a-f0-9]{64})", dockerfile)
     branch = pinned(r"/alpine/v(\d+\.\d+)/main/", overlay)
+    require(tag.endswith("-alpine") or tag.endswith("-alpine" + branch), "Go builder and Alpine overlay branches diverge")
     pins = builder_pins.parse(lock)
     ca = builder_pins.ca_version(overlay)
     changes = []
@@ -326,7 +327,7 @@ def main(probe, output=None):
     overlay = Path("tools/patch-builder.sh").read_text()
     validate = Path(".github/workflows/validate.yaml").read_text()
     def go_pin():
-        pin = pinned(r"golang:(\d+\.\d+\.\d+)-alpine@", dockerfile)
+        pin = pinned(r"golang:(\d+\.\d+\.\d+)-alpine(?:\d+\.\d+)?@", dockerfile)
         require(pinned(r"go-version: '(\d+\.\d+\.\d+)'", validate) == pin
                 and pinned(r"go-version: '(\d+\.\d+\.\d+)'", Path(".github/workflows/maintenance.yaml").read_text()) == pin
                 and subprocess.check_output(["go", "env", "GOVERSION"], text=True, timeout=30).strip() == "go"+pin,
