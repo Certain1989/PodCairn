@@ -2545,9 +2545,9 @@ These independent test tools are not shipped in the PodCairn runtime image.
 The application remains MIT-licensed, with the applicable third-party notices
 retained.
 
-## coreos/go-oidc v3.21.0 — OIDC dependency
+## coreos/go-oidc v3.22.0 — OIDC dependency
 
-Source: https://github.com/coreos/go-oidc/tree/v3.21.0
+Source: https://github.com/coreos/go-oidc/tree/v3.22.0
 
 ### LICENSE
 
