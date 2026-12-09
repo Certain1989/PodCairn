@@ -3,7 +3,7 @@
 PodCairn is an autonomous original-first podcast archive, not a player.
 Use [Development](DEVELOPMENT.md) for commands, [the operator guide](docs/operator-guide.md)
 for the supported interface and [Maintenance](docs/maintenance.md) for qualification.
-The pinned Go toolchain is 1.27.4; the module targets Go 1.27.
+The pinned Go toolchain is 1.27.5; the module targets Go 1.27.
 
 ## Engineering
 

@@ -6,7 +6,7 @@ baseline uses schema 29 and does not convert earlier archives.
 
 ## Prerequisites
 
-- **Go 1.27.4** (the pinned development and CI toolchain)
+- **Go 1.27.5** (the pinned development and CI toolchain)
 - **[Task](https://taskfile.dev)** — optional task runner; the Go commands below also work directly.
 - Native Linux amd64 or arm64 with Docker/Buildx for the complete service image and confined decoder. See [decoder build and qualification](tools/decoder/README.md).
 
@@ -212,7 +212,7 @@ builder or CA bundle require reviewing those expectations as well.
 
 ### Builder security updates
 
-The official Go 1.27.4 Alpine image remains pinned by its multiarchitecture
+The official Go 1.27.5 Alpine 3.24 image remains pinned by its multiarchitecture
 digest. The builder-base stage installs only the explicit Alpine 3.24
 security updates in `tools/builder-apks.lock`. Each native architecture has
 separately pinned APK SHA-256s; Alpine signatures are checked before offline

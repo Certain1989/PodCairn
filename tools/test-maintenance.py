@@ -74,7 +74,7 @@ class Maintenance(unittest.TestCase):
             return buf.getvalue()
         pins = {"libcrypto3": "3.5.9-r2", "libssl3": "3.5.9-r2", "zlib": "1.4-r0",
                 "ca-certificates": "20261020-r0", "ca-certificates-bundle": "20261020-r0"}
-        dockerfile = "FROM golang:1.27.4-alpine@sha256:" + "a"*64
+        dockerfile = "FROM golang:1.27.5-alpine3.24@sha256:" + "a"*64
         overlay = "ca_version=20261020-r0\nhttps://example.invalid/alpine/v3.24/main/"
         apk = b"synthetic APK bytes"
         digest = hashlib.sha256(apk).hexdigest()
@@ -82,6 +82,9 @@ class Maintenance(unittest.TestCase):
                          for name, value in pins.items() if not name.startswith("ca-certificates"))
         with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"a"*64), patch.object(report, "fetch_bytes", return_value=archive(pins)):
             self.assertEqual(report.builder_drift(dockerfile, overlay, lock), [])
+            self.assertEqual(report.builder_drift(dockerfile.replace("alpine3.24", "alpine"), overlay, lock), [])
+            with self.assertRaises(ValueError):
+                report.builder_drift(dockerfile.replace("alpine3.24", "alpine3.25"), overlay, lock)
         with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"b"*64), patch.object(report, "fetch_bytes", side_effect=lambda url: archive(dict(pins, zlib="1.4-r1")) if url.endswith("APKINDEX.tar.gz") else apk):
             changes = report.builder_drift(dockerfile, overlay, lock)
             self.assertEqual(len(changes), 3)

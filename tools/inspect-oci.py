@@ -23,7 +23,7 @@ MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 CONFIG = "application/vnd.oci.image.config.v1+json"
 LAYER = "application/vnd.oci.image.layer.v1.tar+gzip"
 PREDICATE = "https://slsa.dev/provenance/v1"
-BASE = "0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf"
+BASE = "b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968"
 CA = "sha256:5961c0a3c65459931c023e0075c09733f09aea4ca439cb85bc4a08bb4f3f568b"
 PASSWD = "sha256:31a94f06f17bc3b9085fccab1d0fa6ee9e79c4a1e4d91f617fa5de95863be015"
 HISTORY = [
@@ -157,7 +157,7 @@ def provenance(stmt, subject, arch, revision, origin):
             "buildDefinition": {
                 "buildType": "https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md",
                 "resolvedDependencies": [{
-                    "uri": "pkg:docker/golang@1.27.4-alpine?digest=sha256:" + BASE + "&platform=linux%2F" + arch,
+                    "uri": "pkg:docker/golang@1.27.5-alpine3.24?digest=sha256:" + BASE + "&platform=linux%2F" + arch,
                     "digest": {"sha256": BASE},
                 }],
                 "externalParameters": {

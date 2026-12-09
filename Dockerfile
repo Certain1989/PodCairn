@@ -1,5 +1,5 @@
 # Compile on the build platform, targeting the requested runtime platform.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder-base
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS builder-base
 COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/
 RUN sh /tmp/patch-builder.sh fetch
 RUN --network=none sh /tmp/patch-builder.sh install && rm /tmp/patch-builder.sh /tmp/builder-apks.lock
@@ -32,7 +32,7 @@ ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 ENV GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOVCS=*:off
-RUN test "$(go env GOVERSION)" = go1.27.4 && go mod download && go mod verify
+RUN test "$(go env GOVERSION)" = go1.27.5 && go mod download && go mod verify
 COPY main.go ./
 COPY pkg/podcairn/*.go pkg/podcairn/VERSION ./pkg/podcairn/
 COPY pkg/podcairn/catalogue_v*.sql ./pkg/podcairn/
