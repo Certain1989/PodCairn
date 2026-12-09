@@ -17,8 +17,16 @@ const testFinalName = "undated-example.mp3"
 func seedAcquisition(t *testing.T, r *archiveRoots, media string) string {
 	t.Helper()
 	seedCatalogue(t, r.catalogue)
-	catMust(t, os.Mkdir(filepath.Join(media, "Example"), 0750))
-	catMust(t, os.WriteFile(filepath.Join(media, "Example", "historical.mp3"), []byte("historical bytes"), 0640))
+	// These are pre-existing, correctly provisioned archive objects, not a
+	// test of umask-dependent filesystem creation. Set the bound profile
+	// explicitly on the fresh synthetic fixtures.
+	folder := filepath.Join(media, "Example")
+	dirMode, fileMode := os.FileMode(r.permissions.dirMode()), os.FileMode(r.permissions.fileMode(false))
+	catMust(t, os.Mkdir(folder, dirMode))
+	catMust(t, os.Chmod(folder, dirMode))
+	historical := filepath.Join(folder, "historical.mp3")
+	catMust(t, os.WriteFile(historical, []byte("historical bytes"), fileMode))
+	catMust(t, os.Chmod(historical, fileMode))
 	catMust(t, r.catalogue.write(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.Exec(`UPDATE episodes SET current_locator='https://example.invalid/audio',locator_source_generation=0`)
 		return err
