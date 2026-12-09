@@ -181,7 +181,7 @@ func TestTrustedNetworkAlternateAndCorrection(t *testing.T) {
 	if status != 200 || bytes.Contains(body, []byte(asset)) || bytes.Contains(body, []byte("declared-correction")) {
 		t.Fatal("correction exposed in local feed", status)
 	}
-	if presentation, e := openCompanionFilePresentation(ctx, r, id, asset, nil); e == nil {
+	if presentation, e := g.delivery.openCompanionFilePresentation(ctx, r, id, asset, nil); e == nil {
 		defer presentation.f.close()
 		if _, _, e = g.delivery.qualifyCompanionFile(ctx, presentation, nil, g.server.URL+"/archive/"+id); e == nil {
 			t.Fatal("correction exposed to consumer")

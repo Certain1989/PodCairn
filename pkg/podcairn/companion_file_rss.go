@@ -163,7 +163,7 @@ type companionFileEvidence struct {
 	size                                           int64
 }
 
-func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast, id string, classified *PodcastMeta) (v companionFilePresentation, e error) {
+func (d *rssDelivery) openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast, id string, classified *PodcastMeta) (v companionFilePresentation, e error) {
 	var evidence companionFileEvidence
 	var meta PodcastMeta
 	e = r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -184,10 +184,10 @@ func openCompanionFilePresentation(ctx context.Context, r *archiveRoots, podcast
 	if e != nil {
 		return v, e
 	}
-	return openCompanionFileEvidence(ctx, r, podcast, id, meta, evidence)
+	return d.openCompanionFileEvidence(ctx, r, podcast, id, meta, evidence)
 }
 
-func openCompanionFileEvidence(ctx context.Context, r *archiveRoots, podcast, id string, meta PodcastMeta, evidence companionFileEvidence) (v companionFilePresentation, e error) {
+func (delivery *rssDelivery) openCompanionFileEvidence(ctx context.Context, r *archiveRoots, podcast, id string, meta PodcastMeta, evidence companionFileEvidence) (v companionFilePresentation, e error) {
 	v = companionFilePresentation{podcast: podcast, id: id, meta: meta, hash: evidence.hash, episode: evidence.episode, effective: evidence.effective}
 	kind, typ, size := evidence.kind, evidence.representation, evidence.size
 	mt, _, e := mime.ParseMediaType(typ)
@@ -200,7 +200,12 @@ func openCompanionFileEvidence(ctx context.Context, r *archiveRoots, podcast, id
 		return v, errAcquisitionHeld
 	}
 	defer d.Close()
-	f, e := inspectIntentFile(d, companionFilename(id))
+	name := companionFilename(id)
+	change, e := delivery.watchName(d, name)
+	if e != nil {
+		return v, e
+	}
+	f, e := inspectIntentFile(d, name)
 	if e != nil || f == nil || f.links != 1 || !privateRegular(f.file) || f.size != size || size > maxLargeCompanionBytes {
 		f.close()
 		return v, errAcquisitionHeld
@@ -216,6 +221,7 @@ func openCompanionFileEvidence(ctx context.Context, r *archiveRoots, podcast, id
 			return v, errMediaHeld
 		}
 	}
+	f.change = change
 	v.f = f
 	v.kind = kind
 	// Atime may change on a read, not identity or content. Bind cached
@@ -272,7 +278,7 @@ func (d *rssDelivery) qualifyCompanionFile(ctx context.Context, v companionFileP
 		return nil, "", e
 	}
 	var now unix.Stat_t
-	if unix.Fstat(int(v.f.file.Fd()), &now) != nil || !statStable(v.stat, now) {
+	if unix.Fstat(int(v.f.file.Fd()), &now) != nil || !statStable(v.stat, now) || !d.currentChange(v.f) {
 		return nil, "", errAcquisitionHeld
 	}
 	return data, mime, nil

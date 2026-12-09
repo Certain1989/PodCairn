@@ -27,11 +27,12 @@ var errInspectionUncertain = errors.Join(errUnsafePath, errors.New("file inspect
 
 type intentIdentity struct{ mount, device, inode string }
 type intentFile struct {
-	file  *os.File
-	id    intentIdentity
-	size  int64
-	links uint64
-	mode  uint32
+	file   *os.File
+	id     intentIdentity
+	size   int64
+	links  uint64
+	mode   uint32
+	change *rssChangeToken // set only on RSS opens
 }
 
 func inspectIntentFile(dir *os.File, name string) (*intentFile, error) {
@@ -59,7 +60,7 @@ func inspectIntentFile(dir *os.File, name string) (*intentFile, error) {
 		_ = f.Close()
 		return nil, errUnsafePath
 	}
-	return &intentFile{f, intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(s.Dev), 10), strconv.FormatUint(s.Ino, 10)}, s.Size, uint64(s.Nlink), s.Mode & 07777}, nil
+	return &intentFile{file: f, id: intentIdentity{strconv.FormatUint(m, 10), strconv.FormatUint(uint64(s.Dev), 10), strconv.FormatUint(s.Ino, 10)}, size: s.Size, links: uint64(s.Nlink), mode: s.Mode & 07777}, nil
 }
 func (f *intentFile) close() {
 	if f != nil {
