@@ -112,7 +112,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                     "buildDefinition": {
                         "buildType": "https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md",
                         "resolvedDependencies": [{
-                            "uri": "pkg:docker/golang@1.27.4-alpine?digest=sha256:" + oci.BASE + "&platform=linux%2F" + arch,
+                            "uri": "pkg:docker/golang@1.27.5-alpine3.24?digest=sha256:" + oci.BASE + "&platform=linux%2F" + arch,
                             "digest": {"sha256": oci.BASE}}],
                         "externalParameters": {"configSource": {"path": "Dockerfile"},
                             "request": {"frontend": "dockerfile.v0", "locals": [{"name": "context"}, {"name": "dockerfile"}],

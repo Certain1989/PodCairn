@@ -23,7 +23,7 @@ class Bundle(unittest.TestCase):
             bundle.mkdir()
             binary = bundle / "package-0.test"
             binary.write_bytes(b"synthetic executable")
-            identity = {"revision": "1" * 40, "tree": "2" * 40, "go": {"GOVERSION": "go1.27.4"}, "run": "1", "attempt": "1"}
+            identity = {"revision": "1" * 40, "tree": "2" * 40, "go": {"GOVERSION": "go1.27.5"}, "run": "1", "attempt": "1"}
             value = {"identity": identity, "packages": [{"package": "example.invalid/pkg", "directory": "pkg", "file": binary.name,
                         "sha256": race.sha(binary), "names": ["TestExample", "FuzzSeed"]}]}
             manifest = bundle / "manifest.json"
@@ -140,11 +140,11 @@ class Bundle(unittest.TestCase):
                         race.run_package("app", root / "test", root, ["TestOne"], "1s")
 
     def test_build_metadata(self):
-        go = {"GOVERSION": "go1.27.4", "GOOS": "linux", "GOARCH": "amd64"}
-        good = "file: go1.27.4\n\tpath\texample.invalid/pkg.test\n\tbuild\t-race=true\n\tbuild\tCGO_ENABLED=1\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64"
+        go = {"GOVERSION": "go1.27.5", "GOOS": "linux", "GOARCH": "amd64"}
+        good = "file: go1.27.5\n\tpath\texample.invalid/pkg.test\n\tbuild\t-race=true\n\tbuild\tCGO_ENABLED=1\n\tbuild\tGOOS=linux\n\tbuild\tGOARCH=amd64"
         with patch.object(race, "command", return_value=good):
             race.verify_build(Path("file"), "example.invalid/pkg", go)
-        for old, new in (("-race=true", "-race=false"), ("amd64", "arm64"), ("go1.27.4", "go1.27.3"), ("pkg.test", "other.test")):
+        for old, new in (("-race=true", "-race=false"), ("amd64", "arm64"), ("go1.27.5", "go1.27.4"), ("pkg.test", "other.test")):
             with patch.object(race, "command", return_value=good.replace(old, new)), self.assertRaises(ValueError):
                 race.verify_build(Path("file"), "example.invalid/pkg", go)
 

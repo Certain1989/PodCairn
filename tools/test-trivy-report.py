@@ -9,7 +9,7 @@ check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 IMAGE = "sha256:" + "a" * 64
 BUILD = {"Path": check.MAIN_MODULE, "Main": {"Path": check.MAIN_MODULE, "Version": "(devel)"},
-         "GoVersion": "go1.27.4", "Deps": [{"Path": "modernc.org/sqlite", "Version": "v1.2.3"},
+         "GoVersion": "go1.27.5", "Deps": [{"Path": "modernc.org/sqlite", "Version": "v1.2.3"},
              {"Path": "golang.org/x/crypto", "Version": "v1.2.4"}, {"Path": "github.com/coreos/go-oidc/v3", "Version": "v3.2.1"}]}
 EXPECTED = check.linked_inventory(BUILD)
 

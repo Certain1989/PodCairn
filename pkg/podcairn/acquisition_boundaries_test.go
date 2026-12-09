@@ -178,6 +178,25 @@ func testAcquisitionPrepublicationBoundary(t *testing.T, kill bool, boundaries [
 	}
 }
 func TestAcquisitionLinkCollisionAtSyscall(t *testing.T) {
+	// The child changes only its own process umask; the rest of the test
+	// suite, including any background workers, keeps its original mask.
+	if os.Getenv("PODCAIRN_TEST_LINK_COLLISION_UMASK") == "077" {
+		syscall.Umask(077)
+		testAcquisitionLinkCollisionAtSyscall(t)
+		return
+	}
+	t.Run("ambient", testAcquisitionLinkCollisionAtSyscall)
+	t.Run("restrictive", func(t *testing.T) {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAcquisitionLinkCollisionAtSyscall$")
+		cmd.Env = append(os.Environ(), "PODCAIRN_TEST_LINK_COLLISION_UMASK=077")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("restrictive umask: %v %s", err, output)
+		}
+	})
+}
+
+func testAcquisitionLinkCollisionAtSyscall(t *testing.T) {
+	t.Helper()
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
 	id := seedAcquisition(t, r, media)
