@@ -16,6 +16,7 @@ conversion. Preserve both roots and their backups.
 | I want to… | Read |
 |---|---|
 | Installation and configuration | [Installation](guides/installation.md) |
+| Change schedules, capacity or disk reserves | [Deployment configuration](guides/installation.md#deployment-configuration) · [Resource budgets](guides/installation.md#deployment-resource-budgets) |
 | Management authentication and network policy | [Authentication](guides/authentication.md) |
 | Feed compatibility and acquisition limits | [Ingestion](guides/ingestion.md) |
 | Archive storage and media qualification | [Storage](guides/storage.md) |
@@ -60,8 +61,9 @@ view, including its query filters. A draft section is kept intact with an
 explicit stale-view notice; reload after saving or discarding it. Without
 JavaScript, use ordinary form submissions and the returned job details.
 Recorded problem counts are not a live filesystem scan or a certificate of
-unobserved files. The Archive page links to authenticated operational status
-and the catalogue-backup policy.
+unobserved files. The Archive page links to authenticated operational status, storage reserve
+settings and catalogue backup status. Use Settings → Backups to edit the
+snapshot policy.
 
 ## Optional public directory lookup
 
@@ -86,8 +88,8 @@ Use Add → Find a public podcast feed, choose a provider (or all enabled), and
 enter a **public show or publisher name**. For Apple, choose the two-letter
 storefront country (default US). Submitted search terms and the server's IP
 address go to the selected external services. Do not paste private subscription
-URLs, tokens or other secrets into a search. Podcast Index's current published
-terms state that API logs are retained for 90 days. PodCairn does not send the
+URLs, tokens or other secrets into a search. The published [Podcast Index privacy policy](https://github.com/Podcastindex-org/legal/blob/main/PrivacyPolicy.md)
+states that server logs are retained for 90 days. PodCairn does not send the
 local catalogue, existing subscription information or grant credentials to a
 directory; it keeps no query history, directory mirror or remote artwork.
 
@@ -153,21 +155,32 @@ continues to use the configured management trust boundary.
 
 ## Headless management
 
-Headless mode exposes no listener. With the scheduler stopped, the same
-mounts, saved binding and UID can be used for local management via `podcairn manage`
-with bounded JSON on protected stdin. Local filesystem access is the
-authorization boundary; a running writer causes refusal. For example:
+Headless mode exposes no listener. With the writer stopped, use the same
+bound config and media roots, numeric service UID/GID and permission profile for local management via `podcairn manage` with bounded
+JSON on protected stdin. Set `MANAGEMENT_MODE=headless` explicitly for each
+invocation, even if the archive was previously run headlessly. Use the same
+root paths and binding, required external repair/backup inputs and compatible
+local preference overrides. Omit listener/authentication settings for this
+operation, especially `AUTH_PASSWORD` (which conflicts with headless mode).
+Local filesystem access is the authorization boundary; a running writer causes
+refusal. For example, with the appropriate roots and service identity:
 
 ```bash
-printf '%s\n' '{"action":"list"}' | podcairn manage
+printf '%s\n' '{"action":"list"}' | MANAGEMENT_MODE=headless podcairn manage
 ```
 
-Use a saved headless management configuration and the same two mounts.
-Actions are `list`, `show`, `add`, `refresh`, `verify`, `pause`, `resume`, `date`,
+Management mode is external bootstrap, not a saved local preference.
+General actions are `list`, `show`, `add`, `refresh`, `verify`, `pause`, `resume`,
+`unsubscribe`, `resubscribe`, `date`,
 `filter-add`, `filter-remove`, `reconcile-preview`, `reconcile-confirm`,
 `reconcile-companions`, `rotate`, `new` and `export`. Use `archive`
 (the opaque ID from list), `locator`, `date` (YYYY-MM-DD or empty), `pattern`
-or opaque `rule` ID (from `show` → `rule_ids`) as applicable. `reconcile-confirm`, `reconcile-companions`, `rotate`, `new`, and `export`
+or opaque `rule` ID (from `show` → `rule_ids`) as applicable. To retire a
+subscription, send `{"action":"unsubscribe","archive":"ARCHIVE_ID"}` with the
+opaque archive ID returned by `list`; this stops acquisition but preserves all
+retained files and metadata. `{"action":"resubscribe","archive":"ARCHIVE_ID"}`
+reactivates a retired subscription and resumes acquisition. Neither action
+authorizes deletion. `reconcile-confirm`, `reconcile-companions`, `rotate`, `new`, and `export`
 require `confirm: true`. Supply private locators from protected stdin, not shell
 history or arguments. For source rotation or publisher identity reconciliation,
 first submit `reconcile-preview` with the archive ID and optional prospective
@@ -182,7 +195,8 @@ confirmation. Paused archives remain paused. No confirmation downloads audio
 merely to prove a mapping. `reconcile-companions` with `confirm: true` releases
 currently deferred companion declarations for ordinary bounded acquisition
 under the exclusive stopped-writer lock. See [ingestion](guides/ingestion.md#publisher-feed-changes-and-source-rotation).
-`podcairn manage import` reads OPML from stdin;
+`MANAGEMENT_MODE=headless podcairn manage import` reads OPML from stdin
+under the same stopped-writer admission rules;
 confirmed export writes credential-bearing OPML to stdout and must be
 redirected to a private destination. A failed new subscription may leave the
 old one paused; inspect its state before resuming it. Private archive RSS
@@ -199,11 +213,11 @@ For trusted network recovery in headless mode, first use the explicit private
 settings listing (protect its output):
 
 ```bash
-printf '%s\n' '{"action":"network-list"}' | podcairn manage
+printf '%s\n' '{"action":"network-list"}' | MANAGEMENT_MODE=headless podcairn manage
 ```
 
 The result includes `revision`, `review_required` and `rules`. With the writer
-stopped and the existing saved headless configuration, submit a bounded JSON
+stopped and the same explicit headless bootstrap, submit a bounded JSON
 object on protected stdin. Use `network-add`, `network-edit`, `network-remove`
 or `network-review`, the current `network_revision` from the listing, and
 `confirm: true`. `network-add` and `network-edit` take `network_rule` with
@@ -296,9 +310,12 @@ Import subscriptions from another podcast app:
 1. Export OPML from your current app
 2. Open podcairn, go to "Add", upload the OPML file
 
-Export subscriptions deliberately through the authenticated CSRF-protected POST form.
-Full OPML includes private feed URLs/credentials; protect the download. It is not
-a catalogue backup. Native exports assemble a complete consistent snapshot,
+Export upstream subscriptions deliberately using **Export sensitive OPML** in
+**Tools & preferences**, an authenticated CSRF-protected POST form. The file
+contains original subscription locators, which may include private credentials;
+protect the download. Separately, **Settings → Distribution** exports local
+archive RSS addresses without consumer grant secrets. Neither export is a
+catalogue backup. Native exports assemble a complete consistent snapshot,
 using private anonymous staging if needed. They retain the single expensive-operation
 admission slot and the transmission idle deadline, but do not inherit the short
 management-page assembly deadline. Disconnect or service shutdown cancels assembly.
@@ -427,7 +444,8 @@ folder cannot authorize work without a complete namespace check. The reserved
 recovery directory is left untouched. Full offline tree backup requires
 representable names; a refused backup does not modify or omit foreign bytes.
 Retain independent verified backups of both roots. Never blindly replace a
-catalogue with an older copy after new writes.
+catalogue with an older copy after new writes or mix SQLite databases and
+journals from different points in time. See [complete backup](guides/backup-and-restore.md#complete-backup) for the supported recovery boundary.
 
 Adding or refreshing a feed schedules acquisition promptly. The native
 coordinator drains eligible backlogs in fair bounded passes, continues pending
@@ -455,7 +473,7 @@ Selections and results are private to the
 management session, bounded to 16 sessions and expire ten minutes after the last selection or action change, or on process
 restart. Re-select refused targets after reviewing outcomes.
 
-Use **Local labels** to create, rename or remove private groups, and the archive's
+Use **Labels** to create, rename or remove private groups, and the archive's
 label page to change its assignments. Names are trimmed, valid UTF-8, at most
 64 Unicode code points and 256 bytes; control and format characters are rejected.
 Uniqueness uses Unicode lowercase, not locale-dependent or canonical Unicode

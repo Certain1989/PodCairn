@@ -72,9 +72,10 @@ require waiting for an unapproved preview to expire. Approved durable work
 reconciles on restart. Paths that cannot be displayed under the current privacy
 context cannot be confirmed in the browser.
 
-Alternatively stop the writer, use headless management mode, and submit
-protected JSON through `podcairn manage` using the opaque archive and episode
-IDs from `show`:
+Alternatively stop the writer and use the explicit headless bootstrap in
+[headless management](../operator-guide.md#headless-management). Submit
+protected JSON through `MANAGEMENT_MODE=headless podcairn manage` using the
+opaque archive and episode IDs from `show`:
 
 - `repair-plan`: read-only examination, no recovery or catalogue writes.
 - `repair-preview`: prepare and verify a private candidate; returns transaction,
@@ -91,8 +92,12 @@ The backup must belong to this archive and the entry must match the recorded
 final digest and size. The backup itself is not changed. Select `repair_source:
 "upstream"` to consider the current accepted, corroborated enclosure for this
 episode. A plan does not promise that upstream media remains available. Preview
-uses the same checked transport, limits and qualified media preparation as normal
-acquisition; arbitrary source URLs and paths are not accepted.
+uses checked transport and qualified media preparation. The supported upstream
+episode repair input ceiling is fixed at 2 GiB; lowering the incoming episode
+size or acquisition-pass budget for new downloads does not lower this repair
+ceiling. Repair remains subject to its own bounds, current disk reserve and
+reservation checks, and independent structure, full decoding, disclosure and
+integrity qualification. Arbitrary source URLs and paths are not accepted.
 
 Use `repair_mode: "missing-exact"` (default) for a missing owned path, or
 explicitly `repair_mode: "damaged-exact"` for a damaged owned path. The latter
@@ -171,9 +176,16 @@ repairs may finish under fresh confirmation, including qualified exchange.
 An original unidentified scratch file, changed backup/clone bytes, unexpected
 occupant or unproven topology stays held. A verified prepublication repair
 backup preserves its recorded damaged or missing target without changing the
-original baseline. Other damaged-file backups still fail qualification. The
-full backup verification uses the existing bounded offline command deadline;
-use a verified quiescent backup when reconciliation cannot establish proof.
+original baseline. Other mismatched file-backed companion claims fail backup
+qualification. Full-bundle inventory digests verify the bytes actually copied;
+for archived audio, this is distinct from verification against the original
+acquired digest. A successful backup does not repair damaged media or certify
+that every audio object still matches that baseline. The copied-companion
+reconciliation commands, including their full backup verification scans, are
+cancellable with SIGINT or SIGTERM, not subject to a fixed whole-operation
+deadline. Per-object and network bounds
+still apply. Use a verified quiescent backup when reconciliation cannot
+establish proof.
 
 
 `companion-repair-confirm` requires the same archive, companion, mode,

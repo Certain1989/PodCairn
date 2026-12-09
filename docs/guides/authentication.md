@@ -62,12 +62,25 @@ environment:
   OIDC_PROVIDER_NAME: Authentik
   OIDC_AUTO_LOGIN: "false"
 volumes:
-  - ./config:/config
-  - ./media:/media
-  - ./secrets:/run/podcairn-secrets:ro
+  - type: bind
+    source: ./config
+    target: /config
+    bind:
+      create_host_path: false
+  - type: bind
+    source: ./media
+    target: /media
+    bind:
+      create_host_path: false
+  - type: bind
+    source: ./secrets
+    target: /run/podcairn-secrets
+    read_only: true
+    bind:
+      create_host_path: false
 ```
 
-Remove any `AUTH_PASSWORD` setting when switching to OIDC and explicitly
+Use this fragment with the hardened [HTTPS management Compose example](installation.md#https-management-with-docker-compose), retaining the non-root identity, read-only root filesystem, dropped capabilities, network isolation and explicit initialization boundary. Pre-create the intended host mounts; do not duplicate YAML keys. Remove any `AUTH_PASSWORD` setting when switching to OIDC and explicitly
 remove the unused Basic hash-file reference. Provision the secret file
 as mode 0600, owned by the service UID, in a protected separate directory;
 mount the directory rather than the individual file. Never put the secret
@@ -141,11 +154,15 @@ Never disable certificate verification or trust arbitrary forwarded headers.
 
 When the provider or proxy is unavailable, an explicit Basic deployment
 configuration can recover management without contacting OIDC. Alternatively
-select `MANAGEMENT_MODE=headless`, remove any runtime `AUTH_PASSWORD`, and use
-protected local management with the writer stopped:
+stop the writer and supply a headless deployment for the one-off command.
+Retain both bound roots, numeric service UID/GID, profile and any required
+external input mounts; omit listener and authentication inputs, especially
+`AUTH_PASSWORD`. After adjusting the Compose service environment accordingly,
+use protected local management:
 
 ```bash
-printf '%s\n' '{"action":"list"}' | docker compose run --rm --no-deps -T podcairn manage
+printf '%s\n' '{"action":"list"}' | docker compose run --rm --no-deps -T \
+  -e MANAGEMENT_MODE=headless podcairn manage
 ```
 
 Headless mode opens no listener (including RSS), and does not create an
