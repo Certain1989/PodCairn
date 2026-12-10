@@ -191,7 +191,7 @@ func TestRealBrowserForms(t *testing.T) {
 	if browser == "" {
 		t.Fatal("BROWSER_BIN required for actual browser regression")
 	}
-	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, scratch, opml, "/podcasts/"+publicID(testPodcastID), episode, deletionPath, "", paginationPath)
+	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, browserCaptureDir(t), opml, "/podcasts/"+publicID(testPodcastID), episode, deletionPath, "", paginationPath)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()
