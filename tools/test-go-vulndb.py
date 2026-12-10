@@ -159,6 +159,7 @@ class GoDatabase(unittest.TestCase):
         for field, value in (("go_db_retrieved", stale), ("go_scan_completed", future),
                              ("go_db_modified", future), ("go_db_sha256", "wrong"),
                              ("go_db_source", "https://example.invalid"), ("trivy", dict(item["trivy"], updated=stale)),
+                             ("image_scanner", "v0.76.2"),
                              ("scan_completed", stale), ("binary_sha256", "0" * 64), ("native_builder", "0" * 64), ("builder_config", "wrong")):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 evidence.validate(dict(item, **{field: value}), "amd64", revision, index, archive, binary)
