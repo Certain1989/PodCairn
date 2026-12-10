@@ -19,7 +19,7 @@ class Evidence(unittest.TestCase):
             for arch in s.ARCHES:
                 item = dict(architecture=arch, revision="5"*40, index="sha256:"+"6"*64,
                             archive_sha256="7"*64, run_id="123", run_attempt="1",
-                            image_scanner="v0.76.2", binary_sha256="3"*64, candidate_builder="b"*64, native_builder="b"*64, builder_config="sha256:"+"8"*64)
+                            image_scanner="v0.77.0", binary_sha256="3"*64, candidate_builder="b"*64, native_builder="b"*64, builder_config="sha256:"+"8"*64)
                 (d / f"{arch}.json").write_text(json.dumps(item))
                 producer = dict(arch=arch, revision=item["revision"], run=item["run_id"], attempt=item["run_attempt"],
                                 index="sha256:"+"a"*64, archive_sha256="a"*64, decoder_sha256="d"*64,
@@ -32,7 +32,10 @@ class Evidence(unittest.TestCase):
                 (d / f"{arch}-native-evidence.json").write_text(json.dumps(evidence))
                 for kind in s.KINDS:
                     data = {"bomFormat": "CycloneDX", "specVersion": "1.6", "metadata": {"component": {"name": kind}},
-                            "components": [{"name": f"synthetic-{kind}-{arch}"}]}
+                            "components": [{"name": f"synthetic-{kind}-{arch}",
+                                            "hashes": [{"alg": "SHA-1", "content": "h1:synthetic-module-sum"},
+                                                       {"alg": "SHA-256", "content": "a" * 64}],
+                                            "properties": [{"name": "SourcedDigest", "value": "synthetic-source-digest"}]}]}
                     (d / f"{arch}-{kind}.cdx.json").write_text(json.dumps(data, indent=2)+"\n")
                 s.record(d, inspect, arch, "sha256:"+"8"*64)
             s.check(d, inspect, d / "out")

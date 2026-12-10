@@ -298,9 +298,9 @@ nav[data-topnav] a:hover { background: var(--muted); }
 button:not([data-variant]), button[data-variant=primary] {
   --_hov: light-dark(#6f381b, #ffbe96);
 }
-.badge.success { background-color: light-dark(#e4eee2, #354b3c); }
-.badge.warning { background-color: light-dark(#f4e8d5, #493f2d); }
-.badge.danger { background-color: light-dark(#f6e2e0, #4a3534); }
+.badge.success { color: var(--success); background-color: light-dark(#e4eee2, #354b3c); }
+.badge.warning { color: var(--warning); background-color: light-dark(#f4e8d5, #493f2d); }
+.badge.danger { color: var(--danger); background-color: light-dark(#f6e2e0, #4a3534); }
 
 /* Settings and confirmations: maintain visible scope, evidence and consequences. */
 .confirmation-form { display: grid; gap: .75rem; justify-items: start; margin-block: .9rem; }

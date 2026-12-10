@@ -23,6 +23,20 @@ import (
 	"time"
 )
 
+func browserCaptureDir(t *testing.T) string {
+	t.Helper()
+	root := os.Getenv("PODCAIRN_BROWSER_CAPTURE_DIR")
+	if root == "" {
+		return t.TempDir()
+	}
+	dir := filepath.Join(root, strings.ReplaceAll(t.Name(), "/", "_"))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PODCAIRN_PRIVATE_SCREENSHOTS", dir)
+	return dir
+}
+
 // Exercise browser-generated forms and cookies through real TLS termination
 // and the production proxy/auth middleware. Only synthetic local fixtures.
 func TestRealBrowserForms(t *testing.T) {
@@ -178,7 +192,7 @@ func TestRealBrowserForms(t *testing.T) {
 	if browser == "" {
 		t.Fatal("BROWSER_BIN required for actual browser regression")
 	}
-	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, scratch, opml, "/podcasts/"+publicID(testPodcastID), episode, deletionPath, "", paginationPath)
+	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, browserCaptureDir(t), opml, "/podcasts/"+publicID(testPodcastID), episode, deletionPath, "", paginationPath)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()
@@ -265,7 +279,7 @@ func TestRealBrowserRSSManagement(t *testing.T) {
 	}
 	timeout, stop := context.WithTimeout(ctx, 95*time.Second)
 	defer stop()
-	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "/podcasts/"+publicID(testPodcastID), episode, "/podcasts/"+publicID(second), "rss")
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, browserCaptureDir(t), "", "/podcasts/"+publicID(testPodcastID), episode, "/podcasts/"+publicID(second), "rss")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()
@@ -308,7 +322,7 @@ func TestRealBrowserBackup(t *testing.T) {
 	}
 	timeout, stop := context.WithTimeout(ctx, 55*time.Second)
 	defer stop()
-	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "backup")
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, browserCaptureDir(t), "", "", "", "", "backup")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()
@@ -359,7 +373,7 @@ func TestRealBrowserTrustedNetwork(t *testing.T) {
 	}
 	timeout, stop := context.WithTimeout(ctx, 55*time.Second)
 	defer stop()
-	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "network")
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, browserCaptureDir(t), "", "", "", "", "network")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()
@@ -407,7 +421,7 @@ func TestRealBrowserOIDC(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, t.TempDir(), "", "", "", "", "oidc", f.server.URL)
+	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, front.URL, browserCaptureDir(t), "", "", "", "", "oidc", f.server.URL)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()
@@ -457,7 +471,7 @@ func TestRealBrowserDirectory(t *testing.T) {
 	}
 	timeout, stop := context.WithTimeout(ctx, 45*time.Second)
 	defer stop()
-	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "directory")
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, browserCaptureDir(t), "", "", "", "", "directory")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()
@@ -521,7 +535,7 @@ func TestRealBrowserThemeAndScope(t *testing.T) {
 	}
 	timeout, stop := context.WithTimeout(ctx, 75*time.Second)
 	defer stop()
-	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", detail, episode, "", "theme", label)
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, browserCaptureDir(t), "", detail, episode, "", "theme", label)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()
@@ -621,7 +635,7 @@ func TestRealBrowserReconciliation(t *testing.T) {
 	}
 	timeout, stop := context.WithTimeout(ctx, 90*time.Second)
 	defer stop()
-	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "/podcasts/"+publicID(id), "", "", "reconciliation")
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, browserCaptureDir(t), "", "/podcasts/"+publicID(id), "", "", "reconciliation")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()
@@ -765,7 +779,7 @@ func TestRealBrowserNotifications(t *testing.T) {
 	}
 	timeout, stop := context.WithTimeout(ctx, limit)
 	defer stop()
-	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "notifications")
+	cmd := exec.CommandContext(timeout, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, browserCaptureDir(t), "", "", "", "", "notifications")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()
@@ -802,7 +816,7 @@ func TestRealBrowserSettings(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, t.TempDir(), "", "", "", "", "settings")
+	cmd := exec.CommandContext(ctx, "node", "../../tools/test-browser-forms.mjs", browser, g.server.URL, browserCaptureDir(t), "", "", "", "", "settings")
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 7 * time.Second
 	output, e := cmd.CombinedOutput()

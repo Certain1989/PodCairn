@@ -2,6 +2,7 @@
 
 Authenticity comes from the qualified Actions artifact, not this JSON record.
 Builder SBOM describes the separately scanned pinned builder, not the runtime.
+Preserve scanner digest properties verbatim; module h1 sums are not archive SHA-256 values.
 """
 import base64
 import hashlib

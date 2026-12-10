@@ -2,15 +2,15 @@
 
 ## Oat UI
 
-https://github.com/knadh/oat — MIT, v0.5.1
-(source commit 1770968e79646592ee190653c96103779cf537e0).
-The unchanged vendored stylesheet matches the published `@knadh/oat@0.5.1` npm
-package byte for byte; the package archive was checked against its published
-SHA-512 integrity value. Stylesheet SHA-256:
+https://github.com/knadh/oat — MIT, v1.1.0
+(npm source commit 9e9338096548347644b5c4c5f800e5af058440fe).
+The vendored stylesheet matches the published `@knadh/oat@1.1.0` npm package
+byte for byte; the package archive passed its published SHA-512 integrity
+check. Stylesheet SHA-256:
 
-- oat.min.css: `91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41`
+- oat.min.css: `129d3c21c5af7eb7dcf1c4e6681fab467d5843a31ba602ab3635f0ce5630499b`
 
-Source: https://github.com/knadh/oat/tree/1770968e79646592ee190653c96103779cf537e0
+Source: https://github.com/knadh/oat/tree/9e9338096548347644b5c4c5f800e5af058440fe
 
 The MIT License
 
@@ -700,7 +700,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 
-### modernc.org/sqlite v1.63.0
+### modernc.org/sqlite v1.64.0
 
 LICENSE:
 
@@ -2545,9 +2545,9 @@ These independent test tools are not shipped in the PodCairn runtime image.
 The application remains MIT-licensed, with the applicable third-party notices
 retained.
 
-## coreos/go-oidc v3.21.0 — OIDC dependency
+## coreos/go-oidc v3.22.0 — OIDC dependency
 
-Source: https://github.com/coreos/go-oidc/tree/v3.21.0
+Source: https://github.com/coreos/go-oidc/tree/v3.22.0
 
 ### LICENSE
 

@@ -114,7 +114,7 @@ jobs:
           go mod verify
           go list -m all
           go mod graph
-          printf '%s\n' '91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41  pkg/podcairn/static/oat.min.css' | sha256sum -c -
+          printf '%s\n' '129d3c21c5af7eb7dcf1c4e6681fab467d5843a31ba602ab3635f0ce5630499b  pkg/podcairn/static/oat.min.css' | sha256sum -c -
       - name: Format and vet
         run: |
           test -z "$(gofmt -l .)"
@@ -235,7 +235,7 @@ jobs:
           go mod verify
           go list -m all
           go mod graph
-          printf '%s\n' '91ade4ed327f00c07bef2dc59dff2f86c07ed73ae8940414bdbb139954c62e41  pkg/podcairn/static/oat.min.css' | sha256sum -c -
+          printf '%s\n' '129d3c21c5af7eb7dcf1c4e6681fab467d5843a31ba602ab3635f0ce5630499b  pkg/podcairn/static/oat.min.css' | sha256sum -c -
       - name: Scan production source on both target architectures with pinned Go scanner
         timeout-minutes: 14
         run: |
@@ -968,11 +968,11 @@ jobs:
         run: |
           set -euo pipefail
           case "$ARCH" in
-            amd64) asset=Linux-64bit; expected=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf ;;
-            arm64) asset=Linux-ARM64; expected=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3 ;;
+            amd64) asset=Linux-64bit; expected=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 ;;
+            arm64) asset=Linux-ARM64; expected=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 ;;
             *) exit 1 ;;
           esac
-          curl -fsSL --retry 3 "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_$asset.tar.gz" -o "$RUNNER_TEMP/trivy.tar.gz"
+          curl -fsSL --retry 3 "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_$asset.tar.gz" -o "$RUNNER_TEMP/trivy.tar.gz"
           echo "$expected  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
           trivy="$RUNNER_TEMP/trivy"
