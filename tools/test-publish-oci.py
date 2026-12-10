@@ -207,7 +207,7 @@ class Publisher(unittest.TestCase):
                            "go_scan_completed": stamp, "scan_completed": stamp,
                            "trivy": {"updated": stamp, "downloaded": stamp, "next_update": (dt.datetime.fromisoformat(stamp)+dt.timedelta(days=1)).isoformat().replace("+00:00", "Z"),
                                      "source": "mirror.gcr.io/aquasec/trivy-db:2", **{key: "a" * 64 for key in ("sha256", "metadata_sha256", "runtime_report_sha256", "builder_report_sha256")}},
-                           "go_scanner": "v1.10.0", "image_scanner": "v0.76.2", "candidate_builder": "b"*64, "native_builder": "b"*64, "builder_config": "sha256:"+"c"*64}
+                           "go_scanner": "v1.10.0", "image_scanner": "v0.77.0", "candidate_builder": "b"*64, "native_builder": "b"*64, "builder_config": "sha256:"+"c"*64}
                 if arch == "arm64" and scenario == "receipt":
                     receipt["binary_sha256"] = "4" * 64
                 if arch == "arm64" and scenario == "mixed":

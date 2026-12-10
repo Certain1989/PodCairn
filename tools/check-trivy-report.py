@@ -80,7 +80,7 @@ def validate(report, target, image_id, kind, expected_runtime=None, sbom=None):
         packages = result.get("Packages")
         require(type(packages) is list and packages, "missing Trivy package inventory")
         # A local go build embeds (devel) for its own main module. Trivy
-        # 0.76.2 normalizes that version to empty; the exact candidate image
+            # Trivy normalizes that version to empty; the exact candidate image
         # ID already binds our own code. Never allow versionless dependencies.
         for package in packages:
             package_name = package.get("Name")

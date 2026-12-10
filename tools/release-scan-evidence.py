@@ -55,7 +55,7 @@ def validate(item, arch, revision, index, archive, binary):
     require(item["architecture"] == arch and item["revision"] == revision
             and item["index"] == index and item["archive_sha256"] == archive
             and item["binary_sha256"] == binary, "scan evidence does not identify exact candidate bytes")
-    require(item["go_scanner"] == "v1.10.0" and item["image_scanner"] == "v0.76.2",
+    require(item["go_scanner"] == "v1.10.0" and item["image_scanner"] == "v0.77.0",
             "scan evidence tool version mismatch")
     for key in ("run_id", "run_attempt"):
         require(isinstance(item[key], str) and re.fullmatch(r"[1-9][0-9]{0,19}", item[key]),
@@ -101,7 +101,7 @@ def record(args):
         "scan_completed": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
         "trivy": load(Path(trivy_db)),
         "candidate_builder": candidate_builder, "native_builder": native_builder, "builder_config": builder_config,
-        "go_scanner": go["scanner"], "image_scanner": "v0.76.2",
+        "go_scanner": go["scanner"], "image_scanner": "v0.77.0",
     }
     require(go["binary_sha256"] == item["binary_sha256"], "Go scan did not cover exact candidate binary")
     require(arch in ARCHES and re.fullmatch(r"[0-9a-f]{40}", revision)
