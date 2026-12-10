@@ -33,6 +33,7 @@ func browserCaptureDir(t *testing.T) string {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("PODCAIRN_PRIVATE_SCREENSHOTS", dir)
 	return dir
 }
 
