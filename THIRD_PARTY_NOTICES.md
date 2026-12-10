@@ -8,7 +8,7 @@ The vendored stylesheet matches the published `@knadh/oat@1.1.0` npm package
 byte for byte; the package archive passed its published SHA-512 integrity
 check. Stylesheet SHA-256:
 
-- oat.min.css: `129d3c21c5af7eb7dcf1c4e6681fab467d5843a31ba602ab3635f0ce5630499`
+- oat.min.css: `129d3c21c5af7eb7dcf1c4e6681fab467d5843a31ba602ab3635f0ce5630499b`
 
 Source: https://github.com/knadh/oat/tree/9e9338096548347644b5c4c5f800e5af058440fe
 
