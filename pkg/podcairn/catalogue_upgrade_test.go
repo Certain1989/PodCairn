@@ -168,3 +168,55 @@ func upgradeScratchEmpty(r *archiveRoots) bool {
 	}
 	return true
 }
+
+func TestCatalogueV29VerificationCursorUpgrade(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := syntheticArchive(t)
+	catMust(t, r.catalogue.Close())
+	catMust(t, os.Remove(filepath.Join(anchorDir(r.config), catalogueName)))
+	c, err := initCatalogueVersion(ctx, r.config, r.id, r.permissions, 29)
+	catMust(t, err)
+	r.catalogue = c
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `UPDATE archive SET state='active' WHERE singleton=1`)
+		return e
+	}))
+	seedCatalogue(t, c)
+	const cursor = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx, `UPDATE archive SET verification_started=1767225600000,verification_cursor=? WHERE singleton=1`, cursor); e != nil {
+			return e
+		}
+		_, e := tx.ExecContext(ctx, `INSERT INTO companion_verification_schedule VALUES(1,1)`)
+		return e
+	}))
+	catMust(t, upgradeLockedCatalogue(ctx, r))
+	if c.version != 30 {
+		t.Fatalf("upgrade version=%d", c.version)
+	}
+	var gotCursor, coverPodcast, coverClaim, companion string
+	var class, wrapped, legacySchedule int
+	var started int64
+	catMust(t, c.read(ctx, func(q *sql.Conn) error {
+		if e := q.QueryRowContext(ctx, `SELECT verification_started,verification_cursor,verification_class,verification_wrapped,verification_cover_podcast_cursor,verification_cover_claim_cursor,verification_companion_cursor FROM archive`).Scan(&started, &gotCursor, &class, &wrapped, &coverPodcast, &coverClaim, &companion); e != nil {
+			return e
+		}
+		return q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='companion_verification_schedule'`).Scan(&legacySchedule)
+	}))
+	catMust(t, c.read(ctx, func(q *sql.Conn) error {
+		var podcasts, episodes int
+		if e := q.QueryRowContext(ctx, `SELECT count(*) FROM podcasts`).Scan(&podcasts); e != nil {
+			return e
+		}
+		if e := q.QueryRowContext(ctx, `SELECT count(*) FROM episodes`).Scan(&episodes); e != nil {
+			return e
+		}
+		if podcasts != 1 || episodes != 1 {
+			t.Fatalf("v29 rows not preserved: podcasts=%d episodes=%d", podcasts, episodes)
+		}
+		return nil
+	}))
+	if started != 1767225600000 || gotCursor != cursor || class != verificationClassCompanion || wrapped != 0 || coverPodcast != "" || coverClaim != "" || companion != "" || legacySchedule != 0 {
+		t.Fatalf("upgrade state lost or obsolete scheduler remains: start=%d audio=%q class=%d wrapped=%d cover=%q/%q companion=%q legacy_schedule=%d", started, gotCursor, class, wrapped, coverPodcast, coverClaim, companion, legacySchedule)
+	}
+}

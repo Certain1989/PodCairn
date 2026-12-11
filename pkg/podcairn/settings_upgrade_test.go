@@ -54,7 +54,7 @@ func TestSettingsSyntheticForwardTransition(t *testing.T) {
 		t.Fatal("invalid target committed")
 	}
 	assertUpgradeBytes(t, path, before)
-	backup := filepath.Join(anchorDir(dir), "backups", "settings-v1-to-v2", settingsName)
+	backup := filepath.Join(anchorDir(dir), "backups", "settings-v2-to-v3", settingsName)
 	assertUpgradeBytes(t, backup, before)
 	catMust(t, commitSettingsTransition(ctx, s, next, change, validate))
 	assertUpgradeBytes(t, backup, before)

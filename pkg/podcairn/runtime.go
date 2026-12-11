@@ -794,6 +794,9 @@ type mediaWork struct {
 	budget                                *passBudget
 	coverDone, inventoried, companionDone bool
 	afterOrdinal                          uint32
+	verification                          bool
+	hint                                  *verificationHint
+	hintStarted, hintDeadline             time.Time
 }
 
 // A turn either permits another round for this podcast, defers it for the
@@ -812,6 +815,10 @@ type mediaWorkResult struct {
 	mediaWork
 	disposition              mediaTurnDisposition
 	clearReadiness, progress bool
+	verificationErr          error
+	hintErr                  error
+	hintDuration             time.Duration
+	verificationWindow       verificationWindowResult
 }
 
 // The pre-reservation eligibility check and the locked job lookup can both
@@ -830,6 +837,17 @@ func (s *archiveScheduler) noEligibleAudio(ctx context.Context, v *mediaWorkResu
 
 func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v mediaWorkResult) {
 	v.mediaWork = w
+	if w.hint != nil {
+		ctx, cancel := context.WithDeadline(ctx, w.hintDeadline)
+		defer cancel()
+		v.hintErr = s.verifyRSSHint(ctx, *w.hint)
+		v.hintDuration = time.Since(w.hintStarted)
+		return
+	}
+	if w.verification {
+		v.verificationWindow, v.verificationErr = s.executeScheduledVerification(ctx)
+		return
+	}
 	r, id := s.app.Roots, w.podcastID
 	m, e := loadCatalogueMeta(ctx, r.catalogue, id)
 	if e != nil {
@@ -976,14 +994,25 @@ func (s *archiveScheduler) executeMedia(ctx context.Context, w mediaWork) (v med
 }
 
 func (s *archiveScheduler) dispatchMedia(p *nativeMediaPass, w mediaWork) {
-	ctx, done := s.begin(w.podcastID)
+	if w.hint == nil {
+		s.hintOpportunities = min(s.hintOpportunities+1, 4)
+	}
+	slug := w.podcastID
+	if w.verification {
+		slug = "scheduled-verification"
+	} else if w.hint != nil {
+		// RSS hints share the coordinator's one asynchronous media lane. Give
+		// them an explicit owner so collectMedia and shutdown always join them.
+		slug = "rss-hint"
+	}
+	ctx, done := s.begin(slug)
 	if s.mediaResults == nil {
 		v := s.executeMedia(ctx, w)
 		done()
 		s.applyMediaResult(p, v)
 		return
 	}
-	s.mediaActive = w.podcastID
+	s.mediaActive = slug
 	results := s.mediaResults
 	go func() {
 		v := s.executeMedia(context.WithValue(ctx, catalogueQueuedContext{}, true), w)
@@ -997,6 +1026,22 @@ func (s *archiveScheduler) dispatchMedia(p *nativeMediaPass, w mediaWork) {
 }
 
 func (s *archiveScheduler) applyMediaResult(p *nativeMediaPass, v mediaWorkResult) {
+	if v.hint != nil {
+		s.hintDurationQuantum += v.hintDuration
+		if !s.hintWindow.completed.IsZero() {
+			s.hintWindow.postPassDuration += v.hintDuration
+		}
+		s.rssHints.finish(v.hint.key, v.hintErr, time.Now())
+		return
+	}
+	if v.verification {
+		if v.verificationErr != nil {
+			s.verificationRetryAfter = time.Now().Add(5 * time.Second)
+			slog.Warn("scheduled verification turn incomplete", "reason", failureReason(v.verificationErr))
+		}
+		s.applyVerificationWindow(v.verificationWindow)
+		return
+	}
 	id := v.podcastID
 	p.coverDone[id], p.inventoried[id], p.companionDone[id] = v.coverDone, v.inventoried, v.companionDone
 	p.blocked[id] = v.disposition == mediaDeferPodcast
@@ -1383,4 +1428,101 @@ func inventoryPodcastClaimsChecked(ctx context.Context, r *archiveRoots, id stri
 		_, e = batch.ExecContext(ctx, `UPDATE episodes SET error_code=NULL,verification_status=CASE WHEN phase='archived' THEN 'unknown' ELSE verification_status END WHERE podcast_id=? AND phase IN ('archived','skipped') AND error_code='physical-name-alias' AND (NOT EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id) OR (phase='archived' AND EXISTS(SELECT 1 FROM intents WHERE episode_id=episodes.episode_id AND kind='repair'))) AND EXISTS(SELECT 1 FROM path_claims n WHERE n.episode_id=episodes.episode_id AND n.reason='owned' AND NOT EXISTS(SELECT 1 FROM path_aliases a WHERE a.podcast_id=n.podcast_id AND (a.claim_key=n.claim_key OR a.stem_key=n.stem_key)))`, id)
 		return e
 	})
+}
+
+func (s *archiveScheduler) enqueueRSSHint(ctx context.Context, h verificationHint) {
+	revision := s.rssHintPolicy(ctx)
+	if revision == "" {
+		return
+	}
+	h.key.policy = revision
+	s.rssHints.enqueue(h, time.Now())
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Read only the eligibility and revision of the current configured receiver,
+// never its endpoint or credential. Request contexts use the catalogue's
+// non-queued read path: busy or uncertain state cannot admit work.
+func (s *archiveScheduler) rssHintPolicy(ctx context.Context) string {
+	if !s.rssHintsEnabled || s.verifyInterval <= 0 || s.app.Roots.catalogue.recoveryRequired() {
+		return ""
+	}
+	var revision string
+	err := s.app.Roots.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT n.revision FROM notification_settings n CROSS JOIN archive a WHERE n.singleton=1 AND a.singleton=1 AND a.state='active' AND n.enabled=1 AND n.review_required=0`).Scan(&revision)
+	})
+	if err != nil || !rssID(revision) {
+		return ""
+	}
+	return revision
+}
+
+func (s *archiveScheduler) verifyRSSHint(ctx context.Context, h verificationHint) error {
+	r := s.app.Roots
+	if h.key.archive != r.id || h.key.policy == "" || h.key.policy != s.rssHintPolicy(ctx) {
+		return nil
+	}
+	switch h.key.class {
+	case verificationClassAudio:
+		v, e := loadVerificationTarget(ctx, r.catalogue, h.key.podcast, h.key.object)
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		if v.hash != h.key.digest || v.size != h.key.size {
+			return nil
+		}
+		if h.key.size > verificationHintByteCap {
+			return nil
+		}
+		_, _, e = verifyCatalogueEpisodeCursor(ctx, r, h.key.podcast, h.key.object, h.key.size, false)
+		return e
+	case verificationClassCover:
+		var hash string
+		var size int64
+		e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT sha256,size FROM artwork_evidence WHERE podcast_id=? AND claim_key=?`, h.key.podcast, h.key.object).Scan(&hash, &size)
+		})
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		if hash != h.key.digest || size != h.key.size {
+			return nil
+		}
+		if h.key.size > verificationHintByteCap {
+			return nil
+		}
+		_, _, e = verifyOwnedCover(ctx, r, h.key.podcast, h.key.size)
+		return e
+	case verificationClassCompanion:
+		var hash string
+		var size int64
+		e := r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT a.sha256,coalesce(f.size,length(a.body)) FROM companion_assets a LEFT JOIN companion_files f ON f.asset_id=a.asset_id WHERE a.podcast_id=? AND a.asset_id=? AND a.state='retained'`, h.key.podcast, h.key.object).Scan(&hash, &size)
+		})
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		if hash != h.key.digest || size != h.key.size {
+			return nil
+		}
+		if h.key.size > verificationHintByteCap {
+			return nil
+		}
+		_, _, e = verifyCompanion(ctx, r, h.key.podcast, h.key.object, h.key.size)
+		return e
+	default:
+		return errSettings
+	}
 }

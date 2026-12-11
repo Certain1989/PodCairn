@@ -266,6 +266,7 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 	seedCatalogue(t, r.catalogue)
 	folder := filepath.Join(media, "Example")
 	catMust(t, os.Mkdir(folder, 0750))
+	catMust(t, os.Chmod(folder, os.FileMode(r.permissions.dirMode())))
 	name := "large-synthetic.mp3"
 	path := filepath.Join(folder, name)
 	size := verificationPassBytes + 1
@@ -301,7 +302,7 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 	stored := now.Truncate(time.Millisecond).Add(time.Millisecond)
 	due := stored.Add(24 * time.Hour)
 	neverYield := func() bool { return false }
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now, verificationPassBytes, neverYield))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now, verificationPassBytes, neverYield))
 	if state() != "missing" {
 		t.Fatal(state())
 	}
@@ -309,6 +310,7 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 	catMust(t, e)
 	catMust(t, f.Truncate(size))
 	catMust(t, f.Close())
+	catMust(t, os.Chmod(path, os.FileMode(r.permissions.fileMode(false))))
 	var recorded int64
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		return q.QueryRowContext(ctx, `SELECT verification_started FROM archive`).Scan(&recorded)
@@ -316,11 +318,11 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 	if recorded != stored.UnixMilli() {
 		t.Fatal("verification start was not rounded up", recorded, stored)
 	}
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, due.Add(-time.Nanosecond), verificationPassBytes, neverYield))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, due.Add(-time.Nanosecond), verificationPassBytes, neverYield))
 	if state() != "missing" {
 		t.Fatal("verification pass admitted before durable deadline", state())
 	}
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, due, verificationPassBytes, neverYield))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, due, verificationPassBytes, neverYield))
 	if state() != "verified" {
 		t.Fatal(state())
 	}
@@ -334,7 +336,7 @@ func TestLargeRestoredFileVerificationPasses(t *testing.T) {
 	_, e = f.WriteAt([]byte{1}, size-1)
 	catMust(t, e)
 	catMust(t, f.Close())
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, due.Add(24*time.Hour), verificationPassBytes, neverYield))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, due.Add(24*time.Hour), verificationPassBytes, neverYield))
 	if state() != "mismatch" {
 		t.Fatal(state())
 	}

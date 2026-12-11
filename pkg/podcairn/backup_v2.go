@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"io"
 	"math"
 	"net/url"
@@ -16,6 +15,9 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Current full archive bundle format; independent of the catalogue schema.
@@ -365,6 +367,10 @@ func preflightBackupConfigMode(ctx context.Context, d *os.File, cfg Config, m ba
 }
 
 func backupArchive(ctx context.Context, cfg Config, dir string, requireMount bool) error {
+	return backupArchiveCore(ctx, cfg, dir, requireMount, "")
+}
+
+func backupArchiveCore(ctx context.Context, cfg Config, dir string, requireMount bool, healthPath string) error {
 	var d *os.File
 	var bootstrap bootstrapEvidence
 	r, e := acquireAdmittedRoots(ctx, cfg, requireMount, false, false, func(r *archiveRoots, _ Config, _ settingsRecord) error {
@@ -434,6 +440,10 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 	if e = verifyCompanionInventory(ctx, r.catalogue, m.Trees["media"]); e != nil {
 		return e
 	}
+	coverage, e := backupHealthCoverage(ctx, r, m.Trees["media"])
+	if e != nil {
+		return e
+	}
 	a, e := inventoryReservation(m.Trees["config"])
 	if e != nil {
 		return e
@@ -494,7 +504,25 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 		return errManagementConfig
 	}
 
-	return privateOutput(d, backupManifestName, func(w io.Writer) error { return writeBackupManifest(ctx, w, m) })
+	if e = privateOutput(d, backupManifestName, func(w io.Writer) error { return writeBackupManifest(ctx, w, m) }); e != nil {
+		return e
+	}
+	if healthPath == "" {
+		return nil
+	}
+	manifestDigest, e := backupManifestSHA256(ctx, d)
+	if e != nil {
+		return backupHealthReportError(e)
+	}
+	report := backupHealthReport{
+		Format: "backup-health/v1", ArchiveID: r.id, BundleVersion: backupBundleVersion,
+		BundleManifestSHA256: manifestDigest, LogicalSHA256: m.LogicalSHA256,
+		GeneratedAt: time.Now().UTC(), CopyResult: "verified", BaselineCoverage: coverage,
+	}
+	if e = writeBackupHealthReport(healthPath, report, r.config, r.media); e != nil {
+		return backupHealthReportError(e)
+	}
+	return nil
 }
 
 // Admission covers the entire restore before either target is modified.
@@ -832,7 +860,26 @@ func verifyRestoreDestination(ctx context.Context, r *archiveRoots, cfg Config, 
 }
 
 func BackupArchive(cfg Config, dir string) error {
-	return backupArchive(context.Background(), cfg, dir, true)
+	_, err := BackupArchiveWithResult(cfg, dir)
+	return err
+}
+
+// BackupArchiveWithResult separates a complete faithful bundle copy from a
+// failure to write its optional private acquisition-health report.
+func BackupArchiveWithResult(cfg Config, dir string) (bool, error) {
+	return backupArchiveWithResult(context.Background(), cfg, dir, true)
+}
+
+func backupArchiveWithResult(ctx context.Context, cfg Config, dir string, requireMount bool) (bool, error) {
+	reportPath, err := filepath.Abs(dir + ".health.json")
+	if err != nil {
+		return false, errBackupHealthReport
+	}
+	err = backupArchiveCore(ctx, cfg, dir, requireMount, reportPath)
+	if errors.Is(err, errBackupHealthReport) {
+		return true, err
+	}
+	return err == nil, err
 }
 func RestoreArchive(cfg Config, dir string) error {
 	return restoreArchiveWithOptions(context.Background(), cfg, dir, archiveRestoreOptions{requireMount: true}, nil)

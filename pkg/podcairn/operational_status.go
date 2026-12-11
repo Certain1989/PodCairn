@@ -138,6 +138,12 @@ type operationalScheduler struct {
 	State        string     `json:"state"`
 	LastProgress *time.Time `json:"last_progress,omitempty"`
 	Verification string     `json:"scheduled_verification"`
+	PassStarted  *time.Time `json:"verification_pass_started,omitempty"`
+	PassBytes    int64      `json:"verification_pass_bytes,omitempty"`
+	PassObjects  int64      `json:"verification_pass_objects,omitempty"`
+	PassClass    string     `json:"verification_pass_class,omitempty"`
+	PassWrapped  int        `json:"verification_pass_wrapped_classes,omitempty"`
+	PassComplete *bool      `json:"verification_budget_complete,omitempty"`
 }
 
 func (a *acquisitionActivity) schedulerStatus(now time.Time, recorded *operationalRecorded) operationalScheduler {
@@ -263,10 +269,51 @@ type operationalStatus struct {
 	Backup     string               `json:"catalogue_backup"`
 }
 
+type verificationProgress struct {
+	started  *time.Time
+	bytes    int64
+	objects  int64
+	class    string
+	wrapped  int
+	complete bool
+}
+
+func readVerificationProgress(ctx context.Context, c *catalogue) (v verificationProgress, result error) {
+	var started sql.NullInt64
+	var class int
+	result = c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT verification_started,verification_bytes,verification_objects,verification_class,verification_wrapped,verification_pass_complete FROM archive WHERE singleton=1`).Scan(&started, &v.bytes, &v.objects, &class, &v.wrapped, &v.complete)
+	})
+	if result != nil {
+		return v, result
+	}
+	if started.Valid {
+		at := time.UnixMilli(started.Int64).UTC()
+		v.started = &at
+	}
+	if class < verificationClassAudio || class >= verificationClassCount {
+		return v, errCatalogue
+	}
+	v.class = []string{"audio", "cover", "companion"}[class]
+	return v, nil
+}
+
 func (app *App) operationalStatus(ctx context.Context, now time.Time) operationalStatus {
 	v := operationalStatus{ObservedAt: now.UTC(), Readiness: "unavailable", Backup: "unknown"}
 	if archiveReady(ctx, app.Roots) {
 		v.Recorded = readOperationalRecorded(ctx, app.Roots, now)
+		v.Scheduler = app.activity.schedulerStatus(now, v.Recorded)
+		if v.Scheduler.Verification == "configured" {
+			progress, err := readVerificationProgress(ctx, app.Roots.catalogue)
+			if err == nil && progress.started != nil {
+				v.Scheduler.PassStarted = progress.started
+				v.Scheduler.PassBytes = progress.bytes
+				v.Scheduler.PassObjects = progress.objects
+				v.Scheduler.PassClass = progress.class
+				v.Scheduler.PassWrapped = progress.wrapped
+				v.Scheduler.PassComplete = &progress.complete
+			}
+		}
 		if b, e := loadSnapshotSchedule(ctx, app.Roots.catalogue); e == nil {
 			if !b.Configured {
 				v.Backup = "not-configured"
@@ -281,7 +328,9 @@ func (app *App) operationalStatus(ctx context.Context, now time.Time) operationa
 			v.Readiness = "ready"
 		}
 	}
-	v.Scheduler = app.activity.schedulerStatus(now, v.Recorded)
+	if v.Scheduler.State == "" {
+		v.Scheduler = app.activity.schedulerStatus(now, v.Recorded)
+	}
 	v.Storage = operationalStorage(app.Roots)
 	return v
 }

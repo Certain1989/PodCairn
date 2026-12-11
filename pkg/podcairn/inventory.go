@@ -108,7 +108,15 @@ func hashInventoryFile(ctx context.Context, d *os.File, name string, before unix
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
-func inventoryTree(ctx context.Context, root *os.File) (out treeInventory, result error) {
+func inventoryTree(ctx context.Context, root *os.File) (treeInventory, error) {
+	return inventoryTreeWithExpected(ctx, root, nil)
+}
+
+// inventoryTreeWithExpected is the report-only variant. When an expected
+// path index is supplied, hash only regular files already claimed by that
+// index. Unknown names can be classified from their checked namespace metadata
+// without reading their contents.
+func inventoryTreeWithExpected(ctx context.Context, root *os.File, expected *sql.DB) (out treeInventory, result error) {
 	var e error
 	out.index, e = newInventoryIndex(ctx)
 	if e != nil {
@@ -203,9 +211,17 @@ func inventoryTree(ctx context.Context, root *os.File) (out treeInventory, resul
 						return e
 					}
 					v := inventoryStat(p, "file", s)
-					v.SHA256, e = hashInventoryFile(ctx, fresh, name, s, nil)
-					if e != nil {
-						return e
+					hash := expected == nil
+					if expected != nil {
+						if e = expected.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM expected WHERE path=? AND kind='file')`, p).Scan(&hash); e != nil {
+							return e
+						}
+					}
+					if hash {
+						v.SHA256, e = hashInventoryFile(ctx, fresh, name, s, nil)
+						if e != nil {
+							return e
+						}
 					}
 					if e = insertInventory(ctx, tx, v); e != nil {
 						return e
@@ -256,6 +272,149 @@ func inventoryTree(ctx context.Context, root *os.File) (out treeInventory, resul
 		return out, e
 	}
 	return out, nil
+}
+
+func snapshotExpectedMediaIndex(ctx context.Context, c *catalogue, p archivePermissions) (_ *sql.DB, result error) {
+	expected, err := newScratchIndex(ctx, `CREATE TABLE expected(path TEXT PRIMARY KEY,kind TEXT NOT NULL,class TEXT NOT NULL,object_id TEXT NOT NULL,mode INTEGER NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE expected_directory(path TEXT PRIMARY KEY) WITHOUT ROWID`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if result != nil {
+			expected.Close()
+		}
+	}()
+	tx, err := expected.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	for _, path := range []string{archivePrivate, archivePrivate + "/" + archiveStaging, archivePrivate + "/" + archiveRecovery} {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO expected_directory VALUES(?)`, path); err != nil {
+			return nil, err
+		}
+	}
+	add := func(path, class, id string, mode uint32, size int64, digest string) error {
+		validID := validRootBinding(id)
+		if class == "companion_file" {
+			validID = len(id) == 64 && strings.Trim(id, "0123456789abcdef") == ""
+		}
+		if len(path) > 4096 || size <= 0 || !validID || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
+			return errCatalogueSnapshot
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO expected VALUES(?,'file',?,?,?,?,?)`, path, class, id, mode, size, digest)
+		return err
+	}
+	if err = c.read(ctx, func(q *sql.Conn) error {
+		rows, e := q.QueryContext(ctx, `SELECT podcast_id,folder_name FROM podcasts`)
+		if e != nil {
+			return e
+		}
+		for rows.Next() {
+			var podcast, folder string
+			if e = rows.Scan(&podcast, &folder); e != nil {
+				rows.Close()
+				return e
+			}
+			if !validRootBinding(podcast) || !validPodcastFolder(folder) {
+				rows.Close()
+				return errCatalogueSnapshot
+			}
+			for _, path := range []string{folder, archivePrivate + "/" + protectedFolder(podcast)} {
+				if _, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO expected_directory VALUES(?)`, path); e != nil {
+					rows.Close()
+					return e
+				}
+			}
+		}
+		if e = rows.Err(); e != nil {
+			rows.Close()
+			return e
+		}
+		rows.Close()
+		rows, e = q.QueryContext(ctx, `SELECT p.folder_name,p.podcast_id,n.exact_name,e.episode_id,e.final_size,e.final_sha256,EXISTS(SELECT 1 FROM protected_originals o WHERE o.episode_id=e.episode_id) FROM episodes e JOIN podcasts p ON p.podcast_id=e.podcast_id JOIN path_claims n ON n.podcast_id=e.podcast_id AND n.episode_id=e.episode_id AND n.reason='owned' WHERE e.phase='archived'`)
+		if e != nil {
+			return e
+		}
+		for rows.Next() {
+			var folder, podcast, name, episode, digest string
+			var size int64
+			var protected bool
+			if e = rows.Scan(&folder, &podcast, &name, &episode, &size, &digest, &protected); e != nil {
+				rows.Close()
+				return e
+			}
+			if !validPodcastFolder(folder) || !visibleComponent(name) || !validRootBinding(podcast) || !validRootBinding(episode) {
+				rows.Close()
+				return errCatalogueSnapshot
+			}
+			class := "audio"
+			mode := p.fileMode(false)
+			if protected {
+				folder, class, mode = archivePrivate+"/"+protectedFolder(podcast), "protected_audio", privateFileMode
+			}
+			if e = add(folder+"/"+name, class, episode, mode, size, digest); e != nil {
+				rows.Close()
+				return e
+			}
+		}
+		if e = rows.Err(); e != nil {
+			rows.Close()
+			return e
+		}
+		rows.Close()
+		rows, e = q.QueryContext(ctx, `SELECT p.podcast_id,p.folder_name,n.exact_name,a.size,a.sha256,n.reason FROM artwork_evidence a JOIN podcasts p ON p.podcast_id=a.podcast_id JOIN path_claims n ON n.podcast_id=a.podcast_id AND n.claim_key=a.claim_key`)
+		if e != nil {
+			return e
+		}
+		for rows.Next() {
+			var podcast, folder, name, digest, reason string
+			var size int64
+			if e = rows.Scan(&podcast, &folder, &name, &size, &digest, &reason); e != nil {
+				rows.Close()
+				return e
+			}
+			if !validRootBinding(podcast) || !validPodcastFolder(folder) || name != coverFilename || reason != "sidecar" {
+				rows.Close()
+				return errCatalogueSnapshot
+			}
+			if e = add(folder+"/"+name, "cover", podcast, p.fileMode(false), size, digest); e != nil {
+				rows.Close()
+				return e
+			}
+		}
+		if e = rows.Err(); e != nil {
+			rows.Close()
+			return e
+		}
+		rows.Close()
+		rows, e = q.QueryContext(ctx, `SELECT a.podcast_id,a.asset_id,f.size,a.sha256 FROM companion_files f JOIN companion_assets a ON a.asset_id=f.asset_id WHERE a.state='retained'`)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var podcast, asset, digest string
+			var size int64
+			if e = rows.Scan(&podcast, &asset, &size, &digest); e != nil {
+				return e
+			}
+			name := companionFilename(asset)
+			if !validRootBinding(podcast) || !safeComponent(name) {
+				return errCatalogueSnapshot
+			}
+			if e = add(archivePrivate+"/"+protectedFolder(podcast)+"/"+name, "companion_file", asset, privateFileMode, size, digest); e != nil {
+				return e
+			}
+		}
+		return rows.Err()
+	}); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return expected, nil
 }
 
 // Compare portable content, names, metadata and alias topology, deliberately

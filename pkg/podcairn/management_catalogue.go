@@ -370,7 +370,17 @@ func runCatalogueLocal(ctx context.Context, r *archiveRoots, client HTTPClient, 
 			after = req.After
 		}
 		s, e := summarizeCataloguePage(ctx, r.catalogue, id, detail, after)
-		return localSummary{ID: publicID(id), Title: s.presented.Title, Paused: s.meta.Paused, Retired: s.meta.Retired, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), RuleIDs: s.meta.RuleIDs, DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Next: s.next, Integrity: &s.integrity}, e
+		if e != nil {
+			return localSummary{}, e
+		}
+		var feedRetry, otherRetry bool
+		if e = r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT coalesce(max(operation IN ('feed','server')),0),coalesce(max(operation IN ('media','cover','server')),0) FROM upstream_retry WHERE podcast_id=?`, id).Scan(&feedRetry, &otherRetry)
+		}); e != nil {
+			return localSummary{}, e
+		}
+		actionKind, nextAction := problemActionProjection(s.integrity, s.meta.Deleting, s.meta.Paused, s.meta.Retired, false, feedRetry, otherRetry)
+		return localSummary{ID: publicID(id), Title: s.presented.Title, Paused: s.meta.Paused, Retired: s.meta.Retired, Held: s.integrity.Health == "Degraded", Recorded: s.archived, Pending: s.pending, Skipped: s.skipped, HeldRows: s.held, FilterCount: len(s.meta.SkipPatterns), RuleIDs: s.meta.RuleIDs, DownloadAfter: s.meta.DownloadAfter, Episodes: s.rows, Next: s.next, NextAction: nextAction, NextActionKind: actionKind, Integrity: &s.integrity}, nil
 	}
 	switch req.Action {
 	case "list":

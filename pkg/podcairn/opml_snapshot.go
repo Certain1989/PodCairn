@@ -58,6 +58,8 @@ func opmlIrrelevantAction(action sqlite.AuthorizerActionCode, table, column, db 
 		}
 		if action == sqlite.AuthUpdate {
 			switch table {
+			case "archive":
+				return verificationProgressColumn(column)
 			case "podcasts":
 				return column == "last_changed_at" || column == "etag" || column == "last_modified"
 			case "episodes":
@@ -68,10 +70,19 @@ func opmlIrrelevantAction(action sqlite.AuthorizerActionCode, table, column, db 
 	return false
 }
 
+func verificationProgressColumn(column string) bool {
+	switch column {
+	case "verification_started", "verification_cursor", "verification_pass_complete", "verification_bytes", "verification_objects", "verification_class", "verification_wrapped", "verification_cover_podcast_cursor", "verification_cover_claim_cursor", "verification_companion_cursor":
+		return true
+	default:
+		return false
+	}
+}
+
 // Management views include verification, retries, labels, generation and
 // last activity. Do not reuse the OPML exemption list for them. The only
 // reviewed write exemptions are HTTP validator maintenance and the
-// scheduler's internal verification pass cursor/start and priority toggle.
+// scheduler's internal verification progress fields.
 // A read-only transaction cannot change a view. Every other mutation,
 // including a trigger side effect or an unknown action, is relevant.
 func managementIrrelevantAction(action sqlite.AuthorizerActionCode, table, column, db string) bool {
@@ -84,15 +95,15 @@ func managementIrrelevantAction(action sqlite.AuthorizerActionCode, table, colum
 		if db != "main" {
 			return false
 		}
-		if table == "companion_verification_schedule" || table == "notification_settings" || table == "notification_incidents" {
+		if table == "notification_settings" || table == "notification_incidents" {
 			return true
 		}
 		if action == sqlite.AuthUpdate {
 			switch table {
+			case "archive":
+				return verificationProgressColumn(column)
 			case "podcasts":
 				return column == "etag" || column == "last_modified"
-			case "archive":
-				return column == "verification_started" || column == "verification_cursor"
 			}
 		}
 	}

@@ -140,10 +140,14 @@ func TestOperationalStatusRecordedAndDevices(t *testing.T) {
 		t.Fatal("stalled scheduler confused with readiness", v)
 	}
 	app.activity.markCoordinator("busy", now.Add(-schedulerBusyWindow), schedulerBusyWindow, true)
+	catMust(t, r.catalogue.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `UPDATE archive SET verification_started=?,verification_bytes=50,verification_objects=2,verification_class=1,verification_wrapped=3,verification_pass_complete=0 WHERE singleton=1`, now.UnixMilli())
+		return e
+	}))
 	_, op := app.activity.begin(ctx, "Synthetic", "", "")
 	op.update(func(v *acquisitionObservation) { v.Bytes++ })
 	v = app.operationalStatus(ctx, time.Now())
-	if v.Scheduler.State != "busy" || v.Scheduler.Verification != "configured" || v.Scheduler.LastProgress == nil || v.Scheduler.LastProgress.Before(now) {
+	if v.Scheduler.State != "busy" || v.Scheduler.Verification != "configured" || v.Scheduler.LastProgress == nil || v.Scheduler.LastProgress.Before(now) || v.Scheduler.PassStarted == nil || v.Scheduler.PassBytes != 50 || v.Scheduler.PassObjects != 2 || v.Scheduler.PassClass != "cover" || v.Scheduler.PassWrapped != 3 || v.Scheduler.PassComplete == nil || *v.Scheduler.PassComplete {
 		t.Fatal("actual progress not observed", v.Scheduler)
 	}
 	op.finish("Synthetic complete")

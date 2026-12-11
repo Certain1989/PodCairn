@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 29).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 30).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Native OpenID Connect (OIDC)](#native-openid-connect-oidc) · [Example: Authentik](#example-authentik) · [Stopped-writer administrator recovery](#stopped-writer-administrator-recovery) · [Acquisition network policy](#acquisition-network-policy)
 

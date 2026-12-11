@@ -135,14 +135,46 @@ func verifyUpgradeBackup(ctx context.Context, r *archiveRoots, target int) error
 	return nil
 }
 
-// The fresh supported baseline has no predecessor. Before a future release
-// admits a known predecessor, register its exact source schema and invoke the
-// backed-up transition below under both writer locks, before runtime access.
+// Apply the one registered v29-to-v30 cursor transition under both writer
+// locks before runtime access. Unknown or older schemas remain refused.
 func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
-	if ctx.Err() != nil || r.catalogue == nil || r.catalogue.version != catalogueVersion {
+	if ctx.Err() != nil || r.catalogue == nil {
 		return errUpgradeSchema
 	}
-	return nil
+	if r.catalogue.version == catalogueVersion {
+		return nil
+	}
+	if r.catalogue.version != 29 || catalogueVersion != 30 {
+		return errUpgradeSchema
+	}
+	digest, err := expectedSchemaDigest(ctx, catalogueVersion)
+	if err != nil {
+		return errUpgradeSchema
+	}
+	change := func(tx *sql.Tx) error {
+		for _, statement := range []string{
+			`ALTER TABLE archive ADD COLUMN verification_pass_complete INTEGER NOT NULL DEFAULT 0 CHECK(verification_pass_complete IN (0,1))`,
+			`ALTER TABLE archive ADD COLUMN verification_bytes INTEGER NOT NULL DEFAULT 0 CHECK(verification_bytes>=0)`,
+			`ALTER TABLE archive ADD COLUMN verification_objects INTEGER NOT NULL DEFAULT 0 CHECK(verification_objects>=0)`,
+			`ALTER TABLE archive ADD COLUMN verification_class INTEGER NOT NULL DEFAULT 0 CHECK(verification_class BETWEEN 0 AND 2)`,
+			`ALTER TABLE archive ADD COLUMN verification_wrapped INTEGER NOT NULL DEFAULT 0 CHECK(verification_wrapped BETWEEN 0 AND 7)`,
+			`ALTER TABLE archive ADD COLUMN verification_cover_podcast_cursor TEXT NOT NULL DEFAULT '' CHECK(verification_cover_podcast_cursor='' OR (length(verification_cover_podcast_cursor)=32 AND verification_cover_podcast_cursor NOT GLOB '*[^0-9a-f]*'))`,
+			`ALTER TABLE archive ADD COLUMN verification_cover_claim_cursor TEXT NOT NULL DEFAULT '' CHECK(length(CAST(verification_cover_claim_cursor AS BLOB))<=512)`,
+			`ALTER TABLE archive ADD COLUMN verification_companion_cursor TEXT NOT NULL DEFAULT '' CHECK(verification_companion_cursor='' OR (length(verification_companion_cursor)=64 AND verification_companion_cursor NOT GLOB '*[^0-9a-f]*'))`,
+			`UPDATE archive SET verification_class=2 WHERE singleton=1 AND EXISTS(SELECT 1 FROM companion_verification_schedule WHERE singleton=1 AND companion_first=1)`,
+			`DROP TABLE companion_verification_schedule`,
+			`PRAGMA user_version=30`,
+		} {
+			if _, e := tx.ExecContext(ctx, statement); e != nil {
+				return e
+			}
+		}
+		return nil
+	}
+	validate := func(ctx context.Context, q catalogueQuery) error {
+		return validateCatalogueStructure(ctx, q, r.id, false, true, catalogueVersion, digest)
+	}
+	return commitCatalogueTransition(ctx, r, catalogueVersion, nil, change, validate)
 }
 
 // commitCatalogueTransition is used only while both writer roots are held,

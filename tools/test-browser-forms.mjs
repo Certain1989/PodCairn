@@ -2,11 +2,13 @@
 // package installation or network dependency; test credentials/data only.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
+import {createRequire} from 'node:module';
 import {readFile, mkdir, lstat, writeFile} from 'node:fs/promises';
 import {join, isAbsolute} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 
 const [browser, origin, scratch, opml, detail, episode, deletionPath, mode, provider] = process.argv.slice(2);
+const WebSocket = globalThis.WebSocket ?? createRequire(import.meta.url)('undici').WebSocket;
 assert.match(origin, /^https:\/\/127\.0\.0\.1:\d+$/);
 if (mode === 'oidc') assert.match(provider, /^https:\/\/localhost:\d+$/);
 const downloads = join(scratch, 'downloads');
@@ -351,6 +353,10 @@ try {
     await waitFor(`${exactScope} && !!${action('/pause')}`,'filtered inline resume');
     const problems='/problems?issue=missing&label='+provider;
     await navigate(problems,'Current problems');
+    assert(await evaluate(`document.querySelector('#restore-review-heading')?.textContent==='Review archive state before resuming' && document.body.innerText.includes('does not certify external mounts') && !!document.querySelector('a[href="/settings/network"]')`),'restored archive review checklist or safe links missing');
+    await viewport(375);
+    assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1 && document.querySelector('#restore-review-heading')?.getBoundingClientRect().width>0`),'restored archive checklist overflows narrow viewport');
+    await viewport(1440);
     assert(await evaluate(`!!${action('/verify')}`),'missing-audio problem not listed');
     await settle();
     await evaluate(`${action('/verify')}.requestSubmit(); true`);

@@ -179,7 +179,8 @@ func validBackupSHA(s string) bool {
 
 func (m backupManifest) verifyLocalEvidence(ctx context.Context) error {
 	e, ok, err := m.Trees["config"].entry(ctx, settingsName)
-	if err != nil || !ok || e.Kind != "file" || e.Mode != 0600 || e.Links != 1 || e.Size <= 0 || e.Size > settingsMaxBytes || e.SHA256 != m.LocalSettings.SHA256 || !validBackupSHA(e.SHA256) || m.LocalSettings.Version != settingsVersion || m.LocalSettings.Schema != settingsSchemaFingerprint {
+	known := m.LocalSettings.Version == settingsVersion && m.LocalSettings.Schema == settingsSchemaFingerprint || m.LocalSettings.Version == 1 && m.LocalSettings.Schema == settingsV1SchemaFingerprint
+	if err != nil || !ok || e.Kind != "file" || e.Mode != 0600 || e.Links != 1 || e.Size <= 0 || e.Size > settingsMaxBytes || e.SHA256 != m.LocalSettings.SHA256 || !validBackupSHA(e.SHA256) || !known {
 		return errLocalSettings
 	}
 	return nil
@@ -275,6 +276,18 @@ func preflightDestinationBootstrap(ctx context.Context, cfg Config, sourceConfig
 }
 
 func readBackupLocalSettings(ctx context.Context, dir *os.File, id string) (settingsRecord, error) {
+	f, e := openRegularAt(dir, settingsName, unix.O_RDONLY, 0)
+	if e != nil {
+		return settingsRecord{}, errLocalSettings
+	}
+	version, known := settingsFileVersion(f)
+	closeErr := f.Close()
+	if closeErr != nil || !known {
+		return settingsRecord{}, errLocalSettings
+	}
+	if version == 1 {
+		return readSettingsV1Record(ctx, dir, id)
+	}
 	s, err := openSettingsStore(ctx, dir, id, true)
 	if err != nil {
 		return settingsRecord{}, err

@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 29).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 30).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Running the archive writer](#running-the-archive-writer) · [Deployment configuration](#deployment-configuration) · [Docker](#docker) · [Docker Compose](#docker-compose) · [HTTPS management with Docker Compose](#https-management-with-docker-compose) · [Shared filesystem consumer example](#shared-filesystem-consumer-example)
 
@@ -55,7 +55,7 @@ Changing owner/profile in place is not supported.
 ### Deployment configuration
 
 PodCairn supports 28 nonsecret deployment-local preferences. Explicitly saved
-values live in private `/config/settings.sqlite` (local settings format 1).
+values live in private `/config/settings.sqlite` (local settings format 2; v1 stores upgrade transactionally after preserving an exact private predecessor copy).
 Authentication, listeners, proxy/TLS, directory credentials, root paths and numeric
 ownership remain explicit deployment configuration, never browser-editable settings.
 Each preference resolves as built-in default, saved local value, then an explicitly
@@ -179,10 +179,11 @@ without any management listener.
 | `DISK_RESERVE_PERCENT` | Local preference; default 5, integer 0–99 |
 | `POLL_INTERVAL` | Local preference; Go duration, default `60m`, minimum `1m`, maximum representable signed 64-bit nanosecond duration |
 | `VERIFY_INTERVAL` | Local preference; literal `off` (default), or Go duration of at least `24h` up to the same maximum |
+| `VERIFY_RSS_HINTS` | Local preference; `false` (default). When true, requires scheduled verification and enabled, reviewed notifications; RSS observations remain read-only and only request a checked verification turn |
 | `LOG_FORMAT` | Local preference; `text` (default) or `json` |
 | `DIRECTORY_APPLE` | Local preference; literal `false` (default) or `true` to enable directory lookup |
 
-The six local preferences above and the 22 resource budgets below form the
+The seven local preferences above and the 22 resource budgets below form the
 complete saved preference set. Explicitly empty preference values are invalid.
 Omit an environment override to inherit its saved value or default. Unset
 unused bootstrap inputs rather than setting empty strings: explicit empty

@@ -12,6 +12,21 @@ const maxCompanionVerificationRows = 16
 // Verify retained bytes independently of audio, including material without an
 // archived episode. Existing digests are never changed by an observation.
 func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string, remaining int64) (string, int64, error) {
+	return verifyCompanionWithSchedule(ctx, r, podcast, asset, remaining, nil)
+}
+
+func verifyCompanionScheduled(ctx context.Context, r *archiveRoots, podcast, asset string, remaining int64, file bool, cursor *verificationScheduleCursor) (string, int64, error) {
+	if file {
+		v, e := companionClaim(ctx, r.catalogue, podcast, asset)
+		if e != nil {
+			return "", 0, e
+		}
+		return verifyCompanionFileWithSchedule(ctx, r, v, remaining, cursor)
+	}
+	return verifyCompanionWithSchedule(ctx, r, podcast, asset, remaining, cursor)
+}
+
+func verifyCompanionWithSchedule(ctx context.Context, r *archiveRoots, podcast, asset string, remaining int64, cursor *verificationScheduleCursor) (string, int64, error) {
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
 		return "", 0, errWriterBusy
@@ -20,7 +35,7 @@ func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string
 
 	v, e := companionClaim(ctx, r.catalogue, podcast, asset)
 	if e == nil {
-		return verifyCompanionFile(ctx, r, v, remaining)
+		return verifyCompanionFileWithSchedule(ctx, r, v, remaining, cursor)
 	}
 	if !errors.Is(e, sql.ErrNoRows) {
 		return "", 0, e
@@ -42,6 +57,9 @@ func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string
 		return "", 0, errCatalogue
 	}
 	observed := catalogueDigest(body)
+	if cursor != nil {
+		cursor.observed(size)
+	}
 	if ctx.Err() != nil {
 		return "", size, ctx.Err()
 	}
@@ -52,7 +70,13 @@ func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string
 	e = r.catalogue.write(ctx, func(tx *sql.Tx) error {
 		// The WHERE clause also guards against an unexpected concurrent change
 		// between the copied BLOB and the result transaction.
-		return exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verifications(asset_id,baseline_sha256,observed_sha256,status,checked_at) SELECT asset_id,sha256,?,?,? FROM companion_assets WHERE asset_id=? AND podcast_id=? AND state='retained' AND storage_kind='inline' AND sha256=? AND body=? ON CONFLICT(asset_id) DO UPDATE SET baseline_sha256=excluded.baseline_sha256,observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, observed, status, time.Now().UnixMilli(), asset, podcast, hash, body))
+		if err := exactlyOne(tx.ExecContext(ctx, `INSERT INTO companion_verifications(asset_id,baseline_sha256,observed_sha256,status,checked_at) SELECT asset_id,sha256,?,?,? FROM companion_assets WHERE asset_id=? AND podcast_id=? AND state='retained' AND storage_kind='inline' AND sha256=? AND body=? ON CONFLICT(asset_id) DO UPDATE SET baseline_sha256=excluded.baseline_sha256,observed_sha256=excluded.observed_sha256,status=excluded.status,checked_at=excluded.checked_at`, observed, status, time.Now().UnixMilli(), asset, podcast, hash, body)); err != nil {
+			return err
+		}
+		if cursor != nil {
+			return advanceScheduledVerificationCursor(ctx, tx, *cursor)
+		}
+		return nil
 	})
 	return status, size, e
 }

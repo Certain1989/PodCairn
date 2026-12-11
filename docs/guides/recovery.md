@@ -2,11 +2,53 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 29).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 30).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Integrity verification](#integrity-verification) · [Controlled repair](#controlled-repair) · [Operational recovery and retry limits](#operational-recovery-and-retry-limits)
 
 ## Integrity verification
+
+## Review a restored archive before resuming service
+
+A restored catalogue is deliberately sealed for review. Before enabling
+distribution, notifications, trusted-network rules or scheduled work, inspect
+the archive through the supported management pages and the offline `list`,
+`show` and `status` commands. Confirm the archive binding, root ownership and
+mounts on the host independently; catalogue identity does not prove that the
+intended volumes are mounted.
+
+After a successful restore and normal reopen, **Problems** derives its review
+checklist from the restored catalogue's canonical review flags and held state.
+Rendering the checklist does not clear those flags or authorize an action. A
+pending or invalid restore transaction marker still blocks normal startup and
+must be resolved through the supported recovery path; it is not a substitute
+for the post-restore review state.
+
+Review paused and retired subscriptions individually. Check publisher identity
+and credentials before resuming an eligible subscription. Restored RSS grants
+remain pending until explicitly reactivated; rotate or revoke grants that should
+not survive the restore. Distribution stays disabled until its global and
+per-subscription settings are deliberately reviewed. Restored trusted-network
+rules require review and remain inactive. Notification destinations require
+review, and restored credentials are cleared. Do not copy secrets from an old
+deployment into a new one without validating their authority.
+
+Inspect unresolved acquisition, repair and deletion transactions through the
+supported reconciliation views. Preserve their private evidence and use the
+scoped plan/preview/confirmation flow where available; do not remove files or
+edit catalogue rows to force progress. Review recorded verification results
+separately from distribution eligibility: a matching digest is evidence about
+the observed bytes, not proof of codec health or publisher correctness.
+
+Optional scheduled verification, catalogue snapshots and notifications are
+local policy. Review their effective values and restart requirements before
+enabling them. A restored archive does not automatically resume those jobs.
+Check external deployment references, TLS/identity-provider configuration,
+service UID/GID, consumer read-only access and mount options on the host; these
+cannot be confirmed by a catalogue checklist. Keep the writer stopped until
+the intended configuration and both archive roots have been checked. Start the
+service normally and let its checked recovery path resolve eligible journals.
+Never initialize a restored or incomplete archive to make it start.
 
 Verification observes native, catalogue-owned archive paths without changing
 media, ownership or the original acquisition digest. A verified observation
@@ -26,19 +68,26 @@ and can silently alter catalogue or settings state; follow the
 ### Schedule and run checks
 
 The built-in optional scheduled pass is disabled by default; set `VERIFY_INTERVAL`
-to at least `24h` when initializing/configuring the stopped archive. It runs after
-acquisition, uses a durable catalogue cursor and interval, and is limited to
-1 GiB, 64 combined audio and companion observations and 10 minutes (or the remaining poll window).
-A supported file larger than 1 GiB receives an isolated pass of up to 2 GiB,
-with the same time and stable-read limits; a partially used pass defers it to
-the next pass instead of skipping it indefinitely. A manual podcast pass uses
+to at least `1h` when initializing/configuring the stopped archive. Configure
+`VERIFY_BYTES` (64 MiB–64 GiB), `VERIFY_OBJECTS` (1–4096), and `VERIFY_DURATION`
+(1–30 minutes) to bound each pass; defaults are 1 GiB, 64 objects, and 10 minutes.
+It shares the
+native coordinator and media lane with acquisition, taking one bounded object
+turn at a time while the coordinator continues polling and servicing management.
+Durable class cursors and a round-robin rotor cover archived audio, owned covers,
+and retained companions. Each pass is limited by the configured byte, observation,
+and elapsed-time budgets; each object turn has a 10-minute deadline and stable-read checks.
+When the first audio object in a pass exceeds its remaining byte budget, it may receive an
+isolated turn of up to 2 GiB with the same deadline and stable-read checks. A
+partially used pass defers an object that exceeds its remaining byte budget; its
+cursor is retained for a later pass. A manual podcast pass uses
 oldest observations first with the same limits and isolated-file allowance.
 A manual single episode check can read up to 2 GiB in 10 minutes. Cancelled or incomplete reads
 never create a verified observation. Use the authenticated Verify buttons and
 job status/cancel links, or the offline `verify` management action with an
 opaque archive ID and optional episode ID from `show`. A partial pass is not
 an archive-wide health certificate. A completed pass can report degraded health;
-its result distinguishes coverage from observed audio and companion outcomes.
+its result distinguishes coverage from observed audio, cover, and companion outcomes.
 At a 24-hour interval, seven-day freshness permits at most 448 scheduled
 observations in seven days, often fewer because of byte and time limits or
 acquisition activity. For an idle archive with similarly sized objects that fit
@@ -50,7 +99,7 @@ would require at least 100 passes, or roughly 100 days at the minimum interval,
 even without companions, failed reads or acquisition contention. Companions
 consume the same budgets; large isolated-file passes and deferred or missed
 turns reduce coverage further. These are capacity bounds, not freshness or
-completion promises. Longer configured intervals reduce coverage proportionally.
+completion promises. Longer configured intervals and smaller pass budgets reduce coverage proportionally.
 Larger archives cannot rely on scheduled verification alone to keep every object
 fresh; use manual passes as needed and expect truthful stale status. Media and
 source locators are not exposed.

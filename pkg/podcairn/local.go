@@ -39,21 +39,23 @@ type localRequest struct {
 }
 
 type localSummary struct {
-	ID            string         `json:"id"`
-	Title         string         `json:"title"`
-	Paused        bool           `json:"paused"`
-	Retired       bool           `json:"retired,omitempty"`
-	Held          bool           `json:"held"`
-	Recorded      int            `json:"recorded_unverified"`
-	Pending       int            `json:"pending"`
-	Skipped       int            `json:"skipped"`
-	HeldRows      int            `json:"held_rows"`
-	FilterCount   int            `json:"filter_count"`
-	RuleIDs       []string       `json:"rule_ids,omitempty"`
-	DownloadAfter *time.Time     `json:"download_after,omitempty"`
-	Episodes      []EpisodeView  `json:"episodes,omitempty"`
-	Next          string         `json:"next,omitempty"`
-	Integrity     *archiveStatus `json:"integrity,omitempty"`
+	ID             string         `json:"id"`
+	Title          string         `json:"title"`
+	Paused         bool           `json:"paused"`
+	Retired        bool           `json:"retired,omitempty"`
+	Held           bool           `json:"held"`
+	Recorded       int            `json:"recorded_unverified"`
+	Pending        int            `json:"pending"`
+	Skipped        int            `json:"skipped"`
+	HeldRows       int            `json:"held_rows"`
+	FilterCount    int            `json:"filter_count"`
+	RuleIDs        []string       `json:"rule_ids,omitempty"`
+	DownloadAfter  *time.Time     `json:"download_after,omitempty"`
+	Episodes       []EpisodeView  `json:"episodes,omitempty"`
+	Next           string         `json:"next,omitempty"`
+	NextAction     string         `json:"next_action,omitempty"`
+	NextActionKind string         `json:"next_action_kind,omitempty"`
+	Integrity      *archiveStatus `json:"integrity,omitempty"`
 }
 
 // RunLocal accepts a bounded private JSON command, or an explicit OPML import

@@ -49,7 +49,7 @@ type problemArchive struct {
 	NotificationIncidents                 []notificationIncidentView
 	Failed, FeedRetry, OtherRetry, Polled bool
 	LastPoll, RetryUntil                  time.Time
-	State, NextAction                     string
+	State, NextAction, NextActionKind     string
 }
 type problemOverview struct {
 	CSRF, Issue, Next, First, Label           string
@@ -61,6 +61,8 @@ type problemOverview struct {
 	Rows                                      []problemArchive
 	NotificationIncidents                     []notificationIncidentView
 	NotificationUnavailable                   bool
+	RestoreReview                             bool
+	RestoreReviewUncertain                    bool
 }
 
 func (p problemArchive) count(key string) int {
@@ -149,6 +151,11 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 		return v, errSettings
 	}
 	c := app.Roots.catalogue
+	var reviewErr error
+	v.RestoreReview, v.RestoreReviewUncertain, reviewErr = restoredReviewState(ctx, app.Roots)
+	if reviewErr != nil {
+		return v, reviewErr
+	}
 	s, releaseCapture := beginManagementCapture(c)
 	defer releaseCapture()
 	var e error
@@ -222,6 +229,45 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 	return v, nil
 }
 
+// restoredReviewState exposes the durable restore seal as a review reminder.
+// A malformed or mismatched marker remains visible and is never cleared here.
+func restoredReviewState(ctx context.Context, r *archiveRoots) (pending, uncertain bool, result error) {
+	if r == nil || r.config == nil {
+		return false, true, nil
+	}
+	if pathExistsAt(r.config, ".restore-pending") {
+		return true, true, nil
+	}
+	if pathExistsAt(r.config, restoreMarker) {
+		b, err := privateInput(r.config, restoreMarker, 32)
+		if err != nil || string(b) != r.id {
+			return true, true, nil
+		}
+		return true, false, nil
+	}
+	if r.catalogue == nil {
+		return false, true, nil
+	}
+	err := r.catalogue.read(ctx, func(q *sql.Conn) error {
+		var trustReview, pendingGrants, restoredHolds, pausedPolicies, notificationReview, backupScheduleReview int
+		if e := q.QueryRowContext(ctx, `SELECT network_review_required,
+EXISTS(SELECT 1 FROM rss_grants WHERE restore_pending=1),
+(EXISTS(SELECT 1 FROM intents WHERE held_reason='restored-identity-unverified') OR EXISTS(SELECT 1 FROM deletion_intents WHERE held_reason='restored-identity-unverified') OR EXISTS(SELECT 1 FROM artwork_intents WHERE restored=1) OR EXISTS(SELECT 1 FROM protected_promotions WHERE restored=1) OR EXISTS(SELECT 1 FROM companion_file_intents WHERE restored=1) OR EXISTS(SELECT 1 FROM companion_file_repairs WHERE restored=1)),
+EXISTS(SELECT 1 FROM podcasts WHERE paused=1),
+EXISTS(SELECT 1 FROM notification_settings WHERE review_required=1),
+EXISTS(SELECT 1 FROM catalogue_backup_policy WHERE retain_count>0 AND enabled=0)
+FROM archive WHERE singleton=1`).Scan(&trustReview, &pendingGrants, &restoredHolds, &pausedPolicies, &notificationReview, &backupScheduleReview); e != nil {
+			return e
+		}
+		pending = trustReview != 0 || pendingGrants != 0 || restoredHolds != 0 || pausedPolicies != 0 || notificationReview != 0 || backupScheduleReview != 0
+		return nil
+	})
+	if err != nil {
+		return false, true, err
+	}
+	return pending, false, nil
+}
+
 func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id string, now time.Time) (problemArchive, error) {
 	var p problemArchive
 	ctx, closeMetadata := withMetadataScope(ctx)
@@ -252,25 +298,42 @@ func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id 
 		return p, e
 	}
 	p.LastPoll, p.Polled, p.Failed = app.Heartbeat.observation(id)
-	switch {
-	case m.Deleting:
-		p.NextAction = "Inspect deletion recovery on the archive page"
-	case p.Integrity.RepairPending+p.Integrity.CleanupPending+p.Integrity.Preview+p.Integrity.IntentHeld > 0:
-		p.NextAction = "Inspect pending repair and recovery on the archive page"
-	case p.count("cover") > 0:
-		p.NextAction = "Inspect owned cover evidence or verify the archive"
-	case p.Integrity.Missing+p.Integrity.Damaged+p.Integrity.Unreadable+p.Integrity.Ambiguous+p.Integrity.Unchecked+p.Integrity.Stale+p.Integrity.CompanionDamaged+p.Integrity.CompanionStale+p.Integrity.CompanionUnchecked > 0:
-		p.NextAction = "Inspect affected episodes or verify the archive"
-	case p.Failed || p.FeedRetry || p.OtherRetry:
-		if m.Paused {
-			p.NextAction = "Acquisition is paused; inspect recorded retry evidence before resuming"
-		} else {
-			p.NextAction = "Inspect source and retry status; refresh when allowed"
-		}
-	default:
-		p.NextAction = "Inspect affected archive and recorded integrity details"
-	}
+	p.NextActionKind, p.NextAction = problemActionProjection(p.Integrity, m.Deleting, m.Paused, m.Retired, p.Failed, p.FeedRetry, p.OtherRetry)
 	return p, nil
+}
+
+// problemNextAction is a presentation-only projection of already checked
+// catalogue and retry observations. It never grants an action or suggests
+// bypassing a held state.
+func problemNextAction(p problemArchive, deleting, paused bool) string {
+	_, next := problemActionProjection(p.Integrity, deleting, paused, p.Meta.Retired, p.Failed, p.FeedRetry, p.OtherRetry)
+	return next
+}
+
+func problemActionProjection(integrity archiveStatus, deleting, paused, retired, failed, feedRetry, otherRetry bool) (kind, next string) {
+	switch {
+	case deleting:
+		return "inspect-deletion", "Inspect deletion recovery on the archive page"
+	case integrity.RepairPending+integrity.CleanupPending+integrity.Preview+integrity.IntentHeld > 0:
+		return "inspect-recovery", "Inspect pending repair and recovery on the archive page"
+	case integrity.CoverStatus != "" && integrity.CoverStatus != "verified":
+		return "review-cover", "Inspect owned cover evidence or verify the archive"
+	case integrity.Missing+integrity.Damaged+integrity.Unreadable+integrity.Ambiguous+integrity.Unchecked+integrity.Stale+integrity.CompanionDamaged+integrity.CompanionStale+integrity.CompanionUnchecked > 0:
+		return "verify-integrity", "Inspect affected episodes or verify the archive"
+	case retired:
+		return "review-retired-policy", "Subscription is retired; review retained archive state before resuming"
+	case failed || feedRetry || otherRetry:
+		if paused {
+			return "review-paused-retry", "Acquisition is paused; inspect recorded retry evidence before resuming"
+		}
+		return "refresh-if-eligible", "Inspect source and retry status; refresh when allowed"
+	case paused:
+		return "review-paused-policy", "Acquisition is paused; review archive policy before resuming"
+	case integrity.Skipped+integrity.SelectionSkipped > 0:
+		return "review-skipped-scope", "Review skipped episodes and archive filters before changing acquisition policy"
+	default:
+		return "inspect-status", "Inspect affected archive and recorded integrity details"
+	}
 }
 func (app *App) handleProblemOverview(w http.ResponseWriter, r *http.Request) {
 	if app.Roots == nil {

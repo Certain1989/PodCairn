@@ -2,7 +2,7 @@
 
 [Operator guide](../operator-guide.md) · [Project overview](../../README.md)
 
-**Development baseline (schema 29).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
+**Development baseline (schema 30).** For published v1.0.0, use its [tagged guide](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 
 [Backup and restore](#backup-and-restore) · [Restore to a different service identity or permission profile](#restore-to-a-different-service-identity-or-permission-profile) · [Optional scheduled catalogue snapshots](#optional-scheduled-catalogue-snapshots) · [Explicit catalogue-only recovery](#explicit-catalogue-only-recovery)
 
@@ -13,7 +13,7 @@
 
 | Task | Supported command or control |
 |---|---|
-| Complete stopped-writer backup | `podcairn backup /full-backup` |
+| Complete stopped-writer backup | `podcairn backup /full-backup` (also writes `/full-backup.health.json`) |
 | Restore to empty roots | `podcairn restore /full-backup` |
 | Rebuild from a verified logical export | `podcairn restore-logical /full-backup` |
 | New service identity or permission profile | Explicit `--remap` on restore |
@@ -42,7 +42,9 @@ roots and incomplete restore markers are refused, not migrated or deleted.
 
 With the writer stopped, use `podcairn backup /full-backup` into a pre-existing,
 empty, private service-owned external directory, separate from both archive
-roots. In this example `/full-backup` is a separately provisioned full-bundle
+roots. The command also creates a private sibling report at
+`/full-backup.health.json`; that path must not already exist. In this example
+`/full-backup` is a separately provisioned full-bundle
 destination, not the scheduled `/backup/catalogue` snapshot location. Never
 reuse a populated snapshot directory as a full-bundle destination. It contains both trees,
 a content/alias manifest, and
@@ -50,7 +52,7 @@ a content/alias manifest, and
 and exact schema fingerprint, typed row records and end count; integers
 lossless, BLOBs base64). The first supported bundle manifest is version 4,
 kind `v4`, and the first supported source schema is v29. These three identities
-are independent. The separately versioned SQLite local settings store is format 1. Its closed,
+are independent. The separately versioned SQLite local settings store is format 2; verified format-1 settings are accepted as backup evidence and upgraded on a writable destination. Its closed,
 verified bytes and binding are source evidence in the bundle. Bootstrap mode,
 required external input names and verified file-reference evidence are recorded
 without storing environment credential values; external secrets must be retained
@@ -74,6 +76,20 @@ inventory, verify a private pre-transition database copy, and validate the
 exact destination schema and preserved records before committing. This development
 baseline registers no predecessor migration or hypothetical future schema.
 Keep this entire bundle private.
+
+The sibling `backup-health/v1` report is separate from the sealed bundle and
+is bound to the exact bundle manifest digest and logical catalogue digest. It
+summarizes whether expected audio, protected originals, covers and companions
+matched their recorded byte baselines when the stopped copy was made. A
+`baseline_match` is a size, digest and ownership observation; it is not a fresh
+codec or media qualification. `missing`, `mismatch` and
+`unknown_or_unbaselined` remain distinct. The report is private because archive
+identity and recovery state are sensitive. It is not restore authority. If the
+bundle copy completes but the sibling report cannot be written, the command
+reports that the copy was verified and the report is unavailable; preserve the
+bundle and inspect the report path separately. A degraded audio baseline does
+not make a faithful bundle copy fail, and the copy result alone does not mean
+all archived bytes are healthy.
 
 ### Restore a verified bundle
 

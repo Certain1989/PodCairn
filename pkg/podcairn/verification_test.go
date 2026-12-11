@@ -135,15 +135,15 @@ func TestScheduledVerificationRestartAndRestore(t *testing.T) {
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	neverYield := func() bool { return false }
-	catMust(t, scheduledVerification(ctx, r, 0, now, v.size, neverYield))
+	catMust(t, runScheduledVerification(ctx, r, 0, now, v.size, neverYield))
 	if count(r) != 0 {
 		t.Fatal("off verified")
 	}
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now, v.size, func() bool { return true }))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now, v.size, func() bool { return true }))
 	if ts, cursor := state(r); ts != 0 || cursor != "" {
 		t.Fatal("yield changed schedule")
 	}
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now, v.size, neverYield))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now, v.size, neverYield))
 	if count(r) != 1 {
 		t.Fatal("cap failed")
 	}
@@ -153,11 +153,11 @@ func TestScheduledVerificationRestartAndRestore(t *testing.T) {
 	catMust(t, r.Close())
 	r, e = acquireArchiveRoots(ctx, config, media, false)
 	catMust(t, e)
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now.Add(time.Hour), v.size, neverYield))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now.Add(time.Hour), v.size, neverYield))
 	if count(r) != 1 {
 		t.Fatal("restart reset schedule")
 	}
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now.Add(24*time.Hour), v.size, neverYield))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now.Add(24*time.Hour), v.size, neverYield))
 	if count(r) != 2 {
 		t.Fatal("cursor did not progress")
 	}

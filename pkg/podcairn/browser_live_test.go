@@ -488,13 +488,29 @@ func TestRealBrowserDirectory(t *testing.T) {
 func TestRealBrowserThemeAndScope(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	r, _, episode, path, _, original, _ := upstreamRepairFixture(t)
+	r, cfg, episode, path, _, original, _ := upstreamRepairFixture(t)
 	status, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, episode, 1<<30)
 	catMust(t, e)
 	if status != "missing" {
 		t.Fatal("fixture did not record missing file")
 	}
-	catMust(t, os.WriteFile(path, original, os.FileMode(r.permissions.fileMode(false))))
+	// Restore an actual full backup with a saved trusted-network rule. The
+	// restored canonical review flag, rather than a fabricated marker, drives
+	// the checklist shown by the browser.
+	policy, e := loadTrustedNetworkPolicy(ctx, r.catalogue)
+	catMust(t, e)
+	catMust(t, changeTrustedNetworkRule(ctx, r.catalogue, policy.revision(), "add", trustedNetworkRule{CIDR: "10.0.0.1", Host: "media.example", Enabled: true}))
+	bundle := privateTestDir(t, filepath.Join(t.TempDir(), "bundle"))
+	catMust(t, r.Close())
+	catMust(t, backupArchive(ctx, cfg, bundle, false))
+	base := t.TempDir()
+	cfg.ConfigDir = privateTestDir(t, filepath.Join(base, "config"))
+	cfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "media"), cfg.MediaPermissionProfile)
+	catMust(t, restoreArchive(ctx, cfg, bundle, false))
+	r, e = acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+	catMust(t, e)
+	t.Cleanup(func() { _ = r.Close() })
+	catMust(t, os.WriteFile(filepath.Join(cfg.MediaDir, filepath.Base(filepath.Dir(path)), filepath.Base(path)), original, os.FileMode(r.permissions.fileMode(false))))
 	labelFixtureArchives(t, r.catalogue, 3, 3)
 	var app *App
 	var verifications atomic.Int32

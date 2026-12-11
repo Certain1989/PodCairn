@@ -3,6 +3,9 @@ package podcairn
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -85,6 +88,201 @@ func TestBackupRestoreArchive(t *testing.T) {
 	catMust(t, e)
 	if !os.SameFile(a, b) {
 		t.Fatal("alias lost")
+	}
+}
+
+func TestBackupHealthReportBoundToVerifiedCopy(t *testing.T) {
+	ctx := t.Context()
+	makeArchive := func(t *testing.T) (*archiveRoots, Config, string, string) {
+		t.Helper()
+		r, config, media := syntheticArchive(t)
+		cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
+		id := seedAcquisition(t, r, media)
+		_ = syntheticPrepared(t, r, id)
+		catMust(t, finishAcquisition(ctx, r, id, nil))
+		base := t.TempDir()
+		return r, cfg, privateTestDir(t, filepath.Join(base, "bundle")), privateTestDir(t, filepath.Join(base, "reports"))
+	}
+	t.Run("report binds exact copy and states baseline match", func(t *testing.T) {
+		r, cfg, bundle, reports := makeArchive(t)
+		archiveID := r.id
+		catMust(t, r.Close())
+		reportPath := filepath.Join(reports, "health.json")
+		catMust(t, backupArchiveCore(ctx, cfg, bundle, false, reportPath))
+		var report backupHealthReport
+		raw, err := os.ReadFile(reportPath)
+		catMust(t, err)
+		catMust(t, json.Unmarshal(raw, &report))
+		if report.Format != "backup-health/v1" || report.CopyResult != "verified" || report.BundleVersion != backupBundleVersion || report.ArchiveID != archiveID || report.BundleManifestSHA256 == "" {
+			t.Fatalf("report not bound to completed copy: %+v", report)
+		}
+		audio := report.BaselineCoverage["audio"]
+		if audio.Expected != 1 || audio.Matched != 1 || audio.Missing != 0 || audio.Mismatch != 0 || audio.Unknown != 0 {
+			t.Fatalf("unexpected audio coverage: %+v", audio)
+		}
+		info, err := os.Stat(reportPath)
+		catMust(t, err)
+		if info.Mode().Perm() != 0600 {
+			t.Fatalf("health report mode=%#o", info.Mode().Perm())
+		}
+		backup, err := openAbsoluteDir(bundle)
+		catMust(t, err)
+		defer backup.Close()
+		manifest, err := readBackup(ctx, backup)
+		catMust(t, err)
+		digest, err := backupManifestSHA256(ctx, backup)
+		catMust(t, err)
+		if digest != report.BundleManifestSHA256 || manifest.LogicalSHA256 != report.LogicalSHA256 {
+			t.Fatal("health report binding differs from verified bundle")
+		}
+		manifest.close()
+	})
+	t.Run("report failure does not invalidate faithful copy", func(t *testing.T) {
+		r, cfg, bundle, reports := makeArchive(t)
+		catMust(t, r.Close())
+		_ = reports
+		reportPath := bundle + ".health.json"
+		catMust(t, os.WriteFile(reportPath, []byte("preserve"), 0600))
+		copyComplete, err := backupArchiveWithResult(ctx, cfg, bundle, false)
+		if !copyComplete {
+			t.Fatal("health report failure incorrectly invalidated completed copy")
+		}
+		if !errors.Is(err, errBackupHealthReport) {
+			t.Fatalf("report refusal error=%v", err)
+		}
+		if got, e := os.ReadFile(reportPath); e != nil || string(got) != "preserve" {
+			t.Fatal("existing report was overwritten", e)
+		}
+		backup, e := openAbsoluteDir(bundle)
+		catMust(t, e)
+		defer backup.Close()
+		manifest, e := readBackup(ctx, backup)
+		catMust(t, e)
+		manifest.close()
+	})
+}
+
+func TestBackupHealthReportPreservesFaithfulDegradedCopy(t *testing.T) {
+	ctx := t.Context()
+	r, config, media := syntheticArchive(t)
+	cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
+	id := seedAcquisition(t, r, media)
+	_ = syntheticPrepared(t, r, id)
+	catMust(t, finishAcquisition(ctx, r, id, nil))
+	target, err := loadVerificationTarget(ctx, r.catalogue, testPodcastID, testEpisodeID)
+	catMust(t, err)
+	mediaPath := filepath.Join(media, target.folder, target.name)
+	catMust(t, r.Close())
+	catMust(t, os.Remove(mediaPath))
+	base := t.TempDir()
+	bundle := privateTestDir(t, filepath.Join(base, "bundle"))
+	reportPath := filepath.Join(privateTestDir(t, filepath.Join(base, "reports")), "health.json")
+	catMust(t, backupArchiveCore(ctx, cfg, bundle, false, reportPath))
+	var report backupHealthReport
+	raw, err := os.ReadFile(reportPath)
+	catMust(t, err)
+	catMust(t, json.Unmarshal(raw, &report))
+	audio := report.BaselineCoverage["audio"]
+	if report.CopyResult != "verified" || audio.Expected != 1 || audio.Missing != 1 || audio.Matched != 0 {
+		t.Fatalf("degraded inventory was not faithfully reported with the completed copy: result=%s coverage=%+v", report.CopyResult, audio)
+	}
+	restoreCfg := cfg
+	restoreCfg.ConfigDir = privateTestDir(t, filepath.Join(base, "restored-config"))
+	restoreCfg.MediaDir = testRestoreMediaDir(t, filepath.Join(base, "restored-media"), cfg.MediaPermissionProfile)
+	catMust(t, restoreArchive(ctx, restoreCfg, bundle, false))
+	restored, err := acquireArchiveRoots(ctx, restoreCfg.ConfigDir, restoreCfg.MediaDir, false)
+	catMust(t, err)
+	defer restored.Close()
+	_, _, err = verifyCatalogueEpisodeCursor(ctx, restored, testPodcastID, testEpisodeID, maxEpisodeBytes, false)
+	catMust(t, err)
+	var status archiveStatus
+	catMust(t, restored.catalogue.read(ctx, func(q *sql.Conn) error {
+		var e error
+		status, e = readArchiveStatus(ctx, q, testPodcastID, time.Now(), false)
+		return e
+	}))
+	if status.Missing != 1 {
+		t.Fatalf("faithful degraded restore status missing=%d, want 1", status.Missing)
+	}
+}
+
+func TestBackupHealthReportPreservesObservedAudioMismatch(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unobserved", true: "recorded"}[known], func(t *testing.T) {
+			ctx := t.Context()
+			r, config, media := syntheticArchive(t)
+			cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
+			id := seedAcquisition(t, r, media)
+			_ = syntheticPrepared(t, r, id)
+			catMust(t, finishAcquisition(ctx, r, id, nil))
+			target, err := loadVerificationTarget(ctx, r.catalogue, testPodcastID, testEpisodeID)
+			catMust(t, err)
+			path := filepath.Join(media, target.folder, target.name)
+			damaged, err := os.ReadFile(path)
+			catMust(t, err)
+			if len(damaged) < 2 {
+				t.Fatal("fixture too small to damage")
+			}
+			damaged[0] ^= 0xff
+			catMust(t, os.WriteFile(path, damaged, os.FileMode(r.permissions.fileMode(false))))
+			if known {
+				status, _, e := verifyCatalogueEpisode(ctx, r, testPodcastID, testEpisodeID, maxEpisodeBytes)
+				catMust(t, e)
+				if status != "mismatch" {
+					t.Fatal("fixture did not record mismatch", status)
+				}
+			}
+			beforeStatus, beforeChecked := hintTestObservation(t, r.catalogue, testEpisodeID)
+			catMust(t, r.Close())
+			base := t.TempDir()
+			bundle := privateTestDir(t, filepath.Join(base, "bundle"))
+			reports := privateTestDir(t, filepath.Join(base, "reports"))
+			reportPath := filepath.Join(reports, "health.json")
+			catMust(t, backupArchiveCore(ctx, cfg, bundle, false, reportPath))
+			var report backupHealthReport
+			raw, err := os.ReadFile(reportPath)
+			catMust(t, err)
+			catMust(t, json.Unmarshal(raw, &report))
+			audio := report.BaselineCoverage["audio"]
+			if report.CopyResult != "verified" || audio.Expected != 1 || audio.Mismatch != 1 || audio.Matched != 0 {
+				t.Fatalf("observed mismatch was not faithfully reported: result=%s coverage=%+v", report.CopyResult, audio)
+			}
+			copyBytes, err := os.ReadFile(filepath.Join(bundle, "media", target.folder, target.name))
+			catMust(t, err)
+			if !bytes.Equal(copyBytes, damaged) {
+				t.Fatal("completed copy did not preserve the observed source bytes")
+			}
+			// Health assessment must not mutate the stopped source's recorded
+			// observation or replace the accepted baseline with damaged bytes.
+			reopened, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, false)
+			catMust(t, e)
+			defer reopened.Close()
+			status, checked := hintTestObservation(t, reopened.catalogue, testEpisodeID)
+			if status != beforeStatus || checked != beforeChecked {
+				t.Fatal("backup changed source observation")
+			}
+			v, e := loadVerificationTarget(ctx, reopened.catalogue, testPodcastID, testEpisodeID)
+			catMust(t, e)
+			if v.hash != target.hash {
+				t.Fatal("backup changed accepted baseline")
+			}
+		})
+	}
+}
+
+func TestBackupRefusesStrictCompanionInventoryMismatch(t *testing.T) {
+	ctx := t.Context()
+	cfg, _, asset, _ := companionRepairFixture(t)
+	path := companionRepairPath(cfg, asset)
+	catMust(t, os.WriteFile(path, []byte("damaged synthetic companion"), privateFileMode))
+	destination := privateTestDir(t, filepath.Join(t.TempDir(), "bundle"))
+	if err := backupArchive(ctx, cfg, destination, false); err == nil {
+		t.Fatal("backup accepted companion bytes that disagree with the strict catalogue claim")
+	}
+	entries, err := os.ReadDir(destination)
+	catMust(t, err)
+	if len(entries) != 0 {
+		t.Fatal("refused companion backup left a partial destination", entries)
 	}
 }
 

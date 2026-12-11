@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"net/http"
@@ -35,6 +36,7 @@ const rssEpisodeSQL = `NOT EXISTS(SELECT 1 FROM protected_originals pr WHERE pr.
 const rssFileLimit = 131584
 
 var errRSSDigestMismatch = errors.New("archive digest mismatch")
+var errRSSSizeMismatch = fmt.Errorf("archive size mismatch: %w", errAcquisitionHeld)
 var errRSSVerificationIncomplete = errors.New("archive digest verification incomplete")
 
 // Retain bounded hash prefixes across request deadlines, not file descriptors.
@@ -61,6 +63,7 @@ type rssDigestKey struct {
 }
 
 type rssDelivery struct {
+	hint             func(context.Context, verificationHint)
 	ctx              context.Context
 	cancel           context.CancelFunc
 	stopping         bool
@@ -311,6 +314,9 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 		return
 	}
 	if e != nil {
+		if item.id != "" && (errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch)) {
+			d.noteHint(ctx, verificationClassAudio, p[2], item.id, item.hash, item.size, 1)
+		}
 		http.NotFound(w, r)
 		return
 	}
@@ -325,6 +331,9 @@ func (d *rssDelivery) serve(w http.ResponseWriter, r *http.Request, ip netip.Add
 	hashCtx, done := context.WithTimeout(ctx, 25*time.Second)
 	e = d.verify(hashCtx, f, item.hash)
 	done()
+	if errors.Is(e, errRSSDigestMismatch) {
+		d.noteHint(ctx, verificationClassAudio, p[2], item.id, item.hash, item.size, 2)
+	}
 	if e != nil {
 		http.Error(w, "archive unavailable", 503)
 		return
@@ -514,11 +523,24 @@ func rssOpenAt(dir *os.File, item rssFile, mode uint32) (*intentFile, error) {
 	if e != nil {
 		return nil, e
 	}
-	if f == nil || f.links != 1 || f.mode != mode || f.size != item.size || f.size <= 0 || f.size > maxEpisodeBytes {
+	if f == nil {
+		return nil, unix.ENOENT
+	}
+	if f.links == 1 && f.mode == mode && f.size != item.size {
+		f.close()
+		return nil, errRSSSizeMismatch
+	}
+	if f.links != 1 || f.mode != mode || f.size <= 0 || f.size > maxEpisodeBytes {
 		f.close()
 		return nil, errAcquisitionHeld
 	}
 	return f, nil
+}
+func (d *rssDelivery) noteHint(ctx context.Context, class int, podcast, object, digest string, size int64, reason uint8) {
+	if d.hint == nil {
+		return
+	}
+	d.hint(ctx, verificationHint{key: verificationHintKey{archive: d.roots.id, podcast: podcast, object: object, digest: digest, size: size, class: class}, reasons: reason})
 }
 func (d *rssDelivery) verify(ctx context.Context, f *intentFile, expected string) error {
 	return d.verifyStep(ctx, f, expected, maxEpisodeBytes)
@@ -969,9 +991,15 @@ func (d *rssDelivery) feed(w http.ResponseWriter, r *http.Request, podcast strin
 				return
 			}
 			if e != nil {
+				if errors.Is(e, unix.ENOENT) || errors.Is(e, errRSSSizeMismatch) {
+					d.noteHint(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, 1)
+				}
 				continue
 			}
 			e = d.verify(ctx, f, item.hash)
+			if errors.Is(e, errRSSDigestMismatch) {
+				d.noteHint(ctx, verificationClassAudio, podcast, item.id, item.hash, item.size, 2)
+			}
 			if e == nil {
 				allowed, proofErr := d.archiveProof(ctx, f, item)
 				if proofErr != nil {

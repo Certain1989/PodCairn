@@ -108,7 +108,7 @@ func TestScheduledCompanionVerificationWithoutAudio(t *testing.T) {
 	ctx := t.Context()
 	r, _ := companionPendingFixture(t, `<description>Original publisher note</description>`)
 	now := time.Now()
-	catMust(t, scheduledVerification(ctx, r, 24*time.Hour, now, verificationPassBytes, func() bool { return false }))
+	catMust(t, runScheduledVerification(ctx, r, 24*time.Hour, now, verificationPassBytes, func() bool { return false }))
 	catalogueCount(t, r.catalogue, "companion_verifications", 1)
 	var hash string
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {

@@ -11,12 +11,20 @@ import (
 // original companion. Its immutable publication evidence is also the scope
 // for integrity observations. Never acquire new bytes to clear a local fault.
 func verifyOwnedCover(ctx context.Context, r *archiveRoots, podcast string, remaining int64) (string, int64, error) {
+	return verifyOwnedCoverWithSchedule(ctx, r, podcast, remaining, nil)
+}
+
+func verifyOwnedCoverScheduled(ctx context.Context, r *archiveRoots, podcast string, remaining int64, cursor *verificationScheduleCursor) (string, int64, error) {
+	return verifyOwnedCoverWithSchedule(ctx, r, podcast, remaining, cursor)
+}
+
+func verifyOwnedCoverWithSchedule(ctx context.Context, r *archiveRoots, podcast string, remaining int64, cursor *verificationScheduleCursor) (string, int64, error) {
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
 		return "", 0, errWriterBusy
 	}
 	defer unlock()
-	return verifyOwnedCoverLocked(ctx, r, podcast, remaining, true)
+	return verifyOwnedCoverLockedWithSchedule(ctx, r, podcast, remaining, true, cursor)
 }
 
 // The caller holds podcast authority (or is an isolated fixture). A stable
@@ -24,6 +32,10 @@ func verifyOwnedCover(ctx context.Context, r *archiveRoots, podcast string, rema
 // exact baseline and owned path are rechecked before recording the result.
 // Acquisition does not write on every successful check of an unchanged cover.
 func verifyOwnedCoverLocked(ctx context.Context, r *archiveRoots, podcast string, remaining int64, explicit bool) (string, int64, error) {
+	return verifyOwnedCoverLockedWithSchedule(ctx, r, podcast, remaining, explicit, nil)
+}
+
+func verifyOwnedCoverLockedWithSchedule(ctx context.Context, r *archiveRoots, podcast string, remaining int64, explicit bool, cursor *verificationScheduleCursor) (string, int64, error) {
 	v := verificationTarget{podcast: podcast, origin: "acquired_final"}
 	var claim, previous string
 	err := r.catalogue.read(ctx, func(q *sql.Conn) error {
@@ -35,6 +47,9 @@ func verifyOwnedCoverLocked(ctx context.Context, r *archiveRoots, podcast string
 		return "", 0, err
 	}
 	status, n, err := observeVerification(ctx, r.media, v, min(remaining, maxCoverBytes), nil, r.permissions)
+	if cursor != nil {
+		cursor.observed(n)
+	}
 	if errors.Is(err, errVerificationDeferred) && remaining >= maxCoverBytes {
 		// A file beyond the cover budget is not a qualified positive
 		// observation; do not claim a stable mismatch without reading it.
@@ -54,7 +69,13 @@ func verifyOwnedCoverLocked(ctx context.Context, r *archiveRoots, podcast string
 		return status, n, err
 	}
 	err = r.catalogue.write(ctx, func(tx *sql.Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, `UPDATE artwork_evidence SET verification_status=?,checked_at=? WHERE podcast_id=? AND claim_key=? AND sha256=? AND size=? AND verification_status=? AND EXISTS(SELECT 1 FROM podcasts p JOIN path_claims n ON n.podcast_id=p.podcast_id WHERE p.podcast_id=artwork_evidence.podcast_id AND p.folder_name=? AND n.claim_key=artwork_evidence.claim_key AND n.exact_name='cover.jpg' AND n.reason='sidecar')`, recorded, time.Now().UnixMilli(), podcast, claim, v.hash, v.size, previous, v.folder))
+		if err := exactlyOne(tx.ExecContext(ctx, `UPDATE artwork_evidence SET verification_status=?,checked_at=? WHERE podcast_id=? AND claim_key=? AND sha256=? AND size=? AND verification_status=? AND EXISTS(SELECT 1 FROM podcasts p JOIN path_claims n ON n.podcast_id=p.podcast_id WHERE p.podcast_id=artwork_evidence.podcast_id AND p.folder_name=? AND n.claim_key=artwork_evidence.claim_key AND n.exact_name='cover.jpg' AND n.reason='sidecar')`, recorded, time.Now().UnixMilli(), podcast, claim, v.hash, v.size, previous, v.folder)); err != nil {
+			return err
+		}
+		if cursor != nil {
+			return advanceScheduledVerificationCursor(ctx, tx, *cursor)
+		}
+		return nil
 	})
 	return status, n, err
 }

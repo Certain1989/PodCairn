@@ -130,7 +130,7 @@ func TestManagementCaptureWriteObservation(t *testing.T) {
 	check("no mutation", false, func(*sql.Tx) error { return nil })
 	check("HTTP validators", false, statement(`UPDATE podcasts SET etag='synthetic-validator',last_modified=NULL WHERE podcast_id=?`, testPodcastID))
 	check("scheduler cursor", false, statement(`UPDATE archive SET verification_started=42,verification_cursor=? WHERE singleton=1`, testEpisodeID))
-	check("scheduler priority", false, statement(`INSERT INTO companion_verification_schedule VALUES(1,1)`))
+	check("scheduler rotor", false, statement(`UPDATE archive SET verification_class=1 WHERE singleton=1`))
 	check("activity timestamp", true, statement(`UPDATE podcasts SET last_changed_at=1767312000000 WHERE podcast_id=?`, testPodcastID))
 	check("verification outcome", true, statement(`UPDATE episodes SET checked_at=1767312000000,verification_status='missing' WHERE episode_id=?`, testEpisodeID))
 	check("retry", true, statement(`INSERT INTO upstream_retry(podcast_id,operation,failures,retry_at) VALUES(?,'feed',1,42)`, testPodcastID))
