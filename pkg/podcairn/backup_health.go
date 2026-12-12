@@ -15,7 +15,6 @@ import (
 )
 
 var errBackupHealthReport = errors.New("backup copy verified; private health report unavailable")
-var errBackupHealthProjection = errors.New("optional backup health projection unavailable")
 
 type backupHealthCounts struct {
 	Expected int `json:"expected"`

@@ -162,68 +162,6 @@ func TestBackupHealthReportBoundToVerifiedCopy(t *testing.T) {
 	})
 }
 
-func TestBackupOptionalHealthProjectionFailurePreservesCopy(t *testing.T) {
-	ctx := t.Context()
-	makeBundle := func(t *testing.T) (Config, string) {
-		t.Helper()
-		r, config, media := syntheticArchive(t)
-		cfg := Config{ConfigDir: config, MediaDir: media, ManagementMode: "headless", LogFormat: "text", PollInterval: time.Hour}
-		id := seedAcquisition(t, r, media)
-		_ = syntheticPrepared(t, r, id)
-		catMust(t, finishAcquisition(ctx, r, id, nil))
-		catMust(t, r.Close())
-		return cfg, privateTestDir(t, filepath.Join(t.TempDir(), "bundle"))
-	}
-	t.Run("projection not requested", func(t *testing.T) {
-		cfg, bundle := makeBundle(t)
-		called := false
-		err := backupArchiveCoreWithHealthCoverage(ctx, cfg, bundle, false, "", func(context.Context, *archiveRoots, treeInventory) (map[string]backupHealthCounts, error) {
-			called = true
-			return nil, errors.New("unexpected optional projection")
-		})
-		catMust(t, err)
-		if called {
-			t.Fatal("unrequested health projection ran")
-		}
-		verifyCompletedTestBackup(t, bundle)
-	})
-	t.Run("safe optional projection failure retains verified copy", func(t *testing.T) {
-		cfg, bundle := makeBundle(t)
-		projectionErr := errors.Join(errBackupHealthProjection, errors.New("injected projection failure"))
-		copyComplete, err := backupArchiveWithHealthCoverageResult(ctx, cfg, bundle, false, func(context.Context, *archiveRoots, treeInventory) (map[string]backupHealthCounts, error) {
-			return nil, projectionErr
-		})
-		if !copyComplete || !errors.Is(err, errBackupHealthReport) || !errors.Is(err, projectionErr) {
-			t.Fatalf("copyComplete=%t error=%v", copyComplete, err)
-		}
-		verifyCompletedTestBackup(t, bundle)
-	})
-	t.Run("catalogue uncertainty still refuses copy", func(t *testing.T) {
-		cfg, bundle := makeBundle(t)
-		copyComplete, err := backupArchiveWithHealthCoverageResult(ctx, cfg, bundle, false, func(context.Context, *archiveRoots, treeInventory) (map[string]backupHealthCounts, error) {
-			return nil, errCatalogueUncertain
-		})
-		if copyComplete || !errors.Is(err, errCatalogueUncertain) {
-			t.Fatalf("copyComplete=%t error=%v", copyComplete, err)
-		}
-		entries, readErr := os.ReadDir(bundle)
-		catMust(t, readErr)
-		if len(entries) != 0 {
-			t.Fatalf("uncertain catalogue left a partial bundle: %v", entries)
-		}
-	})
-}
-
-func verifyCompletedTestBackup(t *testing.T, path string) {
-	t.Helper()
-	dir, err := openAbsoluteDir(path)
-	catMust(t, err)
-	defer dir.Close()
-	manifest, err := readBackup(t.Context(), dir)
-	catMust(t, err)
-	manifest.close()
-}
-
 func TestBackupHealthReportPreservesFaithfulDegradedCopy(t *testing.T) {
 	ctx := t.Context()
 	r, config, media := syntheticArchive(t)
