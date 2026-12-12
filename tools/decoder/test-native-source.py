@@ -8,6 +8,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import urllib.error
 from contextlib import redirect_stdout
 
@@ -108,6 +109,59 @@ class SourceCollection(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already exists"):
             source.retrieve(("https://example.invalid/source",), path, "sha256", "0" * 64, 10, self.download)
         self.assertEqual(path.read_bytes(), b"keep")
+
+    def test_transient_single_source_retry_discards_partial_file(self):
+        path = self.root / "file"
+        data = b"verified synthetic source"
+        calls = []
+
+        def download(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            self.assertFalse(dest.exists())
+            if len(calls) == 1:
+                dest.write_bytes(b"partial response")
+                raise urllib.error.URLError(TimeoutError("synthetic timeout"))
+            dest.write_bytes(data)
+            self.assertEqual(hashlib.new(algorithm, dest.read_bytes()).hexdigest(), expected)
+            return len(data)
+
+        out = io.StringIO()
+        with patch.object(source.time, "sleep"), redirect_stdout(out):
+            self.assertEqual(source.retrieve(("https://example.invalid/source",), path, "sha256",
+                hashlib.sha256(data).hexdigest(), 100, download), len(data))
+        self.assertEqual(calls, ["https://example.invalid/source"] * 2)
+        self.assertEqual(path.read_bytes(), data)
+        self.assertIn("transient failure; retrying once", out.getvalue())
+        self.assertNotIn("synthetic timeout", out.getvalue())
+        self.assertNotIn("example.invalid", out.getvalue())
+
+    def test_transient_exhaustion_and_integrity_failure_do_not_advance(self):
+        path = self.root / "file"
+        calls = []
+
+        def timeout(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            dest.write_bytes(b"partial")
+            raise urllib.error.URLError(TimeoutError("synthetic timeout"))
+
+        with patch.object(source.time, "sleep"), self.assertRaisesRegex(ValueError, "all pinned source endpoints failed"):
+            source.retrieve(("https://example.invalid/first", "https://example.invalid/second"), path,
+                "sha256", "0" * 64, 100, timeout)
+        self.assertEqual(calls, ["https://example.invalid/first"] * 2 + ["https://example.invalid/second"] * 2)
+        self.assertFalse(path.exists())
+
+        calls.clear()
+
+        def mismatch(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            dest.write_bytes(b"wrong but complete")
+            raise ValueError("checksum mismatch")
+
+        with patch.object(source.time, "sleep"), self.assertRaisesRegex(ValueError, "all pinned source endpoints failed"):
+            source.retrieve(("https://example.invalid/first", "https://example.invalid/second"), path,
+                "sha256", "0" * 64, 100, mismatch)
+        self.assertEqual(calls, ["https://example.invalid/first", "https://example.invalid/second"])
+        self.assertFalse(path.exists())
 
     def test_wrong_notice_and_cleanup(self):
         self.component['notices'] = ('ABSENT',)

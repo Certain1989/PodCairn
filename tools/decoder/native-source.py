@@ -8,8 +8,10 @@ import json
 from pathlib import Path
 import re
 import shutil
+import socket
 import tarfile
 import tempfile
+import time
 import urllib.request
 import urllib.error
 from urllib.parse import urlsplit
@@ -77,16 +79,35 @@ def failure_kind(error):
     return "source retrieval failed"
 
 
+def transient_failure(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in {408, 425, 429, 500, 502, 503, 504}
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    return (isinstance(reason, (TimeoutError, socket.timeout, ConnectionResetError,
+                                ConnectionRefusedError, socket.gaierror))
+            or isinstance(reason, str) and reason in {
+                "timed out", "Connection reset by peer", "Connection refused",
+                "Network is unreachable", "Temporary failure in name resolution",
+            })
+
+
 def retrieve(urls, dest, algorithm, expected, limit, download):
     # Each endpoint is pinned to the same immutable bytes; a failed fetch
     # cannot authorize different source or bypass the checksum.
     require(not dest.exists() and not dest.is_symlink(), "source file already exists")
     for number, url in enumerate(urls, 1):
-        try:
-            return download(url, dest, algorithm, expected, limit)
-        except (OSError, ValueError) as error:
-            dest.unlink(missing_ok=True)
-            print(f"Source {dest.parent.name}/{dest.name}, endpoint {number}: {failure_kind(error)}", flush=True)
+        for attempt in range(2):
+            try:
+                return download(url, dest, algorithm, expected, limit)
+            except (OSError, ValueError) as error:
+                dest.unlink(missing_ok=True)
+                if transient_failure(error) and attempt == 0:
+                    print(f"Source {dest.parent.name}/{dest.name}, endpoint {number}: transient failure; retrying once",
+                          flush=True)
+                    time.sleep(2)
+                    continue
+                print(f"Source {dest.parent.name}/{dest.name}, endpoint {number}: {failure_kind(error)}", flush=True)
+                break
     raise ValueError("all pinned source endpoints failed")
 
 
