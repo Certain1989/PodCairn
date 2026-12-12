@@ -249,6 +249,155 @@ func TestRSSIntegrityHintIsReadOnlyThenCheckedOnNativeLane(t *testing.T) {
 	}
 }
 
+// Exercise the actual authenticated file-companion producer, not an injected
+// queue entry. A read may request a check; only checked native work establishes
+// damage or recovery and changes durable notification evidence.
+func TestRSSFileCompanionHintChecksIncidentAndRecovery(t *testing.T) {
+	ctx := t.Context()
+	r, media := companionPendingFixture(t, `<podcast:transcript url="https://example.invalid/transcript" type="text/plain"/>`)
+	original := []byte("Ordinary synthetic transcript.")
+	catMust(t, runCompanionBoundaryBody(t, r, original, nil))
+	var asset string
+	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT asset_id FROM companion_files`).Scan(&asset)
+	}))
+	audio, e := os.ReadFile("testdata/media/plain.mp3")
+	catMust(t, e)
+	j, e := nextCatalogueJob(ctx, r.catalogue, testPodcastID)
+	catMust(t, e)
+	catMust(t, ingestCatalogueEpisode(ctx, r, nativeFixtureClient(audio), j))
+	ns, e := loadNotificationSettings(ctx, r.catalogue)
+	catMust(t, e)
+	catMust(t, saveNotificationSettings(ctx, r.catalogue, notificationSettingsChange{Expected: ns.Revision, Provider: "webhook", Endpoint: "https://notify.invalid/podcairn", CredentialAction: "clear", Enabled: true, Recovery: true}))
+	var scheduler *archiveScheduler
+	var worker *notificationWorker
+	g := newRSSNativeTLSConfigured(t, r, func(_ *httptest.Server, app *App) {
+		worker = newNotificationWorker(ctx, app)
+		worker.send = func(context.Context, notificationDestination, notificationEvent, notificationAdmission) notificationResult {
+			return notificationResult{Status: "accepted"}
+		}
+		app.notifications = worker
+		scheduler = newScheduler(ctx, app)
+		scheduler.verifyInterval, scheduler.rssHintsEnabled = 24*time.Hour, true
+		app.scheduler = scheduler
+		app.rss.hint = scheduler.enqueueRSSHint
+	})
+	g.action(t, "/settings/distribution", "enable", "", 303)
+	manage := "/podcasts/" + publicID(testPodcastID) + "/distribution"
+	g.action(t, manage, "enable", "", 303)
+	cred := g.action(t, manage, "create", "", 200)
+	route := "/archive/" + testPodcastID + "/asset/" + asset
+	path := filepath.Join(media, archivePrivate, protectedFolder(testPodcastID), companionFilename(asset))
+	type observation struct {
+		status  string
+		digest  sql.NullString
+		checked int64
+	}
+	observe := func() (v observation) {
+		t.Helper()
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT status,observed_sha256,checked_at FROM companion_file_observations WHERE asset_id=?`, asset).Scan(&v.status, &v.digest, &v.checked)
+		}))
+		return v
+	}
+	for turns := 0; turns < 8 && scheduler.hintWindow.completed.IsZero(); turns++ {
+		scheduler.dispatchMedia(nil, mediaWork{verification: true})
+	}
+	if scheduler.hintWindow.completed.IsZero() || observe().status != "verified" {
+		t.Fatal("initial ordinary verification did not establish file evidence")
+	}
+	assertServed := func() {
+		t.Helper()
+		if code, _, body := rssProofExchange(t, g, "GET", route, cred, nil); code != 200 || !bytes.Equal(body, original) {
+			t.Fatal("qualified file companion not served", code)
+		}
+	}
+	assertServed()
+	assertRefused := func(c rssTestCredential, wantCode, wantHints int) {
+		t.Helper()
+		before, incidents := observe(), hintTestIncidentCount(t, r.catalogue)
+		window, e := readVerificationWindow(ctx, r.catalogue)
+		catMust(t, e)
+		if code, _, _ := rssProofExchange(t, g, "GET", route, c, nil); code != wantCode || scheduler.rssHints.len() != wantHints {
+			t.Fatal("file companion refusal or hint admission", code, scheduler.rssHints.len())
+		}
+		after, e := readVerificationWindow(ctx, r.catalogue)
+		catMust(t, e)
+		if observe() != before || hintTestIncidentCount(t, r.catalogue) != incidents || after != window {
+			t.Fatal("RSS request changed durable verification or notification evidence")
+		}
+	}
+	checkHint := func(reason uint8, want string) {
+		t.Helper()
+		before, e := readVerificationWindow(ctx, r.catalogue)
+		catMust(t, e)
+		w, ok := scheduler.reserveRSSHint(ctx, time.Now())
+		if !ok || w.hint.key.class != verificationClassCompanion || w.hint.key.object != asset || w.hint.key.podcast != testPodcastID || w.hint.key.digest != catalogueDigest(original) || w.hint.key.size != int64(len(original)) || w.hint.reasons&reason == 0 {
+			t.Fatal("wrong or unavailable file companion reservation")
+		}
+		scheduler.dispatchMedia(nil, w)
+		after, e := readVerificationWindow(ctx, r.catalogue)
+		catMust(t, e)
+		if scheduler.rssHints.len() != 0 || observe().status != want || after.objects != before.objects+1 || after.bytes != before.bytes+int64(len(original)) {
+			t.Fatal("native companion check or shared accounting failed", observe(), after)
+		}
+	}
+	// Missing bytes must not admit work from an unauthenticated or disabled
+	// request. Restoring them before the worker runs must not open an incident.
+	catMust(t, os.Remove(path))
+	assertRefused(rssTestCredential{}, 401, 0)
+	scheduler.rssHintsEnabled = false
+	assertRefused(cred, 404, 0)
+	scheduler.rssHintsEnabled = true
+	assertRefused(cred, 404, 1)
+	catMust(t, os.WriteFile(path, original, privateFileMode))
+	checkHint(1, "verified")
+	catMust(t, worker.reconcile(time.Now(), testPodcastID))
+	if hintTestIncidentCount(t, r.catalogue) != 0 {
+		t.Fatal("transient file absence opened a false incident")
+	}
+	assertServed()
+	// A complete same-size digest mismatch must be refused and then checked
+	// by the native lane before the grouped integrity incident is opened.
+	damaged := bytes.Clone(original)
+	damaged[0] = 'X'
+	catMust(t, os.WriteFile(path, damaged, privateFileMode))
+	assertRefused(cred, 404, 1)
+	checkHint(2, "mismatch")
+	catMust(t, worker.reconcile(time.Now(), testPodcastID))
+	assertIncident := func(wantState, wantPending string) {
+		t.Helper()
+		var state, pending string
+		catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
+			return q.QueryRowContext(ctx, `SELECT state,pending FROM notification_incidents WHERE scope=? AND rule='integrity'`, testPodcastID).Scan(&state, &pending)
+		}))
+		if state != wantState || pending != wantPending {
+			t.Fatal("file companion integrity incident", state, pending)
+		}
+	}
+	assertIncident("active", "opening")
+	catMust(t, worker.step(time.Now().Add(time.Second)))
+	assertIncident("active", "")
+	assertRefused(cred, 404, 0)
+	// A recorded fault is already omitted from delivery. Recovery must use
+	// the ordinary management verification job, not depend on an RSS hint.
+	catMust(t, os.WriteFile(path, original, privateFileMode))
+	ids, e := scheduler.enqueue([]schedulerJob{{kind: "verify", podcastID: testPodcastID, episode: j.id}})
+	catMust(t, e)
+	job, ok := scheduler.pop()
+	if !ok || job.id != ids[0] {
+		t.Fatal("management verification job not admitted")
+	}
+	scheduler.runJob(job)
+	if scheduler.jobStatus(job.id) != "verified" || observe().status != "verified" {
+		t.Fatal("positive file companion recovery not checked")
+	}
+	catMust(t, worker.reconcile(time.Now().Add(time.Second), testPodcastID))
+	assertIncident("resolved", "recovery")
+	assertServed()
+	catMust(t, r.catalogue.fullIntegrity(ctx))
+}
+
 func TestNativeCoordinatorProcessesStaleRSSHintThroughMediaLane(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	r, _, _ := syntheticArchive(t)

@@ -40,11 +40,7 @@ func TestCatalogueSnapshotMountHelper(t *testing.T) {
 	catMust(t, e)
 	// This publication fixture establishes canonical file claims and digests;
 	// it is an inventory qualification, not a decoder qualification.
-	id := seedAcquisition(t, r, cfg.MediaDir)
-	original := syntheticPrepared(t, r, id)
-	catMust(t, finishAcquisition(ctx, r, id, nil))
-	catMust(t, os.Remove(filepath.Join(cfg.MediaDir, "Example", "historical.mp3")))
-	prepareInventoryComparisonFixture(t, r, cfg.MediaDir)
+	original := prepareSnapshotInventoryFixture(t, r, cfg.MediaDir)
 	// The ordinary directory is private but is not a qualified mount.
 	if s, e := openSnapshotStore(r, filepath.Join(base, "unmounted"), true); e == nil {
 		s.close()
@@ -66,12 +62,7 @@ func TestCatalogueSnapshotMountHelper(t *testing.T) {
 	catMust(t, restoreCatalogueSnapshot(ctx, cfg, path, true, nil))
 	dst, e := acquireArchiveRoots(ctx, cfg.ConfigDir, cfg.MediaDir, true)
 	catMust(t, e)
-	catalogueCount(t, dst.catalogue, "episodes", 6)
-	pending, uncertain, e := restoredReviewState(ctx, dst)
-	catMust(t, e)
-	if !pending || uncertain {
-		t.Fatal("restored canonical checklist missing")
-	}
+	assertSnapshotInventoryRestoreReview(t, dst)
 	catMust(t, dst.Close())
 	repairBytes(t, filepath.Join(cfg.MediaDir, "Example", testFinalName), original)
 	// Inputs are writable at this point. Even a coherent stopped fixture
@@ -92,6 +83,44 @@ func TestCatalogueSnapshotMountHelper(t *testing.T) {
 	catMust(t, os.Remove(filepath.Join(cfg.MediaDir, "Missing", "missing.mp3")))
 	catMust(t, os.Remove(filepath.Join(cfg.MediaDir, "Missing")))
 	catMust(t, os.Chmod(filepath.Join(cfg.MediaDir, "Wrong"), 0750))
+}
+
+// Share the unconfigured inventory fixture and exact review assertion with the
+// ordinary snapshot recovery test, so this state is checked without mounts.
+func prepareSnapshotInventoryFixture(t *testing.T, r *archiveRoots, media string) []byte {
+	t.Helper()
+	id := seedAcquisition(t, r, media)
+	original := syntheticPrepared(t, r, id)
+	catMust(t, finishAcquisition(t.Context(), r, id, nil))
+	catMust(t, os.Remove(filepath.Join(media, "Example", "historical.mp3")))
+	prepareInventoryComparisonFixture(t, r, media)
+	return original
+}
+
+func assertSnapshotInventoryRestoreReview(t *testing.T, r *archiveRoots) {
+	t.Helper()
+	catalogueCount(t, r.catalogue, "episodes", 6)
+	catalogueCount(t, r.catalogue, "podcasts", 3)
+	v, e := readRestoreReview(t.Context(), r)
+	catMust(t, e)
+	// The fixture has no restored authority or unresolved transaction. Its
+	// three paused subscriptions are deliberate choices, not safety holds.
+	if v.Pending || v.Uncertain || len(v.Tasks) != 2 || !hasReviewTask(v, "subscriptions", "operator-choice", 3) || !hasReviewTask(v, "external", "unobservable", 0) {
+		t.Fatalf("restored unconfigured inventory review: %+v", v)
+	}
+}
+
+func TestCatalogueSnapshotInventoryFixtureReview(t *testing.T) {
+	r, config, media := syntheticArchiveWithProfile(t, "private")
+	cfg := remapConfig(config, media, "private")
+	prepareSnapshotInventoryFixture(t, r, media)
+	path := snapshotRecoveryCopy(t, r)
+	snapshotRemoveSyntheticDB(t, r, cfg)
+	catMust(t, restoreCatalogueSnapshot(t.Context(), cfg, path, false, nil))
+	dst, e := acquireArchiveRoots(t.Context(), config, media, false)
+	catMust(t, e)
+	defer dst.Close()
+	assertSnapshotInventoryRestoreReview(t, dst)
 }
 
 // These are canonical synthetic catalogue/physical claims, not media decoder
