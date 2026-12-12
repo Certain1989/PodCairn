@@ -118,12 +118,12 @@ def manifest_shape(manifest, attestation=False):
 
 
 def provenance_difference(actual, expected, path="statement"):
-    """Report only expected field paths, never untrusted metadata values or keys."""
+    """Report expected field paths and shape counts, never metadata values."""
     if type(actual) is not type(expected):
         return path + " (type)"
     if isinstance(expected, dict):
         if actual.keys() != expected.keys():
-            return path + " (object shape)"
+            return path + f" (object shape: actual_keys={len(actual)} expected_keys={len(expected)})"
         for key in expected:
             difference = provenance_difference(actual[key], expected[key], path + "." + key)
             if difference:

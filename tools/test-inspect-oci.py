@@ -168,7 +168,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
 class Inspection(unittest.TestCase):
     def test_provenance_diagnostic_does_not_disclose_unknown_metadata(self):
         self.assertEqual(oci.provenance_difference({"secret": "synthetic"}, {"known": 1}),
-                         "statement (object shape)")
+                         "statement (object shape: actual_keys=1 expected_keys=1)")
         self.assertEqual(oci.provenance_difference({"known": "synthetic"}, {"known": "expected"}),
                          "statement.known (value)")
         self.assertEqual(oci.provenance_difference({"known": True}, {"known": 1}),
