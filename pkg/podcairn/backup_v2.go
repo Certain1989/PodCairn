@@ -371,6 +371,10 @@ func backupArchive(ctx context.Context, cfg Config, dir string, requireMount boo
 }
 
 func backupArchiveCore(ctx context.Context, cfg Config, dir string, requireMount bool, healthPath string) error {
+	return backupArchiveCoreWithHealthCoverage(ctx, cfg, dir, requireMount, healthPath, backupHealthCoverage)
+}
+
+func backupArchiveCoreWithHealthCoverage(ctx context.Context, cfg Config, dir string, requireMount bool, healthPath string, healthCoverage func(context.Context, *archiveRoots, treeInventory) (map[string]backupHealthCounts, error)) error {
 	var d *os.File
 	var bootstrap bootstrapEvidence
 	r, e := acquireAdmittedRoots(ctx, cfg, requireMount, false, false, func(r *archiveRoots, _ Config, _ settingsRecord) error {
@@ -440,9 +444,13 @@ func backupArchiveCore(ctx context.Context, cfg Config, dir string, requireMount
 	if e = verifyCompanionInventory(ctx, r.catalogue, m.Trees["media"]); e != nil {
 		return e
 	}
-	coverage, e := backupHealthCoverage(ctx, r, m.Trees["media"])
-	if e != nil {
-		return e
+	var coverage map[string]backupHealthCounts
+	var healthErr error
+	if healthPath != "" {
+		coverage, healthErr = healthCoverage(ctx, r, m.Trees["media"])
+		if healthErr != nil && (!errors.Is(healthErr, errBackupHealthProjection) || ctx.Err() != nil || errors.Is(healthErr, errCatalogue) || errors.Is(healthErr, errCatalogueUncertain) || r.catalogue.recoveryRequired()) {
+			return healthErr
+		}
 	}
 	a, e := inventoryReservation(m.Trees["config"])
 	if e != nil {
@@ -509,6 +517,9 @@ func backupArchiveCore(ctx context.Context, cfg Config, dir string, requireMount
 	}
 	if healthPath == "" {
 		return nil
+	}
+	if healthErr != nil {
+		return backupHealthReportError(healthErr)
 	}
 	manifestDigest, e := backupManifestSHA256(ctx, d)
 	if e != nil {
@@ -871,11 +882,15 @@ func BackupArchiveWithResult(cfg Config, dir string) (bool, error) {
 }
 
 func backupArchiveWithResult(ctx context.Context, cfg Config, dir string, requireMount bool) (bool, error) {
+	return backupArchiveWithHealthCoverageResult(ctx, cfg, dir, requireMount, backupHealthCoverage)
+}
+
+func backupArchiveWithHealthCoverageResult(ctx context.Context, cfg Config, dir string, requireMount bool, healthCoverage func(context.Context, *archiveRoots, treeInventory) (map[string]backupHealthCounts, error)) (bool, error) {
 	reportPath, err := filepath.Abs(dir + ".health.json")
 	if err != nil {
 		return false, errBackupHealthReport
 	}
-	err = backupArchiveCore(ctx, cfg, dir, requireMount, reportPath)
+	err = backupArchiveCoreWithHealthCoverage(ctx, cfg, dir, requireMount, reportPath, healthCoverage)
 	if errors.Is(err, errBackupHealthReport) {
 		return true, err
 	}
