@@ -40,7 +40,8 @@ path="$version/main/$arch/$file"
 set -- \
     "https://dl-cdn.alpinelinux.org/alpine/$path" \
     "https://ftp.halifax.rwth-aachen.de/alpine/$path" \
-    "https://mirror.fel.cvut.cz/alpine/$path"
+    "https://mirror.fel.cvut.cz/alpine/$path" \
+    "https://mirror.latigo.net/alpine/$path"
 endpoint=0
 while [ "$#" -gt 0 ]; do
     endpoint=$((endpoint + 1))
