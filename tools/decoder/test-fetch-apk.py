@@ -58,11 +58,18 @@ if [ "$CORRUPT" = yes ]; then printf 'tampered package\\n' > "$5"; else printf '
         self.assertEqual(scratch, [])
         self.assertIn("SHA-256 verified", result.stderr)
 
-    def test_missing_and_transient_primary_use_official_mirror(self):
+    def test_missing_and_transient_primary_use_official_mirrors(self):
         result, calls, body, scratch = self.run_fetch(["missing", ""])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("dl-cdn.alpinelinux.org", calls[0])
         self.assertIn("ftp.halifax.rwth-aachen.de", calls[1])
+        self.assertEqual(body, CONTENT)
+        self.assertEqual(scratch, [])
+
+        result, calls, body, scratch = self.run_fetch(["missing", "missing", ""])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("mirror.fel.cvut.cz", calls[2])
         self.assertEqual(body, CONTENT)
         self.assertEqual(scratch, [])
 
@@ -93,9 +100,9 @@ if [ "$CORRUPT" = yes ]; then printf 'tampered package\\n' > "$5"; else printf '
         self.assertIsNone(body)
         self.assertIn("refusing fallback", result.stderr)
 
-        result, calls, body, scratch = self.run_fetch(["missing", "missing"])
+        result, calls, body, scratch = self.run_fetch(["missing", "missing", "missing"])
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertIsNone(body)
         self.assertEqual(scratch, [])
         self.assertIn("all approved endpoints failed", result.stderr)

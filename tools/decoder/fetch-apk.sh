@@ -39,7 +39,8 @@ path="$version/main/$arch/$file"
 # SHA-256/APK signature checks remain mandatory regardless of retrieval host.
 set -- \
     "https://dl-cdn.alpinelinux.org/alpine/$path" \
-    "https://ftp.halifax.rwth-aachen.de/alpine/$path"
+    "https://ftp.halifax.rwth-aachen.de/alpine/$path" \
+    "https://mirror.fel.cvut.cz/alpine/$path"
 endpoint=0
 while [ "$#" -gt 0 ]; do
     endpoint=$((endpoint + 1))
