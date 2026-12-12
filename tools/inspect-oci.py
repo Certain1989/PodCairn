@@ -123,7 +123,10 @@ def provenance_difference(actual, expected, path="statement"):
         return path + " (type)"
     if isinstance(expected, dict):
         if actual.keys() != expected.keys():
-            return path + f" (object shape: actual_keys={len(actual)} expected_keys={len(expected)})"
+            safe_keys = sorted(key for key in actual if isinstance(key, str) and
+                               re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]{0,80}", key))
+            return path + f" (object shape: actual_keys={len(actual)} expected_keys={len(expected)}; " + \
+                "actual_field_names=" + ",".join(safe_keys) + ")"
         for key in expected:
             difference = provenance_difference(actual[key], expected[key], path + "." + key)
             if difference:
