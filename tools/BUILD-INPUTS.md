@@ -31,6 +31,21 @@ staging/
   native/native-runtime-source.tar
 ```
 
+The controlled acquisition helper can populate the locked inputs from the
+approved HTTPS sources and a previously verified native runtime source bundle:
+
+```sh
+python3 -B tools/build-input-bundle.py acquire staging \
+  --native-source /private/staging/native-runtime-source.tar
+```
+
+It uses the same fixed Alpine mirror list, only advances mirrors after an APK
+404, retries bounded recognized transient failures, streams to private scratch,
+and checks each lock digest before publishing a file into the staging tree. It
+has object, aggregate byte and total-time limits and removes the whole staging
+tree on failure. This command only prepares local inputs; package signature
+verification remains mandatory in the offline Alpine installer.
+
 Populate APK paths only from the package/version/architecture rows in
 `tools/builder-apks.lock` and `tools/decoder/apks.lock`; the current controlled
 container fetches one native architecture at a time. Populate FFmpeg and
@@ -82,7 +97,10 @@ This mode tests local bundle consumption; it does not make ordinary CI consume
 a registry object. It still needs normal access to the pinned base image,
 BuildKit image, Go modules and independent test tools. The public bundle path
 remains disabled until an exact digest and complete redistribution/source
-admission are approved. Do not pass an unreviewed archive or a mutable OCI tag.
+admission are approved. The durability implementation PR temporarily exercises
+acquisition and offline consumption in its own native validation jobs; the
+bundle exists only under the runner temporary directory and is not uploaded or
+published. Do not pass an unreviewed archive or a mutable OCI tag.
 
 ## Redistribution and hosted consumption
 

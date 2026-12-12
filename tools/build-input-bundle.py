@@ -10,9 +10,14 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import socket
 import subprocess
 import tarfile
 import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = 1
@@ -40,6 +45,30 @@ RECIPE_FILES = (
     ".github/workflows/validate.yaml", "tools/decoder/qualify-native.sh",
 )
 NATIVE_SOURCE = "native/native-runtime-source.tar"
+ALPINE_VERSION = "v3.24"
+ALPINE_MIRRORS = (
+    "https://dl-cdn.alpinelinux.org/alpine/",
+    "https://ftp.halifax.rwth-aachen.de/alpine/",
+    "https://mirror.fel.cvut.cz/alpine/",
+    "https://mirror.latigo.net/alpine/",
+)
+SOURCE_URLS = {
+    "ffmpeg/ffmpeg-9.1.tar.xz": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+    "ffmpeg/ffmpeg-9.1.tar.xz.asc": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz.asc",
+    "ffmpeg/ffmpeg-devel.asc": "https://ffmpeg.org/ffmpeg-devel.asc",
+}
+APPROVED_SOURCE_HOSTS = {urllib.parse.urlsplit(url).hostname for url in ALPINE_MIRRORS}
+APPROVED_SOURCE_HOSTS.update(urllib.parse.urlsplit(url).hostname for url in SOURCE_URLS.values())
+APPROVED_SOURCE_HOSTS.add("raw.githubusercontent.com")
+
+
+class ApprovedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        parsed = urllib.parse.urlsplit(new_url)
+        require(parsed.scheme == "https" and parsed.hostname in APPROVED_SOURCE_HOSTS
+                and not parsed.username and not parsed.password,
+                "unapproved build-input redirect")
+        return super().redirect_request(request, response, code, message, headers, new_url)
 
 
 def require(condition, message):
@@ -154,6 +183,166 @@ def verify_native_source(path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.check_bundle(path)
+
+
+def transient_url_error(error):
+    reason = error.reason
+    return (isinstance(reason, (TimeoutError, socket.timeout, ConnectionResetError,
+                                ConnectionRefusedError, socket.gaierror))
+            or isinstance(reason, str) and reason in {
+                "timed out", "Connection reset by peer", "Connection refused",
+                "Network is unreachable", "Temporary failure in name resolution",
+            })
+
+
+def fetch_object(destination, urls, expected, limit, label, deadline,
+                 allow_missing_mirrors=False, opener=None):
+    """Fetch one fixed HTTPS object with bounded streaming and no partial publication."""
+    opener = urllib.request.build_opener(ApprovedRedirectHandler()).open if opener is None else opener
+    require(not destination.exists() and not destination.is_symlink(),
+            "acquisition destination must be new")
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for endpoint, url in enumerate(urls):
+        parsed = urllib.parse.urlsplit(url)
+        require(parsed.scheme == "https" and parsed.hostname and not parsed.username
+                and not parsed.password and not parsed.query and not parsed.fragment
+                and parsed.hostname in APPROVED_SOURCE_HOSTS,
+                "unsafe build-input source URL")
+        for attempt in range(2):
+            require(time.monotonic() < deadline, "build-input acquisition exceeds 30 minute limit")
+            fd, temporary = tempfile.mkstemp(prefix=".build-input.", dir=destination.parent)
+            os.fchmod(fd, 0o600)
+            digest = hashlib.sha256()
+            size = 0
+            try:
+                try:
+                    with os.fdopen(fd, "wb") as output:
+                        with opener(url, timeout=60) as response:
+                            final_url = urllib.parse.urlsplit(response.geturl() if hasattr(response, "geturl") else url)
+                            require(final_url.scheme == "https" and final_url.hostname in APPROVED_SOURCE_HOSTS
+                                    and not final_url.username and not final_url.password,
+                                    "unapproved build-input redirect")
+                            while block := response.read(1024 * 1024):
+                                size += len(block)
+                                require(size <= limit, f"oversize build input: {label}")
+                                require(time.monotonic() < deadline,
+                                        "build-input acquisition exceeds 30 minute limit")
+                                digest.update(block)
+                                output.write(block)
+                    require(size > 0, f"empty build input: {label}")
+                    require(digest.hexdigest() == expected,
+                            f"locked build input digest mismatch: {label}")
+                    try:
+                        os.link(temporary, destination)
+                    except FileExistsError as error:
+                        raise ValueError("acquisition destination appeared during download") from error
+                    print(f"Acquired {label} from {parsed.hostname} ({size} bytes)")
+                    return size
+                except urllib.error.HTTPError as error:
+                    status = error.code
+                    error.close()
+                    if status == 404 and allow_missing_mirrors and endpoint + 1 < len(urls):
+                        print(f"Build input {label} endpoint {parsed.hostname}: not found; trying next approved mirror")
+                        break
+                    if status in (408, 425, 429, 500, 502, 503, 504) and attempt == 0:
+                        print(f"Build input {label} endpoint {parsed.hostname}: transient HTTP {status}; retrying once")
+                        time.sleep(2)
+                        continue
+                    if status in (408, 425, 429, 500, 502, 503, 504) and allow_missing_mirrors and endpoint + 1 < len(urls):
+                        print(f"Build input {label} endpoint {parsed.hostname}: transient retries exhausted; trying next approved mirror")
+                        break
+                    raise ValueError(f"build input {label} endpoint {parsed.hostname}: HTTP {status}") from None
+                except (TimeoutError, socket.timeout, ConnectionResetError,
+                        ConnectionRefusedError, socket.gaierror) as error:
+                    if attempt == 0:
+                        print(f"Build input {label} endpoint {parsed.hostname}: transient transport failure; retrying once")
+                        time.sleep(2)
+                        continue
+                    if allow_missing_mirrors and endpoint + 1 < len(urls):
+                        print(f"Build input {label} endpoint {parsed.hostname}: transient retries exhausted; trying next approved mirror")
+                        break
+                    raise ValueError(f"build input {label} endpoint {parsed.hostname}: transport retries exhausted") from error
+                except urllib.error.URLError as error:
+                    if transient_url_error(error):
+                        if attempt == 0:
+                            print(f"Build input {label} endpoint {parsed.hostname}: transient transport failure; retrying once")
+                            time.sleep(2)
+                            continue
+                        if allow_missing_mirrors and endpoint + 1 < len(urls):
+                            print(f"Build input {label} endpoint {parsed.hostname}: transient retries exhausted; trying next approved mirror")
+                            break
+                        raise ValueError(f"build input {label} endpoint {parsed.hostname}: transport retries exhausted") from error
+                    raise ValueError(f"build input {label} endpoint {parsed.hostname}: transport refused") from error
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+    raise ValueError(f"no approved source endpoint for build input: {label}")
+
+
+def acquire_inputs(destination, native_source, root=ROOT, opener=None):
+    """Acquire the exact locked union for local qualification; never publishes it."""
+    require(not destination.exists() and not destination.is_symlink(),
+            "build-input staging directory must be new")
+    require(destination.parent.is_dir(), "build-input staging parent must already exist")
+    source = source_file(native_source.parent, native_source.name)
+    expected = locked_inputs(root)
+    notice_urls = {}
+    for line in (root / "tools/decoder/native-notices.lock").read_text(encoding="ascii").splitlines():
+        _, origin, name, commit = line.split()
+        repository = "ifduyue/musl" if origin == "musl" else "gcc-mirror/gcc"
+        path = f"ffmpeg/native-notices/{origin}-{name}"
+        notice_urls[path] = f"https://raw.githubusercontent.com/{repository}/{commit}/{name}"
+    destination.mkdir(mode=0o700)
+    started = time.monotonic()
+    deadline = started + 1800
+    per_arch_bytes = {"x86_64": 0, "aarch64": 0}
+    total_bytes = 0
+    try:
+        for name, digest in expected.items():
+            target = destination.joinpath(*PurePosixPath(name).parts)
+            if name == NATIVE_SOURCE:
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                fd, temporary = tempfile.mkstemp(prefix=".native-source.", dir=target.parent)
+                os.fchmod(fd, 0o600)
+                size = 0
+                try:
+                    with source.open("rb") as incoming, os.fdopen(fd, "wb") as outgoing:
+                        while block := incoming.read(1024 * 1024):
+                            size += len(block)
+                            require(size <= NATIVE_SOURCE_LIMIT, "native source bundle exceeds size limit")
+                            outgoing.write(block)
+                    require(size > 0, "native source bundle is empty")
+                    os.link(temporary, target)
+                finally:
+                    Path(temporary).unlink(missing_ok=True)
+                verify_native_source(target)
+            elif name.startswith("apks/"):
+                _, arch, filename = name.split("/")
+                relative = f"{ALPINE_VERSION}/main/{arch}/{filename}"
+                urls = [mirror + relative for mirror in ALPINE_MIRRORS]
+                size = fetch_object(target, urls, digest, APK_LIMIT, f"{arch}/{filename}", deadline,
+                                    allow_missing_mirrors=True, opener=opener)
+                per_arch_bytes[arch] += size
+                require(per_arch_bytes[arch] <= 2 * 1024 * 1024 * 1024,
+                        f"APK inputs for {arch} exceed 2 GiB aggregate limit")
+            else:
+                url = notice_urls.get(name) or SOURCE_URLS.get(name)
+                require(url is not None, f"no pinned source URL for build input: {name}")
+                size = fetch_object(target, [url], digest, SOURCE_LIMIT, name, deadline, opener=opener)
+            total_bytes += size
+            require(total_bytes <= BUNDLE_LIMIT, "build-input bundle exceeds 4 GiB")
+            require(time.monotonic() < deadline, "build-input acquisition exceeds 30 minute limit")
+        entry_inventory(destination, expected)
+        elapsed = time.monotonic() - started
+        print(f"Acquired exact build-input union: {total_bytes} bytes across {len(expected)} objects; "
+              f"amd64 APKs={per_arch_bytes['x86_64']} bytes; arm64 APKs={per_arch_bytes['aarch64']} bytes; "
+              f"elapsed={elapsed:.1f}s")
+    except BaseException as error:
+        try:
+            shutil.rmtree(destination)
+        except OSError as cleanup_error:
+            raise cleanup_error from error
+        raise
+    return total_bytes
 
 
 def offline_dockerfile(destination, root=ROOT):
@@ -406,14 +595,19 @@ def main():
     verify.add_argument("--extract", type=Path)
     offline = commands.add_parser("offline-dockerfile")
     offline.add_argument("destination", type=Path)
+    acquire = commands.add_parser("acquire")
+    acquire.add_argument("input_directory", type=Path)
+    acquire.add_argument("--native-source", required=True, type=Path)
     args = parser.parse_args()
     try:
         if args.command == "create":
             create_bundle(args.input_directory, args.bundle, args.revision)
         elif args.command == "verify":
             read_bundle(args.bundle, args.extract, args.revision)
-        else:
+        elif args.command == "offline-dockerfile":
             offline_dockerfile(args.destination)
+        else:
+            acquire_inputs(args.input_directory, args.native_source)
     except (OSError, ValueError, tarfile.TarError, json.JSONDecodeError) as error:
         parser.exit(1, f"Build-input bundle refused: {error}\n")
 

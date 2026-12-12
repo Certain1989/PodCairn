@@ -56,6 +56,167 @@ class BundleFormat(unittest.TestCase):
             self.assertIn("PODCAIRN_BUILD_INPUTS=/podcairn-build-inputs sh tools/decoder/fetch-source.sh", dockerfile)
             self.assertTrue(dockerfile.endswith("\n"))
 
+    def test_acquisition_falls_back_only_for_missing_locked_objects(self):
+        data = b"locked package bytes"
+        expected = bundle.hashlib.sha256(data).hexdigest()
+        calls = []
+
+        class Response:
+            def __init__(self):
+                self.remaining = data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return None
+
+            def read(self, size):
+                result, self.remaining = self.remaining[:size], self.remaining[size:]
+                return result
+
+        def open_url(url, timeout):
+            calls.append(url)
+            if len(calls) == 1:
+                raise bundle.urllib.error.HTTPError(url, 404, "missing", {}, None)
+            return Response()
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "package.apk"
+            with patch.object(bundle.time, "sleep"):
+                size = bundle.fetch_object(destination,
+                    ["https://dl-cdn.alpinelinux.org/package.apk", "https://ftp.halifax.rwth-aachen.de/package.apk"],
+                    expected, 1024, "synthetic/package.apk", bundle.time.monotonic() + 30,
+                    allow_missing_mirrors=True, opener=open_url)
+            self.assertEqual(size, len(data))
+            self.assertEqual(destination.read_bytes(), data)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(sorted(x.name for x in root.iterdir()), ["package.apk"])
+
+    def test_acquisition_integrity_and_size_failures_clean_scratch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "package.apk"
+
+            class Response:
+                def __init__(self): self.remaining = b"bad bytes"
+                def __enter__(self): return self
+                def __exit__(self, *_): return None
+                def read(self, size):
+                    result, self.remaining = self.remaining[:size], self.remaining[size:]
+                    return result
+
+            calls = []
+            def open_url(url, timeout):
+                calls.append(url)
+                return Response()
+
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                bundle.fetch_object(destination,
+                    ["https://dl-cdn.alpinelinux.org/package.apk", "https://ftp.halifax.rwth-aachen.de/package.apk"],
+                    "0" * 64, 1024, "synthetic/package.apk", bundle.time.monotonic() + 30,
+                    allow_missing_mirrors=True, opener=open_url)
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(destination.exists())
+            self.assertEqual(list(root.iterdir()), [])
+
+            class Redirected(Response):
+                def geturl(self): return "https://unapproved.example/package.apk"
+                def read(self, _): raise AssertionError("redirect body must not be read")
+
+            with self.assertRaisesRegex(ValueError, "unapproved build-input redirect"):
+                bundle.fetch_object(destination, ["https://dl-cdn.alpinelinux.org/package.apk"],
+                    "0" * 64, 1024, "synthetic/package.apk", bundle.time.monotonic() + 30,
+                    opener=lambda url, timeout: Redirected())
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_acquisition_retries_transient_once_and_cleans_exhaustion(self):
+        data = b"locked package bytes"
+        expected = bundle.hashlib.sha256(data).hexdigest()
+
+        class Response:
+            def __init__(self): self.remaining = data
+            def __enter__(self): return self
+            def __exit__(self, *_): return None
+            def read(self, size):
+                result, self.remaining = self.remaining[:size], self.remaining[size:]
+                return result
+
+        with tempfile.TemporaryDirectory() as temporary, patch.object(bundle.time, "sleep"):
+            root = Path(temporary)
+            destination = root / "package.apk"
+            calls = []
+
+            def transient_once(url, timeout):
+                calls.append(url)
+                if len(calls) == 1:
+                    raise bundle.urllib.error.URLError(TimeoutError("synthetic timeout"))
+                return Response()
+
+            size = bundle.fetch_object(destination, ["https://dl-cdn.alpinelinux.org/package.apk"],
+                expected, 1024, "synthetic/package.apk", bundle.time.monotonic() + 30,
+                opener=transient_once)
+            self.assertEqual(size, len(data))
+            self.assertEqual(len(calls), 2)
+
+            destination.unlink()
+            calls.clear()
+
+            def transient_string_once(url, timeout):
+                calls.append(url)
+                if len(calls) == 1:
+                    raise bundle.urllib.error.URLError("timed out")
+                return Response()
+
+            size = bundle.fetch_object(destination, ["https://dl-cdn.alpinelinux.org/package.apk"],
+                expected, 1024, "synthetic/package.apk", bundle.time.monotonic() + 30,
+                opener=transient_string_once)
+            self.assertEqual(size, len(data))
+            self.assertEqual(len(calls), 2)
+
+            destination.unlink()
+            calls.clear()
+
+            def transient_mirror(url, timeout):
+                calls.append(url)
+                if len(calls) <= 2:
+                    raise bundle.urllib.error.URLError(TimeoutError("synthetic timeout"))
+                return Response()
+
+            size = bundle.fetch_object(destination,
+                ["https://dl-cdn.alpinelinux.org/package.apk", "https://ftp.halifax.rwth-aachen.de/package.apk"],
+                expected, 1024, "synthetic/package.apk", bundle.time.monotonic() + 30,
+                allow_missing_mirrors=True, opener=transient_mirror)
+            self.assertEqual(size, len(data))
+            self.assertEqual(calls, [
+                "https://dl-cdn.alpinelinux.org/package.apk",
+                "https://dl-cdn.alpinelinux.org/package.apk",
+                "https://ftp.halifax.rwth-aachen.de/package.apk",
+            ])
+
+            destination.unlink()
+            calls.clear()
+
+            def always_missing(url, timeout):
+                calls.append(url)
+                raise bundle.urllib.error.HTTPError(url, 404, "missing", {}, None)
+
+            with self.assertRaisesRegex(ValueError, "HTTP 404"):
+                bundle.fetch_object(destination, ["https://dl-cdn.alpinelinux.org/package.apk"],
+                    expected, 1024, "synthetic/package.apk", bundle.time.monotonic() + 30,
+                    allow_missing_mirrors=True, opener=always_missing)
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(destination.exists())
+            self.assertEqual(sorted(x.name for x in root.iterdir()), [])
+
+            with self.assertRaisesRegex(ValueError, "oversize"):
+                bundle.fetch_object(destination, ["https://dl-cdn.alpinelinux.org/package.apk"],
+                    "0" * 64, 2, "synthetic/package.apk", bundle.time.monotonic() + 30,
+                    opener=lambda url, timeout: Response())
+            self.assertFalse(destination.exists())
+            self.assertEqual(list(root.iterdir()), [])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
