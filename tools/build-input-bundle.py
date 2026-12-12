@@ -156,6 +156,30 @@ def verify_native_source(path):
     module.check_bundle(path)
 
 
+def offline_dockerfile(destination, root=ROOT):
+    """Write a build recipe whose APK and native-source fetch steps are offline."""
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    replacements = {
+        "RUN sh /tmp/patch-builder.sh fetch": (
+            "RUN --network=none --mount=type=bind,from=podcairn-inputs,target=/podcairn-build-inputs,ro "
+            "PODCAIRN_BUILD_INPUTS=/podcairn-build-inputs sh /tmp/patch-builder.sh fetch"),
+        "RUN sh tools/decoder/provision.sh fetch /tmp/decoder-apks": (
+            "RUN --network=none --mount=type=bind,from=podcairn-inputs,target=/podcairn-build-inputs,ro "
+            "PODCAIRN_BUILD_INPUTS=/podcairn-build-inputs "
+            "sh tools/decoder/provision.sh fetch /tmp/decoder-apks"),
+        "RUN sh tools/decoder/fetch-source.sh /tmp/decoder-source": (
+            "RUN --network=none --mount=type=bind,from=podcairn-inputs,target=/podcairn-build-inputs,ro "
+            "PODCAIRN_BUILD_INPUTS=/podcairn-build-inputs "
+            "sh tools/decoder/fetch-source.sh /tmp/decoder-source"),
+    }
+    for original, replacement in replacements.items():
+        require(dockerfile.count(original) == 1, "unexpected Dockerfile acquisition recipe")
+        dockerfile = dockerfile.replace(original, replacement)
+    require(not destination.exists() and not destination.is_symlink(),
+            "offline Dockerfile destination must be new")
+    destination.write_text(dockerfile, encoding="utf-8", newline="\n")
+
+
 def source_file(root, name):
     path = root.joinpath(*PurePosixPath(name).parts)
     require(path.is_file() and not path.is_symlink(), f"missing or unsafe input: {name}")
@@ -380,12 +404,16 @@ def main():
     verify.add_argument("bundle", type=Path)
     verify.add_argument("--revision")
     verify.add_argument("--extract", type=Path)
+    offline = commands.add_parser("offline-dockerfile")
+    offline.add_argument("destination", type=Path)
     args = parser.parse_args()
     try:
         if args.command == "create":
             create_bundle(args.input_directory, args.bundle, args.revision)
-        else:
+        elif args.command == "verify":
             read_bundle(args.bundle, args.extract, args.revision)
+        else:
+            offline_dockerfile(args.destination)
     except (OSError, ValueError, tarfile.TarError, json.JSONDecodeError) as error:
         parser.exit(1, f"Build-input bundle refused: {error}\n")
 

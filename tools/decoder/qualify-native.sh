@@ -35,10 +35,19 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+offline_args=()
+if [[ -n "${PODCAIRN_BUILD_INPUT_BUNDLE:-}" ]]; then
+    verified_inputs="$work/verified-inputs"
+    python3 -B tools/build-input-bundle.py verify "$PODCAIRN_BUILD_INPUT_BUNDLE" \
+        --revision "$revision" --extract "$verified_inputs"
+    dockerfile="$work/Dockerfile.offline"
+    python3 -B tools/build-input-bundle.py offline-dockerfile "$dockerfile"
+    offline_args+=(--file "$dockerfile" --build-context "podcairn-inputs=$verified_inputs")
+fi
 # Separate disposable builder; no global image or cache prune.
 docker buildx create --name "$name" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c >/dev/null
 builder_created=1
-common=(--builder "$name" --platform "linux/$arch" --progress=plain)
+common=(--builder "$name" --platform "linux/$arch" --progress=plain "${offline_args[@]}")
 # Isolated build environment, no credentials or private runtime inputs.
 build() { env -i PATH="$PATH" HOME="$HOME" BUILDX_GIT_CHECK_DIRTY=1 docker buildx build "${common[@]}" "$@"; }
 build --provenance=false --target decoder-artifacts --output "type=local,dest=$work/export" . 2>&1 | tee "$work/export-build.log"

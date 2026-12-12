@@ -45,6 +45,17 @@ class BundleFormat(unittest.TestCase):
         self.assertIn("ADD podcairn-build-inputs.tar /\n", recipe)
         self.assertNotRegex(recipe, r"(?m)^\s*(RUN|ENTRYPOINT|CMD|USER|ONBUILD)\b")
 
+    def test_offline_consumer_disables_network_for_all_acquisition_steps(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            generated = Path(temporary) / "Dockerfile.offline"
+            bundle.offline_dockerfile(generated)
+            dockerfile = generated.read_text()
+            self.assertEqual(dockerfile.count("--network=none --mount=type=bind,from=podcairn-inputs"), 3)
+            self.assertIn("PODCAIRN_BUILD_INPUTS=/podcairn-build-inputs sh /tmp/patch-builder.sh fetch", dockerfile)
+            self.assertIn("PODCAIRN_BUILD_INPUTS=/podcairn-build-inputs sh tools/decoder/provision.sh fetch", dockerfile)
+            self.assertIn("PODCAIRN_BUILD_INPUTS=/podcairn-build-inputs sh tools/decoder/fetch-source.sh", dockerfile)
+            self.assertTrue(dockerfile.endswith("\n"))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)

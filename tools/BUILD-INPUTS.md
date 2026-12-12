@@ -58,6 +58,32 @@ run `apk verify` and install with networking disabled; FFmpeg must still pass
 the pinned GPG fingerprint/signature check and be compiled freshly for the
 native target.
 
+## Native offline input mode
+
+The exact native qualification script accepts a previously verified local
+bundle through `PODCAIRN_BUILD_INPUT_BUNDLE`:
+
+```sh
+PODCAIRN_BUILD_INPUT_BUNDLE=/private/staging/podcairn-build-inputs.tar \
+  bash tools/decoder/qualify-native.sh /tmp/native-qualified
+```
+
+Before starting BuildKit, it verifies the complete bundle against the clean
+current source revision and extracts it into a private temporary directory. It
+then generates a temporary Dockerfile from the tracked recipe and passes the
+verified directory as a named BuildKit context. Builder APK, decoder APK and
+FFmpeg/source-notice acquisition steps are explicitly `--network=none` in this
+mode. Their scripts copy only the exact lock-listed files and fail without
+falling back if the bundle path or inventory is incomplete. Existing SHA-256,
+Alpine signature, offline installation, FFmpeg signature, source notice,
+native linkage and fresh native compile checks remain active.
+
+This mode tests local bundle consumption; it does not make ordinary CI consume
+a registry object. It still needs normal access to the pinned base image,
+BuildKit image, Go modules and independent test tools. The public bundle path
+remains disabled until an exact digest and complete redistribution/source
+admission are approved. Do not pass an unreviewed archive or a mutable OCI tag.
+
 ## Redistribution and hosted consumption
 
 The archive tool is local preparation and recovery support. Before a binary

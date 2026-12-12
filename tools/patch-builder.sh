@@ -68,6 +68,30 @@ case "${1:-}" in
         prepare_lock
         fetch_started=$(date +%s)
         total_bytes=0
+        if [ -n "${PODCAIRN_BUILD_INPUTS:-}" ]; then
+            input_dir="$PODCAIRN_BUILD_INPUTS/apks/$arch"
+            test -d "$input_dir" && test ! -L "$input_dir"
+            expected_files=$(awk '{print $2}' SHA256SUMS | sort)
+            actual_files=$(find "$input_dir" -maxdepth 1 -type f -name '*.apk' -printf '%f\n' | sort)
+            test "$actual_files" = "$expected_files" || {
+                echo "Verified bundle APK inventory differs from builder lock for $arch" >&2
+                exit 1
+            }
+            while read -r hash filename; do
+                test -f "$input_dir/$filename" && test ! -L "$input_dir/$filename"
+                cp "$input_dir/$filename" "$filename"
+                size=$(wc -c < "$filename")
+                total_bytes=$((total_bytes + size))
+                test "$total_bytes" -le 2147483648 || {
+                    echo "Builder APK inputs for $arch exceed 2 GiB aggregate limit" >&2
+                    exit 1
+                }
+                test "$(($(date +%s) - fetch_started))" -le 1800 || {
+                    echo "Builder APK input staging for $arch exceeds 30 minute aggregate limit" >&2
+                    exit 1
+                }
+            done < SHA256SUMS
+        else
         while read -r hash filename; do
             elapsed=$(($(date +%s) - fetch_started))
             remaining=$((1800 - elapsed))
@@ -91,6 +115,7 @@ case "${1:-}" in
                 exit 1
             }
         done < SHA256SUMS
+        fi
         check_packages
         ;;
     install)
