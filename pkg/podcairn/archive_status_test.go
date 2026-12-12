@@ -73,7 +73,7 @@ func TestArchiveStatusCompanionObservationCounts(t *testing.T) {
 		if _, e := tx.Exec(`INSERT INTO companion_assets(asset_id,podcast_id,kind,locator,mime,language,source_generation,generation,state,storage_kind,body,sha256) VALUES(?,?,'notes','inline:notes:description:synthetic','text/plain','',0,0,'retained','inline',?,?)`, id, other, body, digest); e != nil {
 			return e
 		}
-		_, e := tx.Exec(`INSERT INTO companion_verifications VALUES(?,?,?,'verified',?)`, id, digest, digest, until)
+		_, e := tx.Exec(`INSERT INTO companion_verifications VALUES(?,?,?,'verified',?)`, id, digest, digest, cutoff-2)
 		return e
 	}))
 	// Two observation kinds cannot coexist in an admitted catalogue.
@@ -88,10 +88,19 @@ func TestArchiveStatusCompanionObservationCounts(t *testing.T) {
 		for _, v := range []struct {
 			id   string
 			want [4]int
-		}{{testPodcastID, [4]int{4, 2, 4, 4}}, {other, [4]int{0, 0, 0, 1}}, {"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", [4]int{0, 0, 0, 0}}} {
+		}{{testPodcastID, [4]int{4, 2, 4, 4}}, {other, [4]int{0, 0, 1, 0}}, {"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", [4]int{0, 0, 0, 0}}} {
 			a, e := readArchiveStatus(ctx, q, v.id, now, false)
 			if e != nil {
 				return e
+			}
+			wantOldest := time.Time{}
+			if v.id == testPodcastID {
+				wantOldest = time.UnixMilli(cutoff - 1).UTC()
+			} else if v.id == other {
+				wantOldest = time.UnixMilli(cutoff - 2).UTC()
+			}
+			if !a.OldestKnownObservation.Equal(wantOldest) {
+				t.Fatalf("scoped oldest: %v, want %v", a.OldestKnownObservation, wantOldest)
 			}
 			got := [4]int{a.CompanionDamaged, a.CompanionUnchecked, a.CompanionStale, a.CompanionVerified}
 			var old [4]int
@@ -104,6 +113,20 @@ func TestArchiveStatusCompanionObservationCounts(t *testing.T) {
 		}
 		return nil
 	}))
+	if got := readOperationalRecorded(ctx, r, now); got == nil || got.OldestKnownObservation == nil || got.OldestKnownObservation.UnixMilli() != cutoff-2 {
+		t.Fatalf("global oldest: %+v", got)
+	}
+	// Future observations cannot provide a known age, even when verified.
+	catMust(t, c.write(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.Exec(`UPDATE companion_verifications SET checked_at=?`, until+1); e != nil {
+			return e
+		}
+		_, e := tx.Exec(`UPDATE companion_file_observations SET checked_at=?`, until+1)
+		return e
+	}))
+	if got := readOperationalRecorded(ctx, r, now); got == nil || got.OldestKnownObservation != nil {
+		t.Fatalf("future-only observation: %+v", got)
+	}
 }
 
 func TestArchiveStatusOwnedCoverFreshness(t *testing.T) {

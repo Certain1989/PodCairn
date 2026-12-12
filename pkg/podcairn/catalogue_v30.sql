@@ -1038,6 +1038,9 @@ CREATE INDEX companion_operational_unretained ON companion_assets(asset_id) WHER
 CREATE INDEX companion_operational_fault ON companion_verifications(asset_id) WHERE status!='verified';
 CREATE INDEX companion_file_operational_fault ON companion_file_observations(asset_id) WHERE status!='verified';
 CREATE INDEX episode_operational_unchecked ON episodes(episode_id) WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL);
+CREATE INDEX episode_observation_age ON episodes(checked_at) WHERE phase='archived' AND checked_at IS NOT NULL;
+CREATE INDEX artwork_observation_age ON artwork_evidence(checked_at) WHERE checked_at IS NOT NULL;
+CREATE INDEX companion_file_observation_age ON companion_file_observations(checked_at);
 CREATE INDEX episode_operational_checked ON episodes(checked_at) WHERE phase='archived' AND verification_status='verified';
 CREATE INDEX podcast_operational_restricted ON podcasts(podcast_id) WHERE held_reason IS NOT NULL OR metadata_history_unknown=1 OR index_history_unknown=1;
 

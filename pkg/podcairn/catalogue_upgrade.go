@@ -163,6 +163,9 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 			`ALTER TABLE archive ADD COLUMN verification_companion_cursor TEXT NOT NULL DEFAULT '' CHECK(verification_companion_cursor='' OR (length(verification_companion_cursor)=64 AND verification_companion_cursor NOT GLOB '*[^0-9a-f]*'))`,
 			`UPDATE archive SET verification_class=2 WHERE singleton=1 AND EXISTS(SELECT 1 FROM companion_verification_schedule WHERE singleton=1 AND companion_first=1)`,
 			`DROP TABLE companion_verification_schedule`,
+			`CREATE INDEX episode_observation_age ON episodes(checked_at) WHERE phase='archived' AND checked_at IS NOT NULL`,
+			`CREATE INDEX artwork_observation_age ON artwork_evidence(checked_at) WHERE checked_at IS NOT NULL`,
+			`CREATE INDEX companion_file_observation_age ON companion_file_observations(checked_at)`,
 			`PRAGMA user_version=30`,
 		} {
 			if _, e := tx.ExecContext(ctx, statement); e != nil {

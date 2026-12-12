@@ -135,7 +135,15 @@ coordinator state and last progress, scheduled verification configuration and
 current pass cursor/budget progress, per-device capacity and reservation observations, recorded incomplete work
 and faults, and catalogue backup configuration. `recorded: null` means the
 catalogue evidence could not be read, not an empty or healthy archive. The
-recorded flags are indexed existence observations; they do not prove absence
+recorded flags are indexed existence observations. `oldest_known_observation`
+is the oldest nonfuture recorded audio, cover, inline or file companion
+observation, including unsuccessful checks; null means none is known. It does
+not imply that every object has been checked or that the observation succeeded.
+Pass bytes and objects are charged budget (including outstanding reservations),
+not a count of successful checks. The wrapped-class bitmask uses audio=1,
+cover=2 and companion=4; 7 means the current sweep has traversed all classes.
+Budget completion can occur without sweep completion, and neither proves health.
+These observations do not prove absence
 of unobserved damage. Verification freshness uses the existing seven-day
 window. Missing measurements are unknown, not zero. Root roles sharing one
 underlying device are reported together. The last denied reservation, when

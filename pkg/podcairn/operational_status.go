@@ -171,19 +171,20 @@ func (a *acquisitionActivity) schedulerStatus(now time.Time, recorded *operation
 // The flags describe recorded evidence only. They are intentionally existence
 // observations, not complete integrity proofs, counts or current file checks.
 type operationalRecorded struct {
-	ActiveSubscriptions   bool `json:"active_subscriptions"`
-	PausedSubscriptions   bool `json:"paused_subscriptions"`
-	PendingAudio          bool `json:"pending_audio"`
-	EpisodeFaults         bool `json:"recorded_episode_faults"`
-	UnretainedCompanions  bool `json:"recorded_unretained_companions"`
-	CompanionMismatch     bool `json:"recorded_companion_mismatch"`
-	ArchivedUnchecked     bool `json:"recorded_archived_unchecked"`
-	VerificationStale     bool `json:"recorded_verification_stale"`
-	EvidenceRestricted    bool `json:"recorded_evidence_restricted"`
-	OperationIntents      bool `json:"operation_intents"`
-	UnknownStaging        bool `json:"unknown_staging"`
-	RootInventoryPartial  bool `json:"root_inventory_incomplete"`
-	StageInventoryPartial bool `json:"staging_inventory_incomplete"`
+	ActiveSubscriptions    bool       `json:"active_subscriptions"`
+	PausedSubscriptions    bool       `json:"paused_subscriptions"`
+	PendingAudio           bool       `json:"pending_audio"`
+	EpisodeFaults          bool       `json:"recorded_episode_faults"`
+	UnretainedCompanions   bool       `json:"recorded_unretained_companions"`
+	CompanionMismatch      bool       `json:"recorded_companion_mismatch"`
+	ArchivedUnchecked      bool       `json:"recorded_archived_unchecked"`
+	VerificationStale      bool       `json:"recorded_verification_stale"`
+	EvidenceRestricted     bool       `json:"recorded_evidence_restricted"`
+	OperationIntents       bool       `json:"operation_intents"`
+	UnknownStaging         bool       `json:"unknown_staging"`
+	RootInventoryPartial   bool       `json:"root_inventory_incomplete"`
+	StageInventoryPartial  bool       `json:"staging_inventory_incomplete"`
+	OldestKnownObservation *time.Time `json:"oldest_known_observation"`
 }
 
 const operationalRecordedSQL = `SELECT
@@ -197,17 +198,27 @@ const operationalRecordedSQL = `SELECT
  (EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_checked WHERE phase='archived' AND verification_status='verified' AND checked_at<?1) OR EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_checked WHERE phase='archived' AND verification_status='verified' AND checked_at>?2)),
  (EXISTS(SELECT 1 FROM podcasts INDEXED BY podcast_operational_restricted WHERE held_reason IS NOT NULL OR metadata_history_unknown=1 OR index_history_unknown=1) OR EXISTS(SELECT 1 FROM media_context_restrictions) OR EXISTS(SELECT 1 FROM identity_overflow) OR EXISTS(SELECT 1 FROM feed_capacity_limits) OR EXISTS(SELECT 1 FROM companion_limits) OR EXISTS(SELECT 1 FROM companion_overflow)),
  (EXISTS(SELECT 1 FROM intents) OR EXISTS(SELECT 1 FROM companion_file_intents) OR EXISTS(SELECT 1 FROM companion_file_repairs) OR EXISTS(SELECT 1 FROM artwork_intents) OR EXISTS(SELECT 1 FROM protected_promotions) OR EXISTS(SELECT 1 FROM deletion_intents)),
- EXISTS(SELECT 1 FROM staging_holds)`
+ EXISTS(SELECT 1 FROM staging_holds),
+ (SELECT min(at) FROM (
+ SELECT (SELECT checked_at FROM episodes INDEXED BY episode_observation_age WHERE phase='archived' AND checked_at IS NOT NULL AND checked_at<=?2 ORDER BY checked_at LIMIT 1) AS at
+ UNION ALL SELECT (SELECT checked_at FROM artwork_evidence INDEXED BY artwork_observation_age WHERE checked_at IS NOT NULL AND checked_at<=?2 ORDER BY checked_at LIMIT 1)
+ UNION ALL SELECT (SELECT checked_at FROM companion_verifications INDEXED BY companion_verification_age WHERE checked_at<=?2 ORDER BY checked_at LIMIT 1)
+ UNION ALL SELECT (SELECT checked_at FROM companion_file_observations INDEXED BY companion_file_observation_age WHERE checked_at<=?2 ORDER BY checked_at LIMIT 1)))`
 
 func readOperationalRecorded(ctx context.Context, r *archiveRoots, now time.Time) *operationalRecorded {
 	if r == nil || r.catalogue == nil {
 		return nil
 	}
 	v := &operationalRecorded{RootInventoryPartial: r.rootInventoryIncomplete.Load(), StageInventoryPartial: r.stagingInventoryIncomplete.Load()}
+	var oldest sql.NullInt64
 	if e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, operationalRecordedSQL, catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli()).Scan(&v.ActiveSubscriptions, &v.PausedSubscriptions, &v.PendingAudio, &v.EpisodeFaults, &v.UnretainedCompanions, &v.CompanionMismatch, &v.ArchivedUnchecked, &v.VerificationStale, &v.EvidenceRestricted, &v.OperationIntents, &v.UnknownStaging)
+		return q.QueryRowContext(ctx, operationalRecordedSQL, catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli()).Scan(&v.ActiveSubscriptions, &v.PausedSubscriptions, &v.PendingAudio, &v.EpisodeFaults, &v.UnretainedCompanions, &v.CompanionMismatch, &v.ArchivedUnchecked, &v.VerificationStale, &v.EvidenceRestricted, &v.OperationIntents, &v.UnknownStaging, &oldest)
 	}); e != nil {
 		return nil
+	}
+	if oldest.Valid {
+		at := catalogueTime(oldest)
+		v.OldestKnownObservation = &at
 	}
 	return v
 }

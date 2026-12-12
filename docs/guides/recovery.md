@@ -95,7 +95,7 @@ within the ordinary byte budget, the theoretical ceiling is the smaller of
 64 objects and 1 GiB divided by each object's size, rounded down, per pass.
 For example, 20 MiB audio files permit at most 51 per day (357 per week);
 100 MiB files permit at most 10 per day (70 per week). A thousand 100 MiB files
-would require at least 100 passes, or roughly 100 days at the minimum interval,
+would require at least 100 passes, or roughly 100 days at the 24-hour preset interval,
 even without companions, failed reads or acquisition contention. Companions
 consume the same budgets; large isolated-file passes and deferred or missed
 turns reduce coverage further. These are capacity bounds, not freshness or

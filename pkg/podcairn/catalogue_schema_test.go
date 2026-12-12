@@ -10,7 +10,7 @@ import (
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
 	const wantV29 = "90069a18906c3f07aeb277111e236f227bd59b7dd45e9951ff5277e9d5bcc5c1"
-	const wantV30 = "e373e7907a21b7044c961a14b61e25b1dd27a57b798987254069aa1e69e414b1"
+	const wantV30 = "7989a57425b4eec5f33693f1d5571e7391fd3bfa282a7a1e0f51106da961c97a"
 	ctx := t.Context()
 	for version, want := range map[int]string{29: wantV29, 30: wantV30} {
 		got, err := buildExpectedSchemaDigest(ctx, version)
