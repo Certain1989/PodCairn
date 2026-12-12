@@ -12,21 +12,14 @@ const maxCompanionVerificationRows = 16
 // Verify retained bytes independently of audio, including material without an
 // archived episode. Existing digests are never changed by an observation.
 func verifyCompanion(ctx context.Context, r *archiveRoots, podcast, asset string, remaining int64) (string, int64, error) {
-	return verifyCompanionWithSchedule(ctx, r, podcast, asset, remaining, nil)
+	return verifyCompanionWithSchedule(ctx, r, podcast, asset, remaining, false, nil)
 }
 
 func verifyCompanionScheduled(ctx context.Context, r *archiveRoots, podcast, asset string, remaining int64, file bool, cursor *verificationScheduleCursor) (string, int64, error) {
-	if file {
-		v, e := companionClaim(ctx, r.catalogue, podcast, asset)
-		if e != nil {
-			return "", 0, e
-		}
-		return verifyCompanionFileWithSchedule(ctx, r, v, remaining, cursor)
-	}
-	return verifyCompanionWithSchedule(ctx, r, podcast, asset, remaining, cursor)
+	return verifyCompanionWithSchedule(ctx, r, podcast, asset, remaining, file, cursor)
 }
 
-func verifyCompanionWithSchedule(ctx context.Context, r *archiveRoots, podcast, asset string, remaining int64, cursor *verificationScheduleCursor) (string, int64, error) {
+func verifyCompanionWithSchedule(ctx context.Context, r *archiveRoots, podcast, asset string, remaining int64, fileOnly bool, cursor *verificationScheduleCursor) (string, int64, error) {
 	unlock, ok := tryLockPodcast(podcast)
 	if !ok {
 		return "", 0, errWriterBusy
@@ -37,7 +30,7 @@ func verifyCompanionWithSchedule(ctx context.Context, r *archiveRoots, podcast, 
 	if e == nil {
 		return verifyCompanionFileWithSchedule(ctx, r, v, remaining, cursor)
 	}
-	if !errors.Is(e, sql.ErrNoRows) {
+	if fileOnly || !errors.Is(e, sql.ErrNoRows) {
 		return "", 0, e
 	}
 
