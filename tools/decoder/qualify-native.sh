@@ -50,7 +50,9 @@ builder_created=1
 common=(--builder "$name" --platform "linux/$arch" --progress=plain "${offline_args[@]}")
 # Isolated build environment, no credentials or private runtime inputs.
 build() { env -i PATH="$PATH" HOME="$HOME" BUILDX_GIT_CHECK_DIRTY=1 docker buildx build "${common[@]}" "$@"; }
-build --provenance=false --target decoder-artifacts --output "type=local,dest=$work/export" . 2>&1 | tee "$work/export-build.log"
+cold_args=()
+if [[ -n "${PODCAIRN_BUILD_INPUT_BUNDLE:-}" ]]; then cold_args+=(--no-cache); fi
+build "${cold_args[@]}" --provenance=false --target decoder-artifacts --output "type=local,dest=$work/export" . 2>&1 | tee "$work/export-build.log"
 python3 -B tools/decoder/verify-artifacts.py "$work/export" "$arch"
 fingerprint=$(awk '$1 ~ /^#[0-9]+$/ && $3 == "PODCAIRN_BUILDER_FINGERPRINT" && NF == 5 {print $4 " " $5}' "$work/export-build.log" | sort -u)
 case "$arch" in

@@ -230,7 +230,9 @@ def member_metadata(member, mode):
             and member.mode == mode and not member.pax_headers and not member.linkname
             and member.devmajor == member.devminor == 0 and
             type(member.mtime) is int and 0 <= member.mtime <= 4102444800,
-            "unexpected tar metadata")
+            f"unexpected tar metadata for {member.name!r}: uid={member.uid} gid={member.gid} "
+            f"uname={member.uname!r} gname={member.gname!r} mode={member.mode:o} "
+            f"mtime={member.mtime!r} pax={member.pax_headers!r} link={member.linkname!r}")
 
 
 def checked_members(tar):
