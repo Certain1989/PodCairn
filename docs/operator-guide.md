@@ -355,9 +355,14 @@ podcairn inventory-report /backup/catalogue/snapshot-ID /mnt/archive-media /mnt/
 ```
 
 The command verifies the snapshot manifest and archive identity, takes shared
-read locks, and refuses either input unless its mount is read-only. It hashes
+read locks, and requires the snapshot parent and actual candidate to share a
+read-only namespace. The media mount must also be read-only. It hashes
 only files claimed by the snapshot; unknown paths are reported from checked
-metadata without reading their contents. An incomplete scan publishes no final
+metadata without reading their contents. A stable individually unreadable
+expected regular file has unknown byte evidence, not an invented digest.
+Byte matches and namespace ownership are separate: missing required
+directories or incorrect directory ownership/mode are reported, even when
+retained file bytes match. Unsafe or incomplete traversal publishes no final
 report. Protect the output as archive metadata. This comparison is evidence for
 operator review and does not repair or certify the mounted filesystem.
 

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -95,6 +96,21 @@ func CompareCatalogueSnapshotInventory(ctx context.Context, snapshotPath, mediaP
 		return errInventoryReport
 	}
 	defer parent.Close()
+	// The lock and owner belong to the same qualified read-only namespace
+	// as the actual candidate, not an independently mounted child of a
+	// writable or differently bound parent.
+	if !ownedPrivateDir(parent) || !inventoryMountReadOnly(parent) {
+		return errInventoryReport
+	}
+	child, err := openChildDir(parent, filepath.Base(snapshotPath))
+	if err != nil {
+		return errInventoryReport
+	}
+	bound := sameSnapshotDirectory(child, snapshot)
+	child.Close()
+	if !bound {
+		return errInventoryReport
+	}
 	lock, err := lockSnapshotReadOnly(parent)
 	if err != nil {
 		return err
@@ -259,19 +275,85 @@ type inventoryReportRow struct {
 	ExpectedSHA  string `json:"expected_sha256,omitempty"`
 	ObservedSize int64  `json:"observed_size,omitempty"`
 	ObservedSHA  string `json:"observed_sha256,omitempty"`
+	ByteStatus   string `json:"byte_status,omitempty"`
+	Ownership    string `json:"ownership,omitempty"`
 }
 
 type inventoryReportCounts struct {
-	Matched   int64 `json:"matched"`
-	Missing   int64 `json:"missing"`
-	Mismatch  int64 `json:"mismatch"`
-	Unknown   int64 `json:"unknown"`
-	Unmatched int64 `json:"unmatched"`
+	Matched                int64 `json:"matched"`
+	Missing                int64 `json:"missing"`
+	Mismatch               int64 `json:"mismatch"`
+	Unknown                int64 `json:"unknown"`
+	Unmatched              int64 `json:"unmatched"`
+	MissingDirectories     int64 `json:"missing_directories"`
+	UnqualifiedDirectories int64 `json:"unqualified_directories"`
 }
 
 type inventoryReportEmit func(inventoryReportRow) error
 
+// A readable directory can have incorrect ownership or profile. Keep that
+// namespace evidence separate from the digest evidence of its descendants.
+func reportDirectoryQualified(v inventoryEntry, p archivePermissions, mode uint32) bool {
+	return v.Kind == "dir" && v.UID == p.uid && v.GID == p.gid && v.Mode == mode
+}
+
+func reportAncestorsQualified(ctx context.Context, observed treeInventory, p archivePermissions, path string) (bool, error) {
+	for dir := filepath.Dir(path); dir != "."; dir = filepath.Dir(dir) {
+		v, found, err := observed.entry(ctx, dir)
+		if err != nil {
+			return false, err
+		}
+		mode := p.dirMode()
+		if dir == archivePrivate || strings.HasPrefix(dir, archivePrivate+"/") {
+			mode = privateDirMode
+		}
+		if !found || !reportDirectoryQualified(v, p, mode) {
+			return false, nil
+		}
+	}
+	return reportDirectoryQualified(observed.Root, p, p.dirMode()), nil
+}
+
 func compareSnapshotInventory(ctx context.Context, expected *sql.DB, observed treeInventory, p archivePermissions, emit inventoryReportEmit) (counts inventoryReportCounts, err error) {
+	dirs, err := expected.QueryContext(ctx, `SELECT path,mode,required FROM expected_directory ORDER BY path`)
+	if err != nil {
+		return counts, err
+	}
+	for dirs.Next() {
+		var path string
+		var mode uint32
+		var required bool
+		if err = dirs.Scan(&path, &mode, &required); err != nil {
+			dirs.Close()
+			return counts, err
+		}
+		v, found, e := observed.entry(ctx, path)
+		if e != nil {
+			dirs.Close()
+			return counts, e
+		}
+		row := inventoryReportRow{Type: "entry", Class: "directory", Path: path, Ownership: "uncertain"}
+		if !found && required {
+			row.Status, row.Reason = "missing", "expected-directory-absent"
+			counts.MissingDirectories++
+		} else if found && !reportDirectoryQualified(v, p, mode) {
+			row.Status, row.Reason = "unknown", "directory-ownership-or-mode-evidence-differs"
+			counts.UnqualifiedDirectories++
+		} else {
+			continue
+		}
+		if err = emit(row); err != nil {
+			dirs.Close()
+			return counts, err
+		}
+	}
+	if err = dirs.Err(); err != nil {
+		dirs.Close()
+		return counts, err
+	}
+	if err = dirs.Close(); err != nil {
+		return counts, err
+	}
 	rows, err := expected.QueryContext(ctx, `SELECT path,class,object_id,mode,size,sha256 FROM expected ORDER BY path`)
 	if err != nil {
 		return counts, err
@@ -294,24 +376,47 @@ func compareSnapshotInventory(ctx context.Context, expected *sql.DB, observed tr
 			return counts, lookupErr
 		}
 		row := inventoryReportRow{Type: "entry", Class: class, ID: id, Path: path, ExpectedSize: size, ExpectedSHA: digest}
+		ancestors, e := reportAncestorsQualified(ctx, observed, p, path)
+		if e != nil {
+			rows.Close()
+			return counts, e
+		}
+		qualified := found && v.Kind == "file" && v.UID == p.uid && v.GID == p.gid && v.Mode == mode && v.Links == 1 && v.Alias == "" && v.SHA256 != "" && ancestors
+		row.Ownership = "uncertain"
+		if qualified {
+			row.Ownership = "qualified"
+		}
+		row.ByteStatus = "unknown"
+		if found && v.Kind == "file" {
+			row.ObservedSize, row.ObservedSHA = v.Size, v.SHA256
+			if v.SHA256 != "" {
+				row.ByteStatus = "mismatch"
+				if v.Size == size && v.SHA256 == digest {
+					row.ByteStatus = "matched"
+				}
+			}
+		}
 		switch {
 		case !found:
-			row.Status, row.Reason = "missing", "expected-path-absent"
+			row.Status, row.ByteStatus, row.Reason = "missing", "missing", "expected-path-absent"
 			counts.Missing++
 		case v.Kind != "file":
 			row.Status, row.Reason = "unknown", "expected-path-has-unexpected-type"
 			counts.Unknown++
-		case v.UID != p.uid || v.GID != p.gid || v.Mode != mode || v.Links != 1 || v.Alias != "":
-			row.Status, row.Reason = "unknown", "ownership-or-mode-evidence-differs"
-			row.ObservedSize = v.Size
+		case v.SHA256 == "":
+			row.Status, row.Reason = "unknown", "expected-file-unreadable"
 			counts.Unknown++
-		case v.Size != size || v.SHA256 != digest:
+		case !qualified:
+			row.Status, row.Reason = "unknown", "ownership-or-mode-evidence-differs"
+			if !ancestors {
+				row.Reason = "ancestor-directory-evidence-differs"
+			}
+			counts.Unknown++
+		case row.ByteStatus == "mismatch":
 			row.Status, row.Reason = "mismatch", "observed-bytes-differ-from-baseline"
-			row.ObservedSize, row.ObservedSHA = v.Size, v.SHA256
 			counts.Mismatch++
 		default:
 			row.Status = "matched"
-			row.ObservedSize, row.ObservedSHA = v.Size, v.SHA256
 			counts.Matched++
 		}
 		if err = emit(row); err != nil {
@@ -337,14 +442,12 @@ func compareSnapshotInventory(ctx context.Context, expected *sql.DB, observed tr
 		if expectedPath || v.Path == archivePrivate+"/"+archiveLock || v.Path == archivePrivate+"/"+archiveSentinel {
 			return nil
 		}
-		if v.Kind == "dir" {
-			var expectedDir bool
-			if err := expected.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM expected_directory WHERE path=?)`, v.Path).Scan(&expectedDir); err != nil {
-				return err
-			}
-			if expectedDir {
-				return nil
-			}
+		var expectedDir bool
+		if err := expected.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM expected_directory WHERE path=?)`, v.Path).Scan(&expectedDir); err != nil {
+			return err
+		}
+		if expectedDir {
+			return nil
 		}
 		counts.Unmatched++
 		return emit(inventoryReportRow{Type: "entry", Class: "unknown", Path: v.Path, Status: "unmatched", Reason: "path-not-in-snapshot-claims", ObservedSize: v.Size})

@@ -12,6 +12,7 @@ import (
 func TestInventoryReportHashesExpectedFilesOnly(t *testing.T) {
 	ctx := context.Background()
 	rootPath := t.TempDir()
+	catMust(t, os.Chmod(rootPath, privateDirMode))
 	root, err := openAbsoluteDir(rootPath)
 	if err != nil {
 		t.Fatal(err)
@@ -24,7 +25,7 @@ func TestInventoryReportHashesExpectedFilesOnly(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(rootPath, "unknown.bin"), []byte("foreign private bytes"), 0000); err != nil {
 		t.Fatal(err)
 	}
-	expected, err := newScratchIndex(ctx, `CREATE TABLE expected(path TEXT PRIMARY KEY,kind TEXT NOT NULL,class TEXT NOT NULL,object_id TEXT NOT NULL,mode INTEGER NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE expected_directory(path TEXT PRIMARY KEY) WITHOUT ROWID`)
+	expected, err := newScratchIndex(ctx, expectedMediaIndexDDL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +59,7 @@ func TestInventoryReportHashesExpectedFilesOnly(t *testing.T) {
 func TestInventoryReportSeparatesMissingMismatchUnsafeAndUnmatched(t *testing.T) {
 	ctx := t.Context()
 	rootPath := t.TempDir()
+	catMust(t, os.Chmod(rootPath, privateDirMode))
 	root, err := openAbsoluteDir(rootPath)
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +80,7 @@ func TestInventoryReportSeparatesMissingMismatchUnsafeAndUnmatched(t *testing.T)
 		t.Fatal(err)
 	}
 	write("foreign.bin", []byte("do not hash"))
-	expected, err := newScratchIndex(ctx, `CREATE TABLE expected(path TEXT PRIMARY KEY,kind TEXT NOT NULL,class TEXT NOT NULL,object_id TEXT NOT NULL,mode INTEGER NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE expected_directory(path TEXT PRIMARY KEY) WITHOUT ROWID`)
+	expected, err := newScratchIndex(ctx, expectedMediaIndexDDL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +200,7 @@ func TestInventoryReportRemovesIncompletePartialOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	expected, err := newScratchIndex(t.Context(), `CREATE TABLE expected(path TEXT PRIMARY KEY,kind TEXT NOT NULL,class TEXT NOT NULL,object_id TEXT NOT NULL,mode INTEGER NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE expected_directory(path TEXT PRIMARY KEY) WITHOUT ROWID`)
+	expected, err := newScratchIndex(t.Context(), expectedMediaIndexDDL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,5 +217,68 @@ func TestInventoryReportRemovesIncompletePartialOutput(t *testing.T) {
 		if pathExistsAt(root, name) {
 			t.Fatalf("incomplete report artifact was left behind: %s", name)
 		}
+	}
+}
+
+func TestInventoryReportDirectoryCustodyAndUnreadableFile(t *testing.T) {
+	ctx := t.Context()
+	p := currentArchivePermissions("private")
+	rootPath := t.TempDir()
+	catMust(t, os.Chmod(rootPath, privateDirMode))
+	root, err := openAbsoluteDir(rootPath)
+	catMust(t, err)
+	defer root.Close()
+	catMust(t, os.Mkdir(filepath.Join(rootPath, "wrong"), 0750))
+	catMust(t, os.Chmod(filepath.Join(rootPath, "wrong"), 0750))
+	body := []byte("synthetic retained bytes")
+	for _, path := range []string{"wrong/exact.bin", "readable.bin", "unreadable.bin"} {
+		catMust(t, os.WriteFile(filepath.Join(rootPath, path), body, 0600))
+	}
+	catMust(t, os.Chmod(filepath.Join(rootPath, "unreadable.bin"), 0))
+	expected, err := newScratchIndex(ctx, expectedMediaIndexDDL)
+	catMust(t, err)
+	defer expected.Close()
+	_, err = expected.ExecContext(ctx, `INSERT INTO expected_directory VALUES('wrong',448,1),('missing',448,1),('lazy',448,0)`)
+	catMust(t, err)
+	for _, path := range []string{"wrong/exact.bin", "readable.bin", "unreadable.bin", "missing/absent.bin"} {
+		_, err = expected.ExecContext(ctx, `INSERT INTO expected VALUES(?,'file','audio',?,384,?,?)`, path, testEpisodeID, len(body), catalogueDigest(body))
+		catMust(t, err)
+	}
+	observed, err := inventoryTreeWithExpected(ctx, root, expected)
+	catMust(t, err)
+	defer observed.close()
+	got := map[string]inventoryReportRow{}
+	counts, err := compareSnapshotInventory(ctx, expected, observed, p, func(row inventoryReportRow) error {
+		got[row.Path] = row
+		return nil
+	})
+	catMust(t, err)
+	if counts.MissingDirectories != 1 || counts.UnqualifiedDirectories != 1 || counts.Matched != 1 || counts.Missing != 1 || counts.Unknown != 2 || counts.Unmatched != 0 {
+		t.Fatal(counts, got)
+	}
+	if v := got["wrong/exact.bin"]; v.Status != "unknown" || v.ByteStatus != "matched" || v.Ownership != "uncertain" || v.ObservedSHA != catalogueDigest(body) {
+		t.Fatal("byte evidence was conflated with directory custody", v)
+	}
+	if v := got["missing/absent.bin"]; v.Status != "missing" || v.Ownership != "uncertain" {
+		t.Fatal(v)
+	}
+	if _, present := got["lazy"]; present {
+		t.Fatal("missing lazy directory treated as required")
+	}
+	if os.Geteuid() != 0 {
+		if v := got["unreadable.bin"]; v.Status != "unknown" || v.Reason != "expected-file-unreadable" || v.ObservedSHA != "" || v.ByteStatus != "unknown" {
+			t.Fatal("unreadable evidence invented or lost", v)
+		}
+		if strict, e := inventoryTree(ctx, root); e == nil {
+			strict.close()
+			t.Fatal("strict inventory accepted unreadable file")
+		}
+	}
+	// Out-of-tree hardlinks remain global uncertainty even for an unreadable
+	// file; the report must not turn them into a local observation failure.
+	catMust(t, os.Link(filepath.Join(rootPath, "unreadable.bin"), filepath.Join(t.TempDir(), "outside")))
+	if inv, e := inventoryTreeWithExpected(ctx, root, expected); e == nil {
+		inv.close()
+		t.Fatal("unresolved alias custody admitted")
 	}
 }
