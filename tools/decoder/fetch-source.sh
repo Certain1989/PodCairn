@@ -18,7 +18,9 @@ if [ -n "${PODCAIRN_BUILD_INPUTS:-}" ]; then
     mkdir native-notices
     while read -r hash origin name commit; do
         test -f "$input/native-notices/$origin-$name" && test ! -L "$input/native-notices/$origin-$name"
-        cp "$input/native-notices/$origin-$name" "native-notices/$origin-$name"
+        # Bundle members are intentionally private 0600 files. Normalize the
+        # checked notice copy for the public image's expected 0644 metadata.
+        install -m 0644 "$input/native-notices/$origin-$name" "native-notices/$origin-$name"
         printf '%s  %s\n' "$hash" "native-notices/$origin-$name" | sha256sum -c -
     done < "$script/native-notices.lock"
     expected=$(awk '{print $2 "-" $3}' "$script/native-notices.lock" | sort)
