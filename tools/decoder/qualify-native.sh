@@ -40,7 +40,9 @@ if [[ -n "${PODCAIRN_BUILD_INPUT_BUNDLE:-}" ]]; then
     verified_inputs="$work/verified-inputs"
     python3 -B tools/build-input-bundle.py verify "$PODCAIRN_BUILD_INPUT_BUNDLE" \
         --revision "$revision" --extract "$verified_inputs"
-    dockerfile="$work/Dockerfile.offline"
+    # Keep BuildKit's recorded recipe path identical to the canonical online
+    # Dockerfile so the existing provenance inspector remains authoritative.
+    dockerfile="$work/Dockerfile"
     python3 -B tools/build-input-bundle.py offline-dockerfile "$dockerfile"
     offline_args+=(--file "$dockerfile" --build-context "podcairn-inputs=$verified_inputs")
 fi
