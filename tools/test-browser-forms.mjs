@@ -361,6 +361,9 @@ try {
       for (const width of [1440,375]) { await viewport(width); await typography(`restore review ${scheme} ${width}`); }
     }
     await page('Emulation.setScriptExecutionDisabled',{value:false});
+    // Re-load after the no-script render checks so the client-side form handlers
+    // are active for the final scoped verification interaction.
+    await navigate(problems,'Current problems');
     await viewport(1440);
     assert(await evaluate(`!!${action('/verify')}`),'missing-audio problem not listed');
     await settle();
