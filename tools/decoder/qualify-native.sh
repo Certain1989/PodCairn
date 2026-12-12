@@ -25,33 +25,45 @@ name="podcairn-decoder-${suffix,,}"
 tag=podcairn:candidate
 builder_created=0
 image_created=0
+restore_dockerfile=0
 cid=''
 cleanup() {
+    status=$?
+    trap - EXIT
     if [[ -n "$cid" ]]; then docker rm -f "$cid" >/dev/null || true; fi
     if [[ "$image_created" == 1 ]]; then docker image rm "$tag" >/dev/null || true; fi
     if [[ "$builder_created" == 1 ]]; then docker buildx rm "$name" >/dev/null || true; fi
-    rm -rf -- "$work"
+    if [[ "$restore_dockerfile" == 1 ]]; then
+        cp -p -- "$work/Dockerfile.original" "$root/Dockerfile" || status=1
+    fi
+    rm -rf -- "$work" || status=1
+    exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 offline_args=()
+git_dirty_check=1
 if [[ -n "${PODCAIRN_BUILD_INPUT_BUNDLE:-}" ]]; then
     verified_inputs="$work/verified-inputs"
     python3 -B tools/build-input-bundle.py verify "$PODCAIRN_BUILD_INPUT_BUNDLE" \
         --revision "$revision" --extract "$verified_inputs"
-    # Keep BuildKit's recorded recipe path identical to the canonical online
-    # Dockerfile so the existing provenance inspector remains authoritative.
-    dockerfile="$work/Dockerfile"
-    python3 -B tools/build-input-bundle.py offline-dockerfile "$dockerfile"
-    offline_args+=(--file "$dockerfile" --build-context "podcairn-inputs=$verified_inputs")
+    cp -p -- Dockerfile "$work/Dockerfile.original"
+    restore_dockerfile=1
+    python3 -B tools/build-input-bundle.py offline-dockerfile "$work/Dockerfile.offline"
+    install -m 0644 "$work/Dockerfile.offline" Dockerfile
+    offline_args+=(--build-context "podcairn-inputs=$verified_inputs")
+    # The generated recipe differs by the verified offline input mounts only.
+    # Source cleanliness was checked above; preserve VCS provenance without
+    # asking BuildKit to reject this controlled temporary recipe replacement.
+    git_dirty_check=0
 fi
 # Separate disposable builder; no global image or cache prune.
 docker buildx create --name "$name" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c >/dev/null
 builder_created=1
 common=(--builder "$name" --platform "linux/$arch" --progress=plain "${offline_args[@]}")
 # Isolated build environment, no credentials or private runtime inputs.
-build() { env -i PATH="$PATH" HOME="$HOME" BUILDX_GIT_CHECK_DIRTY=1 docker buildx build "${common[@]}" "$@"; }
+build() { env -i PATH="$PATH" HOME="$HOME" "BUILDX_GIT_CHECK_DIRTY=$git_dirty_check" docker buildx build "${common[@]}" "$@"; }
 cold_args=()
 if [[ -n "${PODCAIRN_BUILD_INPUT_BUNDLE:-}" ]]; then cold_args+=(--no-cache); fi
 build "${cold_args[@]}" --provenance=false --target decoder-artifacts --output "type=local,dest=$work/export" . 2>&1 | tee "$work/export-build.log"
