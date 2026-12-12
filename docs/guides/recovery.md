@@ -13,12 +13,18 @@
 A restored catalogue is deliberately sealed for review. Before enabling
 distribution, notifications, trusted-network rules or scheduled work, inspect
 the archive through the supported management pages and the offline `list`,
-`show` and `status` commands. Confirm the archive binding, root ownership and
+`show` and `restore-review` management actions. Confirm the archive binding, root ownership and
 mounts on the host independently; catalogue identity does not prove that the
 intended volumes are mounted.
 
 After a successful restore and normal reopen, **Problems** derives its review
 checklist from the restored catalogue's canonical review flags and held state.
+The authenticated `/status.json` and stopped read-only management action
+`{"action":"restore-review"}` expose the same task projection. Counts are exact
+through 1000; 1001 means more than 1000. Ordinary paused subscriptions and a
+configured but disabled backup schedule are operator choices, not evidence
+of unresolved restore review. External credentials and host mounts are not
+observable from catalogue state.
 Rendering the checklist does not clear those flags or authorize an action. A
 pending or invalid restore transaction marker still blocks normal startup and
 must be resolved through the supported recovery path; it is not a substitute

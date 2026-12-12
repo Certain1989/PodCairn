@@ -121,7 +121,7 @@ func TestCatalogueSnapshotOfflineRecovery(t *testing.T) {
 			app := &App{Roots: dst, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 			overview, e := readProblemOverview(ctx, app, "", "")
 			catMust(t, e)
-			if !overview.RestoreReview || overview.RestoreReviewUncertain {
+			if !overview.RestoreReview.Pending || overview.RestoreReview.Uncertain || !hasReviewTask(overview.RestoreReview, "grants", "pending", 1) || !hasReviewTask(overview.RestoreReview, "schedule", "operator-choice", 1) || !hasReviewTask(overview.RestoreReview, "subscriptions", "operator-choice", -1) {
 				t.Fatal("snapshot restored review projection not visible")
 			}
 			v, e := loadSnapshotSchedule(ctx, dst.catalogue)

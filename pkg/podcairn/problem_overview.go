@@ -61,8 +61,7 @@ type problemOverview struct {
 	Rows                                      []problemArchive
 	NotificationIncidents                     []notificationIncidentView
 	NotificationUnavailable                   bool
-	RestoreReview                             bool
-	RestoreReviewUncertain                    bool
+	RestoreReview                             restoreReviewProjection
 }
 
 func (p problemArchive) count(key string) int {
@@ -152,7 +151,7 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 	}
 	c := app.Roots.catalogue
 	var reviewErr error
-	v.RestoreReview, v.RestoreReviewUncertain, reviewErr = restoredReviewState(ctx, app.Roots)
+	v.RestoreReview, reviewErr = readRestoreReview(ctx, app.Roots)
 	if reviewErr != nil {
 		return v, reviewErr
 	}
@@ -227,45 +226,6 @@ func readProblemOverview(ctx context.Context, app *App, issue, after string, lab
 		return problemOverview{}, e
 	}
 	return v, nil
-}
-
-// restoredReviewState exposes the durable restore seal as a review reminder.
-// A malformed or mismatched marker remains visible and is never cleared here.
-func restoredReviewState(ctx context.Context, r *archiveRoots) (pending, uncertain bool, result error) {
-	if r == nil || r.config == nil {
-		return false, true, nil
-	}
-	if pathExistsAt(r.config, ".restore-pending") {
-		return true, true, nil
-	}
-	if pathExistsAt(r.config, restoreMarker) {
-		b, err := privateInput(r.config, restoreMarker, 32)
-		if err != nil || string(b) != r.id {
-			return true, true, nil
-		}
-		return true, false, nil
-	}
-	if r.catalogue == nil {
-		return false, true, nil
-	}
-	err := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		var trustReview, pendingGrants, restoredHolds, pausedPolicies, notificationReview, backupScheduleReview int
-		if e := q.QueryRowContext(ctx, `SELECT network_review_required,
-EXISTS(SELECT 1 FROM rss_grants WHERE restore_pending=1),
-(EXISTS(SELECT 1 FROM intents WHERE held_reason='restored-identity-unverified') OR EXISTS(SELECT 1 FROM deletion_intents WHERE held_reason='restored-identity-unverified') OR EXISTS(SELECT 1 FROM artwork_intents WHERE restored=1) OR EXISTS(SELECT 1 FROM protected_promotions WHERE restored=1) OR EXISTS(SELECT 1 FROM companion_file_intents WHERE restored=1) OR EXISTS(SELECT 1 FROM companion_file_repairs WHERE restored=1)),
-EXISTS(SELECT 1 FROM podcasts WHERE paused=1),
-EXISTS(SELECT 1 FROM notification_settings WHERE review_required=1),
-EXISTS(SELECT 1 FROM catalogue_backup_policy WHERE retain_count>0 AND enabled=0)
-FROM archive WHERE singleton=1`).Scan(&trustReview, &pendingGrants, &restoredHolds, &pausedPolicies, &notificationReview, &backupScheduleReview); e != nil {
-			return e
-		}
-		pending = trustReview != 0 || pendingGrants != 0 || restoredHolds != 0 || pausedPolicies != 0 || notificationReview != 0 || backupScheduleReview != 0
-		return nil
-	})
-	if err != nil {
-		return false, true, err
-	}
-	return pending, false, nil
 }
 
 func readProblemArchive(ctx context.Context, app *App, s *managementCapture, id string, now time.Time) (problemArchive, error) {

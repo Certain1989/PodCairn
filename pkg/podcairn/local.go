@@ -3,6 +3,7 @@ package podcairn
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -92,8 +93,8 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 	defer stop()
 	// Offline writer-exclusive work can traverse the complete archive.
 	// The signal context controls cancellation; network/object budgets remain.
-	readOnly := req.Action == "reconcile-preview" || req.Action == "repair-plan" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" || req.Action == "network-list"
-	refuseJournal := req.Action == "verify" || strings.HasPrefix(req.Action, "network-")
+	readOnly := req.Action == "restore-review" || req.Action == "reconcile-preview" || req.Action == "repair-plan" || req.Action == "requalify-plan" || req.Action == "companion-repair-plan" || req.Action == "companion-clone-plan" || req.Action == "companion-list" || req.Action == "network-list"
+	refuseJournal := req.Action == "restore-review" || req.Action == "verify" || strings.HasPrefix(req.Action, "network-")
 	// Use the checked settings preview for caller-specific admission. A
 	// refused local command must not consume the original settings journal.
 	root, err := acquireAdmittedRoots(ctx, cfg, requireMount, readOnly, refuseJournal, func(r *archiveRoots, resolved Config, _ settingsRecord) error {
@@ -125,6 +126,13 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 		return err
 	}
 	defer root.Close()
+	if req.Action == "restore-review" {
+		review, err := readRestoreReview(ctx, root)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(review)
+	}
 	budgets := root.configuration.budgets
 	// Network settings do not acquire, inventory or reconcile media. The
 	// same exclusive archive binding and saved headless policy still apply.
@@ -151,6 +159,10 @@ func runLocalWithMount(cfg Config, importOPML bool, in io.Reader, out io.Writer,
 // to the actual operation.
 func validateLocalCatalogueRequest(req localRequest) error {
 	switch req.Action {
+	case "restore-review":
+		if req != (localRequest{Action: "restore-review"}) {
+			return errSettings
+		}
 	case "list", "refresh", "pause", "resume", "unsubscribe", "resubscribe":
 	case "export", "reconcile-companions":
 		if !req.Confirm {
@@ -279,7 +291,7 @@ func validateLocalCatalogueRequest(req localRequest) error {
 // still recheck current eligibility, identity and confirmation when executed.
 func admitLocalCatalogueCommand(ctx context.Context, c *catalogue, req localRequest) error {
 	switch req.Action {
-	case "list", "export", "add":
+	case "restore-review", "list", "export", "add":
 		return nil
 	}
 	id, err := resolveCatalogue(ctx, c, req.Archive)

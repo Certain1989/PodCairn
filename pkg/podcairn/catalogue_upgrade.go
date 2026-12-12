@@ -166,6 +166,13 @@ func upgradeLockedCatalogue(ctx context.Context, r *archiveRoots) error {
 			`CREATE INDEX episode_observation_age ON episodes(checked_at) WHERE phase='archived' AND checked_at IS NOT NULL`,
 			`CREATE INDEX artwork_observation_age ON artwork_evidence(checked_at) WHERE checked_at IS NOT NULL`,
 			`CREATE INDEX companion_file_observation_age ON companion_file_observations(checked_at)`,
+			`CREATE INDEX rss_grants_restore_review ON rss_grants(grant_id) WHERE restore_pending=1`,
+			`CREATE INDEX intents_restore_review ON intents(txn_id) WHERE held_reason='restored-identity-unverified'`,
+			`CREATE INDEX deletion_intents_restore_review ON deletion_intents(podcast_id) WHERE held_reason='restored-identity-unverified'`,
+			`CREATE INDEX artwork_intents_restore_review ON artwork_intents(podcast_id) WHERE restored=1`,
+			`CREATE INDEX protected_promotions_restore_review ON protected_promotions(episode_id) WHERE restored=1`,
+			`CREATE INDEX companion_file_intents_restore_review ON companion_file_intents(podcast_id) WHERE restored=1`,
+			`CREATE INDEX companion_file_repairs_restore_review ON companion_file_repairs(txn_id) WHERE restored=1`,
 			`PRAGMA user_version=30`,
 		} {
 			if _, e := tx.ExecContext(ctx, statement); e != nil {

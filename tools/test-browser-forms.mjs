@@ -354,8 +354,13 @@ try {
     const problems='/problems?issue=missing&label='+provider;
     await navigate(problems,'Current problems');
     assert(await evaluate(`document.querySelector('#restore-review-heading')?.textContent==='Review archive state before resuming' && document.body.innerText.includes('does not certify external mounts') && !!document.querySelector('a[href="/settings/network"]')`),'restored archive review checklist or safe links missing');
-    await viewport(375);
-    assert(await evaluate(`document.documentElement.scrollWidth<=innerWidth+1 && document.querySelector('#restore-review-heading')?.getBoundingClientRect().width>0`),'restored archive checklist overflows narrow viewport');
+    await page('Emulation.setScriptExecutionDisabled',{value:true});
+    for (const scheme of ['light','dark']) {
+      await choose(scheme,problems);
+      assert(await evaluate(`document.querySelector('#restore-review-heading')?.textContent==='Review archive state before resuming' && document.querySelector('section[aria-labelledby=restore-review-heading] a[href="/settings/network"]')?.innerText.includes('Review restored trusted network rules') && !document.querySelector('section[aria-labelledby=restore-review-heading] a[href="/settings/notifications"]')`),'restore tasks are not scoped to applicable flags');
+      for (const width of [1440,375]) { await viewport(width); await typography(`restore review ${scheme} ${width}`); }
+    }
+    await page('Emulation.setScriptExecutionDisabled',{value:false});
     await viewport(1440);
     assert(await evaluate(`!!${action('/verify')}`),'missing-audio problem not listed');
     await settle();

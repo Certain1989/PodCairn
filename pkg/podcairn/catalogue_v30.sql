@@ -1038,6 +1038,13 @@ CREATE INDEX companion_operational_unretained ON companion_assets(asset_id) WHER
 CREATE INDEX companion_operational_fault ON companion_verifications(asset_id) WHERE status!='verified';
 CREATE INDEX companion_file_operational_fault ON companion_file_observations(asset_id) WHERE status!='verified';
 CREATE INDEX episode_operational_unchecked ON episodes(episode_id) WHERE phase='archived' AND (verification_status!='verified' OR checked_at IS NULL);
+CREATE INDEX rss_grants_restore_review ON rss_grants(grant_id) WHERE restore_pending=1;
+CREATE INDEX intents_restore_review ON intents(txn_id) WHERE held_reason='restored-identity-unverified';
+CREATE INDEX deletion_intents_restore_review ON deletion_intents(podcast_id) WHERE held_reason='restored-identity-unverified';
+CREATE INDEX artwork_intents_restore_review ON artwork_intents(podcast_id) WHERE restored=1;
+CREATE INDEX protected_promotions_restore_review ON protected_promotions(episode_id) WHERE restored=1;
+CREATE INDEX companion_file_intents_restore_review ON companion_file_intents(podcast_id) WHERE restored=1;
+CREATE INDEX companion_file_repairs_restore_review ON companion_file_repairs(txn_id) WHERE restored=1;
 CREATE INDEX episode_observation_age ON episodes(checked_at) WHERE phase='archived' AND checked_at IS NOT NULL;
 CREATE INDEX artwork_observation_age ON artwork_evidence(checked_at) WHERE checked_at IS NOT NULL;
 CREATE INDEX companion_file_observation_age ON companion_file_observations(checked_at);

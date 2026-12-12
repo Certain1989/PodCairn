@@ -234,7 +234,7 @@ func TestTrustedNetworkRestoreReview(t *testing.T) {
 		app := &App{Roots: rr, Tmpl: loadTemplates(), Heartbeat: NewPollHeartbeat()}
 		view, e := readProblemOverview(ctx, app, "", "")
 		catMust(t, e)
-		if !view.RestoreReview || view.RestoreReviewUncertain {
+		if !view.RestoreReview.Pending || view.RestoreReview.Uncertain {
 			t.Fatalf("canonical restored review missing from Problems: %+v", view)
 		}
 		response := httptest.NewRecorder()

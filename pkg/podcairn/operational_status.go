@@ -272,12 +272,13 @@ func operationalStorage(r *archiveRoots) []operationalDevice {
 }
 
 type operationalStatus struct {
-	ObservedAt time.Time            `json:"observed_at"`
-	Readiness  string               `json:"readiness"`
-	Scheduler  operationalScheduler `json:"scheduler"`
-	Recorded   *operationalRecorded `json:"recorded"`
-	Storage    []operationalDevice  `json:"storage"`
-	Backup     string               `json:"catalogue_backup"`
+	ObservedAt    time.Time                `json:"observed_at"`
+	Readiness     string                   `json:"readiness"`
+	Scheduler     operationalScheduler     `json:"scheduler"`
+	Recorded      *operationalRecorded     `json:"recorded"`
+	Storage       []operationalDevice      `json:"storage"`
+	Backup        string                   `json:"catalogue_backup"`
+	RestoreReview *restoreReviewProjection `json:"restore_review"`
 }
 
 type verificationProgress struct {
@@ -313,6 +314,9 @@ func (app *App) operationalStatus(ctx context.Context, now time.Time) operationa
 	v := operationalStatus{ObservedAt: now.UTC(), Readiness: "unavailable", Backup: "unknown"}
 	if archiveReady(ctx, app.Roots) {
 		v.Recorded = readOperationalRecorded(ctx, app.Roots, now)
+		if review, e := readRestoreReview(ctx, app.Roots); e == nil {
+			v.RestoreReview = &review
+		}
 		v.Scheduler = app.activity.schedulerStatus(now, v.Recorded)
 		if v.Scheduler.Verification == "configured" {
 			progress, err := readVerificationProgress(ctx, app.Roots.catalogue)
