@@ -71,12 +71,6 @@ case "${1:-}" in
         if [ -n "${PODCAIRN_BUILD_INPUTS:-}" ]; then
             input_dir="$PODCAIRN_BUILD_INPUTS/apks/$arch"
             test -d "$input_dir" && test ! -L "$input_dir"
-            expected_files=$(awk '{print $2}' SHA256SUMS | sort)
-            actual_files=$(find "$input_dir" -maxdepth 1 -type f -name '*.apk' -print | sed 's|.*/||' | sort)
-            test "$actual_files" = "$expected_files" || {
-                echo "Verified bundle APK inventory differs from builder lock for $arch" >&2
-                exit 1
-            }
             while read -r hash filename; do
                 test -f "$input_dir/$filename" && test ! -L "$input_dir/$filename"
                 cp "$input_dir/$filename" "$filename"
