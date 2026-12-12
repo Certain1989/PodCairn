@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,13 +21,14 @@ import (
 )
 
 const (
-	settingsName              = "settings.sqlite"
-	settingsVersion           = 1
-	settingsApplicationID     = 0x50435331 // PCS1
-	settingsMaxBytes          = 1 << 20
-	settingsJournalMaxBytes   = 2 << 20
-	settingsWriteHeadroom     = 4 << 20
-	settingsSchemaFingerprint = "85bedfb3ea6698cfd86214b2d7c7369ec56e2f3cfbf01a552d83a7e9002bc04b"
+	settingsName                = "settings.sqlite"
+	settingsVersion             = 2
+	settingsApplicationID       = 0x50435331 // PCS1
+	settingsMaxBytes            = 1 << 20
+	settingsJournalMaxBytes     = 2 << 20
+	settingsWriteHeadroom       = 4 << 20
+	settingsSchemaFingerprint   = "0ec191287aa4353d26bdac0a9286e95d318cc690ee815a74111505a3af1a0e0a"
+	settingsV1SchemaFingerprint = "85bedfb3ea6698cfd86214b2d7c7369ec56e2f3cfbf01a552d83a7e9002bc04b"
 )
 
 var (
@@ -58,12 +60,40 @@ func (f preferenceField) columnDDL() string {
 
 func settingsSchema() string {
 	p := defaultLocalPreferences()
+	return settingsSchemaForFields(p.fields())
+}
+
+func settingsSchemaV1() string {
+	p := defaultLocalPreferences()
+	fields := p.fields()
+	old := fields[:0]
+	for _, f := range fields {
+		if !introducedInPreferencesV2(f.name) {
+			if f.name == "VERIFY_INTERVAL" {
+				f.minimum, f.maximum = int64(24*time.Hour), math.MaxInt64
+			}
+			old = append(old, f)
+		}
+	}
+	return settingsSchemaForFields(old)
+}
+
+func introducedInPreferencesV2(name string) bool {
+	switch name {
+	case "VERIFY_RSS_HINTS", "VERIFY_BYTES", "VERIFY_OBJECTS", "VERIFY_DURATION":
+		return true
+	default:
+		return false
+	}
+}
+
+func settingsSchemaForFields(fields []preferenceField) string {
 	columns := []string{
 		"singleton INTEGER PRIMARY KEY CHECK(singleton=1)",
 		"archive_id TEXT NOT NULL CHECK(length(archive_id)=32 AND archive_id NOT GLOB '*[^0-9a-f]*')",
 		"revision TEXT NOT NULL CHECK(length(revision)=32 AND revision NOT GLOB '*[^0-9a-f]*')",
 	}
-	for _, f := range p.fields() {
+	for _, f := range fields {
 		columns = append(columns, f.columnDDL())
 	}
 	return "CREATE TABLE preferences(" + strings.Join(columns, ",") + ") STRICT"
@@ -227,6 +257,21 @@ func openAdmittedSettingsStore(ctx context.Context, dir *os.File, id string, rea
 	}
 	if pathExistsAt(dir, settingsName+"-journal") {
 		return recoverSettingsStore(ctx, dir, id, overrides, admit)
+	}
+	if !readOnly {
+		f, e := openRegularAt(dir, settingsName, unix.O_RDONLY, 0)
+		if e == nil {
+			version, known := settingsFileVersion(f)
+			closeErr := f.Close()
+			if closeErr != nil {
+				return nil, errLocalSettings
+			}
+			if known && version == 1 {
+				if e = migrateSettingsV1ToV2(ctx, dir, id); e != nil {
+					return nil, e
+				}
+			}
+		}
 	}
 	s, err := openSettingsStoreFile(ctx, dir, id, readOnly, false)
 	if err != nil || admit == nil {

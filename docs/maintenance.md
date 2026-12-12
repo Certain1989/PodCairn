@@ -3,7 +3,7 @@
 The development source version and catalogue schema are independent of
 publication. Consult the [release index](releases/README.md) and actual
 GitHub Releases records; a prepared notes file is not a release. The current
-schema-29 baseline deliberately refuses older provisional formats. Future
+schema-30 baseline accepts the checked v29 transition and deliberately refuses older provisional formats. Settings v1 upgrades through its exact private predecessor backup. Future
 supported upgrades and restore transitions must be qualified before distribution.
 
 ## Routine maintenance

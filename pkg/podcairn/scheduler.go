@@ -64,6 +64,15 @@ type archiveScheduler struct {
 	active                                  map[string]context.CancelFunc
 	wake                                    chan struct{}
 	verifyInterval, pollInterval            time.Duration
+	verifyPassBudget                        verificationPassBudget
+	verificationRetryAfter                  time.Time
+	verificationInitialized                 bool
+	rssHints                                verificationHintQueue
+	rssHintsEnabled                         bool
+	hintOpportunities, hintQuantumCount     int
+	hintBytesQuantum                        int64
+	hintDurationQuantum                     time.Duration
+	hintWindow                              verificationHintWindow
 	runningVerifyID, runningVerifyPodcastID string
 	runningVerifyCancel                     context.CancelFunc
 	retryMu                                 sync.Mutex // protects retry fallback across coordinator and acquisition worker
@@ -111,6 +120,19 @@ func (s *archiveScheduler) turnContext() context.Context {
 		return context.WithValue(s.ctx, catalogueQueuedContext{}, true)
 	}
 	return s.ctx
+}
+
+func (s *archiveScheduler) effectiveVerificationBudget() verificationPassBudget {
+	if s.verifyPassBudget.bytes <= 0 {
+		return defaultVerificationPassBudget()
+	}
+	return s.verifyPassBudget
+}
+
+func verificationHintQuantumLimits(budget verificationPassBudget) (int, int64, time.Duration) {
+	// Round down: a minimum-sized ordinary budget must never be replaced by
+	// a hint. The ordinary pass can use any capacity not consumed by hints.
+	return min(8, budget.objects/4), min(verificationHintByteCap, budget.bytes/4), budget.duration / 4
 }
 
 // Admit an entire bounded batch or none. Coalesce matching queued/active
@@ -424,7 +446,7 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 	// A completed poll offers its remaining budget to acquisition. Coalesce
 	// with a pending continuation; never reset an in-progress media budget.
 	var pendingBudget *passBudget
-	var pendingVerification, mediaVerification time.Time
+	var verificationPrefer bool
 	invalidateMedia := func(id string) {
 		if media != nil && id != "" {
 			delete(media.inventoried, id)
@@ -480,6 +502,9 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 		select {
 		case <-continuationTicker.C:
 			continuationDue = true
+			if s.rssHintsEnabled && s.rssHints.len() != 0 {
+				s.hintOpportunities = max(s.hintOpportunities, 4)
+			}
 		default:
 		}
 		// Service one management job before advancing the bounded poll cursor.
@@ -522,7 +547,6 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			if done {
 				s.app.activity.pass(false)
 				pendingBudget = poll.budget
-				pendingVerification = poll.started
 				s.mediaDue = true
 				poll = nil
 			}
@@ -579,20 +603,36 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			}
 			media = s.startMedia(pendingBudget)
 			pendingBudget = nil
-			mediaVerification, pendingVerification = pendingVerification, time.Time{}
-			if media == nil && !mediaVerification.IsZero() {
-				s.nativeScheduledVerification(mediaVerification)
-				mediaVerification = time.Time{}
-			}
 			worked = true
 		}
-		if media != nil && s.mediaActive == "" {
+		if s.mediaActive == "" && s.tryDispatchRSSHint(media, time.Now()) {
+			worked = true
+		}
+		// Arbitrate every available media-lane boundary, including cycles
+		// that also serviced poll or management work. Those cycles must not
+		// indefinitely postpone a due scheduled verification turn.
+		if s.mediaActive == "" && s.verifyInterval != 0 && !s.app.Roots.catalogue.recoveryRequired() {
+			due, dueErr := scheduledVerificationDue(s.turnContext(), s.app.Roots.catalogue, s.verifyInterval, time.Now())
+			if dueErr != nil {
+				slog.Warn("scheduled verification status unavailable", "reason", failureReason(dueErr))
+			}
+			if time.Now().Before(s.verificationRetryAfter) {
+				due = false
+			}
+			if due && (media == nil || verificationPrefer) {
+				s.dispatchMedia(media, mediaWork{verification: true})
+				verificationPrefer = false
+				worked = true
+			} else if media != nil {
+				if s.stepMedia(media) {
+					media = nil
+				}
+				verificationPrefer = due
+				worked = true
+			}
+		} else if media != nil && s.mediaActive == "" {
 			if s.stepMedia(media) {
 				media = nil
-				if !mediaVerification.IsZero() {
-					s.nativeScheduledVerification(mediaVerification)
-					mediaVerification = time.Time{}
-				}
 			}
 			worked = true
 		}
@@ -612,22 +652,11 @@ func (s *archiveScheduler) runNative(interval, continuationInterval time.Duratio
 			pollDue = true
 		case <-continuationTicker.C:
 			continuationDue = true
+			if s.rssHintsEnabled && s.rssHints.len() != 0 {
+				s.hintOpportunities = max(s.hintOpportunities, 4)
+			}
 		case <-s.wake:
 		}
-	}
-}
-
-// Scheduled verification remains an idle, interval- and byte-bounded pass.
-// Explicit queued verification is serviced regardless of poll overrun.
-func (s *archiveScheduler) nativeScheduledVerification(started time.Time) {
-	remaining := s.pollInterval - time.Since(started)
-	if s.ctx.Err() != nil || s.app.Roots.catalogue.recoveryRequired() || s.verifyInterval == 0 || remaining <= 0 || s.hasQueued() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(s.turnContext(), min(remaining, verificationTimeout))
-	defer cancel()
-	if e := scheduledVerification(ctx, s.app.Roots, s.verifyInterval, time.Now(), verificationPassBytes, s.hasQueued); e != nil {
-		slog.Warn("scheduled verification incomplete")
 	}
 }
 

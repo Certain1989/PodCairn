@@ -171,12 +171,17 @@ func run(cfg Config, initIfEmpty bool) error {
 	app.scheduler = newScheduler(ctx, app)
 	app.backup = newSnapshotScheduler(ctx, root, catalogueSnapshotRoot, true)
 	app.scheduler.verifyInterval = cfg.VerifyInterval
+	app.scheduler.verifyPassBudget = verificationPassBudget{bytes: cfg.activePreferences.verifyBytes, objects: cfg.activePreferences.verifyObjects, duration: cfg.activePreferences.verifyDuration}
 	app.notifications = newNotificationWorker(ctx, app)
+	// The local opt-in is restart-applied; receiver eligibility is checked
+	// against the current catalogue revision when admitting and dispatching.
+	app.scheduler.rssHintsEnabled = cfg.activePreferences.verifyRSSHints && cfg.VerifyInterval > 0
 	var srv *http.Server
 	var listener net.Listener
 	if gate != nil {
 		app.directory = newDirectoryLookup(cfg)
 		app.rss = newRSSDeliveryWithBudgets(ctx, root, cfg.PublicOrigin, budgets)
+		app.rss.hint = app.scheduler.enqueueRSSHint
 		defer app.rss.stopAndWait()
 		gate.rss = app.rss
 		listener, err = net.Listen("tcp", cfg.ListenAddr)

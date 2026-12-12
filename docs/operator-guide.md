@@ -3,7 +3,7 @@
 [Quick start](../README.md#quick-start) · [Screenshots](guides/screenshots.md) · [Release notes](releases/README.md)
 
 **Development documentation.** This guide describes the unreleased canonical
-schema-29 baseline, not the published v1.0.0 release. For v1.0.0 use the
+schema-30 baseline, not the published v1.0.0 release. For v1.0.0 use the
 [guide at its release tag](https://github.com/Certain1989/PodCairn/blob/v1.0.0/docs/operator-guide.md).
 The current development version is experimental; earlier archive formats are
 not admitted. Do not initialize over existing data or attempt an implicit
@@ -131,11 +131,19 @@ catalogue access, not all media bytes. Temporary catalogue contention can
 make readiness unavailable. Do not use readiness as a restart trigger.
 
 Authenticated GET `/status.json` supplies a bounded operational observation:
-coordinator state and last progress, scheduled verification configuration,
-per-device capacity and reservation observations, recorded incomplete work
+coordinator state and last progress, scheduled verification configuration and
+current pass cursor/budget progress, per-device capacity and reservation observations, recorded incomplete work
 and faults, and catalogue backup configuration. `recorded: null` means the
 catalogue evidence could not be read, not an empty or healthy archive. The
-recorded flags are indexed existence observations; they do not prove absence
+recorded flags are indexed existence observations. `oldest_known_observation`
+is the oldest nonfuture recorded audio, cover, inline or file companion
+observation, including unsuccessful checks; null means none is known. It does
+not imply that every object has been checked or that the observation succeeded.
+Pass bytes and objects are charged budget (including outstanding reservations),
+not a count of successful checks. The wrapped-class bitmask uses audio=1,
+cover=2 and companion=4; 7 means the current sweep has traversed all classes.
+Budget completion can occur without sweep completion, and neither proves health.
+These observations do not prove absence
 of unobserved damage. Verification freshness uses the existing seven-day
 window. Missing measurements are unknown, not zero. Root roles sharing one
 underlying device are reported together. The last denied reservation, when
@@ -168,6 +176,15 @@ refusal. For example, with the appropriate roots and service identity:
 ```bash
 printf '%s\n' '{"action":"list"}' | MANAGEMENT_MODE=headless podcairn manage
 ```
+
+`list` and `show` include a conservative `next_action_kind` and human-readable
+`next_action` projection from the same checked integrity, retry and deletion
+state shown on **Problems**. These fields are review guidance only; they grant
+no operation and do not bypass the command's current eligibility checks.
+After restore, use the canonical review checklist on **Problems** before
+resuming policies; a projected next action never clears restored holds or
+authorizes resumption. A pending restore transaction marker continues to block
+normal startup.
 
 Management mode is external bootstrap, not a saved local preference.
 General actions are `list`, `show`, `add`, `refresh`, `verify`, `pause`, `resume`,
@@ -334,6 +351,29 @@ retry after activity settles. Individual database queries and actual disk and
 memory admission can still constrain progress. These bounds do not impose an
 aggregate subscription or export size limit.
 
+## Offline snapshot inventory comparison
+
+An operator can compare a retained media root with one exact catalogue snapshot
+without adopting files or changing archive state. Mount both the media root and
+the snapshot namespace read-only, then write the private JSON Lines report to a
+separate, service-owned directory on a separate mount:
+
+```sh
+podcairn inventory-report /backup/catalogue/snapshot-ID /mnt/archive-media /mnt/report/inventory.jsonl
+```
+
+The command verifies the snapshot manifest and archive identity, takes shared
+read locks, and requires the snapshot parent and actual candidate to share a
+read-only namespace. The media mount must also be read-only. It hashes
+only files claimed by the snapshot; unknown paths are reported from checked
+metadata without reading their contents. A stable individually unreadable
+expected regular file has unknown byte evidence, not an invented digest.
+Byte matches and namespace ownership are separate: missing required
+directories or incorrect directory ownership/mode are reported, even when
+retained file bytes match. Unsafe or incomplete traversal publishes no final
+report. Protect the output as archive metadata. This comparison is evidence for
+operator review and does not repair or certify the mounted filesystem.
+
 ## Filtering episodes
 
 Both filters are managed per-podcast via the podcast detail page in the web UI.
@@ -419,9 +459,7 @@ releases its name reservation. A new subscription can reuse that name.
 Restored deletion journals are held, never automatically replayed on a clone.
 Artwork without recorded digest evidence blocks deletion.
 
-Fresh archives use the canonical catalogue version 29. This baseline does not
-admit catalogues from previous schema versions or unknown future schemas.
-Startup refuses unsupported schemas rather than converting or resetting them.
+Fresh archives use the canonical catalogue version 30. The checked forward transition from v29 preserves the existing catalogue and adds durable bounded verification cursors and pass accounting. Startup supports the checked v29-to-v30 transition and refuses older or unknown future schemas rather than resetting them.
 Do not use a different writer to change a refused catalogue. Retain the
 original archive and its backups. A future supported upgrade must verify an
 exact pre-upgrade database backup, preserve archive identities and retained

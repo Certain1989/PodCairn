@@ -107,13 +107,25 @@ func rssScaleArchive(t *testing.T, episodes, representations int) (*archiveRoots
 	return r, media
 }
 
+const rssMaxCompanionStressEpisodes = 1150
+
 func readRSSScaleFeed(t *testing.T, g *rssTestGateway, cred rssTestCredential, episodes, representations int, wantMissing string) int64 {
 	t.Helper()
-	req, e := http.NewRequest("GET", g.server.URL+"/archive/"+testPodcastID+"/feed.xml", nil)
-	catMust(t, e)
-	req.SetBasicAuth(cred.user, cred.secret)
 	client := *g.server.Client()
 	client.Timeout = 75 * time.Second
+	budget := 90 * time.Second
+	if episodes == rssMaxCompanionStressEpisodes {
+		// The maximum companion fixture delivers the entire 68 MB feed.
+		// Bound the whole operation, including retries and body parsing,
+		// without making its correctness depend on a 75-second client limit.
+		budget = 5 * time.Minute
+		client.Timeout = 0 // The shared request context owns the deadline.
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
+	defer cancel()
+	req, e := http.NewRequestWithContext(ctx, "GET", g.server.URL+"/archive/"+testPodcastID+"/feed.xml", nil)
+	catMust(t, e)
+	req.SetBasicAuth(cred.user, cred.secret)
 	started := time.Now()
 	var res *http.Response
 	for {
@@ -124,12 +136,17 @@ func readRSSScaleFeed(t *testing.T, g *rssTestGateway, cred rssTestCredential, e
 		}
 		message, _ := io.ReadAll(io.LimitReader(res.Body, 1024))
 		res.Body.Close()
-		if (res.StatusCode != 503 && res.StatusCode != 429) || time.Since(started) > 90*time.Second {
+		if res.StatusCode != 503 && res.StatusCode != 429 {
 			t.Fatalf("complete feed unavailable after %s: %d %q", time.Since(started), res.StatusCode, message)
 		}
-		time.Sleep(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("complete feed unavailable after %s: %d %q (%v)", time.Since(started), res.StatusCode, message, ctx.Err())
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 	defer res.Body.Close()
+	t.Logf("complete feed response headers after %s (operation budget %s)", time.Since(started), budget)
 	if res.ContentLength < 1 || res.Header.Get("Cache-Control") != "private, no-store" {
 		t.Fatal("unstaged or unqualified response")
 	}
@@ -197,7 +214,7 @@ func TestRSSCurrentCompanionPages(t *testing.T) {
 	case "1":
 		episodes = 201
 	case "2":
-		episodes = 1150
+		episodes = rssMaxCompanionStressEpisodes
 	}
 	r, _ := rssScaleArchive(t, episodes, representations)
 	g := newRSSNativeTLS(t, r)
@@ -209,7 +226,7 @@ func TestRSSCurrentCompanionPages(t *testing.T) {
 	if episodes > 17 && (episodes*representations <= maxRSSCompanionRefs || n <= rssSpoolMemory) {
 		t.Fatal("stress did not exceed former reference limit")
 	}
-	if episodes == 1150 && n <= maxRSSOutputBytes {
+	if episodes == rssMaxCompanionStressEpisodes && n <= maxRSSOutputBytes {
 		t.Fatal("stress did not exceed former output ceiling")
 	}
 	// A previously cached positive proof cannot hide changed original bytes.

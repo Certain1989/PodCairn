@@ -162,6 +162,14 @@ func TestHeadlessManagementUsesSameState(t *testing.T) {
 			if summary.ID != archive || summary.Title != "Podcast" || summary.Recorded != 1 || summary.Paused || summary.FilterCount != 1 || summary.DownloadAfter == nil {
 				t.Fatal("ordinary local summary is incorrect", req.Action)
 			}
+			switch summary.NextActionKind {
+			case "inspect-deletion", "inspect-recovery", "review-cover", "verify-integrity", "review-paused-retry", "refresh-if-eligible", "review-paused-policy", "review-retired-policy", "review-skipped-scope", "inspect-status":
+			default:
+				t.Fatal("local summary omitted or exposed an unknown next action", req.Action, summary.NextActionKind)
+			}
+			if summary.NextAction == "" {
+				t.Fatal("local summary omitted next-step guidance", req.Action)
+			}
 		}
 		switch req.Action {
 		case "list":

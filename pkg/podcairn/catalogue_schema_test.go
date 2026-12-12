@@ -9,17 +9,20 @@ import (
 )
 
 func TestCatalogueSchemaRegistry(t *testing.T) {
-	const want = "90069a18906c3f07aeb277111e236f227bd59b7dd45e9951ff5277e9d5bcc5c1"
+	const wantV29 = "90069a18906c3f07aeb277111e236f227bd59b7dd45e9951ff5277e9d5bcc5c1"
+	const wantV30 = "13f417148d35c1a767385cd9b12b19fe9a1a09067067188c0aa8e05b7121f745"
 	ctx := t.Context()
-	got, err := buildExpectedSchemaDigest(ctx, catalogueVersion)
-	catMust(t, err)
-	if got != want {
-		t.Fatalf("canonical schema identity changed: %s", got)
+	for version, want := range map[int]string{29: wantV29, 30: wantV30} {
+		got, err := buildExpectedSchemaDigest(ctx, version)
+		catMust(t, err)
+		if got != want {
+			t.Fatalf("canonical schema v%d identity changed: %s", version, got)
+		}
 	}
 	r, _, _ := syntheticArchive(t)
 	catMust(t, r.catalogue.read(ctx, func(q *sql.Conn) error {
 		got, err := schemaDigest(ctx, q)
-		if err != nil || got != want {
+		if err != nil || got != wantV30 {
 			t.Fatalf("initialized schema differs: %s %v", got, err)
 		}
 		return nil

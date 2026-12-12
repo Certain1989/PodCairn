@@ -138,6 +138,12 @@ type operationalScheduler struct {
 	State        string     `json:"state"`
 	LastProgress *time.Time `json:"last_progress,omitempty"`
 	Verification string     `json:"scheduled_verification"`
+	PassStarted  *time.Time `json:"verification_pass_started,omitempty"`
+	PassBytes    int64      `json:"verification_pass_bytes,omitempty"`
+	PassObjects  int64      `json:"verification_pass_objects,omitempty"`
+	PassClass    string     `json:"verification_pass_class,omitempty"`
+	PassWrapped  int        `json:"verification_pass_wrapped_classes,omitempty"`
+	PassComplete *bool      `json:"verification_budget_complete,omitempty"`
 }
 
 func (a *acquisitionActivity) schedulerStatus(now time.Time, recorded *operationalRecorded) operationalScheduler {
@@ -165,19 +171,20 @@ func (a *acquisitionActivity) schedulerStatus(now time.Time, recorded *operation
 // The flags describe recorded evidence only. They are intentionally existence
 // observations, not complete integrity proofs, counts or current file checks.
 type operationalRecorded struct {
-	ActiveSubscriptions   bool `json:"active_subscriptions"`
-	PausedSubscriptions   bool `json:"paused_subscriptions"`
-	PendingAudio          bool `json:"pending_audio"`
-	EpisodeFaults         bool `json:"recorded_episode_faults"`
-	UnretainedCompanions  bool `json:"recorded_unretained_companions"`
-	CompanionMismatch     bool `json:"recorded_companion_mismatch"`
-	ArchivedUnchecked     bool `json:"recorded_archived_unchecked"`
-	VerificationStale     bool `json:"recorded_verification_stale"`
-	EvidenceRestricted    bool `json:"recorded_evidence_restricted"`
-	OperationIntents      bool `json:"operation_intents"`
-	UnknownStaging        bool `json:"unknown_staging"`
-	RootInventoryPartial  bool `json:"root_inventory_incomplete"`
-	StageInventoryPartial bool `json:"staging_inventory_incomplete"`
+	ActiveSubscriptions    bool       `json:"active_subscriptions"`
+	PausedSubscriptions    bool       `json:"paused_subscriptions"`
+	PendingAudio           bool       `json:"pending_audio"`
+	EpisodeFaults          bool       `json:"recorded_episode_faults"`
+	UnretainedCompanions   bool       `json:"recorded_unretained_companions"`
+	CompanionMismatch      bool       `json:"recorded_companion_mismatch"`
+	ArchivedUnchecked      bool       `json:"recorded_archived_unchecked"`
+	VerificationStale      bool       `json:"recorded_verification_stale"`
+	EvidenceRestricted     bool       `json:"recorded_evidence_restricted"`
+	OperationIntents       bool       `json:"operation_intents"`
+	UnknownStaging         bool       `json:"unknown_staging"`
+	RootInventoryPartial   bool       `json:"root_inventory_incomplete"`
+	StageInventoryPartial  bool       `json:"staging_inventory_incomplete"`
+	OldestKnownObservation *time.Time `json:"oldest_known_observation"`
 }
 
 const operationalRecordedSQL = `SELECT
@@ -191,17 +198,27 @@ const operationalRecordedSQL = `SELECT
  (EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_checked WHERE phase='archived' AND verification_status='verified' AND checked_at<?1) OR EXISTS(SELECT 1 FROM episodes INDEXED BY episode_operational_checked WHERE phase='archived' AND verification_status='verified' AND checked_at>?2)),
  (EXISTS(SELECT 1 FROM podcasts INDEXED BY podcast_operational_restricted WHERE held_reason IS NOT NULL OR metadata_history_unknown=1 OR index_history_unknown=1) OR EXISTS(SELECT 1 FROM media_context_restrictions) OR EXISTS(SELECT 1 FROM identity_overflow) OR EXISTS(SELECT 1 FROM feed_capacity_limits) OR EXISTS(SELECT 1 FROM companion_limits) OR EXISTS(SELECT 1 FROM companion_overflow)),
  (EXISTS(SELECT 1 FROM intents) OR EXISTS(SELECT 1 FROM companion_file_intents) OR EXISTS(SELECT 1 FROM companion_file_repairs) OR EXISTS(SELECT 1 FROM artwork_intents) OR EXISTS(SELECT 1 FROM protected_promotions) OR EXISTS(SELECT 1 FROM deletion_intents)),
- EXISTS(SELECT 1 FROM staging_holds)`
+ EXISTS(SELECT 1 FROM staging_holds),
+ (SELECT min(at) FROM (
+ SELECT (SELECT checked_at FROM episodes INDEXED BY episode_observation_age WHERE phase='archived' AND checked_at IS NOT NULL AND checked_at<=?2 ORDER BY checked_at LIMIT 1) AS at
+ UNION ALL SELECT (SELECT checked_at FROM artwork_evidence INDEXED BY artwork_observation_age WHERE checked_at IS NOT NULL AND checked_at<=?2 ORDER BY checked_at LIMIT 1)
+ UNION ALL SELECT (SELECT checked_at FROM companion_verifications INDEXED BY companion_verification_age WHERE checked_at<=?2 ORDER BY checked_at LIMIT 1)
+ UNION ALL SELECT (SELECT checked_at FROM companion_file_observations INDEXED BY companion_file_observation_age WHERE checked_at<=?2 ORDER BY checked_at LIMIT 1)))`
 
 func readOperationalRecorded(ctx context.Context, r *archiveRoots, now time.Time) *operationalRecorded {
 	if r == nil || r.catalogue == nil {
 		return nil
 	}
 	v := &operationalRecorded{RootInventoryPartial: r.rootInventoryIncomplete.Load(), StageInventoryPartial: r.stagingInventoryIncomplete.Load()}
+	var oldest sql.NullInt64
 	if e := r.catalogue.read(ctx, func(q *sql.Conn) error {
-		return q.QueryRowContext(ctx, operationalRecordedSQL, catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli()).Scan(&v.ActiveSubscriptions, &v.PausedSubscriptions, &v.PendingAudio, &v.EpisodeFaults, &v.UnretainedCompanions, &v.CompanionMismatch, &v.ArchivedUnchecked, &v.VerificationStale, &v.EvidenceRestricted, &v.OperationIntents, &v.UnknownStaging)
+		return q.QueryRowContext(ctx, operationalRecordedSQL, catalogueDeadline(now.Add(-verificationFreshness)), now.UnixMilli()).Scan(&v.ActiveSubscriptions, &v.PausedSubscriptions, &v.PendingAudio, &v.EpisodeFaults, &v.UnretainedCompanions, &v.CompanionMismatch, &v.ArchivedUnchecked, &v.VerificationStale, &v.EvidenceRestricted, &v.OperationIntents, &v.UnknownStaging, &oldest)
 	}); e != nil {
 		return nil
+	}
+	if oldest.Valid {
+		at := catalogueTime(oldest)
+		v.OldestKnownObservation = &at
 	}
 	return v
 }
@@ -255,18 +272,63 @@ func operationalStorage(r *archiveRoots) []operationalDevice {
 }
 
 type operationalStatus struct {
-	ObservedAt time.Time            `json:"observed_at"`
-	Readiness  string               `json:"readiness"`
-	Scheduler  operationalScheduler `json:"scheduler"`
-	Recorded   *operationalRecorded `json:"recorded"`
-	Storage    []operationalDevice  `json:"storage"`
-	Backup     string               `json:"catalogue_backup"`
+	ObservedAt    time.Time                `json:"observed_at"`
+	Readiness     string                   `json:"readiness"`
+	Scheduler     operationalScheduler     `json:"scheduler"`
+	Recorded      *operationalRecorded     `json:"recorded"`
+	Storage       []operationalDevice      `json:"storage"`
+	Backup        string                   `json:"catalogue_backup"`
+	RestoreReview *restoreReviewProjection `json:"restore_review"`
+}
+
+type verificationProgress struct {
+	started  *time.Time
+	bytes    int64
+	objects  int64
+	class    string
+	wrapped  int
+	complete bool
+}
+
+func readVerificationProgress(ctx context.Context, c *catalogue) (v verificationProgress, result error) {
+	var started sql.NullInt64
+	var class int
+	result = c.read(ctx, func(q *sql.Conn) error {
+		return q.QueryRowContext(ctx, `SELECT verification_started,verification_bytes,verification_objects,verification_class,verification_wrapped,verification_pass_complete FROM archive WHERE singleton=1`).Scan(&started, &v.bytes, &v.objects, &class, &v.wrapped, &v.complete)
+	})
+	if result != nil {
+		return v, result
+	}
+	if started.Valid {
+		at := time.UnixMilli(started.Int64).UTC()
+		v.started = &at
+	}
+	if class < verificationClassAudio || class >= verificationClassCount {
+		return v, errCatalogue
+	}
+	v.class = []string{"audio", "cover", "companion"}[class]
+	return v, nil
 }
 
 func (app *App) operationalStatus(ctx context.Context, now time.Time) operationalStatus {
 	v := operationalStatus{ObservedAt: now.UTC(), Readiness: "unavailable", Backup: "unknown"}
 	if archiveReady(ctx, app.Roots) {
 		v.Recorded = readOperationalRecorded(ctx, app.Roots, now)
+		if review, e := readRestoreReview(ctx, app.Roots); e == nil {
+			v.RestoreReview = &review
+		}
+		v.Scheduler = app.activity.schedulerStatus(now, v.Recorded)
+		if v.Scheduler.Verification == "configured" {
+			progress, err := readVerificationProgress(ctx, app.Roots.catalogue)
+			if err == nil && progress.started != nil {
+				v.Scheduler.PassStarted = progress.started
+				v.Scheduler.PassBytes = progress.bytes
+				v.Scheduler.PassObjects = progress.objects
+				v.Scheduler.PassClass = progress.class
+				v.Scheduler.PassWrapped = progress.wrapped
+				v.Scheduler.PassComplete = &progress.complete
+			}
+		}
 		if b, e := loadSnapshotSchedule(ctx, app.Roots.catalogue); e == nil {
 			if !b.Configured {
 				v.Backup = "not-configured"
@@ -281,7 +343,9 @@ func (app *App) operationalStatus(ctx context.Context, now time.Time) operationa
 			v.Readiness = "ready"
 		}
 	}
-	v.Scheduler = app.activity.schedulerStatus(now, v.Recorded)
+	if v.Scheduler.State == "" {
+		v.Scheduler = app.activity.schedulerStatus(now, v.Recorded)
+	}
 	v.Storage = operationalStorage(app.Roots)
 	return v
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -8,6 +9,14 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 5 && os.Args[1] == "inventory-report" {
+		// Disposable SQLite indexes belong on system temporary storage.
+		if os.Setenv("SQLITE_TMPDIR", "/tmp") != nil || podcairn.CompareCatalogueSnapshotInventory(context.Background(), os.Args[2], os.Args[3], os.Args[4]) != nil {
+			fmt.Fprintln(os.Stderr, "inventory report unavailable or incomplete")
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println("PodCairn " + podcairn.Version())
 		return
@@ -36,10 +45,11 @@ func main() {
 	initIfEmpty := len(os.Args) == 2 && os.Args[1] == "--init-if-empty"
 	if len(os.Args) > 1 && !initIfEmpty {
 		var offlineErr error
+		var backupCopyComplete bool
 		offline := true
 		switch {
 		case len(os.Args) == 3 && os.Args[1] == "backup":
-			offlineErr = podcairn.BackupArchive(cfg, os.Args[2])
+			backupCopyComplete, offlineErr = podcairn.BackupArchiveWithResult(cfg, os.Args[2])
 		case len(os.Args) == 3 && os.Args[1] == "restore":
 			offlineErr = podcairn.RestoreArchive(cfg, os.Args[2])
 		case len(os.Args) == 3 && os.Args[1] == "restore-catalogue":
@@ -56,6 +66,10 @@ func main() {
 		if offline {
 			if offlineErr == nil {
 				return
+			}
+			if backupCopyComplete {
+				fmt.Fprintln(os.Stderr, "full backup copy verified; private health report unavailable")
+				os.Exit(1)
 			}
 			fmt.Fprintln(os.Stderr, "offline operation failed; preserve all partial state")
 			os.Exit(1)

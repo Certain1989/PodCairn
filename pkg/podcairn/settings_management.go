@@ -19,7 +19,11 @@ type settingsLabel struct{ name, title, unit, group string }
 
 var settingsLabels = []settingsLabel{
 	{"POLL_INTERVAL", "Polling interval", "Duration (e.g. 1h)", "general"},
-	{"VERIFY_INTERVAL", "Verification interval", "Duration (at least 24h) or off", "general"},
+	{"VERIFY_INTERVAL", "Verification interval", "Duration (1h to 8760h) or off", "general"},
+	{"VERIFY_BYTES", "Verification byte budget", "Bytes per scheduled pass", "general"},
+	{"VERIFY_OBJECTS", "Verification object budget", "Objects per scheduled pass", "general"},
+	{"VERIFY_DURATION", "Verification time budget", "Duration per scheduled pass", "general"},
+	{"VERIFY_RSS_HINTS", "RSS integrity hints", "true or false; requires verification and enabled notifications", "general"},
 	{"LOG_FORMAT", "Log format", "text or json", "general"},
 	{"DIRECTORY_APPLE", "Apple Podcasts directory lookup", "true or false", "general"},
 	{"DISK_RESERVE_BYTES", "Minimum free space", "Bytes", "storage"},

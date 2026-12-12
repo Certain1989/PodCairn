@@ -44,15 +44,15 @@ The separate config and media roots are bound to an archive identity and held un
 
 **Consequences.** Storage must satisfy the documented filesystem, permission and capacity requirements. Initialization is explicit and restricted to qualified empty roots. Missing roots, foreign occupants or uncertain ownership must not trigger automatic recreation, adoption or recursive permission repair. Bounded queries and transactions, indexed scopes and stable allocated paths matter more than convenient whole-catalogue scans. Do not hold a catalogue transaction open across a network request or long media operation. Both roots need backups.
 
-See [storage](storage.md), [root binding](../../pkg/podcairn/archive_roots.go), [permissions](../../pkg/podcairn/permissions.go) and [schema](../../pkg/podcairn/catalogue_v29.sql).
+See [storage](storage.md), [root binding](../../pkg/podcairn/archive_roots.go), [permissions](../../pkg/podcairn/permissions.go) and [schema](../../pkg/podcairn/catalogue_v30.sql).
 
 ### State and configuration boundaries
 
 | Responsibility | Authority |
 | --- | --- |
 | Bootstrap and service identity | Explicit deployment inputs: roots, numeric identity, listeners, authentication and proxy/TLS configuration. |
-| Machine-local preferences | Independently versioned, archive-bound `settings.sqlite` (format 1): saved nonsecret schedules, logging, optional directory access, resource budgets and disk reserves. |
-| Archive state and policy | Canonical catalogue (schema 29): retained evidence, identities, durable intents, subscriptions, backup policy, notifications, network rules and distribution grants. |
+| Machine-local preferences | Independently versioned, archive-bound `settings.sqlite` (format 2): saved nonsecret schedules, logging, optional directory access, resource budgets, scheduled-verification limits and disk reserves. |
+| Archive state and policy | Canonical catalogue (schema 30): retained evidence, identities, durable intents, subscriptions, backup policy, notifications, network rules and distribution grants. |
 | Retained objects | Owned ordinary files under the media root, including protected originals and associated material. |
 | Transient state | In-memory sessions, queues, caches and work progress; not an alternative source of durable archive truth. |
 
@@ -104,7 +104,7 @@ See [authentication and network policy](authentication.md), [private RSS](privat
 
 Maintain a canonical development schema and explicit forward transition machinery from a supported baseline, with refusal of incompatible earlier formats rather than automatic conversion or downgrade. Full stopped-writer backups preserve both roots with physical and independently versioned portable logical representations. Optional scheduled catalogue-only snapshots use a separate private backup location and are not copies of media. Restore checks identity, inventory and permissions; changing service UID/GID or permission profile requires explicit remapping. External deployment secrets must be retained separately. Catalogue-only recovery needs independent roots and conservative reconciliation, not blind replacement of a newer catalogue.
 
-Catalogue schema 29 and local settings format 1 are distinct from the full backup bundle (4), portable logical representation (1) and catalogue snapshot format (2). Version the representations independently; an application schema change need not redefine the portable backup encoding. Future supported upgrades must validate the source, preserve recoverable evidence and establish the target invariants before normal operation. Existing incompatible archive formats are not automatically converted.
+Catalogue schema 30 and local settings format 2 are distinct from the full backup bundle (4), portable logical representation (1) and catalogue snapshot format (2). Version the representations independently; an application schema change need not redefine the portable backup encoding. The registered catalogue v29→v30 and settings v1→v2 upgrades validate exact sources, preserve predecessor evidence and establish target invariants before normal operation. Older incompatible archive formats remain refused.
 
 **Consequences.** Recovery can require an administrator, additional disk space and a verified backup. No automatic reset or conversion is implied by a new schema. Snapshot retention concerns owned successful snapshots, not archive retention. A SQLite database and its rollback journal must be preserved as one recovery unit; native recovery of correctly paired files is distinct from manually combining files from different copies or points in time. Archive binding and integrity checks cannot guarantee detection of every mismatched generation. Such recombination is unsupported. Use the documented backup and restore procedures; test recovery, including failure and interruption, rather than assuming a copied database is a complete recovery plan.
 
@@ -149,7 +149,7 @@ The thin [main entry point](../../main.go) invokes the Go application package. T
 | Responsibility | Entry points |
 | --- | --- |
 | Runtime and native work | [runtime](../../pkg/podcairn/runtime.go), [scheduler](../../pkg/podcairn/scheduler.go), [budget](../../pkg/podcairn/budget.go) |
-| Roots, configuration and catalogue | [archive config](../../pkg/podcairn/archive_config.go), [catalogue](../../pkg/podcairn/catalogue.go), [schema](../../pkg/podcairn/catalogue_v29.sql), [upgrades](../../pkg/podcairn/catalogue_upgrade.go) |
+| Roots, configuration and catalogue | [archive config](../../pkg/podcairn/archive_config.go), [catalogue](../../pkg/podcairn/catalogue.go), [schema](../../pkg/podcairn/catalogue_v30.sql), [upgrades](../../pkg/podcairn/catalogue_upgrade.go) |
 | Local preferences and resource admission | [preferences](../../pkg/podcairn/local_preferences.go), [settings store](../../pkg/podcairn/settings_store.go), [settings recovery](../../pkg/podcairn/settings_recovery.go), [resource budgets](../../pkg/podcairn/resource_budgets.go) |
 | Publisher evidence and acquisition | [feed catalogue](../../pkg/podcairn/feed_catalogue.go), [acquisition](../../pkg/podcairn/acquisition.go), [publisher reconciliation](../../pkg/podcairn/publisher_reconciliation.go) |
 | Network and media boundaries | [trusted network](../../pkg/podcairn/trusted_network.go), [media qualification](../../pkg/podcairn/media_qualification.go), [decoder](../../pkg/podcairn/decoder_cli.go) |
