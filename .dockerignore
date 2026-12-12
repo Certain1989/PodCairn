@@ -26,6 +26,7 @@ tools/**
 !tools/decoder/apks.lock
 !tools/decoder/lock.awk
 !tools/decoder/provision.sh
+!tools/decoder/fetch-apk.sh
 !tools/decoder/fetch-source.sh
 !tools/decoder/build.sh
 !tools/decoder/ffmpeg.patch

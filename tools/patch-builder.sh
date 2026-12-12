@@ -5,6 +5,7 @@ set -eu
 export LC_ALL=C
 dir=/tmp/podcairn-builder-apks
 lock=/tmp/builder-apks.lock
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 test "$(cut -d. -f1,2 /etc/alpine-release)" = 3.24
 arch=$(apk --print-arch)
 case "$arch" in x86_64|aarch64) ;; *) echo "unsupported builder architecture" >&2; exit 1 ;; esac
@@ -65,8 +66,30 @@ case "${1:-}" in
         mkdir "$dir"
         cd "$dir"
         prepare_lock
+        fetch_started=$(date +%s)
+        total_bytes=0
         while read -r hash filename; do
-            wget -q -T 30 -O "$filename" "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/$arch/$filename"
+            elapsed=$(($(date +%s) - fetch_started))
+            remaining=$((1800 - elapsed))
+            test "$remaining" -gt 0 || {
+                echo "Builder APK retrieval for $arch exceeds 30 minute aggregate limit" >&2
+                exit 1
+            }
+            timeout "$remaining" sh "$script_dir/decoder/fetch-apk.sh" "$arch" "$filename" "$hash" "$filename" || {
+                echo "Builder APK retrieval for $arch failed or exceeded its aggregate deadline" >&2
+                exit 1
+            }
+            size=$(wc -c < "$filename")
+            total_bytes=$((total_bytes + size))
+            test "$total_bytes" -le 2147483648 || {
+                echo "Builder APK inputs for $arch exceed 2 GiB aggregate limit" >&2
+                exit 1
+            }
+            elapsed=$(($(date +%s) - fetch_started))
+            test "$elapsed" -le 1800 || {
+                echo "Builder APK retrieval for $arch exceeds 30 minute aggregate limit" >&2
+                exit 1
+            }
         done < SHA256SUMS
         check_packages
         ;;

@@ -76,17 +76,18 @@ class Maintenance(unittest.TestCase):
                 "ca-certificates": "20261020-r0", "ca-certificates-bundle": "20261020-r0"}
         dockerfile = "FROM golang:1.27.5-alpine3.24@sha256:" + "a"*64
         overlay = "ca_version=20261020-r0\nhttps://example.invalid/alpine/v3.24/main/"
+        fetcher = Path("tools/decoder/fetch-apk.sh").read_text()
         apk = b"synthetic APK bytes"
         digest = hashlib.sha256(apk).hexdigest()
         lock = "\n".join(f"{arch} {digest} {name} {value}" for arch in report.builder_pins.ARCHES
                          for name, value in pins.items() if not name.startswith("ca-certificates"))
         with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"a"*64), patch.object(report, "fetch_bytes", return_value=archive(pins)):
-            self.assertEqual(report.builder_drift(dockerfile, overlay, lock), [])
-            self.assertEqual(report.builder_drift(dockerfile.replace("alpine3.24", "alpine"), overlay, lock), [])
+            self.assertEqual(report.builder_drift(dockerfile, overlay, lock, fetcher=fetcher), [])
+            self.assertEqual(report.builder_drift(dockerfile.replace("alpine3.24", "alpine"), overlay, lock, fetcher=fetcher), [])
             with self.assertRaises(ValueError):
-                report.builder_drift(dockerfile.replace("alpine3.24", "alpine3.25"), overlay, lock)
+                report.builder_drift(dockerfile.replace("alpine3.24", "alpine3.25"), overlay, lock, fetcher=fetcher)
         with patch.object(report.subprocess, "check_output", return_value="Digest: sha256:"+"b"*64), patch.object(report, "fetch_bytes", side_effect=lambda url: archive(dict(pins, zlib="1.4-r1")) if url.endswith("APKINDEX.tar.gz") else apk):
-            changes = report.builder_drift(dockerfile, overlay, lock)
+            changes = report.builder_drift(dockerfile, overlay, lock, fetcher=fetcher)
             self.assertEqual(len(changes), 3)
             self.assertIn("digest changed", changes[0])
         with self.assertRaises(ValueError):
@@ -98,7 +99,7 @@ class Maintenance(unittest.TestCase):
                 raise OSError("synthetic unavailable")
             return archive(dict(pins, zlib="1.4-r1")) if url.endswith("APKINDEX.tar.gz") else b"changed"
         with patch.object(report.subprocess, "check_output", side_effect=OSError()), patch.object(report, "fetch_bytes", side_effect=fetch):
-            changes = report.builder_drift(dockerfile, overlay, lock, unavailable)
+            changes = report.builder_drift(dockerfile, overlay, lock, unavailable, fetcher)
         self.assertEqual(len(changes), 1)
         self.assertEqual(unavailable, ["Go builder manifest", "Alpine x86_64 index", "Locked Alpine APK aarch64 zlib"])
         for bad in (lock + "\n" + lock.splitlines()[0], "\n".join(lock.splitlines()[:-1]), lock.replace(digest, "bad", 1), lock.replace("zlib 1.4-r0", "zlib 1.4-r1", 1)):
@@ -119,15 +120,16 @@ class Maintenance(unittest.TestCase):
     def test_decoder_builder_drift(self):
         lock = Path("tools/decoder/apks.lock").read_text()
         provision = Path("tools/decoder/provision.sh").read_text()
+        fetcher = Path("tools/decoder/fetch-apk.sh").read_text()
         unavailable = []
         def versions(data, packages):
             return dict(packages, gcc="99.0-r0")
         with patch.object(report, "fetch_bytes", return_value=b"synthetic"), patch.object(report, "apk_versions", side_effect=versions):
-            changes = report.decoder_drift(lock, provision, unavailable)
+            changes = report.decoder_drift(lock, provision, unavailable, fetcher)
         self.assertEqual(len(changes), 2)
         self.assertEqual(unavailable, [])
         with patch.object(report, "fetch_bytes", side_effect=OSError()):
-            self.assertEqual(report.decoder_drift(lock, provision, unavailable), [])
+            self.assertEqual(report.decoder_drift(lock, provision, unavailable, fetcher), [])
         self.assertEqual(len(unavailable), 2)
 
     def test_inventory_classification(self):

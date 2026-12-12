@@ -1,0 +1,88 @@
+# Native build-input bundles
+
+This document describes the local format and verification helper. It does not
+admit a package for redistribution or make normal builds consume a bundle.
+Until an exact package is approved and published, Docker builds still retrieve
+the pinned APK and FFmpeg source inputs from their upstream HTTPS endpoints.
+
+## Layout and creation
+
+The format is version 1, an uncompressed canonical USTAR archive with a
+canonical `manifest.json` followed by a sorted `inputs/` tree. It contains only
+locked APK bytes for both architectures, the pinned FFmpeg archive/signature/key,
+the six locked notices, and the checked native runtime source archive. It
+contains no scripts or executable payload. The manifest binds the source
+revision, exact builder base and toolchain/BuildKit identities, lock and recipe
+digests, platform map, and each file's path, size and SHA-256. Entries are
+bounded; links, special files, extra paths, duplicate names, noncanonical
+tar data, wrong digests and unknown formats are rejected.
+
+Prepare a new private staging directory outside the checkout with the exact
+source material:
+
+```text
+staging/
+  apks/x86_64/<locked-package>.apk
+  apks/aarch64/<locked-package>.apk
+  ffmpeg/ffmpeg-9.1.tar.xz
+  ffmpeg/ffmpeg-9.1.tar.xz.asc
+  ffmpeg/ffmpeg-devel.asc
+  ffmpeg/native-notices/<locked-notice>
+  native/native-runtime-source.tar
+```
+
+Populate APK paths only from the package/version/architecture rows in
+`tools/builder-apks.lock` and `tools/decoder/apks.lock`; the current controlled
+container fetches one native architecture at a time. Populate FFmpeg and
+notices from `tools/decoder/fetch-source.sh`, and produce the native runtime
+source archive with `tools/decoder/native-source.py`. Existing checksum,
+signature, native-source and notice checks remain authoritative. Do not repair a
+missing file by changing a lock or selecting a newer version.
+
+On a clean checkout after the tooling has been committed, use its exact HEAD
+revision:
+
+```sh
+revision=$(git rev-parse HEAD)
+python3 -B tools/build-input-bundle.py create staging podcairn-build-inputs.tar "$revision"
+python3 -B tools/build-input-bundle.py verify podcairn-build-inputs.tar --revision "$revision" --extract verified-inputs
+```
+
+Creation refuses missing or extra inputs and writes the archive without
+replacing an existing path. Verification checks the archive against the current
+checkout's locks and recipe bytes, then independently validates the native
+source archive. Extraction refuses an existing destination and writes regular
+files with private permissions. The extracted files are data: the helper does
+not execute bundle contents or install packages. The native consumer must still
+run `apk verify` and install with networking disabled; FFmpeg must still pass
+the pinned GPG fingerprint/signature check and be compiled freshly for the
+native target.
+
+## Redistribution and hosted consumption
+
+The archive tool is local preparation and recovery support. Before a binary
+input image is built or pushed to GHCR, inventory each exact APK license and
+notice, obtain and authenticate the exact corresponding source plus recipes and
+patches, and establish each distribution obligation, including compiler and
+runtime exception boundaries. Make corresponding source anonymously
+retrievable before the binary. Runtime source already used by the service-image
+release does not by itself establish source availability for every compiler
+package. If any row is incomplete, do not publish the package.
+
+An eventual input image must be immutable and referenced by digest, readable
+anonymously by ordinary CI, retained while referenced, and independently
+recoverable from verified exported bundle bytes. It must not be executed by the
+build. CI must verify the image digest, full canonical manifest and every input
+digest before fresh native installation/compilation; ordinary PR workflows
+must have no write permission. No such hosted input digest is currently
+admitted, so this checkout deliberately retains upstream acquisition in its
+existing native build path. The current bundle format has synthetic tests only;
+its real size and both native cold-build results remain unmeasured until exact
+inputs and native runners are available.
+
+`tools/build-inputs.Dockerfile` is the inert image payload recipe: from `scratch`
+it only expands the already verified `podcairn-build-inputs.tar`. It has no
+entrypoint, command or build step. Build it only from a dedicated context that
+contains that exact archive, after verifying the file and reviewing the final
+image inventory. This recipe does not push, select a mutable tag, establish
+source availability or authorize redistribution.

@@ -181,9 +181,10 @@ def pinned(pattern, source):
     return matches.pop()
 
 
-def builder_drift(dockerfile, overlay, lock, unavailable=None):
+def builder_drift(dockerfile, overlay, lock, unavailable=None, fetcher=None):
     tag, digest = pinned(r"golang:(\d+\.\d+\.\d+-alpine(?:\d+\.\d+)?)@(sha256:[a-f0-9]{64})", dockerfile)
-    branch = pinned(r"/alpine/v(\d+\.\d+)/main/", overlay)
+    source = overlay if fetcher is None else fetcher
+    branch = pinned(r"version=v(\d+\.\d+)", source) if fetcher is not None else pinned(r"/alpine/v(\d+\.\d+)/main/", source)
     require(tag.endswith("-alpine") or tag.endswith("-alpine" + branch), "Go builder and Alpine overlay branches diverge")
     pins = builder_pins.parse(lock)
     ca = builder_pins.ca_version(overlay)
@@ -236,8 +237,11 @@ def ffmpeg_releases(html):
     return max(matches, key=ffmpeg_version)
 
 
-def decoder_drift(lock, provision, unavailable):
-    branch = pinned(r"/alpine/v(\d+\.\d+)/main/", provision)
+def decoder_drift(lock, provision, unavailable, fetcher=None):
+    # APK URLs live in the shared bounded downloader rather than in the
+    # architecture-specific provisioning shell script.
+    source = provision if fetcher is None else fetcher
+    branch = pinned(r"version=v(\d+\.\d+)", source) if fetcher is not None else pinned(r"/alpine/v(\d+\.\d+)/main/", source)
     # Reuse the native build lock validator. The monitoring path never installs
     # or downloads compiler packages, which may exceed the index response bound.
     changes = []
@@ -363,7 +367,8 @@ def main(probe, output=None):
             print(f"- {label}: current {old}, upstream {new}")
             if numeric(new) > numeric(old):
                 changes.append(f"{label} update available: {old} -> {new}")
-    drift = collect("Builder pin configuration", lambda: builder_drift(dockerfile, overlay, Path("tools/builder-apks.lock").read_text(), unavailable), unavailable)
+    fetch_apk = Path("tools/decoder/fetch-apk.sh").read_text()
+    drift = collect("Builder pin configuration", lambda: builder_drift(dockerfile, overlay, Path("tools/builder-apks.lock").read_text(), unavailable, fetch_apk), unavailable)
     if drift is not None:
         changes.extend(drift)
     decoder = collect("FFmpeg source version pin", lambda: pinned(r"/releases/ffmpeg-(\d+\.\d+(?:\.\d+)?)\.tar\.xz", Path("tools/decoder/fetch-source.sh").read_text()), unavailable)
@@ -376,7 +381,7 @@ def main(probe, output=None):
         decoder_ids = collect("NVD FFmpeg query", lambda: nvd_matches(f"cpe:2.3:a:ffmpeg:ffmpeg:{decoder}:*:*:*:*:*:*:*"), unavailable)
     print("FFmpeg NVD CPE matches requiring applicability review:", "unavailable" if decoder_ids is None else ", ".join(decoder_ids) or "none returned")
     ids = combine_advisories(ids, decoder_ids)
-    changes.extend(decoder_drift(Path("tools/decoder/apks.lock").read_text(), Path("tools/decoder/provision.sh").read_text(), unavailable))
+    changes.extend(decoder_drift(Path("tools/decoder/apks.lock").read_text(), Path("tools/decoder/provision.sh").read_text(), unavailable, fetch_apk))
     def upstream_head():
         branch = gh("repos/lucasroesler/podstash")["default_branch"]
         require(re.fullmatch(r"[A-Za-z0-9_.-]+", branch), "unexpected upstream branch")

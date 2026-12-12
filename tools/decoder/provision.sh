@@ -18,8 +18,30 @@ cd "$2"
 awk -v arch="$arch" -f "$script/lock.awk" "$script/apks.lock" > locked.sha256
 test -s locked.sha256
 if [ "$operation" = fetch ]; then
+    fetch_started=$(date +%s)
+    total_bytes=0
     while read -r hash filename; do
-        wget -q -T 60 -O "$filename" "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/$arch/$filename"
+        elapsed=$(($(date +%s) - fetch_started))
+        remaining=$((1800 - elapsed))
+        [ "$remaining" -gt 0 ] || {
+            echo "Decoder APK retrieval for $arch exceeds 30 minute aggregate limit" >&2
+            exit 1
+        }
+        timeout "$remaining" sh "$script/fetch-apk.sh" "$arch" "$filename" "$hash" "$filename" || {
+            echo "Decoder APK retrieval for $arch failed or exceeded its aggregate deadline" >&2
+            exit 1
+        }
+        size=$(wc -c < "$filename")
+        total_bytes=$((total_bytes + size))
+        [ "$total_bytes" -le 2147483648 ] || {
+            echo "Decoder APK inputs for $arch exceed 2 GiB aggregate limit" >&2
+            exit 1
+        }
+        elapsed=$(($(date +%s) - fetch_started))
+        [ "$elapsed" -le 1800 ] || {
+            echo "Decoder APK retrieval for $arch exceeds 30 minute aggregate limit" >&2
+            exit 1
+        }
     done < locked.sha256
 fi
 sha256sum -c locked.sha256

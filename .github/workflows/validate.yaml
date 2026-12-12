@@ -257,6 +257,8 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
+          python3 -B tools/decoder/test-fetch-apk.py
+          python3 -B tools/test-build-input-bundle.py
           python3 -B tools/decoder/test-native-source.py
           work=$(mktemp -d "$RUNNER_TEMP/native-source.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT

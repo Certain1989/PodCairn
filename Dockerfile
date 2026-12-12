@@ -1,6 +1,7 @@
 # Compile on the build platform, targeting the requested runtime platform.
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS builder-base
 COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/
+COPY tools/decoder/fetch-apk.sh /tmp/decoder/fetch-apk.sh
 RUN sh /tmp/patch-builder.sh fetch
 RUN --network=none sh /tmp/patch-builder.sh install && rm /tmp/patch-builder.sh /tmp/builder-apks.lock
 RUN --network=none sh /tmp/builder-fingerprint.sh
@@ -12,7 +13,7 @@ ARG BUILDARCH TARGETARCH
 RUN test "$BUILDARCH" = "$TARGETARCH"
 WORKDIR /src
 COPY LICENSE ./
-COPY tools/decoder/apks.lock tools/decoder/lock.awk tools/decoder/provision.sh tools/decoder/fetch-source.sh tools/decoder/build.sh tools/decoder/ffmpeg.patch tools/decoder/sandbox.h tools/decoder/sandbox-test.c tools/decoder/descriptor-test.c tools/decoder/native-notices.lock tools/decoder/native-inputs.lock tools/decoder/native-inputs.sh ./tools/decoder/
+COPY tools/decoder/apks.lock tools/decoder/lock.awk tools/decoder/provision.sh tools/decoder/fetch-apk.sh tools/decoder/fetch-source.sh tools/decoder/build.sh tools/decoder/ffmpeg.patch tools/decoder/sandbox.h tools/decoder/sandbox-test.c tools/decoder/descriptor-test.c tools/decoder/native-notices.lock tools/decoder/native-inputs.lock tools/decoder/native-inputs.sh ./tools/decoder/
 RUN sh tools/decoder/provision.sh fetch /tmp/decoder-apks
 RUN --network=none sh tools/decoder/provision.sh install /tmp/decoder-apks
 RUN sh tools/decoder/fetch-source.sh /tmp/decoder-source

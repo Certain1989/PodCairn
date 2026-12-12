@@ -71,6 +71,20 @@ source/patch/configuration bundle, with the actual linker map, ELF inventory,
 compiler identity and installed package inventory. This target is deliberately
 not a deployable service or release image.
 
+Both builder and decoder APK acquisition use `tools/decoder/fetch-apk.sh`.
+It prints the architecture, exact package filename/version, endpoint and
+outcome; retries one recognized transient network failure, then can try the
+configured official HTTPS mirror for the same object. Each response is written
+to a private temporary file, bounded to 128 MiB, and checked against the lock
+before it is linked into the input directory. TLS or unknown transport errors,
+and any digest mismatch, stop immediately. The caller still verifies the
+complete lock and Alpine package signatures before its network-disabled
+installation. Each package set also has 2 GiB and 30 minute aggregate limits.
+This improves retrieval diagnostics and resilience; it does not yet make the
+inputs durable or remove upstream mirrors from the normal build path.
+The separately checked local archive format and its redistribution gates are
+documented in [Native build-input bundles](../BUILD-INPUTS.md).
+
 Example on each native build runner (no emulation or untrusted package fallback):
 
 ```
