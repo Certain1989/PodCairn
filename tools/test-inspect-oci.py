@@ -172,7 +172,7 @@ class Inspection(unittest.TestCase):
         self.assertEqual(oci.provenance_difference(
             {"request": {"args": {"label:known": "synthetic-secret"}}}, {"request": {}}),
             "statement.request (object shape: actual_keys=1 expected_keys=0; "
-            "actual_field_names=args; request_arg_names=label:known)")
+            "actual_field_names=args; request_arg_names=label:known; root_request_arg_names=)")
         self.assertEqual(oci.provenance_difference({"known": "synthetic"}, {"known": "expected"}),
                          "statement.known (value)")
         self.assertEqual(oci.provenance_difference({"known": True}, {"known": 1}),

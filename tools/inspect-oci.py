@@ -131,6 +131,13 @@ def provenance_difference(actual, expected, path="statement"):
                 arg_keys = sorted(key for key in request_args if isinstance(key, str) and
                                   re.fullmatch(r"[A-Za-z][A-Za-z0-9._:-]{0,100}", key))
                 details += "; request_arg_names=" + ",".join(arg_keys)
+            root_value = actual.get("root") if path.endswith(".request") else None
+            root_request = root_value.get("request", {}) if isinstance(root_value, dict) else {}
+            root_args = root_request.get("args", {}) if isinstance(root_request, dict) else {}
+            if path.endswith(".request") and isinstance(root_args, dict):
+                root_arg_keys = sorted(key for key in root_args if isinstance(key, str) and
+                                       re.fullmatch(r"[A-Za-z][A-Za-z0-9._:-]{0,100}", key))
+                details += "; root_request_arg_names=" + ",".join(root_arg_keys)
             return path + f" (object shape: actual_keys={len(actual)} expected_keys={len(expected)}; " + \
                 details + ")"
         for key in expected:
