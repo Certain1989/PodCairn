@@ -32,7 +32,7 @@ HISTORY = [
     "COPY /podcairn /podcairn # buildkit",
     "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/ # buildkit",
     "COPY /podcairn-ffmpeg /podcairn-ffmpeg # buildkit",
-    "COPY /notices /licenses/ffmpeg/ # buildkit",
+    "COPY /notices/ /licenses/ffmpeg/ # buildkit",
     "USER nobody",
     "ENV CONFIG_DIR=/config MEDIA_DIR=/media",
     "EXPOSE 8080/tcp",
@@ -184,7 +184,28 @@ def provenance(stmt, subject, arch, revision, origin, decoder_component="decoder
             },
         },
     }
-    if decoder_component != "decoder-component":
+    if decoder_component == "decoder-component":
+        # The named local context is an additional material in pre-admission
+        # builds. BuildKit sorts local source names. The verified native
+        # handoff independently binds its bytes to the distributed decoder.
+        request = expected["predicate"]["buildDefinition"]["externalParameters"]["request"]
+        request["locals"] = [{"name": name} for name in ("context", "decoder-component", "dockerfile")]
+        # Buildx forwards the named context, its fixed basename cache hint,
+        # and a frontend capability. BuildKit may retain these options in
+        # the root request or the forwarded request. Permit only these exact
+        # public values, never arbitrary paths, capability lists or options.
+        actual = stmt["predicate"]["buildDefinition"]["externalParameters"]["request"]
+        forwarding = {"context:decoder-component": "local:decoder-component",
+                      "sharedkey:localdir:decoder-component": "decoder-component",
+                      "frontend.caps": "moby.buildkit.frontend.contexts+forward"}
+        for actual_request, expected_request in ((actual, request),
+                (actual.get("root", {}).get("request", {}), request["root"]["request"])):
+            args = actual_request.get("args", {})
+            require(type(args) is dict, "unexpected provenance request arguments")
+            for key, value in forwarding.items():
+                if key in args:
+                    expected_request.setdefault("args", {})[key] = value
+    else:
         repository, digest = decoder_component.split("@", 1)
         require(re.fullmatch(r"ghcr\.io/[a-z0-9._/-]+", repository)
                 and re.fullmatch(r"sha256:[a-f0-9]{64}", digest), "invalid admitted provenance identity")
@@ -228,8 +249,9 @@ def runtime_config(config, arch, revision, version, decoder_component):
                     "comment": "buildkit.dockerfile.v0"}
         if i >= 6:
             expected["empty_layer"] = True
-        require(json.dumps(item, sort_keys=True) == json.dumps(expected, sort_keys=True),
-                "unexpected history metadata")
+        if json.dumps(item, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise ValueError("unexpected history metadata: " +
+                             (provenance_difference(item, expected, f"history[{i}]") or "canonical encoding"))
 
 
 def tarname(name):

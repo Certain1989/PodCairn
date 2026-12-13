@@ -17,6 +17,17 @@ REV = "1" * 40
 ORIGIN = "https://github.com/example/PodCairn"
 STAMP = "2026-01-01T00:00:00Z"
 PASSWD = b"nobody:x:65534:65534:nobody:/:/sbin/nologin\n"
+# BuildKit records COPY operands verbatim, including the directory slash.
+RUNTIME_HISTORY = [
+    "COPY /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ # buildkit",
+    "COPY /tmp/podcairn-runtime-passwd /etc/passwd # buildkit",
+    "COPY /podcairn /podcairn # buildkit",
+    "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/ # buildkit",
+    "COPY /podcairn-ffmpeg /podcairn-ffmpeg # buildkit",
+    "COPY /notices/ /licenses/ffmpeg/ # buildkit",
+    "USER nobody", "ENV CONFIG_DIR=/config MEDIA_DIR=/media", "EXPOSE 8080/tcp",
+    'ENTRYPOINT ["/podcairn"]',
+]
 CA = b"synthetic CA"
 oci.PASSWD = oci.digest(PASSWD)
 oci.CA = oci.digest(CA)
@@ -27,7 +38,7 @@ def encoded(obj):
     return json.dumps(obj, separators=(",", ":")).encode()
 
 
-def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False, decoder_component="decoder-component", component_material=None):
+def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False, decoder_component="decoder-component", component_material=None, history_command=None, context_options=None, extra_local=None):
     blobs = {}
 
     def put(data, media):
@@ -94,9 +105,11 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             "history": [{"created": STAMP, "created_by": command,
                          "comment": "buildkit.dockerfile.v0",
                          **({"empty_layer": True} if i >= 6 else {})}
-                        for i, command in enumerate(oci.HISTORY)],
+                        for i, command in enumerate(RUNTIME_HISTORY)],
             "rootfs": {"type": "layers", "diff_ids": diffids},
         }
+        if history_command is not None:
+            cfg["history"][5]["created_by"] = history_command
         if extra_config:
             cfg["config"]["Cmd"] = ["synthetic"]
         config = put(encoded(cfg), oci.CONFIG)
@@ -129,6 +142,17 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                         "buildkit_metadata": {"vcs": vcs},
                         "buildkit_completeness": {"request": False, "resolvedDependencies": False}}}},
             }
+            request = stmt_obj["predicate"]["buildDefinition"]["externalParameters"]["request"]
+            if decoder_component == "decoder-component":
+                request["locals"].insert(1, {"name": "decoder-component"})
+                request["root"]["request"]["args"].update({
+                    "context:decoder-component": "local:decoder-component",
+                    "sharedkey:localdir:decoder-component": "decoder-component",
+                    "frontend.caps": "moby.buildkit.frontend.contexts+forward"})
+            if context_options is not None:
+                request["root"]["request"]["args"].update(context_options)
+            if extra_local is not None:
+                request["locals"].append({"name": extra_local})
             if decoder_component != "decoder-component":
                 repo, component_digest = (component_material or decoder_component).split("@", 1)
                 stmt_obj["predicate"]["buildDefinition"]["resolvedDependencies"].append({
@@ -192,6 +216,25 @@ class Inspection(unittest.TestCase):
         (self.root / "pkg/podcairn").mkdir(parents=True)
         (self.root / "pkg/podcairn/VERSION").write_text("1.2.3\n")
         self.path = self.root / "candidate.tar"
+
+    def test_copy_history_matches_actual_directory_operand(self):
+        index = archive(self.path, self.root)
+        oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+        index = archive(self.path, self.root, history_command="COPY /notices /licenses/ffmpeg/ # buildkit")
+        with self.assertRaisesRegex(ValueError, r"history\[5\]\.created_by"):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
+    def test_context_metadata_rejects_unexpected_values_and_materials(self):
+        for options in ({"context:decoder-component": "local:other"},
+                        {"sharedkey:localdir:decoder-component": "/synthetic/private"},
+                        {"frontend.caps": "unrecognized"}, {"unknown": "synthetic"}):
+            with self.subTest(options=options):
+                index = archive(self.path, self.root, context_options=options)
+                with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
+                    oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+        index = archive(self.path, self.root, extra_local="unexpected")
+        with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
     def test_exact_platform_conversion(self):
         index = archive(self.path, self.root)
