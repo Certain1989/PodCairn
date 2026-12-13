@@ -113,8 +113,11 @@ PODCAIRN_BUILD_INPUT_BUNDLE=/private/staging/podcairn-build-inputs.tar \
 
 Before starting BuildKit, it verifies the complete bundle against the clean
 current source revision and extracts it into a private temporary directory. It
-then generates a temporary Dockerfile from the tracked recipe and passes the
-verified directory as a named BuildKit context. Builder APK, decoder APK and
+then generates a temporary Dockerfile from the tracked recipe, supplies it
+with BuildKit's `--file` option, and passes the verified directory as a named
+context. The tracked root Dockerfile remains unchanged so source-revision,
+recipe-digest, clean-tree and BuildKit provenance checks remain active
+throughout qualification. Builder APK, decoder APK and
 FFmpeg/source-notice acquisition steps are explicitly `--network=none` in this
 mode. Their scripts copy only the exact lock-listed files and fail without
 falling back if the bundle path or inventory is incomplete. Existing SHA-256,
@@ -206,3 +209,28 @@ valid and rejected payloads. A successful future run will exercise this path
 with the real bundle; the image is never loaded or run, and the temporary OCI
 archive is removed with the qualification workspace. This does not qualify
 public registry retrieval, anonymous access, retention or recovery.
+
+Run 49053106115 (head `65cd448ca29d9365c960d41344a59b2e4079c658`) passed
+source-security and both 129-row APK identity inventories with zero identity
+mismatches. Each inventory covered 41 source origins; `noarch` metadata was
+accepted only for package/version identities locked for both target
+architectures. The exact `main/<origin>/APKBUILD` recipes were retrievable from
+the Alpine aports commits recorded in `.PKGINFO`; their declared license fields
+and source archive declarations were checked. The complete URL-bearing JSON
+inventory remains an attached review artifact. GPL/LGPL-covered packages
+include, among others, GCC, binutils, BusyBox, GnuPG, GnuTLS and the GNU
+compression/crypto libraries. No corresponding-source archive set, complete
+patch/notices review, durable anonymous source offer, or compiler runtime
+exception analysis has been admitted. Therefore these APK bytes remain
+ineligible for public redistribution.
+
+Both native jobs completed the offline service-image builds and reached the
+real OCI payload inspection, which rejected the checkout as dirty because the
+qualifier had temporarily replaced the tracked root Dockerfile with its
+generated offline variant. The failure was reproduced locally through the
+bundle identity check. The qualifier now leaves the tracked file untouched and
+passes the generated Dockerfile from its private temporary work directory;
+the strict clean-tree check stays enabled. Run the relevant local bundle and
+OCI inspector suites before the next comprehensive qualification. Run 401
+does not qualify the payload OCI images because inspection stopped at the
+clean-tree check.
