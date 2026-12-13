@@ -43,6 +43,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 offline_args=()
+provenance_args=()
 git_dirty_check=1
 if [[ -n "${PODCAIRN_BUILD_INPUT_BUNDLE:-}" ]]; then
     verified_inputs="$work/verified-inputs"
@@ -53,6 +54,7 @@ if [[ -n "${PODCAIRN_BUILD_INPUT_BUNDLE:-}" ]]; then
     python3 -B tools/build-input-bundle.py offline-dockerfile "$work/Dockerfile.offline"
     install -m 0644 "$work/Dockerfile.offline" Dockerfile
     offline_args+=(--build-context "podcairn-inputs=$verified_inputs")
+    provenance_args+=(--offline-inputs)
     # The generated recipe differs by the verified offline input mounts only.
     # Source cleanliness was checked above; preserve VCS provenance without
     # asking BuildKit to reject this controlled temporary recipe replacement.
@@ -82,7 +84,7 @@ build --provenance=mode=min --tag "$tag" \
     --metadata-file "$work/build-metadata.json" .
 index=$(jq -er '."containerimage.digest"' "$work/build-metadata.json")
 python3 -B tools/inspect-oci.py "$work/native/platform.oci.tar" "$index" "$revision" --origin "$origin" \
-    --native "$arch" --arch "$arch" --docker-tar "$work/platform.tar" | tee "$work/inspection.txt"
+    --native "$arch" "${provenance_args[@]}" --arch "$arch" --docker-tar "$work/platform.tar" | tee "$work/inspection.txt"
 expected=$(awk '/^expected loaded config / {print $4}' "$work/inspection.txt")
 # Never overwrite a pre-existing image on a developer host.
 if docker image inspect "$tag" >/dev/null 2>&1; then

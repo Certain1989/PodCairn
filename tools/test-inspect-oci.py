@@ -27,7 +27,7 @@ def encoded(obj):
     return json.dumps(obj, separators=(",", ":")).encode()
 
 
-def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False):
+def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False, offline_inputs=False):
     blobs = {}
 
     def put(data, media):
@@ -104,6 +104,19 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
         manifests.append(image)
         if not no_provenance:
             vcs = {"localdir:context": ".", "localdir:dockerfile": ".", "revision": REV, "source": ORIGIN}
+            context_args = {
+                "context:podcairn-inputs": "local:podcairn-inputs",
+                "frontend.caps": "moby.buildkit.frontend.contexts+forward",
+                "sharedkey:localdir:podcairn-inputs": "podcairn-inputs:" + "a" * 16,
+            } if offline_inputs else {}
+            request = {"frontend": "dockerfile.v0",
+                       "locals": [{"name": "context"}, {"name": "dockerfile"}
+                                  ] + ([{"name": "podcairn-inputs"}] if offline_inputs else []),
+                       "root": {"configSource": {"path": "Dockerfile"},
+                                "request": {"args": {"vcs:" + k: v for k, v in vcs.items()} | context_args}},
+                       "compatibilityVersion": 30}
+            if offline_inputs:
+                request["args"] = context_args
             stmt_obj = {
                 "_type": "https://in-toto.io/Statement/v1", "predicateType": oci.PREDICATE,
                 "subject": [{"name": "pkg:docker/podcairn@candidate?platform=linux%2F" + arch,
@@ -114,11 +127,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                         "resolvedDependencies": [{
                             "uri": "pkg:docker/golang@1.27.5-alpine3.24?digest=sha256:" + oci.BASE + "&platform=linux%2F" + arch,
                             "digest": {"sha256": oci.BASE}}],
-                        "externalParameters": {"configSource": {"path": "Dockerfile"},
-                            "request": {"frontend": "dockerfile.v0", "locals": [{"name": "context"}, {"name": "dockerfile"}],
-                                        "root": {"configSource": {"path": "Dockerfile"},
-                                                 "request": {"args": {"vcs:" + k: v for k, v in vcs.items()}}},
-                                        "compatibilityVersion": 30}},
+                        "externalParameters": {"configSource": {"path": "Dockerfile"}, "request": request},
                         "internalParameters": {"builderPlatform": "linux/" + arch, "dockerfileVersion": "1.29.0",
                                                "targetPlatform": "linux/" + arch}},
                     "runDetails": {"builder": {"id": ""}, "metadata": {
@@ -178,6 +187,27 @@ class Inspection(unittest.TestCase):
         self.assertEqual(oci.provenance_difference({"known": True}, {"known": 1}),
                          "statement.known (type)")
         self.assertIsNone(oci.provenance_difference({"known": [1]}, {"known": [1]}))
+
+    def test_offline_named_context_provenance_is_exact(self):
+        args = {"context:podcairn-inputs": "local:podcairn-inputs",
+                "frontend.caps": "moby.buildkit.frontend.contexts+forward",
+                "sharedkey:localdir:podcairn-inputs": "podcairn-inputs:" + "a" * 16}
+        self.assertEqual(oci.offline_context_args({"args": args}), args)
+        for bad in [
+            {**args, "unexpected": "value"},
+            {**args, "context:podcairn-inputs": "local:other"},
+            {**args, "frontend.caps": "other"},
+            {**args, "sharedkey:localdir:podcairn-inputs": "podcairn-inputs:short"},
+        ]:
+            with self.subTest(bad=sorted(bad)):
+                with self.assertRaisesRegex(ValueError, "unexpected offline build context provenance"):
+                    oci.offline_context_args({"args": bad})
+
+    def test_offline_named_context_image_requires_explicit_mode(self):
+        index = archive(self.path, self.root, platforms=("amd64",), offline_inputs=True)
+        with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, native="amd64")
+        oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, native="amd64", offline_inputs=True)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
