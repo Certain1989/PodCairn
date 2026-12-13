@@ -165,9 +165,16 @@ def offline_context_args(request):
             "unexpected offline build context identity")
     require(args["frontend.caps"] == "moby.buildkit.frontend.contexts+forward",
             "unexpected offline build context capability")
-    require(isinstance(args["sharedkey:localdir:podcairn-inputs"], str)
-            and re.fullmatch(r"podcairn-inputs:[a-f0-9]{16}", args["sharedkey:localdir:podcairn-inputs"]),
-            "unexpected offline build session-key shape")
+    shared_key = args["sharedkey:localdir:podcairn-inputs"]
+    key_shape = "type=" + type(shared_key).__name__
+    if isinstance(shared_key, str):
+        prefix = "podcairn-inputs:"
+        suffix = shared_key[len(prefix):] if shared_key.startswith(prefix) else ""
+        key_shape += (f",length={len(shared_key)},prefix_match={shared_key.startswith(prefix)},"
+                      f"suffix_length={len(suffix)},suffix_hex={bool(re.fullmatch(r'[a-f0-9]+', suffix))}")
+    require(isinstance(shared_key, str)
+            and re.fullmatch(r"podcairn-inputs:[a-f0-9]{16}", shared_key),
+            "unexpected offline build session-key shape (" + key_shape + ")")
     return args
 
 
