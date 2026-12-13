@@ -125,8 +125,14 @@ def provenance_difference(actual, expected, path="statement"):
         if actual.keys() != expected.keys():
             safe_keys = sorted(key for key in actual if isinstance(key, str) and
                                re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]{0,80}", key))
+            details = "actual_field_names=" + ",".join(safe_keys)
+            request_args = actual.get("args") if path.endswith(".request") else None
+            if isinstance(request_args, dict):
+                arg_keys = sorted(key for key in request_args if isinstance(key, str) and
+                                  re.fullmatch(r"[A-Za-z][A-Za-z0-9._:-]{0,100}", key))
+                details += "; request_arg_names=" + ",".join(arg_keys)
             return path + f" (object shape: actual_keys={len(actual)} expected_keys={len(expected)}; " + \
-                "actual_field_names=" + ",".join(safe_keys) + ")"
+                details + ")"
         for key in expected:
             difference = provenance_difference(actual[key], expected[key], path + "." + key)
             if difference:
