@@ -68,6 +68,28 @@ class Context(unittest.TestCase):
         self.assertIn("RUN --network=none sh tools/decoder/build.sh", component_dockerfile)
         self.assertIn("FROM scratch AS decoder-artifacts", component_dockerfile)
 
+    def test_decoder_recipe_copies_have_stage_inputs(self):
+        # Builder-base puts these files in /tmp and removes two of them.
+        # Corresponding-source collection uses paths relative to /src instead.
+        dockerfile = (ROOT / "tools/decoder/Dockerfile.component").read_text()
+        stage = dockerfile.split("FROM builder-base AS decoder-builder\n", 1)[1].split("\nFROM ", 1)[0]
+        self.assertIn("WORKDIR /src\n", stage)
+        staged = set()
+        for line in stage.splitlines():
+            if not line.startswith("COPY "):
+                continue
+            *sources, dest = line.split()[1:]
+            for source in sources:
+                self.assertTrue(admitted(source), source)
+                self.assertTrue((ROOT / source).is_file(), source)
+                target = PurePosixPath(dest) / PurePosixPath(source).name if dest.endswith("/") else PurePosixPath(dest)
+                staged.add(target.as_posix())
+        collected = set()
+        for command in re.findall(r"\bcp (tools/[^&]+?) /decoder/corresponding-source/tools/(?:decoder/)?(?= &&|$)", stage):
+            collected.update(command.split())
+        self.assertTrue({"tools/patch-builder.sh", "tools/builder-apks.lock", "tools/builder-fingerprint.sh"} <= collected)
+        self.assertFalse(collected - staged, f"recipe inputs absent from decoder stage: {sorted(collected - staged)}")
+
     def test_tracked_embeds(self):
         records = subprocess.check_output(["git", "ls-files", "-s", "-z"], cwd=ROOT).decode().split("\0")
         files = set()

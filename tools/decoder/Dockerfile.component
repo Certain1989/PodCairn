@@ -11,6 +11,7 @@ ARG BUILDARCH TARGETARCH
 RUN test "$BUILDARCH" = "$TARGETARCH"
 WORKDIR /src
 COPY LICENSE ./
+COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh ./tools/
 COPY tools/decoder/Dockerfile.component ./tools/decoder/Dockerfile.component
 COPY tools/decoder/apks.lock tools/decoder/lock.awk tools/decoder/provision.sh tools/decoder/fetch-apk.sh tools/decoder/fetch-source.sh tools/decoder/build.sh tools/decoder/ffmpeg.patch tools/decoder/sandbox.h tools/decoder/sandbox-test.c tools/decoder/descriptor-test.c tools/decoder/native-notices.lock tools/decoder/native-inputs.lock tools/decoder/native-inputs.sh ./tools/decoder/
 RUN sh tools/decoder/provision.sh fetch /tmp/decoder-apks
