@@ -224,9 +224,22 @@ class Inspection(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"history\[5\]\.created_by"):
             oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
+    def test_buildx_node_scoped_decoder_cache_key(self):
+        # Buildx 0.39.1 appends a random eight-byte hexadecimal node ID.
+        # It is a cache hint, not a component identity or source digest.
+        for suffix in ("", ":0123456789abcdef", ":fedcba9876543210"):
+            with self.subTest(suffix=suffix):
+                index = archive(self.path, self.root, context_options={
+                    "sharedkey:localdir:decoder-component": "decoder-component" + suffix})
+                oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
     def test_context_metadata_rejects_unexpected_values_and_materials(self):
         for options in ({"context:decoder-component": "local:other"},
                         {"sharedkey:localdir:decoder-component": "/synthetic/private"},
+                        {"sharedkey:localdir:decoder-component": "decoder-component:1234"},
+                        {"sharedkey:localdir:decoder-component": "decoder-component:0123456789abcdef/other"},
+                        {"sharedkey:localdir:decoder-component": "other:0123456789abcdef"},
+                        {"sharedkey:localdir:decoder-component": 1},
                         {"frontend.caps": "unrecognized"}, {"unknown": "synthetic"}):
             with self.subTest(options=options):
                 index = archive(self.path, self.root, context_options=options)
@@ -305,6 +318,20 @@ class Inspection(unittest.TestCase):
         self.assertEqual({p.relative_to(target).as_posix(): p.read_bytes() for p in target.rglob("*") if p.is_file()}, expected)
         index = archive(self.path, self.root, decoder_component=image,
                         component_material=repo + "@sha256:" + "f" * 64)
+        with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN,
+                        decoder_component="admitted", component_lock=lock)
+
+    def test_admitted_component_rejects_local_cache_hint(self):
+        repo = "ghcr.io/example/component"
+        image = repo + "@sha256:" + "a" * 64
+        lock = self.root / "pins.json"
+        value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 1,
+                 "repository": repo, "components": {arch: {"digest": "sha256:" + "a" * 64,
+                 "manifest_sha256": "b" * 64} for arch in ("amd64", "arm64")}}
+        lock.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
+        index = archive(self.path, self.root, decoder_component=image, context_options={
+            "sharedkey:localdir:decoder-component": "decoder-component:0123456789abcdef"})
         with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
             oci.inspect(self.path, index, REV, self.root, origin=ORIGIN,
                         decoder_component="admitted", component_lock=lock)

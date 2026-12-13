@@ -190,13 +190,12 @@ def provenance(stmt, subject, arch, revision, origin, decoder_component="decoder
         # handoff independently binds its bytes to the distributed decoder.
         request = expected["predicate"]["buildDefinition"]["externalParameters"]["request"]
         request["locals"] = [{"name": name} for name in ("context", "decoder-component", "dockerfile")]
-        # Buildx forwards the named context, its fixed basename cache hint,
-        # and a frontend capability. BuildKit may retain these options in
-        # the root request or the forwarded request. Permit only these exact
-        # public values, never arbitrary paths, capability lists or options.
+        # Buildx forwards the named context and a frontend capability.
+        # It may append an eight-byte hexadecimal node ID to the basename
+        # cache hint (Buildx 0.39.1). This is not a material identity.
+        # Accept only that bounded format, not arbitrary paths or options.
         actual = stmt["predicate"]["buildDefinition"]["externalParameters"]["request"]
         forwarding = {"context:decoder-component": "local:decoder-component",
-                      "sharedkey:localdir:decoder-component": "decoder-component",
                       "frontend.caps": "moby.buildkit.frontend.contexts+forward"}
         for actual_request, expected_request in ((actual, request),
                 (actual.get("root", {}).get("request", {}), request["root"]["request"])):
@@ -205,6 +204,13 @@ def provenance(stmt, subject, arch, revision, origin, decoder_component="decoder
             for key, value in forwarding.items():
                 if key in args:
                     expected_request.setdefault("args", {})[key] = value
+            cache_key = "sharedkey:localdir:decoder-component"
+            if cache_key in args:
+                value = args[cache_key]
+                require(isinstance(value, str) and re.fullmatch(
+                    r"decoder-component(?::[0-9a-f]{16})?", value),
+                    "unexpected provenance metadata: invalid decoder context cache key")
+                expected_request.setdefault("args", {})[cache_key] = value
     else:
         repository, digest = decoder_component.split("@", 1)
         require(re.fullmatch(r"ghcr\.io/[a-z0-9._/-]+", repository)
