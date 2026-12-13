@@ -234,3 +234,15 @@ the strict clean-tree check stays enabled. Run the relevant local bundle and
 OCI inspector suites before the next comprehensive qualification. Run 401
 does not qualify the payload OCI images because inspection stopped at the
 clean-tree check.
+
+Run 402 on head `1522be2e4b3748ee8a52d4d4d16af135e006690e` passed classify,
+source-security and race compile. Both native jobs then completed the offline
+service-image builds with the checkout clean, but strict service OCI provenance
+inspection rejected `externalParameters.configSource.path`: BuildKit records
+the exact filename passed to `--file`, which is the generated temporary
+`Dockerfile.offline`. The failure occurred before the build-input payload OCI
+inspection, so this run does not qualify either payload image. The inspector
+now receives that exact generated filename and checks it in both the outer and
+root provenance config sources; synthetic tests require a matching path and
+reject a different one. All other provenance fields remain exact. This keeps
+the clean checkout and full BuildKit provenance checks enabled.

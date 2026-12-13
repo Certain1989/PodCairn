@@ -27,7 +27,7 @@ def encoded(obj):
     return json.dumps(obj, separators=(",", ":")).encode()
 
 
-def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False, offline_inputs=False):
+def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False, offline_inputs=False, offline_dockerfile_path="Dockerfile"):
     blobs = {}
 
     def put(data, media):
@@ -112,7 +112,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             request = {"frontend": "dockerfile.v0",
                        "locals": [{"name": "context"}, {"name": "dockerfile"}
                                   ] + ([{"name": "podcairn-inputs"}] if offline_inputs else []),
-                       "root": {"configSource": {"path": "Dockerfile"},
+                       "root": {"configSource": {"path": offline_dockerfile_path if offline_inputs else "Dockerfile"},
                                 "request": {"args": {"vcs:" + k: v for k, v in vcs.items()} | context_args}},
                        "compatibilityVersion": 30}
             if offline_inputs:
@@ -127,7 +127,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                         "resolvedDependencies": [{
                             "uri": "pkg:docker/golang@1.27.5-alpine3.24?digest=sha256:" + oci.BASE + "&platform=linux%2F" + arch,
                             "digest": {"sha256": oci.BASE}}],
-                        "externalParameters": {"configSource": {"path": "Dockerfile"}, "request": request},
+                        "externalParameters": {"configSource": {"path": offline_dockerfile_path if offline_inputs else "Dockerfile"}, "request": request},
                         "internalParameters": {"builderPlatform": "linux/" + arch, "dockerfileVersion": "1.29.0",
                                                "targetPlatform": "linux/" + arch}},
                     "runDetails": {"builder": {"id": ""}, "metadata": {
@@ -215,10 +215,16 @@ class Inspection(unittest.TestCase):
         self.assertNotIn(secret, str(raised.exception))
 
     def test_offline_named_context_image_requires_explicit_mode(self):
-        index = archive(self.path, self.root, platforms=("amd64",), offline_inputs=True)
+        dockerfile = str(self.root / "Dockerfile.offline")
+        index = archive(self.path, self.root, platforms=("amd64",), offline_inputs=True,
+                        offline_dockerfile_path=dockerfile)
         with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
             oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, native="amd64")
-        oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, native="amd64", offline_inputs=True)
+        oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, native="amd64", offline_inputs=True,
+                    offline_dockerfile=dockerfile)
+        with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, native="amd64", offline_inputs=True,
+                        offline_dockerfile=str(self.root / "mismatched.Dockerfile"))
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

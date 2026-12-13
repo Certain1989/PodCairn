@@ -183,7 +183,7 @@ def offline_context_args(request):
     return args
 
 
-def provenance(stmt, subject, arch, revision, origin, *, offline_inputs=False):
+def provenance(stmt, subject, arch, revision, origin, *, offline_inputs=False, offline_dockerfile=None):
     # Exact schema of the pinned BuildKit minimal provenance, not a denylist.
     meta = stmt["predicate"]["runDetails"]["metadata"]
     invocation = meta["invocationId"]
@@ -193,6 +193,9 @@ def provenance(stmt, subject, arch, revision, origin, *, offline_inputs=False):
            "revision": revision, "source": origin}
     context_args = (offline_context_args(stmt["predicate"]["buildDefinition"]["externalParameters"]
                                          ["request"]) if offline_inputs else None)
+    config_path = offline_dockerfile if offline_inputs else "Dockerfile"
+    require(isinstance(config_path, str) and config_path and "\0" not in config_path,
+            "invalid provenance Dockerfile path")
     request_args = {"args": context_args} if context_args is not None else {}
     root_args = {"vcs:" + k: v for k, v in vcs.items()}
     if context_args is not None:
@@ -213,10 +216,10 @@ def provenance(stmt, subject, arch, revision, origin, *, offline_inputs=False):
                     "digest": {"sha256": BASE},
                 }],
                 "externalParameters": {
-                    "configSource": {"path": "Dockerfile"},
+                    "configSource": {"path": config_path},
                     "request": {"frontend": "dockerfile.v0", **request_args,
                                 "locals": locals_,
-                                "root": {"configSource": {"path": "Dockerfile"},
+                                "root": {"configSource": {"path": config_path},
                                          "request": {"args": root_args}},
                                 "compatibilityVersion": 30},
                 },
@@ -323,7 +326,7 @@ def put(tar, name, data):
 
 
 def inspect(archive, expected, revision, source, arch=None, output=None, *, origin, native=None, evidence=None,
-            offline_inputs=False, layout=None):
+            offline_inputs=False, offline_dockerfile=None, layout=None):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", expected), "invalid index digest")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid source revision")
     version = (source / "pkg/podcairn/VERSION").read_text(encoding="ascii")
@@ -477,7 +480,8 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         descriptor(layer, "application/vnd.in-toto+json", "annotations")
         require(layer["annotations"] == {"in-toto.io/predicate-type": PREDICATE},
                 "unexpected provenance annotation")
-        provenance(decode(blob(layer)), subject, subject_arch, revision, origin, offline_inputs=offline_inputs)
+        provenance(decode(blob(layer)), subject, subject_arch, revision, origin,
+                   offline_inputs=offline_inputs, offline_dockerfile=offline_dockerfile)
         attestations[subject] = True
     require(set(attestations) == {v[0] for v in images.values()}, "missing provenance")
     require(seen == {n for n in entries if n.startswith("blobs/")}, "unreferenced OCI blobs")
@@ -529,6 +533,7 @@ def main():
     p.add_argument("--native", choices=["amd64", "arm64"], help="verify a single native producer archive, not a release candidate")
     p.add_argument("--docker-tar", type=Path)
     p.add_argument("--offline-inputs", action="store_true", help="require exact verified named-input context provenance")
+    p.add_argument("--offline-dockerfile", help="exact temporary Dockerfile path used for offline provenance")
     p.add_argument("--layout-directory", type=Path)
     a = p.parse_args()
     require(bool(a.arch) == bool(a.docker_tar), "arch and docker-tar must be paired")
@@ -536,12 +541,14 @@ def main():
             "expected public HTTPS origin without credentials")
     require(not a.native or not a.arch or a.native == a.arch, "native load architecture mismatch")
     require(not a.offline_inputs or a.native is not None, "offline input provenance requires native qualification")
+    require(a.offline_inputs == (a.offline_dockerfile is not None),
+            "offline input provenance requires its exact Dockerfile path")
     if a.layout_directory is not None:
         require(not a.native and not a.arch and not a.docker_tar, "layout materialization requires a complete candidate")
         materialize_layout(a.archive, a.index_digest, a.revision, a.source, a.layout_directory, origin=a.origin)
     else:
         inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar, origin=a.origin,
-                native=a.native, offline_inputs=a.offline_inputs)
+                native=a.native, offline_inputs=a.offline_inputs, offline_dockerfile=a.offline_dockerfile)
 
 
 if __name__ == "__main__":

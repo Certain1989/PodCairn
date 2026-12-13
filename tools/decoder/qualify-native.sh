@@ -49,7 +49,7 @@ if [[ -n "${PODCAIRN_BUILD_INPUT_BUNDLE:-}" ]]; then
     python3 -B tools/build-input-bundle.py offline-dockerfile "$work/Dockerfile.offline"
     dockerfile_args+=(--file "$work/Dockerfile.offline")
     offline_args+=(--build-context "podcairn-inputs=$verified_inputs")
-    provenance_args+=(--offline-inputs)
+    provenance_args+=(--offline-inputs --offline-dockerfile "$work/Dockerfile.offline")
 fi
 # Separate disposable builder; no global image or cache prune.
 docker buildx create --name "$name" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c >/dev/null
