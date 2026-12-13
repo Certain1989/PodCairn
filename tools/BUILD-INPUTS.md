@@ -246,3 +246,22 @@ now receives that exact generated filename and checks it in both the outer and
 root provenance config sources; synthetic tests require a matching path and
 reject a different one. All other provenance fields remain exact. This keeps
 the clean checkout and full BuildKit provenance checks enabled.
+
+Run 403 at head `68c879d56d5db584c835fe1e02d03747bb6cb68b` passed classify,
+source-security and race-compile, but both native jobs failed the same strict
+service OCI check at `externalParameters.configSource.path`. Their logs show
+that exact input acquisition, 129-row APK identity checks, native FFmpeg and
+application compilation, service OCI export and image inspection all completed
+before provenance admission rejected the path. The aggregate `check` failed
+because both required qualification jobs failed; other relevant checks passed.
+BuildKit's SLSA definition records the Dockerfile frontend `filename` option,
+not the runner's absolute filesystem path. The inspector now requires the
+canonical generated filename `Dockerfile.offline` in outer and root provenance,
+while still requiring the caller to identify the generated temporary file and
+rejecting any different recorded filename. The exact values are withheld from
+diagnostic errors to avoid logging runner paths. No payload OCI archive was
+built or inspected in run 403 because service provenance admission stopped the
+qualifier first. This correction is locally reproduced with the synthetic
+provenance fixture; `python3 -B tools/test-inspect-oci.py` passes 26 tests and
+`git diff --check` passes. It will enter the next comprehensive qualification
+only after other separable work is complete.

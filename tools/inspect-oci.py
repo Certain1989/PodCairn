@@ -193,7 +193,10 @@ def provenance(stmt, subject, arch, revision, origin, *, offline_inputs=False, o
            "revision": revision, "source": origin}
     context_args = (offline_context_args(stmt["predicate"]["buildDefinition"]["externalParameters"]
                                          ["request"]) if offline_inputs else None)
-    config_path = offline_dockerfile if offline_inputs else "Dockerfile"
+    config_path = Path(offline_dockerfile).name if offline_inputs else "Dockerfile"
+    if offline_inputs:
+        require(config_path == "Dockerfile.offline",
+                "unexpected offline Dockerfile filename")
     require(isinstance(config_path, str) and config_path and "\0" not in config_path,
             "invalid provenance Dockerfile path")
     request_args = {"args": context_args} if context_args is not None else {}
@@ -533,7 +536,7 @@ def main():
     p.add_argument("--native", choices=["amd64", "arm64"], help="verify a single native producer archive, not a release candidate")
     p.add_argument("--docker-tar", type=Path)
     p.add_argument("--offline-inputs", action="store_true", help="require exact verified named-input context provenance")
-    p.add_argument("--offline-dockerfile", help="exact temporary Dockerfile path used for offline provenance")
+    p.add_argument("--offline-dockerfile", help="temporary Dockerfile path; BuildKit records its filename")
     p.add_argument("--layout-directory", type=Path)
     a = p.parse_args()
     require(bool(a.arch) == bool(a.docker_tar), "arch and docker-tar must be paired")

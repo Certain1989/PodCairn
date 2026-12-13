@@ -112,7 +112,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             request = {"frontend": "dockerfile.v0",
                        "locals": [{"name": "context"}, {"name": "dockerfile"}
                                   ] + ([{"name": "podcairn-inputs"}] if offline_inputs else []),
-                       "root": {"configSource": {"path": offline_dockerfile_path if offline_inputs else "Dockerfile"},
+                       "root": {"configSource": {"path": Path(offline_dockerfile_path).name if offline_inputs else "Dockerfile"},
                                 "request": {"args": {"vcs:" + k: v for k, v in vcs.items()} | context_args}},
                        "compatibilityVersion": 30}
             if offline_inputs:
@@ -127,7 +127,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                         "resolvedDependencies": [{
                             "uri": "pkg:docker/golang@1.27.5-alpine3.24?digest=sha256:" + oci.BASE + "&platform=linux%2F" + arch,
                             "digest": {"sha256": oci.BASE}}],
-                        "externalParameters": {"configSource": {"path": offline_dockerfile_path if offline_inputs else "Dockerfile"}, "request": request},
+                        "externalParameters": {"configSource": {"path": Path(offline_dockerfile_path).name if offline_inputs else "Dockerfile"}, "request": request},
                         "internalParameters": {"builderPlatform": "linux/" + arch, "dockerfileVersion": "1.29.0",
                                                "targetPlatform": "linux/" + arch}},
                     "runDetails": {"builder": {"id": ""}, "metadata": {
@@ -222,7 +222,7 @@ class Inspection(unittest.TestCase):
             oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, native="amd64")
         oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, native="amd64", offline_inputs=True,
                     offline_dockerfile=dockerfile)
-        with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
+        with self.assertRaisesRegex(ValueError, "unexpected offline Dockerfile filename"):
             oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, native="amd64", offline_inputs=True,
                         offline_dockerfile=str(self.root / "mismatched.Dockerfile"))
 
