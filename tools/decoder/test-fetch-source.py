@@ -85,35 +85,5 @@ esac > "$5"
         self.assertEqual(len(paths), 4)
         self.assertNotIn("retrying once", result.stderr)
 
-    def test_bundle_notice_copy_normalizes_private_staging_mode(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            scripts = root / "scripts"
-            scripts.mkdir()
-            shutil.copyfile(ROOT / "fetch-source.sh", scripts / "fetch-source.sh")
-            notice = b"synthetic notice\n"
-            digest = hashlib.sha256(notice).hexdigest()
-            (scripts / "native-notices.lock").write_text(f"{digest} musl COPYRIGHT {'a' * 40}\n")
-            inputs = root / "inputs" / "ffmpeg"
-            notices = inputs / "native-notices"
-            notices.mkdir(parents=True)
-            for name in ("ffmpeg-9.1.tar.xz", "ffmpeg-9.1.tar.xz.asc", "ffmpeg-devel.asc"):
-                path = inputs / name
-                path.write_bytes(b"synthetic locked source\n")
-                path.chmod(0o600)
-            source_notice = notices / "musl-COPYRIGHT"
-            source_notice.write_bytes(notice)
-            source_notice.chmod(0o600)
-            output = root / "output"
-            result = subprocess.run(["sh", str(scripts / "fetch-source.sh"), str(output)],
-                env=dict(os.environ, PODCAIRN_BUILD_INPUTS=str(root / "inputs")),
-                capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            copied = output / "native-notices" / "musl-COPYRIGHT"
-            self.assertEqual(copied.read_bytes(), notice)
-            self.assertEqual(copied.stat().st_mode & 0o777, 0o644)
-            self.assertIn("Using lock-verified FFmpeg source and notices", result.stderr)
-
-
 if __name__ == "__main__":
     unittest.main()

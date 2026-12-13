@@ -1,32 +1,12 @@
 # Compile on the build platform, targeting the requested runtime platform.
+# Global ARG is required for FROM substitution; scratch fails closed on missing decoder.
+ARG DECODER_COMPONENT_IMAGE=scratch
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS builder-base
 COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/
 COPY tools/decoder/fetch-apk.sh /tmp/decoder/fetch-apk.sh
 RUN sh /tmp/patch-builder.sh fetch
 RUN --network=none sh /tmp/patch-builder.sh install && rm /tmp/patch-builder.sh /tmp/builder-apks.lock
 RUN --network=none sh /tmp/builder-fingerprint.sh
-
-# Build the decoder only on its native target. Export its exact build inputs
-# and linkage evidence for qualification before integrating runtime artifacts.
-FROM builder-base AS decoder-builder
-ARG BUILDARCH TARGETARCH
-RUN test "$BUILDARCH" = "$TARGETARCH"
-WORKDIR /src
-COPY LICENSE ./
-COPY tools/decoder/apks.lock tools/decoder/lock.awk tools/decoder/provision.sh tools/decoder/fetch-apk.sh tools/decoder/fetch-source.sh tools/decoder/build.sh tools/decoder/ffmpeg.patch tools/decoder/sandbox.h tools/decoder/sandbox-test.c tools/decoder/descriptor-test.c tools/decoder/native-notices.lock tools/decoder/native-inputs.lock tools/decoder/native-inputs.sh ./tools/decoder/
-RUN sh tools/decoder/provision.sh fetch /tmp/decoder-apks
-RUN --network=none sh tools/decoder/provision.sh install /tmp/decoder-apks
-RUN sh tools/decoder/fetch-source.sh /tmp/decoder-source
-RUN --network=none sh tools/decoder/build.sh /tmp/decoder-source/ffmpeg-9.1.tar.xz /tmp/decoder-source/ffmpeg-9.1.tar.xz.asc /tmp/decoder-source/ffmpeg-devel.asc /decoder
-RUN --network=none sh tools/decoder/native-inputs.sh /decoder/build / "$(apk --print-arch)" /decoder/corresponding-source/native-inputs && cp /tmp/decoder-source/native-notices/* /decoder/notices/ && cp /tmp/decoder-apks/after.txt /decoder/corresponding-source/installed-apks && cp tools/decoder/apks.lock tools/decoder/lock.awk tools/decoder/provision.sh tools/decoder/fetch-source.sh tools/decoder/native-notices.lock tools/decoder/native-inputs.lock tools/decoder/native-inputs.sh /decoder/corresponding-source/tools/decoder/ && cc -static -pthread -O2 -Wall -Wextra -o /decoder/sandbox-test tools/decoder/sandbox-test.c && cc -static -O2 -Wall -Wextra -o /decoder/descriptor-test tools/decoder/descriptor-test.c
-
-# Build-only export: the native candidate producer checks these exact bytes.
-FROM scratch AS decoder-artifacts
-COPY --from=decoder-builder /decoder/podcairn-ffmpeg /podcairn-ffmpeg
-COPY --from=decoder-builder /decoder/notices /notices
-COPY --from=decoder-builder /decoder/corresponding-source /corresponding-source
-COPY --from=decoder-builder /decoder/sandbox-test /sandbox-test
-COPY --from=decoder-builder /decoder/descriptor-test /descriptor-test
 
 FROM builder-base AS builder
 ARG TARGETOS TARGETARCH
@@ -47,10 +27,15 @@ COPY --from=builder /tmp/podcairn-runtime-passwd /etc/passwd
 COPY --from=builder /podcairn /podcairn
 COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/
 
+# A missing component input falls back to scratch, so runtime COPY fails closed.
+# Normal app builds pass a digest-pinned image; qualification may override this
+# name with the verified local named context `decoder-component`.
+FROM ${DECODER_COMPONENT_IMAGE} AS decoder-runtime
+
 # The service image is built natively on each target; no host decoder fallback.
 FROM runtime-base AS runtime
-COPY --from=decoder-builder /decoder/podcairn-ffmpeg /podcairn-ffmpeg
-COPY --from=decoder-builder /decoder/notices /licenses/ffmpeg/
+COPY --from=decoder-runtime /podcairn-ffmpeg /podcairn-ffmpeg
+COPY --from=decoder-runtime /notices/ /licenses/ffmpeg/
 USER nobody
 ENV CONFIG_DIR=/config MEDIA_DIR=/media
 EXPOSE 8080

@@ -15,6 +15,11 @@ on:
         description: 'Exact current main commit to qualify (no publication)'
         required: true
         type: string
+      component_refresh:
+        description: 'Force fresh native component reconstruction instead of admitted application qualification'
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: validate-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
@@ -37,6 +42,7 @@ jobs:
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
       origin: ${{ steps.mode.outputs.origin }}
+      qualification-path: ${{ steps.mode.outputs.qualification-path }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +56,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           DISPATCH_REVISION: ${{ inputs.revision }}
+          SCHEDULE: ${{ github.event.schedule }}
+          COMPONENT_REFRESH: ${{ inputs.component_refresh }}
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD"
           if [[ "$EVENT" == workflow_dispatch ]]; then
@@ -77,10 +85,89 @@ jobs:
             *) exit 1 ;;
           esac
           printf 'mode=%s\norigin=%s:%s:%s\n' "$mode" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$HEAD" >> "$GITHUB_OUTPUT"
+          if [[ "$mode" == full ]]; then
+            refresh=()
+            if [[ "$EVENT" == workflow_dispatch && "$COMPONENT_REFRESH" == true ]]; then refresh+=(--refresh-component); fi
+            route=$(python3 -B tools/decoder/qualification-route.py --base "$BASE" --head "$HEAD" --event "$EVENT" --schedule "$SCHEDULE" "${refresh[@]}")
+            printf 'qualification-path=%s\n' "$route" >> "$GITHUB_OUTPUT"
+            echo "Exact-head qualification route: $route"
+          else
+            printf 'qualification-path=documentation\n' >> "$GITHUB_OUTPUT"
+          fi
+
+  application-qualification:
+    needs: [classify, source-security]
+    if: needs.classify.outputs.mode == 'full' && needs.classify.outputs.qualification-path == 'application' && needs.source-security.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build app from admitted component and verify platform OCI
+        env:
+          ARCH: ${{ matrix.arch }}
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          mkdir -p "$RUNNER_TEMP/application-qualified"
+          origin=$(git remote get-url origin)
+          bash tools/decoder/build-application.sh "$ARCH" \
+            "$RUNNER_TEMP/application-qualified/platform.oci.tar" \
+            "$RUNNER_TEMP/test-decoder" "$RUNNER_TEMP/decoder-component" | tee "$RUNNER_TEMP/app-build.log"
+          builder_fingerprint=$(sed -n 's/^APP_BUILDER_FINGERPRINT //p' "$RUNNER_TEMP/app-build.log")
+          [[ "$builder_fingerprint" =~ ^[a-f0-9]{64}$ ]]
+          python3 -B tools/decoder/application-handoff.py record \
+            "$RUNNER_TEMP/application-qualified/platform.oci.tar" "$RUNNER_TEMP/application-qualified" \
+            --arch "$ARCH" --revision "$REVISION" --origin "${origin%.git}" \
+            --builder-fingerprint "$builder_fingerprint"
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -cf "$RUNNER_TEMP/application-component.tar" -C "$RUNNER_TEMP/decoder-component" .
+          bash tools/install-media-packages.sh deep
+          python3 -B tools/decoder/test-decoder.py "$RUNNER_TEMP/test-decoder/podcairn-ffmpeg" pkg/podcairn/testdata/media
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: application-oci-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-qualified/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: application-component-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-component.tar
+          if-no-files-found: error
+          retention-days: 10
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-ffmpeg-source-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/decoder-component/ffmpeg-source.tar.gz
+          if-no-files-found: error
+          retention-days: 10
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.arch == 'amd64'
+        with:
+          name: test-decoder-amd64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-decoder/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
   source-check:
-    needs: qualification
-    if: github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1'
+    needs: [classify, qualification, application-qualification]
+    if: ${{ !cancelled() && needs.classify.result == 'success' && (needs.classify.outputs.qualification-path == 'application' && needs.application-qualification.result == 'success' && needs.qualification.result == 'skipped' || (needs.classify.outputs.qualification-path == 'pre-admission-component' || needs.classify.outputs.qualification-path == 'component-refresh') && needs.qualification.result == 'success' && needs.application-qualification.result == 'skipped') && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -149,9 +236,15 @@ jobs:
           path: ${{ runner.temp }}/test-decoder-input
           digest-mismatch: error
       - name: Install exact qualified test decoder
+        env:
+          QUALIFICATION_PATH: ${{ needs.classify.outputs.qualification-path }}
         run: |
           set -euo pipefail
-          python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          if [[ "$QUALIFICATION_PATH" == application ]]; then
+            python3 -B tools/decoder/native-handoff.py install-pinned-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          else
+            python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          fi
           printf 'PODCAIRN_TEST_DECODER=%s\n' "$RUNNER_TEMP/podcairn-test-decoder" >> "$GITHUB_ENV"
       - name: Test and coverage with required independent media tools
         # The complete ordinary suite can approach ten minutes on hosted runners.
@@ -258,7 +351,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B tools/decoder/test-fetch-apk.py
-          python3 -B tools/test-build-input-bundle.py
           python3 -B tools/decoder/test-native-source.py
           work=$(mktemp -d "$RUNNER_TEMP/native-source.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
@@ -318,8 +410,8 @@ jobs:
           compression-level: 1
 
   race:
-    needs: [race-compile, qualification]
-    if: needs.race-compile.result == 'success' && needs.qualification.result == 'success'
+    needs: [classify, race-compile, qualification, application-qualification]
+    if: ${{ !cancelled() && needs.race-compile.result == 'success' && needs.classify.result == 'success' && (needs.classify.outputs.qualification-path == 'application' && needs.application-qualification.result == 'success' && needs.qualification.result == 'skipped' || (needs.classify.outputs.qualification-path == 'pre-admission-component' || needs.classify.outputs.qualification-path == 'component-refresh') && needs.qualification.result == 'success' && needs.application-qualification.result == 'skipped') }}
     runs-on: ubuntu-24.04
     # Dedicated 10k and 5k reconciliation tests have measured 15m/12m
     # test-process budgets plus artifact/setup headroom. Other jobs stay 12m.
@@ -351,9 +443,15 @@ jobs:
           path: ${{ runner.temp }}/test-decoder-input
           digest-mismatch: error
       - name: Install exact qualified test decoder
+        env:
+          QUALIFICATION_PATH: ${{ needs.classify.outputs.qualification-path }}
         run: |
           set -euo pipefail
-          python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          if [[ "$QUALIFICATION_PATH" == application ]]; then
+            python3 -B tools/decoder/native-handoff.py install-pinned-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          else
+            python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          fi
           printf 'PODCAIRN_TEST_DECODER=%s\n' "$RUNNER_TEMP/podcairn-test-decoder" >> "$GITHUB_ENV"
       - name: Verify and run complete race-test shard
         env:
@@ -365,8 +463,8 @@ jobs:
           GOPROXY=off python3 -B tools/race-shard.py "$SHARD" --bundle "$RUNNER_TEMP/race-bundle" --manifest-sha256 "$MANIFEST" --producer-attempt "$PRODUCER_ATTEMPT"
 
   filesystem:
-    needs: qualification
-    if: github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1'
+    needs: [classify, qualification, application-qualification]
+    if: ${{ !cancelled() && needs.classify.result == 'success' && (needs.classify.outputs.qualification-path == 'application' && needs.application-qualification.result == 'success' && needs.qualification.result == 'skipped' || (needs.classify.outputs.qualification-path == 'pre-admission-component' || needs.classify.outputs.qualification-path == 'component-refresh') && needs.qualification.result == 'success' && needs.application-qualification.result == 'skipped') && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -388,9 +486,15 @@ jobs:
           path: ${{ runner.temp }}/test-decoder-input
           digest-mismatch: error
       - name: Install exact qualified test decoder
+        env:
+          QUALIFICATION_PATH: ${{ needs.classify.outputs.qualification-path }}
         run: |
           set -euo pipefail
-          python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          if [[ "$QUALIFICATION_PATH" == application ]]; then
+            python3 -B tools/decoder/native-handoff.py install-pinned-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          else
+            python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          fi
           printf 'PODCAIRN_TEST_DECODER=%s\n' "$RUNNER_TEMP/podcairn-test-decoder" >> "$GITHUB_ENV"
       - name: Test real disposable Linux filesystem
         env:
@@ -455,7 +559,7 @@ jobs:
 
   # Stable admission name; every required family must succeed.
   check:
-    needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, deep]
+    needs: [classify, source-check, source-security, race-compile, race, filesystem, candidate, image-smoke, qualification, application-qualification, deep]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -469,6 +573,7 @@ jobs:
           CLASSIFY_ORIGIN: ${{ needs.classify.outputs.origin }}
           EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
           QUALIFICATION_MODE: ${{ needs.classify.outputs.mode }}
+          QUALIFICATION_PATH: ${{ needs.classify.outputs.qualification-path }}
           SOURCE_RESULT: ${{ needs.source-check.result }}
           SOURCE_SECURITY_RESULT: ${{ needs.source-security.result }}
           RACE_COMPILE_RESULT: ${{ needs.race-compile.result }}
@@ -477,6 +582,7 @@ jobs:
           CANDIDATE_RESULT: ${{ needs.candidate.result }}
           SMOKE_RESULT: ${{ needs.image-smoke.result }}
           NATIVE_RESULT: ${{ needs.qualification.result }}
+          APPLICATION_RESULT: ${{ needs.application-qualification.result }}
           DEEP_RESULT: ${{ needs.deep.result }}
           SECURITY_ONLY: ${{ github.event_name == 'schedule' && github.event.schedule == '17 5 * * 1' }}
         run: |
@@ -488,12 +594,20 @@ jobs:
           if [[ "$QUALIFICATION_MODE" == documentation ]]; then
             test "$SECURITY_ONLY" = false
             [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == pull_request ]]
-            test "$SOURCE_RESULT/$SOURCE_SECURITY_RESULT/$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$NATIVE_RESULT/$DEEP_RESULT" = skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped
+            test "$SOURCE_RESULT/$SOURCE_SECURITY_RESULT/$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$NATIVE_RESULT/$APPLICATION_RESULT/$DEEP_RESULT" = skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped/skipped
             echo 'Documentation-only acceptance; not full application or release qualification'
             exit 0
           fi
           test "$QUALIFICATION_MODE" = full
-          test "$SOURCE_SECURITY_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT/$NATIVE_RESULT" = success/success/success/success
+          test "$SOURCE_SECURITY_RESULT/$CANDIDATE_RESULT/$SMOKE_RESULT" = success/success/success
+          if [[ "$QUALIFICATION_PATH" == application ]]; then
+            test "$NATIVE_RESULT/$APPLICATION_RESULT" = skipped/success
+            echo 'Admitted-component application qualification; decoder compilation was skipped.'
+          else
+            [[ "$QUALIFICATION_PATH" == pre-admission-component || "$QUALIFICATION_PATH" == component-refresh ]]
+            test "$NATIVE_RESULT/$APPLICATION_RESULT" = success/skipped
+            echo 'Pre-admission component construction and candidate checks only; this does not establish admitted-component application qualification.'
+          fi
           if [[ "$SECURITY_ONLY" == true ]]; then
             test "$SOURCE_RESULT/$RACE_COMPILE_RESULT/$RACE_RESULT/$FILESYSTEM_RESULT/$DEEP_RESULT" = skipped/skipped/skipped/skipped/skipped
             echo 'Weekly security-only qualification; not release admission'
@@ -521,8 +635,8 @@ jobs:
           python3 -B tools/prepare-release.py check-attempt
 
   deep:
-    needs: qualification
-    if: github.event_name != 'pull_request' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1')
+    needs: [classify, qualification, application-qualification]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1') && needs.classify.result == 'success' && (needs.classify.outputs.qualification-path == 'application' && needs.application-qualification.result == 'success' && needs.qualification.result == 'skipped' || (needs.classify.outputs.qualification-path == 'pre-admission-component' || needs.classify.outputs.qualification-path == 'component-refresh') && needs.qualification.result == 'success' && needs.application-qualification.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:
@@ -562,9 +676,15 @@ jobs:
           path: ${{ runner.temp }}/test-decoder-input
           digest-mismatch: error
       - name: Install exact qualified test decoder
+        env:
+          QUALIFICATION_PATH: ${{ needs.classify.outputs.qualification-path }}
         run: |
           set -euo pipefail
-          python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          if [[ "$QUALIFICATION_PATH" == application ]]; then
+            python3 -B tools/decoder/native-handoff.py install-pinned-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          else
+            python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/test-decoder-input" "$RUNNER_TEMP/podcairn-test-decoder"
+          fi
           printf 'PODCAIRN_TEST_DECODER=%s\n' "$RUNNER_TEMP/podcairn-test-decoder" >> "$GITHUB_ENV"
       - name: Run archive-scale stress with exact locked dependencies
         timeout-minutes: 22
@@ -574,7 +694,8 @@ jobs:
           python3 -B tools/race-shard.py --check-events "$RUNNER_TEMP/deep-tests.jsonl" --deep
 
   candidate:
-    needs: qualification
+    needs: [classify, qualification, application-qualification, source-security]
+    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.source-security.result == 'success' && (needs.classify.outputs.qualification-path == 'application' && needs.application-qualification.result == 'success' && needs.qualification.result == 'skipped' || (needs.classify.outputs.qualification-path == 'pre-admission-component' || needs.classify.outputs.qualification-path == 'component-refresh') && needs.qualification.result == 'success' && needs.application-qualification.result == 'skipped') }}
     permissions:
       contents: read
       actions: read
@@ -594,22 +715,62 @@ jobs:
       - name: Install verified distribution registry transport
         run: bash tools/install-skopeo.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.classify.outputs.qualification-path != 'application'
         with:
           name: native-oci-amd64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native/amd64
           digest-mismatch: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.classify.outputs.qualification-path != 'application'
         with:
           name: native-oci-arm64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native/arm64
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.classify.outputs.qualification-path != 'application'
+        with:
+          name: decoder-component-input-amd64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/component-input/amd64
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.classify.outputs.qualification-path != 'application'
+        with:
+          name: decoder-component-input-arm64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/component-input/arm64
           digest-mismatch: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-material/sources/runtime
           digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.classify.outputs.qualification-path == 'application'
+        with:
+          name: application-oci-amd64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application/amd64
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.classify.outputs.qualification-path == 'application'
+        with:
+          name: application-oci-arm64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application/arm64
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.classify.outputs.qualification-path == 'application'
+        with:
+          name: application-component-amd64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-components/amd64
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.classify.outputs.qualification-path == 'application'
+        with:
+          name: application-component-arm64-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-components/arm64
+          digest-mismatch: error
       - name: Assemble verified native OCI candidates without rebuilding
         id: build
+        env:
+          QUALIFICATION_PATH: ${{ needs.classify.outputs.qualification-path }}
         run: |
           set -euo pipefail
           revision=$(git rev-parse HEAD)
@@ -619,6 +780,10 @@ jobs:
           export PYTHONDONTWRITEBYTECODE=1
           python3 -B tools/test-inspect-oci.py
           python3 -B tools/decoder/test-native-handoff.py
+          python3 -B tools/decoder/test-component.py
+          python3 -B tools/decoder/test-component-consumer.py
+          python3 -B tools/decoder/test-qualification-route.py
+          python3 -B tools/decoder/test-application-handoff.py
           python3 -B tools/test-build-context.py
           python3 -B tools/test-publish-oci.py
           python3 -B tools/test-release-ci.py
@@ -637,6 +802,48 @@ jobs:
           # A clean context must include the embedded version, not ignored local files.
           grep -Fx "!pkg/podcairn/VERSION" .dockerignore
           git archive --format=tar HEAD | tar -tf - | grep -x "pkg/podcairn/VERSION"
+          if [[ "$QUALIFICATION_PATH" == application ]]; then
+            material="$RUNNER_TEMP/release-material"
+            mkdir "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/decoder-components" "$material/sboms"
+            for arch in amd64 arm64; do
+              package="$RUNNER_TEMP/decoder-components/$arch"
+              pin=$(python3 -B tools/decoder/component-consumer.py resolve --arch "$arch")
+              manifest_sha=$(printf '%s' "$pin" | jq -er .manifest_sha256)
+              python3 -B tools/decoder/component-consumer.py stage-rootfs \
+                "$RUNNER_TEMP/application-components/$arch/application-component.tar" "$RUNNER_TEMP/staged-$arch" \
+                --arch "$arch" --manifest-sha256 "$manifest_sha" --package-output "$package"
+              python3 -B tools/decoder/component.py verify-consumed "$package" --arch "$arch"
+              echo "$manifest_sha  $package/component.json" | sha256sum -c -
+              cp "$package/qualification/native-evidence.json" "$material/sboms/$arch-native-evidence.json"
+              cp "$package/ffmpeg-source.tar.gz" "$material/sources/ffmpeg-$arch-source.tar.gz"
+            done
+            origin=$(git remote get-url origin)
+            python3 -B tools/decoder/application-handoff.py merge "$RUNNER_TEMP/application" \
+              "$RUNNER_TEMP/candidate/podcairn.oci.tar" --revision "$revision" --origin "${origin%.git}" \
+              --components "$RUNNER_TEMP/decoder-components"
+            index=$(sed -n 's/^index=//p' "$GITHUB_OUTPUT")
+            fingerprints=$(sed -n 's/^builder-fingerprint=//p' "$GITHUB_OUTPUT")
+            [[ "$index" =~ ^sha256:[a-f0-9]{64}$ ]]
+            [[ "$fingerprints" =~ ^\{"amd64":"[a-f0-9]{64}","arm64":"[a-f0-9]{64}"\}$ ]]
+            archive=$(sha256sum "$RUNNER_TEMP/candidate/podcairn.oci.tar" | cut -d ' ' -f1)
+            mkdir "$RUNNER_TEMP/application-evidence"
+            for arch in amd64 arm64; do
+              builder_fingerprint=$(printf '%s' "$fingerprints" | jq -er ".[$(printf '%s' "$arch" | jq -R .)]")
+              python3 -B tools/decoder/application-handoff.py evidence \
+                "$RUNNER_TEMP/candidate/podcairn.oci.tar" \
+                "$RUNNER_TEMP/application-evidence/$arch-native-evidence.json" \
+                --components "$RUNNER_TEMP/decoder-components" --arch "$arch" --revision "$revision" \
+                --origin "${origin%.git}" --index "$index" --archive-sha256 "$archive" \
+                --builder-fingerprint "$builder_fingerprint"
+            done
+            python3 -B tools/release-sources.py bind-admitted "$material" \
+              "$RUNNER_TEMP/decoder-components" "$revision" "$GITHUB_RUN_ID" \
+              "$GITHUB_RUN_ATTEMPT" "$index" "$archive"
+            bash tools/publish-oci.sh verify-admitted "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$archive" "$index" "$revision"
+            printf 'revision=%s\narchive-sha256=%s\n' "$revision" "$archive" >> "$GITHUB_OUTPUT"
+            printf '### Admitted-component application qualification\n\n```text\nrevision=%s\nindex=%s\narchive-sha256=%s\nrun=%s\nattempt=%s\n```\n' \
+              "$revision" "$index" "$archive" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+          else
           mkdir "$RUNNER_TEMP/candidate"
           python3 -B tools/decoder/native-handoff.py merge "$RUNNER_TEMP/native" "$RUNNER_TEMP/candidate/podcairn.oci.tar"
           # Read the validated outputs just emitted by the merge tool.
@@ -648,14 +855,23 @@ jobs:
           # Exercise real corresponding-source binding before candidate upload.
           material="$RUNNER_TEMP/release-material"
           mkdir "$material/sboms"
+          mkdir "$RUNNER_TEMP/decoder-components"
           for arch in amd64 arm64; do
             cp "$RUNNER_TEMP/native/$arch/ffmpeg-source.tar.gz" "$material/sources/ffmpeg-$arch-source.tar.gz"
             python3 -B tools/decoder/native-evidence.py record-platform "$material/sources/runtime" --native "$RUNNER_TEMP/native/$arch" --arch "$arch" --output "$material/sboms/$arch-native-evidence.json"
+            python3 -B tools/decoder/component.py create "$RUNNER_TEMP/component-input/$arch" \
+              "$material/sboms/$arch-native-evidence.json" "$material/sources/runtime" \
+              "$RUNNER_TEMP/decoder-components/$arch" --arch "$arch"
+            python3 -B tools/decoder/component.py verify "$RUNNER_TEMP/decoder-components/$arch" --arch "$arch"
+            component_image="$RUNNER_TEMP/decoder-components/$arch.oci.tar"
+            bash tools/decoder/build-component-image.sh "$RUNNER_TEMP/decoder-components/$arch" "$arch" "$component_image"
+            bash tools/decoder/verify-component-image.sh "$RUNNER_TEMP/decoder-components/$arch" "$arch" "$component_image"
           done
           python3 -B tools/release-sources.py bind "$material" "$revision" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$index" "$archive"
           bash tools/publish-oci.sh verify "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$archive" "$index" "$revision"
           printf 'revision=%s\narchive-sha256=%s\n' "$revision" "$archive" >> "$GITHUB_OUTPUT"
           printf '### OCI candidate\n\n```text\nrevision=%s\nindex=%s\narchive-sha256=%s\nrun=%s\nattempt=%s\n```\n' "$revision" "$index" "$archive" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Require CI source retention before candidate distribution
         env:
           GH_TOKEN: ${{ github.token }}
@@ -668,9 +884,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: decoder-components-${{ steps.build.outputs.revision }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/decoder-components/
+          if-no-files-found: error
+          retention-days: 10
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.classify.outputs.qualification-path == 'application'
+        with:
+          name: native-evidence-amd64-${{ steps.build.outputs.revision }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-evidence/amd64-native-evidence.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.classify.outputs.qualification-path == 'application'
+        with:
+          name: native-evidence-arm64-${{ steps.build.outputs.revision }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-evidence/arm64-native-evidence.json
+          if-no-files-found: error
+          retention-days: 7
 
   image-smoke:
-    needs: candidate
+    needs: [classify, candidate]
     strategy:
       fail-fast: false
       matrix:
@@ -697,12 +934,15 @@ jobs:
           REVISION: ${{ needs.candidate.outputs.revision }}
           INDEX: ${{ needs.candidate.outputs.index }}
           ARCHIVE_SHA: ${{ needs.candidate.outputs.archive-sha256 }}
+          QUALIFICATION_PATH: ${{ needs.classify.outputs.qualification-path }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVISION"
           echo "$ARCHIVE_SHA  $RUNNER_TEMP/candidate/podcairn.oci.tar" | sha256sum -c -
           origin=$(git remote get-url origin)
-          python3 -B tools/inspect-oci.py "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$INDEX" "$REVISION" --origin "${origin%.git}" --arch "$ARCH" --docker-tar "$RUNNER_TEMP/platform.tar" | tee "$RUNNER_TEMP/inspection.txt"
+          component_mode=()
+          if [[ "$QUALIFICATION_PATH" == application ]]; then component_mode=(--decoder-component admitted); fi
+          python3 -B tools/inspect-oci.py "$RUNNER_TEMP/candidate/podcairn.oci.tar" "$INDEX" "$REVISION" --origin "${origin%.git}" --arch "$ARCH" --docker-tar "$RUNNER_TEMP/platform.tar" "${component_mode[@]}" | tee "$RUNNER_TEMP/inspection.txt"
           expected=$(awk '/^expected loaded config / {print $4}' "$RUNNER_TEMP/inspection.txt")
           docker load -i "$RUNNER_TEMP/platform.tar"
           docker image inspect --format '{{.Id}} {{.Architecture}} {{.Config.User}}' podcairn:candidate
@@ -1062,7 +1302,7 @@ jobs:
       contents: read
       actions: read
     # Keep native runtime diagnostics independent of a failed source feed.
-    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && needs.classify.outputs.origin == format('{0}:{1}:{2}', github.run_id, github.run_attempt, github.event.pull_request.head.sha || github.sha) }}
+    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && (needs.classify.outputs.qualification-path == 'pre-admission-component' || needs.classify.outputs.qualification-path == 'component-refresh') && needs.classify.outputs.origin == format('{0}:{1}:{2}', github.run_id, github.run_attempt, github.event.pull_request.head.sha || github.sha) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1130,66 +1370,15 @@ jobs:
           fi
           cmp go.mod "$RUNNER_TEMP/go.mod"
           cmp go.sum "$RUNNER_TEMP/go.sum"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'codex/build-input-durability' && github.event.pull_request.head.repo.full_name == 'Certain1989/PodCairn' && github.event.pull_request.user.login == 'Certain1989' && needs.source-security.result == 'success' }}
-        with:
-          name: native-source-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native-source-evidence
-          digest-mismatch: error
       - name: Qualify exact native confined decoder and service image
         timeout-minutes: 20
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          HEAD_REF: ${{ github.head_ref }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
           python3 -B tools/decoder/test-lock.py
           python3 -B tools/decoder/test-fetch-source.py
           python3 -B tools/decoder/test-native-artifacts.py
-          python3 -B tools/test-build-input-license-inventory.py
-          python3 -B tools/test-inspect-build-input-oci.py
           bash tools/install-media-packages.sh deep
-          if [[ "$EVENT_NAME" == pull_request && "$HEAD_REF" == codex/build-input-durability && "$PR_AUTHOR" == Certain1989 && "$HEAD_REPO" == Certain1989/PodCairn ]]; then
-            bundle_work=$(mktemp -d "$RUNNER_TEMP/build-inputs.XXXXXXXX")
-            trap 'rm -rf -- "$bundle_work"' EXIT
-            native_source="$RUNNER_TEMP/native-source-evidence/native-runtime-source.tar"
-            if [[ -f "$native_source" ]]; then
-              python3 -B tools/build-input-bundle.py acquire "$bundle_work/staging" --native-source "$native_source"
-            else
-              # License evidence depends only on the exact APKs, so collect it
-              # even when the independently required native source artifact is unavailable.
-              python3 -B tools/build-input-bundle.py acquire-apks "$bundle_work/staging"
-            fi
-            inventory_status=0
-            python3 -B tools/build-input-license-inventory.py "$bundle_work/staging" \
-              --summary-output "$RUNNER_TEMP/build-input-license-summary.json" \
-              > "$RUNNER_TEMP/build-input-license-inventory.json" || inventory_status=$?
-            if [[ -f "$RUNNER_TEMP/build-input-license-summary.json" ]]; then
-              tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/build-input-license-summary.json"
-            fi
-            if [[ "$inventory_status" != 0 ]]; then exit "$inventory_status"; fi
-            if [[ ! -f "$native_source" ]]; then
-              echo 'verified native runtime source archive unavailable; offline qualification cannot continue' >&2
-              exit 1
-            fi
-            bundle="$bundle_work/podcairn-build-inputs.tar"
-            python3 -B tools/build-input-bundle.py create "$bundle_work/staging" "$bundle" "$(git rev-parse HEAD)"
-            stat --format='local verified build-input bundle bytes=%s' "$bundle"
-            sha256sum "$bundle"
-            PODCAIRN_BUILD_INPUT_BUNDLE="$bundle" bash tools/decoder/qualify-native.sh "$RUNNER_TEMP/native-qualified"
-            printf '### Locked APK license inventory\n\nThe full lock-bound package, license, origin and source URL inventory is attached as `build-input-license-inventory-%s-%s`. It is metadata for legal review and does not admit redistribution.\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
-          else
-            bash tools/decoder/qualify-native.sh "$RUNNER_TEMP/native-qualified"
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ always() && github.event_name == 'pull_request' && github.head_ref == 'codex/build-input-durability' && github.event.pull_request.head.repo.full_name == 'Certain1989/PodCairn' && github.event.pull_request.user.login == 'Certain1989' }}
-        with:
-          name: build-input-license-inventory-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/build-input-license-inventory.json
-          if-no-files-found: warn
-          retention-days: 7
+          bash tools/decoder/qualify-native.sh "$RUNNER_TEMP/native-qualified"
       - name: Scan isolated dependency probes
         env:
           CGO_ENABLED: '0'
@@ -1203,7 +1392,7 @@ jobs:
           python3 -B "$GITHUB_WORKSPACE/tools/go-vulndb.py" scan "$RUNNER_TEMP/go-db" "$scanner" -mode=binary "$RUNNER_TEMP/probe.test"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: ${{ needs.source-security.result == 'success' && (github.event_name != 'pull_request' || github.head_ref != 'codex/build-input-durability') }}
+        if: ${{ needs.source-security.result == 'success' }}
         with:
           name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-source-evidence
@@ -1268,6 +1457,13 @@ jobs:
           path: ${{ runner.temp }}/native-qualified/native/
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: decoder-component-input-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-qualified/component-input/
+          if-no-files-found: error
+          retention-days: 10
           compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.arch == 'amd64'

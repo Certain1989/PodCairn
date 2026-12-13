@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: MIT
 """Synthetic source admission and anonymous-download controls."""
 import datetime as dt
+import hashlib
 import importlib.util
+import importlib.machinery
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -51,6 +54,77 @@ class SourceRelease(unittest.TestCase):
         # handoff suites. Here isolate source receipt / public transport binding.
         with patch.object(s.native, 'check_source', return_value=self.common), patch.object(s.native.handoff, 'check_source', side_effect=lambda path, digest, arch: s.digest(path, s.native.handoff.MAX_SOURCE)['sha256']):
             s.bind(self.work, self.revision, '123', '1', 'sha256:'+'5'*64, '6'*64)
+
+    def test_monthly_reconstruction_freshness(self):
+        now = dt.datetime(2026, 12, 13, 12, tzinfo=dt.timezone.utc)
+        stamp = lambda days: (now - dt.timedelta(days=days)).isoformat().replace('+00:00', 'Z')
+        s.require_current_reconstruction(stamp(31), now)
+        for value in (stamp(32), stamp(-1), 'invalid'):
+            with self.assertRaises(ValueError):
+                s.require_current_reconstruction(value, now)
+
+    def test_admitted_component_source_binding_accepts_prior_native_receipt(self):
+        components = self.work / 'components'
+        components.mkdir()
+        expected = {}
+        (self.runtime / 'native-runtime-source.tar').write_bytes(b'current runtime source')
+        prior_source_record = dict(self.common, revision='2' * 40, run='456', attempt='2',
+                                   runtime_source_sha256=hashlib.sha256(b'current runtime source').hexdigest(),
+                                   advisories_sha256='c' * 64)
+        current_advisories = {'retrieved': '2026-12-13T10:00:00Z', 'alpine_source': 'synthetic',
+                              'alpine_sha256': 'd' * 64, 'components': {'synthetic': {'unresolved': []}}}
+        component_advisories = dict(current_advisories, retrieved='2026-12-01T10:00:00Z')
+        for arch in s.native.handoff.ARCHES:
+            package = components / arch
+            (package / 'qualification').mkdir(parents=True)
+            (package / 'corresponding-source/runtime').mkdir(parents=True)
+            (package / 'ffmpeg-source.tar.gz').write_bytes(('ffmpeg ' + arch).encode())
+            runtime = package / 'corresponding-source/runtime/native-runtime-source.tar'
+            runtime.write_bytes(b'current runtime source')
+            (package / 'corresponding-source/runtime/native-source-record.json').write_text(json.dumps(prior_source_record) + '\n')
+            (package / 'corresponding-source/runtime/native-advisories.json').write_text(json.dumps(component_advisories) + '\n')
+            manifest = package / 'component.json'
+            manifest.write_bytes(b'{"synthetic":true}\n')
+            producer = {'revision': '2' * 40, 'run': '456', 'attempt': '2', 'builder_fingerprint': '4' * 64,
+                        'index': 'sha256:' + '7' * 64}
+            (package / 'qualification/native.json').write_text('{}\n')
+            manifest_hash = hashlib.sha256(manifest.read_bytes()).hexdigest()
+            expected[arch] = (package, manifest_hash, producer)
+        verified = {arch: {"source": {"source_package_sha256": hashlib.sha256((package / 'ffmpeg-source.tar.gz').read_bytes()).hexdigest()},
+                           "qualification": {"runtime_source_sha256": hashlib.sha256((package / 'corresponding-source/runtime/native-runtime-source.tar').read_bytes()).hexdigest(),
+                                            "revision": '2' * 40, "run": '456', "attempt": '2'},
+                           "executable": {"sha256": '3' * 64}}
+                    for arch, (package, _, _) in expected.items()}
+        fake_component = SimpleNamespace(verify_package=lambda package, arch, **_kw: verified[arch])
+        class FakeLoader:
+            def create_module(self, spec):
+                return None
+            def exec_module(self, module):
+                module.__dict__.update(fake_component.__dict__)
+        fake_spec = importlib.machinery.ModuleSpec('synthetic_component', FakeLoader())
+        original_spec = s.importlib.util.spec_from_file_location
+        s.importlib.util.spec_from_file_location = lambda *_args, **_kwargs: fake_spec
+        try:
+            (self.sources / s.BINDING).unlink()
+            self.common['runtime_source_sha256'] = hashlib.sha256(b'current runtime source').hexdigest()
+            with patch.object(s.native.handoff.consumer, 'pin_for',
+                              side_effect=lambda _lock, arch: {'manifest_sha256': expected[arch][1]}), \
+                 patch.object(s.native, 'read_json',
+                              side_effect=lambda path: (expected['amd64'][2] if 'amd64' in str(path) else expected['arm64'][2])
+                              if str(path).endswith('qualification/native.json') else
+                              component_advisories if '/corresponding-source/' in str(path) else current_advisories), \
+                 patch.object(s.native.handoff, 'check_source',
+                              side_effect=lambda path, _decoder, _arch: hashlib.sha256(path.read_bytes()).hexdigest()), \
+                 patch.object(s.native, 'check_source',
+                              side_effect=lambda path, revision, run, attempt, **_kw:
+                              prior_source_record if '/corresponding-source/' in str(path) else dict(self.common)), \
+                 patch.object(s, 'digest', side_effect=lambda path, cap: {'size': path.stat().st_size, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}):
+                s.bind_admitted(self.work, components, self.revision, '123', '1', 'sha256:'+'5'*64, '6'*64)
+        finally:
+            s.importlib.util.spec_from_file_location = original_spec
+        binding = json.loads((self.sources / s.BINDING).read_text())
+        self.assertEqual(binding['decoder_sha256'], {'amd64': 'sha256:'+'3'*64, 'arm64': 'sha256:'+'3'*64})
+        self.assertEqual(binding['component_qualification']['amd64']['run'], '456')
 
     def open(self, url):
         if url == f'https://api.github.com/repos/{s.REPO}/releases/tags/{self.tag}':

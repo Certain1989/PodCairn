@@ -82,13 +82,11 @@ complete lock and Alpine package signatures before its network-disabled
 installation. Each package set also has 2 GiB and 30 minute aggregate limits.
 This improves retrieval diagnostics and resilience; it does not yet make the
 inputs durable or remove upstream mirrors from the normal build path.
-The separately checked local archive format and its redistribution gates are
-documented in [Native build-input bundles](../BUILD-INPUTS.md).
 
 Example on each native build runner (no emulation or untrusted package fallback):
 
 ```
-docker buildx build --platform linux/amd64 --target decoder-artifacts \
+docker buildx build --file tools/decoder/Dockerfile.component --platform linux/amd64 --target decoder-artifacts \
   --output type=local,dest=/path/to/new-output .
 ```
 
@@ -146,3 +144,118 @@ corresponding source while distributing the image. The GCC runtime inputs are
 built using the ordinary eligible GCC compilation process; their applicable
 licence texts and Runtime Library Exception are included. The musl notices are
 included separately. The Go application remains independently MIT licensed.
+
+## Decoder component identity and refresh
+
+The native qualification workflow also emits one `decoder-components` CI
+artifact for the exact run. Each platform directory has a canonical
+`component.json`, the static executable, FFmpeg notices, the exact FFmpeg
+source package, the native runtime corresponding-source archive, the SBOM,
+and the native image/evidence receipts. The manifest binds the executable
+bytes and mode, architecture, source archive and source package, build recipe,
+APK and link-input locks, notices, SBOM, builder fingerprint, native OCI
+index, and qualification attempt. `tools/decoder/component.py verify`
+recomputes the complete file inventory, checks static ELF architecture, and
+validates both source archives against the locked recipes. Missing, extra,
+changed, unsafe, writable, or unknown material is rejected.
+
+`tools/decoder/build-component-image.sh` verifies a platform package and emits
+an OCI image archive with that package rooted at `/`; it has no registry write
+path. The app builder consumes the same root layout using a digest-only named
+BuildKit base input.
+
+This CI artifact is short lived qualification evidence. It is not the
+immutable GHCR component, an anonymous corresponding-source offer, or a
+release input. The application `Dockerfile` has no decoder compiler stage. Its
+`runtime` target requires a `DECODER_COMPONENT_IMAGE` input and copies only the
+qualified executable and notices. `tools/decoder/build-application.sh`
+resolves the per-architecture immutable image digest, verifies the embedded
+component manifest digest and platform, then builds the service image from
+that exact digest. Missing input defaults to `scratch`, so image assembly fails
+when the decoder files are absent. `components.lock.json` deliberately has no admitted
+repository or platform digests yet, so the routine app builder fails closed
+until the owner approves source-first component publication and records both
+pins. Native qualification builds the decoder with the separate component
+Dockerfile, then assembles its verified local output as a named runtime context.
+Validate routes ordinary app-only changes through the admitted component
+consumer. Component recipe changes and monthly reconstruction select native
+component qualification. Component evidence reuse remains separate from the
+current application attempt; the app OCI, race shards, source tests, filesystem
+tests, smoke tests and scan records all bind to one exact run and attempt.
+
+## Candidate qualification before digest admission
+
+Native component construction and candidate qualification happen before any
+immutable GHCR digest can be admitted. The native AMD64 and ARM64 qualification
+jobs build the component from the exact source revision, check the decoder
+format and confinement requirements, and bind each result to its native image,
+source, notices, SBOM, builder fingerprint and workflow attempt. The candidate
+job creates and verifies each canonical component package, builds a local OCI
+image from it, reads the image back through the container daemon, and checks
+the exported rootfs against the package manifest and exact decoder bytes. The
+OCI images and packages remain short-lived qualification artifacts; the
+workflow has no registry write step.
+
+The Validate router selects one of three dispositions from the canonical lock,
+event and changed component recipe inputs. An empty lock selects
+`pre-admission-component`; a changed component recipe or monthly reconstruction
+selects `component-refresh`; otherwise a complete admitted lock selects
+`application`. An owner dispatch on exact main with complete admitted pins
+qualifies the application by default; `component_refresh: true` requests fresh
+native reconstruction instead. The empty lock always requires pre-admission
+qualification. A malformed or partially populated lock fails closed. Native
+component routes build on hosted AMD64/ARM64 runners and are reported as
+component/candidate qualification only. The application route pulls only each
+immutable lock digest, verifies the image rootfs and component manifest,
+assembles one native app OCI per architecture, and merges those same-attempt
+archives after exact inspection. It skips FFmpeg compilation. Source, race,
+filesystem, deep, candidate-image, scanner and smoke gates still apply. The test
+decoder is installed only after its component manifest and executable bytes
+match the admitted per-platform lock.
+
+The owner-controlled admission sequence is:
+
+1. Complete both native builds and candidate app-image qualification on the
+   exact source revision. Verify both component OCI readbacks and the complete
+   final OCI candidate, including the actual decoder bytes and notices.
+2. Independently review licensing, source correspondence, security evidence,
+   retention and recovery. Select the durable anonymous source destination.
+3. Publish and retain the exact corresponding-source assets first. Fetch them
+   anonymously and compare their hashes and manifests with the qualified
+   candidate before publishing any component image.
+4. Publish the exact per-platform component images to the owner-approved
+   protected registry location. Record each platform manifest digest and
+   component-manifest SHA-256; mutable tags are navigation only.
+5. After that evidence is accepted, add the two immutable image digests and
+   their component-manifest hashes to `components.lock.json`. App-only
+   qualification then consumes those exact pins and proves it did not compile
+   FFmpeg. Any source, image, recipe or security mismatch blocks admission.
+
+The registry destination and component payload admission are owner decisions.
+Until they are made, the production pin lock stays empty and the workflow
+reports only pre-admission component/candidate checks, not admitted-component
+application qualification. Synthetic routing and app-image merge fixtures
+exercise the admitted path without inventing production digests. Protected
+release preparation requires the admitted application job family, validates the
+exact component packages and source artifacts again, and rejects component
+reconstruction receipts older than 31 days. Current advisory and scanner
+freshness checks remain separate and mandatory.
+
+A protected component refresh must first complete fresh native
+builds, the decoder format and confinement matrix, SBOM and security review,
+exact source verification, and source-first durable anonymous source access.
+Only then can an owner-approved protected publication bind immutable
+per-platform component digests. Routine application builds must consume those
+exact admitted digests; application-only changes must not compile FFmpeg.
+No tag, floating URL, host decoder, or failed component lookup is an
+admission path.
+
+Rebuild and qualify the component when its source, patches, recipe, toolchain,
+or native locks change, when a relevant security finding requires it, and at
+least monthly as a reconstruction check. The existing weekly security and
+monthly deep qualification cadence remains in force. A failed reconstruction
+is a reported failure and blocks release until corrected qualification is
+available; it must not be hidden by reusing an older component as current.
+Keep the exact verified source and recovery materials under the documented
+retention and backup policy. Do not publish a compiler or APK bundle. Public
+component and source publication remains owner controlled.

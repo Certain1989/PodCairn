@@ -17,7 +17,8 @@ SOURCE = {
     "ffmpeg-9.1.tar.xz.asc": "8c0bf6017492434e11766c6cc841b30e4a6b31e896eaf813de0acd05757fd50e",
     "ffmpeg-devel.asc": "397b3becedcd5a98769967ff1ff8501ddc89f8368b8f766e4701377d7dbaabe5",
 }
-RECIPE = ("apks.lock", "lock.awk", "provision.sh", "fetch-source.sh", "build.sh", "ffmpeg.patch", "sandbox.h", "native-notices.lock", "native-inputs.lock", "native-inputs.sh")
+RECIPE = ("Dockerfile.component", "apks.lock", "lock.awk", "provision.sh", "fetch-source.sh", "build.sh", "ffmpeg.patch", "sandbox.h", "native-notices.lock", "native-inputs.lock", "native-inputs.sh")
+BUILDER_RECIPE = ("tools/patch-builder.sh", "tools/builder-apks.lock", "tools/builder-fingerprint.sh")
 NOTICES = ("COPYING.LGPLv2.1", "COPYING.LGPLv3", "LICENSE.md", "CREDITS", "PodCairn-MIT")
 
 
@@ -179,6 +180,7 @@ def verify(directory, arch, source=ROOT):
                  "binary-sha256", "config.h", "config_components.h", "ffmpeg-link.map", "elf-inventory",
                  "compiler-version", "linker-version", "config.mak", "installed-apks", "native-inputs")}
     expected |= {prefix + "tools/decoder/" + name for name in RECIPE}
+    expected |= {prefix + name for name in BUILDER_RECIPE}
     dirs = {str(parent) for name in expected for parent in Path(name).parents if str(parent) != "."}
     actual = set()
     for path in directory.rglob("*"):
@@ -215,6 +217,8 @@ def verify(directory, arch, source=ROOT):
         require(sha(regular(directory / "notices" / name)) == pin, "native runtime notice mismatch")
     for name in RECIPE:
         require(regular(material / "tools/decoder" / name) == regular(source / "tools/decoder" / name), "decoder recipe mismatch")
+    for name in BUILDER_RECIPE:
+        require(regular(material / name) == regular(source / name), "decoder builder recipe mismatch")
     require(regular(material / "LICENSE") == regular(source / "LICENSE") == regular(directory / "notices/PodCairn-MIT"), "MIT notice mismatch")
     config = regular(material / "config.h").decode("ascii")
     for flag in ("GPL", "NONFREE", "VERSION3", "NETWORK"):

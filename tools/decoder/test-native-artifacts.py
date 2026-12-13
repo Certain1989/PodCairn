@@ -171,6 +171,8 @@ class NativeExport(unittest.TestCase):
         self.addCleanup(p.stop)
         for name in verify.RECIPE:
             (self.material / "tools/decoder" / name).write_bytes((verify.ROOT / "tools/decoder" / name).read_bytes())
+        for name in verify.BUILDER_RECIPE:
+            (self.material / name).write_bytes((verify.ROOT / name).read_bytes())
         licence = (verify.ROOT / "LICENSE").read_bytes()
         (self.material / "LICENSE").write_bytes(licence)
         (self.root / "notices/PodCairn-MIT").write_bytes(licence)

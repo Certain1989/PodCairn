@@ -31,8 +31,8 @@ HISTORY = [
     "COPY /tmp/podcairn-runtime-passwd /etc/passwd # buildkit",
     "COPY /podcairn /podcairn # buildkit",
     "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/ # buildkit",
-    "COPY /decoder/podcairn-ffmpeg /podcairn-ffmpeg # buildkit",
-    "COPY /decoder/notices /licenses/ffmpeg/ # buildkit",
+    "COPY /podcairn-ffmpeg /podcairn-ffmpeg # buildkit",
+    "COPY /notices /licenses/ffmpeg/ # buildkit",
     "USER nobody",
     "ENV CONFIG_DIR=/config MEDIA_DIR=/media",
     "EXPOSE 8080/tcp",
@@ -118,28 +118,12 @@ def manifest_shape(manifest, attestation=False):
 
 
 def provenance_difference(actual, expected, path="statement"):
-    """Report expected field paths and shape counts, never metadata values."""
+    """Report only expected field paths, never untrusted metadata values or keys."""
     if type(actual) is not type(expected):
         return path + " (type)"
     if isinstance(expected, dict):
         if actual.keys() != expected.keys():
-            safe_keys = sorted(key for key in actual if isinstance(key, str) and
-                               re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]{0,80}", key))
-            details = "actual_field_names=" + ",".join(safe_keys)
-            request_args = actual.get("args") if path.endswith(".request") else None
-            if isinstance(request_args, dict):
-                arg_keys = sorted(key for key in request_args if isinstance(key, str) and
-                                  re.fullmatch(r"[A-Za-z][A-Za-z0-9._:-]{0,100}", key))
-                details += "; request_arg_names=" + ",".join(arg_keys)
-            root_value = actual.get("root") if path.endswith(".request") else None
-            root_request = root_value.get("request", {}) if isinstance(root_value, dict) else {}
-            root_args = root_request.get("args", {}) if isinstance(root_request, dict) else {}
-            if path.endswith(".request") and isinstance(root_args, dict):
-                root_arg_keys = sorted(key for key in root_args if isinstance(key, str) and
-                                       re.fullmatch(r"[A-Za-z][A-Za-z0-9._:-]{0,100}", key))
-                details += "; root_request_arg_names=" + ",".join(root_arg_keys)
-            return path + f" (object shape: actual_keys={len(actual)} expected_keys={len(expected)}; " + \
-                details + ")"
+            return path + " (object shape)"
         for key in expected:
             difference = provenance_difference(actual[key], expected[key], path + "." + key)
             if difference:
@@ -156,34 +140,7 @@ def provenance_difference(actual, expected, path="statement"):
     return None
 
 
-def offline_context_args(request):
-    args = request.get("args")
-    require(type(args) is dict and set(args) == {
-        "context:podcairn-inputs", "frontend.caps", "sharedkey:localdir:podcairn-inputs",
-    }, "unexpected offline build context argument shape")
-    require(args["context:podcairn-inputs"] == "local:podcairn-inputs",
-            "unexpected offline build context identity")
-    require(args["frontend.caps"] == "moby.buildkit.frontend.contexts+forward",
-            "unexpected offline build context capability")
-    shared_key = args["sharedkey:localdir:podcairn-inputs"]
-    key_shape = "type=" + type(shared_key).__name__
-    if isinstance(shared_key, str):
-        prefix = "podcairn-inputs:"
-        suffix = shared_key[len(prefix):] if shared_key.startswith(prefix) else ""
-        key_shape += (f",length={len(shared_key)},prefix_match={shared_key.startswith(prefix)},"
-                      f"suffix_length={len(suffix)},suffix_hex={bool(re.fullmatch(r'[a-f0-9]+', suffix))},"
-                      f"whole_hex={bool(re.fullmatch(r'[a-f0-9]+', shared_key))},"
-                      f"whole_lower_alnum={bool(re.fullmatch(r'[a-z0-9]+', shared_key))},"
-                      f"colon_count={shared_key.count(':')}")
-    # Buildx derives this basename from the verified-inputs named-context
-    # directory and appends its persisted 8-byte node identifier as hex.
-    require(isinstance(shared_key, str)
-            and re.fullmatch(r"verified-inputs:[a-f0-9]{16}", shared_key),
-            "unexpected offline build session-key shape (" + key_shape + ")")
-    return args
-
-
-def provenance(stmt, subject, arch, revision, origin, *, offline_inputs=False, offline_dockerfile=None):
+def provenance(stmt, subject, arch, revision, origin, decoder_component="decoder-component"):
     # Exact schema of the pinned BuildKit minimal provenance, not a denylist.
     meta = stmt["predicate"]["runDetails"]["metadata"]
     invocation = meta["invocationId"]
@@ -191,21 +148,6 @@ def provenance(stmt, subject, arch, revision, origin, *, offline_inputs=False, o
             "unexpected invocation ID")
     vcs = {"localdir:context": ".", "localdir:dockerfile": ".",
            "revision": revision, "source": origin}
-    context_args = (offline_context_args(stmt["predicate"]["buildDefinition"]["externalParameters"]
-                                         ["request"]) if offline_inputs else None)
-    config_path = Path(offline_dockerfile).name if offline_inputs else "Dockerfile"
-    if offline_inputs:
-        require(config_path == "Dockerfile.offline",
-                "unexpected offline Dockerfile filename")
-    require(isinstance(config_path, str) and config_path and "\0" not in config_path,
-            "invalid provenance Dockerfile path")
-    request_args = {"args": context_args} if context_args is not None else {}
-    root_args = {"vcs:" + k: v for k, v in vcs.items()}
-    if context_args is not None:
-        root_args.update(context_args)
-    locals_ = [{"name": "context"}, {"name": "dockerfile"}]
-    if offline_inputs:
-        locals_.append({"name": "podcairn-inputs"})
     expected = {
         "_type": "https://in-toto.io/Statement/v1",
         "predicateType": PREDICATE,
@@ -219,11 +161,11 @@ def provenance(stmt, subject, arch, revision, origin, *, offline_inputs=False, o
                     "digest": {"sha256": BASE},
                 }],
                 "externalParameters": {
-                    "configSource": {"path": config_path},
-                    "request": {"frontend": "dockerfile.v0", **request_args,
-                                "locals": locals_,
-                                "root": {"configSource": {"path": config_path},
-                                         "request": {"args": root_args}},
+                    "configSource": {"path": "Dockerfile"},
+                    "request": {"frontend": "dockerfile.v0",
+                                "locals": [{"name": "context"}, {"name": "dockerfile"}],
+                                "root": {"configSource": {"path": "Dockerfile"},
+                                         "request": {"args": {"vcs:" + k: v for k, v in vcs.items()}}},
                                 "compatibilityVersion": 30},
                 },
                 "internalParameters": {"builderPlatform": "linux/" + arch,
@@ -242,13 +184,26 @@ def provenance(stmt, subject, arch, revision, origin, *, offline_inputs=False, o
             },
         },
     }
+    if decoder_component != "decoder-component":
+        repository, digest = decoder_component.split("@", 1)
+        require(re.fullmatch(r"ghcr\.io/[a-z0-9._/-]+", repository)
+                and re.fullmatch(r"sha256:[a-f0-9]{64}", digest), "invalid admitted provenance identity")
+        definition = expected["predicate"]["buildDefinition"]
+        component = {"uri": "pkg:docker/" + repository + "?digest=" + digest + "&platform=linux%2F" + arch,
+                     "digest": {"sha256": digest[7:]}}
+        dependencies = definition["resolvedDependencies"]
+        # Ordering is not a material identity; no unknown dependency is accepted.
+        dependencies.append(component)
+        actual = stmt["predicate"]["buildDefinition"]["resolvedDependencies"]
+        if actual == list(reversed(dependencies)):
+            dependencies.reverse()
     # Canonical JSON equality distinguishes bools from integers.
     if json.dumps(stmt, sort_keys=True) != json.dumps(expected, sort_keys=True):
         raise ValueError("unexpected provenance metadata: " +
                          (provenance_difference(stmt, expected) or "canonical encoding"))
 
 
-def runtime_config(config, arch, revision, version):
+def runtime_config(config, arch, revision, version, decoder_component):
     keys(config, "architecture os config created history rootfs")
     require(config["architecture"] == arch and config["os"] == "linux",
             "image config platform mismatch")
@@ -258,7 +213,9 @@ def runtime_config(config, arch, revision, version):
         "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                 "CONFIG_DIR=/config", "MEDIA_DIR=/media"],
         "Entrypoint": ["/podcairn"], "WorkingDir": "/",
-        "Labels": {"org.opencontainers.image.revision": revision, "org.opencontainers.image.version": version},
+        "Labels": {"org.opencontainers.image.revision": revision,
+                   "org.opencontainers.image.version": version,
+                   "org.podcairn.decoder-component": decoder_component},
     }, "unexpected runtime configuration")
     keys(config["rootfs"], "type diff_ids")
     require(config["rootfs"]["type"] == "layers"
@@ -288,9 +245,7 @@ def member_metadata(member, mode):
             and member.mode == mode and not member.pax_headers and not member.linkname
             and member.devmajor == member.devminor == 0 and
             type(member.mtime) is int and 0 <= member.mtime <= 4102444800,
-            f"unexpected tar metadata for {member.name!r}: uid={member.uid} gid={member.gid} "
-            f"uname={member.uname!r} gname={member.gname!r} mode={member.mode:o} "
-            f"mtime={member.mtime!r} pax={member.pax_headers!r} link={member.linkname!r}")
+            "unexpected tar metadata")
 
 
 def checked_members(tar):
@@ -328,8 +283,8 @@ def put(tar, name, data):
     tar.addfile(entry, io.BytesIO(data))
 
 
-def inspect(archive, expected, revision, source, arch=None, output=None, *, origin, native=None, evidence=None,
-            offline_inputs=False, offline_dockerfile=None, layout=None):
+def inspect(archive, expected, revision, source, arch=None, output=None, *, origin, native=None,
+            evidence=None, layout=None, decoder_component="decoder-component", component_lock=None):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", expected), "invalid index digest")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid source revision")
     version = (source / "pkg/podcairn/VERSION").read_text(encoding="ascii")
@@ -386,6 +341,22 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
     index_shape(index)
     platforms = {native} if native else {"amd64", "arm64"}
     require(platforms <= {"amd64", "arm64"}, "unexpected native platform")
+    expected_components = {}
+    if decoder_component == "decoder-component":
+        require(native is not None or len(platforms) == 2,
+                "local component context is not valid for a single-platform candidate")
+        expected_components = {component_arch: "decoder-component" for component_arch in platforms}
+    elif decoder_component == "admitted":
+        consumer_spec = importlib.util.spec_from_file_location(
+            "decoder_component_consumer", Path(__file__).with_name("decoder") / "component-consumer.py")
+        consumer = importlib.util.module_from_spec(consumer_spec)
+        consumer_spec.loader.exec_module(consumer)
+        lock_path = component_lock or consumer.DEFAULT_LOCK
+        for component_arch in platforms:
+            expected_components[component_arch] = consumer.pin_for(
+                lock_path, component_arch)["image"]
+    else:
+        raise ValueError("unsupported decoder component selector")
     require(len(index["manifests"]) == 2 * len(platforms), "unexpected image and attestation inventory")
     if "blobs/sha256/" + expected[7:] in entries:
         require(entries["blobs/sha256/" + expected[7:]] == raw, "duplicate index mismatch")
@@ -412,7 +383,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         descriptor(manifest["config"], CONFIG)
         config_raw = blob(manifest["config"])
         config = decode(config_raw)
-        runtime_config(config, a, revision, version)
+        runtime_config(config, a, revision, version, expected_components[a])
         subjects[desc["digest"]] = (a, {k: desc[k] for k in ("mediaType", "digest", "size")})
         layers = []
         files = {}
@@ -436,7 +407,9 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
                         continue
                     require(member.isfile() and name in FILES and name not in files,
                             "unexpected runtime file")
-                    member_metadata(member, 0o755 if name in {"podcairn", "podcairn-ffmpeg"} else 0o644)
+                    member_metadata(member, 0o755 if name == "podcairn" else
+                                    0o555 if name == "podcairn-ffmpeg" else
+                                    0o444 if name.startswith("licenses/ffmpeg/") else 0o644)
                     files[name] = fs.extractfile(member).read()
         require(set(files) == FILES, "runtime file inventory mismatch")
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
@@ -483,8 +456,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         descriptor(layer, "application/vnd.in-toto+json", "annotations")
         require(layer["annotations"] == {"in-toto.io/predicate-type": PREDICATE},
                 "unexpected provenance annotation")
-        provenance(decode(blob(layer)), subject, subject_arch, revision, origin,
-                   offline_inputs=offline_inputs, offline_dockerfile=offline_dockerfile)
+        provenance(decode(blob(layer)), subject, subject_arch, revision, origin, expected_components[subject_arch])
         attestations[subject] = True
     require(set(attestations) == {v[0] for v in images.values()}, "missing provenance")
     require(seen == {n for n in entries if n.startswith("blobs/")}, "unreferenced OCI blobs")
@@ -506,7 +478,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
     return images
 
 
-def materialize_layout(archive, expected, revision, source, target, *, origin):
+def materialize_layout(archive, expected, revision, source, target, *, origin, decoder_component="decoder-component", component_lock=None):
     """Write verified OCI wrapper bytes, without applying archive ownership.
 
     This is not rootfs extraction: every path is the strict inspector's fixed
@@ -514,7 +486,8 @@ def materialize_layout(archive, expected, revision, source, target, *, origin):
     A fresh private directory avoids Skopeo's archive unpack/chown behavior.
     """
     layout = {}
-    inspect(archive, expected, revision, source, origin=origin, layout=layout)
+    inspect(archive, expected, revision, source, origin=origin, layout=layout,
+            decoder_component=decoder_component, component_lock=component_lock)
     target.mkdir(mode=0o700)
     (target / "blobs").mkdir(mode=0o700)
     (target / "blobs/sha256").mkdir(mode=0o700)
@@ -532,26 +505,22 @@ def main():
     p.add_argument("revision")
     p.add_argument("--source", type=Path, default=Path("."))
     p.add_argument("--origin", required=True)
+    p.add_argument("--decoder-component", default="decoder-component")
     p.add_argument("--arch", choices=["amd64", "arm64"])
     p.add_argument("--native", choices=["amd64", "arm64"], help="verify a single native producer archive, not a release candidate")
     p.add_argument("--docker-tar", type=Path)
-    p.add_argument("--offline-inputs", action="store_true", help="require exact verified named-input context provenance")
-    p.add_argument("--offline-dockerfile", help="temporary Dockerfile path; BuildKit records its filename")
     p.add_argument("--layout-directory", type=Path)
     a = p.parse_args()
     require(bool(a.arch) == bool(a.docker_tar), "arch and docker-tar must be paired")
     require(re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.origin),
             "expected public HTTPS origin without credentials")
     require(not a.native or not a.arch or a.native == a.arch, "native load architecture mismatch")
-    require(not a.offline_inputs or a.native is not None, "offline input provenance requires native qualification")
-    require(a.offline_inputs == (a.offline_dockerfile is not None),
-            "offline input provenance requires its exact Dockerfile path")
     if a.layout_directory is not None:
         require(not a.native and not a.arch and not a.docker_tar, "layout materialization requires a complete candidate")
-        materialize_layout(a.archive, a.index_digest, a.revision, a.source, a.layout_directory, origin=a.origin)
+        materialize_layout(a.archive, a.index_digest, a.revision, a.source, a.layout_directory, origin=a.origin, decoder_component=a.decoder_component)
     else:
-        inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar, origin=a.origin,
-                native=a.native, offline_inputs=a.offline_inputs, offline_dockerfile=a.offline_dockerfile)
+        inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar,
+                origin=a.origin, native=a.native, decoder_component=a.decoder_component)
 
 
 if __name__ == "__main__":

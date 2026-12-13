@@ -1,9 +1,11 @@
 """Test exact evidence binding and byte preservation using synthetic SBOMs."""
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("sboms", Path(__file__).with_name("release-sbom.py"))
 s = importlib.util.module_from_spec(spec)
@@ -11,6 +13,42 @@ spec.loader.exec_module(s)
 
 
 class Evidence(unittest.TestCase):
+    def test_admitted_component_receipt_binds_to_app_attempt_without_mixing_attempts(self):
+        producer = dict(arch="amd64", revision="2" * 40, run="456", attempt="2",
+                        index="sha256:" + "a" * 64, archive_sha256="b" * 64,
+                        decoder_sha256="d" * 64, builder_fingerprint="e" * 64, source_sha256="f" * 64)
+        source = dict(revision=producer["revision"], run=producer["run"], attempt=producer["attempt"],
+                      runtime_source_sha256="1" * 64, advisories_sha256="2" * 64)
+        component_evidence = dict(producer=producer, runtime_source=source,
+            platform=dict(decoder="sha256:" + "d" * 64, manifest="sha256:" + "3" * 64, config="sha256:" + "4" * 64),
+            sbom={"bomFormat": "CycloneDX", "version": 1})
+        manifest = {"component": {"architecture": "amd64"}, "executable": {"sha256": "d" * 64},
+                    "qualification": {**{key: producer[key] for key in ("revision", "run", "attempt", "builder_fingerprint")},
+                                      "native_oci_index": producer["index"], "native_oci_archive_sha256": producer["archive_sha256"]}}
+        manifest_sha = hashlib.sha256((json.dumps(manifest, ensure_ascii=True, separators=(",", ":"), sort_keys=True) + "\n").encode()).hexdigest()
+        expected = dict(architecture="amd64", revision="5" * 40, index="sha256:" + "6" * 64,
+                        archive_sha256="7" * 64, run_id="123", run_attempt="1", candidate_builder="8" * 64,
+                        decoder_sha256="d" * 64, manifest="sha256:" + "9" * 64, runtime_config="sha256:" + "a" * 64)
+        wrapper = {"schema": "org.podcairn.application-component-evidence", "schema_version": 1,
+                   "application": {"architecture": "amd64", "revision": expected["revision"],
+                       "index": expected["index"], "archive_sha256": expected["archive_sha256"],
+                       "run_id": expected["run_id"], "run_attempt": expected["run_attempt"],
+                       "builder_fingerprint": expected["candidate_builder"],
+                       "decoder_sha256": "sha256:" + expected["decoder_sha256"],
+                       "manifest": expected["manifest"], "runtime_config": expected["runtime_config"]},
+                   "component": {"manifest_sha256": manifest_sha, "manifest": manifest,
+                                 "native_evidence": component_evidence}}
+        lock = object()
+        with patch.object(s.native.handoff.consumer, "pin_for", return_value={"manifest_sha256": manifest_sha}), \
+             patch.object(s.native, "check_platform_record", return_value=source) as verify_component:
+            self.assertEqual(s.native_record(wrapper, expected, lock), source)
+            identity = verify_component.call_args.args[1]
+            self.assertEqual(identity["revision"], producer["revision"])
+            self.assertEqual(identity["run_id"], producer["run"])
+        wrapper["application"]["run_attempt"] = "2"
+        with self.assertRaisesRegex(ValueError, "exact application candidate"):
+            s.native_record(wrapper, expected, lock)
+
     def test_binding_and_negative_controls(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)

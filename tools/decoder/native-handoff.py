@@ -25,6 +25,7 @@ def module(name, path):
 
 oci = module('oci', HERE.parent / 'inspect-oci.py')
 verify = module('decoder_verify', HERE / 'verify-artifacts.py')
+consumer = module('component_consumer', HERE / 'component-consumer.py')
 ARCHES = ('amd64', 'arm64')
 FIELDS = {'revision', 'run', 'attempt', 'arch', 'index', 'archive_sha256', 'decoder_sha256', 'builder_fingerprint', 'source_sha256'}
 MAX_SOURCE = 32 * 1024 * 1024
@@ -95,6 +96,7 @@ def check_source(path, decoder_digest, arch, source=ROOT):
         'binary-sha256', 'config.h', 'config_components.h', 'ffmpeg-link.map', 'elf-inventory',
         'compiler-version', 'linker-version', 'config.mak', 'installed-apks', 'native-inputs'}
     expected |= {'tools/decoder/' + name for name in verify.RECIPE}
+    expected |= set(verify.BUILDER_RECIPE)
     files = {}
     total = 0
     decoder = zlib.decompressobj(wbits=31)
@@ -116,6 +118,8 @@ def check_source(path, decoder_digest, arch, source=ROOT):
     for name in verify.RECIPE:
         key = 'tools/decoder/' + name
         require(files[key] == file_bytes(source / key, verify.MAX_FILE), 'decoder source recipe mismatch')
+    for name in verify.BUILDER_RECIPE:
+        require(files[name] == file_bytes(source / name, verify.MAX_FILE), 'decoder builder recipe mismatch')
     require(files['LICENSE'] == file_bytes(source / 'LICENSE', verify.MAX_FILE), 'source licence mismatch')
     require(files['binary-sha256'] == (decoder_digest + '  podcairn-ffmpeg\n').encode(), 'decoder source binary mismatch')
     verify.check_native_inputs(files['native-inputs'], files['ffmpeg-link.map'], arch, source)
@@ -150,6 +154,48 @@ def install_test(directory, dest, revision, run, attempt):
     # verified bytes to a fresh runner-local file; never modify /podcairn-ffmpeg.
     with dest.open('xb') as f:
         f.write(data)
+    dest.chmod(0o500)
+
+
+def install_pinned_test(directory, dest, arch='amd64', lock=consumer.DEFAULT_LOCK):
+    require(arch in ARCHES and directory.is_dir() and not directory.is_symlink(),
+            'invalid admitted component test directory')
+    manifest_path = directory / 'component.json'
+    manifest_raw = file_bytes(manifest_path, 1024 * 1024)
+    manifest = oci.decode(manifest_raw)
+    pin = consumer.pin_for(lock, arch)
+    require(hashlib.sha256(manifest_raw).hexdigest() == pin['manifest_sha256'],
+            'test decoder component manifest differs from admitted pin')
+    expected = manifest.get('files', {}).get('podcairn-ffmpeg') if type(manifest) is dict else None
+    require(type(manifest) is dict and manifest.get('schema') == 'org.podcairn.decoder-component'
+            and manifest.get('schema_version') == 1
+            and manifest.get('component', {}).get('architecture') == arch
+            and type(expected) is dict and set(expected) == {'sha256', 'size', 'mode'}
+            and expected['mode'] == '0555', 'invalid admitted test component manifest')
+    data = file_bytes(directory / 'podcairn-ffmpeg', verify.MAX_FILE)
+    require(len(data) == expected['size'] and hashlib.sha256(data).hexdigest() == expected['sha256'],
+            'test decoder bytes differ from admitted component manifest')
+    verify.static_elf(data, arch)
+    notices = manifest.get('notices')
+    require(type(notices) is list and notices and notices == sorted(set(notices)),
+            'invalid admitted component notice inventory')
+    notice_root = directory / 'notices'
+    actual_files = {p.relative_to(directory).as_posix() for p in directory.rglob('*') if p.is_file()}
+    actual_notices = {name for name in actual_files if name.startswith('notices/')}
+    require(actual_files == {'component.json', 'podcairn-ffmpeg'} | set(notices),
+            'unexpected admitted component test files')
+    require(notice_root.is_dir() and not notice_root.is_symlink() and actual_notices == set(notices),
+            'test decoder component notices differ from manifest')
+    for name in notices:
+        path = directory / name
+        row = manifest['files'].get(name)
+        require(path.is_file() and not path.is_symlink() and type(row) is dict
+                and hashlib.sha256(file_bytes(path, verify.MAX_FILE)).hexdigest() == row.get('sha256')
+                and path.stat().st_size == row.get('size'),
+                'admitted component notice bytes differ from manifest')
+    require(not dest.exists() and not dest.is_symlink(), 'test decoder destination already exists')
+    with dest.open('xb') as output:
+        output.write(data)
     dest.chmod(0o500)
 
 
@@ -205,7 +251,7 @@ def merge(directories, output, revision, run, attempt, origin, source=ROOT):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('record', 'install-test', 'merge'))
+    parser.add_argument('mode', choices=('record', 'install-test', 'install-pinned-test', 'merge'))
     parser.add_argument('directory', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--arch', choices=ARCHES)
@@ -219,6 +265,8 @@ def main():
         record(args.directory, args.output, args.arch, args.index, args.fingerprint, revision, run, attempt, origin)
     elif args.mode == 'install-test':
         install_test(args.directory, args.output, revision, run, attempt)
+    elif args.mode == 'install-pinned-test':
+        install_pinned_test(args.directory, args.output)
     else:
         index, fingerprints = merge(args.directory, args.output, revision, run, attempt, origin)
         # Use fixed keys and validated values only, never raw build metadata.

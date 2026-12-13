@@ -20,30 +20,6 @@ test -s locked.sha256
 if [ "$operation" = fetch ]; then
     fetch_started=$(date +%s)
     total_bytes=0
-    if [ -n "${PODCAIRN_BUILD_INPUTS:-}" ]; then
-        input_dir="$PODCAIRN_BUILD_INPUTS/apks/$arch"
-        [ -d "$input_dir" ] && [ ! -L "$input_dir" ]
-        expected_files=$(awk '{print $2}' locked.sha256 | sort)
-        actual_files=$(find "$input_dir" -maxdepth 1 -type f -name '*.apk' -print | sed 's|.*/||' | sort)
-        [ "$actual_files" = "$expected_files" ] || {
-            echo "Verified bundle APK inventory differs from decoder lock for $arch" >&2
-            exit 1
-        }
-        while read -r hash filename; do
-            [ -f "$input_dir/$filename" ] && [ ! -L "$input_dir/$filename" ]
-            cp "$input_dir/$filename" "$filename"
-            size=$(wc -c < "$filename")
-            total_bytes=$((total_bytes + size))
-            [ "$total_bytes" -le 2147483648 ] || {
-                echo "Decoder APK inputs for $arch exceed 2 GiB aggregate limit" >&2
-                exit 1
-            }
-            [ "$(($(date +%s) - fetch_started))" -le 1800 ] || {
-                echo "Decoder APK input staging for $arch exceeds 30 minute aggregate limit" >&2
-                exit 1
-            }
-        done < locked.sha256
-    else
     while read -r hash filename; do
         elapsed=$(($(date +%s) - fetch_started))
         remaining=$((1800 - elapsed))
@@ -67,7 +43,6 @@ if [ "$operation" = fetch ]; then
             exit 1
         }
     done < locked.sha256
-    fi
 fi
 sha256sum -c locked.sha256
 set --

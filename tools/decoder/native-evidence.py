@@ -58,10 +58,11 @@ def recent(stamp):
             'stale or future native advisory evidence')
 
 
-def advisories(item, bundle):
+def advisories(item, bundle, require_fresh=True):
     require(type(item) is dict and set(item) == {'retrieved', 'alpine_source', 'alpine_sha256', 'components'},
             'invalid native advisory receipt')
-    recent(item['retrieved'])
+    if require_fresh:
+        recent(item['retrieved'])
     require(item['alpine_source'] == security.SECDB and re.fullmatch(r'[a-f0-9]{64}', item['alpine_sha256']),
             'invalid native advisory database identity')
     identities = security.identities()
@@ -97,12 +98,12 @@ def advisories(item, bundle):
                 require(vendor <= {ident for _, ident in known}, 'vendor fix not in pinned source recipe')
 
 
-def source_identity(directory, revision, run, attempt):
+def source_identity(directory, revision, run, attempt, require_fresh=True):
     handoff.context(revision, run, attempt)
     bundle = directory / 'native-runtime-source.tar'
     bundle_hash = source.check_bundle(bundle)
     scan = read_json(directory / 'native-advisories.json')
-    advisories(scan, bundle)
+    advisories(scan, bundle, require_fresh=require_fresh)
     return {'revision': revision, 'run': run, 'attempt': attempt,
             'runtime_source_sha256': bundle_hash,
             'advisories_sha256': handoff.hash_file(directory / 'native-advisories.json', JSON_LIMIT)}
@@ -114,11 +115,12 @@ def record_source(directory, revision, run, attempt):
     write_json(directory / 'native-source-record.json', source_identity(directory, revision, run, attempt))
 
 
-def check_source(directory, revision, run, attempt):
+def check_source(directory, revision, run, attempt, require_fresh=True):
     require(directory.is_dir() and not directory.is_symlink() and {p.name for p in directory.iterdir()} == SOURCE_FILES,
             'unexpected source evidence inventory')
     item = read_json(directory / 'native-source-record.json')
-    require(item == source_identity(directory, revision, run, attempt), 'native source evidence mismatch')
+    require(item == source_identity(directory, revision, run, attempt, require_fresh=require_fresh),
+            'native source evidence mismatch')
     return item
 
 

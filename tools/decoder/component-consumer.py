@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Resolve admitted decoder component pins and stage verified local packages."""
+import argparse
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import shutil
+import tarfile
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_LOCK = HERE / "components.lock.json"
+ARCHES = {"amd64", "arm64"}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("ascii")
+
+
+def read_lock(path):
+    raw = path.read_bytes()
+    value = json.loads(raw)
+    require(canonical(value) + b"\n" == raw, "component pin lock is not canonical")
+    require(type(value) is dict and set(value) == {"schema", "schema_version", "repository", "components"}
+            and value["schema"] == "org.podcairn.decoder-component-pins"
+            and type(value["schema_version"]) is int and value["schema_version"] == 1,
+            "unknown component pin lock schema or fields")
+    require(type(value["components"]) is dict and set(value["components"]) == ARCHES,
+            "component pins must list exactly amd64 and arm64")
+    repository = value["repository"]
+    require(type(repository) is str and re.fullmatch(r"ghcr\.io/[a-z0-9._/-]+", repository)
+            and ".." not in repository and "//" not in repository and not repository.endswith("/"),
+            "component repository is not owner-admitted")
+    return value
+
+
+def pin_for(lock_path, arch):
+    require(arch in ARCHES, "unsupported decoder architecture")
+    lock = read_lock(lock_path)
+    pin = lock["components"][arch]
+    require(type(pin) is dict and set(pin) == {"digest", "manifest_sha256"},
+            "decoder component digest has not been admitted for " + arch)
+    require(type(pin["digest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", pin["digest"])
+            and pin["digest"] != "sha256:" + "0" * 64,
+            "component image digest must be an admitted immutable sha256 digest")
+    require(type(pin["manifest_sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", pin["manifest_sha256"])
+            and pin["manifest_sha256"] != "0" * 64,
+            "component manifest digest is not admitted")
+    return {"arch": arch, "image": lock["repository"] + "@" + pin["digest"],
+            "manifest_sha256": pin["manifest_sha256"]}
+
+
+def load_component_module():
+    spec = importlib.util.spec_from_file_location("podcairn_component", HERE / "component.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def stage(package, arch, manifest_sha256, output):
+    component = load_component_module()
+    manifest = component.verify_package(package, arch, require_fresh=False)
+    manifest_bytes = (package / "component.json").read_bytes()
+    require(hashlib.sha256(manifest_bytes).hexdigest() == manifest_sha256,
+            "component manifest does not match the admitted pin")
+    require(not output.exists() and not output.is_symlink(), "component stage output already exists")
+    output.mkdir(mode=0o755, parents=False)
+    try:
+        binary = package / "podcairn-ffmpeg"
+        shutil.copyfile(binary, output / binary.name)
+        (output / binary.name).chmod(0o555)
+        shutil.copyfile(package / "component.json", output / "component.json")
+        (output / "component.json").chmod(0o444)
+        shutil.copytree(package / "notices", output / "notices", symlinks=False)
+        for path in (output / "notices").rglob("*"):
+            if path.is_file():
+                path.chmod(0o444)
+        require(manifest["component"]["architecture"] == arch, "staged component architecture mismatch")
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    print("Staged verified " + arch + " decoder component " + manifest_sha256)
+
+
+def unpack_and_stage(rootfs_tar, arch, manifest_sha256, output, package_output=None):
+    component = load_component_module()
+    require(rootfs_tar.is_file() and not rootfs_tar.is_symlink()
+            and rootfs_tar.stat().st_size <= component.MAX_TOTAL * 2,
+            "component image rootfs archive is missing or oversized")
+    package = output.parent / (output.name + ".verified-package")
+    require(not package.exists() and not package.is_symlink(), "temporary package path already exists")
+    if package_output is not None:
+        require(not package_output.exists() and not package_output.is_symlink(),
+                "verified component package output already exists")
+    package.mkdir(mode=0o700)
+    total = 0
+    seen = set()
+    try:
+        with tarfile.open(rootfs_tar, mode="r:") as archive:
+            for member in archive:
+                name = member.name
+                if name == "." and member.isdir():
+                    continue
+                if name.startswith("./"):
+                    name = name[2:]
+                # PurePosixPath normalizes repeated separators and dot segments.
+                # Reject those spellings before normalization so distinct tar
+                # names cannot alias the same staged path.
+                parts = name.split("/")
+                if member.isdir() and parts[-1] == "":
+                    parts.pop()
+                require(parts and all(part not in ("", ".", "..") for part in parts),
+                        "non-canonical component image path")
+                safe = component.safe_path("/".join(parts))
+                name = safe.as_posix()
+                require(name not in seen and set(member.pax_headers) <= {"mtime"}
+                        and not member.linkname and not getattr(member, "sparse", None),
+                        "duplicate, linked or sparse component image member")
+                seen.add(name)
+                target = package.joinpath(*safe.parts)
+                if member.isdir():
+                    target.mkdir(mode=0o755, parents=True, exist_ok=True)
+                    continue
+                require(member.isfile() and member.size > 0 and member.size <= component.MAX_FILE,
+                        "unsupported or oversized component image member")
+                total += member.size
+                require(total <= component.MAX_TOTAL, "component image expands beyond limit")
+                target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+                source = archive.extractfile(member)
+                require(source is not None, "component image member cannot be read")
+                data = source.read(member.size + 1)
+                require(len(data) == member.size, "component image member size mismatch")
+                with target.open("xb") as output_file:
+                    output_file.write(data)
+                target.chmod(member.mode & 0o777)
+        stage(package, arch, manifest_sha256, output)
+        if package_output is not None:
+            shutil.copytree(package, package_output, symlinks=False)
+    finally:
+        shutil.rmtree(package, ignore_errors=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="command", required=True)
+    resolve = subs.add_parser("resolve")
+    resolve.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
+    resolve.add_argument("--arch", choices=sorted(ARCHES), required=True)
+    local = subs.add_parser("stage")
+    local.add_argument("package", type=Path)
+    local.add_argument("output", type=Path)
+    local.add_argument("--arch", choices=sorted(ARCHES), required=True)
+    local.add_argument("--manifest-sha256", required=True)
+    image = subs.add_parser("stage-rootfs")
+    image.add_argument("rootfs_tar", type=Path)
+    image.add_argument("output", type=Path)
+    image.add_argument("--arch", choices=sorted(ARCHES), required=True)
+    image.add_argument("--manifest-sha256", required=True)
+    image.add_argument("--package-output", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.command == "resolve":
+            print(canonical(pin_for(args.lock, args.arch)).decode("ascii"))
+        elif args.command == "stage":
+            require(re.fullmatch(r"[a-f0-9]{64}", args.manifest_sha256) is not None,
+                    "invalid component manifest digest")
+            stage(args.package, args.arch, args.manifest_sha256, args.output)
+        else:
+            require(re.fullmatch(r"[a-f0-9]{64}", args.manifest_sha256) is not None,
+                    "invalid component manifest digest")
+            unpack_and_stage(args.rootfs_tar, args.arch, args.manifest_sha256, args.output,
+                             package_output=args.package_output)
+    except (OSError, ValueError, tarfile.TarError) as error:
+        raise SystemExit("decoder component consumer failed: " + str(error)) from None
+
+
+if __name__ == "__main__":
+    main()

@@ -21,9 +21,16 @@ REPO_ID = 1476064868
 WORKFLOW = ".github/workflows/validate.yaml"
 SHARD_COUNT = runpy.run_path(str(Path(__file__).with_name("race-shard.py")))["SHARD_COUNT"]
 RACE_JOBS = {f"race ({i})" for i in range(SHARD_COUNT)}
-JOBS = {"classify", "source-check", "source-security", "check", "candidate", "deep", "race-compile", *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
-        *(f"{kind} ({runner}, {arch})" for kind in ("qualification", "image-smoke")
-          for runner, arch in (("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64")))}
+PLATFORMS = {f"({runner}, {arch})" for runner, arch in
+             (("ubuntu-24.04", "amd64"), ("ubuntu-24.04-arm", "arm64"))}
+NATIVE_JOBS = {f"qualification {platform}" for platform in PLATFORMS}
+APPLICATION_JOBS = {f"application-qualification {platform}" for platform in PLATFORMS}
+CORE_JOBS = {"classify", "source-check", "source-security", "check", "candidate", "deep", "race-compile",
+             *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
+             *(f"image-smoke {platform}" for platform in PLATFORMS)}
+# JOBS remains the pre-admission path for existing qualification fixtures.
+JOBS = CORE_JOBS | NATIVE_JOBS
+ALL_JOBS = CORE_JOBS | NATIVE_JOBS | APPLICATION_JOBS
 LIMIT = 128 * 1024 * 1024
 SOURCE_LIMIT = 321 * 1024 * 1024
 SOURCE_MEMBERS = {"native-runtime-source.tar": SOURCE_LIMIT, "native-advisories.json": 128 * 1024,
@@ -113,7 +120,7 @@ def job_inventory(payload, revision, run, attempt):
                 and j["id"] > 0 for j in jobs), "job origin does not match approved run attempt")
     require(len({j["id"] for j in jobs}) == len(jobs), "duplicate job identity")
     names = [j["name"] for j in jobs]
-    require(len(names) == len(set(names)) and JOBS <= set(names) <= JOBS | {"maintenance-incident"}, "missing or duplicate qualification job; use a fresh complete Validate dispatch")
+    require(len(names) == len(set(names)) and ALL_JOBS <= set(names) <= ALL_JOBS | {"maintenance-incident"}, "missing or duplicate qualification job; use a fresh complete Validate dispatch")
     require({name for name in names if name.startswith("race (")} == RACE_JOBS,
             "race qualification inventory changed")
     return {j["name"]: j for j in jobs}
@@ -138,10 +145,27 @@ def fresh_successes(jobs, required, start, end):
                 "inherited or out-of-interval qualification job: " + name + "; re-run all jobs")
 
 
-def validate_jobs(payload, revision, run, attempt, record):
+def validate_jobs(payload, revision, run, attempt, record, *, release=False):
     validate_run(record, revision, run, attempt)
     jobs = job_inventory(payload, revision, run, attempt)
-    fresh_successes(jobs, JOBS, timestamp(record.get("run_started_at")), timestamp(record.get("updated_at")))
+    required = qualification_job_set(jobs)
+    if release:
+        require(required == CORE_JOBS | APPLICATION_JOBS, "release requires admitted-component application qualification")
+    fresh_successes(jobs, required, timestamp(record.get("run_started_at")), timestamp(record.get("updated_at")))
+
+
+def qualification_job_set(jobs):
+    native_ok = all(jobs[name]["status"] == "completed" and jobs[name]["conclusion"] == "success"
+                    for name in NATIVE_JOBS)
+    app_ok = all(jobs[name]["status"] == "completed" and jobs[name]["conclusion"] == "success"
+                 for name in APPLICATION_JOBS)
+    native_skipped = all(jobs[name]["status"] == "completed" and jobs[name]["conclusion"] == "skipped"
+                         for name in NATIVE_JOBS)
+    app_skipped = all(jobs[name]["status"] == "completed" and jobs[name]["conclusion"] == "skipped"
+                      for name in APPLICATION_JOBS)
+    require((native_ok and app_skipped) or (app_ok and native_skipped),
+            "qualification route must complete exactly one construction family")
+    return CORE_JOBS | (NATIVE_JOBS if native_ok else APPLICATION_JOBS)
 
 
 def validate_active_attempt(record, payload, revision, run, attempt, event, repo_id):
@@ -156,7 +180,7 @@ def validate_active_attempt(record, payload, revision, run, attempt, event, repo
     check = jobs["check"]
     require(check.get("status") == "in_progress" and check.get("conclusion") is None,
             "aggregate job is not executing in this attempt")
-    required = JOBS - {"check"}
+    required = qualification_job_set(jobs) - {"check"}
     if event == "pull_request":
         require(jobs["deep"]["status"] == "completed" and jobs["deep"]["conclusion"] == "skipped",
                 "unexpected PR deep qualification result")
@@ -177,7 +201,7 @@ def check_attempt(env):
     print("Complete fresh qualification job origins verified")
 
 
-def select_artifacts(payload, revision, run, attempt, sources=False):
+def select_artifacts(payload, revision, run, attempt, sources=False, components=False):
     records = payload["artifacts"]
     require(payload["total_count"] == len(records) and len(records) <= 1000, "incomplete artifact inventory")
     require(all(type(a.get("id")) is int and a["id"] > 0 for a in records)
@@ -191,6 +215,9 @@ def select_artifacts(payload, revision, run, attempt, sources=False):
         names = {f"native-source-{revision}-{attempt}": (None, SOURCE_LIMIT + 256 * 1024),
                  **{f"native-ffmpeg-source-{arch}-{revision}-{attempt}": (f"ffmpeg-{arch}-source.tar.gz", 32 * 1024 * 1024)
                     for arch in ("amd64", "arm64")}}
+    if components:
+        names = {f"application-component-{arch}-{revision}-{attempt}": (f"{arch}.tar", 768 * 1024 * 1024)
+                 for arch in ("amd64", "arm64")}
     result = []
     for name, (member, cap) in names.items():
         matches = [a for a in records if a["name"] == name]
@@ -237,16 +264,19 @@ def main(args):
     else:
         context(os.environ, revision)
     release_version(tag)
+    # The release gate cannot be satisfied by an empty or partially admitted lock.
+    route = runpy.run_path(str(Path(__file__).with_name("decoder") / "qualification-route.py"))
+    require(route["pin_state"](route["LOCK"]), "release requires complete admitted component pins")
     refs(tag, revision)
     validate_run(api(f"actions/runs/{run}"), revision, run, attempt)
     path = f"actions/runs/{run}/attempts/{attempt}"
-    validate_jobs(paginated(path + "/jobs?per_page=100", "jobs"), revision, run, attempt, api(path))
-    if mode.endswith("recheck"):
-        return
+    validate_jobs(paginated(path + "/jobs?per_page=100", "jobs"), revision, run, attempt, api(path), release=True)
     require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == revision,
             "checkout mismatch")
     require(not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"]).strip(),
             "release checkout is not clean")
+    if mode.endswith("recheck"):
+        return
     notes = Path(f"docs/releases/{tag}.md")
     require(notes.is_file() and not notes.is_symlink() and 0 < notes.stat().st_size <= 65536, "missing versioned release notes")
     work = Path(work)
@@ -265,13 +295,13 @@ def main(args):
     require(hashlib.sha256(image.read_bytes()).hexdigest() == archive, "owner-approved archive digest mismatch")
     with (work / "inspection.txt").open("x") as f:
         subprocess.run([sys.executable, "-B", "tools/inspect-oci.py", str(image), index, revision,
-                        "--origin", f"https://github.com/{REPO}"], stdout=f, check=True)
+                        "--origin", f"https://github.com/{REPO}", "--decoder-component", "admitted"], stdout=f, check=True)
     subprocess.run([sys.executable, "-B", "tools/release-scan-evidence.py", "check", str(scans),
                     str(work / "inspection.txt"), revision, index, archive], check=True)
     for arch in ("amd64", "arm64"):
         receipt = json.loads((scans / f"{arch}.json").read_text())
         require((receipt["run_id"], receipt["run_attempt"]) == (run, attempt), "receipt does not match approved run attempt")
-    subprocess.run([sys.executable, "-B", "tools/release-sbom.py", "check", str(scans),
+    subprocess.run([sys.executable, "-B", "tools/release-sbom.py", "check-admitted", str(scans),
                     str(work / "inspection.txt"), str(work / "sboms")], check=True)
     sources = work / "sources"
     runtime = sources / "runtime"
@@ -285,7 +315,23 @@ def main(args):
         else:
             extract(zpath, a, "ffmpeg-source.tar.gz", cap, sources / member)
         zpath.unlink()
-    subprocess.run([sys.executable, "-B", "tools/release-sources.py", "bind", str(work), revision, run, attempt, index, archive], check=True)
+    components = work / "components"
+    components.mkdir(mode=0o700)
+    for a, member, cap in select_artifacts(artifacts, revision, run, attempt, components=True):
+        arch = member.removesuffix(".tar")
+        zpath, rootfs = work / "component-artifact.zip", work / member
+        with zpath.open("xb") as f:
+            subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{REPO}/actions/artifacts/{a['id']}/zip"], stdout=f, check=True, timeout=300)
+        extract(zpath, a, "application-component.tar", cap, rootfs)
+        zpath.unlink()
+        pin = json.loads(subprocess.check_output([sys.executable, "-B", "tools/decoder/component-consumer.py", "resolve", "--arch", arch], timeout=30))
+        subprocess.run([sys.executable, "-B", "tools/decoder/component-consumer.py", "stage-rootfs", str(rootfs), str(work / (arch + "-staged")),
+                        "--arch", arch, "--manifest-sha256", pin["manifest_sha256"], "--package-output", str(components / arch)], check=True)
+        rootfs.unlink()
+        # The independently downloaded source artifact must be the same bytes.
+        require((sources / f"ffmpeg-{arch}-source.tar.gz").read_bytes() == (components / arch / "ffmpeg-source.tar.gz").read_bytes(),
+                "admitted component and source artifact differ")
+    subprocess.run([sys.executable, "-B", "tools/release-sources.py", "bind-admitted-release", str(work), str(components), revision, run, attempt, index, archive], check=True)
     print("Exact approved validation artifact, scan receipts, SBOMs and corresponding sources verified")
 
 

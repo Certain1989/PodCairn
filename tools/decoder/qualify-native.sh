@@ -27,68 +27,46 @@ builder_created=0
 image_created=0
 cid=''
 cleanup() {
-    status=$?
-    trap - EXIT
     if [[ -n "$cid" ]]; then docker rm -f "$cid" >/dev/null || true; fi
     if [[ "$image_created" == 1 ]]; then docker image rm "$tag" >/dev/null || true; fi
     if [[ "$builder_created" == 1 ]]; then docker buildx rm "$name" >/dev/null || true; fi
-    rm -rf -- "$work" || status=1
-    exit "$status"
+    rm -rf -- "$work"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-offline_args=()
-dockerfile_args=()
-provenance_args=()
-git_dirty_check=1
-if [[ -n "${PODCAIRN_BUILD_INPUT_BUNDLE:-}" ]]; then
-    verified_inputs="$work/verified-inputs"
-    python3 -B tools/build-input-bundle.py verify "$PODCAIRN_BUILD_INPUT_BUNDLE" \
-        --revision "$revision" --extract "$verified_inputs"
-    python3 -B tools/build-input-bundle.py offline-dockerfile "$work/Dockerfile.offline"
-    dockerfile_args+=(--file "$work/Dockerfile.offline")
-    offline_args+=(--build-context "podcairn-inputs=$verified_inputs")
-    provenance_args+=(--offline-inputs --offline-dockerfile "$work/Dockerfile.offline")
-fi
 # Separate disposable builder; no global image or cache prune.
 docker buildx create --name "$name" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c >/dev/null
 builder_created=1
-common=(--builder "$name" --platform "linux/$arch" --progress=plain "${offline_args[@]}")
+common=(--builder "$name" --platform "linux/$arch" --progress=plain)
 # Isolated build environment, no credentials or private runtime inputs.
-build() { env -i PATH="$PATH" HOME="$HOME" "BUILDX_GIT_CHECK_DIRTY=$git_dirty_check" docker buildx build "${common[@]}" "$@"; }
-cold_args=()
-if [[ -n "${PODCAIRN_BUILD_INPUT_BUNDLE:-}" ]]; then cold_args+=(--no-cache); fi
-build "${dockerfile_args[@]}" "${cold_args[@]}" --provenance=false --target decoder-artifacts --output "type=local,dest=$work/export" . 2>&1 | tee "$work/export-build.log"
+build() { env -i PATH="$PATH" HOME="$HOME" BUILDX_GIT_CHECK_DIRTY=1 docker buildx build "${common[@]}" "$@"; }
+build --file tools/decoder/Dockerfile.component --provenance=false --target decoder-artifacts --output "type=local,dest=$work/export" . 2>&1 | tee "$work/export-build.log"
 python3 -B tools/decoder/verify-artifacts.py "$work/export" "$arch"
 fingerprint=$(awk '$1 ~ /^#[0-9]+$/ && $3 == "PODCAIRN_BUILDER_FINGERPRINT" && NF == 5 {print $4 " " $5}' "$work/export-build.log" | sort -u)
 case "$arch" in
     amd64) [[ "$fingerprint" =~ ^x86_64\ [a-f0-9]{64}$ ]];;
     arm64) [[ "$fingerprint" =~ ^aarch64\ [a-f0-9]{64}$ ]];;
 esac
+# Prepare the already verified native output as a local named context for
+# app-image qualification. The runtime Dockerfile never invokes the compiler.
+mkdir -p "$work/decoder-component/notices"
+install -m 0555 "$work/export/podcairn-ffmpeg" "$work/decoder-component/podcairn-ffmpeg"
+cp -R --no-preserve=mode,ownership "$work/export/notices/." "$work/decoder-component/notices/"
+find "$work/decoder-component/notices" -type f -exec chmod 0444 {} +
+find "$work/decoder-component" -type d -exec chmod 0755 {} +
 mkdir "$work/native"
 # The final Dockerfile stage is runtime. Use the same implicit target as
 # release builds, so provenance does not acquire an extra target argument.
-build "${dockerfile_args[@]}" --provenance=mode=min --tag "$tag" \
+build --build-arg DECODER_COMPONENT_IMAGE=decoder-component --build-context "decoder-component=$work/decoder-component" \
+    --provenance=mode=min --tag "$tag" \
     --label "org.opencontainers.image.revision=$revision" --label "org.opencontainers.image.version=$version" \
+    --label org.podcairn.decoder-component=decoder-component \
     --output "type=oci,dest=$work/native/platform.oci.tar,compression=gzip" \
     --metadata-file "$work/build-metadata.json" .
 index=$(jq -er '."containerimage.digest"' "$work/build-metadata.json")
 python3 -B tools/inspect-oci.py "$work/native/platform.oci.tar" "$index" "$revision" --origin "$origin" \
-    --native "$arch" "${provenance_args[@]}" --arch "$arch" --docker-tar "$work/platform.tar" | tee "$work/inspection.txt"
-if [[ -n "${PODCAIRN_BUILD_INPUT_BUNDLE:-}" ]]; then
-    payload_context="$work/build-input-payload-context"
-    mkdir "$payload_context"
-    install -m 0644 -- "$PODCAIRN_BUILD_INPUT_BUNDLE" "$payload_context/podcairn-build-inputs.tar"
-    payload_archive="$work/native/build-input-payload.oci.tar"
-    payload_metadata="$work/build-input-payload-metadata.json"
-    build --no-cache --provenance=false --file "$root/tools/build-inputs.Dockerfile" \
-        --metadata-file "$payload_metadata" \
-        --output "type=oci,dest=$payload_archive,compression=gzip" "$payload_context"
-    payload_digest=$(jq -er '."containerimage.digest"' "$payload_metadata")
-    python3 -B tools/inspect-build-input-oci.py "$payload_archive" "$payload_digest" "$arch" \
-        "$PODCAIRN_BUILD_INPUT_BUNDLE" "$revision" "$verified_inputs"
-fi
+    --native "$arch" --arch "$arch" --docker-tar "$work/platform.tar" | tee "$work/inspection.txt"
 expected=$(awk '/^expected loaded config / {print $4}' "$work/inspection.txt")
 # Never overwrite a pre-existing image on a developer host.
 if docker image inspect "$tag" >/dev/null 2>&1; then
@@ -161,7 +139,11 @@ sha256sum "$work/export/podcairn-ffmpeg" | awk '{print "decoder-sha256=" $1}'
 python3 -B tools/decoder/native-handoff.py record "$work/native" "$work/export" \
     --arch "$arch" --index "$index" --fingerprint "${fingerprint#* }"
 mkdir "$output"
-mkdir "$output/native" "$output/test-decoder"
+mkdir "$output/native" "$output/test-decoder" "$output/component-input"
 cp "$work/native/"* "$output/native/"
 cp "$work/native/native.json" "$output/test-decoder/"
 install -m 0555 "$work/export/podcairn-ffmpeg" "$output/test-decoder/podcairn-ffmpeg"
+install -m 0555 "$work/export/podcairn-ffmpeg" "$output/component-input/podcairn-ffmpeg"
+install -m 0644 "$work/native/ffmpeg-source.tar.gz" "$output/component-input/ffmpeg-source.tar.gz"
+install -m 0644 "$work/native/native.json" "$output/component-input/native.json"
+cp -R --no-preserve=mode,ownership "$work/export/notices" "$output/component-input/notices"

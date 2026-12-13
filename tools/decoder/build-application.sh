@@ -1,0 +1,84 @@
+#!/usr/bin/env sh
+# SPDX-License-Identifier: MIT
+# Build an application OCI image from an owner-admitted, immutable component pin.
+set -eu
+test "$#" -ge 2 && test "$#" -le 4
+arch=$1
+output=$2
+test_decoder_output=${3:-}
+component_package_output=${4:-}
+case "$arch" in
+  amd64) platform=amd64;;
+  arm64) platform=arm64;;
+  *) echo "unsupported architecture" >&2; exit 2;;
+esac
+case "$output" in /*) ;; *) echo "output path must be absolute" >&2; exit 2;; esac
+test ! -e "$output" && test ! -L "$output"
+if [ -n "$test_decoder_output" ]; then
+  case "$test_decoder_output" in /*) ;; *) echo "test decoder output path must be absolute" >&2; exit 2;; esac
+  test ! -e "$test_decoder_output" && test ! -L "$test_decoder_output"
+fi
+if [ -n "$component_package_output" ]; then
+  case "$component_package_output" in /*) ;; *) echo "component package output path must be absolute" >&2; exit 2;; esac
+  test ! -e "$component_package_output" && test ! -L "$component_package_output"
+fi
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$root"
+pin=$(python3 -B tools/decoder/component-consumer.py resolve --arch "$arch")
+command -v docker >/dev/null
+command -v jq >/dev/null
+command -v sha256sum >/dev/null
+image=$(printf '%s' "$pin" | jq -er .image)
+manifest_sha=$(printf '%s' "$pin" | jq -er .manifest_sha256)
+revision=$(git rev-parse HEAD)
+version=$(cat pkg/podcairn/VERSION)
+test -z "$(git status --porcelain --untracked-files=all --ignored)"
+case "$(uname -m):$arch" in x86_64:amd64|aarch64:arm64) ;; *) echo "native app builder required" >&2; exit 1;; esac
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/podcairn-app-component.XXXXXXXX")
+name="podcairn-app-$(basename "$tmp" | tr '[:upper:]' '[:lower:]')"
+cid=
+builder_created=0
+cleanup() {
+  if [ -n "$cid" ]; then docker rm "$cid" >/dev/null 2>&1 || true; fi
+  if [ "$builder_created" -eq 1 ]; then docker buildx rm "$name" >/dev/null 2>&1 || true; fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+docker pull --platform "linux/$platform" "$image"
+test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$platform"
+cid=$(docker create --platform "linux/$platform" "$image" /podcairn-ffmpeg)
+docker export "$cid" > "$tmp/component-rootfs.tar"
+docker rm "$cid" >/dev/null
+cid=
+if [ -n "$component_package_output" ]; then
+  python3 -B tools/decoder/component-consumer.py stage-rootfs "$tmp/component-rootfs.tar" "$tmp/decoder-component" \
+    --arch "$arch" --manifest-sha256 "$manifest_sha" --package-output "$component_package_output"
+else
+  python3 -B tools/decoder/component-consumer.py stage-rootfs "$tmp/component-rootfs.tar" "$tmp/decoder-component" \
+    --arch "$arch" --manifest-sha256 "$manifest_sha"
+fi
+if [ -n "$test_decoder_output" ]; then
+  cp -a -- "$tmp/decoder-component" "$test_decoder_output"
+fi
+docker buildx create --name "$name" --driver docker-container \
+  --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c >/dev/null
+builder_created=1
+if ! env -i PATH="$PATH" HOME="$HOME" BUILDX_GIT_CHECK_DIRTY=1 docker buildx build \
+  --builder "$name" --platform "linux/$platform" --progress=plain \
+  --build-arg "DECODER_COMPONENT_IMAGE=$image" \
+  --provenance=mode=min --tag podcairn:candidate \
+  --label "org.opencontainers.image.revision=$revision" \
+  --label "org.opencontainers.image.version=$version" \
+  --label "org.podcairn.decoder-component=$image" \
+  --output "type=oci,dest=$output,compression=gzip" . > "$tmp/build.log" 2>&1; then
+  cat "$tmp/build.log"
+  exit 1
+fi
+cat "$tmp/build.log"
+fingerprint=$(awk '$1 ~ /^#[0-9]+$/ && $3 == "PODCAIRN_BUILDER_FINGERPRINT" && NF == 5 {print $4 " " $5}' "$tmp/build.log" | sort -u)
+case "$arch" in amd64) machine=x86_64;; arm64) machine=aarch64;; esac
+printf '%s\n' "$fingerprint" | grep -Eq "^$machine [a-f0-9]{64}$"
+printf 'APP_BUILDER_FINGERPRINT %s\n' "${fingerprint##* }"

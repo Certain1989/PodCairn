@@ -8,30 +8,6 @@ export LC_ALL=C
 script=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 mkdir "$1"
 cd "$1"
-if [ -n "${PODCAIRN_BUILD_INPUTS:-}" ]; then
-    input="$PODCAIRN_BUILD_INPUTS/ffmpeg"
-    test -d "$input" && test ! -L "$input"
-    for file in ffmpeg-9.1.tar.xz ffmpeg-9.1.tar.xz.asc ffmpeg-devel.asc; do
-        test -f "$input/$file" && test ! -L "$input/$file"
-        cp "$input/$file" "$file"
-    done
-    mkdir native-notices
-    while read -r hash origin name commit; do
-        test -f "$input/native-notices/$origin-$name" && test ! -L "$input/native-notices/$origin-$name"
-        # Bundle members are intentionally private 0600 files. Normalize the
-        # checked notice copy for the public image's expected 0644 metadata.
-        install -m 0644 "$input/native-notices/$origin-$name" "native-notices/$origin-$name"
-        printf '%s  %s\n' "$hash" "native-notices/$origin-$name" | sha256sum -c -
-    done < "$script/native-notices.lock"
-    expected=$(awk '{print $2 "-" $3}' "$script/native-notices.lock" | sort)
-    actual=$(find "$input/native-notices" -maxdepth 1 -type f -print | sed 's|.*/||' | sort)
-    test "$actual" = "$expected" || {
-        echo 'Verified bundle notice inventory differs from native notice lock' >&2
-        exit 1
-    }
-    printf 'Using lock-verified FFmpeg source and notices from the build-input bundle\n' >&2
-    exit 0
-fi
 # The pinned Alpine BusyBox wget has no distinct transient exit code.
 # Retry only explicit transport failures, never TLS, HTTP, or unknown errors.
 # Each attempt owns a new temporary directory; build.sh still checks the exact

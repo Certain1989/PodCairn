@@ -14,7 +14,7 @@ RULES = ["**", "!Dockerfile", "!go.mod", "!go.sum", "!main.go", "!LICENSE",
          "!pkg/podcairn/templates/**", "!tools/", "tools/**", "!tools/patch-builder.sh", "!tools/builder-apks.lock", "!tools/builder-fingerprint.sh",
          "!tools/decoder/", "!tools/decoder/apks.lock", "!tools/decoder/lock.awk",
          "!tools/decoder/provision.sh", "!tools/decoder/fetch-apk.sh", "!tools/decoder/fetch-source.sh", "!tools/decoder/build.sh",
-         "!tools/decoder/ffmpeg.patch", "!tools/decoder/sandbox.h", "!tools/decoder/sandbox-test.c", "!tools/decoder/descriptor-test.c", "!tools/decoder/native-notices.lock", "!tools/decoder/native-inputs.lock", "!tools/decoder/native-inputs.sh"]
+         "!tools/decoder/ffmpeg.patch", "!tools/decoder/sandbox.h", "!tools/decoder/sandbox-test.c", "!tools/decoder/descriptor-test.c", "!tools/decoder/native-notices.lock", "!tools/decoder/native-inputs.lock", "!tools/decoder/native-inputs.sh", "!tools/decoder/Dockerfile.component"]
 TOP = {rule[1:] for rule in RULES if rule.startswith("!") and not rule.endswith("/") and "*" not in rule}
 SCHEMA = re.compile(r"catalogue_v[0-9]+\.sql\Z")
 
@@ -52,16 +52,21 @@ class Context(unittest.TestCase):
                  if line.strip() and not line.startswith("#")]
         self.assertEqual(rules, RULES)
         dockerfile = (ROOT / "Dockerfile").read_text()
+        component_dockerfile = (ROOT / "tools/decoder/Dockerfile.component").read_text()
         self.assertIn("COPY --from=builder /tmp/podcairn-runtime-passwd /etc/passwd\n", dockerfile)
         self.assertNotIn("COPY --from=builder /etc/passwd", dockerfile)
+        self.assertNotIn("decoder-builder", dockerfile)
         copies = [line for line in dockerfile.splitlines() if line.startswith("COPY ") and not line.startswith("COPY --from=")]
-        self.assertEqual(copies, ["COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/", "COPY tools/decoder/fetch-apk.sh /tmp/decoder/fetch-apk.sh", "COPY LICENSE ./",
-                                 "COPY tools/decoder/apks.lock tools/decoder/lock.awk tools/decoder/provision.sh tools/decoder/fetch-apk.sh tools/decoder/fetch-source.sh tools/decoder/build.sh tools/decoder/ffmpeg.patch tools/decoder/sandbox.h tools/decoder/sandbox-test.c tools/decoder/descriptor-test.c tools/decoder/native-notices.lock tools/decoder/native-inputs.lock tools/decoder/native-inputs.sh ./tools/decoder/",
+        self.assertEqual(copies, ["COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/",
+                                 "COPY tools/decoder/fetch-apk.sh /tmp/decoder/fetch-apk.sh",
                                  "COPY go.mod go.sum ./",
                                  "COPY main.go ./", "COPY pkg/podcairn/*.go pkg/podcairn/VERSION ./pkg/podcairn/",
                                  "COPY pkg/podcairn/catalogue_v*.sql ./pkg/podcairn/",
                                  "COPY pkg/podcairn/static/ ./pkg/podcairn/static/", "COPY pkg/podcairn/templates/ ./pkg/podcairn/templates/",
                                  "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/"])
+        self.assertIn("FROM builder-base AS decoder-builder", component_dockerfile)
+        self.assertIn("RUN --network=none sh tools/decoder/build.sh", component_dockerfile)
+        self.assertIn("FROM scratch AS decoder-artifacts", component_dockerfile)
 
     def test_tracked_embeds(self):
         records = subprocess.check_output(["git", "ls-files", "-s", "-z"], cwd=ROOT).decode().split("\0")
@@ -95,6 +100,61 @@ class Context(unittest.TestCase):
         for patterns, files in ((["catalogue_v100.sql"], set()), ([], {"catalogue_v100.sql"}), (["testdata/*"], {"testdata/a"})):
             with self.assertRaises(ValueError):
                 check_embeds(patterns, files)
+
+    def test_native_component_workflow_builds_before_app_assembly(self):
+        workflow = (ROOT / ".github/workflows/validate.yaml").read_text()
+        readback_script = (ROOT / "tools/decoder/verify-component-image.sh").read_text()
+        native = workflow.split("  qualification:\n", 1)[1].split("  maintenance-incident:\n", 1)[0]
+        candidate = workflow.split("  candidate:\n", 1)[1].split("  image-smoke:\n", 1)[0]
+        self.assertIn("arch: amd64", native)
+        self.assertIn("arch: arm64", native)
+        self.assertIn('bash tools/decoder/qualify-native.sh "$RUNNER_TEMP/native-qualified"', native)
+        source_upload = native.index("id: ffmpeg-source-upload")
+        redistributable = native.index("Require native redistribution and scan admission")
+        native_binary_upload = native.index("name: native-oci-${{ matrix.arch }}")
+        self.assertLess(source_upload, redistributable)
+        self.assertLess(redistributable, native_binary_upload)
+        self.assertIn("component.py create", candidate)
+        self.assertIn("component.py verify", candidate)
+        build_image = candidate.index("build-component-image.sh")
+        readback = candidate.index("verify-component-image.sh")
+        self.assertIn("name: decoder-components-${{ steps.build.outputs.revision }}", candidate)
+        upload = candidate.index("name: decoder-components-${{ steps.build.outputs.revision }}")
+        self.assertLess(build_image, readback)
+        self.assertLess(readback, upload)
+        self.assertIn('skopeo copy "oci-archive:$archive" "docker-daemon:$image"', readback_script)
+        self.assertIn('docker export "$cid"', readback_script)
+        self.assertIn('component-consumer.py stage-rootfs', readback_script)
+        self.assertIn('cmp "$package/podcairn-ffmpeg"', readback_script)
+        self.assertIn('diff -r --no-dereference "$package/notices"', readback_script)
+        self.assertNotIn("docker push", workflow)
+        self.assertNotIn("docker push", readback_script)
+        self.assertNotIn("podman push", workflow)
+
+    def test_pre_admission_and_admitted_application_routes_are_separate(self):
+        workflow = (ROOT / ".github/workflows/validate.yaml").read_text()
+        route = (ROOT / "tools/decoder/qualification-route.py").read_text()
+        application = workflow.split("  application-qualification:\n", 1)[1].split("  source-check:\n", 1)[0]
+        native = workflow.split("  qualification:\n", 1)[1].split("  maintenance-incident:\n", 1)[0]
+        candidate = workflow.split("  candidate:\n", 1)[1].split("  image-smoke:\n", 1)[0]
+        check = workflow.split("  check:\n", 1)[1].split("  deep:\n", 1)[0]
+        self.assertIn("qualification-route.py --base", workflow)
+        self.assertIn('return "pre-admission-component"', route)
+        self.assertIn("component.RECIPE_FILES", route)
+        self.assertIn("needs.classify.outputs.qualification-path == 'application'", application)
+        self.assertIn('build-application.sh "$ARCH"', application)
+        self.assertIn("component-consumer.py resolve", (ROOT / "tools/decoder/build-application.sh").read_text())
+        build_step = application.split("Build app from admitted component", 1)[1].split("- uses: actions/upload-artifact", 1)[0]
+        self.assertIn('mkdir -p "$RUNNER_TEMP/application-qualified"', build_step)
+        self.assertNotIn('mkdir -p "$RUNNER_TEMP/test-decoder"', build_step)
+        self.assertNotIn("qualify-native.sh", application)
+        self.assertIn("qualification-path == 'pre-admission-component'", native)
+        self.assertIn("qualification-path == 'component-refresh'", native)
+        self.assertIn("qualification-path == 'application'", candidate)
+        self.assertIn("verify-consumed", candidate)
+        self.assertIn("--decoder-component admitted", workflow)
+        self.assertIn("Pre-admission component construction and candidate checks only", check)
+        self.assertNotIn("decoder compilation was skipped", check.split("else", 1)[1])
 
 
 if __name__ == "__main__":

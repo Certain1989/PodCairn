@@ -27,7 +27,7 @@ def encoded(obj):
     return json.dumps(obj, separators=(",", ":")).encode()
 
 
-def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False, offline_inputs=False, offline_dockerfile_path="Dockerfile"):
+def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False, decoder_component="decoder-component", component_material=None):
     blobs = {}
 
     def put(data, media):
@@ -68,7 +68,8 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             with tarfile.open(fileobj=out, mode="w:") as layer:
                 for name in group:
                     member = tarfile.TarInfo(name)
-                    member.mode = (0o4755 if bad_mode else 0o755) if name in {"podcairn", "podcairn-ffmpeg"} else 0o644
+                    member.mode = (0o4755 if bad_mode else 0o755) if name == "podcairn" else (
+                        0o555 if name == "podcairn-ffmpeg" else 0o444 if name.startswith("licenses/ffmpeg/") else 0o644)
                     member.size = len(files[name])
                     layer.addfile(member, io.BytesIO(files[name]))
             raw = out.getvalue()
@@ -87,7 +88,9 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                        "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                                "CONFIG_DIR=/config", "MEDIA_DIR=/media"],
                        "WorkingDir": "/", "ExposedPorts": {"8080/tcp": {}},
-                       "Labels": {"org.opencontainers.image.revision": REV, "org.opencontainers.image.version": "1.2.3"}},
+                       "Labels": {"org.opencontainers.image.revision": REV,
+                                  "org.opencontainers.image.version": "1.2.3",
+                                  "org.podcairn.decoder-component": decoder_component}},
             "history": [{"created": STAMP, "created_by": command,
                          "comment": "buildkit.dockerfile.v0",
                          **({"empty_layer": True} if i >= 6 else {})}
@@ -104,19 +107,6 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
         manifests.append(image)
         if not no_provenance:
             vcs = {"localdir:context": ".", "localdir:dockerfile": ".", "revision": REV, "source": ORIGIN}
-            context_args = {
-                "context:podcairn-inputs": "local:podcairn-inputs",
-                "frontend.caps": "moby.buildkit.frontend.contexts+forward",
-                "sharedkey:localdir:podcairn-inputs": "verified-inputs:" + "a" * 16,
-            } if offline_inputs else {}
-            request = {"frontend": "dockerfile.v0",
-                       "locals": [{"name": "context"}, {"name": "dockerfile"}
-                                  ] + ([{"name": "podcairn-inputs"}] if offline_inputs else []),
-                       "root": {"configSource": {"path": Path(offline_dockerfile_path).name if offline_inputs else "Dockerfile"},
-                                "request": {"args": {"vcs:" + k: v for k, v in vcs.items()} | context_args}},
-                       "compatibilityVersion": 30}
-            if offline_inputs:
-                request["args"] = context_args
             stmt_obj = {
                 "_type": "https://in-toto.io/Statement/v1", "predicateType": oci.PREDICATE,
                 "subject": [{"name": "pkg:docker/podcairn@candidate?platform=linux%2F" + arch,
@@ -127,7 +117,11 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                         "resolvedDependencies": [{
                             "uri": "pkg:docker/golang@1.27.5-alpine3.24?digest=sha256:" + oci.BASE + "&platform=linux%2F" + arch,
                             "digest": {"sha256": oci.BASE}}],
-                        "externalParameters": {"configSource": {"path": Path(offline_dockerfile_path).name if offline_inputs else "Dockerfile"}, "request": request},
+                        "externalParameters": {"configSource": {"path": "Dockerfile"},
+                            "request": {"frontend": "dockerfile.v0", "locals": [{"name": "context"}, {"name": "dockerfile"}],
+                                        "root": {"configSource": {"path": "Dockerfile"},
+                                                 "request": {"args": {"vcs:" + k: v for k, v in vcs.items()}}},
+                                        "compatibilityVersion": 30}},
                         "internalParameters": {"builderPlatform": "linux/" + arch, "dockerfileVersion": "1.29.0",
                                                "targetPlatform": "linux/" + arch}},
                     "runDetails": {"builder": {"id": ""}, "metadata": {
@@ -135,6 +129,11 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                         "buildkit_metadata": {"vcs": vcs},
                         "buildkit_completeness": {"request": False, "resolvedDependencies": False}}}},
             }
+            if decoder_component != "decoder-component":
+                repo, component_digest = (component_material or decoder_component).split("@", 1)
+                stmt_obj["predicate"]["buildDefinition"]["resolvedDependencies"].append({
+                    "uri": "pkg:docker/" + repo + "?digest=" + component_digest + "&platform=linux%2F" + arch,
+                    "digest": {"sha256": component_digest[7:]}})
             if ci_metadata:
                 stmt_obj["predicate"]["buildDefinition"]["internalParameters"]["eventPayload"] = "synthetic"
             if malformed:
@@ -177,54 +176,12 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
 class Inspection(unittest.TestCase):
     def test_provenance_diagnostic_does_not_disclose_unknown_metadata(self):
         self.assertEqual(oci.provenance_difference({"secret": "synthetic"}, {"known": 1}),
-                         "statement (object shape: actual_keys=1 expected_keys=1; actual_field_names=secret)")
-        self.assertEqual(oci.provenance_difference(
-            {"request": {"args": {"label:known": "synthetic-secret"}}}, {"request": {}}),
-            "statement.request (object shape: actual_keys=1 expected_keys=0; "
-            "actual_field_names=args; request_arg_names=label:known; root_request_arg_names=)")
+                         "statement (object shape)")
         self.assertEqual(oci.provenance_difference({"known": "synthetic"}, {"known": "expected"}),
                          "statement.known (value)")
         self.assertEqual(oci.provenance_difference({"known": True}, {"known": 1}),
                          "statement.known (type)")
         self.assertIsNone(oci.provenance_difference({"known": [1]}, {"known": [1]}))
-
-    def test_offline_named_context_provenance_is_exact(self):
-        args = {"context:podcairn-inputs": "local:podcairn-inputs",
-                "frontend.caps": "moby.buildkit.frontend.contexts+forward",
-                "sharedkey:localdir:podcairn-inputs": "verified-inputs:" + "a" * 16}
-        self.assertEqual(oci.offline_context_args({"args": args}), args)
-        for bad, message in [
-            ({**args, "unexpected": "value"}, "argument shape"),
-            ({**args, "context:podcairn-inputs": "local:other"}, "context identity"),
-            ({**args, "frontend.caps": "other"}, "context capability"),
-            ({**args, "sharedkey:localdir:podcairn-inputs": "verified-inputs:short"}, "session-key shape"),
-            ({**args, "sharedkey:localdir:podcairn-inputs": "other-context:" + "a" * 16}, "session-key shape"),
-            ({**args, "sharedkey:localdir:podcairn-inputs": "verified-inputs:" + "A" * 16}, "session-key shape"),
-        ]:
-            with self.subTest(bad=sorted(bad)):
-                with self.assertRaisesRegex(ValueError, message):
-                    oci.offline_context_args({"args": bad})
-
-    def test_offline_session_key_diagnostic_never_discloses_value(self):
-        secret = "private-session-material"
-        args = {"context:podcairn-inputs": "local:podcairn-inputs",
-                "frontend.caps": "moby.buildkit.frontend.contexts+forward",
-                "sharedkey:localdir:podcairn-inputs": secret}
-        with self.assertRaisesRegex(ValueError, "session-key shape") as raised:
-            oci.offline_context_args({"args": args})
-        self.assertNotIn(secret, str(raised.exception))
-
-    def test_offline_named_context_image_requires_explicit_mode(self):
-        dockerfile = str(self.root / "Dockerfile.offline")
-        index = archive(self.path, self.root, platforms=("amd64",), offline_inputs=True,
-                        offline_dockerfile_path=dockerfile)
-        with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
-            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, native="amd64")
-        oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, native="amd64", offline_inputs=True,
-                    offline_dockerfile=dockerfile)
-        with self.assertRaisesRegex(ValueError, "unexpected offline Dockerfile filename"):
-            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, native="amd64", offline_inputs=True,
-                        offline_dockerfile=str(self.root / "mismatched.Dockerfile"))
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -282,6 +239,37 @@ class Inspection(unittest.TestCase):
         archive(self.path, self.root)
         with self.assertRaises(ValueError):
             oci.inspect(self.path, "sha256:" + "0" * 64, REV, self.root, origin=ORIGIN)
+
+    def test_final_image_component_reference_must_match_local_qualification(self):
+        index = archive(self.path, self.root, decoder_component="ghcr.io/example/component@sha256:" + "a" * 64)
+        with self.assertRaisesRegex(ValueError, "unexpected runtime configuration"):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
+
+    def test_admitted_layout_verifies_material_and_preserves_bytes(self):
+        repo = "ghcr.io/example/component"
+        image = repo + "@sha256:" + "a" * 64
+        lock = self.root / "pins.json"
+        value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 1,
+                 "repository": repo, "components": {arch: {"digest": "sha256:" + "a" * 64,
+                 "manifest_sha256": "b" * 64} for arch in ("amd64", "arm64")}}
+        lock.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
+        index = archive(self.path, self.root, decoder_component=image)
+        target = self.root / "admitted-layout"
+        oci.materialize_layout(self.path, index, REV, self.root, target, origin=ORIGIN,
+                               decoder_component="admitted", component_lock=lock)
+        with tarfile.open(self.path) as tar:
+            expected = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+        self.assertEqual({p.relative_to(target).as_posix(): p.read_bytes() for p in target.rglob("*") if p.is_file()}, expected)
+        index = archive(self.path, self.root, decoder_component=image,
+                        component_material=repo + "@sha256:" + "f" * 64)
+        with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN,
+                        decoder_component="admitted", component_lock=lock)
+
+    def test_digest_inspection_fails_closed_until_pins_are_admitted(self):
+        index = archive(self.path, self.root)
+        with self.assertRaisesRegex(ValueError, "component repository is not owner-admitted"):
+            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, decoder_component="admitted")
 
     def test_extra_runtime_file(self):
         index = archive(self.path, self.root, extra=True)

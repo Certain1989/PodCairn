@@ -77,19 +77,62 @@ def identity(receipt, inspection, arch):
     return result
 
 
+def native_record(evidence, expected, component_lock=None):
+    if not (type(evidence) is dict and evidence.get("schema") == "org.podcairn.application-component-evidence"):
+        return native.check_platform_record(evidence, expected)
+    require(evidence.get("schema_version") == 1 and set(evidence) == {"schema", "schema_version", "application", "component"},
+            "invalid admitted-component evidence wrapper")
+    app = evidence["application"]
+    require(type(app) is dict and set(app) == {"architecture", "revision", "index", "archive_sha256",
+            "run_id", "run_attempt", "builder_fingerprint", "decoder_sha256", "manifest", "runtime_config"}
+            and app["architecture"] == expected["architecture"] and app["revision"] == expected["revision"]
+            and app["index"] == expected["index"] and app["archive_sha256"] == expected["archive_sha256"]
+            and app["run_id"] == expected["run_id"] and app["run_attempt"] == expected["run_attempt"]
+            and app["builder_fingerprint"] == expected["candidate_builder"]
+            and app["decoder_sha256"] == "sha256:" + expected["decoder_sha256"]
+            and app["manifest"] == expected["manifest"] and app["runtime_config"] == expected["runtime_config"],
+            "admitted-component evidence does not bind to exact application candidate")
+    component = evidence["component"]
+    require(type(component) is dict and set(component) == {"manifest_sha256", "manifest", "native_evidence"},
+            "invalid admitted component manifest evidence")
+    manifest = component["manifest"]
+    raw_manifest = (json.dumps(manifest, ensure_ascii=True, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
+    consumer = native.handoff.consumer
+    pin = consumer.pin_for(component_lock or consumer.DEFAULT_LOCK, expected["architecture"])
+    require(hashlib.sha256(raw_manifest).hexdigest() == component["manifest_sha256"] == pin["manifest_sha256"]
+            and manifest["component"]["architecture"] == expected["architecture"]
+            and manifest["executable"]["sha256"] == expected["decoder_sha256"],
+            "admitted component manifest does not match final application decoder")
+    component_evidence = component["native_evidence"]
+    producer = component_evidence["producer"]
+    qualification = manifest["qualification"]
+    require(all(producer[key] == qualification[key] for key in ("revision", "run", "attempt", "builder_fingerprint"))
+            and producer["index"] == qualification["native_oci_index"]
+            and producer["archive_sha256"] == qualification["native_oci_archive_sha256"],
+            "component native evidence differs from its manifest")
+    component_identity = {
+        "architecture": expected["architecture"], "revision": producer["revision"],
+        "run_id": producer["run"], "run_attempt": producer["attempt"],
+        "decoder_sha256": producer["decoder_sha256"], "native_builder": producer["builder_fingerprint"],
+        "manifest": component_evidence["platform"]["manifest"],
+        "runtime_config": component_evidence["platform"]["config"],
+    }
+    return native.check_platform_record(component_evidence, component_identity)
+
+
 def record(directory, inspection, arch, builder_id):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", builder_id), "invalid builder image ID")
     result = identity(directory / f"{arch}.json", inspection, arch)
     require(result["builder_config"] == builder_id, "SBOM builder differs from scan receipt")
     evidence = object_json(read(directory / f"{arch}-native-evidence.json", native.JSON_LIMIT))
-    native.check_platform_record(evidence, result)
+    native_record(evidence, result)
     result["native"] = evidence
     result["sboms"] = {kind: sbom(read(directory / f"{arch}-{kind}.cdx.json", LIMIT)) for kind in KINDS}
     with (directory / f"{arch}-sboms.json").open("x") as f:
         json.dump(result, f, sort_keys=True)
 
 
-def check(directory, inspection, output):
+def check(directory, inspection, output, *, admitted=False):
     verified = {}
     source_records = []
     for arch in ARCHES:
@@ -106,8 +149,10 @@ def check(directory, inspection, output):
             verified[f"{arch}-{kind}.cdx.json"] = data
             del obj["base64"]
         evidence = bundle["native"]
-        source_records.append(native.check_platform_record(evidence, expected))
-        verified[f"{arch}-native.cdx.json"] = (json.dumps(evidence["sbom"], sort_keys=True, indent=2) + "\n").encode()
+        if admitted:
+            require(evidence.get("schema") == "org.podcairn.application-component-evidence", "release requires admitted component evidence")
+        source_records.append(native_record(evidence, expected))
+        verified[f"{arch}-native.cdx.json"] = (json.dumps((evidence["component"]["native_evidence"] if evidence.get("schema") == "org.podcairn.application-component-evidence" else evidence)["sbom"], sort_keys=True, indent=2) + "\n").encode()
         verified[f"{arch}-native-evidence.json"] = (json.dumps(evidence, sort_keys=True, indent=2) + "\n").encode()
         verified[f"{arch}-sbom-binding.json"] = (json.dumps(bundle, sort_keys=True, indent=2) + "\n").encode()
     require(source_records[0] == source_records[1], "native platforms use different runtime source or advisory evidence")
@@ -123,7 +168,7 @@ if __name__ == "__main__":
     mode, directory, inspection, *args = sys.argv[1:]
     if mode == "record" and len(args) == 2:
         record(Path(directory), Path(inspection), *args)
-    elif mode == "check" and len(args) <= 1:
-        check(Path(directory), Path(inspection), Path(args[0]) if args else None)
+    elif mode in ("check", "check-admitted") and len(args) <= 1:
+        check(Path(directory), Path(inspection), Path(args[0]) if args else None, admitted=mode == "check-admitted")
     else:
         raise SystemExit("invalid SBOM evidence operation")

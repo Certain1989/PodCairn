@@ -12,6 +12,7 @@ import sys
 import subprocess
 import time
 import urllib.request
+import shutil
 import tarfile
 import zlib
 
@@ -64,6 +65,72 @@ def bind(work, revision, run, attempt, index, archive):
                   decoder_sha256=decoders, assets=assets)
     native.write_json(sources / BINDING, result)
     print('Both decoder digests bound to exact corresponding-source release assets')
+
+
+def require_current_reconstruction(stamp, now=None):
+    # The receipt is generated in the same native qualification attempt.
+    # Current advisory checks are separate; require monthly reconstruction evidence.
+    require(type(stamp) is str and re.fullmatch(r'20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z', stamp),
+            'invalid component reconstruction timestamp')
+    age = (now or dt.datetime.now(dt.timezone.utc)) - dt.datetime.fromisoformat(stamp)
+    require(dt.timedelta(0) <= age <= dt.timedelta(days=31), 'stale component reconstruction evidence')
+
+
+def bind_admitted(work, components, revision, run, attempt, index, archive, *, release=False):
+    """Bind an app-only candidate to fresh runtime sources and admitted components."""
+    native.handoff.context(revision, run, attempt)
+    require(re.fullmatch(r'sha256:[a-f0-9]{64}', index) and re.fullmatch(r'[a-f0-9]{64}', archive),
+            'invalid release source candidate identity')
+    consumer = native.handoff.consumer
+    component = importlib.util.spec_from_file_location('dcs_component', HERE / 'decoder/component.py')
+    component_module = importlib.util.module_from_spec(component)
+    component.loader.exec_module(component_module)
+    sources = work / 'sources'
+    common = native.check_source(sources / 'runtime', revision, run, attempt)
+    assets = {name: digest(sources / 'runtime' / name, LIMITS[name]) for name in native.SOURCE_FILES}
+    decoders = {}
+    qualifications = {}
+    for arch in native.handoff.ARCHES:
+        package = components / arch
+        manifest = component_module.verify_package(package, arch, require_fresh=False)
+        pin = consumer.pin_for(consumer.DEFAULT_LOCK, arch)
+        manifest_raw = (package / 'component.json').read_bytes()
+        require(hashlib.sha256(manifest_raw).hexdigest() == pin['manifest_sha256'],
+                'component package differs from admitted manifest pin')
+        producer = native.read_json(package / 'qualification/native.json')
+        decoder = manifest['executable']['sha256']
+        source_hash = native.handoff.check_source(package / 'ffmpeg-source.tar.gz', decoder, arch)
+        require(source_hash == manifest['source']['source_package_sha256'],
+                'component corresponding source differs from its manifest')
+        # Current native source/security qualification must cover the runtime
+        # inputs bound into the admitted component package.
+        embedded_sources = package / 'corresponding-source/runtime'
+        embedded_record = native.check_source(
+            embedded_sources, manifest['qualification']['revision'],
+            manifest['qualification']['run'], manifest['qualification']['attempt'], require_fresh=False)
+        current_advisories = native.read_json(sources / 'runtime/native-advisories.json')
+        component_advisories = native.read_json(embedded_sources / 'native-advisories.json')
+        if release:
+            require_current_reconstruction(component_advisories['retrieved'])
+        # A current app run has a different attempt and retrieval timestamp.
+        # Compare stable source identity and advisory findings while preserving
+        # each independently verified receipt and its original provenance.
+        stable_advisories = lambda item: {key: item[key] for key in ('alpine_source', 'alpine_sha256', 'components')}
+        require(embedded_record['runtime_source_sha256']
+                == manifest['qualification']['runtime_source_sha256']
+                == common['runtime_source_sha256']
+                and stable_advisories(component_advisories) == stable_advisories(current_advisories),
+                'current runtime source or advisory findings differ from admitted component evidence')
+        name = f'ffmpeg-{arch}-source.tar.gz'
+        path = sources / name
+        shutil.copyfile(package / 'ffmpeg-source.tar.gz', path)
+        assets[name] = digest(path, LIMITS[name])
+        decoders[arch] = 'sha256:' + decoder
+        qualifications[arch] = {key: producer[key] for key in ('revision', 'run', 'attempt', 'builder_fingerprint', 'index')}
+    result = dict(revision=revision, run=run, attempt=attempt, index=index, archive_sha256=archive,
+                  decoder_sha256=decoders, component_qualification=qualifications, assets=assets)
+    native.write_json(sources / BINDING, result)
+    print('Admitted component source and runtime source bound to exact app candidate')
 
 
 class SourceArtifactPending(SourceVerificationError):
@@ -193,6 +260,8 @@ if __name__ == '__main__':
         mode, *args = sys.argv[1:]
         if mode == 'bind':
             bind(Path(args[0]), *args[1:])
+        elif mode in ('bind-admitted', 'bind-admitted-release'):
+            bind_admitted(Path(args[0]), Path(args[1]), *args[2:], release=mode == 'bind-admitted-release')
         elif mode == 'ci-retention':
             ci_retention(*args)
         elif mode == 'public':
