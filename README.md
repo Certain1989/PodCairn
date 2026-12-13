@@ -63,11 +63,13 @@ Actual browser captures of synthetic fixtures on the schema-29 development basel
 
 ### Run a fresh headless archive with Docker Compose
 
-Use Linux amd64 or arm64, a kernel supporting `openat2` and `statx` mount IDs, local ext4 or XFS, and working filesystem locks. Build on the native target architecture from your selected development checkout:
+Use Linux amd64 or arm64, a kernel supporting `openat2` and `statx` mount IDs, local ext4 or XFS, and working filesystem locks. Build on the native target architecture from your selected development checkout. The application image consumes an owner-admitted immutable decoder component; the old bare `docker build` command lacks that input. Use the checked local builder (see [decoder build instructions](tools/decoder/README.md#local-and-staged-builds)):
 
 ```sh
-docker build -t podcairn:local .
+task docker:build
 ```
+
+This creates `podcairn:local-<full-source-revision>` after verifying the pinned component and the decoder bytes in the loaded image. It requires the exact platform pin in `tools/decoder/components.lock.json` and access to that immutable component image. With an empty or unadmitted lock, prepare and qualify the component through the staged procedure; do not substitute a host FFmpeg executable.
 
 In a separate new deployment directory, prepare two distinct, empty bind-mount roots with the default non-root UID/GID 65534:
 

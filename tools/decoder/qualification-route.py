@@ -12,18 +12,6 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 LOCK = HERE / "components.lock.json"
-POLICY = {
-    ".github/workflows/validate.yaml",
-    "tools/decoder/qualification-route.py",
-    "tools/decoder/qualify-native.sh",
-    "tools/decoder/native-evidence.py",
-    "tools/decoder/native-handoff.py",
-    "tools/decoder/native-security.py",
-    "tools/decoder/verify-artifacts.py",
-    "tools/decoder/test-decoder.py",
-}
-
-
 def load_component():
     spec = importlib.util.spec_from_file_location("podcairn_component_recipe", HERE / "component.py")
     module = importlib.util.module_from_spec(spec)
@@ -55,18 +43,33 @@ def pin_state(lock_path):
     return True
 
 
+def admitted_identity_matches(lock_path):
+    consumer_spec = importlib.util.spec_from_file_location(
+        "podcairn_component_consumer", HERE / "component-consumer.py")
+    consumer = importlib.util.module_from_spec(consumer_spec)
+    consumer_spec.loader.exec_module(consumer)
+    lock = consumer.read_lock(lock_path)
+    if lock["schema_version"] != 2:
+        return False
+    digests = load_component().identity_digests()
+    return all((pin := consumer.pin_for(lock_path, arch))[key] == value
+               for arch in sorted(consumer.ARCHES)
+               for key, value in digests.items())
+
+
 def route(lock_path, changed_paths, *, event="push", schedule="", refresh_component=False):
     if not pin_state(lock_path):
         return "pre-admission-component"
-    if event == "schedule" or refresh_component:
+    if refresh_component:
         return "component-refresh"
-    # An owner-dispatched exact-main retry must be able to qualify the
-    # admitted application; component verification still checks its recipe.
-    if event == "workflow_dispatch":
+    if event == "schedule":
+        if schedule != "17 5 * * 1" or not admitted_identity_matches(lock_path):
+            return "component-refresh"
         return "application"
-    component = load_component()
-    rebuild = set(component.RECIPE_FILES) | POLICY
-    if set(changed_paths) & rebuild:
+    # Route from the exact immutable package identity recorded with each pin.
+    # A PR may change recipe paths and still use the admitted route only when
+    # both admitted platform packages already bind the current recipe/policy.
+    if not admitted_identity_matches(lock_path):
         return "component-refresh"
     return "application"
 

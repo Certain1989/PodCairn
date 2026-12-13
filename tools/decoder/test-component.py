@@ -18,14 +18,16 @@ class ComponentTests(unittest.TestCase):
         (root / "qualification").mkdir()
         (root / "corresponding-source/runtime").mkdir(parents=True)
         (root / "notices").mkdir()
+        verify = component.load_module("decoder_verify_artifacts", component.HERE / "verify-artifacts.py")
         files = {
             "podcairn-ffmpeg": b"synthetic executable",
             "ffmpeg-source.tar.gz": b"synthetic corresponding source",
             "corresponding-source/runtime/native-runtime-source.tar": b"synthetic runtime source",
             "corresponding-source/runtime/native-advisories.json": b"synthetic advisories",
             "corresponding-source/runtime/native-source-record.json": b"synthetic source record",
-            "notices/FFmpeg.txt": b"synthetic notice",
         }
+        files.update({"notices/" + name: b"synthetic notice: " + name.encode()
+                      for name in (*verify.NOTICES, *verify.native_notice_pins())})
         for name, value in files.items():
             path = root / name
             path.write_bytes(value)
@@ -38,11 +40,15 @@ class ComponentTests(unittest.TestCase):
         }
         runtime_source = {"revision": native["revision"], "run": native["run"], "attempt": native["attempt"],
                           "runtime_source_sha256": "f" * 64, "advisories_sha256": "9" * 64}
+        native_evidence = component.load_module("decoder_native_evidence", component.HERE / "native-evidence.py")
+        sbom = native_evidence.sbom(native, runtime_source)
         evidence = {"producer": native, "runtime_source": runtime_source,
-                    "sbom": {"bomFormat": "CycloneDX", "version": 1}}
+                    "platform": {"decoder": "sha256:" + native["decoder_sha256"],
+                                 "manifest": "sha256:" + "1" * 64, "config": "sha256:" + "2" * 64},
+                    "sbom": sbom}
         for name, value in (("qualification/native.json", native),
                             ("qualification/native-evidence.json", evidence),
-                            ("sbom.json", evidence["sbom"])):
+                            ("sbom.json", sbom)):
             path = root / name
             path.write_bytes(component.canonical(value) + b"\n")
             path.chmod(0o444)
@@ -52,7 +58,9 @@ class ComponentTests(unittest.TestCase):
         with mock.patch.object(component, "source_id", return_value={"source_sha256": native["source_sha256"], "decoder_sha256": native["decoder_sha256"]}), \
              mock.patch.object(component, "source_revision", return_value=native["revision"]), \
              mock.patch.object(component, "recipe_identity", return_value={name: "e" * 64 for name in component.RECIPE_FILES}), \
+             mock.patch.object(component, "qualification_identity", return_value={name: "f" * 64 for name in component.QUALIFICATION_FILES}), \
              mock.patch.object(component, "verify_runtime_source", return_value=evidence["runtime_source"]), \
+             mock.patch.object(component, "verify_notices"), \
              mock.patch.object(component, "verify_static_elf"):
             manifest = component.make_manifest(root, "amd64", native, evidence)
         (root / "component.json").write_bytes(component.canonical(manifest) + b"\n")
@@ -66,7 +74,9 @@ class ComponentTests(unittest.TestCase):
                 "decoder_sha256": native["decoder_sha256"]}), \
              mock.patch.object(component, "source_revision", return_value=current_revision or native["revision"]), \
              mock.patch.object(component, "recipe_identity", return_value={name: recipe_hash * 64 for name in component.RECIPE_FILES}), \
+             mock.patch.object(component, "qualification_identity", return_value={name: "f" * 64 for name in component.QUALIFICATION_FILES}), \
              mock.patch.object(component, "verify_runtime_source", return_value=json.loads((root / "qualification/native-evidence.json").read_text())["runtime_source"]), \
+             mock.patch.object(component, "verify_notices"), \
              mock.patch.object(component, "verify_static_elf"):
             return component.verify_package(root, "amd64")
 
@@ -103,6 +113,71 @@ class ComponentTests(unittest.TestCase):
                          "tools/decoder/verify-component-image.sh"):
                 self.assertIn(name, manifest["recipe"])
 
+    def test_manifest_binds_native_qualification_policy_and_tests(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            native, evidence = self.package(root)
+            manifest = self.seal(root, native, evidence)
+            for name in (".github/workflows/validate.yaml", "tools/decoder/test-native-security.py",
+                         "tools/decoder/test-native-evidence.py", "tools/decoder/descriptor-test.c",
+                         "tools/dependency-probe/probe_test.go"):
+                self.assertIn(name, manifest["qualification_policy"])
+
+    def test_media_fixtures_are_part_of_qualification_identity(self):
+        identity = component.qualification_identity()
+        self.assertIn("pkg/podcairn/testdata/media/aac.m4a", identity)
+        self.assertIn("pkg/podcairn/testdata/episode.mp3", identity)
+
+    def test_changed_qualification_policy_invalidates_admission(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            native, evidence = self.package(root)
+            self.seal(root, native, evidence)
+            with mock.patch.object(component, "source_id", return_value={"source_sha256": native["source_sha256"], "decoder_sha256": native["decoder_sha256"]}), \
+                 mock.patch.object(component, "source_revision", return_value=native["revision"]), \
+                 mock.patch.object(component, "recipe_identity", return_value={name: "e" * 64 for name in component.RECIPE_FILES}), \
+                 mock.patch.object(component, "qualification_identity", return_value={name: "0" * 64 for name in component.QUALIFICATION_FILES}), \
+                 mock.patch.object(component, "verify_runtime_source", return_value=evidence["runtime_source"]), \
+                 mock.patch.object(component, "verify_notices"), \
+                 mock.patch.object(component, "verify_static_elf"):
+                with self.assertRaisesRegex(ValueError, "manifest does not match"):
+                    component.verify_package(root, "amd64")
+
+    def test_self_consistent_sbom_with_fabricated_contents_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            native, evidence = self.package(root)
+            manifest = self.seal(root, native, evidence)
+            false_sbom = {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+                          "metadata": {"component": {"name": "invented"}}, "components": [], "dependencies": []}
+            path = root / "sbom.json"
+            path.chmod(0o644)
+            path.write_bytes(component.canonical(false_sbom) + b"\n")
+            path.chmod(0o444)
+            manifest["files"] = component.files(root)
+            (root / "component.json").chmod(0o644)
+            (root / "component.json").write_bytes(component.canonical(manifest) + b"\n")
+            (root / "component.json").chmod(0o444)
+            with self.assertRaisesRegex(ValueError, "SBOM semantics"):
+                self.check(root)
+
+    def test_native_evidence_must_bind_platform_to_producer_decoder(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            native, evidence = self.package(root)
+            manifest = self.seal(root, native, evidence)
+            evidence_path = root / "qualification/native-evidence.json"
+            evidence["platform"]["decoder"] = "sha256:" + "0" * 64
+            evidence_path.chmod(0o644)
+            evidence_path.write_bytes(component.canonical(evidence) + b"\n")
+            evidence_path.chmod(0o444)
+            manifest["files"] = component.files(root)
+            (root / "component.json").chmod(0o644)
+            (root / "component.json").write_bytes(component.canonical(manifest) + b"\n")
+            (root / "component.json").chmod(0o444)
+            with self.assertRaisesRegex(ValueError, "does not bind to producer bytes"):
+                self.check(root)
+
     def test_qualified_package_remains_verifiable_after_application_only_commit(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -128,19 +203,24 @@ class ComponentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "identity or architecture"):
                 self.check(root)
 
-    def test_missing_and_extra_files_are_rejected(self):
+    def test_missing_and_self_consistently_declared_extra_files_are_rejected(self):
         for mutation in ("missing", "extra"):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 native, evidence = self.package(root)
                 self.seal(root, native, evidence)
                 if mutation == "missing":
-                    (root / "notices/FFmpeg.txt").unlink()
+                    (root / "notices/CREDITS").unlink()
                 else:
-                    extra = root / "unreviewed.bin"
+                    extra = root / "notices/Unreviewed.txt"
                     extra.write_bytes(b"extra")
                     extra.chmod(0o444)
-                with self.assertRaisesRegex(ValueError, "missing, extra or changed"):
+                    manifest = json.loads((root / "component.json").read_text())
+                    manifest["files"] = component.files(root)
+                    (root / "component.json").chmod(0o644)
+                    (root / "component.json").write_bytes(component.canonical(manifest) + b"\n")
+                    (root / "component.json").chmod(0o444)
+                with self.assertRaisesRegex(ValueError, "permitted inventory|missing, extra or changed"):
                     self.check(root)
 
     def test_extra_empty_directory_is_rejected(self):

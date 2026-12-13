@@ -117,6 +117,24 @@ class Admission(unittest.TestCase):
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
 
+    def test_release_requires_latest_successful_monthly_native_reconstruction(self):
+        record = dict(RUN, id=456, run_attempt=1, run_number=12, event="schedule",
+                      display_title="Validate monthly component reconstruction")
+        jobs = [dict(job, run_id=456) for job in jobs_fixture()]
+        def runs(rows):
+            return {"workflow_runs": rows, "total_count": len(rows)}
+        get_runs = lambda *_args: runs([record])
+        get_jobs = lambda *_args: {"jobs": jobs, "total_count": len(jobs)}
+        self.assertEqual(p.require_latest_component_reconstruction(get_runs, get_jobs), record)
+        failed = dict(record, run_number=13, status="completed", conclusion="failure")
+        with self.assertRaisesRegex(p.PreflightError, "unqualified validation run"):
+            p.require_latest_component_reconstruction(lambda *_args: runs([failed, record]), get_jobs)
+        pending = [dict(job, status="in_progress", conclusion=None)
+                   if job["name"] in p.NATIVE_JOBS else job for job in jobs]
+        with self.assertRaises(p.PreflightError):
+            p.require_latest_component_reconstruction(get_runs,
+                lambda *_args: {"jobs": pending, "total_count": len(pending)})
+
     def test_job_level_matrix_skip_inventory(self):
         for route, inactive, marker in (
                 ("native", p.APPLICATION_JOBS, "application-qualification"),
@@ -271,6 +289,20 @@ class Admission(unittest.TestCase):
                         self.assertEqual(eval(compile(tree, "<workflow condition>", "eval"),
                                               {"__builtins__": {}}, {}),
                                          not cancelled and mode == "full" and classified == candidate == "success")
+
+    def test_application_route_qualifies_exact_runtime_and_native_probe_path(self):
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        app = workflow.split("  application-qualification:\n", 1)[1].split("  source-check:\n", 1)[0]
+        smoke = workflow.split("  image-smoke:\n", 1)[1].split("  qualification:\n", 1)[0]
+        self.assertIn("go-version: '1.27.5'", app)
+        self.assertIn("go test -c -trimpath", app)
+        self.assertIn('/usr/bin/time -v "$RUNNER_TEMP/probe.test" -test.v -test.count=1 -test.timeout=120s', app)
+        self.assertIn("go-vulndb.py scan", app)
+        self.assertIn("tools/decoder/descriptor-test.c", smoke)
+        self.assertIn("--network none --read-only --cap-drop ALL --security-opt no-new-privileges", smoke)
+        self.assertIn("pkg/podcairn/testdata/media/audio.flac", smoke)
+        self.assertIn("unsafe-playlist", smoke)
+        self.assertIn("podcairn:candidate", smoke)
 
     def test_independent_source_security_and_aggregate(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()

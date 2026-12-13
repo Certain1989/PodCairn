@@ -301,34 +301,44 @@ management operation; repeat operations to process larger selections.
 
 Build from the selected source checkout on the matching native Linux
 amd64 or arm64 target; the decoder build is native, not a cross-compiled or
-emulated build. Use the supplied non-root UID,
+emulated build. The bare Dockerfile has no decoder fallback. Build through the
+verified application helper, which requires an owner-admitted immutable
+component pin and checks that the loaded image contains the pinned decoder:
+
+```bash
+task docker:build
+image="podcairn:local-$(git rev-parse HEAD)"
+```
+
+If component pins are empty, use the staged component procedure in the
+[decoder build guide](../../tools/decoder/README.md#local-and-staged-builds).
+Do not pass a mutable tag or a host FFmpeg executable. Use the supplied non-root UID,
 read-only root filesystem, dropped capabilities and no-new-privileges.
 For explicitly mounted empty directories owned by the service UID:
 
 ```bash
-docker build -t podcairn:local .
 docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
-  -e MANAGEMENT_MODE=headless podcairn:local init-archive
+  -e MANAGEMENT_MODE=headless "$image" init-archive
 docker run --read-only --cap-drop ALL --security-opt no-new-privileges \
   --mount type=bind,src=/path/to/config,dst=/config \
   --mount type=bind,src=/path/to/media,dst=/media \
-  -e MANAGEMENT_MODE=headless podcairn:local
+  -e MANAGEMENT_MODE=headless "$image"
 ```
 
 ### Docker Compose
 
 For an explicitly approved fresh archive, the optional startup argument also
 works in Compose. Create both empty directories yourself, owned by the service
-UID/GID (65534 by default), with mode 0700 for config and media in the default private profile. The following headless
-example uses an image built locally from the selected source. For a published
+UID/GID (65534 by default), with mode 0700 for config and media in the default private profile. Build the image above, then set `PODCAIRN_IMAGE="podcairn:local-$(git rev-parse HEAD)"` in the Compose command environment. The following headless
+example uses that verified local image. For a published
 image substitute its verified immutable registry digest.
 
 ```yaml
 services:
   podcairn:
-    image: podcairn:local
+    image: ${PODCAIRN_IMAGE:?build and select the verified local image}
     command: ["--init-if-empty"]
     restart: unless-stopped
     read_only: true
@@ -442,7 +452,7 @@ at the proxy with the configured identity header.
 ```yaml
 services:
   podcairn:
-    image: podcairn:local
+    image: ${PODCAIRN_IMAGE:?build and select the verified local image}
     command: ["--init-if-empty"]
     restart: unless-stopped
     read_only: true

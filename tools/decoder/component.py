@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -18,13 +19,6 @@ ARCHES = {"amd64": "x86_64", "arm64": "aarch64"}
 MAX_FILE = 512 * 1024 * 1024
 MAX_TOTAL = 768 * 1024 * 1024
 MANIFEST = "component.json"
-REQUIRED = {
-    "podcairn-ffmpeg", "ffmpeg-source.tar.gz", "sbom.json",
-    "corresponding-source/runtime/native-runtime-source.tar",
-    "corresponding-source/runtime/native-advisories.json",
-    "corresponding-source/runtime/native-source-record.json",
-    "qualification/native.json", "qualification/native-evidence.json",
-}
 RECIPE_FILES = (
     "tools/decoder/Dockerfile.component", "tools/patch-builder.sh", "tools/builder-apks.lock",
     "tools/builder-fingerprint.sh", "tools/decoder/build.sh", "tools/decoder/component.py",
@@ -34,6 +28,26 @@ RECIPE_FILES = (
     "tools/decoder/provision.sh", "tools/decoder/fetch-apk.sh", "tools/decoder/fetch-source.sh",
     "tools/decoder/apks.lock", "tools/decoder/native-inputs.sh",
     "tools/decoder/native-inputs.lock", "tools/decoder/native-notices.lock",
+)
+QUALIFICATION_FILES = (
+    ".github/workflows/validate.yaml",
+    "tools/decoder/qualification-route.py", "tools/decoder/qualify-native.sh",
+    "tools/decoder/native-evidence.py", "tools/decoder/native-handoff.py",
+    "tools/decoder/native-security.py", "tools/decoder/native-source.py",
+    "tools/decoder/verify-artifacts.py", "tools/inspect-oci.py",
+    "tools/decoder/component-consumer.py", "tools/decoder/application-handoff.py",
+    "tools/decoder/build-application.sh", "tools/release-sources.py", "tools/prepare-release.py",
+    "tools/qualification-mode.py", "tools/test-qualification-mode.py",
+    "tools/decoder/descriptor-test.c", "tools/decoder/sandbox-test.c",
+    "tools/dependency-probe/probe_test.go", "tools/go-vulndb.py", "tools/test-go-vulndb.py",
+    "tools/install-media-packages.sh",
+    "tools/decoder/test-decoder.py", "tools/decoder/test-fetch-apk.py",
+    "tools/decoder/test-fetch-source.py", "tools/decoder/test-lock.py",
+    "tools/decoder/test-native-artifacts.py", "tools/decoder/test-native-evidence.py",
+    "tools/decoder/test-native-handoff.py", "tools/decoder/test-native-security.py",
+    "tools/decoder/test-native-source.py", "tools/decoder/test-component.py",
+    "tools/decoder/test-component-consumer.py", "tools/decoder/test-application-handoff.py",
+    "tools/test-inspect-oci.py", "tools/test-release-sources.py", "tools/test-release-ci.py",
 )
 
 
@@ -110,6 +124,23 @@ def recipe_identity():
     return {path: sha(read_regular(ROOT / path)) for path in RECIPE_FILES}
 
 
+def qualification_identity():
+    files = set(QUALIFICATION_FILES)
+    media = ROOT / "pkg/podcairn/testdata/media"
+    require(media.is_dir() and not media.is_symlink(), "decoder qualification media fixtures are missing")
+    for path in media.rglob("*"):
+        require(not path.is_symlink(), "decoder qualification media fixtures contain a link")
+        if path.is_file():
+            files.add(path.relative_to(ROOT).as_posix())
+    files.add("pkg/podcairn/testdata/episode.mp3")
+    return {path: sha(read_regular(ROOT / path)) for path in sorted(files)}
+
+
+def identity_digests(recipe=None, qualification=None):
+    return {"recipe_sha256": sha(canonical(recipe_identity() if recipe is None else recipe)),
+            "qualification_policy_sha256": sha(canonical(qualification_identity() if qualification is None else qualification))}
+
+
 def verify_static_elf(data, arch):
     load_module("decoder_verify_artifacts", HERE / "verify-artifacts.py").static_elf(data, arch)
 
@@ -118,6 +149,47 @@ def verify_runtime_source(directory, native, require_fresh=True):
     evidence = load_module("decoder_native_evidence", HERE / "native-evidence.py")
     return evidence.check_source(directory, native["revision"], native["run"], native["attempt"],
                                  require_fresh=require_fresh)
+
+
+def permitted_files():
+    verify = load_module("decoder_verify_artifacts", HERE / "verify-artifacts.py")
+    return {
+        "podcairn-ffmpeg", "ffmpeg-source.tar.gz", "sbom.json",
+        "qualification/native.json", "qualification/native-evidence.json",
+        "corresponding-source/runtime/native-runtime-source.tar",
+        "corresponding-source/runtime/native-advisories.json",
+        "corresponding-source/runtime/native-source-record.json",
+        *("notices/" + name for name in (*verify.NOTICES, *verify.native_notice_pins())),
+    }
+
+
+def verify_notices(root):
+    verify = load_module("decoder_verify_artifacts", HERE / "verify-artifacts.py")
+    handoff = load_module("decoder_handoff", HERE / "native-handoff.py")
+    source = root / "ffmpeg-source.tar.gz"
+    raw = read_regular(source, handoff.MAX_SOURCE)
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as package:
+        members = {member.name: member for member in package if member.isfile()}
+        archive_member = members.get("ffmpeg-9.1.tar.xz")
+        require(archive_member is not None and 0 < archive_member.size <= verify.MAX_FILE,
+                "component FFmpeg corresponding source is incomplete")
+        archive_bytes = package.extractfile(archive_member).read(verify.MAX_FILE + 1)
+    require(len(archive_bytes) == archive_member.size and
+            verify.sha(archive_bytes) == verify.SOURCE["ffmpeg-9.1.tar.xz"],
+            "component FFmpeg source archive mismatch")
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:xz") as upstream:
+        for name in verify.NOTICES[:-1]:
+            member = upstream.getmember("ffmpeg-9.1/" + name)
+            require(member.isfile() and 0 < member.size <= verify.MAX_FILE,
+                    "invalid component upstream notice")
+            expected = upstream.extractfile(member).read(verify.MAX_FILE + 1)
+            require(read_regular(root / "notices" / name, verify.MAX_FILE) == expected,
+                    "component upstream notice mismatch")
+    require(read_regular(root / "notices/PodCairn-MIT") == read_regular(ROOT / "LICENSE"),
+            "component MIT notice mismatch")
+    for name, pin in verify.native_notice_pins().items():
+        require(sha(read_regular(root / "notices" / name)) == pin,
+                "component native notice mismatch")
 
 
 def source_revision():
@@ -137,22 +209,33 @@ def make_manifest(root, arch, native, native_evidence, require_fresh=True):
     verify = load_module("decoder_verify_artifacts", HERE / "verify-artifacts.py")
     runtime_source = verify_runtime_source(root / "corresponding-source/runtime", native,
                                           require_fresh=require_fresh)
-    require(native_evidence.get("runtime_source") == runtime_source, "native runtime source receipt mismatch")
+    require(type(native_evidence) is dict and
+            set(native_evidence) == {"producer", "runtime_source", "platform", "sbom"} and
+            native_evidence.get("runtime_source") == runtime_source and
+            native_evidence.get("producer") == native and
+            type(native_evidence.get("platform")) is dict and
+            set(native_evidence["platform"]) == {"decoder", "manifest", "config"} and
+            native_evidence["platform"].get("decoder") == "sha256:" + native["decoder_sha256"],
+            "native qualification evidence does not bind to producer bytes")
     require(sha(decoder) == source["decoder_sha256"], "decoder differs from native receipt")
     require(native["arch"] == arch and native["decoder_sha256"] == sha(decoder)
             and native["source_sha256"] == source["source_sha256"], "native receipt mismatch")
-    require(type(native_evidence) is dict and native_evidence.get("producer") == native,
-            "SBOM evidence does not bind to native receipt")
-    require(native_evidence.get("sbom") == read_json(root / "sbom.json"),
-            "SBOM differs from native qualification evidence")
+    evidence = load_module("decoder_native_evidence", HERE / "native-evidence.py")
+    expected_sbom = evidence.sbom(native, runtime_source)
+    require(native_evidence.get("sbom") == expected_sbom and
+            read_json(root / "sbom.json") == expected_sbom,
+            "SBOM semantics do not match independently recomputed native evidence")
+    verify_notices(root)
     recipe = recipe_identity()
+    qualification_policy = qualification_identity()
     return {
         "schema": "org.podcairn.decoder-component",
-        "schema_version": 1,
+        "schema_version": 2,
         "component": {"name": "podcairn-confined-ffmpeg", "version": "9.1", "architecture": arch},
         "source": {"archive_sha256": verify.SOURCE["ffmpeg-9.1.tar.xz"],
                    "source_package_sha256": sha(read_regular(root / "ffmpeg-source.tar.gz"))},
         "recipe": recipe,
+        "qualification_policy": qualification_policy,
         "native_inputs": {"apk_lock_sha256": recipe["tools/decoder/apks.lock"],
                           "link_input_lock_sha256": recipe["tools/decoder/native-inputs.lock"],
                           "notice_lock_sha256": recipe["tools/decoder/native-notices.lock"]},
@@ -172,21 +255,22 @@ def verify_package(root, arch, require_fresh=True):
     require(root.is_dir() and not root.is_symlink(), "component path is not a directory")
     manifest_path = root / MANIFEST
     manifest = read_json(manifest_path, 1024 * 1024)
-    expected_keys = {"schema", "schema_version", "component", "source", "recipe", "native_inputs", "executable", "qualification", "notices", "files"}
+    expected_keys = {"schema", "schema_version", "component", "source", "recipe", "qualification_policy", "native_inputs", "executable", "qualification", "notices", "files"}
     require(type(manifest) is dict and set(manifest) == expected_keys, "unknown component manifest fields")
-    require(manifest["schema"] == "org.podcairn.decoder-component" and manifest["schema_version"] == 1,
+    require(manifest["schema"] == "org.podcairn.decoder-component" and manifest["schema_version"] == 2,
             "unsupported decoder component schema")
     require(manifest["component"] == {"name": "podcairn-confined-ffmpeg", "version": "9.1", "architecture": arch},
             "decoder component identity or architecture mismatch")
-    require(type(manifest["files"]) is dict and REQUIRED <= set(manifest["files"]), "component files missing")
+    require(type(manifest["files"]) is dict and set(manifest["files"]) == permitted_files(),
+            "component file inventory is not the permitted inventory")
     require(type(manifest["notices"]) is list and manifest["notices"] and
             manifest["notices"] == sorted(set(manifest["notices"])) and
             all(type(name) is str and name.startswith("notices/") for name in manifest["notices"]),
             "component notices are incomplete or unsafe")
     actual = files(root)
     require(actual == manifest["files"], "component has missing, extra or changed files")
-    expected_dirs = {str(part) for name in manifest["files"] for part in PurePosixPath(name).parents
-                     if str(part) != "."}
+    expected_dirs = {"notices", "qualification", "corresponding-source",
+                     "corresponding-source/runtime"}
     actual_dirs = set()
     for path in root.rglob("*"):
         if path.is_dir():

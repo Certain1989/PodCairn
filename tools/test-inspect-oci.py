@@ -305,9 +305,10 @@ class Inspection(unittest.TestCase):
         repo = "ghcr.io/example/component"
         image = repo + "@sha256:" + "a" * 64
         lock = self.root / "pins.json"
-        value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 1,
+        value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 2,
                  "repository": repo, "components": {arch: {"digest": "sha256:" + "a" * 64,
-                 "manifest_sha256": "b" * 64} for arch in ("amd64", "arm64")}}
+                 "manifest_sha256": "b" * 64, "recipe_sha256": "c" * 64,
+                 "qualification_policy_sha256": "d" * 64} for arch in ("amd64", "arm64")}}
         lock.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
         index = archive(self.path, self.root, decoder_component=image)
         target = self.root / "admitted-layout"
@@ -326,9 +327,10 @@ class Inspection(unittest.TestCase):
         repo = "ghcr.io/example/component"
         image = repo + "@sha256:" + "a" * 64
         lock = self.root / "pins.json"
-        value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 1,
+        value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 2,
                  "repository": repo, "components": {arch: {"digest": "sha256:" + "a" * 64,
-                 "manifest_sha256": "b" * 64} for arch in ("amd64", "arm64")}}
+                 "manifest_sha256": "b" * 64, "recipe_sha256": "c" * 64,
+                 "qualification_policy_sha256": "d" * 64} for arch in ("amd64", "arm64")}}
         lock.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
         index = archive(self.path, self.root, decoder_component=image, context_options={
             "sharedkey:localdir:decoder-component": "decoder-component:0123456789abcdef"})

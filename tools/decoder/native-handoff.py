@@ -168,7 +168,7 @@ def install_pinned_test(directory, dest, arch='amd64', lock=consumer.DEFAULT_LOC
             'test decoder component manifest differs from admitted pin')
     expected = manifest.get('files', {}).get('podcairn-ffmpeg') if type(manifest) is dict else None
     require(type(manifest) is dict and manifest.get('schema') == 'org.podcairn.decoder-component'
-            and manifest.get('schema_version') == 1
+            and manifest.get('schema_version') == 2
             and manifest.get('component', {}).get('architecture') == arch
             and type(expected) is dict and set(expected) == {'sha256', 'size', 'mode'}
             and expected['mode'] == '0555', 'invalid admitted test component manifest')

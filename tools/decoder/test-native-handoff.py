@@ -128,6 +128,19 @@ class Handoff(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'archive digest mismatch'):
             self.merge()
 
+    def test_corresponding_source_requires_apk_fetch_helper_bytes(self):
+        self.assertIn('fetch-apk.sh', handoff.verify.RECIPE)
+        source = self.native / 'amd64/ffmpeg-source.tar.gz'
+        missing = self.root / 'missing-fetch-apk.tar.gz'
+        with handoff.tarfile.open(source, 'r:gz') as original, \
+             handoff.tarfile.open(missing, 'w:gz', format=handoff.tarfile.USTAR_FORMAT) as rewritten:
+            for member in original:
+                if member.name == 'tools/decoder/fetch-apk.sh':
+                    continue
+                rewritten.addfile(member, io.BytesIO(original.extractfile(member).read()))
+        with self.assertRaisesRegex(ValueError, 'incomplete decoder source package'):
+            handoff.check_source(missing, self.receipts['amd64']['decoder_sha256'], 'amd64', self.source)
+
     def test_extra_file(self):
         (self.native / 'arm64/extra').write_text('synthetic')
         with self.assertRaisesRegex(ValueError, 'inventory'):
@@ -177,7 +190,7 @@ class Handoff(unittest.TestCase):
         struct.pack_into('<I', data, 64, 1)
         executable = directory / 'podcairn-ffmpeg'
         executable.write_bytes(data)
-        manifest = {'schema': 'org.podcairn.decoder-component', 'schema_version': 1,
+        manifest = {'schema': 'org.podcairn.decoder-component', 'schema_version': 2,
                     'component': {'architecture': 'amd64'},
                     'files': {'podcairn-ffmpeg': {'sha256': hashlib.sha256(data).hexdigest(),
                                                    'size': len(data), 'mode': '0555'},
@@ -187,12 +200,14 @@ class Handoff(unittest.TestCase):
         raw = handoff.consumer.canonical(manifest) + b'\n'
         (directory / 'component.json').write_bytes(raw)
         lock = self.root / 'components.lock.json'
-        value = {'schema': 'org.podcairn.decoder-component-pins', 'schema_version': 1,
+        value = {'schema': 'org.podcairn.decoder-component-pins', 'schema_version': 2,
                  'repository': 'ghcr.io/certain1989/decoder-components',
                  'components': {'amd64': {'digest': 'sha256:' + 'a' * 64,
-                                          'manifest_sha256': hashlib.sha256(raw).hexdigest()},
+                                          'manifest_sha256': hashlib.sha256(raw).hexdigest(),
+                                          'recipe_sha256': 'd' * 64, 'qualification_policy_sha256': 'e' * 64},
                                 'arm64': {'digest': 'sha256:' + 'b' * 64,
-                                          'manifest_sha256': 'c' * 64}}}
+                                          'manifest_sha256': 'c' * 64, 'recipe_sha256': 'd' * 64,
+                                          'qualification_policy_sha256': 'e' * 64}}}
         lock.write_bytes(handoff.consumer.canonical(value) + b'\n')
         target = self.root / 'pinned-decoder'
         with patch.object(handoff.verify, 'static_elf'):

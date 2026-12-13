@@ -31,10 +31,18 @@ def read_lock(path):
     require(canonical(value) + b"\n" == raw, "component pin lock is not canonical")
     require(type(value) is dict and set(value) == {"schema", "schema_version", "repository", "components"}
             and value["schema"] == "org.podcairn.decoder-component-pins"
-            and type(value["schema_version"]) is int and value["schema_version"] == 1,
+            and type(value["schema_version"]) is int and value["schema_version"] in (1, 2),
             "unknown component pin lock schema or fields")
     require(type(value["components"]) is dict and set(value["components"]) == ARCHES,
             "component pins must list exactly amd64 and arm64")
+    if value["schema_version"] == 1:
+        require(value["repository"] is None and value["components"] == {"amd64": None, "arm64": None},
+                "legacy component pin lock cannot admit unbound component identities")
+    else:
+        require(all(type(pin) is dict and set(pin) == {"digest", "manifest_sha256", "recipe_sha256",
+                                                        "qualification_policy_sha256"}
+                    for pin in value["components"].values()),
+                "component pins must bind recipe and qualification policy identities")
     repository = value["repository"]
     require(type(repository) is str and re.fullmatch(r"ghcr\.io/[a-z0-9._/-]+", repository)
             and ".." not in repository and "//" not in repository and not repository.endswith("/"),
@@ -46,7 +54,8 @@ def pin_for(lock_path, arch):
     require(arch in ARCHES, "unsupported decoder architecture")
     lock = read_lock(lock_path)
     pin = lock["components"][arch]
-    require(type(pin) is dict and set(pin) == {"digest", "manifest_sha256"},
+    require(type(pin) is dict and set(pin) == {"digest", "manifest_sha256", "recipe_sha256",
+                                               "qualification_policy_sha256"},
             "decoder component digest has not been admitted for " + arch)
     require(type(pin["digest"]) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", pin["digest"])
             and pin["digest"] != "sha256:" + "0" * 64,
@@ -54,8 +63,10 @@ def pin_for(lock_path, arch):
     require(type(pin["manifest_sha256"]) is str and re.fullmatch(r"[a-f0-9]{64}", pin["manifest_sha256"])
             and pin["manifest_sha256"] != "0" * 64,
             "component manifest digest is not admitted")
-    return {"arch": arch, "image": lock["repository"] + "@" + pin["digest"],
-            "manifest_sha256": pin["manifest_sha256"]}
+    require(all(type(pin[name]) is str and re.fullmatch(r"[a-f0-9]{64}", pin[name]) and pin[name] != "0" * 64
+                for name in ("recipe_sha256", "qualification_policy_sha256")),
+            "component recipe or qualification policy identity is invalid")
+    return {"arch": arch, "image": lock["repository"] + "@" + pin["digest"], **pin}
 
 
 def load_component_module():
@@ -65,12 +76,16 @@ def load_component_module():
     return module
 
 
-def stage(package, arch, manifest_sha256, output):
+def stage(package, arch, manifest_sha256, output, lock_path=DEFAULT_LOCK):
     component = load_component_module()
     manifest = component.verify_package(package, arch, require_fresh=False)
     manifest_bytes = (package / "component.json").read_bytes()
     require(hashlib.sha256(manifest_bytes).hexdigest() == manifest_sha256,
             "component manifest does not match the admitted pin")
+    pin = pin_for(lock_path, arch)
+    require(component.identity_digests(manifest["recipe"], manifest["qualification_policy"]) ==
+            {name: pin[name] for name in ("recipe_sha256", "qualification_policy_sha256")},
+            "component recipe or qualification policy differs from its admitted pin")
     require(not output.exists() and not output.is_symlink(), "component stage output already exists")
     output.mkdir(mode=0o755, parents=False)
     try:
@@ -185,7 +200,7 @@ def image_layer(image_tar, arch, image_id, output):
                         reader.close()
 
 
-def unpack_and_stage(rootfs_tar, arch, manifest_sha256, output, package_output=None):
+def unpack_and_stage(rootfs_tar, arch, manifest_sha256, output, package_output=None, lock_path=DEFAULT_LOCK):
     component = load_component_module()
     require(rootfs_tar.is_file() and not rootfs_tar.is_symlink()
             and rootfs_tar.stat().st_size <= component.MAX_TOTAL * 2,
@@ -236,7 +251,7 @@ def unpack_and_stage(rootfs_tar, arch, manifest_sha256, output, package_output=N
                 with target.open("xb") as output_file:
                     output_file.write(data)
                 target.chmod(member.mode & 0o777)
-        stage(package, arch, manifest_sha256, output)
+        stage(package, arch, manifest_sha256, output, lock_path=lock_path)
         if package_output is not None:
             shutil.copytree(package, package_output, symlinks=False)
     finally:
@@ -254,6 +269,7 @@ def main():
     local.add_argument("output", type=Path)
     local.add_argument("--arch", choices=sorted(ARCHES), required=True)
     local.add_argument("--manifest-sha256", required=True)
+    local.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
     saved = subs.add_parser("extract-image-layer")
     saved.add_argument("image_tar", type=Path)
     saved.add_argument("output", type=Path)
@@ -265,6 +281,7 @@ def main():
     image.add_argument("--arch", choices=sorted(ARCHES), required=True)
     image.add_argument("--manifest-sha256", required=True)
     image.add_argument("--package-output", type=Path)
+    image.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
     args = parser.parse_args()
     try:
         if args.command == "resolve":
@@ -274,12 +291,12 @@ def main():
         elif args.command == "stage":
             require(re.fullmatch(r"[a-f0-9]{64}", args.manifest_sha256) is not None,
                     "invalid component manifest digest")
-            stage(args.package, args.arch, args.manifest_sha256, args.output)
+            stage(args.package, args.arch, args.manifest_sha256, args.output, args.lock)
         else:
             require(re.fullmatch(r"[a-f0-9]{64}", args.manifest_sha256) is not None,
                     "invalid component manifest digest")
             unpack_and_stage(args.rootfs_tar, args.arch, args.manifest_sha256, args.output,
-                             package_output=args.package_output)
+                             package_output=args.package_output, lock_path=args.lock)
     except (OSError, ValueError, EOFError, tarfile.TarError) as error:
         raise SystemExit("decoder component consumer failed: " + str(error)) from None
 

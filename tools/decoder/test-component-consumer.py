@@ -31,13 +31,25 @@ fixture_module = load("component_fixtures", HERE / "test-component.py")
 class ComponentConsumerTests(unittest.TestCase):
     def lock(self, path, *, repository="ghcr.io/certain1989/decoder-components", digest="a", manifest="b"):
         value = {
-            "schema": "org.podcairn.decoder-component-pins", "schema_version": 1,
+            "schema": "org.podcairn.decoder-component-pins", "schema_version": 2,
             "repository": repository,
             "components": {
-                "amd64": {"digest": "sha256:" + digest * 64, "manifest_sha256": manifest * 64},
-                "arm64": {"digest": "sha256:" + digest * 64, "manifest_sha256": manifest * 64},
+                "amd64": {"digest": "sha256:" + digest * 64, "manifest_sha256": manifest * 64,
+                          "recipe_sha256": "e" * 64, "qualification_policy_sha256": "f" * 64},
+                "arm64": {"digest": "sha256:" + digest * 64, "manifest_sha256": manifest * 64,
+                          "recipe_sha256": "e" * 64, "qualification_policy_sha256": "f" * 64},
             },
         }
+        path.write_bytes(consumer.canonical(value) + b"\n")
+
+    def fixture_pin(self, path, manifest, manifest_sha):
+        identities = fixture_module.component.identity_digests(manifest["recipe"], manifest["qualification_policy"])
+        value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 2,
+                 "repository": "ghcr.io/certain1989/decoder-components",
+                 "components": {"amd64": {"digest": "sha256:" + "a" * 64,
+                                             "manifest_sha256": manifest_sha, **identities},
+                                "arm64": {"digest": "sha256:" + "b" * 64,
+                                          "manifest_sha256": "c" * 64, **identities}}}
         path.write_bytes(consumer.canonical(value) + b"\n")
 
     def test_resolve_uses_immutable_platform_digest(self):
@@ -67,10 +79,12 @@ class ComponentConsumerTests(unittest.TestCase):
             self.lock(lock, repository="docker.io/certain1989/decoder")
             with self.assertRaisesRegex(ValueError, "component repository is not owner-admitted"):
                 consumer.pin_for(lock, "amd64")
-            value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 1,
+            value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 2,
                      "repository": "ghcr.io/certain1989/decoder-components",
-                     "components": {"amd64": {"digest": "latest", "manifest_sha256": "b" * 64},
-                                    "arm64": None}}
+                     "components": {"amd64": {"digest": "latest", "manifest_sha256": "b" * 64,
+                                                 "recipe_sha256": "e" * 64, "qualification_policy_sha256": "f" * 64},
+                                    "arm64": {"digest": "sha256:" + "a" * 64, "manifest_sha256": "b" * 64,
+                                              "recipe_sha256": "e" * 64, "qualification_policy_sha256": "f" * 64}}}
             lock.write_bytes(consumer.canonical(value) + b"\n")
             with self.assertRaisesRegex(ValueError, "immutable sha256 digest"):
                 consumer.pin_for(lock, "amd64")
@@ -121,14 +135,16 @@ class ComponentConsumerTests(unittest.TestCase):
             manifest = helper.seal(package, native, evidence)
             manifest_sha = hashlib.sha256((package / "component.json").read_bytes()).hexdigest()
             output = Path(temp) / "context"
-            verified = SimpleNamespace(verify_package=lambda p, a, **_kw: helper.check(p))
+            verified = SimpleNamespace(verify_package=lambda p, a, **_kw: helper.check(p),
+                                       identity_digests=fixture_module.component.identity_digests)
+            lock = Path(temp) / "pins.json"
+            self.fixture_pin(lock, manifest, manifest_sha)
             with mock.patch.object(consumer, "load_component_module", return_value=verified):
-                consumer.stage(package, "amd64", manifest_sha, output)
+                consumer.stage(package, "amd64", manifest_sha, output, lock)
             self.assertEqual((output / "podcairn-ffmpeg").read_bytes(), (package / "podcairn-ffmpeg").read_bytes())
             self.assertEqual((output / "podcairn-ffmpeg").stat().st_mode & 0o777, 0o555)
-            self.assertEqual((output / "notices/FFmpeg.txt").read_bytes(), b"synthetic notice")
-            self.assertEqual({p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()},
-                             {"podcairn-ffmpeg", "component.json", "notices/FFmpeg.txt"})
+            self.assertEqual((output / "notices/CREDITS").read_bytes(), b"synthetic notice: CREDITS")
+            self.assertIn("notices/COPYING.LGPLv2.1", {p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()})
             self.assertEqual(manifest["component"]["architecture"], "amd64")
 
     def test_wrong_admitted_manifest_digest_does_not_create_context(self):
@@ -139,7 +155,8 @@ class ComponentConsumerTests(unittest.TestCase):
             native, evidence = helper.package(package)
             helper.seal(package, native, evidence)
             output = Path(temp) / "context"
-            verified = SimpleNamespace(verify_package=lambda p, a, **_kw: helper.check(p))
+            verified = SimpleNamespace(verify_package=lambda p, a, **_kw: helper.check(p),
+                                       identity_digests=fixture_module.component.identity_digests)
             with mock.patch.object(consumer, "load_component_module", return_value=verified), \
                  self.assertRaisesRegex(ValueError, "manifest does not match"):
                 consumer.stage(package, "amd64", "c" * 64, output)
@@ -153,6 +170,8 @@ class ComponentConsumerTests(unittest.TestCase):
             native, evidence = helper.package(package)
             helper.seal(package, native, evidence)
             manifest_sha = hashlib.sha256((package / "component.json").read_bytes()).hexdigest()
+            lock = Path(temp) / "pins.json"
+            self.fixture_pin(lock, json.loads((package / "component.json").read_text()), manifest_sha)
             rootfs = Path(temp) / "component-rootfs.tar"
             with tarfile.open(rootfs, "w:") as archive:
                 for path in sorted(package.rglob("*")):
@@ -164,12 +183,13 @@ class ComponentConsumerTests(unittest.TestCase):
                 MAX_FILE=fixture_module.component.MAX_FILE,
                 safe_path=fixture_module.component.safe_path,
                 verify_package=lambda p, a, **_kw: helper.check(p),
+                identity_digests=fixture_module.component.identity_digests,
             )
             with mock.patch.object(consumer, "load_component_module", return_value=verifier):
                 consumer.unpack_and_stage(rootfs, "amd64", manifest_sha, output,
-                                          package_output=verified_package)
+                                          package_output=verified_package, lock_path=lock)
             self.assertEqual((output / "podcairn-ffmpeg").read_bytes(), (package / "podcairn-ffmpeg").read_bytes())
-            self.assertEqual((output / "notices/FFmpeg.txt").read_bytes(), b"synthetic notice")
+            self.assertEqual((output / "notices/CREDITS").read_bytes(), b"synthetic notice: CREDITS")
             self.assertEqual((verified_package / "component.json").read_bytes(),
                              (package / "component.json").read_bytes())
             self.assertEqual({p.relative_to(verified_package).as_posix() for p in verified_package.rglob("*") if p.is_file()},
@@ -208,6 +228,8 @@ class ComponentConsumerTests(unittest.TestCase):
             native, evidence = helper.package(package)
             helper.seal(package, native, evidence)
             manifest_sha = hashlib.sha256((package / "component.json").read_bytes()).hexdigest()
+            lock = root / "pins.json"
+            self.fixture_pin(lock, json.loads((package / "component.json").read_text()), manifest_sha)
             # Docker 28 creates a separate init layer when a container is
             # created. It is not part of the one-layer scratch image itself.
             layer = io.BytesIO()
@@ -227,9 +249,10 @@ class ComponentConsumerTests(unittest.TestCase):
                         MAX_FILE=fixture_module.component.MAX_FILE,
                         safe_path=fixture_module.component.safe_path,
                         verify_package=lambda p, a, **_kw: helper.check(p),
+                        identity_digests=fixture_module.component.identity_digests,
                     )
                     with mock.patch.object(consumer, "load_component_module", return_value=verifier):
-                        consumer.unpack_and_stage(rootfs, "amd64", manifest_sha, output)
+                        consumer.unpack_and_stage(rootfs, "amd64", manifest_sha, output, lock_path=lock)
                     self.assertEqual((output / "podcairn-ffmpeg").read_bytes(),
                                      (package / "podcairn-ffmpeg").read_bytes())
 

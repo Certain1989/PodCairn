@@ -43,10 +43,11 @@ class ApplicationHandoffTests(unittest.TestCase):
         for arch, letter in (("amd64", "a"), ("arm64", "b")):
             component_ref = f"ghcr.io/certain1989/decoder-components@sha256:{letter * 64}"
             pins[arch] = component_ref
-        value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 1,
+        value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 2,
                  "repository": "ghcr.io/certain1989/decoder-components",
                  "components": {arch: {"digest": "sha256:" + ("a" if arch == "amd64" else "b") * 64,
-                                        "manifest_sha256": "c" * 64} for arch in ("amd64", "arm64")}}
+                                        "manifest_sha256": "c" * 64, "recipe_sha256": "d" * 64,
+                                        "qualification_policy_sha256": "e" * 64} for arch in ("amd64", "arm64")}}
         consumer = load("consumer", HERE / "component-consumer.py")
         self.lock.write_bytes(consumer.canonical(value) + b"\n")
         self.refs = pins

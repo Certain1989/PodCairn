@@ -63,6 +63,16 @@ class SourceRelease(unittest.TestCase):
             with self.assertRaises(ValueError):
                 s.require_current_reconstruction(value, now)
 
+    def test_unrelated_advisory_snapshot_update_preserves_findings_but_relevant_change_does_not(self):
+        prior = {'retrieved': '2026-12-01T10:00:00Z', 'alpine_source': 'synthetic',
+                 'alpine_sha256': 'a' * 64, 'components': {'musl': {'version': '1.2.6-r3',
+                 'upstream_matches': ['CVE-2099-1111'], 'unresolved': []}}}
+        refreshed = dict(prior, retrieved='2026-12-13T10:00:00Z', alpine_sha256='b' * 64)
+        self.assertEqual(s.relevant_advisory_identity(prior), s.relevant_advisory_identity(refreshed))
+        changed = json.loads(json.dumps(refreshed))
+        changed['components']['musl']['unresolved'] = ['CVE-2099-2222']
+        self.assertNotEqual(s.relevant_advisory_identity(prior), s.relevant_advisory_identity(changed))
+
     def test_admitted_component_source_binding_accepts_prior_native_receipt(self):
         components = self.work / 'components'
         components.mkdir()
@@ -73,7 +83,7 @@ class SourceRelease(unittest.TestCase):
                                    advisories_sha256='c' * 64)
         current_advisories = {'retrieved': '2026-12-13T10:00:00Z', 'alpine_source': 'synthetic',
                               'alpine_sha256': 'd' * 64, 'components': {'synthetic': {'unresolved': []}}}
-        component_advisories = dict(current_advisories, retrieved='2026-12-01T10:00:00Z')
+        component_advisories = dict(current_advisories, retrieved='2026-12-01T10:00:00Z', alpine_sha256='e' * 64)
         for arch in s.native.handoff.ARCHES:
             package = components / arch
             (package / 'qualification').mkdir(parents=True)
@@ -90,12 +100,17 @@ class SourceRelease(unittest.TestCase):
             (package / 'qualification/native.json').write_text('{}\n')
             manifest_hash = hashlib.sha256(manifest.read_bytes()).hexdigest()
             expected[arch] = (package, manifest_hash, producer)
+        recipe = {'synthetic-recipe': 'a' * 64}
+        policy = {'synthetic-policy': 'b' * 64}
+        identities = s.native.handoff.consumer.load_component_module().identity_digests(recipe, policy)
         verified = {arch: {"source": {"source_package_sha256": hashlib.sha256((package / 'ffmpeg-source.tar.gz').read_bytes()).hexdigest()},
                            "qualification": {"runtime_source_sha256": hashlib.sha256((package / 'corresponding-source/runtime/native-runtime-source.tar').read_bytes()).hexdigest(),
                                             "revision": '2' * 40, "run": '456', "attempt": '2'},
-                           "executable": {"sha256": '3' * 64}}
+                           "executable": {"sha256": '3' * 64}, "recipe": recipe,
+                           "qualification_policy": policy}
                     for arch, (package, _, _) in expected.items()}
-        fake_component = SimpleNamespace(verify_package=lambda package, arch, **_kw: verified[arch])
+        fake_component = SimpleNamespace(verify_package=lambda package, arch, **_kw: verified[arch],
+                                          identity_digests=s.native.handoff.consumer.load_component_module().identity_digests)
         class FakeLoader:
             def create_module(self, spec):
                 return None
@@ -108,7 +123,7 @@ class SourceRelease(unittest.TestCase):
             (self.sources / s.BINDING).unlink()
             self.common['runtime_source_sha256'] = hashlib.sha256(b'current runtime source').hexdigest()
             with patch.object(s.native.handoff.consumer, 'pin_for',
-                              side_effect=lambda _lock, arch: {'manifest_sha256': expected[arch][1]}), \
+                              side_effect=lambda _lock, arch: {'manifest_sha256': expected[arch][1], **identities}), \
                  patch.object(s.native, 'read_json',
                               side_effect=lambda path: (expected['amd64'][2] if 'amd64' in str(path) else expected['arm64'][2])
                               if str(path).endswith('qualification/native.json') else

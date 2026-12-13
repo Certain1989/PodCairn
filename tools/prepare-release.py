@@ -158,6 +158,25 @@ def validate_jobs(payload, revision, run, attempt, record, *, release=False):
     fresh_successes(jobs, required, timestamp(record.get("run_started_at")), timestamp(record.get("updated_at")))
 
 
+def require_latest_component_reconstruction(get_runs=paginated, get_jobs=paginated):
+    runs = get_runs("actions/workflows/validate.yaml/runs?event=schedule&per_page=100", "workflow_runs")
+    monthly = [run for run in runs["workflow_runs"]
+               if run.get("display_title") == "Validate monthly component reconstruction"]
+    require(monthly, "no scheduled component reconstruction evidence is available")
+    latest = max(monthly, key=lambda run: run.get("run_number", 0))
+    require(latest.get("path") == WORKFLOW and latest.get("head_branch") == "main"
+            and latest.get("repository", {}).get("id") == REPO_ID
+            and latest.get("head_repository", {}).get("id") == REPO_ID,
+            "latest component reconstruction has an unexpected origin")
+    run, attempt = str(latest.get("id", "")), str(latest.get("run_attempt", ""))
+    payload = get_jobs(f"actions/runs/{run}/jobs?per_page=100", "jobs")
+    validate_jobs(payload, latest.get("head_sha"), run, attempt, latest)
+    jobs = {job["name"]: job for job in payload["jobs"]}
+    require(all(jobs[name].get("conclusion") == "success" for name in NATIVE_JOBS),
+            "latest component reconstruction did not qualify both native architectures")
+    return latest
+
+
 def qualification_job_set(jobs):
     def complete(name, conclusion):
         job = jobs.get(name, {})
@@ -281,6 +300,7 @@ def main(args):
     validate_run(api(f"actions/runs/{run}"), revision, run, attempt)
     path = f"actions/runs/{run}/attempts/{attempt}"
     validate_jobs(paginated(path + "/jobs?per_page=100", "jobs"), revision, run, attempt, api(path), release=True)
+    require_latest_component_reconstruction()
     require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == revision,
             "checkout mismatch")
     require(not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"]).strip(),

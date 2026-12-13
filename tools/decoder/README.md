@@ -58,6 +58,50 @@ FLAC frame boundaries and CRCs, MP4 sample extents, chapter clocks, external
 references, reserved metadata and unreferenced bytes must not be inferred
 from successful audio decoding.
 
+## Local and staged builds
+
+These commands distinguish source compilation, staged component material and
+the ordinary admitted application path. None of the local commands is a
+substitute for the exact-head, two-architecture CI evidence required for
+admission or release.
+
+Build the Go application binary without a container image or decoder:
+
+```bash
+GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly GOPROXY=off go build -o ./podcairn .
+```
+
+To inspect an exact native component package produced by an authorized
+qualification run, verify the package and build/read back its local OCI image
+without publishing it:
+
+```bash
+python3 -B tools/decoder/component.py verify /absolute/path/to/decoder-components/amd64 --arch amd64
+bash tools/decoder/build-component-image.sh /absolute/path/to/decoder-components/amd64 amd64 /absolute/path/to/amd64-component.oci.tar
+bash tools/decoder/verify-component-image.sh /absolute/path/to/decoder-components/amd64 amd64 /absolute/path/to/amd64-component.oci.tar
+```
+
+Use `arm64` and its matching package on a native arm64 host. A valid package
+must include its exact source, notices, SBOM, native receipts and complete
+qualification policy; `component.py verify` rejects incomplete or unexpected
+contents. The component OCI archive remains staged local material and is not
+an admitted registry image.
+
+Build and load the normal application image only from an owner-admitted pin:
+
+```bash
+revision=$(git rev-parse HEAD)
+tools/decoder/build-application.sh amd64 --load "" "" "podcairn:local-$revision"
+```
+
+Run on the matching native architecture. The helper resolves the immutable
+platform pin, pulls that exact component image, verifies its package manifest,
+recipe and qualification-policy identities, builds the application, and
+compares the loaded image's decoder bytes with the verified component. It
+reuses an existing tag only after verifying its source revision, platform,
+version, component identity and decoder bytes. An empty `components.lock.json` cannot build an
+application image; there is no mutable-tag or host-decoder fallback.
+
 ## Native build-only export
 
 The `decoder-artifacts` Dockerfile target builds on the native target
@@ -202,12 +246,13 @@ OCI images and packages remain short-lived qualification artifacts; the
 workflow has no registry write step.
 
 The Validate router selects one of three dispositions from the canonical lock,
-event and changed component recipe inputs. An empty lock selects
-`pre-admission-component`; a changed component recipe or monthly reconstruction
-selects `component-refresh`; otherwise a complete admitted lock selects
-`application`. An owner dispatch on exact main with complete admitted pins
-qualifies the application by default; `component_refresh: true` requests fresh
-native reconstruction instead. The empty lock always requires pre-admission
+event and the recipe and qualification-policy identities bound into both
+admitted platform pins. An empty lock selects `pre-admission-component`; pins
+whose identities differ from the current source, or a monthly reconstruction,
+select `component-refresh`; matching admitted pins select `application`. An
+owner dispatch on exact main with complete current pins qualifies the
+application by default; `component_refresh: true` requests fresh native
+reconstruction instead. The empty lock always requires pre-admission
 qualification. A malformed or partially populated lock fails closed. Native
 component routes build on hosted AMD64/ARM64 runners and are reported as
 component/candidate qualification only. The application route pulls only each
@@ -228,13 +273,20 @@ The owner-controlled admission sequence is:
 3. Publish and retain the exact corresponding-source assets first. Fetch them
    anonymously and compare their hashes and manifests with the qualified
    candidate before publishing any component image.
-4. Publish the exact per-platform component images to the owner-approved
-   protected registry location. Record each platform manifest digest and
-   component-manifest SHA-256; mutable tags are navigation only.
-5. After that evidence is accepted, add the two immutable image digests and
-   their component-manifest hashes to `components.lock.json`. App-only
-   qualification then consumes those exact pins and proves it did not compile
-   FFmpeg. Any source, image, recipe or security mismatch blocks admission.
+4. Publish each exact per-platform OCI image to the separately approved
+   protected registry destination. Record the registry's immutable platform
+   manifest digest, component-manifest SHA-256, source revision and native
+   qualification attempt; mutable tags are navigation only. Retrieve each
+   image anonymously by digest and verify the image configuration, platform,
+   package manifest and executable against the qualified material.
+5. Retain the source archives, manifests, receipts and retrieval instructions
+   in the approved recovery location. Record retention duration, a tested
+   reconstruction path and the procedure for failed or expired retrieval.
+   After independent evidence review, the owner may admit the two immutable
+   image digests and their component-manifest hashes in `components.lock.json`.
+   App-only qualification then consumes those exact pins and proves it did not
+   compile FFmpeg. Any source, image, recipe or security mismatch blocks
+   admission.
 
 The registry destination and component payload admission are owner decisions.
 Until they are made, the production pin lock stays empty and the workflow

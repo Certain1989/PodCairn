@@ -1,4 +1,8 @@
 name: Validate
+run-name: >-
+  Validate ${{ github.event_name == 'schedule' &&
+    (github.event.schedule == '17 5 * * 1' && 'weekly security' || 'monthly component reconstruction') ||
+    github.event_name }}
 
 on:
   push:
@@ -113,6 +117,26 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Verify the exact app module graph for isolated native probes
+        env:
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+          GONOSUMDB: ''
+          GOPRIVATE: ''
+        run: |
+          git rev-parse HEAD
+          go mod download
+          go mod verify
+          cp go.mod go.sum "$RUNNER_TEMP/"
+          go list -m all
+          go mod graph
+          dir=$(go list -m -f '{{.Dir}}' modernc.org/sqlite)
+          expected=$(go mod edit -json "$dir/go.mod" | jq -r '.Require[] | select(.Path == "modernc.org/libc").Version')
+          test "$(go list -m -f '{{.Version}}' modernc.org/libc)" = "$expected"
       - name: Build app from admitted component and verify platform OCI
         env:
           ARCH: ${{ matrix.arch }}
@@ -135,6 +159,38 @@ jobs:
             -cf "$RUNNER_TEMP/application-component.tar" -C "$RUNNER_TEMP/decoder-component" .
           bash tools/install-media-packages.sh deep
           python3 -B tools/decoder/test-decoder.py "$RUNNER_TEMP/test-decoder/podcairn-ffmpeg" pkg/podcairn/testdata/media
+      - name: Build and run isolated native dependency probes
+        env:
+          GOPROXY: 'off'
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l .)"
+          go vet ./tools/dependency-probe
+          go test -c -trimpath -o "$RUNNER_TEMP/probe.test" ./tools/dependency-probe
+          go version -m "$RUNNER_TEMP/probe.test"
+          file "$RUNNER_TEMP/probe.test"
+          stat --format='probe binary bytes=%s' "$RUNNER_TEMP/probe.test"
+          /usr/bin/time -v "$RUNNER_TEMP/probe.test" -test.v -test.count=1 -test.timeout=120s
+          go tool nm "$RUNNER_TEMP/probe.test" > "$RUNNER_TEMP/probe-symbols.txt"
+          if grep -Ei 'modernc.org/libc\..*(regcomp|regexec|iconv|crypt_r)' "$RUNNER_TEMP/probe-symbols.txt"; then
+            echo 'Relevant generated libc symbols are linked; review reachability before adoption'
+          else
+            echo 'No matched libc regcomp/regexec/iconv/crypt_r symbol in this probe binary'
+          fi
+          cmp go.mod "$RUNNER_TEMP/go.mod"
+          cmp go.sum "$RUNNER_TEMP/go.sum"
+      - name: Scan isolated dependency probes
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          export GOBIN="$RUNNER_TEMP/scanner"
+          GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          go version -m "$GOBIN/govulncheck"
+          python3 -B tools/go-vulndb.py fetch "$RUNNER_TEMP/go-db"
+          GOPROXY=off python3 -B tools/go-vulndb.py scan "$RUNNER_TEMP/go-db" "$GOBIN/govulncheck" -test ./tools/dependency-probe
+          GOPROXY=off python3 -B tools/go-vulndb.py scan "$RUNNER_TEMP/go-db" "$GOBIN/govulncheck" -mode=binary "$RUNNER_TEMP/probe.test"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: application-oci-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
@@ -954,6 +1010,53 @@ jobs:
           version=$(cat pkg/podcairn/VERSION)
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' podcairn:candidate)" = "$version"
           test "$(docker run --rm --network none --read-only --cap-drop ALL podcairn:candidate --version)" = "PodCairn $version"
+      - name: Test decoder from the exact assembled application image
+        run: |
+          set -euo pipefail
+          cc -static -O2 -Wall -Wextra -o "$RUNNER_TEMP/descriptor-test" tools/decoder/descriptor-test.c
+          chmod 0555 "$RUNNER_TEMP/descriptor-test"
+          run_decoder() {
+            fixture=$1
+            before=$(sha256sum "$fixture")
+            status=0
+            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+              --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
+              --mount "type=bind,src=$RUNNER_TEMP/descriptor-test,dst=/native-test,readonly" \
+              --entrypoint /native-test podcairn:candidate || status=$?
+            test "$(sha256sum "$fixture")" = "$before" || return 1
+            return "$status"
+          }
+          for fixture in pkg/podcairn/testdata/episode.mp3 pkg/podcairn/testdata/media/aac.m4a \
+                         pkg/podcairn/testdata/media/audio.mp4 pkg/podcairn/testdata/media/audio.flac \
+                         pkg/podcairn/testdata/media/audio.opus pkg/podcairn/testdata/media/vorbis.ogg; do
+            run_decoder "$GITHUB_WORKSPACE/$fixture"
+          done
+          python3 - "$GITHUB_WORKSPACE/pkg/podcairn/testdata/media/aac.m4a" "$RUNNER_TEMP/corrupt-aac.m4a" <<'PY'
+          import sys
+          from pathlib import Path
+          data = bytearray(Path(sys.argv[1]).read_bytes())
+          offset = found = 0
+          while offset < len(data):
+              size = int.from_bytes(data[offset:offset + 4], 'big')
+              if size < 8 or offset + size > len(data):
+                  raise SystemExit('invalid tracked synthetic MP4 fixture')
+              if data[offset + 4:offset + 8] == b'mdat':
+                  data[offset + 8:offset + size] = bytes(size - 8)
+                  found += 1
+              offset += size
+          if found != 1:
+              raise SystemExit('unexpected tracked synthetic MP4 payload inventory')
+          Path(sys.argv[2]).write_bytes(data)
+          PY
+          chmod 0444 "$RUNNER_TEMP/corrupt-aac.m4a"
+          status=0
+          run_decoder "$RUNNER_TEMP/corrupt-aac.m4a" || status=$?
+          [[ "$status" == 183 || "$status" == 234 || "$status" == 1 ]]
+          printf '%s\n' '#EXTM3U' '#EXTINF:2,' 'https://example.invalid/audio.aac' > "$RUNNER_TEMP/unsafe-playlist"
+          chmod 0444 "$RUNNER_TEMP/unsafe-playlist"
+          status=0
+          run_decoder "$RUNNER_TEMP/unsafe-playlist" || status=$?
+          [[ "$status" == 183 || "$status" == 234 || "$status" == 1 ]]
       - name: Smoke in isolated network namespace
         run: |
           set -euo pipefail

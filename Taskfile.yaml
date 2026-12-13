@@ -5,6 +5,9 @@ vars:
   IMAGE: podcairn
   VERSION:
     sh: git describe --tags --always --dirty 2>/dev/null || echo "dev"
+  REVISION:
+    sh: git rev-parse HEAD
+  LOCAL_TAG: '{{.IMAGE}}:local-{{.REVISION}}'
 
 tasks:
   default:
@@ -39,9 +42,15 @@ tasks:
       - go build -o {{.BINARY}} .
 
   docker:build:
-    desc: Build the Docker image
+    desc: Build and verify a local image using the admitted native decoder component
     cmds:
-      - docker build -t {{.IMAGE}}:{{.VERSION}} .
+      - |
+        case "$(uname -m)" in
+          x86_64) arch=amd64 ;;
+          aarch64) arch=arm64 ;;
+          *) echo "native amd64 or arm64 builder required" >&2; exit 1 ;;
+        esac
+        tools/decoder/build-application.sh "$arch" --load "" "" "{{.LOCAL_TAG}}"
 
   docker:init:
     desc: Explicitly initialize a fresh, empty local development archive (headless)
@@ -49,7 +58,7 @@ tasks:
     cmds:
       - mkdir -p -m 0700 ./temp/config
       - mkdir -p -m 0700 ./temp/media
-      - docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --network none -u "$(id -u):$(id -g)" --mount "type=bind,src={{.PWD}}/temp/config,dst=/config" --mount "type=bind,src={{.PWD}}/temp/media,dst=/media" -e MANAGEMENT_MODE=headless {{.IMAGE}}:{{.VERSION}} init-archive
+      - docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --network none -u "$(id -u):$(id -g)" --mount "type=bind,src={{.PWD}}/temp/config,dst=/config" --mount "type=bind,src={{.PWD}}/temp/media,dst=/media" -e MANAGEMENT_MODE=headless {{.LOCAL_TAG}} init-archive
     vars:
       PWD:
         sh: pwd
@@ -58,7 +67,7 @@ tasks:
     desc: Run the initialized local development archive
     deps: [docker:build]
     cmds:
-      - docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -u "$(id -u):$(id -g)" --mount "type=bind,src={{.PWD}}/temp/config,dst=/config" --mount "type=bind,src={{.PWD}}/temp/media,dst=/media" {{.IMAGE}}:{{.VERSION}}
+      - docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges -u "$(id -u):$(id -g)" --mount "type=bind,src={{.PWD}}/temp/config,dst=/config" --mount "type=bind,src={{.PWD}}/temp/media,dst=/media" {{.LOCAL_TAG}}
     vars:
       PWD:
         sh: pwd

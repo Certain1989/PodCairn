@@ -76,6 +76,15 @@ def require_current_reconstruction(stamp, now=None):
     require(dt.timedelta(0) <= age <= dt.timedelta(days=31), 'stale component reconstruction evidence')
 
 
+def relevant_advisory_identity(item):
+    require(type(item) is dict and set(item) == {'retrieved', 'alpine_source', 'alpine_sha256', 'components'}
+            and type(item['components']) is dict,
+            'invalid current native advisory evidence')
+    # Keep whole snapshot digests in each source receipt for provenance, while
+    # admission compares only the independently validated component findings.
+    return {'alpine_source': item['alpine_source'], 'components': item['components']}
+
+
 def bind_admitted(work, components, revision, run, attempt, index, archive, *, release=False):
     """Bind an app-only candidate to fresh runtime sources and admitted components."""
     native.handoff.context(revision, run, attempt)
@@ -97,6 +106,9 @@ def bind_admitted(work, components, revision, run, attempt, index, archive, *, r
         manifest_raw = (package / 'component.json').read_bytes()
         require(hashlib.sha256(manifest_raw).hexdigest() == pin['manifest_sha256'],
                 'component package differs from admitted manifest pin')
+        require(component_module.identity_digests(manifest['recipe'], manifest['qualification_policy'])
+                == {key: pin[key] for key in ('recipe_sha256', 'qualification_policy_sha256')},
+                'component recipe or qualification policy differs from its admitted pin')
         producer = native.read_json(package / 'qualification/native.json')
         decoder = manifest['executable']['sha256']
         source_hash = native.handoff.check_source(package / 'ffmpeg-source.tar.gz', decoder, arch)
@@ -115,11 +127,10 @@ def bind_admitted(work, components, revision, run, attempt, index, archive, *, r
         # A current app run has a different attempt and retrieval timestamp.
         # Compare stable source identity and advisory findings while preserving
         # each independently verified receipt and its original provenance.
-        stable_advisories = lambda item: {key: item[key] for key in ('alpine_source', 'alpine_sha256', 'components')}
         require(embedded_record['runtime_source_sha256']
                 == manifest['qualification']['runtime_source_sha256']
                 == common['runtime_source_sha256']
-                and stable_advisories(component_advisories) == stable_advisories(current_advisories),
+                and relevant_advisory_identity(component_advisories) == relevant_advisory_identity(current_advisories),
                 'current runtime source or advisory findings differ from admitted component evidence')
         name = f'ffmpeg-{arch}-source.tar.gz'
         path = sources / name

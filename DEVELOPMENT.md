@@ -20,16 +20,16 @@ UID/GID. Existing directories are not chmodded or chowned; both roots must
 already satisfy the application's ownership, permissions and empty-root checks.
 If initialization refuses an existing root, preserve its contents and diagnose
 the refusal rather than automatically changing its permissions. Start the
-initialized synthetic archive using the same local image and explicit headless
+initialized synthetic archive using the same revision-tagged local image and explicit headless
 bootstrap (run from the same checkout):
 
 ```bash
-version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
+image="podcairn:local-$(git rev-parse HEAD)"
 docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$(pwd)/temp/config,dst=/config" \
   --mount "type=bind,src=$(pwd)/temp/media,dst=/media" \
-  -e MANAGEMENT_MODE=headless "podcairn:$version"
+  -e MANAGEMENT_MODE=headless "$image"
 ```
 
 The current `task docker:run` helper does not supply headless mode or a
