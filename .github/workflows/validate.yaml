@@ -1149,6 +1149,7 @@ jobs:
           python3 -B tools/decoder/test-fetch-source.py
           python3 -B tools/decoder/test-native-artifacts.py
           python3 -B tools/test-build-input-license-inventory.py
+          python3 -B tools/test-inspect-build-input-oci.py
           bash tools/install-media-packages.sh deep
           if [[ "$EVENT_NAME" == pull_request && "$HEAD_REF" == codex/build-input-durability && "$PR_AUTHOR" == Certain1989 && "$HEAD_REPO" == Certain1989/PodCairn ]]; then
             bundle_work=$(mktemp -d "$RUNNER_TEMP/build-inputs.XXXXXXXX")

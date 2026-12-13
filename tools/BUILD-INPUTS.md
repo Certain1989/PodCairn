@@ -134,10 +134,19 @@ existing native build path. Synthetic tests cover archive edge cases; separate
 native runner qualifications have also created and verified real bundles of
 323,614,720 bytes (139 files) and run both architecture-specific offline image
 builds through OCI export. The current strict provenance check still rejects
-the Buildx named-context session-key field; the bounded offline-only shape fix
-is under local regression testing. The pinned package-license metadata
-inventory is also being added to the native job for review. These results do
-not admit redistribution or establish corresponding-source availability.
+the Buildx named-context session-key field in run 49047472529. Source and race
+checks passed on that head, and both native jobs completed offline service-image
+construction before strict provenance admission rejected the key. Source review
+of Buildx identifies the exact generated shape as `verified-inputs:` plus a
+16-digit lowercase hex node identifier; the offline-only validator now checks
+that exact form and retains the general provenance gate unchanged. Run
+49048963530 then exposed a filename assumption in the new license inventory
+before native compilation (`package-version.apk` is the locked staging name);
+the path and regression fixture have been corrected locally. Synthetic tests
+now cover the inert OCI payload inspector and the owner-only native path builds
+and verifies that `scratch` image against the canonical bundle. These additions
+still need the next comprehensive native qualification. None of these results
+admit redistribution or establish corresponding-source availability.
 
 `tools/build-inputs.Dockerfile` is the inert image payload recipe: from `scratch`
 it only expands the already verified `podcairn-build-inputs.tar`. It has no
@@ -145,3 +154,14 @@ entrypoint, command or build step. Build it only from a dedicated context that
 contains that exact archive, after verifying the file and reviewing the final
 image inventory. This recipe does not push, select a mutable tag, establish
 source availability or authorize redistribution.
+
+In the owner-only native qualification path, the same BuildKit builder creates
+one local OCI payload image per native architecture with provenance disabled;
+the payload inspector checks its reported index digest, platform, empty runtime
+configuration, single `ADD` history, exact manifest and every rootfs file
+against the previously verified bundle tree. Synthetic OCI fixtures cover
+valid and rejected payloads. The next comprehensive native qualification will
+exercise this path with the real bundle; the image is never loaded or run, and
+the temporary OCI archive is removed with the qualification workspace. This
+does not qualify public registry retrieval, anonymous access, retention or
+recovery.

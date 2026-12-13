@@ -38,7 +38,7 @@ class LicenseInventory(unittest.TestCase):
         for arch in inventory_tool.ARCHES:
             data = apk("zlib", "1.4-r0", arch)
             checksum = hashlib.sha256(data).hexdigest()
-            (self.staging / "apks" / arch / "zlib.apk").write_bytes(data)
+            (self.staging / "apks" / arch / "zlib-1.4-r0.apk").write_bytes(data)
             records.append(f"{arch} {checksum} zlib 1.4-r0")
         for lock in inventory_tool.LOCKS:
             path = self.root / lock
@@ -54,13 +54,13 @@ class LicenseInventory(unittest.TestCase):
         }])
 
     def test_wrong_digest_is_refused(self):
-        path = self.staging / "apks" / "x86_64" / "zlib.apk"
+        path = self.staging / "apks" / "x86_64" / "zlib-1.4-r0.apk"
         path.write_bytes(path.read_bytes() + b"tamper")
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             inventory_tool.inventory(self.staging, self.root)
 
     def test_wrong_package_identity_is_refused(self):
-        path = self.staging / "apks" / "aarch64" / "zlib.apk"
+        path = self.staging / "apks" / "aarch64" / "zlib-1.4-r0.apk"
         path.write_bytes(apk("other", "1.4-r0", "aarch64"))
         checksum = hashlib.sha256(path.read_bytes()).hexdigest()
         for lock in inventory_tool.LOCKS:

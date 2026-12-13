@@ -37,7 +37,8 @@ def read_locks(root=ROOT):
 
 
 def apk_metadata(path, expected_arch, expected_name, expected_version, checksum):
-    require(path.is_file() and not path.is_symlink(), "locked APK is missing or not a regular file")
+    require(path.is_file() and not path.is_symlink(),
+            f"locked APK is missing or not a regular file: {expected_arch}/{expected_name}-{expected_version}")
     hasher = hashlib.sha256()
     with path.open("rb") as source:
         for block in iter(lambda: source.read(1024 * 1024), b""):
@@ -71,7 +72,7 @@ def inventory(staging, root=ROOT):
     by_origin = {}
     for arch in ARCHES:
         for name, (checksum, version) in sorted(locks[arch].items()):
-            metadata = apk_metadata(staging / "apks" / arch / (name + ".apk"),
+            metadata = apk_metadata(staging / "apks" / arch / (name + "-" + version + ".apk"),
                                     arch, name, version, checksum)
             group = by_origin.setdefault(metadata["origin"], {})
             legal = (metadata["license"], metadata["url"])

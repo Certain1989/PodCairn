@@ -85,6 +85,19 @@ build --provenance=mode=min --tag "$tag" \
 index=$(jq -er '."containerimage.digest"' "$work/build-metadata.json")
 python3 -B tools/inspect-oci.py "$work/native/platform.oci.tar" "$index" "$revision" --origin "$origin" \
     --native "$arch" "${provenance_args[@]}" --arch "$arch" --docker-tar "$work/platform.tar" | tee "$work/inspection.txt"
+if [[ -n "${PODCAIRN_BUILD_INPUT_BUNDLE:-}" ]]; then
+    payload_context="$work/build-input-payload-context"
+    mkdir "$payload_context"
+    install -m 0644 -- "$PODCAIRN_BUILD_INPUT_BUNDLE" "$payload_context/podcairn-build-inputs.tar"
+    payload_archive="$work/native/build-input-payload.oci.tar"
+    payload_metadata="$work/build-input-payload-metadata.json"
+    build --no-cache --provenance=false --file "$root/tools/build-inputs.Dockerfile" \
+        --metadata-file "$payload_metadata" \
+        --output "type=oci,dest=$payload_archive,compression=gzip" "$payload_context"
+    payload_digest=$(jq -er '."containerimage.digest"' "$payload_metadata")
+    python3 -B tools/inspect-build-input-oci.py "$payload_archive" "$payload_digest" "$arch" \
+        "$PODCAIRN_BUILD_INPUT_BUNDLE" "$revision" "$verified_inputs"
+fi
 expected=$(awk '/^expected loaded config / {print $4}' "$work/inspection.txt")
 # Never overwrite a pre-existing image on a developer host.
 if docker image inspect "$tag" >/dev/null 2>&1; then
