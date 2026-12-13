@@ -69,7 +69,10 @@ def failure_kind(error):
     if isinstance(error, urllib.error.HTTPError):
         return f"HTTP {error.code}" if 100 <= error.code <= 599 else "HTTP failure"
     if isinstance(error, urllib.error.URLError):
-        return "network failure"
+        reason = error.reason
+        if isinstance(reason, BaseException):
+            return f"network failure ({type(reason).__name__})"
+        return "network failure (unclassified reason)"
     if isinstance(error, TimeoutError):
         return "timeout"
     if isinstance(error, OSError):

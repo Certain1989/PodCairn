@@ -4,11 +4,13 @@
 import importlib.util
 import io
 import copy
+import hashlib
 from pathlib import Path
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from contextlib import redirect_stdout
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("build_input_bundle", ROOT / "tools/build-input-bundle.py")
@@ -93,6 +95,31 @@ class BundleFormat(unittest.TestCase):
             self.assertEqual(destination.read_bytes(), data)
             self.assertEqual(len(calls), 2)
             self.assertEqual(sorted(x.name for x in root.iterdir()), ["package.apk"])
+
+    def test_license_inventory_acquisition_needs_only_locked_apks(self):
+        data = b"locked APK bytes"
+        digest = hashlib.sha256(data).hexdigest()
+        expected = {"apks/aarch64/sample-1-r0.apk": digest,
+                    "apks/x86_64/sample-1-r0.apk": digest}
+        calls = []
+
+        def fetch(destination, urls, pinned, limit, label, deadline, **kwargs):
+            calls.append((label, pinned))
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
+            return len(data)
+
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(bundle, "locked_inputs", return_value=expected), \
+             patch.object(bundle, "fetch_object", side_effect=fetch), \
+             redirect_stdout(io.StringIO()):
+            root = Path(temporary)
+            staging = root / "staging"
+            bundle.acquire_locked_apks(staging, root=root)
+            self.assertEqual(sorted(path.relative_to(staging).as_posix()
+                                    for path in staging.rglob("*") if path.is_file()), sorted(expected))
+            self.assertEqual(sorted(calls), [("aarch64/sample-1-r0.apk", digest),
+                                             ("x86_64/sample-1-r0.apk", digest)])
 
     def test_acquisition_integrity_and_size_failures_clean_scratch(self):
         with tempfile.TemporaryDirectory() as temporary:

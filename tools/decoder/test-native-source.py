@@ -163,6 +163,22 @@ class SourceCollection(unittest.TestCase):
         self.assertEqual(calls, ["https://example.invalid/first", "https://example.invalid/second"])
         self.assertFalse(path.exists())
 
+    def test_unclassified_network_failure_reports_safe_reason_type_without_retry(self):
+        path = self.root / "file"
+        calls = []
+        out = io.StringIO()
+
+        def fail(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            raise urllib.error.URLError(RuntimeError("synthetic private diagnostic"))
+
+        with redirect_stdout(out), self.assertRaisesRegex(ValueError, "all pinned source endpoints failed"):
+            source.retrieve(("https://example.invalid/source",), path, "sha256", "0" * 64, 100, fail)
+        self.assertEqual(calls, ["https://example.invalid/source"])
+        self.assertIn("network failure (RuntimeError)", out.getvalue())
+        self.assertNotIn("synthetic private diagnostic", out.getvalue())
+        self.assertFalse(path.exists())
+
     def test_wrong_notice_and_cleanup(self):
         self.component['notices'] = ('ABSENT',)
         with self.assertRaisesRegex(ValueError, 'missing upstream notice'):

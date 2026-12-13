@@ -70,6 +70,12 @@ redistribution approval: each exact origin still needs its corresponding source
 recipe, patches, applicable notices and any required source offer checked
 before the binary input package can be admitted.
 
+If the independently verified native runtime source artifact is unavailable,
+`tools/build-input-bundle.py acquire-apks <staging>` retrieves only the exact
+locked APK union for this inventory. It cannot create a build-input bundle or
+continue native offline qualification; those still require the verified source
+archive and every other exact input.
+
 On a clean checkout after the tooling has been committed, use its exact HEAD
 revision:
 
@@ -156,7 +162,16 @@ artifact was therefore only the amd64 synthetic test output; it is not evidence
 that either runner built a real payload image. The diagnostic now emits the
 complete inventory and lists every mismatched architecture/package/field before
 failing closed. None of these results admit redistribution or establish
-corresponding-source availability.
+corresponding-source availability. Run 49051286153 then failed its independent
+native-source availability step while retrieving the pinned musl source archive;
+the safe diagnostic classified it only as a network failure. The qualification
+jobs consequently had no verified source archive and stopped before full bundle
+acquisition. The license artifact was also gated on source-security success, so
+no package metadata report was retained. The workflow now acquires just the
+exact locked APKs for licensing evidence when that prerequisite is absent,
+uploads the report even after source-security failure, and still fails before
+offline qualification without the verified source archive. Source retrieval
+diagnostics now include a safe exception class, without server text or URL.
 
 `tools/build-inputs.Dockerfile` is the inert image payload recipe: from `scratch`
 it only expands the already verified `podcairn-build-inputs.tar`. It has no

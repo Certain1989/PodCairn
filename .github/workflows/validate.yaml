@@ -1154,10 +1154,20 @@ jobs:
           if [[ "$EVENT_NAME" == pull_request && "$HEAD_REF" == codex/build-input-durability && "$PR_AUTHOR" == Certain1989 && "$HEAD_REPO" == Certain1989/PodCairn ]]; then
             bundle_work=$(mktemp -d "$RUNNER_TEMP/build-inputs.XXXXXXXX")
             trap 'rm -rf -- "$bundle_work"' EXIT
-            python3 -B tools/build-input-bundle.py acquire "$bundle_work/staging" \
-              --native-source "$RUNNER_TEMP/native-source-evidence/native-runtime-source.tar"
+            native_source="$RUNNER_TEMP/native-source-evidence/native-runtime-source.tar"
+            if [[ -f "$native_source" ]]; then
+              python3 -B tools/build-input-bundle.py acquire "$bundle_work/staging" --native-source "$native_source"
+            else
+              # License evidence depends only on the exact APKs, so collect it
+              # even when the independently required native source artifact is unavailable.
+              python3 -B tools/build-input-bundle.py acquire-apks "$bundle_work/staging"
+            fi
             python3 -B tools/build-input-license-inventory.py "$bundle_work/staging" \
               > "$RUNNER_TEMP/build-input-license-inventory.json"
+            if [[ ! -f "$native_source" ]]; then
+              echo 'verified native runtime source archive unavailable; offline qualification cannot continue' >&2
+              exit 1
+            fi
             bundle="$bundle_work/podcairn-build-inputs.tar"
             python3 -B tools/build-input-bundle.py create "$bundle_work/staging" "$bundle" "$(git rev-parse HEAD)"
             stat --format='local verified build-input bundle bytes=%s' "$bundle"
@@ -1168,7 +1178,7 @@ jobs:
             bash tools/decoder/qualify-native.sh "$RUNNER_TEMP/native-qualified"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ always() && github.event_name == 'pull_request' && github.head_ref == 'codex/build-input-durability' && github.event.pull_request.head.repo.full_name == 'Certain1989/PodCairn' && github.event.pull_request.user.login == 'Certain1989' && needs.source-security.result == 'success' }}
+        if: ${{ always() && github.event_name == 'pull_request' && github.head_ref == 'codex/build-input-durability' && github.event.pull_request.head.repo.full_name == 'Certain1989/PodCairn' && github.event.pull_request.user.login == 'Certain1989' }}
         with:
           name: build-input-license-inventory-${{ github.event.pull_request.head.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/build-input-license-inventory.json

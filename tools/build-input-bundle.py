@@ -345,6 +345,46 @@ def acquire_inputs(destination, native_source, root=ROOT, opener=None):
     return total_bytes
 
 
+def acquire_locked_apks(destination, root=ROOT, opener=None):
+    """Acquire only exact locked APKs so licensing evidence survives source outages."""
+    require(not destination.exists() and not destination.is_symlink(),
+            "build-input staging directory must be new")
+    require(destination.parent.is_dir(), "build-input staging parent must already exist")
+    expected = {name: digest for name, digest in locked_inputs(root).items()
+                if name.startswith("apks/")}
+    destination.mkdir(mode=0o700)
+    started = time.monotonic()
+    deadline = started + 1800
+    per_arch_bytes = {"x86_64": 0, "aarch64": 0}
+    total_bytes = 0
+    try:
+        for name, digest in expected.items():
+            _, arch, filename = name.split("/")
+            target = destination.joinpath(*PurePosixPath(name).parts)
+            relative = f"{ALPINE_VERSION}/main/{arch}/{filename}"
+            urls = [mirror + relative for mirror in ALPINE_MIRRORS]
+            size = fetch_object(target, urls, digest, APK_LIMIT, f"{arch}/{filename}", deadline,
+                                allow_missing_mirrors=True, opener=opener)
+            per_arch_bytes[arch] += size
+            total_bytes += size
+            require(per_arch_bytes[arch] <= 2 * 1024 * 1024 * 1024,
+                    f"APK inputs for {arch} exceed 2 GiB aggregate limit")
+            require(total_bytes <= BUNDLE_LIMIT, "build-input APK inventory exceeds 4 GiB")
+            require(time.monotonic() < deadline, "build-input acquisition exceeds 30 minute limit")
+        entry_inventory(destination, expected)
+        elapsed = time.monotonic() - started
+        print(f"Acquired exact locked APKs: {total_bytes} bytes across {len(expected)} objects; "
+              f"amd64 APKs={per_arch_bytes['x86_64']} bytes; arm64 APKs={per_arch_bytes['aarch64']} bytes; "
+              f"elapsed={elapsed:.1f}s")
+    except BaseException as error:
+        try:
+            shutil.rmtree(destination)
+        except OSError as cleanup_error:
+            raise cleanup_error from error
+        raise
+    return total_bytes
+
+
 def offline_dockerfile(destination, root=ROOT):
     """Write a build recipe whose APK and native-source fetch steps are offline."""
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
@@ -598,6 +638,8 @@ def main():
     acquire = commands.add_parser("acquire")
     acquire.add_argument("input_directory", type=Path)
     acquire.add_argument("--native-source", required=True, type=Path)
+    acquire_apks = commands.add_parser("acquire-apks")
+    acquire_apks.add_argument("input_directory", type=Path)
     args = parser.parse_args()
     try:
         if args.command == "create":
@@ -606,6 +648,8 @@ def main():
             read_bundle(args.bundle, args.extract, args.revision)
         elif args.command == "offline-dockerfile":
             offline_dockerfile(args.destination)
+        elif args.command == "acquire-apks":
+            acquire_locked_apks(args.input_directory)
         else:
             acquire_inputs(args.input_directory, args.native_source)
     except (OSError, ValueError, tarfile.TarError, json.JSONDecodeError) as error:
