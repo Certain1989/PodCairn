@@ -82,7 +82,7 @@ def bind_admitted(work, components, revision, run, attempt, index, archive, *, r
     require(re.fullmatch(r'sha256:[a-f0-9]{64}', index) and re.fullmatch(r'[a-f0-9]{64}', archive),
             'invalid release source candidate identity')
     consumer = native.handoff.consumer
-    component = importlib.util.spec_from_file_location('dcs_component', HERE / 'decoder/component.py')
+    component = importlib.util.spec_from_file_location('decoder_component', HERE / 'decoder/component.py')
     component_module = importlib.util.module_from_spec(component)
     component.loader.exec_module(component_module)
     sources = work / 'sources'

@@ -100,7 +100,7 @@ def load_module(name, path):
 
 
 def source_id(source_tar, arch, native):
-    handoff = load_module("dcs_handoff", HERE / "native-handoff.py")
+    handoff = load_module("decoder_handoff", HERE / "native-handoff.py")
     require(type(native) is dict and native.get("arch") == arch, "native qualification architecture mismatch")
     package_sha256 = handoff.check_source(source_tar, native["decoder_sha256"], arch)
     return {"source_sha256": package_sha256, "decoder_sha256": native["decoder_sha256"]}
@@ -111,11 +111,11 @@ def recipe_identity():
 
 
 def verify_static_elf(data, arch):
-    load_module("dcs_verify_artifacts", HERE / "verify-artifacts.py").static_elf(data, arch)
+    load_module("decoder_verify_artifacts", HERE / "verify-artifacts.py").static_elf(data, arch)
 
 
 def verify_runtime_source(directory, native, require_fresh=True):
-    evidence = load_module("dcs_native_evidence", HERE / "native-evidence.py")
+    evidence = load_module("decoder_native_evidence", HERE / "native-evidence.py")
     return evidence.check_source(directory, native["revision"], native["run"], native["attempt"],
                                  require_fresh=require_fresh)
 
@@ -134,7 +134,7 @@ def make_manifest(root, arch, native, native_evidence, require_fresh=True):
     decoder = read_regular(root / "podcairn-ffmpeg")
     verify_static_elf(decoder, arch)
     source = source_id(root / "ffmpeg-source.tar.gz", arch, native)
-    verify = load_module("dcs_verify_artifacts", HERE / "verify-artifacts.py")
+    verify = load_module("decoder_verify_artifacts", HERE / "verify-artifacts.py")
     runtime_source = verify_runtime_source(root / "corresponding-source/runtime", native,
                                           require_fresh=require_fresh)
     require(native_evidence.get("runtime_source") == runtime_source, "native runtime source receipt mismatch")
