@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ARCHES = ("x86_64", "aarch64")
 LOCKS = ("tools/builder-apks.lock", "tools/decoder/apks.lock")
-FIELDS = ("pkgname", "pkgver", "arch", "license", "origin", "url")
+FIELDS = ("pkgname", "pkgver", "arch", "license", "origin", "url", "commit")
 VALUE = re.compile(r"[\x20-\x7e]{1,2048}\Z")
 
 
@@ -57,12 +57,21 @@ def apk_metadata(path, expected_arch, expected_name, expected_version, checksum)
         if key in FIELDS:
             require(VALUE.fullmatch(value) is not None, "invalid locked APK metadata value")
             metadata.setdefault(key, []).append(value)
-    require(all(len(metadata.get(key, [])) == 1 for key in FIELDS),
+    require(all(len(metadata.get(key, [])) == 1 for key in FIELDS[:-1])
+            and len(metadata.get("commit", [])) <= 1,
             "locked APK package metadata is incomplete or ambiguous")
-    result = {key: metadata[key][0] for key in FIELDS}
-    require(result["pkgname"] == expected_name and result["pkgver"] == expected_version
-            and result["arch"] == expected_arch and result["origin"],
-            "locked APK metadata does not match its lock row")
+    commit = metadata.get("commit", [None])[0]
+    require(commit is None or re.fullmatch(r"[0-9a-f]{40}", commit),
+            "locked APK repository commit is invalid")
+    result = {key: metadata[key][0] for key in FIELDS[:-1]}
+    result["commit"] = commit
+    result["identity_mismatches"] = [
+        field for field, expected in (("pkgname", expected_name), ("pkgver", expected_version),
+                                      ("arch", expected_arch))
+        if result[field] != expected
+    ]
+    if not result["origin"]:
+        result["identity_mismatches"].append("origin")
     return result
 
 
@@ -70,30 +79,41 @@ def inventory(staging, root=ROOT):
     locks = read_locks(root)
     output = []
     by_origin = {}
+    mismatches = []
     for arch in ARCHES:
         for name, (checksum, version) in sorted(locks[arch].items()):
             metadata = apk_metadata(staging / "apks" / arch / (name + "-" + version + ".apk"),
                                     arch, name, version, checksum)
+            if metadata["identity_mismatches"]:
+                mismatches.append({"architecture": arch, "package": name,
+                                   "fields": metadata["identity_mismatches"]})
             group = by_origin.setdefault(metadata["origin"], {})
-            legal = (metadata["license"], metadata["url"])
-            require(not group or group["metadata"] == legal,
-                    "architecture or split-package license metadata differs for one origin")
-            group["metadata"] = legal
+            group.setdefault("metadata", set()).add(
+                (metadata["license"], metadata["url"], metadata["commit"]))
             group.setdefault("packages", set()).add(name)
             group.setdefault("arches", set()).add(arch)
             output.append({"architecture": arch, **metadata, "sha256": checksum})
-    summary = [{"origin": origin, "license": values["metadata"][0],
-                "url": values["metadata"][1], "packages": sorted(values["packages"]),
+    summary = [{"origin": origin,
+                "metadata_variants":[{"license": license_name, "url": url, "repository_commit": commit}
+                                     for license_name, url, commit in sorted(
+                                         values["metadata"], key=lambda v: tuple(x or "" for x in v))],
+                "packages": sorted(values["packages"]),
                 "architectures": sorted(values["arches"])}
                for origin, values in sorted(by_origin.items())]
-    return {"format": 1, "package_rows": output, "source_origins": summary}
+    return {"format": 1, "package_rows": output, "source_origins": summary,
+            "identity_mismatches": mismatches}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("staging", type=Path, help="acquired build-input staging directory")
     args = parser.parse_args()
-    print(json.dumps(inventory(args.staging), sort_keys=True, indent=2))
+    report = inventory(args.staging)
+    print(json.dumps(report, sort_keys=True, indent=2))
+    if report["identity_mismatches"]:
+        details = ";".join(f"{row['architecture']}/{row['package']}:{','.join(row['fields'])}"
+                           for row in report["identity_mismatches"])
+        raise SystemExit("locked APK metadata identity mismatches: " + details)
 
 
 if __name__ == "__main__":

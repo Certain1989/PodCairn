@@ -56,10 +56,16 @@ missing file by changing a lock or selecting a newer version.
 
 For licensing review, `tools/build-input-license-inventory.py <staging>` checks
 each APK against both lock files and its SHA-256, then reads the embedded
-`.PKGINFO` fields for package, version, architecture, license, source origin
-and upstream URL. APK signature verification remains a separate offline
+`.PKGINFO` fields for package, version, architecture, license, source origin,
+upstream URL and repository commit when present. The repository commit provides
+an exact source-tree lookup for the origin's packaging recipe. APK signature
+verification remains a separate offline
 installer check. The JSON output groups split packages by source origin and
-keeps the per-architecture package rows. This is review evidence, not a
+keeps the per-architecture package rows and reports every observed license,
+URL and commit variant for an origin (a missing commit remains explicitly
+unknown). If package identity differs from its lock row, it writes the complete
+inventory with every mismatched architecture/package/field listed, then exits
+nonzero so later qualification fails closed. This is review evidence, not a
 redistribution approval: each exact origin still needs its corresponding source
 recipe, patches, applicable notices and any required source offer checked
 before the binary input package can be admitted.
@@ -142,11 +148,15 @@ of Buildx identifies the exact generated shape as `verified-inputs:` plus a
 that exact form and retains the general provenance gate unchanged. Run
 49048963530 then exposed a filename assumption in the new license inventory
 before native compilation (`package-version.apk` is the locked staging name);
-the path and regression fixture have been corrected locally. Synthetic tests
-now cover the inert OCI payload inspector and the owner-only native path builds
-and verifies that `scratch` image against the canonical bundle. These additions
-still need the next comprehensive native qualification. None of these results
-admit redistribution or establish corresponding-source availability.
+the path and regression fixture have been corrected locally. Run 49050085275
+(head `6271f46d9c3494c00bd244f9d28cee1ca44ede39`) then acquired 323,470,919
+bytes across 139 objects on both native runners, but stopped at the APK
+metadata identity check before `qualify-native.sh` ran. Its 1,036-byte OCI
+artifact was therefore only the amd64 synthetic test output; it is not evidence
+that either runner built a real payload image. The diagnostic now emits the
+complete inventory and lists every mismatched architecture/package/field before
+failing closed. None of these results admit redistribution or establish
+corresponding-source availability.
 
 `tools/build-inputs.Dockerfile` is the inert image payload recipe: from `scratch`
 it only expands the already verified `podcairn-build-inputs.tar`. It has no
@@ -160,8 +170,7 @@ one local OCI payload image per native architecture with provenance disabled;
 the payload inspector checks its reported index digest, platform, empty runtime
 configuration, single `ADD` history, exact manifest and every rootfs file
 against the previously verified bundle tree. Synthetic OCI fixtures cover
-valid and rejected payloads. The next comprehensive native qualification will
-exercise this path with the real bundle; the image is never loaded or run, and
-the temporary OCI archive is removed with the qualification workspace. This
-does not qualify public registry retrieval, anonymous access, retention or
-recovery.
+valid and rejected payloads. A successful future run will exercise this path
+with the real bundle; the image is never loaded or run, and the temporary OCI
+archive is removed with the qualification workspace. This does not qualify
+public registry retrieval, anonymous access, retention or recovery.
