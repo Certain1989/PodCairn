@@ -908,6 +908,8 @@ jobs:
 
   image-smoke:
     needs: [classify, candidate]
+    # The unselected construction family is deliberately skipped upstream.
+    if: ${{ !cancelled() && needs.classify.result == 'success' && needs.classify.outputs.mode == 'full' && needs.candidate.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:

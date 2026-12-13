@@ -117,6 +117,43 @@ class Admission(unittest.TestCase):
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
 
+    def test_job_level_matrix_skip_inventory(self):
+        for route, inactive, marker in (
+                ("native", p.APPLICATION_JOBS, "application-qualification"),
+                ("application", p.NATIVE_JOBS, "qualification")):
+            expanded = jobs_fixture(route)
+            skipped = [job for job in expanded if job["name"] in inactive]
+            collapsed = [job for job in expanded if job["name"] not in inactive]
+            collapsed.append(dict(skipped[0], name=marker))
+            def admit(rows, release=False):
+                p.validate_jobs({"jobs": rows, "total_count": len(rows)}, REV, "123", "1", RUN,
+                                release=release)
+            admit(collapsed, release=route == "application")
+            if route == "native":
+                with self.assertRaises(p.PreflightError):
+                    admit(collapsed, release=True)
+            active = [dict(job, status="in_progress", conclusion=None,
+                           started_at="2026-01-01T10:03:00Z", completed_at=None)
+                      if job["name"] == "check" else job for job in collapsed]
+            p.validate_active_attempt(dict(RUN, status="in_progress", conclusion=None),
+                                      {"jobs": active, "total_count": len(active)},
+                                      REV, "123", "1", "push", p.REPO_ID)
+            for bad in (collapsed[:-1], collapsed + skipped, collapsed + skipped[:1],
+                        collapsed + collapsed[-1:],
+                        collapsed[:-1] + [dict(collapsed[-1], conclusion="success")],
+                        collapsed[:-1] + [dict(collapsed[-1], conclusion="failure")],
+                        collapsed[:-1] + [dict(collapsed[-1], status="in_progress")],
+                        collapsed[:-1] + [dict(collapsed[-1], run_attempt=2)]):
+                with self.assertRaises(p.PreflightError):
+                    admit(bad)
+            for job in collapsed:
+                if job["name"] in (p.NATIVE_JOBS | p.APPLICATION_JOBS):
+                    with self.assertRaises(p.PreflightError):
+                        admit([other for other in collapsed if other != job])
+                    with self.assertRaises(p.PreflightError):
+                        admit([dict(other, conclusion="skipped") if other == job else other
+                               for other in collapsed])
+
     def test_fresh_attempt_and_active_aggregate(self):
         record = dict(RUN, run_attempt=2)
         jobs = [dict(job, run_attempt=2) for job in jobs_fixture()]
@@ -182,7 +219,8 @@ class Admission(unittest.TestCase):
     def test_alternative_job_dependencies(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
         for job in ("source-check", "race", "filesystem", "deep", "candidate"):
-            condition = re.search(r"^    if: \$\{\{ (.+) \}\}$", workflow.split("  " + job + ":\n", 1)[1], re.M).group(1)
+            block = re.split(r"^  [\w-]+:\n", workflow.split("  " + job + ":\n", 1)[1], maxsplit=1, flags=re.M)[0]
+            condition = re.search(r"^    if: \$\{\{ (.+) \}\}$", block, re.M).group(1)
             def eligible(path, native, app, *, classified="success", cancelled=False, event="push", schedule=""):
                 values = {"needs.classify.result": classified, "needs.classify.outputs.qualification-path": path,
                           "needs.qualification.result": native, "needs.application-qualification.result": app,
@@ -210,6 +248,29 @@ class Admission(unittest.TestCase):
                     self.assertFalse(eligible("component-refresh", "success", "skipped", event="schedule", schedule="17 5 * * 1"))
                 if job == "deep":
                     self.assertFalse(eligible("application", "skipped", "success", event="pull_request"))
+
+    def test_image_smoke_after_alternative_routes(self):
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        block = re.split(r"^  [\w-]+:\n", workflow.split("  image-smoke:\n", 1)[1],
+                         maxsplit=1, flags=re.M)[0]
+        self.assertIn("needs: [classify, candidate]", block)
+        condition = re.search(r"^    if: \$\{\{ (.+) \}\}$", block, re.M).group(1)
+        for cancelled in (False, True):
+            for mode in ("full", "documentation"):
+                for classified in ("success", "failure", "skipped", "cancelled"):
+                    for candidate in ("success", "failure", "skipped", "cancelled"):
+                        expr = condition.replace("!cancelled()", repr(not cancelled)).replace("&&", " and ").replace("||", " or ")
+                        for name, value in (("needs.classify.result", classified),
+                                            ("needs.classify.outputs.mode", mode),
+                                            ("needs.candidate.result", candidate)):
+                            expr = expr.replace(name, repr(value))
+                        tree = ast.parse(expr, mode="eval")
+                        self.assertTrue(all(isinstance(n, (ast.Expression, ast.BoolOp, ast.And, ast.Or,
+                                                           ast.Compare, ast.Eq, ast.NotEq, ast.Constant))
+                                            for n in ast.walk(tree)), expr)
+                        self.assertEqual(eval(compile(tree, "<workflow condition>", "eval"),
+                                              {"__builtins__": {}}, {}),
+                                         not cancelled and mode == "full" and classified == candidate == "success")
 
     def test_independent_source_security_and_aggregate(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
@@ -239,8 +300,13 @@ class Admission(unittest.TestCase):
         scenarios = [(kind, route, dict(values, DEEP_RESULT="skipped") if kind == "pull_request" else values)
                      for kind in ("pull_request", "push", "workflow_dispatch")
                      for route, values in (("pre-admission-component", native_complete),
+                                           ("component-refresh", native_complete),
                                            ("application", application_complete))]
-        for route, base in (("pre-admission-component", native_complete), ("application", application_complete)):
+        for route, base in (("pre-admission-component", native_complete),
+                            ("component-refresh", native_complete), ("application", application_complete)):
+            scenarios.append(("schedule", route, base))
+        for route, base in (("pre-admission-component", native_complete),
+                            ("component-refresh", native_complete), ("application", application_complete)):
             scenarios.append(("schedule", route, dict(base, SOURCE_RESULT="skipped", RACE_COMPILE_RESULT="skipped",
                                                         RACE_RESULT="skipped", FILESYSTEM_RESULT="skipped", DEEP_RESULT="skipped")))
         for kind, route, values in scenarios:
@@ -248,7 +314,7 @@ class Admission(unittest.TestCase):
                        CLASSIFY_RESULT="success", CLASSIFY_ORIGIN="123:1:" + REV, GITHUB_RUN_ID="123",
                        GITHUB_RUN_ATTEMPT="1", EXPECTED_REVISION=REV, QUALIFICATION_MODE="full",
                        QUALIFICATION_PATH=route,
-                       SECURITY_ONLY="true" if kind == "schedule" else "false")
+                       SECURITY_ONLY="true" if kind == "schedule" and values["DEEP_RESULT"] == "skipped" else "false")
             def run(**changes):
                 return subprocess.run(["bash", "-e", "-c", script], env=dict(env, **changes),
                                       capture_output=True, timeout=5).returncode

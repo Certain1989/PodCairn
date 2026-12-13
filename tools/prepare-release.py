@@ -120,7 +120,11 @@ def job_inventory(payload, revision, run, attempt):
                 and j["id"] > 0 for j in jobs), "job origin does not match approved run attempt")
     require(len({j["id"] for j in jobs}) == len(jobs), "duplicate job identity")
     names = [j["name"] for j in jobs]
-    require(len(names) == len(set(names)) and ALL_JOBS <= set(names) <= ALL_JOBS | {"maintenance-incident"}, "missing or duplicate qualification job; use a fresh complete Validate dispatch")
+    actual = set(names) - {"maintenance-incident"}
+    require(len(names) == len(set(names)) and actual in (
+        ALL_JOBS, CORE_JOBS | NATIVE_JOBS | {"application-qualification"},
+        CORE_JOBS | APPLICATION_JOBS | {"qualification"}),
+        "missing or duplicate qualification job; use a fresh complete Validate dispatch")
     require({name for name in names if name.startswith("race (")} == RACE_JOBS,
             "race qualification inventory changed")
     return {j["name"]: j for j in jobs}
@@ -155,14 +159,20 @@ def validate_jobs(payload, revision, run, attempt, record, *, release=False):
 
 
 def qualification_job_set(jobs):
-    native_ok = all(jobs[name]["status"] == "completed" and jobs[name]["conclusion"] == "success"
-                    for name in NATIVE_JOBS)
-    app_ok = all(jobs[name]["status"] == "completed" and jobs[name]["conclusion"] == "success"
-                 for name in APPLICATION_JOBS)
-    native_skipped = all(jobs[name]["status"] == "completed" and jobs[name]["conclusion"] == "skipped"
-                         for name in NATIVE_JOBS)
-    app_skipped = all(jobs[name]["status"] == "completed" and jobs[name]["conclusion"] == "skipped"
-                      for name in APPLICATION_JOBS)
+    def complete(name, conclusion):
+        job = jobs.get(name, {})
+        return job.get("status") == "completed" and job.get("conclusion") == conclusion
+
+    def skipped(matrix, family):
+        # GitHub evaluates job-level if before expanding the matrix.
+        if family in jobs:
+            return not (matrix & jobs.keys()) and complete(family, "skipped")
+        return all(complete(name, "skipped") for name in matrix)
+
+    native_ok = all(complete(name, "success") for name in NATIVE_JOBS)
+    app_ok = all(complete(name, "success") for name in APPLICATION_JOBS)
+    native_skipped = skipped(NATIVE_JOBS, "qualification")
+    app_skipped = skipped(APPLICATION_JOBS, "application-qualification")
     require((native_ok and app_skipped) or (app_ok and native_skipped),
             "qualification route must complete exactly one construction family")
     return CORE_JOBS | (NATIVE_JOBS if native_ok else APPLICATION_JOBS)
