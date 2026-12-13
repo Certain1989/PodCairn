@@ -36,7 +36,7 @@ def read_locks(root=ROOT):
     return packages
 
 
-def apk_metadata(path, expected_arch, expected_name, expected_version, checksum):
+def apk_metadata(path, expected_arch, expected_name, expected_version, checksum, allow_noarch=False):
     require(path.is_file() and not path.is_symlink(),
             f"locked APK is missing or not a regular file: {expected_arch}/{expected_name}-{expected_version}")
     hasher = hashlib.sha256()
@@ -66,10 +66,11 @@ def apk_metadata(path, expected_arch, expected_name, expected_version, checksum)
     result = {key: metadata[key][0] for key in FIELDS[:-1]}
     result["commit"] = commit
     result["identity_mismatches"] = [
-        field for field, expected in (("pkgname", expected_name), ("pkgver", expected_version),
-                                      ("arch", expected_arch))
+        field for field, expected in (("pkgname", expected_name), ("pkgver", expected_version))
         if result[field] != expected
     ]
+    if result["arch"] != expected_arch and not (result["arch"] == "noarch" and allow_noarch):
+        result["identity_mismatches"].append("arch")
     if not result["origin"]:
         result["identity_mismatches"].append("origin")
     return result
@@ -83,7 +84,9 @@ def inventory(staging, root=ROOT):
     for arch in ARCHES:
         for name, (checksum, version) in sorted(locks[arch].items()):
             metadata = apk_metadata(staging / "apks" / arch / (name + "-" + version + ".apk"),
-                                    arch, name, version, checksum)
+                                    arch, name, version, checksum,
+                                    allow_noarch=all(name in locks[other] and locks[other][name][1] == version
+                                                     for other in ARCHES))
             if metadata["identity_mismatches"]:
                 mismatches.append({"architecture": arch, "package": name,
                                    "fields": metadata["identity_mismatches"]})
@@ -104,12 +107,34 @@ def inventory(staging, root=ROOT):
             "identity_mismatches": mismatches}
 
 
+def safe_summary(report):
+    """Return metadata suitable for public job logs; omit upstream URL values."""
+    return {
+        "format": report["format"],
+        "package_rows": [{
+            "target_architecture": row["architecture"],
+            "apk_architecture": row["arch"],
+            "package": row["pkgname"],
+            "version": row["pkgver"],
+            "license": row["license"],
+            "origin": row["origin"],
+            "repository_commit": row["commit"],
+        } for row in report["package_rows"]],
+        "identity_mismatches": report["identity_mismatches"],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("staging", type=Path, help="acquired build-input staging directory")
+    parser.add_argument("--summary-output", type=Path,
+                        help="write a value-safe package summary without source URLs")
     args = parser.parse_args()
     report = inventory(args.staging)
     print(json.dumps(report, sort_keys=True, indent=2))
+    if args.summary_output:
+        args.summary_output.write_text(json.dumps(safe_summary(report), sort_keys=True, indent=2) + "\n",
+                                       encoding="utf-8")
     if report["identity_mismatches"]:
         details = ";".join(f"{row['architecture']}/{row['package']}:{','.join(row['fields'])}"
                            for row in report["identity_mismatches"])

@@ -179,6 +179,26 @@ class SourceCollection(unittest.TestCase):
         self.assertNotIn("synthetic private diagnostic", out.getvalue())
         self.assertFalse(path.exists())
 
+    def test_timed_out_system_error_retries_once_without_disclosing_message(self):
+        path = self.root / "file"
+        data = b"verified synthetic source"
+        calls = []
+        out = io.StringIO()
+
+        def timeout_once(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            if len(calls) == 1:
+                raise urllib.error.URLError(OSError(source.errno.ETIMEDOUT, "synthetic private diagnostic"))
+            dest.write_bytes(data)
+            return len(data)
+
+        with patch.object(source.time, "sleep"), redirect_stdout(out):
+            self.assertEqual(source.retrieve(("https://example.invalid/source",), path, "sha256",
+                hashlib.sha256(data).hexdigest(), 100, timeout_once), len(data))
+        self.assertEqual(len(calls), 2)
+        self.assertIn(f"TimeoutError errno={source.errno.ETIMEDOUT}", out.getvalue())
+        self.assertNotIn("synthetic private diagnostic", out.getvalue())
+
     def test_wrong_notice_and_cleanup(self):
         self.component['notices'] = ('ABSENT',)
         with self.assertRaisesRegex(ValueError, 'missing upstream notice'):

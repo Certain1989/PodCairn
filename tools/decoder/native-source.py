@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Collect exact Alpine native runtime source recipes and notices without executing them."""
 import argparse
+import errno
 import hashlib
 import importlib.util
 import json
@@ -70,6 +71,8 @@ def failure_kind(error):
         return f"HTTP {error.code}" if 100 <= error.code <= 599 else "HTTP failure"
     if isinstance(error, urllib.error.URLError):
         reason = error.reason
+        if isinstance(reason, OSError):
+            return f"network failure ({type(reason).__name__} errno={reason.errno})"
         if isinstance(reason, BaseException):
             return f"network failure ({type(reason).__name__})"
         return "network failure (unclassified reason)"
@@ -86,6 +89,11 @@ def transient_failure(error):
     if isinstance(error, urllib.error.HTTPError):
         return error.code in {408, 425, 429, 500, 502, 503, 504}
     reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(reason, OSError) and reason.errno in {
+        errno.ECONNABORTED, errno.ECONNREFUSED, errno.ECONNRESET, errno.EHOSTUNREACH,
+        errno.ENETUNREACH, errno.ETIMEDOUT,
+    }:
+        return True
     return (isinstance(reason, (TimeoutError, socket.timeout, ConnectionResetError,
                                 ConnectionRefusedError, socket.gaierror))
             or isinstance(reason, str) and reason in {
@@ -105,8 +113,8 @@ def retrieve(urls, dest, algorithm, expected, limit, download):
             except (OSError, ValueError) as error:
                 dest.unlink(missing_ok=True)
                 if transient_failure(error) and attempt == 0:
-                    print(f"Source {dest.parent.name}/{dest.name}, endpoint {number}: transient failure; retrying once",
-                          flush=True)
+                    print(f"Source {dest.parent.name}/{dest.name}, endpoint {number}: transient failure; "
+                          f"retrying once ({failure_kind(error)})", flush=True)
                     time.sleep(2)
                     continue
                 print(f"Source {dest.parent.name}/{dest.name}, endpoint {number}: {failure_kind(error)}", flush=True)

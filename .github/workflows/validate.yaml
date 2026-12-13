@@ -1162,8 +1162,14 @@ jobs:
               # even when the independently required native source artifact is unavailable.
               python3 -B tools/build-input-bundle.py acquire-apks "$bundle_work/staging"
             fi
+            inventory_status=0
             python3 -B tools/build-input-license-inventory.py "$bundle_work/staging" \
-              > "$RUNNER_TEMP/build-input-license-inventory.json"
+              --summary-output "$RUNNER_TEMP/build-input-license-summary.json" \
+              > "$RUNNER_TEMP/build-input-license-inventory.json" || inventory_status=$?
+            if [[ -f "$RUNNER_TEMP/build-input-license-summary.json" ]]; then
+              tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/build-input-license-summary.json"
+            fi
+            if [[ "$inventory_status" != 0 ]]; then exit "$inventory_status"; fi
             if [[ ! -f "$native_source" ]]; then
               echo 'verified native runtime source archive unavailable; offline qualification cannot continue' >&2
               exit 1

@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import io
+import json
 import tarfile
 import tempfile
 import unittest
@@ -90,6 +91,33 @@ class LicenseInventory(unittest.TestCase):
                 (self.root / lock).write_text("\n".join(lines) + "\n")
         result = inventory_tool.inventory(self.staging, self.root)
         self.assertIsNone(result["source_origins"][0]["metadata_variants"][0]["repository_commit"])
+
+    def test_noarch_package_is_allowed_only_when_locked_for_both_targets(self):
+        for arch in inventory_tool.ARCHES:
+            path = self.staging / "apks" / arch / "zlib-1.4-r0.apk"
+            data = apk("zlib", "1.4-r0", "noarch")
+            path.write_bytes(data)
+            checksum = hashlib.sha256(data).hexdigest()
+            for lock in inventory_tool.LOCKS:
+                lines = (self.root / lock).read_text().splitlines()
+                lines = [f"{arch} {checksum} zlib 1.4-r0" if line.startswith(arch + " ") else line
+                         for line in lines]
+                (self.root / lock).write_text("\n".join(lines) + "\n")
+        self.assertEqual(inventory_tool.inventory(self.staging, self.root)["identity_mismatches"], [])
+        path = self.staging / "apks" / "x86_64" / "zlib-1.4-r0.apk"
+        data = path.read_bytes()
+        metadata = inventory_tool.apk_metadata(path, "x86_64", "zlib", "1.4-r0",
+                                                hashlib.sha256(data).hexdigest())
+        self.assertEqual(metadata["identity_mismatches"], ["arch"])
+
+    def test_safe_job_summary_keeps_license_source_identity_but_omits_urls(self):
+        report = inventory_tool.inventory(self.staging, self.root)
+        summary = inventory_tool.safe_summary(report)
+        encoded = json.dumps(summary)
+        self.assertIn("Zlib", encoded)
+        self.assertIn("repository_commit", encoded)
+        self.assertNotIn("https://example.invalid/src", encoded)
+        self.assertNotIn('"url"', encoded)
 
 
 if __name__ == "__main__":

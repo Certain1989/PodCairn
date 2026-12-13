@@ -70,6 +70,12 @@ redistribution approval: each exact origin still needs its corresponding source
 recipe, patches, applicable notices and any required source offer checked
 before the binary input package can be admitted.
 
+APK metadata may label a package `noarch` while its locked file is selected in
+both target architecture sets. The inventory accepts that metadata only when
+the same package name and version are locked for both targets; all other APK
+architecture mismatches remain failures. A value-safe summary can be written
+for job logs and summaries without emitting upstream URL values.
+
 If the independently verified native runtime source artifact is unavailable,
 `tools/build-input-bundle.py acquire-apks <staging>` retrieves only the exact
 locked APK union for this inventory. It cannot create a build-input bundle or
@@ -171,7 +177,18 @@ no package metadata report was retained. The workflow now acquires just the
 exact locked APKs for licensing evidence when that prerequisite is absent,
 uploads the report even after source-security failure, and still fails before
 offline qualification without the verified source archive. Source retrieval
-diagnostics now include a safe exception class, without server text or URL.
+diagnostics now include a safe exception class and numeric OS error code,
+without server text or URL; a single retry applies only to recognized transient
+socket error codes. Run 49052159245 then acquired the complete 129-object APK
+union (208,311,923 bytes) on both runners and uploaded the report. Its only
+identity mismatch was APK architecture metadata for build-base, busybox-binsh,
+fortify-headers and ncurses-terminfo-base on each target; the report records
+the actual metadata values for legal review. Source-security again failed on
+the pinned musl archive with an OSError-class network failure, so native offline
+qualification did not run. The next candidate allows only the constrained
+cross-target `noarch` case, prints a URL-free package/source summary, and
+diagnoses recognized transient OS errors without weakening source, signature
+or lock checks.
 
 `tools/build-inputs.Dockerfile` is the inert image payload recipe: from `scratch`
 it only expands the already verified `podcairn-build-inputs.tar`. It has no
