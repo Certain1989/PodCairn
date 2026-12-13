@@ -181,9 +181,13 @@ def pinned(pattern, source):
     return matches.pop()
 
 
-def builder_drift(dockerfile, overlay, lock, unavailable=None):
+def alpine_branch(fetcher):
+    # Both native builders retrieve packages through this shared pinned script.
+    return pinned(r"^version=v(\d+\.\d+)$", fetcher)
+
+
+def builder_drift(dockerfile, overlay, lock, branch, unavailable=None):
     tag, digest = pinned(r"golang:(\d+\.\d+\.\d+-alpine(?:\d+\.\d+)?)@(sha256:[a-f0-9]{64})", dockerfile)
-    branch = pinned(r"/alpine/v(\d+\.\d+)/main/", overlay)
     require(tag.endswith("-alpine") or tag.endswith("-alpine" + branch), "Go builder and Alpine overlay branches diverge")
     pins = builder_pins.parse(lock)
     ca = builder_pins.ca_version(overlay)
@@ -236,8 +240,7 @@ def ffmpeg_releases(html):
     return max(matches, key=ffmpeg_version)
 
 
-def decoder_drift(lock, provision, unavailable):
-    branch = pinned(r"/alpine/v(\d+\.\d+)/main/", provision)
+def decoder_drift(lock, branch, unavailable):
     # Reuse the native build lock validator. The monitoring path never installs
     # or downloads compiler packages, which may exceed the index response bound.
     changes = []
@@ -352,7 +355,9 @@ def main(probe, output=None):
         return actual
     comparisons = [
         ("Oat", lambda: pinned(r"MIT, v(\d+\.\d+\.\d+)", Path("THIRD_PARTY_NOTICES.md").read_text()), lambda: version(fetch("https://registry.npmjs.org/@knadh%2foat/latest")["version"])),
-        ("BuildKit", lambda: pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", validate + "\n" + Path("tools/decoder/qualify-native.sh").read_text()), lambda: release("moby/buildkit")),
+        ("BuildKit", lambda: pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", "\n".join([
+            validate, *(Path("tools/decoder", script).read_text() for script in
+                        ("qualify-native.sh", "build-application.sh", "build-component-image.sh"))])), lambda: release("moby/buildkit")),
         ("Trivy", lambda: pinned(r"trivy/releases/download/(v\d+\.\d+\.\d+)/", validate), lambda: release("aquasecurity/trivy")),
         ("govulncheck", lambda: pinned(r"govulncheck@(v\d+\.\d+\.\d+)", validate), lambda: version(fetch("https://proxy.golang.org/golang.org/x/vuln/@latest")["Version"])),
         ("Skopeo", transport, lambda: release("containers/skopeo"))]
@@ -363,9 +368,11 @@ def main(probe, output=None):
             print(f"- {label}: current {old}, upstream {new}")
             if numeric(new) > numeric(old):
                 changes.append(f"{label} update available: {old} -> {new}")
-    drift = collect("Builder pin configuration", lambda: builder_drift(dockerfile, overlay, Path("tools/builder-apks.lock").read_text(), unavailable), unavailable)
-    if drift is not None:
-        changes.extend(drift)
+    branch = collect("Alpine retrieval branch", lambda: alpine_branch(Path("tools/decoder/fetch-apk.sh").read_text()), unavailable)
+    if branch is not None:
+        drift = collect("Builder pin configuration", lambda: builder_drift(dockerfile, overlay, Path("tools/builder-apks.lock").read_text(), branch, unavailable), unavailable)
+        if drift is not None:
+            changes.extend(drift)
     decoder = collect("FFmpeg source version pin", lambda: pinned(r"/releases/ffmpeg-(\d+\.\d+(?:\.\d+)?)\.tar\.xz", Path("tools/decoder/fetch-source.sh").read_text()), unavailable)
     latest_decoder = collect("FFmpeg upstream releases", lambda: ffmpeg_releases(fetch_bytes("https://ffmpeg.org/releases/")), unavailable)
     decoder_ids = None
@@ -376,7 +383,10 @@ def main(probe, output=None):
         decoder_ids = collect("NVD FFmpeg query", lambda: nvd_matches(f"cpe:2.3:a:ffmpeg:ffmpeg:{decoder}:*:*:*:*:*:*:*"), unavailable)
     print("FFmpeg NVD CPE matches requiring applicability review:", "unavailable" if decoder_ids is None else ", ".join(decoder_ids) or "none returned")
     ids = combine_advisories(ids, decoder_ids)
-    changes.extend(decoder_drift(Path("tools/decoder/apks.lock").read_text(), Path("tools/decoder/provision.sh").read_text(), unavailable))
+    if branch is not None:
+        drift = collect("Decoder builder pin configuration", lambda: decoder_drift(Path("tools/decoder/apks.lock").read_text(), branch, unavailable), unavailable)
+        if drift is not None:
+            changes.extend(drift)
     def upstream_head():
         branch = gh("repos/lucasroesler/podstash")["default_branch"]
         require(re.fullmatch(r"[A-Za-z0-9_.-]+", branch), "unexpected upstream branch")

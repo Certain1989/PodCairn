@@ -42,7 +42,8 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT HUP INT TERM
-skopeo copy "oci-archive:$archive" "docker-daemon:$image"
+# The assembly runner may differ from the architecture of this data-only image.
+skopeo --override-os linux --override-arch "$platform" copy "oci-archive:$archive" "docker-daemon:$image"
 loaded=1
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$platform"
 cid=$(docker create --platform "linux/$platform" "$image" /podcairn-ffmpeg)
