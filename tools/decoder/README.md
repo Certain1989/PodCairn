@@ -96,11 +96,11 @@ tools/decoder/build-application.sh amd64 --load "" "" "podcairn:local-$revision"
 
 Run on the matching native architecture. The helper resolves the immutable
 platform pin, pulls that exact component image, verifies its package manifest,
-recipe and qualification-policy identities, builds the application, and
-compares the loaded image's decoder bytes with the verified component. It
-reuses an existing tag only after verifying its source revision, platform,
-version, component identity and decoder bytes. An empty `components.lock.json` cannot build an
-application image; there is no mutable-tag or host-decoder fallback.
+recipe and qualification-policy identities, and freshly builds the application.
+It loads the new image at the requested local tag, then verifies its source
+revision, platform, version, component identity and decoder bytes. An existing
+local tag is replaced by this fresh build. An empty `components.lock.json`
+cannot build an application image; there is no host-decoder fallback.
 
 ## Native build-only export
 

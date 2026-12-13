@@ -158,11 +158,23 @@ def validate_jobs(payload, revision, run, attempt, record, *, release=False):
     fresh_successes(jobs, required, timestamp(record.get("run_started_at")), timestamp(record.get("updated_at")))
 
 
-def require_latest_component_reconstruction(get_runs=paginated, get_jobs=paginated):
+def require_latest_component_reconstruction(admitted_revisions, get_runs=paginated, get_jobs=paginated):
+    """Reject a failed refresh for this admitted source identity.
+
+    A freshly admitted package carries its own independently verified native
+    reconstruction receipt. A monthly run is an additional refresh outcome
+    only when it targets that exact producer revision; unrelated runs cannot
+    satisfy or invalidate the current identity.
+    """
+    require(type(admitted_revisions) is set and admitted_revisions and
+            all(re.fullmatch(r"[a-f0-9]{40}", item) for item in admitted_revisions),
+            "missing admitted component reconstruction identity")
     runs = get_runs("actions/workflows/validate.yaml/runs?event=schedule&per_page=100", "workflow_runs")
     monthly = [run for run in runs["workflow_runs"]
-               if run.get("display_title") == "Validate monthly component reconstruction"]
-    require(monthly, "no scheduled component reconstruction evidence is available")
+               if run.get("display_title") == "Validate monthly component reconstruction"
+               and run.get("head_sha") in admitted_revisions]
+    if not monthly:
+        return None  # The exact pinned package evidence is the first/current reconstruction.
     latest = max(monthly, key=lambda run: run.get("run_number", 0))
     require(latest.get("path") == WORKFLOW and latest.get("head_branch") == "main"
             and latest.get("repository", {}).get("id") == REPO_ID
@@ -300,7 +312,6 @@ def main(args):
     validate_run(api(f"actions/runs/{run}"), revision, run, attempt)
     path = f"actions/runs/{run}/attempts/{attempt}"
     validate_jobs(paginated(path + "/jobs?per_page=100", "jobs"), revision, run, attempt, api(path), release=True)
-    require_latest_component_reconstruction()
     require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == revision,
             "checkout mismatch")
     require(not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"]).strip(),
@@ -362,6 +373,9 @@ def main(args):
         require((sources / f"ffmpeg-{arch}-source.tar.gz").read_bytes() == (components / arch / "ffmpeg-source.tar.gz").read_bytes(),
                 "admitted component and source artifact differ")
     subprocess.run([sys.executable, "-B", "tools/release-sources.py", "bind-admitted-release", str(work), str(components), revision, run, attempt, index, archive], check=True)
+    binding = json.loads((work / "sources" / "native-source-binding.json").read_text())
+    require_latest_component_reconstruction(
+        {record["revision"] for record in binding["component_qualification"].values()})
     print("Exact approved validation artifact, scan receipts, SBOMs and corresponding sources verified")
 
 

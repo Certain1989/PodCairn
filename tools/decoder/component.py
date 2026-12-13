@@ -47,6 +47,8 @@ QUALIFICATION_FILES = (
     "tools/decoder/test-native-handoff.py", "tools/decoder/test-native-security.py",
     "tools/decoder/test-native-source.py", "tools/decoder/test-component.py",
     "tools/decoder/test-component-consumer.py", "tools/decoder/test-application-handoff.py",
+    "tools/decoder/container-fixtures.py", "tools/decoder/application-image-smoke.sh",
+    "tools/decoder/test-application-image-smoke.py", "tools/decoder/test-build-application.py",
     "tools/test-inspect-oci.py", "tools/test-release-sources.py", "tools/test-release-ci.py",
 )
 

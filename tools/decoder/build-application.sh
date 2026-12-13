@@ -14,14 +14,12 @@ case "$arch" in
   *) echo "unsupported architecture" >&2; exit 2;;
 esac
 load_image=0
-existing_image=0
 if [ "$output" = --load ]; then
   load_image=1
   case "$image_tag" in
     podcairn:*) case "$image_tag" in *[!A-Za-z0-9_.:/-]*|*:|*/*/*) echo "invalid local image tag" >&2; exit 2;; esac;;
     *) echo "local image tag must use the podcairn repository" >&2; exit 2;;
   esac
-  if docker image inspect "$image_tag" >/dev/null 2>&1; then existing_image=1; fi
 else
   case "$output" in /*) ;; *) echo "output path must be absolute" >&2; exit 2;; esac
   test ! -e "$output" && test ! -L "$output"
@@ -76,20 +74,6 @@ fi
 if [ -n "$test_decoder_output" ]; then
   cp -a -- "$tmp/decoder-component" "$test_decoder_output"
 fi
-if [ "$existing_image" -eq 1 ]; then
-  test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image_tag")" = "linux/$platform"
-  test "$(docker image inspect --format '{{.Config.User}}' "$image_tag")" = nobody
-  test "$(docker image inspect --format '{{index .Config.Labels \"org.opencontainers.image.revision\"}}' "$image_tag")" = "$revision"
-  test "$(docker image inspect --format '{{index .Config.Labels \"org.opencontainers.image.version\"}}' "$image_tag")" = "$version"
-  test "$(docker image inspect --format '{{index .Config.Labels \"org.podcairn.decoder-component\"}}' "$image_tag")" = "$image"
-  cid=$(docker create "$image_tag")
-  docker cp "$cid:/podcairn-ffmpeg" "$tmp/distributed-decoder"
-  cmp "$tmp/distributed-decoder" "$tmp/decoder-component/podcairn-ffmpeg"
-  docker rm "$cid" >/dev/null
-  cid=
-  echo 'Existing local application image matches the current source and admitted decoder component'
-  exit 0
-fi
 docker buildx create --name "$name" --driver docker-container \
   --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c >/dev/null
 builder_created=1
@@ -125,11 +109,13 @@ printf 'APP_BUILDER_FINGERPRINT %s\n' "${fingerprint##* }"
 if [ "$load_image" -eq 1 ]; then
   test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image_tag")" = "linux/$platform"
   test "$(docker image inspect --format '{{.Config.User}}' "$image_tag")" = nobody
-  test "$(docker image inspect --format '{{index .Config.Labels \"org.opencontainers.image.version\"}}' "$image_tag")" = "$version"
+  test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image_tag")" = "$revision"
+  test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$image_tag")" = "$version"
+  test "$(docker image inspect --format '{{index .Config.Labels "org.podcairn.decoder-component"}}' "$image_tag")" = "$image"
   cid=$(docker create "$image_tag")
   docker cp "$cid:/podcairn-ffmpeg" "$tmp/distributed-decoder"
   cmp "$tmp/distributed-decoder" "$tmp/decoder-component/podcairn-ffmpeg"
   docker rm "$cid" >/dev/null
   cid=
-  echo 'Loaded local application image verified against the admitted decoder component'
+  echo 'Freshly built local application image verified against the source and admitted decoder component'
 fi

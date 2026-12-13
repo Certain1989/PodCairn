@@ -69,7 +69,7 @@ Use Linux amd64 or arm64, a kernel supporting `openat2` and `statx` mount IDs, l
 task docker:build
 ```
 
-This creates `podcairn:local-<full-source-revision>` after verifying the pinned component and the decoder bytes in the loaded image. It requires the exact platform pin in `tools/decoder/components.lock.json` and access to that immutable component image. With an empty or unadmitted lock, prepare and qualify the component through the staged procedure; do not substitute a host FFmpeg executable.
+This freshly builds `podcairn:local-<full-source-revision>` from the current clean checkout, replacing that local tag if it already exists. It requires the exact platform pin in `tools/decoder/components.lock.json` and access to that immutable component image. With an empty or unadmitted lock, prepare and qualify the component through the staged procedure; do not substitute a host FFmpeg executable. `task docker:init` and `task docker:run` keep development archive data under `${XDG_STATE_HOME:-$HOME/.local/state}/podcairn-dev`, outside the build context.
 
 In a separate new deployment directory, prepare two distinct, empty bind-mount roots with the default non-root UID/GID 65534:
 

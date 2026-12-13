@@ -14,6 +14,25 @@ SPEC.loader.exec_module(component)
 
 
 class ComponentTests(unittest.TestCase):
+    def test_fixture_generator_is_a_pinned_qualification_input(self):
+        self.assertIn("tools/decoder/container-fixtures.py", component.QUALIFICATION_FILES)
+        self.assertIn("tools/decoder/application-image-smoke.sh", component.QUALIFICATION_FILES)
+        self.assertIn("tools/decoder/test-application-image-smoke.py", component.QUALIFICATION_FILES)
+        self.assertIn("tools/decoder/test-build-application.py", component.QUALIFICATION_FILES)
+        before = component.qualification_identity()
+        read_regular = component.read_regular
+
+        def changed(path, limit=component.MAX_FILE):
+            data = read_regular(path, limit)
+            if path == component.ROOT / "tools/decoder/container-fixtures.py":
+                return data + b"# changed generator\n"
+            return data
+
+        with mock.patch.object(component, "read_regular", side_effect=changed):
+            after = component.qualification_identity()
+        self.assertNotEqual(component.identity_digests(qualification=before),
+                            component.identity_digests(qualification=after))
+
     def package(self, root):
         (root / "qualification").mkdir()
         (root / "corresponding-source/runtime").mkdir(parents=True)

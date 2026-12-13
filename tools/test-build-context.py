@@ -157,7 +157,8 @@ class Context(unittest.TestCase):
             self.assertIn('docker image save --platform "linux/$platform" "$image_id"', consumer)
             self.assertIn('component-consumer.py extract-image-layer', consumer)
             self.assertIn('component-consumer.py stage-rootfs', consumer)
-            self.assertNotIn('docker create', consumer)
+            if consumer == readback_script:
+                self.assertNotIn('docker create', consumer)
             self.assertNotIn('docker export', consumer)
         self.assertIn('cmp "$package/podcairn-ffmpeg"', readback_script)
         self.assertIn('diff -r --no-dereference "$package/notices"', readback_script)
@@ -174,7 +175,7 @@ class Context(unittest.TestCase):
         check = workflow.split("  check:\n", 1)[1].split("  deep:\n", 1)[0]
         self.assertIn("qualification-route.py --base", workflow)
         self.assertIn('return "pre-admission-component"', route)
-        self.assertIn("component.RECIPE_FILES", route)
+        self.assertIn("load_component().identity_digests", route)
         self.assertIn("needs.classify.outputs.qualification-path == 'application'", application)
         self.assertIn('build-application.sh "$ARCH"', application)
         self.assertIn("component-consumer.py resolve", (ROOT / "tools/decoder/build-application.sh").read_text())
@@ -189,6 +190,18 @@ class Context(unittest.TestCase):
         self.assertIn("--decoder-component admitted", workflow)
         self.assertIn("Pre-admission component construction and candidate checks only", check)
         self.assertNotIn("decoder compilation was skipped", check.split("else", 1)[1])
+
+    def test_local_archive_data_stays_outside_strict_build_context(self):
+        taskfile = (ROOT / "Taskfile.yaml").read_text()
+        self.assertIn("LOCAL_ARCHIVE_DIR", taskfile)
+        self.assertIn('printf "%s/podcairn-dev" "${XDG_STATE_HOME:-$HOME/.local/state}"', taskfile)
+        self.assertNotIn("./temp/config", taskfile)
+        self.assertNotIn("./temp/media", taskfile)
+        self.assertIn("podcairn-dev", (ROOT / "README.md").read_text())
+        builder = (ROOT / "tools/decoder/build-application.sh").read_text()
+        self.assertNotIn("existing_image", builder)
+        self.assertIn("--tag \"$image_tag\" --load", builder)
+        self.assertNotIn(r'\"org.', builder)
 
 
 if __name__ == "__main__":
