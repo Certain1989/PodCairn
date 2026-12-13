@@ -107,7 +107,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             context_args = {
                 "context:podcairn-inputs": "local:podcairn-inputs",
                 "frontend.caps": "moby.buildkit.frontend.contexts+forward",
-                "sharedkey:localdir:podcairn-inputs": "podcairn-inputs:" + "a" * 16,
+                "sharedkey:localdir:podcairn-inputs": "verified-inputs:" + "a" * 16,
             } if offline_inputs else {}
             request = {"frontend": "dockerfile.v0",
                        "locals": [{"name": "context"}, {"name": "dockerfile"}
@@ -191,17 +191,28 @@ class Inspection(unittest.TestCase):
     def test_offline_named_context_provenance_is_exact(self):
         args = {"context:podcairn-inputs": "local:podcairn-inputs",
                 "frontend.caps": "moby.buildkit.frontend.contexts+forward",
-                "sharedkey:localdir:podcairn-inputs": "podcairn-inputs:" + "a" * 16}
+                "sharedkey:localdir:podcairn-inputs": "verified-inputs:" + "a" * 16}
         self.assertEqual(oci.offline_context_args({"args": args}), args)
         for bad, message in [
             ({**args, "unexpected": "value"}, "argument shape"),
             ({**args, "context:podcairn-inputs": "local:other"}, "context identity"),
             ({**args, "frontend.caps": "other"}, "context capability"),
-            ({**args, "sharedkey:localdir:podcairn-inputs": "podcairn-inputs:short"}, "session-key shape"),
+            ({**args, "sharedkey:localdir:podcairn-inputs": "verified-inputs:short"}, "session-key shape"),
+            ({**args, "sharedkey:localdir:podcairn-inputs": "other-context:" + "a" * 16}, "session-key shape"),
+            ({**args, "sharedkey:localdir:podcairn-inputs": "verified-inputs:" + "A" * 16}, "session-key shape"),
         ]:
             with self.subTest(bad=sorted(bad)):
                 with self.assertRaisesRegex(ValueError, message):
                     oci.offline_context_args({"args": bad})
+
+    def test_offline_session_key_diagnostic_never_discloses_value(self):
+        secret = "private-session-material"
+        args = {"context:podcairn-inputs": "local:podcairn-inputs",
+                "frontend.caps": "moby.buildkit.frontend.contexts+forward",
+                "sharedkey:localdir:podcairn-inputs": secret}
+        with self.assertRaisesRegex(ValueError, "session-key shape") as raised:
+            oci.offline_context_args({"args": args})
+        self.assertNotIn(secret, str(raised.exception))
 
     def test_offline_named_context_image_requires_explicit_mode(self):
         index = archive(self.path, self.root, platforms=("amd64",), offline_inputs=True)

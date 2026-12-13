@@ -175,8 +175,10 @@ def offline_context_args(request):
                       f"whole_hex={bool(re.fullmatch(r'[a-f0-9]+', shared_key))},"
                       f"whole_lower_alnum={bool(re.fullmatch(r'[a-z0-9]+', shared_key))},"
                       f"colon_count={shared_key.count(':')}")
+    # Buildx derives this basename from the verified-inputs named-context
+    # directory and appends its persisted 8-byte node identifier as hex.
     require(isinstance(shared_key, str)
-            and re.fullmatch(r"podcairn-inputs:[a-f0-9]{16}", shared_key),
+            and re.fullmatch(r"verified-inputs:[a-f0-9]{16}", shared_key),
             "unexpected offline build session-key shape (" + key_shape + ")")
     return args
 

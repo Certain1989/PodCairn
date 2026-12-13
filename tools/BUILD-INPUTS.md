@@ -54,6 +54,16 @@ source archive with `tools/decoder/native-source.py`. Existing checksum,
 signature, native-source and notice checks remain authoritative. Do not repair a
 missing file by changing a lock or selecting a newer version.
 
+For licensing review, `tools/build-input-license-inventory.py <staging>` checks
+each APK against both lock files and its SHA-256, then reads the embedded
+`.PKGINFO` fields for package, version, architecture, license, source origin
+and upstream URL. APK signature verification remains a separate offline
+installer check. The JSON output groups split packages by source origin and
+keeps the per-architecture package rows. This is review evidence, not a
+redistribution approval: each exact origin still needs its corresponding source
+recipe, patches, applicable notices and any required source offer checked
+before the binary input package can be admitted.
+
 On a clean checkout after the tooling has been committed, use its exact HEAD
 revision:
 
@@ -120,9 +130,14 @@ build. CI must verify the image digest, full canonical manifest and every input
 digest before fresh native installation/compilation; ordinary PR workflows
 must have no write permission. No such hosted input digest is currently
 admitted, so this checkout deliberately retains upstream acquisition in its
-existing native build path. The current bundle format has synthetic tests only;
-its real size and both native cold-build results remain unmeasured until exact
-inputs and native runners are available.
+existing native build path. Synthetic tests cover archive edge cases; separate
+native runner qualifications have also created and verified real bundles of
+323,614,720 bytes (139 files) and run both architecture-specific offline image
+builds through OCI export. The current strict provenance check still rejects
+the Buildx named-context session-key field; the bounded offline-only shape fix
+is under local regression testing. The pinned package-license metadata
+inventory is also being added to the native job for review. These results do
+not admit redistribution or establish corresponding-source availability.
 
 `tools/build-inputs.Dockerfile` is the inert image payload recipe: from `scratch`
 it only expands the already verified `podcairn-build-inputs.tar`. It has no
