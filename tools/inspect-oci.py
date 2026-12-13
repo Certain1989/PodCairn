@@ -160,12 +160,14 @@ def offline_context_args(request):
     args = request.get("args")
     require(type(args) is dict and set(args) == {
         "context:podcairn-inputs", "frontend.caps", "sharedkey:localdir:podcairn-inputs",
-    }, "unexpected offline build context provenance")
-    require(args["context:podcairn-inputs"] == "local:podcairn-inputs"
-            and args["frontend.caps"] == "moby.buildkit.frontend.contexts+forward"
-            and isinstance(args["sharedkey:localdir:podcairn-inputs"], str)
+    }, "unexpected offline build context argument shape")
+    require(args["context:podcairn-inputs"] == "local:podcairn-inputs",
+            "unexpected offline build context identity")
+    require(args["frontend.caps"] == "moby.buildkit.frontend.contexts+forward",
+            "unexpected offline build context capability")
+    require(isinstance(args["sharedkey:localdir:podcairn-inputs"], str)
             and re.fullmatch(r"podcairn-inputs:[a-f0-9]{16}", args["sharedkey:localdir:podcairn-inputs"]),
-            "unexpected offline build context provenance")
+            "unexpected offline build session-key shape")
     return args
 
 

@@ -193,14 +193,14 @@ class Inspection(unittest.TestCase):
                 "frontend.caps": "moby.buildkit.frontend.contexts+forward",
                 "sharedkey:localdir:podcairn-inputs": "podcairn-inputs:" + "a" * 16}
         self.assertEqual(oci.offline_context_args({"args": args}), args)
-        for bad in [
-            {**args, "unexpected": "value"},
-            {**args, "context:podcairn-inputs": "local:other"},
-            {**args, "frontend.caps": "other"},
-            {**args, "sharedkey:localdir:podcairn-inputs": "podcairn-inputs:short"},
+        for bad, message in [
+            ({**args, "unexpected": "value"}, "argument shape"),
+            ({**args, "context:podcairn-inputs": "local:other"}, "context identity"),
+            ({**args, "frontend.caps": "other"}, "context capability"),
+            ({**args, "sharedkey:localdir:podcairn-inputs": "podcairn-inputs:short"}, "session-key shape"),
         ]:
             with self.subTest(bad=sorted(bad)):
-                with self.assertRaisesRegex(ValueError, "unexpected offline build context provenance"):
+                with self.assertRaisesRegex(ValueError, message):
                     oci.offline_context_args({"args": bad})
 
     def test_offline_named_context_image_requires_explicit_mode(self):
