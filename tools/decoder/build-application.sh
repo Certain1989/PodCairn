@@ -36,10 +36,8 @@ test -z "$(git status --porcelain --untracked-files=all --ignored)"
 case "$(uname -m):$arch" in x86_64:amd64|aarch64:arm64) ;; *) echo "native app builder required" >&2; exit 1;; esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/podcairn-app-component.XXXXXXXX")
 name="podcairn-app-$(basename "$tmp" | tr '[:upper:]' '[:lower:]')"
-cid=
 builder_created=0
 cleanup() {
-  if [ -n "$cid" ]; then docker rm "$cid" >/dev/null 2>&1 || true; fi
   if [ "$builder_created" -eq 1 ]; then docker buildx rm "$name" >/dev/null 2>&1 || true; fi
   rm -rf -- "$tmp"
 }
@@ -49,10 +47,11 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 docker pull --platform "linux/$platform" "$image"
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$platform"
-cid=$(docker create --platform "linux/$platform" "$image" /podcairn-ffmpeg)
-docker export "$cid" > "$tmp/component-rootfs.tar"
-docker rm "$cid" >/dev/null
-cid=
+# Read the actual stored image, not a container's daemon-created init layer.
+image_id=$(docker image inspect --format '{{.Id}}' "$image")
+docker image save --platform "linux/$platform" "$image_id" > "$tmp/component-image.tar"
+python3 -B tools/decoder/component-consumer.py extract-image-layer \
+  "$tmp/component-image.tar" "$tmp/component-rootfs.tar" --arch "$arch" --image-id "$image_id"
 if [ -n "$component_package_output" ]; then
   python3 -B tools/decoder/component-consumer.py stage-rootfs "$tmp/component-rootfs.tar" "$tmp/decoder-component" \
     --arch "$arch" --manifest-sha256 "$manifest_sha" --package-output "$component_package_output"

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Synthetic component-pin resolution and local runtime staging tests."""
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -173,6 +174,93 @@ class ComponentConsumerTests(unittest.TestCase):
                              (package / "component.json").read_bytes())
             self.assertEqual({p.relative_to(verified_package).as_posix() for p in verified_package.rglob("*") if p.is_file()},
                              set(json.loads((package / "component.json").read_text())["files"]) | {"component.json"})
+
+    def saved_image(self, path, layer, *, arch="amd64", compressed=False,
+                    wrong_config=False, wrong_blob=False, wrong_diff=False,
+                    extra_layer=False, duplicate=False):
+        """Independent fixture for Docker 28's image-save manifest/blob format."""
+        blob = gzip.compress(layer, mtime=0) if compressed else layer
+        layer_hash = hashlib.sha256(blob).hexdigest()
+        layer_path = "blobs/sha256/" + ("b" * 64 if wrong_blob else layer_hash)
+        diff_id = "sha256:" + ("a" * 64 if wrong_diff else hashlib.sha256(layer).hexdigest())
+        config = json.dumps({"os": "linux", "architecture": arch,
+                             "rootfs": {"type": "layers", "diff_ids": [diff_id]}}).encode()
+        image_id = "sha256:" + ("c" * 64 if wrong_config else hashlib.sha256(config).hexdigest())
+        config_path = "blobs/sha256/" + image_id[7:]
+        layers = [layer_path] * (2 if extra_layer else 1)
+        manifest = json.dumps([{"Config": config_path, "RepoTags": None, "Layers": layers}]).encode()
+        with tarfile.open(path, "w:") as archive:
+            entries = [("manifest.json", manifest), (config_path, config), (layer_path, blob)]
+            if duplicate:
+                entries.append((layer_path, blob))
+            for name, data in entries:
+                item = tarfile.TarInfo(name)
+                item.size = len(data)
+                archive.addfile(item, io.BytesIO(data))
+        return image_id
+
+    def test_saved_image_layer_has_only_verified_package_bytes(self):
+        helper = fixture_module.ComponentTests()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "package"
+            package.mkdir()
+            native, evidence = helper.package(package)
+            helper.seal(package, native, evidence)
+            manifest_sha = hashlib.sha256((package / "component.json").read_bytes()).hexdigest()
+            # Docker 28 creates a separate init layer when a container is
+            # created. It is not part of the one-layer scratch image itself.
+            layer = io.BytesIO()
+            with tarfile.open(fileobj=layer, mode="w:") as archive:
+                for path in sorted(package.rglob("*")):
+                    archive.add(path, arcname=path.relative_to(package).as_posix(), recursive=False)
+            saved = root / "image.tar"
+            for compressed in (False, True):
+                with self.subTest(compressed=compressed):
+                    image_id = self.saved_image(saved, layer.getvalue(), compressed=compressed)
+                    rootfs = root / ("rootfs-" + str(compressed) + ".tar")
+                    output = root / ("staged-" + str(compressed))
+                    consumer.image_layer(saved, "amd64", image_id, rootfs)
+                    self.assertEqual(rootfs.read_bytes(), layer.getvalue())
+                    verifier = SimpleNamespace(
+                        MAX_TOTAL=fixture_module.component.MAX_TOTAL,
+                        MAX_FILE=fixture_module.component.MAX_FILE,
+                        safe_path=fixture_module.component.safe_path,
+                        verify_package=lambda p, a, **_kw: helper.check(p),
+                    )
+                    with mock.patch.object(consumer, "load_component_module", return_value=verifier):
+                        consumer.unpack_and_stage(rootfs, "amd64", manifest_sha, output)
+                    self.assertEqual((output / "podcairn-ffmpeg").read_bytes(),
+                                     (package / "podcairn-ffmpeg").read_bytes())
+
+    def test_saved_image_layer_rejects_wrong_identity_or_structure(self):
+        for options, message in (({"arch": "arm64"}, "platform mismatch"),
+                                 ({"wrong_config": True}, "config digest mismatch"),
+                                 ({"wrong_blob": True}, "blob digest mismatch"),
+                                 ({"wrong_diff": True}, "diff ID mismatch"),
+                                 ({"extra_layer": True}, "one layer"),
+                                 ({"duplicate": True}, "duplicate saved image")):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                saved, output = root / "image.tar", root / "layer.tar"
+                image_id = self.saved_image(saved, b"synthetic layer", **options)
+                with self.assertRaisesRegex(ValueError, message):
+                    consumer.image_layer(saved, "amd64", image_id, output)
+                self.assertFalse(output.exists())
+
+    def test_component_layer_rejects_daemon_init_files(self):
+        # Never fix container-export contamination by permitting hidden paths.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            layer = io.BytesIO()
+            with tarfile.open(fileobj=layer, mode="w:") as archive:
+                archive.addfile(tarfile.TarInfo(".dockerenv"))
+            saved, rootfs = root / "image.tar", root / "layer.tar"
+            image_id = self.saved_image(saved, layer.getvalue())
+            consumer.image_layer(saved, "amd64", image_id, rootfs)
+            with self.assertRaisesRegex(ValueError, "unsafe component path"):
+                consumer.unpack_and_stage(rootfs, "amd64", "b" * 64, root / "context")
+            self.assertFalse((root / "context").exists())
 
     def test_rootfs_rejects_traversal_member(self):
         with tempfile.TemporaryDirectory() as temp:

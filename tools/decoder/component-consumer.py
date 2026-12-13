@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Resolve admitted decoder component pins and stage verified local packages."""
 import argparse
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -89,6 +90,101 @@ def stage(package, arch, manifest_sha256, output):
     print("Staged verified " + arch + " decoder component " + manifest_sha256)
 
 
+def image_layer(image_tar, arch, image_id, output):
+    """Recover the one scratch-image layer from a Docker image-save archive.
+
+    Container export also contains daemon-created initialization files, not
+    just image bytes. Save reads the stored image without those additions.
+    Verify both the stored blob and its uncompressed config diff ID before
+    passing the complete layer to the ordinary strict package validator.
+    """
+    component = load_component_module()
+    limit = component.MAX_TOTAL * 2
+    require(re.fullmatch(r"sha256:[a-f0-9]{64}", image_id), "invalid saved component image ID")
+    require(image_tar.is_file() and not image_tar.is_symlink()
+            and image_tar.stat().st_size <= limit + 16 * 1024 * 1024,
+            "component image archive is missing or oversized")
+    require(not output.exists() and not output.is_symlink(), "component layer output already exists")
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, "duplicate saved image JSON key")
+            result[key] = value
+        return result
+
+    def read_json_member(archive, member):
+        require(member.size <= 1024 * 1024, "saved image metadata too large")
+        data = archive.extractfile(member).read()
+        require(len(data) == member.size, "saved image metadata size mismatch")
+        return data, json.loads(data, object_pairs_hook=unique)
+
+    with tarfile.open(image_tar, mode="r:") as archive:
+        members = {}
+        for member in archive:
+            name = member.name
+            if name.startswith("./"):
+                name = name[2:]
+            if member.isdir() and name in ("", ".", "blobs", "blobs/sha256"):
+                continue
+            require(member.isfile() and not member.linkname and not getattr(member, "sparse", None)
+                    and name not in members and 0 <= member.size <= limit
+                    and (name in ("manifest.json", "index.json", "oci-layout", "repositories")
+                         or re.fullmatch(r"blobs/sha256/[a-f0-9]{64}", name)),
+                    "unexpected or duplicate saved image archive member")
+            members[name] = member
+            require(len(members) <= 64, "too many saved image archive members")
+        require("manifest.json" in members, "saved image manifest is missing")
+        _, manifest = read_json_member(archive, members["manifest.json"])
+        require(type(manifest) is list and len(manifest) == 1 and type(manifest[0]) is dict,
+                "expected one saved component image")
+        entry = manifest[0]
+        config_path = "blobs/sha256/" + image_id[7:]
+        layers = entry.get("Layers")
+        require(entry.get("Config") == config_path and config_path in members
+                and type(layers) is list and len(layers) == 1 and type(layers[0]) is str
+                and re.fullmatch(r"blobs/sha256/[a-f0-9]{64}", layers[0])
+                and layers[0] in members and layers[0] != config_path,
+                "saved component image must have its exact config and one layer")
+        config_bytes, config = read_json_member(archive, members[config_path])
+        require("sha256:" + hashlib.sha256(config_bytes).hexdigest() == image_id,
+                "saved component image config digest mismatch")
+        require(type(config) is dict and config.get("os") == "linux"
+                and config.get("architecture") == arch, "saved component image platform mismatch")
+        rootfs = config.get("rootfs")
+        require(type(rootfs) is dict and rootfs.get("type") == "layers"
+                and type(rootfs.get("diff_ids")) is list and len(rootfs["diff_ids"]) == 1
+                and isinstance(rootfs["diff_ids"][0], str)
+                and re.fullmatch(r"sha256:[a-f0-9]{64}", rootfs["diff_ids"][0]),
+                "saved component image diff ID is missing or invalid")
+        member = members[layers[0]]
+        with archive.extractfile(member) as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+            require(digest == layers[0].rsplit("/", 1)[1], "saved component layer blob digest mismatch")
+            source.seek(0)
+            compressed = source.read(2) == b"\x1f\x8b"
+            source.seek(0)
+            reader = gzip.GzipFile(fileobj=source) if compressed else source
+            digest = hashlib.sha256()
+            total = 0
+            # Only a successfully opened new output belongs to this invocation.
+            with output.open("xb") as target:
+                try:
+                    while chunk := reader.read(1024 * 1024):
+                        total += len(chunk)
+                        require(total <= limit, "saved component layer expands beyond limit")
+                        digest.update(chunk)
+                        target.write(chunk)
+                    require(total > 0 and "sha256:" + digest.hexdigest() == rootfs["diff_ids"][0],
+                            "saved component layer diff ID mismatch")
+                except BaseException:
+                    output.unlink()
+                    raise
+                finally:
+                    if compressed:
+                        reader.close()
+
+
 def unpack_and_stage(rootfs_tar, arch, manifest_sha256, output, package_output=None):
     component = load_component_module()
     require(rootfs_tar.is_file() and not rootfs_tar.is_symlink()
@@ -158,6 +254,11 @@ def main():
     local.add_argument("output", type=Path)
     local.add_argument("--arch", choices=sorted(ARCHES), required=True)
     local.add_argument("--manifest-sha256", required=True)
+    saved = subs.add_parser("extract-image-layer")
+    saved.add_argument("image_tar", type=Path)
+    saved.add_argument("output", type=Path)
+    saved.add_argument("--arch", choices=sorted(ARCHES), required=True)
+    saved.add_argument("--image-id", required=True)
     image = subs.add_parser("stage-rootfs")
     image.add_argument("rootfs_tar", type=Path)
     image.add_argument("output", type=Path)
@@ -168,6 +269,8 @@ def main():
     try:
         if args.command == "resolve":
             print(canonical(pin_for(args.lock, args.arch)).decode("ascii"))
+        elif args.command == "extract-image-layer":
+            image_layer(args.image_tar, args.arch, args.image_id, args.output)
         elif args.command == "stage":
             require(re.fullmatch(r"[a-f0-9]{64}", args.manifest_sha256) is not None,
                     "invalid component manifest digest")
@@ -177,7 +280,7 @@ def main():
                     "invalid component manifest digest")
             unpack_and_stage(args.rootfs_tar, args.arch, args.manifest_sha256, args.output,
                              package_output=args.package_output)
-    except (OSError, ValueError, tarfile.TarError) as error:
+    except (OSError, ValueError, EOFError, tarfile.TarError) as error:
         raise SystemExit("decoder component consumer failed: " + str(error)) from None
 
 

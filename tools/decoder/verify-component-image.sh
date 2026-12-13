@@ -27,14 +27,10 @@ if docker image inspect "$image" >/dev/null 2>&1; then
   exit 1
 fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/podcairn-component-readback.XXXXXXXX")
-cid=
 loaded=0
 cleanup() {
   status=$?
   trap - EXIT HUP INT TERM
-  if [ -n "$cid" ]; then
-    if docker rm "$cid" >/dev/null; then cid=; elif [ "$status" -eq 0 ]; then status=1; fi
-  fi
   if [ "$loaded" -eq 1 ]; then
     if docker image rm "$image" >/dev/null; then loaded=0; elif [ "$status" -eq 0 ]; then status=1; fi
   fi
@@ -46,11 +42,11 @@ trap cleanup EXIT HUP INT TERM
 skopeo --override-os linux --override-arch "$platform" copy "oci-archive:$archive" "docker-daemon:$image"
 loaded=1
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$platform"
-cid=$(docker create --platform "linux/$platform" "$image" /podcairn-ffmpeg)
-test -n "$cid"
-docker export "$cid" > "$tmp/component-rootfs.tar"
-docker rm "$cid" >/dev/null
-cid=
+# Read the actual stored image, not a container's daemon-created init layer.
+image_id=$(docker image inspect --format '{{.Id}}' "$image")
+docker image save --platform "linux/$platform" "$image_id" > "$tmp/component-image.tar"
+python3 -B tools/decoder/component-consumer.py extract-image-layer \
+  "$tmp/component-image.tar" "$tmp/component-rootfs.tar" --arch "$arch" --image-id "$image_id"
 manifest_sha=$(sha256sum "$package/component.json" | cut -d ' ' -f1)
 python3 -B tools/decoder/component-consumer.py stage-rootfs "$tmp/component-rootfs.tar" "$tmp/staged" \
   --arch "$arch" --manifest-sha256 "$manifest_sha"

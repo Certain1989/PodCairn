@@ -191,8 +191,13 @@ jobs build the component from the exact source revision, check the decoder
 format and confinement requirements, and bind each result to its native image,
 source, notices, SBOM, builder fingerprint and workflow attempt. The candidate
 job creates and verifies each canonical component package, builds a local OCI
-image from it, reads the image back through the container daemon, and checks
-the exported rootfs against the package manifest and exact decoder bytes. The
+image from it, reads the stored image back through the container daemon, and
+checks its single filesystem layer against the package manifest and exact
+decoder bytes. Image-save readback verifies the selected native platform,
+configuration digest, layer blob digest and uncompressed layer digest. It does
+not create a container: daemon-generated mount placeholders and initialization
+files are not component material and must not enter the package. The same
+readback is used for admitted component images. The
 OCI images and packages remain short-lived qualification artifacts; the
 workflow has no registry write step.
 
