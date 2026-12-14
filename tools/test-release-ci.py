@@ -162,7 +162,8 @@ class Admission(unittest.TestCase):
     def test_reconstruction_applicability_follows_component_identity_and_producer_time(self):
         component_identity = ("1" * 64, "2" * 64)
         other_identity = ("3" * 64, "4" * 64)
-        producer_sha, squash_sha, other_sha = "a" * 40, "b" * 40, "c" * 40
+        producer_sha, pin_sha, app_sha, squash_sha, main_sha, other_sha = (
+            "a" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40, "f" * 40)
         producer = {"amd64": {"revision": producer_sha, "run": "100", "attempt": "1"},
                     "arm64": {"revision": producer_sha, "run": "100", "attempt": "1"}}
         producer_run = dict(RUN, id=100, run_attempt=1, run_number=10, head_sha=producer_sha)
@@ -200,19 +201,24 @@ class Admission(unittest.TestCase):
         old_failure = monthly(9, producer_sha, status="completed", conclusion="failure")
         self.assertIsNone(check([old_failure], {producer_sha: component_identity}))
         # Pin admission and squash change application SHA only; a later matching failure/pending run applies.
-        failed = monthly(11, squash_sha, status="completed", conclusion="failure")
+        failed = monthly(11, pin_sha, status="completed", conclusion="failure")
         superseded = monthly(10, producer_sha)
         with self.assertRaisesRegex(p.PreflightError, "unqualified validation run"):
-            check([superseded, failed], {squash_sha: component_identity})
+            check([superseded, failed], {pin_sha: component_identity})
         pending = monthly(12, squash_sha, status="in_progress", conclusion=None)
         with self.assertRaisesRegex(p.PreflightError, "unqualified validation run"):
             check([pending], {squash_sha: component_identity})
+        app_only_failure = monthly(13, app_sha, status="completed", conclusion="failure")
+        main_failure = monthly(14, main_sha, status="completed", conclusion="failure")
+        for record, revision in ((app_only_failure, app_sha), (main_failure, main_sha)):
+            with self.subTest(revision=revision), self.assertRaisesRegex(p.PreflightError, "unqualified validation run"):
+                check([record], {revision: component_identity})
         # A different recipe/policy is not an applicable refresh for the admitted pins.
         unrelated = monthly(13, other_sha, status="completed", conclusion="failure")
         self.assertIsNone(check([unrelated], {other_sha: other_identity}))
         # A successful latest applicable refresh with both native jobs complete is accepted.
-        success = monthly(14, squash_sha)
-        self.assertEqual(check([success], {squash_sha: component_identity}), success)
+        success = monthly(15, main_sha)
+        self.assertEqual(check([success], {main_sha: component_identity}), success)
 
     def test_prepared_recheck_revalidates_candidate_binding_and_admitted_producers(self):
         identity = ("1" * 64, "2" * 64)
