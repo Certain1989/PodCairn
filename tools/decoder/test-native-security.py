@@ -40,6 +40,13 @@ class NativeSecurity(unittest.TestCase):
     def test_exact_native_component_pin_inventory(self):
         self.assertEqual(set(security.identities()), {'ffmpeg', 'musl', 'gcc'})
 
+    def test_public_diagnostic_is_bounded_and_withholds_urls(self):
+        self.assertEqual(security.diagnostic_detail(ValueError('FFmpeg reviewed source hash mismatch')),
+                         'FFmpeg reviewed source hash mismatch')
+        self.assertEqual(security.diagnostic_detail(ValueError('https://host.invalid/private/path')),
+                         'details withheld')
+        self.assertEqual(security.diagnostic_detail(ValueError('x' * 161)), 'details withheld')
+
     def test_verified_downstream_fix(self):
         result = self.query()['components']['musl']
         self.assertEqual(result['vendor_fixed_matches'], ['CVE-2099-1234'])

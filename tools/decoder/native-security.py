@@ -128,6 +128,15 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def diagnostic_detail(error):
+    detail = str(error)
+    # CI logs are public. Keep diagnostics bounded and exclude URLs, paths,
+    # response bodies and control characters from upstream failures.
+    if not detail.isascii() or not re.fullmatch(r'[A-Za-z0-9 .,:;()=_-]{1,160}', detail):
+        return 'details withheld'
+    return detail
+
+
 def recipe_fixes(data, component):
     source.manifest(data, component)  # verify exact immutable recipe first
     lines = data.decode('utf-8').splitlines()
@@ -232,4 +241,5 @@ if __name__ == '__main__':
                 'unresolved native advisory matches require applicability review')
         print('Native version-specific advisory queries completed without unresolved matches; not a reachability finding')
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
-        raise SystemExit('Native advisory evidence incomplete or unresolved (' + type(error).__name__ + ')') from None
+        raise SystemExit('Native advisory evidence incomplete or unresolved ('
+                         + type(error).__name__ + ': ' + diagnostic_detail(error) + ')') from None
