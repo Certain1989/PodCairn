@@ -168,14 +168,23 @@ class Maintenance(unittest.TestCase):
                          {"advisory": "fail", "availability": "fail", "drift": "none"})
 
     def test_nvd_pagination(self):
-        def page(start, ident, total=2):
-            return {"totalResults": total, "startIndex": start, "vulnerabilities": [{"cve": {"id": ident}}]}
+        def page(start, ident, total=2, status="Analyzed"):
+            return {"totalResults": total, "startIndex": start, "vulnerabilities": [{"cve": {
+                "id": ident, "vulnStatus": status, "descriptions": [{"lang": "en", "value": "synthetic"}],
+                "configurations": [], "references": []}}]}
         one, two = page(0, "CVE-2099-1234"), page(1, "CVE-2099-1235")
         with patch.object(report, "fetch", side_effect=[one, two]):
             self.assertEqual(report.nvd_matches("synthetic"), ["CVE-2099-1234", "CVE-2099-1235"])
+        with patch.object(report, "fetch", side_effect=[one, page(1, "CVE-2099-1235", status="Rejected")]):
+            records = report.nvd_records("synthetic")
+            self.assertEqual([row['id'] for row in records], ["CVE-2099-1234", "CVE-2099-1235"])
+            self.assertEqual(records[1]['vulnStatus'], 'Rejected')
         for bad in (dict(two, startIndex=0), dict(two, totalResults=3), page(1, "CVE-2099-1234")):
             with patch.object(report, "fetch", side_effect=[one, bad]), self.assertRaises(ValueError):
                 report.nvd_matches("synthetic")
+        with patch.object(report, "fetch", return_value={"totalResults": 1, "startIndex": 0,
+                "vulnerabilities": [{"cve": None}]}), self.assertRaisesRegex(ValueError, "incomplete NVD"):
+            report.nvd_records("synthetic")
 
     def test_incident_categories(self):
         run = {"id": 1, "run_attempt": 2, "head_sha": "1"*40}

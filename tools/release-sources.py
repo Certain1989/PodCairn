@@ -77,12 +77,29 @@ def require_current_reconstruction(stamp, now=None):
 
 
 def relevant_advisory_identity(item):
-    require(type(item) is dict and set(item) == {'retrieved', 'alpine_source', 'alpine_sha256', 'components'}
-            and type(item['components']) is dict,
+    require(type(item) is dict and set(item) == {'state', 'retrieved', 'alpine_source', 'alpine_sha256', 'components'}
+            and item['state'] in {'pending', 'final'} and type(item['components']) is dict
+            and type(item['alpine_source']) is str
+            and re.fullmatch(r'[a-f0-9]{64}', item['alpine_sha256']),
             'invalid current native advisory evidence')
-    # Keep whole snapshot digests in each source receipt for provenance, while
-    # admission compares only the independently validated component findings.
-    return {'alpine_source': item['alpine_source'], 'components': item['components']}
+    components = {name: dict(row) for name, row in item['components'].items()}
+    ffmpeg = components.get('ffmpeg')
+    require(type(ffmpeg) is dict and type(ffmpeg.get('upstream_matches')) is list,
+            'incomplete FFmpeg advisory identity')
+    # Older immutable packages predate the material hashes. Their exact prior
+    # applicability is recoverable only when the current record matches every
+    # reviewed identity and the package carries the complete reviewed ID set.
+    identities = ffmpeg.get('reviewed_record_sha256')
+    if identities is None:
+        require(ffmpeg['upstream_matches'] == sorted(native.security.FFMPEG_REVIEWED_RECORD_SHA256),
+                'historical FFmpeg advisory inventory cannot be bound to reviewed records')
+        ffmpeg['reviewed_record_sha256'] = native.security.FFMPEG_REVIEWED_RECORD_SHA256.copy()
+    else:
+        require(identities == native.security.FFMPEG_REVIEWED_RECORD_SHA256,
+                'FFmpeg reviewed advisory material differs from approved records')
+    # Retrieval time and whole Alpine snapshot hash establish provenance but
+    # are not component-applicability identity.
+    return {'state': item['state'], 'alpine_source': item['alpine_source'], 'components': components}
 
 
 def bind_admitted(work, components, revision, run, attempt, index, archive, *, release=False):

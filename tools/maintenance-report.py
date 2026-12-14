@@ -284,10 +284,11 @@ def classifications(ids, official, unavailable, changes):
             "drift": "review" if changes else "none"}
 
 
-def nvd_matches(cpe):
+def nvd_records(cpe):
     # The version-specific query is usually small. Follow every advertised
-    # page, but fail closed on inconsistent or excessively large responses.
-    start, total, found, seen = 0, None, set(), set()
+    # page, retain complete records for applicability identity, and fail closed
+    # on inconsistent or excessively large responses.
+    start, total, records, seen = 0, None, [], set()
     while True:
         query = urllib.parse.urlencode({"cpeName": cpe, "resultsPerPage": 2000, "startIndex": start})
         page = fetch("https://services.nvd.nist.gov/rest/json/cves/2.0?" + query + "&isVulnerable")
@@ -298,15 +299,28 @@ def nvd_matches(cpe):
             total = page["totalResults"]
         require(page["totalResults"] == total and start + len(entries) <= total, "NVD inventory changed during retrieval")
         for entry in entries:
-            ident = entry["cve"]["id"]
+            require(type(entry) is dict and type(entry.get("cve")) is dict
+                    and type(entry["cve"].get("id")) is str,
+                    "incomplete NVD advisory record")
+            cve = entry["cve"]
+            ident = cve["id"]
             require(re.fullmatch(r"CVE-\d{4}-\d{4,}", ident) and ident not in seen, "duplicate or invalid NVD entry")
             seen.add(ident)
-            if entry["cve"].get("vulnStatus") != "Rejected":
-                found.add(ident)
+            require(type(cve) is dict and type(cve.get("vulnStatus")) is str
+                    and type(cve.get("descriptions")) is list
+                    and type(cve.get("configurations")) is list
+                    and type(cve.get("references")) is list,
+                    "incomplete NVD advisory record")
+            records.append(cve)
         start += len(entries)
         if start == total:
-            return sorted(found)
+            return records
         require(entries, "incomplete NVD page")
+
+
+def nvd_matches(cpe):
+    return sorted(item["id"] for item in nvd_records(cpe)
+                  if item.get("vulnStatus") != "Rejected")
 
 
 def main(probe, output=None):

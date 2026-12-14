@@ -32,11 +32,17 @@ class Evidence(unittest.TestCase):
                 member = tarfile.TarInfo(origin + '/APKBUILD')
                 member.size = len(value)
                 tar.addfile(member, io.BytesIO(value))
-        self.scan = {'state': 'final', 'retrieved': dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z'),
+        self.scan = {'state': 'pending', 'retrieved': dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z'),
                      'alpine_source': e.security.SECDB, 'alpine_sha256': 'a' * 64, 'components': {}}
         for origin, (version, product, upstream) in e.security.identities().items():
             self.scan['components'][origin] = dict(version=version, cpe=f'cpe:2.3:a:{product}:{upstream}:*:*:*:*:*:*:*',
                 upstream_matches=[], vendor_fixed_matches=[], upstream_fixed_matches=[], excluded_pending=[], unresolved=[])
+        ffmpeg = self.scan['components']['ffmpeg']
+        ffmpeg['upstream_matches'] = sorted(e.security.FFMPEG_REVIEWED_RECORD_SHA256)
+        ffmpeg['upstream_fixed_matches'] = sorted(e.security.FFMPEG_REVIEW['advisories'])
+        ffmpeg['excluded_pending'] = sorted(e.security.FFMPEG_EXCLUSIONS)
+        ffmpeg['upstream_fix_evidence'] = {k: v for k, v in e.security.FFMPEG_REVIEW.items() if k != 'advisories'}
+        ffmpeg['reviewed_record_sha256'] = e.security.FFMPEG_REVIEWED_RECORD_SHA256.copy()
         self.rev = '1' * 40
 
     def test_exact_source_receipt_and_mismatch(self):
@@ -69,19 +75,14 @@ class Evidence(unittest.TestCase):
         with patch.object(e.security, 'recipe_fixes', return_value=set()):
             row = self.scan['components']['ffmpeg']
             row['upstream_matches'] = ['CVE-2099-1234']
-            with self.assertRaisesRegex(ValueError, 'unresolved'):
+            with self.assertRaisesRegex(ValueError, 'unresolved or unaccounted'):
                 e.advisories(self.scan, self.bundle)
             row['upstream_fixed_matches'] = row['upstream_matches']
-            with self.assertRaisesRegex(ValueError, 'unreviewed'):
+            with self.assertRaisesRegex(ValueError, 'unresolved or unaccounted'):
                 e.advisories(self.scan, self.bundle)
 
     def test_source_stage_pending_is_explicit_and_unknown_matches_stay_unresolved(self):
-        ident = sorted(e.security.FFMPEG_EXCLUSIONS)[0]
         row = self.scan['components']['ffmpeg']
-        row['upstream_matches'] = [ident]
-        row['excluded_pending'] = [ident]
-        row['upstream_fix_evidence'] = {k: v for k, v in e.security.FFMPEG_REVIEW.items() if k != 'advisories'}
-        self.scan['state'] = 'pending'
         with patch.object(e.security, 'recipe_fixes', return_value=set()):
             e.advisories(self.scan, self.bundle)
             row['unresolved'] = ['CVE-2099-1234']
@@ -92,10 +93,37 @@ class Evidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'state does not match pending'):
                 e.advisories(self.scan, self.bundle)
 
+    def test_historical_source_receipt_keeps_original_schema_but_needs_current_material_match(self):
+        prior = copy.deepcopy(self.scan)
+        del prior['components']['ffmpeg']['reviewed_record_sha256']
+        with patch.object(e.security, 'recipe_fixes', return_value=set()):
+            e.advisories(prior, self.bundle, require_fresh=False)
+            with self.assertRaisesRegex(ValueError, 'lacks reviewed material identity'):
+                e.advisories(prior, self.bundle, require_fresh=True)
+        self.assertNotIn('reviewed_record_sha256', prior['components']['ffmpeg'])
+
+    def test_aged_historical_receipt_remains_usable_but_current_admission_expires(self):
+        now = dt.datetime(2026, 12, 15, tzinfo=dt.timezone.utc)
+        item = copy.deepcopy(self.scan)
+        item['retrieved'] = (now - dt.timedelta(days=8)).isoformat().replace('+00:00', 'Z')
+        with patch.object(e.security, 'recipe_fixes', return_value=set()):
+            e.advisories(item, self.bundle, require_fresh=False, now=now)
+            with self.assertRaisesRegex(ValueError, 'stale or future'):
+                e.advisories(item, self.bundle, require_fresh=True, now=now)
+
+    def test_historical_receipts_reject_future_and_malformed_timestamps(self):
+        for stamp in ('2026-12-15T00:00:01Z', 'not-a-timestamp'):
+            item = copy.deepcopy(self.scan)
+            item['retrieved'] = stamp
+            with self.subTest(stamp=stamp), patch.object(e.security, 'recipe_fixes', return_value=set()), \
+                 self.assertRaisesRegex(ValueError, 'future|invalid native advisory timestamp'):
+                e.advisories(item, self.bundle, require_fresh=False,
+                             now=dt.datetime(2026, 12, 15, tzinfo=dt.timezone.utc))
+
     def test_build_exclusions_need_exact_architecture_evidence_and_positive_controls(self):
         ids = sorted(e.security.FFMPEG_EXCLUSIONS)
         row = self.scan['components']['ffmpeg']
-        row['upstream_matches'] = ids
+        row['upstream_matches'] = sorted(e.security.FFMPEG_REVIEWED_RECORD_SHA256)
         row['excluded_pending'] = ids
         self.scan['state'] = 'pending'
         source_record = {'runtime_source_sha256': 'b' * 64, 'advisories_sha256': 'c' * 64}
@@ -115,6 +143,12 @@ class Evidence(unittest.TestCase):
                 '#define CONFIG_DRAWTEXT_FILTER 0', '#define CONFIG_DRAWTEXT_FILTER 1').encode()})
             with self.assertRaisesRegex(ValueError, 'enabled'):
                 e.final_advisories(self.scan, 'arm64', enabled, source_record, producer, self.root)
+            for alias in ('ADRAWGRAPH', 'THISTOGRAM'):
+                with self.subTest(alias=alias):
+                    enabled_alias = dict(files, **{'config_components.h': config.replace(
+                        f'#define CONFIG_{alias}_FILTER 0', f'#define CONFIG_{alias}_FILTER 1').encode()})
+                    with self.assertRaisesRegex(ValueError, 'enabled'):
+                        e.final_advisories(self.scan, 'amd64', enabled_alias, source_record, producer, self.root)
             linked = dict(files, **{'ffmpeg-link.map': (link_map +
                 'libavfilter/libavfilter.a(textutils.o)\n').encode()})
             with self.assertRaisesRegex(ValueError, 'affected object is present'):
@@ -162,7 +196,8 @@ class Evidence(unittest.TestCase):
                 return original(path, digest, arch, f.source, **kwargs)
             with patch.object(e.handoff, 'check_source', side_effect=check_source):
                 final = {'state': 'final', 'architecture': 'amd64', 'advisories_sha256': 'c' * 64,
-                    'upstream_matches': [], 'reviewed_upstream_fixes': [], 'excluded': [], 'unresolved': []}
+                    'upstream_matches': [], 'reviewed_upstream_fixes': [], 'excluded': [], 'unresolved': [],
+                    'reviewed_record_sha256': e.security.FFMPEG_REVIEWED_RECORD_SHA256.copy()}
                 with patch.object(e, 'final_advisories', return_value=final):
                     record = e.platform_identity(*args, source_dir=f.source)
                 self.assertEqual(record['producer'], f.receipts['amd64'])

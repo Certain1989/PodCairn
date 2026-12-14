@@ -146,7 +146,10 @@ class ComponentTests(unittest.TestCase):
                     "advisory_dispositions": {"state": "final", "architecture": "amd64",
                         "advisories_sha256": runtime_source["advisories_sha256"],
                         "upstream_matches": [], "reviewed_upstream_fixes": [],
-                        "excluded": [], "unresolved": []}}
+                        "excluded": [], "unresolved": [],
+                        "reviewed_record_sha256": component.load_module(
+                            "decoder_native_security", component.HERE / "native-security.py"
+                        ).FFMPEG_REVIEWED_RECORD_SHA256.copy()}}
         for name, value in (("qualification/native.json", native),
                             ("qualification/native-evidence.json", evidence),
                             ("sbom.json", sbom)):

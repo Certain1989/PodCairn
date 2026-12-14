@@ -100,7 +100,8 @@ class Evidence(unittest.TestCase):
                                 sbom=s.native.sbom(producer, source),
                                 advisory_dispositions=dict(state="final", architecture=arch,
                                     advisories_sha256=source["advisories_sha256"], upstream_matches=[],
-                                    reviewed_upstream_fixes=[], excluded=[], unresolved=[]))
+                                    reviewed_upstream_fixes=[], excluded=[], unresolved=[],
+                                    reviewed_record_sha256=s.native.security.FFMPEG_REVIEWED_RECORD_SHA256.copy()))
                 (d / f"{arch}-native-evidence.json").write_text(json.dumps(evidence))
                 for kind in s.KINDS:
                     data = {"bomFormat": "CycloneDX", "specVersion": "1.6", "metadata": {"component": {"name": kind}},

@@ -63,7 +63,7 @@ FFMPEG_REVIEW = {
 # never resolves a match. Entries mirror the upstream libavfilter Makefile.
 FFMPEG_EXCLUSIONS = {
     'CVE-2026-151018': ('af_tremolo.o', ('TREMOLO',), '210ba2af5399d855005403c9c39b7e5dff398e1b'),
-    'CVE-2026-151019': ('f_drawgraph.o', ('DRAWGRAPH',), '05ce3a9da55f606f00abe9efe8a589513870e4c6'),
+    'CVE-2026-151019': ('f_drawgraph.o', ('DRAWGRAPH', 'ADRAWGRAPH'), '05ce3a9da55f606f00abe9efe8a589513870e4c6'),
     'CVE-2026-151020': ('vf_v360.o', ('V360',), '4ed89a0341adf4905114ac1505766377fe599a7f'),
     'CVE-2026-151021': ('vf_v360.o', ('V360',), 'a577ebf55e5dd468c235695922cfee8cfc52e495'),
     'CVE-2026-151022': ('af_ladspa.o', ('LADSPA',), 'bcfc4cc54158c25c939cb7f1805642fe99458ab4'),
@@ -87,8 +87,44 @@ FFMPEG_EXCLUSIONS = {
     'CVE-2026-151041': ('vf_dctdnoiz.o', ('DCTDNOIZ',), '70ff007fe1ec7526c099830304f638926af501bc'),
     'CVE-2026-151042': ('vf_dctdnoiz.o', ('DCTDNOIZ',), '8bebb7767c5f3b7d7ff0b80979550a876c7f42b6'),
     'CVE-2026-151043': ('af_vibrato.o', ('VIBRATO',), 'f87a7bf531a9fbd7f62f698fe09c78604ff1faa1'),
-    'CVE-2026-151044': ('vf_histogram.o', ('HISTOGRAM',), '723ffeeaae08b03ccdf247b74741b6a2f4ea3496'),
+    'CVE-2026-151044': ('vf_histogram.o', ('HISTOGRAM', 'THISTOGRAM'), '723ffeeaae08b03ccdf247b74741b6a2f4ea3496'),
     'CVE-2026-151045': ('src_movie.o', ('MOVIE', 'AMOVIE'), '887f4aeb04ce588bcd717e85b52f8f905878b12d'),
+}
+# Canonical identities of the primary CVE records individually reviewed for
+# FFmpeg 9.1. The identity covers status, title/descriptions, affected scope,
+# weaknesses, references and metrics; publication/update timestamps and credits
+# are intentionally excluded. A changed record requires a new review.
+FFMPEG_REVIEWED_RECORD_SHA256 = {
+    'CVE-2026-151018': 'fe734bdb27167300de869ba7a57f6624d28ac1dcc0df39d886c69279fb47a508',
+    'CVE-2026-151019': '1c3ca769619748b1c8818a9f487899a759042173a3afe2a0cb2816f8583c43b6',
+    'CVE-2026-151020': '08b3aa2e5a522c113e9813fd840b693ed08cca13136b5fa0a1d52783e8691c98',
+    'CVE-2026-151021': 'f1af07a1513e314b16d93bc3d1d2b09f36c69114a3463bd73f2ecab4436e87e2',
+    'CVE-2026-151022': '4f73f85a935dfa01f821946f78a6239a7b607bf97bf62a0c4b4ecda34a00d7b9',
+    'CVE-2026-151023': '379eac72b0e16c761e1ed2563a3b10f342b2dcb67c434f645d5bdbbfb7f26462',
+    'CVE-2026-151024': '13ed2adac0a49e3c9100274a4e900965886b799675537f3bca01cf8b0c49856b',
+    'CVE-2026-151025': 'c8539e8fe4959939f5276f96d4fd396ad4ef75968282a84c80aa884e417a1e26',
+    'CVE-2026-151026': 'b194d5fc00571082ee2af6ebdffe6f55ccfed456ece1c039f818c7a5fce2ce12',
+    'CVE-2026-151027': '985fa29bc45f4ce12eb7a792de1087728cb6d5faaadc16ce14ce79b6889eab08',
+    'CVE-2026-151028': 'b134461effa70744347fbd1752437f2aa5285bc600c283393991f3ba860f5c13',
+    'CVE-2026-151029': '4922f3c96757eb5b3d9a28d423b20c48df5a3483177735fe9f1265397f9c76cf',
+    'CVE-2026-151030': '25fbeaca009b1eefaf62aff1859b5be6c31c1664e3a8473f461287c5f4f07920',
+    'CVE-2026-151031': 'b21be658cf7e1f3a86a372e270597cca087bd915e6dcaab15030a4bbe0c0e215',
+    'CVE-2026-151032': 'e3de6e45894172a21ee70251c3ee1ebd1f2881dd378b2e15d4f56055567f1062',
+    'CVE-2026-151033': '50e4d528d35746f0baa99a46dd76c6e9ce00b5931acadbf1676c735f0247bb78',
+    'CVE-2026-151034': '639ffa5cb7f6dbfeb33212f150a65123e26f4f9d19e5cc1fb57636f863e6b255',
+    'CVE-2026-151035': '3469cd27981f2a5f5bf8d21d6006e76817f21ba0fcdd829d100570b3eefc286d',
+    'CVE-2026-151036': '231558493f7571d3664be9530bafb71140288d49e4b78f3301af0bd236085519',
+    'CVE-2026-151037': '4c89951fb6cd46b670ac0607c3e9eb822149a314b98f2a5f7f26b71b7f453c5e',
+    'CVE-2026-151038': '42f7d010d243cafcbc12fc6a0dc54453110a0fd7b089cf1e29e09084b3590a6f',
+    'CVE-2026-151039': 'f519f279f51193cd1fe731d299a57b0bb35889df8d915f7d2d16bc90a63e16c8',
+    'CVE-2026-151040': '5c5c398303763b420511cf0b16f2348fb58a47e4f992efe544c075dd24e1c4da',
+    'CVE-2026-151041': '1a5f6f9709dc0359a936083795cc3dfc6299ac55ae8460e13e953aa15d4bdd8b',
+    'CVE-2026-151042': '83ac2585012898fbb29e7dac5ac1a9cda079b129b855e2c1eb48ac103af3488d',
+    'CVE-2026-151043': '766d6f68825bf2b5a9b68f584ff65991359fc05f8a6198de67532c9953c492c4',
+    'CVE-2026-151044': '4fd12ae10a899b9094dafd81291c7e0beaaf50a5d8cbd18692022d2828dfac0a',
+    'CVE-2026-151045': '4eda68ff006bf2e40bfb7fa49dd79f92591b2e9e2dbb10275534263b6bd117c7',
+    'CVE-2025-25468': 'abb6fcbfec901f4a545873a6b2adee25aeb913a752fa00998ceca1a9b4648a06',
+    'CVE-2025-25469': '7e21247d4f543ee58f41a43acbdb2f2fbfbe9f1c033431feff0b15d0f8edca27',
 }
 EXCLUSION_RATIONALE = 'Reviewed CNA record and cited upstream change; affected object is absent from the exact architecture-specific FFmpeg component.'
 HFLIP_OLD_LINE = b'    s->bayer_plus1    = !!(pix_desc->flags & AV_PIX_FMT_FLAG_BAYER) + 1;\n'
@@ -138,6 +174,65 @@ def ffmpeg_review_matches(version, ids, download=source.fetch):
                 require(hashlib.sha256(patched).hexdigest() == review['hflip_fixed_source_sha256'],
                         'FFmpeg reviewed fix source mismatch: vf_hflip.c')
     return matches
+
+
+def reviewed_record_identity(raw, ident):
+    """Hash the material fields of a CVEProject record, excluding metadata churn."""
+    record = json.loads(raw)
+    metadata = record.get('cveMetadata')
+    cna = record.get('containers', {}).get('cna')
+    require(type(metadata) is dict and metadata.get('cveId') == ident
+            and metadata.get('state') == 'PUBLISHED' and type(metadata.get('assignerShortName')) is str
+            and type(cna) is dict and type(cna.get('descriptions')) is list
+            and type(cna.get('affected')) is list and type(cna.get('references')) is list,
+            'missing or invalid reviewed FFmpeg advisory record')
+    material = {'id': ident, 'state': metadata['state'], 'assigner': metadata['assignerShortName']}
+    if 'title' in cna:
+        require(type(cna['title']) is str, 'invalid reviewed FFmpeg advisory title')
+        material['title'] = cna['title']
+    require(cna['descriptions'] and all(type(row) is dict and type(row.get('lang')) is str
+            and type(row.get('value')) is str for row in cna['descriptions']),
+            'missing or malformed reviewed FFmpeg advisory description')
+    material['descriptions'] = [{'lang': row['lang'], 'value': row['value']} for row in cna['descriptions']]
+    affected = []
+    for row in cna['affected']:
+        require(type(row) is dict and type(row.get('versions')) is list and row['versions'],
+                'missing reviewed FFmpeg affected scope')
+        affected.append({key: row[key] for key in ('vendor', 'product', 'repo', 'modules', 'programFiles',
+                                                   'versions', 'defaultStatus') if key in row})
+    material['affected'] = affected
+    material['problemTypes'] = cna.get('problemTypes', [])
+    require(all(type(row) is dict and type(row.get('url')) is str
+                and type(row.get('tags', [])) is list
+                and all(type(tag) is str for tag in row.get('tags', [])) for row in cna['references']),
+            'malformed reviewed FFmpeg advisory references')
+    material['references'] = [{'url': row['url'], 'tags': row.get('tags', [])} for row in cna['references']]
+    require(material['references'], 'missing reviewed FFmpeg advisory references')
+    material['metrics'] = cna.get('metrics', [])
+
+    def stable(value):
+        if type(value) is list:
+            values = [stable(item) for item in value]
+            return sorted(values, key=lambda item: json.dumps(item, sort_keys=True, separators=(',', ':'), ensure_ascii=False))
+        if type(value) is dict:
+            return {key: stable(value[key]) for key in sorted(value)}
+        return value
+
+    encoded = json.dumps(stable(material), sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def reviewed_record_identities(fetch_bytes):
+    """Require the authoritative reviewed records to match their approved material pins."""
+    result = {}
+    for ident, expected in FFMPEG_REVIEWED_RECORD_SHA256.items():
+        year = ident[4:8]
+        shard = '151xxx' if year == '2026' else '25xxx'
+        raw = fetch_bytes(f'https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/{year}/{shard}/{ident}.json')
+        actual = reviewed_record_identity(raw, ident)
+        require(actual == expected, 'reviewed FFmpeg advisory material changed; independent reassessment required')
+        result[ident] = actual
+    return result
 
 
 def require(ok, message):
@@ -203,7 +298,8 @@ def identities():
             'gcc': (source.COMPONENTS['gcc']['version'], 'gnu:gcc', source.COMPONENTS['gcc']['version'].split('-r')[0])}
 
 
-def query(directory, nvd=maintenance.nvd_matches, fetch_bytes=maintenance.fetch_bytes, components=None, ffmpeg_review=ffmpeg_review_matches):
+def query(directory, nvd=maintenance.nvd_matches, fetch_bytes=maintenance.fetch_bytes, components=None,
+          ffmpeg_review=ffmpeg_review_matches, reviewed_record_fetch=None):
     components = identities() if components is None else components
     print('Retrieving pinned Alpine v3.24 security inventory', flush=True)
     raw = fetch_bytes(SECDB)
@@ -235,6 +331,12 @@ def query(directory, nvd=maintenance.nvd_matches, fetch_bytes=maintenance.fetch_
                            'vendor_fixed_matches': sorted(set(ids) & fixed),
                            'upstream_fixed_matches': sorted(upstream_fixed),
                            'excluded_pending': sorted(pending), 'unresolved': sorted(unresolved)}
+        if origin == 'ffmpeg' and version == FFMPEG_REVIEW['version'] and (
+                nvd is maintenance.nvd_matches or reviewed_record_fetch is not None):
+            record_identities = reviewed_record_identities(reviewed_record_fetch or fetch_bytes)
+            require(set(record_identities) <= set(ids),
+                    'reviewed FFmpeg advisory applicability changed; independent reassessment required')
+            results[origin]['reviewed_record_sha256'] = record_identities
         if upstream_fixed or pending:
             results[origin]['upstream_fix_evidence'] = {key: value for key, value in FFMPEG_REVIEW.items() if key != 'advisories'}
         print(f'{origin} {version}: upstream matches={len(ids)}, vendor-confirmed fixes={len(set(ids) & fixed)}, reviewed upstream fixes={len(upstream_fixed)}, build exclusions pending={len(pending)}, unresolved={", ".join(sorted(unresolved)) or "none returned"}', flush=True)

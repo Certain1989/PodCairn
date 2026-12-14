@@ -148,6 +148,77 @@ class NativeSecurity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid native upstream'):
             self.query(nvd=lambda _: ['CVE-2099-1234'] * 2)
 
+    def test_primary_record_identity_ignores_unrelated_metadata_but_binds_material(self):
+        record = {
+            'cveMetadata': {'cveId': 'CVE-2099-1234', 'state': 'PUBLISHED',
+                            'assignerShortName': 'AISLE', 'dateUpdated': '2026-12-01T00:00:00Z'},
+            'containers': {'cna': {
+                'title': 'FFmpeg filter issue',
+                'descriptions': [{'lang': 'en', 'value': 'Affected implementation in filter x.'}],
+                'affected': [{'vendor': 'FFmpeg', 'product': 'FFmpeg', 'versions': [
+                    {'version': '0', 'status': 'affected', 'versionType': 'custom', 'lessThanOrEqual': '9.1'}],
+                    'defaultStatus': 'unaffected'}],
+                'problemTypes': [{'descriptions': [{'lang': 'en', 'type': 'CWE', 'cweId': 'CWE-787'}]}],
+                'references': [{'url': 'https://github.com/FFmpeg/FFmpeg/commit/' + 'a' * 40, 'tags': ['Patch']}],
+                'metrics': [{'cvssV4_0': {'version': '4.0', 'baseScore': 7.3}}],
+                'credits': [{'value': 'ignored credit'}]}}}
+        raw = json.dumps(record).encode()
+        identity = security.reviewed_record_identity(raw, 'CVE-2099-1234')
+        churn = json.loads(raw)
+        churn['cveMetadata']['dateUpdated'] = '2026-12-14T00:00:00Z'
+        churn['containers']['cna']['credits'].append({'value': 'another ignored credit'})
+        churn_raw = json.dumps(churn).encode()
+        self.assertEqual(identity, security.reviewed_record_identity(churn_raw, 'CVE-2099-1234'))
+        for change in (
+            lambda c: c['containers']['cna']['descriptions'][0].update(value='Changed implementation'),
+            lambda c: c['containers']['cna']['affected'][0]['versions'][0].update(lessThanOrEqual='9.2'),
+            lambda c: c['containers']['cna']['affected'][0]['versions'][0].update(status='unaffected'),
+            lambda c: c['containers']['cna']['references'].append({'url': 'https://example.invalid/fix'}),
+            lambda c: c['containers']['cna']['problemTypes'][0]['descriptions'][0].update(cweId='CWE-20'),
+            lambda c: c['containers']['cna']['metrics'][0]['cvssV4_0'].update(baseScore=1.0),
+        ):
+            changed = json.loads(raw)
+            change(changed)
+            with self.subTest(change=change):
+                self.assertNotEqual(identity, security.reviewed_record_identity(
+                    json.dumps(changed).encode(), 'CVE-2099-1234'))
+
+    def test_reviewed_primary_record_change_requires_reassessment(self):
+        ident = 'CVE-2099-1234'
+        record = {'cveMetadata': {'cveId': ident, 'state': 'PUBLISHED', 'assignerShortName': 'AISLE'},
+                  'containers': {'cna': {'descriptions': [{'lang': 'en', 'value': 'reviewed'}],
+                      'affected': [{'versions': [{'version': '0', 'status': 'affected'}]}],
+                      'references': [{'url': 'https://example.invalid/fix'}]}}}
+        expected = security.reviewed_record_identity(json.dumps(record).encode(), ident)
+        changed = json.loads(json.dumps(record))
+        changed['containers']['cna']['descriptions'][0]['value'] = 'changed under same identifier'
+        with patch.object(security, 'FFMPEG_REVIEWED_RECORD_SHA256', {ident: expected}):
+            self.assertEqual(security.reviewed_record_identities(lambda _: json.dumps(record).encode()),
+                             {ident: expected})
+            with self.assertRaisesRegex(ValueError, 'independent reassessment'):
+                security.reviewed_record_identities(lambda _: json.dumps(changed).encode())
+
+    def test_reviewed_material_survives_actual_query_receipt_construction(self):
+        ident = 'CVE-2099-1234'
+        record = {'cveMetadata': {'cveId': ident, 'state': 'PUBLISHED', 'assignerShortName': 'AISLE'},
+                  'containers': {'cna': {'descriptions': [{'lang': 'en', 'value': 'reviewed'}],
+                      'affected': [{'versions': [{'version': '0', 'status': 'affected'}]}],
+                      'references': [{'url': 'https://example.invalid/fix'}]}}}
+        expected = security.reviewed_record_identity(json.dumps(record).encode(), ident)
+        with patch.object(security, 'FFMPEG_REVIEWED_RECORD_SHA256', {ident: expected}), \
+             patch.object(security.source, 'COMPONENTS', {'musl': self.component}), \
+             contextlib.redirect_stdout(io.StringIO()):
+            result = security.query(self.root,
+                nvd=lambda _: [ident],
+                fetch_bytes=lambda url: json.dumps(self.payload).encode(),
+                components=self.components,
+                ffmpeg_review=lambda _version, _matched: set(),
+                reviewed_record_fetch=lambda _url: json.dumps(record).encode())
+        row = result['components']['ffmpeg']
+        self.assertEqual(row['reviewed_record_sha256'], {ident: expected})
+        self.assertEqual(row['excluded_pending'], [])
+        self.assertEqual(row['unresolved'], [ident])
+
 
 if __name__ == '__main__':
     unittest.main()

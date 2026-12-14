@@ -64,14 +64,22 @@ class SourceRelease(unittest.TestCase):
                 s.require_current_reconstruction(value, now)
 
     def test_unrelated_advisory_snapshot_update_preserves_findings_but_relevant_change_does_not(self):
-        prior = {'retrieved': '2026-12-01T10:00:00Z', 'alpine_source': 'synthetic',
-                 'alpine_sha256': 'a' * 64, 'components': {'musl': {'version': '1.2.6-r3',
-                 'upstream_matches': ['CVE-2099-1111'], 'unresolved': []}}}
+        records = s.native.security.FFMPEG_REVIEWED_RECORD_SHA256.copy()
+        ffmpeg = {'upstream_matches': sorted(records), 'reviewed_record_sha256': records,
+                  'upstream_fixed_matches': ['CVE-2026-151033'], 'excluded_pending': sorted(
+                      set(records) - {'CVE-2025-25468', 'CVE-2025-25469', 'CVE-2026-151033'}),
+                  'unresolved': []}
+        prior = {'state': 'pending', 'retrieved': '2026-12-01T10:00:00Z', 'alpine_source': 'synthetic',
+                 'alpine_sha256': 'a' * 64, 'components': {'ffmpeg': ffmpeg}}
         refreshed = dict(prior, retrieved='2026-12-13T10:00:00Z', alpine_sha256='b' * 64)
         self.assertEqual(s.relevant_advisory_identity(prior), s.relevant_advisory_identity(refreshed))
         changed = json.loads(json.dumps(refreshed))
-        changed['components']['musl']['unresolved'] = ['CVE-2099-2222']
-        self.assertNotEqual(s.relevant_advisory_identity(prior), s.relevant_advisory_identity(changed))
+        changed['components']['ffmpeg']['reviewed_record_sha256']['CVE-2026-151019'] = '0' * 64
+        with self.assertRaisesRegex(s.SourceVerificationError, 'differs from approved records'):
+            s.relevant_advisory_identity(changed)
+        pending = json.loads(json.dumps(refreshed))
+        pending['state'] = 'final'
+        self.assertNotEqual(s.relevant_advisory_identity(prior), s.relevant_advisory_identity(pending))
 
     def test_admitted_component_source_binding_accepts_prior_native_receipt(self):
         components = self.work / 'components'
@@ -81,9 +89,17 @@ class SourceRelease(unittest.TestCase):
         prior_source_record = dict(self.common, revision='2' * 40, run='456', attempt='2',
                                    runtime_source_sha256=hashlib.sha256(b'current runtime source').hexdigest(),
                                    advisories_sha256='c' * 64)
-        current_advisories = {'retrieved': '2026-12-13T10:00:00Z', 'alpine_source': 'synthetic',
-                              'alpine_sha256': 'd' * 64, 'components': {'synthetic': {'unresolved': []}}}
-        component_advisories = dict(current_advisories, retrieved='2026-12-01T10:00:00Z', alpine_sha256='e' * 64)
+        records = s.native.security.FFMPEG_REVIEWED_RECORD_SHA256.copy()
+        ffmpeg = {'upstream_matches': sorted(records), 'reviewed_record_sha256': records,
+                  'upstream_fixed_matches': ['CVE-2026-151033'], 'excluded_pending': sorted(
+                      set(records) - {'CVE-2025-25468', 'CVE-2025-25469', 'CVE-2026-151033'}),
+                  'unresolved': []}
+        current_advisories = {'state': 'pending', 'retrieved': '2026-12-13T10:00:00Z', 'alpine_source': 'synthetic',
+                              'alpine_sha256': 'd' * 64, 'components': {'ffmpeg': ffmpeg}}
+        legacy_ffmpeg = {key: value for key, value in ffmpeg.items() if key != 'reviewed_record_sha256'}
+        component_advisories = {'state': 'pending', 'retrieved': '2026-12-01T10:00:00Z',
+                                'alpine_source': 'synthetic', 'alpine_sha256': 'e' * 64,
+                                'components': {'ffmpeg': legacy_ffmpeg}}
         for arch in s.native.handoff.ARCHES:
             package = components / arch
             (package / 'qualification').mkdir(parents=True)

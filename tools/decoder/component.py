@@ -220,7 +220,7 @@ def require_current_source(native):
             "native component was produced from a different source revision")
 
 
-def make_manifest(root, arch, native, native_evidence, require_fresh=True):
+def make_manifest(root, arch, native, native_evidence, require_fresh=True, recipe=None, qualification_policy=None):
     require(arch in ARCHES, "unsupported decoder architecture")
     decoder = read_regular(root / "podcairn-ffmpeg")
     verify_static_elf(decoder, arch)
@@ -253,14 +253,22 @@ def make_manifest(root, arch, native, native_evidence, require_fresh=True):
         "manifest": native_evidence["platform"].get("manifest"),
         "runtime_config": native_evidence["platform"].get("config"),
     }, source_package=root / "ffmpeg-source.tar.gz",
-       runtime_source_dir=root / "corresponding-source/runtime")
+       runtime_source_dir=root / "corresponding-source/runtime", require_fresh=require_fresh)
     expected_sbom = evidence.sbom(native, runtime_source)
     require(native_evidence.get("sbom") == expected_sbom and
             read_json(root / "sbom.json") == expected_sbom,
             "SBOM semantics do not match independently recomputed native evidence")
     verify_notices(root)
-    recipe = recipe_identity()
-    qualification_policy = qualification_identity()
+    recipe = recipe_identity() if recipe is None else recipe
+    require(type(recipe) is dict and recipe
+            and all(type(path) is str and type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value)
+                    for path, value in recipe.items()),
+            "invalid historical recipe identity")
+    qualification_policy = qualification_identity() if qualification_policy is None else qualification_policy
+    require(type(qualification_policy) is dict and qualification_policy
+            and all(type(path) is str and type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value)
+                    for path, value in qualification_policy.items()),
+            "invalid historical qualification identity")
     return {
         "schema": "org.podcairn.decoder-component",
         "schema_version": 2,
@@ -317,7 +325,9 @@ def verify_package(root, arch, require_fresh=True):
     require(actual_dirs == expected_dirs, "component has missing or extra directories")
     native = read_json(root / "qualification/native.json", 4096)
     evidence = read_json(root / "qualification/native-evidence.json")
-    expected = make_manifest(root, arch, native, evidence, require_fresh=require_fresh)
+    expected = make_manifest(root, arch, native, evidence, require_fresh=require_fresh,
+                             recipe=None if require_fresh else manifest["recipe"],
+                             qualification_policy=None if require_fresh else manifest["qualification_policy"])
     require(canonical(manifest) == canonical(expected),
             "component manifest does not match verified source and evidence")
     return manifest

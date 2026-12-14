@@ -50,20 +50,29 @@ def write_json(path, value):
         out.write(handoff.canonical(value) + b'\n')
 
 
-def recent(stamp):
+def advisory_time(stamp, now=None):
     require(type(stamp) is str and re.fullmatch(r'20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z', stamp),
             'invalid native advisory timestamp')
     when = dt.datetime.fromisoformat(stamp)
-    require(dt.timedelta(0) <= dt.datetime.now(dt.timezone.utc) - when <= dt.timedelta(days=7),
+    current = now or dt.datetime.now(dt.timezone.utc)
+    require(when <= current, 'future native advisory evidence')
+    return when
+
+
+def recent(stamp, now=None):
+    when = advisory_time(stamp, now)
+    current = now or dt.datetime.now(dt.timezone.utc)
+    require(current - when <= dt.timedelta(days=7),
             'stale or future native advisory evidence')
 
 
-def advisories(item, bundle, require_fresh=True):
+def advisories(item, bundle, require_fresh=True, now=None):
     require(type(item) is dict and set(item) == {'state', 'retrieved', 'alpine_source', 'alpine_sha256', 'components'}
             and item['state'] in {'pending', 'final'},
             'invalid native advisory receipt')
+    advisory_time(item['retrieved'], now)
     if require_fresh:
-        recent(item['retrieved'])
+        recent(item['retrieved'], now)
     require(item['alpine_source'] == security.SECDB and re.fullmatch(r'[a-f0-9]{64}', item['alpine_sha256']),
             'invalid native advisory database identity')
     identities = security.identities()
@@ -73,7 +82,11 @@ def advisories(item, bundle, require_fresh=True):
             row = item['components'][origin]
             keys = {'version', 'cpe', 'upstream_matches', 'vendor_fixed_matches',
                     'upstream_fixed_matches', 'excluded_pending', 'unresolved'}
-            require(set(row) in (keys, keys | {'upstream_fix_evidence'}), 'unexpected native advisory fields')
+            optional = {'upstream_fix_evidence'}
+            if origin == 'ffmpeg':
+                optional.add('reviewed_record_sha256')
+            require(keys <= set(row) and set(row) - keys <= optional,
+                    'unexpected native advisory fields')
             require(row['version'] == version and row['cpe'] == f'cpe:2.3:a:{product}:{upstream}:*:*:*:*:*:*:*',
                     'native advisory version mismatch')
             for field in ('upstream_matches', 'vendor_fixed_matches', 'upstream_fixed_matches',
@@ -90,6 +103,15 @@ def advisories(item, bundle, require_fresh=True):
             if origin == 'ffmpeg':
                 require(not vendor and fixed <= set(security.FFMPEG_REVIEW['advisories']), 'unreviewed FFmpeg advisory')
                 require(pending <= set(security.FFMPEG_EXCLUSIONS), 'unreviewed FFmpeg build exclusion')
+                expected_records = security.FFMPEG_REVIEWED_RECORD_SHA256
+                require(set(matched) == set(expected_records),
+                        'FFmpeg advisory inventory differs from reviewed records')
+                if 'reviewed_record_sha256' in row:
+                    require(row['reviewed_record_sha256'] == expected_records,
+                            'FFmpeg reviewed advisory material identity mismatch')
+                else:
+                    require(not require_fresh,
+                            'current FFmpeg advisory receipt lacks reviewed material identity')
                 if fixed or pending:
                     require(row.get('upstream_fix_evidence') == {k: v for k, v in security.FFMPEG_REVIEW.items() if k != 'advisories'}
                             and verify.SOURCE['ffmpeg-9.1.tar.xz'] == security.FFMPEG_REVIEW['source_sha256']
@@ -192,9 +214,9 @@ def platform_identity(directory, source_record, arch, revision, run, attempt, or
             'sbom': sbom(item, source_record), 'advisory_dispositions': disposition}
 
 
-def final_advisories(scan, arch, source_files, source_record, producer, source_dir):
+def final_advisories(scan, arch, source_files, source_record, producer, source_dir, *, require_fresh=True):
     """Resolve only reviewed exclusions proven absent from this native binary."""
-    advisories(scan, source_dir / 'native-runtime-source.tar')
+    advisories(scan, source_dir / 'native-runtime-source.tar', require_fresh=require_fresh)
     row = scan['components']['ffmpeg']
     pending = row['excluded_pending']
     config = source_files['config_components.h'].decode('ascii')
@@ -226,14 +248,17 @@ def final_advisories(scan, arch, source_files, source_record, producer, source_d
                 'config_components_sha256': verify.sha(source_files['config_components.h']),
                 'link_map_sha256': verify.sha(source_files['ffmpeg-link.map']),
                 'binary_sha256': producer['decoder_sha256']}})
-    return {'state': 'final', 'architecture': arch,
+    result = {'state': 'final', 'architecture': arch,
         'advisories_sha256': source_record['advisories_sha256'],
         'upstream_matches': row['upstream_matches'],
         'reviewed_upstream_fixes': row['upstream_fixed_matches'],
         'excluded': result, 'unresolved': row['unresolved']}
+    if 'reviewed_record_sha256' in row:
+        result['reviewed_record_sha256'] = row['reviewed_record_sha256']
+    return result
 
 
-def check_platform_record(record, identity, *, source_package=None, runtime_source_dir=None):
+def check_platform_record(record, identity, *, source_package=None, runtime_source_dir=None, require_fresh=True):
     """Check a producer's evidence against the independently inspected merged image.
 
     This is metadata admission; the release preflight must also recheck the
@@ -257,8 +282,9 @@ def check_platform_record(record, identity, *, source_package=None, runtime_sour
             'native platform does not match inspected image')
     require(record['sbom'] == sbom(item, source_record), 'native SBOM component or source binding mismatch')
     final = record['advisory_dispositions']
-    require(type(final) is dict and set(final) == {'state', 'architecture', 'advisories_sha256',
-            'upstream_matches', 'reviewed_upstream_fixes', 'excluded', 'unresolved'}
+    final_keys = {'state', 'architecture', 'advisories_sha256',
+                  'upstream_matches', 'reviewed_upstream_fixes', 'excluded', 'unresolved'}
+    require(type(final) is dict and set(final) in (final_keys, final_keys | {'reviewed_record_sha256'})
             and final['state'] == 'final' and final['architecture'] == arch and final['unresolved'] == []
             and final['advisories_sha256'] == source_record['advisories_sha256']
             and type(final['upstream_matches']) is list
@@ -269,6 +295,12 @@ def check_platform_record(record, identity, *, source_package=None, runtime_sour
             and set(final['reviewed_upstream_fixes']) <= set(security.FFMPEG_REVIEW['advisories'])
             and type(final['excluded']) is list,
             'native advisory disposition is incomplete or pending')
+    if 'reviewed_record_sha256' in final:
+        require(final['reviewed_record_sha256'] == security.FFMPEG_REVIEWED_RECORD_SHA256,
+                'native advisory reviewed material identity mismatch')
+    else:
+        require(not require_fresh,
+                'current native advisory disposition lacks reviewed material identity')
     for entry in final['excluded']:
         require(type(entry) is dict and set(entry) ==
                 {'advisory', 'status', 'affected_object', 'affected_source', 'upstream_reference',
@@ -306,7 +338,8 @@ def check_platform_record(record, identity, *, source_package=None, runtime_sour
             include_contents=True)
         require(package_sha == item['source_sha256'], 'native advisory source package digest mismatch')
         scan = read_json(runtime_source_dir / 'native-advisories.json')
-        require(final_advisories(scan, arch, source_files, source_record, item, runtime_source_dir) == final,
+        require(final_advisories(scan, arch, source_files, source_record, item, runtime_source_dir,
+                                 require_fresh=require_fresh) == final,
                 'native advisory disposition differs from exact source and build evidence')
     return source_record
 
