@@ -66,7 +66,8 @@ class NativeSecurity(unittest.TestCase):
 
     def test_reviewed_upstream_fix_bound_to_exact_source(self):
         value = b'synthetic corrected source'
-        hflip = b'synthetic upstream hflip correction'
+        hflip = b'synthetic hflip source\n' + security.HFLIP_OLD_LINE
+        fixed_hflip = hflip.replace(security.HFLIP_OLD_LINE, security.HFLIP_NEW_LINE)
         archive = self.root / 'source.tar.xz'
         with tarfile.open(archive, 'w:xz') as tar:
             for path, contents in (('libavformat/iamf_parse.c', value),
@@ -77,7 +78,7 @@ class NativeSecurity(unittest.TestCase):
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         review = dict(security.FFMPEG_REVIEW, source_sha256=digest,
                       fixed_source_sha256=hashlib.sha256(value).hexdigest(),
-                      hflip_fixed_source_sha256=hashlib.sha256(hflip).hexdigest())
+                      hflip_fixed_source_sha256=hashlib.sha256(fixed_hflip).hexdigest())
         ids = list(review['advisories']) + ['CVE-2099-1234']
         def download(url, dest, algorithm, expected, limit):
             dest.write_bytes(archive.read_bytes())
@@ -88,6 +89,9 @@ class NativeSecurity(unittest.TestCase):
                 self.assertEqual(security.ffmpeg_review_matches('9.1', ids, download), set())
             with patch.dict(review, {'fixed_source_sha256': '0' * 64}):
                 with self.assertRaisesRegex(ValueError, 'fix source mismatch'):
+                    security.ffmpeg_review_matches('9.1', ids, download)
+            with patch.dict(review, {'hflip_fixed_source_sha256': '0' * 64}):
+                with self.assertRaisesRegex(ValueError, 'fix source mismatch: vf_hflip.c'):
                     security.ffmpeg_review_matches('9.1', ids, download)
 
     def test_reviewed_match_retained_in_report_new_match_blocks(self):

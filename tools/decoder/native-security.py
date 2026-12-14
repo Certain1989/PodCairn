@@ -91,6 +91,18 @@ FFMPEG_EXCLUSIONS = {
     'CVE-2026-151045': ('src_movie.o', ('MOVIE', 'AMOVIE'), '887f4aeb04ce588bcd717e85b52f8f905878b12d'),
 }
 EXCLUSION_RATIONALE = 'Reviewed CNA record and cited upstream change; affected object is absent from the exact architecture-specific FFmpeg component.'
+HFLIP_OLD_LINE = b'    s->bayer_plus1    = !!(pix_desc->flags & AV_PIX_FMT_FLAG_BAYER) + 1;\n'
+HFLIP_NEW_LINE = b'    s->bayer_plus1    = (pix_desc->flags & AV_PIX_FMT_FLAG_BAYER && !(inlink->w & 1)) + 1;\n'
+
+
+def reviewed_hflip_source(source_bytes):
+    """Apply the one reviewed hflip line change to the pinned release member."""
+    hunk = (b'--- a/libavfilter/vf_hflip.c\n+++ b/libavfilter/vf_hflip.c\n'
+            b'@@ -73 +73 @@\n-' + HFLIP_OLD_LINE + b'+' + HFLIP_NEW_LINE)
+    require(hunk in (HERE / 'ffmpeg.patch').read_bytes(), 'FFmpeg reviewed hflip patch hunk mismatch')
+    require(source_bytes.count(HFLIP_OLD_LINE) == 1 and HFLIP_NEW_LINE not in source_bytes,
+            'FFmpeg reviewed hflip source preimage mismatch')
+    return source_bytes.replace(HFLIP_OLD_LINE, HFLIP_NEW_LINE, 1)
 
 
 def ffmpeg_review_matches(version, ids, download=source.fetch):
@@ -111,16 +123,20 @@ def ffmpeg_review_matches(version, ids, download=source.fetch):
                  review['source_sha256'], verify.MAX_FILE)
         require(verify.sha(verify.regular(archive)) == review['source_sha256'], 'FFmpeg reviewed source hash mismatch')
         with tarfile.open(archive, 'r:xz') as tar:
-            for path, digest in (
-                ('libavformat/iamf_parse.c', review['fixed_source_sha256']),
-                ('libavfilter/vf_hflip.c', review['hflip_fixed_source_sha256']),
-            ):
-                member = tar.getmember('ffmpeg-' + version + '/' + path)
-                require(member.isfile() and 0 < member.size <= 1024 * 1024, 'invalid reviewed FFmpeg source member')
-                with tar.extractfile(member) as stream:
-                    actual = hashlib.sha256(stream.read()).hexdigest()
-                    require(actual == digest,
-                            'FFmpeg reviewed fix source mismatch: ' + Path(path).name + ' sha256=' + actual)
+            path, digest = ('libavformat/iamf_parse.c', review['fixed_source_sha256'])
+            member = tar.getmember('ffmpeg-' + version + '/' + path)
+            require(member.isfile() and 0 < member.size <= 1024 * 1024, 'invalid reviewed FFmpeg source member')
+            with tar.extractfile(member) as stream:
+                require(hashlib.sha256(stream.read()).hexdigest() == digest,
+                        'FFmpeg reviewed fix source mismatch: iamf_parse.c')
+
+            path = 'libavfilter/vf_hflip.c'
+            member = tar.getmember('ffmpeg-' + version + '/' + path)
+            require(member.isfile() and 0 < member.size <= 1024 * 1024, 'invalid reviewed FFmpeg source member')
+            with tar.extractfile(member) as stream:
+                patched = reviewed_hflip_source(stream.read())
+                require(hashlib.sha256(patched).hexdigest() == review['hflip_fixed_source_sha256'],
+                        'FFmpeg reviewed fix source mismatch: vf_hflip.c')
     return matches
 
 
