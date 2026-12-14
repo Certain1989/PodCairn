@@ -327,7 +327,10 @@ def create(args):
             "component output must be a new absolute directory")
     require(args.arch in ARCHES, "unsupported decoder architecture")
     native_dir = args.native_dir
+    producer_dir = args.native_producer or native_dir
     native = read_json(native_dir / "native.json", 4096)
+    producer = read_json(producer_dir / "native.json", 4096)
+    require(producer == native, "component input receipt differs from native producer")
     evidence = read_json(args.native_evidence)
     require_current_source(native)
     require(native["arch"] == args.arch, "native producer architecture mismatch")
@@ -336,7 +339,7 @@ def create(args):
         ["git", "remote", "get-url", "origin"], cwd=ROOT, text=True
     ).strip().removesuffix(".git")
     inspected = native_evidence.platform_identity(
-        native_dir, evidence["runtime_source"], args.arch, native["revision"], native["run"],
+        producer_dir, evidence["runtime_source"], args.arch, native["revision"], native["run"],
         native["attempt"], origin)
     require(inspected == evidence,
             "native evidence does not match the independently inspected producer OCI")
@@ -381,6 +384,7 @@ def main():
     create_parser.add_argument("runtime_source", type=Path)
     create_parser.add_argument("output", type=Path)
     create_parser.add_argument("--arch", choices=ARCHES, required=True)
+    create_parser.add_argument("--native-producer", type=Path)
     verify_parser = sub.add_parser("verify")
     verify_parser.add_argument("directory", type=Path)
     verify_parser.add_argument("--arch", choices=ARCHES, required=True)

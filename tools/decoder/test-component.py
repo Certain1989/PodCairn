@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -21,6 +22,52 @@ class ComponentTests(unittest.TestCase):
         self.assertEqual(component.safe_validation_reason(ValueError("manifest mode or type mismatch")),
                          "manifest mode or type mismatch")
         self.assertEqual(component.safe_validation_reason(ValueError("bad input /private/path")), "ValueError")
+
+    def test_create_checks_full_producer_separately_from_component_input(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            package_input = root / "component-input"
+            (package_input / "notices").mkdir(parents=True)
+            producer = root / "native-producer"
+            producer.mkdir()
+            runtime = root / "runtime-source"
+            runtime.mkdir()
+            output = root / "component"
+            native = {"arch": "amd64", "revision": "a" * 40, "run": "123", "attempt": "1"}
+            evidence = {"runtime_source": {"revision": native["revision"], "run": "123", "attempt": "1"},
+                        "sbom": {"components": []}}
+            for path, data in ((package_input / "native.json", b"receipt"),
+                               (package_input / "podcairn-ffmpeg", b"decoder"),
+                               (package_input / "ffmpeg-source.tar.gz", b"source"),
+                               (producer / "native.json", b"producer receipt"),
+                               (producer / "platform.oci.tar", b"producer image"),
+                               (producer / "ffmpeg-source.tar.gz", b"producer source"),
+                               (runtime / "native-runtime-source.tar", b"runtime"),
+                               (runtime / "native-advisories.json", b"advisories"),
+                               (runtime / "native-source-record.json", b"record"),
+                               (package_input / "notices/LICENSE", b"notice")):
+                path.write_bytes(data)
+            evidence_path = root / "evidence.json"
+            evidence_path.write_bytes(b"evidence")
+            native_evidence = SimpleNamespace(platform_identity=mock.Mock(return_value=evidence))
+
+            def read_json(path, _limit=component.MAX_FILE):
+                return native if Path(path).name == "native.json" else evidence
+
+            args = SimpleNamespace(output=output, arch="amd64", native_dir=package_input,
+                                   native_producer=producer, native_evidence=evidence_path,
+                                   runtime_source=runtime)
+            with mock.patch.object(component, "read_json", side_effect=read_json), \
+                 mock.patch.object(component, "require_current_source"), \
+                 mock.patch.object(component, "load_module", return_value=native_evidence), \
+                 mock.patch.object(component.subprocess, "check_output", return_value="https://github.com/Certain1989/PodCairn.git"), \
+                 mock.patch.object(component, "make_manifest", return_value={"files": {}}), \
+                 mock.patch.object(component, "verify_package", return_value={}):
+                component.create(args)
+
+            native_evidence.platform_identity.assert_called_once_with(
+                producer, evidence["runtime_source"], "amd64", native["revision"], "123", "1",
+                "https://github.com/Certain1989/PodCairn")
 
     def test_fixture_generator_is_a_pinned_qualification_input(self):
         self.assertIn("tools/decoder/container-fixtures.py", component.QUALIFICATION_FILES)

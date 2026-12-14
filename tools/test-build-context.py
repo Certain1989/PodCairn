@@ -158,6 +158,7 @@ class Context(unittest.TestCase):
         self.assertLess(source_upload, redistributable)
         self.assertLess(redistributable, native_binary_upload)
         self.assertIn("component.py create", candidate)
+        self.assertIn('--native-producer "$RUNNER_TEMP/native/$arch"', candidate)
         self.assertIn("component.py verify", candidate)
         build_image = candidate.index("build-component-image.sh")
         readback = candidate.index("verify-component-image.sh")

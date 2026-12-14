@@ -921,7 +921,8 @@ jobs:
             python3 -B tools/decoder/native-evidence.py record-platform "$material/sources/runtime" --native "$RUNNER_TEMP/native/$arch" --arch "$arch" --output "$material/sboms/$arch-native-evidence.json"
             python3 -B tools/decoder/component.py create "$RUNNER_TEMP/component-input/$arch" \
               "$material/sboms/$arch-native-evidence.json" "$material/sources/runtime" \
-              "$RUNNER_TEMP/decoder-components/$arch" --arch "$arch"
+              "$RUNNER_TEMP/decoder-components/$arch" --arch "$arch" \
+              --native-producer "$RUNNER_TEMP/native/$arch"
             python3 -B tools/decoder/component.py verify "$RUNNER_TEMP/decoder-components/$arch" --arch "$arch"
             component_image="$RUNNER_TEMP/decoder-components/$arch.oci.tar"
             bash tools/decoder/build-component-image.sh "$RUNNER_TEMP/decoder-components/$arch" "$arch" "$component_image"
