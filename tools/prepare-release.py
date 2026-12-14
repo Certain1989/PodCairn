@@ -5,7 +5,7 @@ No registry or release writes. The caller must provide a trusted checkout and
 an Actions read token. All inputs are validated before use in API paths.
 """
 import hashlib
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -15,6 +15,7 @@ import sys
 import zipfile
 import runpy
 import shutil
+import tempfile
 
 REPO = "Certain1989/PodCairn"
 REPO_ID = 1476064868
@@ -114,7 +115,7 @@ def validate_run(r, revision, run, attempt):
                 "canonical dispatch requires owner identity")
 
 
-def job_inventory(payload, revision, run, attempt):
+def job_inventory(payload, revision, run, attempt, *, weekly=False):
     jobs = payload["jobs"]
     require(payload["total_count"] == len(jobs) and len(jobs) <= 100, "incomplete job inventory")
     require(all(j.get("run_id") == int(run) and j.get("run_attempt") == int(attempt)
@@ -123,11 +124,22 @@ def job_inventory(payload, revision, run, attempt):
     require(len({j["id"] for j in jobs}) == len(jobs), "duplicate job identity")
     names = [j["name"] for j in jobs]
     actual = set(names) - {"maintenance-incident"}
-    require(len(names) == len(set(names)) and actual in (
-        ALL_JOBS, CORE_JOBS | NATIVE_JOBS | {"application-qualification"},
-        CORE_JOBS | APPLICATION_JOBS | {"qualification"}),
+    accepted = (ALL_JOBS, CORE_JOBS | NATIVE_JOBS | {"application-qualification"},
+                CORE_JOBS | APPLICATION_JOBS | {"qualification"})
+    if weekly:
+        weekly_groups = set()
+        renamed = (CORE_JOBS - {"classify"}) | {"classify-security"}
+        for native_family in (NATIVE_JOBS, {"qualification"}):
+            for app_family in (APPLICATION_JOBS, {"application-qualification"}):
+                for race in (RACE_JOBS, {"race"}):
+                    for filesystem in ({"filesystem (ext4)", "filesystem (xfs)"}, {"filesystem"}):
+                        weekly_groups.add(frozenset((renamed - RACE_JOBS - {"filesystem (ext4)", "filesystem (xfs)"})
+                                                    | native_family | app_family | race | filesystem))
+        accepted = tuple(weekly_groups)
+    require(len(names) == len(set(names)) and actual in accepted,
         "missing or duplicate qualification job; use a fresh complete Validate dispatch")
-    require({name for name in names if name.startswith("race (")} == RACE_JOBS,
+    race_names = {name for name in names if name.startswith("race (")}
+    require(race_names == RACE_JOBS or weekly and "race" in names and not race_names,
             "race qualification inventory changed")
     return {j["name"]: j for j in jobs}
 
@@ -228,9 +240,111 @@ def component_identity_at_revision(revision, *, source=SOURCE_ROOT, recipe_files
     return digests["recipe_sha256"], digests["qualification_policy_sha256"]
 
 
+def verify_reconstruction_artifacts(record, proof_context):
+    """Prove a later reconstruction matches the admitted bytes and current source evidence."""
+    revision = record["head_sha"]
+    run, attempt = str(record["id"]), str(record["run_attempt"])
+    started = timestamp(record.get("run_started_at"))
+    now = datetime.now().astimezone()
+    require(timedelta(0) <= now - started <= timedelta(days=31),
+            "latest matching reconstruction is stale")
+    artifacts = paginated(f"actions/runs/{run}/artifacts?per_page=100", "artifacts")
+    require(artifacts["total_count"] == len(artifacts["artifacts"]), "incomplete reconstruction artifact inventory")
+    expected_names = {f"native-source-{revision}-{attempt}",
+                      *(f"native-oci-{arch}-{revision}-{attempt}" for arch in ("amd64", "arm64"))}
+    require(len({a.get("name") for a in artifacts["artifacts"]}) == len(artifacts["artifacts"]),
+            "duplicate reconstruction artifact names")
+    selected = {}
+    for name in expected_names:
+        rows = [a for a in artifacts["artifacts"] if a.get("name") == name]
+        require(len(rows) == 1, "missing reconstruction proof artifact")
+        item = rows[0]
+        origin = item.get("workflow_run")
+        require(type(item.get("id")) is int and item["id"] > 0 and not item.get("expired")
+                and type(item.get("size_in_bytes")) is int and 0 < item["size_in_bytes"] <= 130 * 1024 * 1024
+                and re.fullmatch(r"sha256:[a-f0-9]{64}", item.get("digest", ""))
+                and type(origin) is dict and origin.get("id") == int(run)
+                and origin.get("repository_id") == REPO_ID and origin.get("head_repository_id") == REPO_ID
+                and origin.get("head_branch") == "main" and origin.get("head_sha") == revision,
+                "invalid reconstruction proof artifact origin or metadata")
+        selected[name] = item
+
+    with tempfile.TemporaryDirectory(prefix="podcairn-reconstruction-") as temp:
+        root = Path(temp)
+        source_dir = root / "source"
+        source_dir.mkdir()
+        native_module = runpy.run_path(str(Path(__file__).with_name("decoder") / "native-evidence.py"))
+        source_item = selected[f"native-source-{revision}-{attempt}"]
+        zpath = root / "source.zip"
+        with zpath.open("xb") as output:
+            subprocess.run(["gh", "api", "--hostname", "github.com",
+                            f"repos/{REPO}/actions/artifacts/{source_item['id']}/zip"],
+                           stdout=output, check=True, timeout=300)
+        extract_members(zpath, source_item, {name: (size, source_dir / name)
+                                             for name, size in SOURCE_MEMBERS.items()})
+        source_record = native_module["check_source"](source_dir, revision, run, attempt, require_fresh=True)
+        source_tools = runpy.run_path(str(Path(__file__).with_name("release-sources.py")))
+        require(source_tools["relevant_advisory_identity"](native_module["read_json"](source_dir / "native-advisories.json"))
+                == source_tools["relevant_advisory_identity"](proof_context["current_advisories"]),
+                "reconstruction advisory findings differ from current source evidence")
+
+        component = runpy.run_path(str(Path(__file__).with_name("decoder") / "component.py"))
+        consumer = runpy.run_path(str(Path(__file__).with_name("decoder") / "component-consumer.py"))
+        handoff = runpy.run_path(str(Path(__file__).with_name("decoder") / "native-handoff.py"))
+        verified = {}
+        for arch in ("amd64", "arm64"):
+            artifact = selected[f"native-oci-{arch}-{revision}-{attempt}"]
+            arch_dir = root / arch
+            arch_dir.mkdir()
+            zpath = root / (arch + ".zip")
+            with zpath.open("xb") as output:
+                subprocess.run(["gh", "api", "--hostname", "github.com",
+                                f"repos/{REPO}/actions/artifacts/{artifact['id']}/zip"],
+                               stdout=output, check=True, timeout=300)
+            extract_members(zpath, artifact, {name: (cap, arch_dir / name) for name, cap in (
+                ("native.json", 4096), ("platform.oci.tar", 64 * 1024 * 1024),
+                ("ffmpeg-source.tar.gz", 32 * 1024 * 1024))})
+            evidence = native_module["platform_identity"](
+                arch_dir, source_record, arch, revision, run, attempt, f"https://github.com/{REPO}")
+            admitted = proof_context["packages"][arch]
+            manifest = component["verify_package"](admitted, arch, require_fresh=False)
+            pin = consumer["pin_for"](consumer["DEFAULT_LOCK"], arch)
+            producer = evidence["producer"]
+            require(producer["decoder_sha256"] == manifest["executable"]["sha256"]
+                    and producer["builder_fingerprint"] == manifest["qualification"]["builder_fingerprint"],
+                    "reconstruction differs from admitted component; changed decoder requires "
+                    "separately qualified owner-controlled admission")
+            require(source_record["runtime_source_sha256"] == manifest["qualification"]["runtime_source_sha256"],
+                    "reconstruction runtime source differs from admitted component")
+            _, new_members = handoff["check_source"](arch_dir / "ffmpeg-source.tar.gz",
+                                                       producer["decoder_sha256"], arch, include_members=True)
+            _, old_members = handoff["check_source"](admitted / "ffmpeg-source.tar.gz",
+                                                       manifest["executable"]["sha256"], arch, include_members=True)
+            recipe = set(runpy.run_path(str(Path(__file__).with_name("decoder") / "verify-artifacts.py"))["SOURCE"])
+            recipe |= {"LICENSE", "config.h", "config_components.h", "configure-summary",
+                       "installed-apks", "native-inputs", "ffmpeg-link.map"}
+            recipe |= {"tools/decoder/" + name for name in runpy.run_path(
+                str(Path(__file__).with_name("decoder") / "verify-artifacts.py"))["RECIPE"]}
+            recipe |= set(runpy.run_path(str(Path(__file__).with_name("decoder") / "verify-artifacts.py"))["BUILDER_RECIPE"])
+            require(all(new_members.get(name) == old_members.get(name) for name in recipe),
+                    "reconstruction source material differs from admitted component")
+            require(component["identity_digests"](manifest["recipe"], manifest["qualification_policy"])
+                    == {key: pin[key] for key in ("recipe_sha256", "qualification_policy_sha256")},
+                    "admitted package recipe/policy changed during reconstruction proof")
+            verified[arch] = {"decoder_sha256": producer["decoder_sha256"],
+                              "source_members": {name: new_members[name] for name in sorted(recipe)}}
+        proof = {"revision": revision, "run": run, "attempt": attempt,
+                 "recipe_sha256": proof_context["identity"][0],
+                 "qualification_policy_sha256": proof_context["identity"][1],
+                 "runtime_source_sha256": source_record["runtime_source_sha256"],
+                 "advisories_sha256": source_record["advisories_sha256"], "platforms": verified}
+        proof_context["verified"] = proof
+        return proof
+
+
 def require_latest_component_reconstruction(admitted_identity, component_qualification,
                                            get_runs=paginated, get_jobs=paginated, get_run=api,
-                                           identity_at=component_identity_at_revision):
+                                           identity_at=component_identity_at_revision, *, proof_context=None):
     """Check only monthly refreshes applicable to the exact admitted recipe/policy identity.
 
     The admitted packages supply the initial successful reconstruction. Later
@@ -326,6 +440,9 @@ def require_latest_component_reconstruction(admitted_identity, component_qualifi
         jobs = {job["name"]: job for job in payload["jobs"]}
         require(all(jobs[name].get("conclusion") == "success" for name in NATIVE_JOBS),
                 "latest applicable component reconstruction did not qualify both native architectures")
+        if proof_context is not None:
+            proof_context["identity"] = admitted_identity
+            verify_reconstruction_artifacts(record, proof_context)
         return record
     # No later matching monthly attempt: fresh, exact package receipts already
     # verified by bind-admitted-release remain the current reconstruction.
@@ -356,6 +473,7 @@ def require_prepared_component_reconstruction(work, revision, run, attempt, inde
     require(len(identities) == 1, "admitted platform pins do not share one component recipe/policy identity")
     admitted_identity = next(iter(identities))
     qualification = {}
+    advisory_stamps = []
     for arch in ("amd64", "arm64"):
         package = work / "components" / arch
         manifest = component["verify_package"](package, arch, require_fresh=False)
@@ -371,9 +489,24 @@ def require_prepared_component_reconstruction(work, revision, run, attempt, inde
         require(binding.get("component_qualification", {}).get(arch) == qualification[arch],
                 "prepared component producer differs from its release binding")
         advisories = json.loads((package / "corresponding-source/runtime/native-advisories.json").read_text(encoding="utf-8"))
-        source_tools["require_current_reconstruction"](advisories.get("retrieved"))
+        advisory_stamps.append(advisories.get("retrieved"))
     require(binding.get("component_qualification") == qualification,
             "prepared release component producer inventory is incomplete")
+    if latest is require_latest_component_reconstruction:
+        current_advisories = json.loads((work / "sources/runtime/native-advisories.json").read_text(encoding="utf-8"))
+        proof_context = {"packages": {arch: work / "components" / arch for arch in ("amd64", "arm64")},
+                         "current_advisories": current_advisories, "identity": admitted_identity}
+        result = latest(admitted_identity, qualification, proof_context=proof_context)
+        if proof_context.get("verified") is not None:
+            binding["reconstruction"] = proof_context["verified"]
+            binding_path.write_text(json.dumps(binding, sort_keys=True, separators=(",", ":")) + "\n",
+                                    encoding="utf-8")
+        else:
+            for stamp in advisory_stamps:
+                source_tools["require_current_reconstruction"](stamp)
+        return result
+    for stamp in advisory_stamps:
+        source_tools["require_current_reconstruction"](stamp)
     return latest(admitted_identity, qualification)
 
 
@@ -417,6 +550,47 @@ def validate_active_attempt(record, payload, revision, run, attempt, event, repo
     fresh_successes(jobs, required, timestamp(record.get("run_started_at")), timestamp(check.get("started_at")))
 
 
+def validate_weekly_active_attempt(record, payload, revision, run, attempt, repo_id):
+    require(record.get("id") == int(run) and record.get("run_attempt") == int(attempt)
+            and record.get("head_sha") == revision and record.get("repository", {}).get("id") == repo_id
+            and record.get("path") == WORKFLOW and record.get("event") == "schedule"
+            and record.get("status") == "in_progress", "weekly security attempt origin mismatch")
+    jobs = job_inventory(payload, revision, run, attempt, weekly=True)
+    check = jobs["check"]
+    require(check.get("status") == "in_progress" and check.get("conclusion") is None,
+            "weekly aggregate job is not executing in this attempt")
+    successful = {"classify-security", "source-security", "candidate",
+                  *(f"image-smoke {platform}" for platform in PLATFORMS)}
+    skipped = (CORE_JOBS - {"classify", "check", "source-security", "candidate", "deep", "race",
+                            *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
+                            *(f"image-smoke {platform}" for platform in PLATFORMS)})
+    for name in successful:
+        require(jobs[name].get("status") == "completed" and jobs[name].get("conclusion") == "success",
+                "weekly required job is not successful: " + name)
+    for name in skipped:
+        require(jobs[name].get("status") == "completed" and jobs[name].get("conclusion") == "skipped",
+                "unexpected weekly job result: " + name)
+    for marker, members in (("race", RACE_JOBS), ("filesystem", {"filesystem (ext4)", "filesystem (xfs)"})):
+        if marker in jobs:
+            require(not (members & jobs.keys()) and jobs[marker].get("status") == "completed"
+                    and jobs[marker].get("conclusion") == "skipped", "unexpected weekly matrix family")
+        else:
+            require(all(jobs[name].get("status") == "completed" and jobs[name].get("conclusion") == "skipped"
+                        for name in members), "unexpected weekly matrix job result")
+    require(jobs["deep"].get("status") == "completed" and jobs["deep"].get("conclusion") == "skipped",
+            "weekly deep qualification must be skipped")
+    for family, marker, members in (("qualification", "qualification", NATIVE_JOBS),
+                                    ("application-qualification", "application-qualification", APPLICATION_JOBS)):
+        if marker in jobs:
+            require(not (members & jobs.keys()) and jobs[marker].get("status") == "completed"
+                    and jobs[marker].get("conclusion") == "skipped", "unexpected weekly qualification family")
+        else:
+            require(all(jobs[name].get("status") == "completed" and jobs[name].get("conclusion") == "skipped"
+                        for name in members), "unexpected weekly qualification job result")
+    fresh_successes(jobs, successful, timestamp(record.get("run_started_at")),
+                    timestamp(check.get("started_at")))
+
+
 def check_attempt(env):
     repo, repo_id = env["GITHUB_REPOSITORY"], env["GITHUB_REPOSITORY_ID"]
     revision, run, attempt = env["EXPECTED_REVISION"], env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"]
@@ -425,8 +599,12 @@ def check_attempt(env):
             and all(re.fullmatch(r"[1-9][0-9]{0,19}", value) for value in (repo_id, run, attempt)),
             "invalid qualification identity")
     path = f"actions/runs/{run}/attempts/{attempt}"
-    validate_active_attempt(api(path, repo), paginated(path + "/jobs?per_page=100", "jobs", repo),
-                            revision, run, attempt, env["GITHUB_EVENT_NAME"], int(repo_id))
+    record = api(path, repo)
+    payload = paginated(path + "/jobs?per_page=100", "jobs", repo)
+    if env.get("GITHUB_EVENT_NAME") == "schedule" and env.get("GITHUB_EVENT_SCHEDULE") == "17 5 * * 1":
+        validate_weekly_active_attempt(record, payload, revision, run, attempt, int(repo_id))
+    else:
+        validate_active_attempt(record, payload, revision, run, attempt, env["GITHUB_EVENT_NAME"], int(repo_id))
     print("Complete fresh qualification job origins verified")
 
 

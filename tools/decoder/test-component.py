@@ -162,8 +162,11 @@ class ComponentTests(unittest.TestCase):
             manifest = self.seal(root, native, evidence)
             for name in (".github/workflows/validate.yaml", "tools/decoder/test-native-security.py",
                          "tools/test-build-context.py", "tools/maintenance-report.py",
-                         "tools/builder_pins.py", "tools/race-shard.py", "tools/oci-transport.sh",
-                         "tools/decoder/test-native-evidence.py", "tools/decoder/descriptor-test.c",
+                         "tools/builder_pins.py", "tools/race-shard.py", "tools/race-weights.tsv",
+                         "tools/test-race-shard.py", "tools/install-skopeo.sh", "tools/oci-transport.sh",
+                         "tools/publish-oci.sh", "tools/compare-layout.py", "tools/release-sbom.py",
+                         "tools/decoder/test-native-evidence.py", "tools/test-release-sbom.py",
+                         "tools/test-publish-oci.py", "tools/decoder/descriptor-test.c",
                          "tools/dependency-probe/probe_test.go"):
                 self.assertIn(name, manifest["qualification_policy"])
 
@@ -318,6 +321,13 @@ class ComponentTests(unittest.TestCase):
             root = Path(temp)
             native, evidence = self.package(root)
             self.seal(root, native, evidence)
+            (root / "component.json").chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "component manifest mode or type mismatch"):
+                self.check(root)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            native, evidence = self.package(root)
+            self.seal(root, native, evidence)
             (root / "podcairn-ffmpeg").chmod(0o755)
             with self.assertRaisesRegex(ValueError, "file mode mismatch"):
                 self.check(root)
@@ -330,6 +340,23 @@ class ComponentTests(unittest.TestCase):
             (root / "component.json").chmod(0o444)
             with self.assertRaisesRegex(ValueError, "not canonical"):
                 self.check(root)
+
+    def test_numeric_manifest_equivalents_are_rejected_by_type_or_canonical_bytes(self):
+        for mutation in ("schema_version", "file_size"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                native, evidence = self.package(root)
+                manifest = self.seal(root, native, evidence)
+                if mutation == "schema_version":
+                    manifest["schema_version"] = 2.0
+                else:
+                    row = next(iter(manifest["files"].values()))
+                    row["size"] = float(row["size"])
+                (root / "component.json").chmod(0o644)
+                (root / "component.json").write_bytes(component.canonical(manifest) + b"\n")
+                (root / "component.json").chmod(0o444)
+                with self.assertRaises(ValueError):
+                    self.check(root)
 
     def test_unknown_manifest_fields_are_rejected(self):
         with tempfile.TemporaryDirectory() as temp:

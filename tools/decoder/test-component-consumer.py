@@ -140,7 +140,10 @@ class ComponentConsumerTests(unittest.TestCase):
             manifest_sha = hashlib.sha256((package / "component.json").read_bytes()).hexdigest()
             output = Path(temp) / "context"
             verified = SimpleNamespace(verify_package=lambda p, a, **_kw: helper.check(p),
-                                       identity_digests=fixture_module.component.identity_digests)
+                                       identity_digests=fixture_module.component.identity_digests,
+                                       MAX_TOTAL=fixture_module.component.MAX_TOTAL,
+                                       MAX_FILE=fixture_module.component.MAX_FILE,
+                                       safe_path=fixture_module.component.safe_path)
             lock = Path(temp) / "pins.json"
             self.fixture_pin(lock, manifest, manifest_sha)
             with mock.patch.object(consumer, "load_component_module", return_value=verified):
@@ -160,10 +163,87 @@ class ComponentConsumerTests(unittest.TestCase):
             helper.seal(package, native, evidence)
             output = Path(temp) / "context"
             verified = SimpleNamespace(verify_package=lambda p, a, **_kw: helper.check(p),
-                                       identity_digests=fixture_module.component.identity_digests)
+                                       identity_digests=fixture_module.component.identity_digests,
+                                       MAX_TOTAL=fixture_module.component.MAX_TOTAL,
+                                       MAX_FILE=fixture_module.component.MAX_FILE,
+                                       safe_path=fixture_module.component.safe_path)
             with mock.patch.object(consumer, "load_component_module", return_value=verified), \
                  self.assertRaisesRegex(ValueError, "manifest does not match"):
                 consumer.stage(package, "amd64", "c" * 64, output)
+            self.assertFalse(output.exists())
+
+    def test_actual_manifest_must_equal_pin_even_when_caller_hash_matches(self):
+        helper = fixture_module.ComponentTests()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "package"
+            package.mkdir()
+            native, evidence = helper.package(package)
+            manifest = helper.seal(package, native, evidence)
+            actual_sha = hashlib.sha256((package / "component.json").read_bytes()).hexdigest()
+            lock = root / "pins.json"
+            self.fixture_pin(lock, manifest, actual_sha)
+            changed_pin = json.loads(lock.read_text())
+            changed_pin["components"]["amd64"]["manifest_sha256"] = "9" * 64
+            lock.write_bytes(consumer.canonical(changed_pin) + b"\n")
+            output = root / "context"
+            verified = SimpleNamespace(verify_package=lambda p, a, **_kw: helper.check(p),
+                                       identity_digests=fixture_module.component.identity_digests,
+                                       MAX_TOTAL=fixture_module.component.MAX_TOTAL,
+                                       MAX_FILE=fixture_module.component.MAX_FILE,
+                                       safe_path=fixture_module.component.safe_path)
+            with mock.patch.object(consumer, "load_component_module", return_value=verified), \
+                 self.assertRaisesRegex(ValueError, "manifest does not match the admitted pin"):
+                consumer.stage(package, "amd64", actual_sha, output, lock)
+            self.assertFalse(output.exists())
+            rootfs = root / "rootfs.tar"
+            with tarfile.open(rootfs, "w") as archive:
+                for path in sorted(package.rglob("*")):
+                    if path.is_file():
+                        data = path.read_bytes()
+                        info = tarfile.TarInfo(path.relative_to(package).as_posix())
+                        info.mode = path.stat().st_mode & 0o777
+                        info.size = len(data)
+                        archive.addfile(info, io.BytesIO(data))
+            rootfs_output = root / "rootfs-context"
+            with mock.patch.object(consumer, "load_component_module", return_value=verified), \
+                 self.assertRaisesRegex(ValueError, "manifest does not match the admitted pin"):
+                consumer.unpack_and_stage(rootfs, "amd64", actual_sha, rootfs_output, lock_path=lock)
+            self.assertFalse(rootfs_output.exists())
+
+    def test_rootfs_unpack_rejects_special_file_mode_before_normalization(self):
+        helper = fixture_module.ComponentTests()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "package"
+            package.mkdir()
+            native, evidence = helper.package(package)
+            manifest = helper.seal(package, native, evidence)
+            manifest_sha = hashlib.sha256((package / "component.json").read_bytes()).hexdigest()
+            lock = root / "pins.json"
+            self.fixture_pin(lock, manifest, manifest_sha)
+            rootfs = root / "rootfs.tar"
+            with tarfile.open(rootfs, "w") as archive:
+                for path in sorted(package.rglob("*")):
+                    if not path.is_file():
+                        continue
+                    data = path.read_bytes()
+                    info = tarfile.TarInfo(path.relative_to(package).as_posix())
+                    info.mode = (path.stat().st_mode & 0o777) | (0o4000 if info.name == "component.json" else 0)
+                    info.size = len(data)
+                    archive.addfile(info, io.BytesIO(data))
+            output = root / "staged"
+            with self.assertRaisesRegex(ValueError, "special component file mode"):
+                consumer.unpack_and_stage(rootfs, "amd64", manifest_sha, output, lock_path=lock)
+            self.assertFalse(output.exists())
+            directory_tar = root / "special-directory.tar"
+            with tarfile.open(directory_tar, "w") as archive:
+                info = tarfile.TarInfo("notices/")
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o4777
+                archive.addfile(info)
+            with self.assertRaisesRegex(ValueError, "special component directory mode"):
+                consumer.unpack_and_stage(directory_tar, "amd64", manifest_sha, output, lock_path=lock)
             self.assertFalse(output.exists())
 
     def test_exported_image_rootfs_is_verified_before_context_staging(self):

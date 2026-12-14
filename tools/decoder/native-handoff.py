@@ -88,7 +88,7 @@ def source_package(export, dest):
     require(dest.stat().st_size <= MAX_SOURCE, 'oversize decoder source package')
 
 
-def check_source(path, decoder_digest, arch, source=ROOT):
+def check_source(path, decoder_digest, arch, source=ROOT, *, include_members=False):
     # Validate the exact pinned source and recipe inside the package and bind it
     # to the binary. Never extract paths from a downloaded archive.
     raw = file_bytes(path, MAX_SOURCE)
@@ -122,8 +122,14 @@ def check_source(path, decoder_digest, arch, source=ROOT):
         require(files[name] == file_bytes(source / name, verify.MAX_FILE), 'decoder builder recipe mismatch')
     require(files['LICENSE'] == file_bytes(source / 'LICENSE', verify.MAX_FILE), 'source licence mismatch')
     require(files['binary-sha256'] == (decoder_digest + '  podcairn-ffmpeg\n').encode(), 'decoder source binary mismatch')
+    verify.check_build_material({name: files[name] for name in
+        ('config.h', 'config_components.h', 'configure-summary', 'installed-apks')}
+        | {'apks.lock': files['tools/decoder/apks.lock']}, arch)
     verify.check_native_inputs(files['native-inputs'], files['ffmpeg-link.map'], arch, source)
-    return hashlib.sha256(raw).hexdigest()
+    digest = hashlib.sha256(raw).hexdigest()
+    if include_members:
+        return digest, {name: hashlib.sha256(data).hexdigest() for name, data in sorted(files.items())}
+    return digest
 
 
 def record(directory, export, arch, index, fingerprint, revision, run, attempt, origin, source=ROOT):

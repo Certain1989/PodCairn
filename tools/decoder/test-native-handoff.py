@@ -92,6 +92,15 @@ class Handoff(unittest.TestCase):
         for name in ('configure-arguments', 'configure-summary', 'config.h', 'config_components.h', 'ffmpeg-link.map',
                      'elf-inventory', 'compiler-version', 'linker-version', 'config.mak', 'installed-apks'):
             (material / name).write_bytes(b'synthetic build evidence')
+        (material / 'config.h').write_text(''.join(
+            f'#define CONFIG_{flag} 0\n' for flag in ('GPL', 'NONFREE', 'VERSION3', 'NETWORK')))
+        (material / 'config_components.h').write_text(
+            '#define CONFIG_FD_PROTOCOL 1\n#define CONFIG_NULL_MUXER 1\n')
+        (material / 'configure-summary').write_text('License: LGPL version 2.1 or later\n')
+        target = handoff.verify.ARCHES[directory.name][1]
+        apk_rows = [line.split() for line in (self.source / 'tools/decoder/apks.lock').read_text().splitlines()]
+        (material / 'installed-apks').write_text(''.join(
+            f'{name}={version}\n' for platform, _, name, version in apk_rows if platform == target))
         (material / 'binary-sha256').write_text(digest + '  podcairn-ffmpeg\n')
         (material / 'native-inputs').write_bytes(handoff.verify.native_input_rows(directory.name, self.source))
         (material / 'ffmpeg-link.map').write_bytes(link_fixtures.fixture_link_map(directory.name, self.source))
@@ -154,6 +163,32 @@ class Handoff(unittest.TestCase):
                     rewritten.addfile(member, io.BytesIO(original.extractfile(member).read()))
             with self.subTest(required=required), self.assertRaisesRegex(ValueError, 'incomplete decoder source package'):
                 handoff.check_source(missing, self.receipts['amd64']['decoder_sha256'], 'amd64', self.source)
+
+    def test_corresponding_source_rechecks_build_material_semantics(self):
+        source = self.native / 'amd64/ffmpeg-source.tar.gz'
+        bad_material = {
+            'config.h': lambda data: data.replace(b'CONFIG_NETWORK 0', b'CONFIG_NETWORK 1'),
+            'config_components.h': lambda data: data.replace(b'CONFIG_FD_PROTOCOL 1', b'CONFIG_TCP_PROTOCOL 1'),
+            'configure-summary': lambda _data: b'License: GPL version 3\n',
+            'installed-apks': lambda data: b'\n'.join(
+                line for line in data.splitlines() if not line.startswith(b'musl=')) + b'\n',
+        }
+        for material_name, mutate in bad_material.items():
+            rewritten_source = self.root / ('invalid-' + material_name.replace('.', '-') + '.tar.gz')
+            with handoff.tarfile.open(source, 'r:gz') as original, \
+                 handoff.tarfile.open(rewritten_source, 'w:gz', format=handoff.tarfile.USTAR_FORMAT) as rewritten:
+                for member in original:
+                    data = original.extractfile(member).read()
+                    if member.name == material_name:
+                        data = mutate(data)
+                    elif member.name == 'tools/decoder/' + material_name:
+                        # The pinned recipe remains authentic; only generated build evidence changes.
+                        pass
+                    member.size = len(data)
+                    rewritten.addfile(member, io.BytesIO(data))
+            with self.subTest(material=material_name), self.assertRaises(ValueError):
+                handoff.check_source(rewritten_source, self.receipts['amd64']['decoder_sha256'],
+                                     'amd64', self.source)
 
     def test_extra_file(self):
         (self.native / 'arm64/extra').write_text('synthetic')

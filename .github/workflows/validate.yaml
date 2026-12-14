@@ -423,7 +423,7 @@ jobs:
           name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-source-evidence/
           if-no-files-found: error
-          retention-days: 10
+          retention-days: 35
           compression-level: 0
 
   # Same-run/attempt only; no persistent executable cache or privileged consumer.
@@ -678,15 +678,16 @@ jobs:
           fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.classify.outputs.mode == 'full' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1')
+        if: needs.classify.outputs.mode == 'full'
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify complete fresh full qualification attempt
-        if: needs.classify.outputs.mode == 'full' && (github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1')
+        if: needs.classify.outputs.mode == 'full'
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule }}
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
           python3 -B tools/prepare-release.py check-attempt
@@ -1517,13 +1518,13 @@ jobs:
             python3 -B tools/decoder/native-handoff.py install-test "$RUNNER_TEMP/native-qualified/test-decoder" "$RUNNER_TEMP/native-admitted-test-decoder"
           fi
           revision=$(git rev-parse HEAD)
-          printf '### Corresponding source for %s CI artifacts\n\nAvailable in this run/attempt (source retention 10 days, binary retention 7 days):\n\n- `native-source-%s-%s` (native runtime sources and advisories)\n- `native-ffmpeg-source-%s-%s-%s` (FFmpeg source, patches and build material)\n' "$ARCH" "$revision" "$GITHUB_RUN_ATTEMPT" "$ARCH" "$revision" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Corresponding source for %s CI artifacts\n\nThe matching native-source and native-oci reconstruction evidence is retained for 35 days. The separate FFmpeg source copy follows its own artifact retention.\n\n- `native-source-%s-%s` (native runtime sources and advisories)\n- `native-ffmpeg-source-%s-%s-%s` (FFmpeg source, patches and build material)\n' "$ARCH" "$revision" "$GITHUB_RUN_ATTEMPT" "$ARCH" "$revision" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-oci-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-qualified/native/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 35
           compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -84,6 +84,8 @@ def stage(package, arch, manifest_sha256, output, lock_path=DEFAULT_LOCK, *, req
             "component manifest does not match the admitted pin")
     if require_admitted:
         pin = pin_for(lock_path, arch)
+        require(manifest_sha256 == pin["manifest_sha256"],
+                "component manifest does not match the admitted pin")
         require(component.identity_digests(manifest["recipe"], manifest["qualification_policy"]) ==
                 {name: pin[name] for name in ("recipe_sha256", "qualification_policy_sha256")},
                 "component recipe or qualification policy differs from its admitted pin")
@@ -220,6 +222,7 @@ def unpack_and_stage(rootfs_tar, arch, manifest_sha256, output, package_output=N
             for member in archive:
                 name = member.name
                 if name == "." and member.isdir():
+                    require(member.mode & ~0o777 == 0, "special component directory mode")
                     continue
                 if name.startswith("./"):
                     name = name[2:]
@@ -239,10 +242,13 @@ def unpack_and_stage(rootfs_tar, arch, manifest_sha256, output, package_output=N
                 seen.add(name)
                 target = package.joinpath(*safe.parts)
                 if member.isdir():
+                    require(member.mode & ~0o777 == 0, "special component directory mode")
                     target.mkdir(mode=0o755, parents=True, exist_ok=True)
+                    target.chmod(0o755)
                     continue
                 require(member.isfile() and member.size > 0 and member.size <= component.MAX_FILE,
                         "unsupported or oversized component image member")
+                require(member.mode & ~0o777 == 0, "special component file mode")
                 total += member.size
                 require(total <= component.MAX_TOTAL, "component image expands beyond limit")
                 target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -252,7 +258,7 @@ def unpack_and_stage(rootfs_tar, arch, manifest_sha256, output, package_output=N
                 require(len(data) == member.size, "component image member size mismatch")
                 with target.open("xb") as output_file:
                     output_file.write(data)
-                target.chmod(member.mode & 0o777)
+                target.chmod(member.mode)
         stage(package, arch, manifest_sha256, output, lock_path=lock_path,
               require_admitted=require_admitted)
         if package_output is not None:

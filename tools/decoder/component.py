@@ -275,10 +275,15 @@ def make_manifest(root, arch, native, native_evidence, require_fresh=True):
 def verify_package(root, arch, require_fresh=True):
     require(root.is_dir() and not root.is_symlink(), "component path is not a directory")
     manifest_path = root / MANIFEST
+    manifest_info = manifest_path.lstat()
+    require(stat.S_ISREG(manifest_info.st_mode) and manifest_info.st_nlink == 1
+            and stat.S_IMODE(manifest_info.st_mode) == 0o444,
+            "component manifest mode or type mismatch")
     manifest = read_json(manifest_path, 1024 * 1024)
     expected_keys = {"schema", "schema_version", "component", "source", "recipe", "qualification_policy", "native_inputs", "executable", "qualification", "notices", "files"}
     require(type(manifest) is dict and set(manifest) == expected_keys, "unknown component manifest fields")
-    require(manifest["schema"] == "org.podcairn.decoder-component" and manifest["schema_version"] == 2,
+    require(manifest["schema"] == "org.podcairn.decoder-component"
+            and type(manifest["schema_version"]) is int and manifest["schema_version"] == 2,
             "unsupported decoder component schema")
     require(manifest["component"] == {"name": "podcairn-confined-ffmpeg", "version": "9.1", "architecture": arch},
             "decoder component identity or architecture mismatch")
@@ -301,7 +306,8 @@ def verify_package(root, arch, require_fresh=True):
     native = read_json(root / "qualification/native.json", 4096)
     evidence = read_json(root / "qualification/native-evidence.json")
     expected = make_manifest(root, arch, native, evidence, require_fresh=require_fresh)
-    require(manifest == expected, "component manifest does not match verified source and evidence")
+    require(canonical(manifest) == canonical(expected),
+            "component manifest does not match verified source and evidence")
     return manifest
 
 

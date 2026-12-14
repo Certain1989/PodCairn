@@ -94,8 +94,10 @@ class Context(unittest.TestCase):
         expected = set(verify["RECIPE"])
         docker_copy = {PurePosixPath(source).name for line in stage.splitlines()
                        if line.startswith("COPY ") for source in line.split()[1:-1]}
-        self.assertTrue(expected <= docker_copy,
-                        f"decoder source recipe is absent from Docker COPY inputs: {sorted(expected - docker_copy)}")
+        expected_context = {PurePosixPath(name).name for name in expected} | {
+            PurePosixPath(name).name for name in verify["BUILDER_RECIPE"]} | {"LICENSE"}
+        self.assertEqual(docker_copy, expected_context,
+                         "decoder Docker COPY closure differs from recipe and source export inventory")
         exported = {name for name in collected if name.startswith("tools/decoder/")} | {
             "tools/decoder/build.sh", "tools/decoder/ffmpeg.patch", "tools/decoder/sandbox.h"}
         self.assertEqual(exported, {"tools/decoder/" + name for name in expected},
@@ -103,6 +105,8 @@ class Context(unittest.TestCase):
         self.assertEqual({name for name in collected if name.startswith("tools/") and
                           not name.startswith("tools/decoder/")}, set(verify["BUILDER_RECIPE"]),
                          "builder source archive collection differs from verified recipe")
+        self.assertIn("tools/decoder/sandbox-test.c", exported)
+        self.assertIn("tools/decoder/descriptor-test.c", exported)
         self.assertIn("LICENSE", component["RECIPE_FILES"])
         self.assertIn(".dockerignore", component["RECIPE_FILES"])
         self.assertIn("tools/test-build-context.py", component["QUALIFICATION_FILES"])

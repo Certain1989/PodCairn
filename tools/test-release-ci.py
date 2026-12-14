@@ -246,6 +246,78 @@ class Admission(unittest.TestCase):
             p.require_latest_component_reconstruction(identity, producer, get_runs, jobs, get_run,
                                                        lambda _revision: identity)
 
+    def test_reconstruction_refresh_requires_identical_admitted_platform_and_source_bytes(self):
+        from datetime import datetime, timezone
+        revision = "a" * 40
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        record = {"id": 88, "run_attempt": 1, "head_sha": revision, "run_started_at": now}
+        names = [f"native-source-{revision}-1", *(f"native-oci-{arch}-{revision}-1" for arch in ("amd64", "arm64"))]
+        artifacts = []
+        for i, name in enumerate(names, 1):
+            artifacts.append({"id": i, "name": name, "expired": False, "size_in_bytes": 1000,
+                              "digest": "sha256:" + str(i) * 64,
+                              "workflow_run": {"id": 88, "repository_id": p.REPO_ID,
+                                               "head_repository_id": p.REPO_ID, "head_branch": "main",
+                                               "head_sha": revision}})
+        module_recipe = {"recipe_sha256": "1" * 64, "qualification_policy_sha256": "2" * 64}
+        admitted_map = {"ffmpeg-9.1.tar.xz": "3" * 64, "tools/decoder/build.sh": "4" * 64,
+                        "tools/patch-builder.sh": "5" * 64, "LICENSE": "6" * 64,
+                        "config.h": "7" * 64, "config_components.h": "8" * 64,
+                        "configure-summary": "9" * 64, "installed-apks": "a" * 64,
+                        "native-inputs": "b" * 64, "ffmpeg-link.map": "c" * 64}
+        changed = {"decoder": None, "source": None}
+        def fake_extract(_zip, _metadata, targets):
+            for name, (_cap, target) in targets.items():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"synthetic " + name.encode())
+        def run_path(path):
+            name = Path(path).name
+            if name == "native-evidence.py":
+                return {"check_source": lambda *_a, **_kw: {"revision": revision, "run": "88", "attempt": "1",
+                                                               "runtime_source_sha256": "d" * 64,
+                                                               "advisories_sha256": "e" * 64},
+                        "read_json": lambda *_a: {"retrieved": now, "components": {"ffmpeg": []}},
+                        "platform_identity": lambda _d, _s, arch, *_a: {"producer": {
+                            "decoder_sha256": changed["decoder"] or "f" * 64,
+                            "builder_fingerprint": "6" * 64, "source_sha256": "7" * 64}}}
+            if name == "release-sources.py":
+                return {"relevant_advisory_identity": lambda item: item["components"]}
+            if name == "component.py":
+                return {"verify_package": lambda _p, _a, **_kw: {"executable": {"sha256": "f" * 64},
+                            "recipe": {}, "qualification_policy": {},
+                            "qualification": {"builder_fingerprint": "6" * 64,
+                                               "runtime_source_sha256": "d" * 64}},
+                        "identity_digests": lambda *_a: module_recipe}
+            if name == "component-consumer.py":
+                return {"DEFAULT_LOCK": Path("components.lock.json"), "pin_for": lambda *_a: module_recipe}
+            if name == "native-handoff.py":
+                def check_source(path, *_a, include_members=False, **_kw):
+                    is_admitted = "components" in Path(path).parts
+                    members = dict(admitted_map)
+                    if changed["source"] and not is_admitted:
+                        members["tools/decoder/build.sh"] = changed["source"]
+                    return ("raw", members) if include_members else "raw"
+                return {"HERE": HERE / "decoder", "check_source": check_source}
+            if name == "verify-artifacts.py":
+                return {"SOURCE": {"ffmpeg-9.1.tar.xz": "3" * 64},
+                        "RECIPE": ["build.sh"], "BUILDER_RECIPE": ["tools/patch-builder.sh"]}
+            raise AssertionError(path)
+        packages = {arch: Path("components") / arch for arch in ("amd64", "arm64")}
+        context = {"packages": packages, "current_advisories": {"components": {"ffmpeg": []}},
+                   "identity": ("1" * 64, "2" * 64)}
+        with patch.object(p, "paginated", return_value={"total_count": 3, "artifacts": artifacts}), \
+             patch.object(p, "extract_members", side_effect=fake_extract), \
+             patch.object(p.subprocess, "run"), patch.object(p.runpy, "run_path", side_effect=run_path):
+            proof = p.verify_reconstruction_artifacts(record, context)
+            self.assertEqual(proof["platforms"]["amd64"]["decoder_sha256"], "f" * 64)
+            changed["decoder"] = "0" * 64
+            with self.assertRaisesRegex(p.PreflightError, "changed decoder requires separately qualified owner-controlled admission"):
+                p.verify_reconstruction_artifacts(record, context)
+            changed["decoder"] = None
+            changed["source"] = "0" * 64
+            with self.assertRaisesRegex(p.PreflightError, "source material differs"):
+                p.verify_reconstruction_artifacts(record, context)
+
     def test_prepared_recheck_revalidates_candidate_binding_and_admitted_producers(self):
         identity = ("1" * 64, "2" * 64)
         producer = {"revision": "a" * 40, "run": "100", "attempt": "1",
@@ -312,6 +384,37 @@ class Admission(unittest.TestCase):
             expected = committed_component["identity_digests"]()
         self.assertEqual(p.component_identity_at_revision(current),
                          (expected["recipe_sha256"], expected["qualification_policy_sha256"]))
+
+    def test_historical_component_identity_tracks_policy_but_not_app_only_bytes(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            def write(name, data):
+                path = repo / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            def commit(message):
+                subprocess.run(["git", "add", "recipe.txt", "policy.py", "media", "episode.mp3", "application.go"],
+                               cwd=repo, check=True, stdout=subprocess.DEVNULL)
+                subprocess.run(["git", "-c", "user.name=synthetic", "-c", "user.email=synthetic@example.invalid",
+                                "commit", "-qm", message], cwd=repo, check=True)
+                return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            write("recipe.txt", b"recipe-v1")
+            write("policy.py", b"policy-v1")
+            write("media/fixture.bin", b"media-v1")
+            write("episode.mp3", b"episode-v1")
+            write("application.go", b"app-v1")
+            first = commit("synthetic baseline")
+            args = dict(source=repo, recipe_files=("recipe.txt",), qualification_files=("policy.py",),
+                        media_directory="media", episode_path="episode.mp3")
+            first_identity = p.component_identity_at_revision(first, **args)
+            write("policy.py", b"policy-v2")
+            second = commit("synthetic policy update")
+            second_identity = p.component_identity_at_revision(second, **args)
+            self.assertNotEqual(first_identity, second_identity)
+            write("application.go", b"app-v2")
+            third = commit("synthetic app-only update")
+            self.assertEqual(second_identity, p.component_identity_at_revision(third, **args))
 
     def test_job_level_matrix_skip_inventory(self):
         for route, inactive, marker in (
@@ -381,6 +484,46 @@ class Admission(unittest.TestCase):
         admit(pr, dict(current, event="pull_request"), "pull_request")
         with self.assertRaises(p.PreflightError):
             admit(active, dict(current, event="pull_request"), "pull_request")
+
+    def test_weekly_security_attempt_requires_fresh_complete_exact_route(self):
+        jobs = []
+        for i, original in enumerate(sorted(p.ALL_JOBS)):
+            name = "classify-security" if original == "classify" else original
+            weekly_skip = (original in p.APPLICATION_JOBS or original in p.NATIVE_JOBS
+                           or original in p.RACE_JOBS or original in {"source-check", "race-compile",
+                           "filesystem (ext4)", "filesystem (xfs)", "deep"})
+            success = original in {"classify", "source-security", "candidate"} or original.startswith("image-smoke ")
+            status = "in_progress" if original == "check" else "completed"
+            conclusion = None if original == "check" else "skipped" if weekly_skip else "success" if success else "skipped"
+            jobs.append({"name": name, "id": i + 1, "run_id": 123, "run_attempt": 1, "head_sha": REV,
+                         "status": status, "conclusion": conclusion,
+                         "started_at": "2026-01-01T10:01:00Z" if original != "check" else "2026-01-01T10:03:00Z",
+                         "completed_at": None if original == "check" else "2026-01-01T10:02:00Z"})
+        record = dict(RUN, event="schedule", status="in_progress", conclusion=None)
+        payload = {"jobs": jobs, "total_count": len(jobs)}
+        p.validate_weekly_active_attempt(record, payload, REV, "123", "1", p.REPO_ID)
+        collapsed = [job for job in jobs if not job["name"].startswith("race (")
+                    and job["name"] not in p.NATIVE_JOBS | p.APPLICATION_JOBS
+                    and job["name"] not in {"filesystem (ext4)", "filesystem (xfs)"}]
+        template = dict(jobs[0], status="completed", conclusion="skipped")
+        collapsed.extend([dict(template, id=1001, name="race"), dict(template, id=1002, name="filesystem"),
+                          dict(template, id=1003, name="qualification"),
+                          dict(template, id=1004, name="application-qualification")])
+        collapsed_payload = {"jobs": collapsed, "total_count": len(collapsed)}
+        p.validate_weekly_active_attempt(record, collapsed_payload, REV, "123", "1", p.REPO_ID)
+        for name, changes in (("source-security", {"started_at": "2025-12-31T23:59:00Z"}),
+                              ("candidate", {"run_attempt": 2}),
+                              ("candidate", {"conclusion": "skipped"}),
+                              ("qualification (ubuntu-24.04, amd64)", {"conclusion": "success"})):
+            changed = [dict(job, **changes) if job["name"] == name else job for job in jobs]
+            with self.subTest(name=name, changes=changes), self.assertRaises(p.PreflightError):
+                p.validate_weekly_active_attempt(record, {"jobs": changed, "total_count": len(changed)},
+                                                 REV, "123", "1", p.REPO_ID)
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        check = workflow.split("  check:\n", 1)[1].split("  deep:\n", 1)[0]
+        step = check.split("Verify complete fresh full qualification attempt", 1)[1]
+        self.assertIn("GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule }}", step)
+        self.assertNotIn("github.event.schedule != '17 5 * * 1'", step)
 
     def test_race_inventory_and_release_gate(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()

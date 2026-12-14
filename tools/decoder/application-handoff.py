@@ -17,6 +17,9 @@ ROOT = HERE.parents[1]
 spec = importlib.util.spec_from_file_location("podcairn_oci_inspector", HERE.parent / "inspect-oci.py")
 oci = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(oci)
+native_spec = importlib.util.spec_from_file_location("application_native_handoff", HERE / "native-handoff.py")
+native_handoff = importlib.util.module_from_spec(native_spec)
+native_spec.loader.exec_module(native_handoff)
 ARCHES = ("amd64", "arm64")
 
 
@@ -30,9 +33,7 @@ def canonical(value):
 
 
 def identity(revision, run, attempt):
-    require(re.fullmatch(r"[a-f0-9]{40}", revision) and run.isdigit() and attempt.isdigit()
-            and int(run) > 0 and int(attempt) > 0,
-            "invalid application qualification identity")
+    native_handoff.context(revision, run, attempt)
 
 
 def index_digest(archive):

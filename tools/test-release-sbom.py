@@ -2,6 +2,7 @@
 import importlib.util
 import hashlib
 import json
+import copy
 from pathlib import Path
 import tempfile
 import unittest
@@ -22,9 +23,16 @@ class Evidence(unittest.TestCase):
         component_evidence = dict(producer=producer, runtime_source=source,
             platform=dict(decoder="sha256:" + "d" * 64, manifest="sha256:" + "3" * 64, config="sha256:" + "4" * 64),
             sbom={"bomFormat": "CycloneDX", "version": 1})
-        manifest = {"component": {"architecture": "amd64"}, "executable": {"sha256": "d" * 64},
+        evidence_raw = s.native.handoff.canonical(component_evidence) + b"\n"
+        manifest = {"schema": "org.podcairn.decoder-component", "schema_version": 2,
+                    "component": {"architecture": "amd64"}, "executable": {"sha256": "d" * 64},
+                    "source": {"source_package_sha256": producer["source_sha256"]},
+                    "recipe": {}, "qualification_policy": {},
+                    "files": {"qualification/native-evidence.json": {
+                        "sha256": hashlib.sha256(evidence_raw).hexdigest(), "size": len(evidence_raw), "mode": "0444"}},
                     "qualification": {**{key: producer[key] for key in ("revision", "run", "attempt", "builder_fingerprint")},
-                                      "native_oci_index": producer["index"], "native_oci_archive_sha256": producer["archive_sha256"]}}
+                                      "native_oci_index": producer["index"], "native_oci_archive_sha256": producer["archive_sha256"],
+                                      "runtime_source_sha256": source["runtime_source_sha256"]}}
         manifest_sha = hashlib.sha256((json.dumps(manifest, ensure_ascii=True, separators=(",", ":"), sort_keys=True) + "\n").encode()).hexdigest()
         expected = dict(architecture="amd64", revision="5" * 40, index="sha256:" + "6" * 64,
                         archive_sha256="7" * 64, run_id="123", run_attempt="1", candidate_builder="8" * 64,
@@ -39,7 +47,9 @@ class Evidence(unittest.TestCase):
                    "component": {"manifest_sha256": manifest_sha, "manifest": manifest,
                                  "native_evidence": component_evidence}}
         lock = object()
-        with patch.object(s.native.handoff.consumer, "pin_for", return_value={"manifest_sha256": manifest_sha}), \
+        pin = lambda _lock, _arch: {"manifest_sha256": wrapper["component"]["manifest_sha256"],
+                                    **s.native.handoff.module("test_component", s.native.handoff.HERE / "component.py").identity_digests({}, {})}
+        with patch.object(s.native.handoff.consumer, "pin_for", side_effect=pin), \
              patch.object(s.native, "check_platform_record", return_value=source) as verify_component:
             self.assertEqual(s.native_record(wrapper, expected, lock), source)
             identity = verify_component.call_args.args[1]
@@ -48,6 +58,27 @@ class Evidence(unittest.TestCase):
         wrapper["application"]["run_attempt"] = "2"
         with self.assertRaisesRegex(ValueError, "exact application candidate"):
             s.native_record(wrapper, expected, lock)
+
+        wrapper["application"]["run_attempt"] = expected["run_attempt"]
+        for field in ("source", "platform", "sbom"):
+            changed = copy.deepcopy(wrapper)
+            if field == "source":
+                changed["component"]["native_evidence"]["producer"]["source_sha256"] = "0" * 64
+            elif field == "platform":
+                changed["component"]["native_evidence"]["platform"]["manifest"] = "sha256:" + "0" * 64
+            else:
+                changed["component"]["native_evidence"]["sbom"]["spoofed"] = "changed"
+            changed_evidence = s.native.handoff.canonical(changed["component"]["native_evidence"]) + b"\n"
+            changed["component"]["manifest"]["files"]["qualification/native-evidence.json"] = {
+                "sha256": hashlib.sha256(changed_evidence).hexdigest(), "size": len(changed_evidence), "mode": "0444"}
+            changed_manifest = (json.dumps(changed["component"]["manifest"], ensure_ascii=True,
+                                           separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
+            changed["component"]["manifest_sha256"] = hashlib.sha256(changed_manifest).hexdigest()
+            with self.subTest(field=field), patch.object(s.native.handoff.consumer, "pin_for", side_effect=lambda *_: {
+                    "manifest_sha256": changed["component"]["manifest_sha256"],
+                    **s.native.handoff.module("test_component", s.native.handoff.HERE / "component.py").identity_digests({}, {})}):
+                with self.assertRaises(ValueError):
+                    s.native_record(changed, expected, lock)
 
     def test_binding_and_negative_controls(self):
         with tempfile.TemporaryDirectory() as tmp:

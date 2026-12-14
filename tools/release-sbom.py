@@ -80,7 +80,8 @@ def identity(receipt, inspection, arch):
 def native_record(evidence, expected, component_lock=None):
     if not (type(evidence) is dict and evidence.get("schema") == "org.podcairn.application-component-evidence"):
         return native.check_platform_record(evidence, expected)
-    require(evidence.get("schema_version") == 1 and set(evidence) == {"schema", "schema_version", "application", "component"},
+    require(type(evidence.get("schema_version")) is int and evidence.get("schema_version") == 1
+            and set(evidence) == {"schema", "schema_version", "application", "component"},
             "invalid admitted-component evidence wrapper")
     app = evidence["application"]
     require(type(app) is dict and set(app) == {"architecture", "revision", "index", "archive_sha256",
@@ -99,16 +100,35 @@ def native_record(evidence, expected, component_lock=None):
     raw_manifest = (json.dumps(manifest, ensure_ascii=True, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
     consumer = native.handoff.consumer
     pin = consumer.pin_for(component_lock or consumer.DEFAULT_LOCK, expected["architecture"])
-    require(hashlib.sha256(raw_manifest).hexdigest() == component["manifest_sha256"] == pin["manifest_sha256"]
+    component_module = native.handoff.module("sbom_component", native.handoff.HERE / "component.py")
+    evidence_raw = (json.dumps(component["native_evidence"], ensure_ascii=True,
+                               separators=(",", ":"), sort_keys=True) + "\n").encode("ascii")
+    require(type(manifest) is dict and type(manifest.get("schema_version")) is int
+            and manifest.get("schema_version") == 2
+            and hashlib.sha256(raw_manifest).hexdigest() == component["manifest_sha256"] == pin["manifest_sha256"]
+            and component_module.identity_digests(manifest.get("recipe"), manifest.get("qualification_policy"))
+            == {key: pin[key] for key in ("recipe_sha256", "qualification_policy_sha256")}
             and manifest["component"]["architecture"] == expected["architecture"]
             and manifest["executable"]["sha256"] == expected["decoder_sha256"],
             "admitted component manifest does not match final application decoder")
+    evidence_row = manifest.get("files", {}).get("qualification/native-evidence.json")
+    require(type(evidence_row) is dict and evidence_row == {
+                "sha256": hashlib.sha256(evidence_raw).hexdigest(), "size": len(evidence_raw), "mode": "0444"},
+            "admitted native evidence bytes do not match the pinned package inventory")
     component_evidence = component["native_evidence"]
     producer = component_evidence["producer"]
     qualification = manifest["qualification"]
+    source = manifest["source"]
+    runtime_source = component_evidence["runtime_source"]
     require(all(producer[key] == qualification[key] for key in ("revision", "run", "attempt", "builder_fingerprint"))
             and producer["index"] == qualification["native_oci_index"]
-            and producer["archive_sha256"] == qualification["native_oci_archive_sha256"],
+            and producer["archive_sha256"] == qualification["native_oci_archive_sha256"]
+            and producer["decoder_sha256"] == manifest["executable"]["sha256"]
+            and producer["source_sha256"] == source["source_package_sha256"]
+            and runtime_source["runtime_source_sha256"] == qualification["runtime_source_sha256"]
+            and runtime_source["revision"] == producer["revision"]
+            and runtime_source["run"] == producer["run"]
+            and runtime_source["attempt"] == producer["attempt"],
             "component native evidence differs from its manifest")
     component_identity = {
         "architecture": expected["architecture"], "revision": producer["revision"],

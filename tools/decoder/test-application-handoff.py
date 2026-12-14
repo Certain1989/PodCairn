@@ -24,6 +24,12 @@ fixtures = load("oci_fixtures", HERE.parent / "test-inspect-oci.py")
 
 
 class ApplicationHandoffTests(unittest.TestCase):
+    def test_application_identity_uses_bounded_ascii_native_forms(self):
+        handoff.identity("a" * 40, "123", "1")
+        for run, attempt in (("١", "1"), ("9" * 21, "1"), ("1", "9" * 10), ("0", "1")):
+            with self.subTest(run=run, attempt=attempt), self.assertRaises(ValueError):
+                handoff.identity("a" * 40, run, attempt)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

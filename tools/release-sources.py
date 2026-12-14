@@ -122,8 +122,6 @@ def bind_admitted(work, components, revision, run, attempt, index, archive, *, r
             manifest['qualification']['run'], manifest['qualification']['attempt'], require_fresh=False)
         current_advisories = native.read_json(sources / 'runtime/native-advisories.json')
         component_advisories = native.read_json(embedded_sources / 'native-advisories.json')
-        if release:
-            require_current_reconstruction(component_advisories['retrieved'])
         # A current app run has a different attempt and retrieval timestamp.
         # Compare stable source identity and advisory findings while preserving
         # each independently verified receipt and its original provenance.
