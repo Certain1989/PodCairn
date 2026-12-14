@@ -179,10 +179,12 @@ def identities():
 
 def query(directory, nvd=maintenance.nvd_matches, fetch_bytes=maintenance.fetch_bytes, components=None, ffmpeg_review=ffmpeg_review_matches):
     components = identities() if components is None else components
+    print('Retrieving pinned Alpine v3.24 security inventory', flush=True)
     raw = fetch_bytes(SECDB)
     payload = json.loads(raw)
     results = {}
     for origin, (version, product, upstream) in components.items():
+        print(f'Querying pinned {origin} {version} advisory inputs', flush=True)
         cpe = f'cpe:2.3:a:{product}:{upstream}:*:*:*:*:*:*:*'
         ids = nvd(cpe)
         require(type(ids) is list and len(ids) == len(set(ids)) and all(re.fullmatch(CVE, ident) for ident in ids),
