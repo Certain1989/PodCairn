@@ -156,7 +156,10 @@ class Context(unittest.TestCase):
         for consumer in (readback_script, (ROOT / "tools/decoder/build-application.sh").read_text()):
             self.assertIn('docker image save --platform "linux/$platform" "$image_id"', consumer)
             self.assertIn('component-consumer.py extract-image-layer', consumer)
-            self.assertIn('component-consumer.py stage-rootfs', consumer)
+            if consumer == readback_script:
+                self.assertIn('component-consumer.py verify-rootfs', consumer)
+            else:
+                self.assertIn('component-consumer.py stage-rootfs', consumer)
             if consumer == readback_script:
                 self.assertNotIn('docker create', consumer)
             self.assertNotIn('docker export', consumer)
