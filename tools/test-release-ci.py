@@ -3,12 +3,15 @@ import ast
 import hashlib
 import importlib.util
 import json
+import io
 import os
 import re
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
+import tarfile
 import textwrap
 import unittest
 from unittest.mock import patch
@@ -117,31 +120,114 @@ class Admission(unittest.TestCase):
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
 
-    def test_release_matches_reconstruction_to_admitted_identity(self):
-        record = dict(RUN, id=456, run_attempt=1, run_number=12, event="schedule",
-                      display_title="Validate monthly component reconstruction")
-        jobs = [dict(job, run_id=456) for job in jobs_fixture()]
+    def test_component_identity_is_stable_across_pin_and_squash_revisions(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Synthetic"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "synthetic@example.invalid"], check=True)
+
+            def commit(files, message, *, orphan=False):
+                if orphan:
+                    subprocess.run(["git", "-C", str(repo), "checkout", "--orphan", "squash"],
+                                   check=True, stdout=subprocess.DEVNULL)
+                    subprocess.run(["git", "-C", str(repo), "rm", "-rf", "."], check=True,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for name, value in files.items():
+                    path = repo / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(value)
+                subprocess.run(["git", "-C", str(repo), "add", "recipe.txt", "policy.txt", "app.txt"], check=True)
+                subprocess.run(["git", "-C", str(repo), "commit", "-qm", message], check=True)
+                return subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+            producer = commit({"recipe.txt": "recipe", "policy.txt": "policy", "app.txt": "producer"}, "producer")
+            pin_admission = commit({"app.txt": "pin"}, "pin admission")
+            app_only = commit({"app.txt": "app-only"}, "application-only revision")
+            squash = commit({"recipe.txt": "recipe", "policy.txt": "policy", "app.txt": "squashed"},
+                            "squash integration", orphan=True)
+            changed_recipe = commit({"recipe.txt": "new recipe", "policy.txt": "policy", "app.txt": "current"},
+                                    "component input changed")
+            identity = lambda revision: p.component_identity_at_revision(
+                revision, source=repo, recipe_files=("recipe.txt",), qualification_files=("policy.txt",),
+                media_directory="media", episode_path="episode.mp3")
+            self.assertNotEqual(producer, pin_admission)
+            self.assertNotEqual(pin_admission, app_only)
+            self.assertNotEqual(producer, squash)
+            self.assertEqual(identity(producer), identity(pin_admission))
+            self.assertEqual(identity(producer), identity(app_only))
+            self.assertEqual(identity(producer), identity(squash))
+            self.assertNotEqual(identity(producer), identity(changed_recipe))
+
+    def test_reconstruction_applicability_follows_component_identity_and_producer_time(self):
+        component_identity = ("1" * 64, "2" * 64)
+        other_identity = ("3" * 64, "4" * 64)
+        producer_sha, squash_sha, other_sha = "a" * 40, "b" * 40, "c" * 40
+        producer = {"amd64": {"revision": producer_sha, "run": "100", "attempt": "1"},
+                    "arm64": {"revision": producer_sha, "run": "100", "attempt": "1"}}
+        producer_run = dict(RUN, id=100, run_attempt=1, run_number=10, head_sha=producer_sha)
+        producer_records = [producer_run]
+        def producer_record(path):
+            self.assertEqual(path, "actions/runs/100/attempts/1")
+            return producer_records[0]
+        def monthly(number, sha, *, status="completed", conclusion="success", run_id=456):
+            return dict(RUN, id=run_id, run_attempt=1, run_number=number, head_sha=sha,
+                        event="schedule", display_title="Validate monthly component reconstruction",
+                        status=status, conclusion=conclusion)
         def runs(rows):
             return {"workflow_runs": rows, "total_count": len(rows)}
-        get_runs = lambda *_args: runs([record])
-        get_jobs = lambda *_args: {"jobs": jobs, "total_count": len(jobs)}
-        self.assertIsNone(p.require_latest_component_reconstruction({REV}, lambda *_args: runs([]), get_jobs))
-        unrelated = dict(record, head_sha="2" * 40)
-        self.assertIsNone(p.require_latest_component_reconstruction({REV}, lambda *_args: runs([unrelated]), get_jobs))
-        self.assertEqual(p.require_latest_component_reconstruction({REV}, get_runs, get_jobs), record)
-        failed = dict(record, run_number=13, status="completed", conclusion="failure")
+        def jobs_for(record):
+            jobs = []
+            for job in jobs_fixture():
+                row = dict(job, run_id=record["id"], run_attempt=record["run_attempt"],
+                           head_sha=record["head_sha"])
+                jobs.append(row)
+            return {"jobs": jobs, "total_count": len(jobs)}
+        def check(rows, identities):
+            revision_identities = {producer_sha: component_identity, **identities}
+            return p.require_latest_component_reconstruction(
+                component_identity, producer, lambda *_args: runs(rows),
+                lambda _path, _field: jobs_for(rows[0]), producer_record,
+                lambda revision: revision_identities[revision])
+
+        # A first admitted package supplies a fresh native reconstruction before any monthly schedule.
+        self.assertIsNone(check([], {producer_sha: component_identity}))
+        producer_records[0] = dict(producer_run, run_attempt=2)
+        with self.assertRaisesRegex(p.PreflightError, "producer attempt"):
+            check([], {producer_sha: component_identity})
+        producer_records[0] = producer_run
+        # A failed refresh predating the newly admitted successful producer is superseded.
+        old_failure = monthly(9, producer_sha, status="completed", conclusion="failure")
+        self.assertIsNone(check([old_failure], {producer_sha: component_identity}))
+        # Pin admission and squash change application SHA only; a later matching failure/pending run applies.
+        failed = monthly(11, squash_sha, status="completed", conclusion="failure")
+        superseded = monthly(10, producer_sha)
         with self.assertRaisesRegex(p.PreflightError, "unqualified validation run"):
-            p.require_latest_component_reconstruction({REV}, lambda *_args: runs([record, failed]), get_jobs)
-        replacement = "3" * 40
-        self.assertIsNone(p.require_latest_component_reconstruction({replacement}, lambda *_args: runs([failed]), get_jobs))
-        pending_run = dict(record, run_number=14, status="in_progress", conclusion=None)
+            check([superseded, failed], {squash_sha: component_identity})
+        pending = monthly(12, squash_sha, status="in_progress", conclusion=None)
         with self.assertRaisesRegex(p.PreflightError, "unqualified validation run"):
-            p.require_latest_component_reconstruction({REV}, lambda *_args: runs([record, pending_run]), get_jobs)
-        pending = [dict(job, status="in_progress", conclusion=None)
-                   if job["name"] in p.NATIVE_JOBS else job for job in jobs]
-        with self.assertRaises(p.PreflightError):
-            p.require_latest_component_reconstruction({REV}, get_runs,
-                lambda *_args: {"jobs": pending, "total_count": len(pending)})
+            check([pending], {squash_sha: component_identity})
+        # A different recipe/policy is not an applicable refresh for the admitted pins.
+        unrelated = monthly(13, other_sha, status="completed", conclusion="failure")
+        self.assertIsNone(check([unrelated], {other_sha: other_identity}))
+        # A successful latest applicable refresh with both native jobs complete is accepted.
+        success = monthly(14, squash_sha)
+        self.assertEqual(check([success], {squash_sha: component_identity}), success)
+
+    def test_component_identity_at_current_revision_matches_pinned_identity_algorithm(self):
+        current = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE.parent, text=True).strip()
+        component_path = HERE / "decoder" / "component.py"
+        component = runpy.run_path(str(component_path))
+        paths = sorted(set(component["RECIPE_FILES"]) | set(component["QUALIFICATION_FILES"]) |
+                       {"pkg/podcairn/testdata/media", "pkg/podcairn/testdata/episode.mp3"})
+        snapshot = subprocess.check_output(["git", "archive", "--format=tar", current, "--", *paths],
+                                           cwd=HERE.parent)
+        with tempfile.TemporaryDirectory() as td, tarfile.open(fileobj=io.BytesIO(snapshot)) as archive:
+            archive.extractall(td, filter="data")
+            committed_component = runpy.run_path(str(Path(td) / "tools/decoder/component.py"))
+            expected = committed_component["identity_digests"]()
+        self.assertEqual(p.component_identity_at_revision(current),
+                         (expected["recipe_sha256"], expected["qualification_policy_sha256"]))
 
     def test_job_level_matrix_skip_inventory(self):
         for route, inactive, marker in (

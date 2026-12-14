@@ -35,6 +35,8 @@ LIMIT = 128 * 1024 * 1024
 SOURCE_LIMIT = 321 * 1024 * 1024
 SOURCE_MEMBERS = {"native-runtime-source.tar": SOURCE_LIMIT, "native-advisories.json": 128 * 1024,
                   "native-source-record.json": 128 * 1024}
+IDENTITY_REVISION_FILES_LIMIT = 64 * 1024 * 1024
+SOURCE_ROOT = Path(__file__).resolve().parents[1]
 
 
 class PreflightError(ValueError):
@@ -158,35 +160,157 @@ def validate_jobs(payload, revision, run, attempt, record, *, release=False):
     fresh_successes(jobs, required, timestamp(record.get("run_started_at")), timestamp(record.get("updated_at")))
 
 
-def require_latest_component_reconstruction(admitted_revisions, get_runs=paginated, get_jobs=paginated):
-    """Reject a failed refresh for this admitted source identity.
+def component_identity_at_revision(revision, *, source=SOURCE_ROOT, recipe_files=None,
+                                   qualification_files=None, media_directory="pkg/podcairn/testdata/media",
+                                   episode_path="pkg/podcairn/testdata/episode.mp3"):
+    """Read exact recipe/policy bytes from a trusted Git revision, including older main heads."""
+    require(re.fullmatch(r"[a-f0-9]{40}", revision or "") is not None,
+            "invalid component identity source revision")
+    if recipe_files is None or qualification_files is None:
+        component = runpy.run_path(str(Path(__file__).with_name("decoder") / "component.py"))
+        recipe_files = component["RECIPE_FILES"]
+        qualification_files = component["QUALIFICATION_FILES"]
+    recipe_paths = set(recipe_files)
+    policy_paths = set(qualification_files) | {episode_path}
+    pathspecs = sorted(recipe_paths | policy_paths | {media_directory})
 
-    A freshly admitted package carries its own independently verified native
-    reconstruction receipt. A monthly run is an additional refresh outcome
-    only when it targets that exact producer revision; unrelated runs cannot
-    satisfy or invalidate the current identity.
+    def git(*args, **kwargs):
+        return subprocess.check_output(["git", *args], cwd=source, timeout=60, **kwargs)
+
+    if subprocess.run(["git", "cat-file", "-e", f"{revision}^{{commit}}"], cwd=source,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode:
+        # Workflow checkouts are shallow. Fetch only the exact trusted run head
+        # needed for identity comparison; do not broaden the checkout history.
+        origin = git("remote", "get-url", "origin", text=True).strip().removesuffix(".git")
+        require(origin == f"https://github.com/{REPO}",
+                "cannot establish component identity from a noncanonical source remote")
+        subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", revision],
+                       cwd=source, check=True, stdout=subprocess.DEVNULL, timeout=120)
+    tree = git("ls-tree", "-r", "-z", revision, "--", *pathspecs)
+    blob_ids = {}
+    media_prefix = media_directory.rstrip("/") + "/"
+    for row in tree.split(b"\0"):
+        if not row:
+            continue
+        metadata, raw_path = row.split(b"\t", 1)
+        mode, kind, oid = metadata.split()
+        path = raw_path.decode("utf-8", "strict")
+        require(path in recipe_paths or path in policy_paths or path.startswith(media_prefix),
+                "unexpected path in component identity source")
+        require(mode in (b"100644", b"100755") and kind == b"blob",
+                "component identity source contains a nonregular input")
+        blob_ids[path] = oid.decode("ascii")
+    requested = sorted(set(blob_ids.values()))
+    raw = git("cat-file", "--batch", input=b"".join(oid.encode("ascii") + b"\n" for oid in requested))
+    require(len(raw) <= IDENTITY_REVISION_FILES_LIMIT,
+            "component identity source exceeds the bounded input size")
+    digests_by_oid = {}
+    offset = 0
+    for oid in requested:
+        end_header = raw.find(b"\n", offset)
+        require(end_header >= 0, "truncated component identity blob header")
+        fields = raw[offset:end_header].split()
+        require(len(fields) == 3 and fields[0].decode("ascii") == oid and fields[1] == b"blob",
+                "component identity blob lookup failed")
+        size = int(fields[2])
+        require(0 <= size <= IDENTITY_REVISION_FILES_LIMIT,
+                "component identity file exceeds the bounded input size")
+        start, end = end_header + 1, end_header + 1 + size
+        require(end < len(raw) and raw[end:end + 1] == b"\n", "truncated component identity blob")
+        digests_by_oid[oid] = hashlib.sha256(raw[start:end]).hexdigest()
+        offset = end + 1
+    recipe = {path: digests_by_oid[blob_ids[path]] if path in blob_ids else None
+              for path in sorted(recipe_paths)}
+    qualification = {path: digests_by_oid[blob_ids[path]] if path in blob_ids else None
+                     for path in sorted(policy_paths | {path for path in blob_ids if path.startswith(media_prefix)})}
+    component = runpy.run_path(str(Path(__file__).with_name("decoder") / "component.py"))
+    digests = component["identity_digests"](recipe=recipe, qualification=qualification)
+    return digests["recipe_sha256"], digests["qualification_policy_sha256"]
+
+
+def require_latest_component_reconstruction(admitted_identity, component_qualification,
+                                           get_runs=paginated, get_jobs=paginated, get_run=api,
+                                           identity_at=component_identity_at_revision):
+    """Check only monthly refreshes applicable to the exact admitted recipe/policy identity.
+
+    The admitted packages supply the initial successful reconstruction. Later
+    monthly attempts are compared by their actual source-tree inputs, so app
+    commits and squash commits retain applicability while genuinely changed
+    component inputs do not inherit old failures.
     """
-    require(type(admitted_revisions) is set and admitted_revisions and
-            all(re.fullmatch(r"[a-f0-9]{40}", item) for item in admitted_revisions),
-            "missing admitted component reconstruction identity")
+    require(type(admitted_identity) is tuple and len(admitted_identity) == 2
+            and all(type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value)
+                    for value in admitted_identity),
+            "invalid admitted component recipe/policy identity")
+    require(type(component_qualification) is dict
+            and set(component_qualification) == {"amd64", "arm64"},
+            "incomplete admitted component producer inventory")
+    producer_positions = []
+    identity_cache = {}
+
+    def identity_for(revision):
+        if revision not in identity_cache:
+            identity_cache[revision] = identity_at(revision)
+        return identity_cache[revision]
+
+    for arch, producer in sorted(component_qualification.items()):
+        require(type(producer) is dict and
+                all(type(producer.get(key)) is str for key in ("revision", "run", "attempt"))
+                and re.fullmatch(r"[a-f0-9]{40}", producer["revision"])
+                and re.fullmatch(r"[1-9][0-9]{0,19}", producer["run"])
+                and re.fullmatch(r"[1-9][0-9]{0,8}", producer["attempt"]),
+                "invalid admitted component producer provenance")
+        require(identity_for(producer["revision"]) == admitted_identity,
+                "admitted package producer revision does not match its recipe/policy pins")
+        record = get_run(f"actions/runs/{producer['run']}/attempts/{producer['attempt']}")
+        require(type(record.get("id")) is int and record["id"] == int(producer["run"])
+                and type(record.get("run_attempt")) is int and record["run_attempt"] > 0
+                and record.get("run_attempt") == int(producer["attempt"])
+                and record.get("head_sha") == producer["revision"]
+                and record.get("path") == WORKFLOW
+                and record.get("repository", {}).get("id") == REPO_ID
+                and record.get("head_repository", {}).get("id") == REPO_ID
+                and record.get("event") in ("push", "pull_request", "schedule", "workflow_dispatch")
+                and record.get("status") == "completed" and record.get("conclusion") == "success"
+                and type(record.get("run_number")) is int and record["run_number"] > 0,
+                "admitted component producer attempt is not a trusted successful run")
+        if record.get("event") == "workflow_dispatch":
+            require(record.get("actor", {}).get("login") == "Certain1989"
+                    and record.get("triggering_actor", {}).get("login") == "Certain1989",
+                    "component producer dispatch was not owner initiated")
+        producer_positions.append((record["run_number"], record["run_attempt"]))
+    boundary = max(producer_positions)
+
     runs = get_runs("actions/workflows/validate.yaml/runs?event=schedule&per_page=100", "workflow_runs")
-    monthly = [run for run in runs["workflow_runs"]
-               if run.get("display_title") == "Validate monthly component reconstruction"
-               and run.get("head_sha") in admitted_revisions]
-    if not monthly:
-        return None  # The exact pinned package evidence is the first/current reconstruction.
-    latest = max(monthly, key=lambda run: run.get("run_number", 0))
-    require(latest.get("path") == WORKFLOW and latest.get("head_branch") == "main"
-            and latest.get("repository", {}).get("id") == REPO_ID
-            and latest.get("head_repository", {}).get("id") == REPO_ID,
-            "latest component reconstruction has an unexpected origin")
-    run, attempt = str(latest.get("id", "")), str(latest.get("run_attempt", ""))
-    payload = get_jobs(f"actions/runs/{run}/jobs?per_page=100", "jobs")
-    validate_jobs(payload, latest.get("head_sha"), run, attempt, latest)
-    jobs = {job["name"]: job for job in payload["jobs"]}
-    require(all(jobs[name].get("conclusion") == "success" for name in NATIVE_JOBS),
-            "latest component reconstruction did not qualify both native architectures")
-    return latest
+    monthly = [record for record in runs["workflow_runs"]
+               if record.get("display_title") == "Validate monthly component reconstruction"]
+    monthly.sort(key=lambda record: (record.get("run_number", 0), record.get("run_attempt", 0)), reverse=True)
+    for record in monthly:
+        number, attempt = record.get("run_number"), record.get("run_attempt")
+        require(type(number) is int and number > 0 and type(attempt) is int and attempt > 0,
+                "monthly reconstruction has unresolved run ordering")
+        if (number, attempt) < boundary:
+            continue  # Superseded by the admitted package's later verified producer.
+        require(record.get("path") == WORKFLOW and record.get("event") == "schedule"
+                and record.get("head_branch") == "main"
+                and record.get("repository", {}).get("id") == REPO_ID
+                and record.get("head_repository", {}).get("id") == REPO_ID
+                and re.fullmatch(r"[a-f0-9]{40}", record.get("head_sha", ""))
+                and type(record.get("id")) is int and record["id"] > 0,
+                "monthly component reconstruction has an unexpected or unresolved origin")
+        revision = record["head_sha"]
+        if identity_for(revision) != admitted_identity:
+            continue
+        run, attempt_text = str(record["id"]), str(attempt)
+        payload = get_jobs(f"actions/runs/{run}/attempts/{attempt_text}/jobs?per_page=100", "jobs")
+        validate_jobs(payload, revision, run, attempt_text, record)
+        jobs = {job["name"]: job for job in payload["jobs"]}
+        require(all(jobs[name].get("conclusion") == "success" for name in NATIVE_JOBS),
+                "latest applicable component reconstruction did not qualify both native architectures")
+        return record
+    # No later matching monthly attempt: fresh, exact package receipts already
+    # verified by bind-admitted-release remain the current reconstruction.
+    return None
 
 
 def qualification_job_set(jobs):
@@ -374,8 +498,12 @@ def main(args):
                 "admitted component and source artifact differ")
     subprocess.run([sys.executable, "-B", "tools/release-sources.py", "bind-admitted-release", str(work), str(components), revision, run, attempt, index, archive], check=True)
     binding = json.loads((work / "sources" / "native-source-binding.json").read_text())
-    require_latest_component_reconstruction(
-        {record["revision"] for record in binding["component_qualification"].values()})
+    admitted_lock = json.loads(route["LOCK"].read_text(encoding="utf-8"))
+    pin_identities = {(pin["recipe_sha256"], pin["qualification_policy_sha256"])
+                      for pin in admitted_lock["components"].values()}
+    require(len(pin_identities) == 1,
+            "admitted platform pins do not share one component recipe/policy identity")
+    require_latest_component_reconstruction(next(iter(pin_identities)), binding["component_qualification"])
     print("Exact approved validation artifact, scan receipts, SBOMs and corresponding sources verified")
 
 
