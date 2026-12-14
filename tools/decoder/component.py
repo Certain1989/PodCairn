@@ -59,9 +59,13 @@ QUALIFICATION_FILES = (
 )
 
 
+class ComponentValidationError(ValueError):
+    """A fixed, safe component-validation reason suitable for CI diagnostics."""
+
+
 def require(ok, message):
     if not ok:
-        raise ValueError(message)
+        raise ComponentValidationError(message)
 
 
 def canonical(value):
@@ -391,5 +395,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except ComponentValidationError as error:
+        raise SystemExit(f"decoder component validation failed: {error}") from None
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError, tarfile.TarError, subprocess.SubprocessError) as error:
         raise SystemExit(f"decoder component verification failed ({type(error).__name__})") from None

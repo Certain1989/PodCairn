@@ -14,6 +14,11 @@ SPEC.loader.exec_module(component)
 
 
 class ComponentTests(unittest.TestCase):
+    def test_component_validation_errors_retain_safe_fixed_reasons(self):
+        with self.assertRaisesRegex(component.ComponentValidationError,
+                                    "manifest mode or type mismatch"):
+            component.require(False, "manifest mode or type mismatch")
+
     def test_fixture_generator_is_a_pinned_qualification_input(self):
         self.assertIn("tools/decoder/container-fixtures.py", component.QUALIFICATION_FILES)
         self.assertIn("tools/decoder/application-image-smoke.sh", component.QUALIFICATION_FILES)
