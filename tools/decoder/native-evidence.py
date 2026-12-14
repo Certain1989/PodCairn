@@ -59,7 +59,8 @@ def recent(stamp):
 
 
 def advisories(item, bundle, require_fresh=True):
-    require(type(item) is dict and set(item) == {'retrieved', 'alpine_source', 'alpine_sha256', 'components'},
+    require(type(item) is dict and set(item) == {'state', 'retrieved', 'alpine_source', 'alpine_sha256', 'components'}
+            and item['state'] in {'pending', 'final'},
             'invalid native advisory receipt')
     if require_fresh:
         recent(item['retrieved'])
@@ -70,21 +71,26 @@ def advisories(item, bundle, require_fresh=True):
     with tarfile.open(bundle, 'r:') as tar:
         for origin, (version, product, upstream) in identities.items():
             row = item['components'][origin]
-            keys = {'version', 'cpe', 'upstream_matches', 'vendor_fixed_matches', 'upstream_fixed_matches', 'unresolved'}
+            keys = {'version', 'cpe', 'upstream_matches', 'vendor_fixed_matches',
+                    'upstream_fixed_matches', 'excluded_pending', 'unresolved'}
             require(set(row) in (keys, keys | {'upstream_fix_evidence'}), 'unexpected native advisory fields')
             require(row['version'] == version and row['cpe'] == f'cpe:2.3:a:{product}:{upstream}:*:*:*:*:*:*:*',
                     'native advisory version mismatch')
-            for field in ('upstream_matches', 'vendor_fixed_matches', 'upstream_fixed_matches', 'unresolved'):
+            for field in ('upstream_matches', 'vendor_fixed_matches', 'upstream_fixed_matches',
+                          'excluded_pending', 'unresolved'):
                 ids = row[field]
                 require(type(ids) is list and ids == sorted(set(ids)) and len(ids) <= 20000
                         and all(type(i) is str and re.fullmatch(security.CVE, i) for i in ids),
                         'invalid native advisory match list')
-            matched, vendor, fixed = (set(row[k]) for k in ('upstream_matches', 'vendor_fixed_matches', 'upstream_fixed_matches'))
-            require(not row['unresolved'] and not vendor & fixed and matched == vendor | fixed,
-                    'unresolved native advisory match')
+            matched, vendor, fixed, pending = (set(row[k]) for k in
+                ('upstream_matches', 'vendor_fixed_matches', 'upstream_fixed_matches', 'excluded_pending'))
+            require(not row['unresolved'] and not vendor & fixed and not (vendor | fixed) & pending
+                    and matched == vendor | fixed | pending,
+                    'unresolved or unaccounted native advisory match')
             if origin == 'ffmpeg':
                 require(not vendor and fixed <= set(security.FFMPEG_REVIEW['advisories']), 'unreviewed FFmpeg advisory')
-                if fixed:
+                require(pending <= set(security.FFMPEG_EXCLUSIONS), 'unreviewed FFmpeg build exclusion')
+                if fixed or pending:
                     require(row.get('upstream_fix_evidence') == {k: v for k, v in security.FFMPEG_REVIEW.items() if k != 'advisories'}
                             and verify.SOURCE['ffmpeg-9.1.tar.xz'] == security.FFMPEG_REVIEW['source_sha256']
                             and verify.sha((HERE / 'ffmpeg.patch').read_bytes()) == security.FFMPEG_REVIEW['patch_sha256'],
@@ -92,10 +98,13 @@ def advisories(item, bundle, require_fresh=True):
                 else:
                     require('upstream_fix_evidence' not in row, 'unexpected FFmpeg fix evidence')
             else:
-                require(not fixed and 'upstream_fix_evidence' not in row, 'unexpected upstream fix disposition')
+                require(not fixed and not pending and 'upstream_fix_evidence' not in row, 'unexpected upstream fix disposition')
                 with tar.extractfile(origin + '/APKBUILD') as recipe:
                     known = security.recipe_fixes(recipe.read(source.RECIPE_LIMIT + 1), source.COMPONENTS[origin])
                 require(vendor <= {ident for _, ident in known}, 'vendor fix not in pinned source recipe')
+    has_pending = any(row['excluded_pending'] for row in item['components'].values())
+    require(item['state'] == ('pending' if has_pending else 'final'),
+            'native advisory state does not match pending dispositions')
 
 
 def source_identity(directory, revision, run, attempt, require_fresh=True):
@@ -165,26 +174,73 @@ def sbom(item, source_record):
                              *[{'ref': refs[x], 'dependsOn': []} for x in ('musl', 'gcc')]]}
 
 
-def platform_identity(directory, source_record, arch, revision, run, attempt, origin):
+def platform_identity(directory, source_record, arch, revision, run, attempt, origin, source_dir=None):
     item = handoff.receipt(directory, arch, revision, run, attempt)
     require({p.name for p in directory.iterdir()} == {'native.json', 'platform.oci.tar', 'ffmpeg-source.tar.gz'},
             'unexpected native producer inventory')
     require(handoff.hash_file(directory / 'platform.oci.tar', handoff.oci.LIMIT) == item['archive_sha256'], 'native image digest mismatch')
-    require(handoff.check_source(directory / 'ffmpeg-source.tar.gz', item['decoder_sha256'], arch) == item['source_sha256'],
-            'native FFmpeg source digest mismatch')
+    package_sha, source_files = handoff.check_source(directory / 'ffmpeg-source.tar.gz',
+        item['decoder_sha256'], arch, include_contents=True)
+    require(package_sha == item['source_sha256'], 'native FFmpeg source digest mismatch')
+    require(source_dir is not None, 'missing native advisory source for final disposition')
+    scan = read_json(source_dir / 'native-advisories.json')
+    disposition = final_advisories(scan, arch, source_files, source_record, item, source_dir)
     evidence = {}
     handoff.oci.inspect(directory / 'platform.oci.tar', item['index'], revision, ROOT, origin=origin, native=arch, evidence=evidence)
     require(evidence[arch]['decoder'] == 'sha256:' + item['decoder_sha256'], 'native decoder digest mismatch')
-    return {'producer': item, 'runtime_source': source_record, 'platform': evidence[arch], 'sbom': sbom(item, source_record)}
+    return {'producer': item, 'runtime_source': source_record, 'platform': evidence[arch],
+            'sbom': sbom(item, source_record), 'advisory_dispositions': disposition}
 
 
-def check_platform_record(record, identity):
+def final_advisories(scan, arch, source_files, source_record, producer, source_dir):
+    """Resolve only reviewed exclusions proven absent from this native binary."""
+    advisories(scan, source_dir / 'native-runtime-source.tar')
+    row = scan['components']['ffmpeg']
+    pending = row['excluded_pending']
+    config = source_files['config_components.h'].decode('ascii')
+    link_map = source_files['ffmpeg-link.map'].decode('utf-8', errors='strict')
+    for symbol, object_file in (('ARESAMPLE', 'af_aresample.o'), ('HFLIP', 'vf_hflip.o')):
+        require(f'#define CONFIG_{symbol}_FILTER 1' in config
+                and re.search(rf'^libavfilter/libavfilter\.a\({re.escape(object_file)}\)$', link_map, re.M),
+                'native positive-control filter missing from generated build')
+    patch_sha = verify.sha((HERE / 'ffmpeg.patch').read_bytes())
+    require(patch_sha == security.FFMPEG_REVIEW['patch_sha256']
+            and verify.SOURCE['ffmpeg-9.1.tar.xz'] == security.FFMPEG_REVIEW['source_sha256'],
+            'native reviewed source or patch identity changed')
+    result = []
+    for ident in pending:
+        object_file, symbols, upstream = security.FFMPEG_EXCLUSIONS[ident]
+        for symbol in symbols:
+            require(f'#define CONFIG_{symbol}_FILTER 0' in config,
+                    'reviewed filter is enabled in generated native configuration')
+        require(not re.search(rf'^libavfilter/libavfilter\.a\({re.escape(object_file)}\)$', link_map, re.M),
+                'reviewed affected object is present in native link map')
+        result.append({'advisory': ident, 'status': 'excluded', 'affected_object': object_file,
+            'affected_source': object_file[:-2] + '.c',
+            'upstream_reference': 'https://github.com/FFmpeg/FFmpeg/commit/' + upstream,
+            'rationale': security.EXCLUSION_RATIONALE,
+            'review_scope': 'FFmpeg 9.1 pinned source and the exact native component build for this architecture.',
+            'evidence': {'architecture': arch, 'source_archive_sha256': security.FFMPEG_REVIEW['source_sha256'],
+                'patch_sha256': patch_sha, 'source_package_sha256': producer['source_sha256'],
+                'runtime_source_sha256': source_record['runtime_source_sha256'],
+                'config_components_sha256': verify.sha(source_files['config_components.h']),
+                'link_map_sha256': verify.sha(source_files['ffmpeg-link.map']),
+                'binary_sha256': producer['decoder_sha256']}})
+    return {'state': 'final', 'architecture': arch,
+        'advisories_sha256': source_record['advisories_sha256'],
+        'upstream_matches': row['upstream_matches'],
+        'reviewed_upstream_fixes': row['upstream_fixed_matches'],
+        'excluded': result, 'unresolved': row['unresolved']}
+
+
+def check_platform_record(record, identity, *, source_package=None, runtime_source_dir=None):
     """Check a producer's evidence against the independently inspected merged image.
 
     This is metadata admission; the release preflight must also recheck the
     exact source packages and advisory record bytes before publication.
     """
-    require(type(record) is dict and set(record) == {'producer', 'runtime_source', 'platform', 'sbom'},
+    require(type(record) is dict and set(record) ==
+            {'producer', 'runtime_source', 'platform', 'sbom', 'advisory_dispositions'},
             'unexpected native platform evidence')
     arch, revision, run, attempt = (identity[k] for k in ('architecture', 'revision', 'run_id', 'run_attempt'))
     item = handoff.check_receipt(record['producer'], arch, revision, run, attempt)
@@ -200,6 +256,58 @@ def check_platform_record(record, identity):
                                   'manifest': identity['manifest'], 'config': identity['runtime_config']},
             'native platform does not match inspected image')
     require(record['sbom'] == sbom(item, source_record), 'native SBOM component or source binding mismatch')
+    final = record['advisory_dispositions']
+    require(type(final) is dict and set(final) == {'state', 'architecture', 'advisories_sha256',
+            'upstream_matches', 'reviewed_upstream_fixes', 'excluded', 'unresolved'}
+            and final['state'] == 'final' and final['architecture'] == arch and final['unresolved'] == []
+            and final['advisories_sha256'] == source_record['advisories_sha256']
+            and type(final['upstream_matches']) is list
+            and final['upstream_matches'] == sorted(set(final['upstream_matches']))
+            and all(type(ident) is str and re.fullmatch(security.CVE, ident) for ident in final['upstream_matches'])
+            and type(final['reviewed_upstream_fixes']) is list
+            and final['reviewed_upstream_fixes'] == sorted(set(final['reviewed_upstream_fixes']))
+            and set(final['reviewed_upstream_fixes']) <= set(security.FFMPEG_REVIEW['advisories'])
+            and type(final['excluded']) is list,
+            'native advisory disposition is incomplete or pending')
+    for entry in final['excluded']:
+        require(type(entry) is dict and set(entry) ==
+                {'advisory', 'status', 'affected_object', 'affected_source', 'upstream_reference',
+                 'rationale', 'review_scope', 'evidence'}
+                and entry['advisory'] in security.FFMPEG_EXCLUSIONS and entry['status'] == 'excluded'
+                and entry['affected_object'] == security.FFMPEG_EXCLUSIONS[entry['advisory']][0]
+                and entry['affected_source'] == security.FFMPEG_EXCLUSIONS[entry['advisory']][0][:-2] + '.c'
+                and entry['upstream_reference'] == 'https://github.com/FFmpeg/FFmpeg/commit/' + security.FFMPEG_EXCLUSIONS[entry['advisory']][2]
+                and entry['rationale'] == security.EXCLUSION_RATIONALE
+                and entry['review_scope'] == 'FFmpeg 9.1 pinned source and the exact native component build for this architecture.',
+                'invalid native advisory exclusion record')
+        evidence = entry['evidence']
+        require(type(evidence) is dict and set(evidence) == {'architecture', 'source_archive_sha256',
+                'patch_sha256', 'source_package_sha256', 'runtime_source_sha256',
+                'config_components_sha256', 'link_map_sha256', 'binary_sha256'}
+                and evidence['architecture'] == arch and evidence['binary_sha256'] == item['decoder_sha256']
+                and evidence['source_archive_sha256'] == security.FFMPEG_REVIEW['source_sha256']
+                and evidence['patch_sha256'] == security.FFMPEG_REVIEW['patch_sha256']
+                and evidence['source_package_sha256'] == item['source_sha256']
+                and evidence['runtime_source_sha256'] == source_record['runtime_source_sha256']
+                and all(re.fullmatch(r'[a-f0-9]{64}', evidence[k]) for k in
+                    ('config_components_sha256', 'link_map_sha256')),
+                'native advisory exclusion evidence identity mismatch')
+    require([entry['advisory'] for entry in final['excluded']] == sorted(set(entry['advisory'] for entry in final['excluded'])),
+            'duplicate or unordered native advisory exclusions')
+    excluded_ids = {entry['advisory'] for entry in final['excluded']}
+    fixed_ids = set(final['reviewed_upstream_fixes'])
+    require(excluded_ids == set(final['upstream_matches']) & set(security.FFMPEG_EXCLUSIONS)
+            and set(final['upstream_matches']) == excluded_ids | fixed_ids,
+            'native advisory matches are missing a final disposition')
+    require((source_package is None) == (runtime_source_dir is None),
+            'incomplete native advisory source verification inputs')
+    if source_package is not None:
+        package_sha, source_files = handoff.check_source(source_package, item['decoder_sha256'], arch,
+            include_contents=True)
+        require(package_sha == item['source_sha256'], 'native advisory source package digest mismatch')
+        scan = read_json(runtime_source_dir / 'native-advisories.json')
+        require(final_advisories(scan, arch, source_files, source_record, item, runtime_source_dir) == final,
+                'native advisory disposition differs from exact source and build evidence')
     return source_record
 
 
@@ -217,7 +325,8 @@ def main():
         record_source(args.source, revision, run, attempt)
     else:
         origin = subprocess.check_output(['git', 'remote', 'get-url', 'origin'], cwd=ROOT, text=True).strip().removesuffix('.git')
-        item = platform_identity(args.native, check_source(args.source, revision, run, attempt), args.arch, revision, run, attempt, origin)
+        item = platform_identity(args.native, check_source(args.source, revision, run, attempt),
+            args.arch, revision, run, attempt, origin, source_dir=args.source)
         write_json(args.output, item)
         print(f'Exact {args.arch} native SBOM, source and advisory evidence bound to decoder {item["producer"]["decoder_sha256"]}')
 

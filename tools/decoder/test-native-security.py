@@ -56,14 +56,18 @@ class NativeSecurity(unittest.TestCase):
 
     def test_reviewed_upstream_fix_bound_to_exact_source(self):
         value = b'synthetic corrected source'
+        hflip = b'synthetic upstream hflip correction'
         archive = self.root / 'source.tar.xz'
         with tarfile.open(archive, 'w:xz') as tar:
-            member = tarfile.TarInfo('ffmpeg-9.1/libavformat/iamf_parse.c')
-            member.size = len(value)
-            tar.addfile(member, io.BytesIO(value))
+            for path, contents in (('libavformat/iamf_parse.c', value),
+                                   ('libavfilter/vf_hflip.c', hflip)):
+                member = tarfile.TarInfo('ffmpeg-9.1/' + path)
+                member.size = len(contents)
+                tar.addfile(member, io.BytesIO(contents))
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         review = dict(security.FFMPEG_REVIEW, source_sha256=digest,
-                      fixed_source_sha256=hashlib.sha256(value).hexdigest())
+                      fixed_source_sha256=hashlib.sha256(value).hexdigest(),
+                      hflip_fixed_source_sha256=hashlib.sha256(hflip).hexdigest())
         ids = list(review['advisories']) + ['CVE-2099-1234']
         def download(url, dest, algorithm, expected, limit):
             dest.write_bytes(archive.read_bytes())
@@ -86,6 +90,30 @@ class NativeSecurity(unittest.TestCase):
         self.assertEqual(result['upstream_fixed_matches'], ids)
         self.assertEqual(result['unresolved'], ['CVE-2099-1234'])
         self.assertEqual(result['upstream_fix_evidence']['fix_commit'], security.FFMPEG_REVIEW['fix_commit'])
+
+    def test_build_exclusion_stays_pending_and_unknown_match_stays_unresolved(self):
+        excluded = sorted(security.FFMPEG_EXCLUSIONS)[0]
+        unknown = 'CVE-2099-9876'
+        ids = [excluded, unknown]
+        with patch.object(security.source, 'COMPONENTS', {'musl': self.component}), \
+             contextlib.redirect_stdout(io.StringIO()):
+            result = security.query(self.root, nvd=lambda cpe: ids if 'ffmpeg' in cpe else [],
+                fetch_bytes=lambda url: json.dumps(self.payload).encode(), components=self.components,
+                ffmpeg_review=lambda version, matched: set())
+        row = result['components']['ffmpeg']
+        self.assertEqual(result['state'], 'pending')
+        self.assertEqual(row['excluded_pending'], [excluded])
+        self.assertEqual(row['unresolved'], [unknown])
+        with patch.object(security.verify, 'sha', return_value='0' * 64), \
+             patch.object(security.source, 'COMPONENTS', {'musl': self.component}), \
+             contextlib.redirect_stdout(io.StringIO()):
+            changed = security.query(self.root, nvd=lambda cpe: ids if 'ffmpeg' in cpe else [],
+                fetch_bytes=lambda url: json.dumps(self.payload).encode(), components=self.components,
+                ffmpeg_review=lambda version, matched: set())
+        changed_row = changed['components']['ffmpeg']
+        self.assertEqual(changed['state'], 'final')
+        self.assertEqual(changed_row['excluded_pending'], [])
+        self.assertEqual(changed_row['unresolved'], ids)
 
     def test_modified_recipe_rejected(self):
         (self.root / 'musl/APKBUILD').write_bytes(self.recipe + b'changed')

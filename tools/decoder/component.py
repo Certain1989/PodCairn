@@ -231,7 +231,7 @@ def make_manifest(root, arch, native, native_evidence, require_fresh=True):
     runtime_source = verify_runtime_source(root / "corresponding-source/runtime", native,
                                           require_fresh=require_fresh)
     require(type(native_evidence) is dict and
-            set(native_evidence) == {"producer", "runtime_source", "platform", "sbom"} and
+            set(native_evidence) == {"producer", "runtime_source", "platform", "sbom", "advisory_dispositions"} and
             native_evidence.get("runtime_source") == runtime_source and
             native_evidence.get("producer") == native and
             type(native_evidence.get("platform")) is dict and
@@ -252,7 +252,8 @@ def make_manifest(root, arch, native, native_evidence, require_fresh=True):
         "native_builder": native["builder_fingerprint"],
         "manifest": native_evidence["platform"].get("manifest"),
         "runtime_config": native_evidence["platform"].get("config"),
-    })
+    }, source_package=root / "ffmpeg-source.tar.gz",
+       runtime_source_dir=root / "corresponding-source/runtime")
     expected_sbom = evidence.sbom(native, runtime_source)
     require(native_evidence.get("sbom") == expected_sbom and
             read_json(root / "sbom.json") == expected_sbom,
@@ -340,7 +341,7 @@ def create(args):
     ).strip().removesuffix(".git")
     inspected = native_evidence.platform_identity(
         producer_dir, evidence["runtime_source"], args.arch, native["revision"], native["run"],
-        native["attempt"], origin)
+        native["attempt"], origin, source_dir=args.runtime_source)
     require(inspected == evidence,
             "native evidence does not match the independently inspected producer OCI")
     args.output.mkdir(mode=0o755, parents=False)

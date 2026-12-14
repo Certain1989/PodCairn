@@ -30,6 +30,11 @@ and archive-scale validation runs monthly and on changes classified for full val
 (deep only on main or full canonical dispatch). Weekly security-only runs
 cannot authorize a release. The mandatory `source-security` job runs independently of the
 media-dependent `source-check` job; full qualification requires both.
+For native FFmpeg, a source-only advisory record may be explicitly pending
+while both exact native producers collect configuration, linker and binary
+evidence. The aggregate, component and release gates require a final record for
+each architecture; missing producers, unresolved matches or incomplete evidence
+remain failures.
 Test-only signed Ubuntu package retrieval has bounded retries and a separate
 installation budget for functional and deep validation; test timeouts and
 required tools are unchanged. The

@@ -67,7 +67,7 @@ class ComponentTests(unittest.TestCase):
 
             native_evidence.platform_identity.assert_called_once_with(
                 producer, evidence["runtime_source"], "amd64", native["revision"], "123", "1",
-                "https://github.com/Certain1989/PodCairn")
+                "https://github.com/Certain1989/PodCairn", source_dir=runtime)
 
     def test_fixture_generator_is_a_pinned_qualification_input(self):
         self.assertIn("tools/decoder/container-fixtures.py", component.QUALIFICATION_FILES)
@@ -142,7 +142,11 @@ class ComponentTests(unittest.TestCase):
         evidence = {"producer": native, "runtime_source": runtime_source,
                     "platform": {"decoder": "sha256:" + native["decoder_sha256"],
                                  "manifest": "sha256:" + "1" * 64, "config": "sha256:" + "2" * 64},
-                    "sbom": sbom}
+                    "sbom": sbom,
+                    "advisory_dispositions": {"state": "final", "architecture": "amd64",
+                        "advisories_sha256": runtime_source["advisories_sha256"],
+                        "upstream_matches": [], "reviewed_upstream_fixes": [],
+                        "excluded": [], "unresolved": []}}
         for name, value in (("qualification/native.json", native),
                             ("qualification/native-evidence.json", evidence),
                             ("sbom.json", sbom)):
@@ -152,7 +156,15 @@ class ComponentTests(unittest.TestCase):
         return native, evidence
 
     def seal(self, root, native, evidence):
-        with mock.patch.object(component, "source_id", return_value={"source_sha256": native["source_sha256"], "decoder_sha256": native["decoder_sha256"]}), \
+        original_loader = component.load_module
+        def load_module(name, path):
+            module = original_loader(name, path)
+            if name == "decoder_native_evidence":
+                original_check = module.check_platform_record
+                module.check_platform_record = lambda record, identity, **kwargs: original_check(record, identity)
+            return module
+        with mock.patch.object(component, "load_module", side_effect=load_module), \
+             mock.patch.object(component, "source_id", return_value={"source_sha256": native["source_sha256"], "decoder_sha256": native["decoder_sha256"]}), \
              mock.patch.object(component, "source_revision", return_value=native["revision"]), \
              mock.patch.object(component, "recipe_identity", return_value={name: "e" * 64 for name in component.RECIPE_FILES}), \
              mock.patch.object(component, "qualification_identity", return_value={name: "f" * 64 for name in component.QUALIFICATION_FILES}), \
@@ -166,7 +178,15 @@ class ComponentTests(unittest.TestCase):
 
     def check(self, root, recipe_hash="e", current_revision=None):
         native = json.loads((root / "qualification/native.json").read_text())
-        with mock.patch.object(component, "source_id", return_value={
+        original_loader = component.load_module
+        def load_module(name, path):
+            module = original_loader(name, path)
+            if name == "decoder_native_evidence":
+                original_check = module.check_platform_record
+                module.check_platform_record = lambda record, identity, **kwargs: original_check(record, identity)
+            return module
+        with mock.patch.object(component, "load_module", side_effect=load_module), \
+             mock.patch.object(component, "source_id", return_value={
                 "source_sha256": native["source_sha256"],
                 "decoder_sha256": native["decoder_sha256"]}), \
              mock.patch.object(component, "source_revision", return_value=current_revision or native["revision"]), \
@@ -235,7 +255,15 @@ class ComponentTests(unittest.TestCase):
             root = Path(temp)
             native, evidence = self.package(root)
             self.seal(root, native, evidence)
-            with mock.patch.object(component, "source_id", return_value={"source_sha256": native["source_sha256"], "decoder_sha256": native["decoder_sha256"]}), \
+            original_loader = component.load_module
+            def load_module(name, path):
+                module = original_loader(name, path)
+                if name == "decoder_native_evidence":
+                    original_check = module.check_platform_record
+                    module.check_platform_record = lambda record, identity, **kwargs: original_check(record, identity)
+                return module
+            with mock.patch.object(component, "load_module", side_effect=load_module), \
+                 mock.patch.object(component, "source_id", return_value={"source_sha256": native["source_sha256"], "decoder_sha256": native["decoder_sha256"]}), \
                  mock.patch.object(component, "source_revision", return_value=native["revision"]), \
                  mock.patch.object(component, "recipe_identity", return_value={name: "e" * 64 for name in component.RECIPE_FILES}), \
                  mock.patch.object(component, "qualification_identity", return_value={name: "0" * 64 for name in component.QUALIFICATION_FILES}), \

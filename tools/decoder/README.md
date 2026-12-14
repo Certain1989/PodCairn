@@ -176,6 +176,17 @@ Source artifacts request ten-day retention and actual expiry must outlive the
 seven-day binary artifacts. The combined candidate repeats the retention check.
 These are CI test artifacts, not durable release distribution.
 
+Native advisory matching preserves reviewed upstream fixes and vendor fixes.
+For individually reviewed FFmpeg advisories, the source-only scan records a
+pending disposition; it does not mark the advisory resolved. Each native
+producer must verify the exact generated filter configuration and final linker
+map for its own architecture, together with the pinned source, patch, recipe
+and decoder digest. A matched affected object, new advisory, stale or incomplete
+evidence, or missing architecture producer fails qualification. Component
+consumption and reconstruction repeat the evidence checks. This rule records
+only source units reviewed for this exact build and does not change advisory
+handling for other dependencies.
+
 For decoder-bearing released images, the matching `ffmpeg-amd64-source.tar.gz`,
 `ffmpeg-arm64-source.tar.gz`, `native-runtime-source.tar`, source/advisory
 receipts and `native-source-binding.json` are versioned assets at

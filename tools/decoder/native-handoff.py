@@ -88,7 +88,7 @@ def source_package(export, dest):
     require(dest.stat().st_size <= MAX_SOURCE, 'oversize decoder source package')
 
 
-def check_source(path, decoder_digest, arch, source=ROOT, *, include_members=False):
+def check_source(path, decoder_digest, arch, source=ROOT, *, include_members=False, include_contents=False):
     # Validate the exact pinned source and recipe inside the package and bind it
     # to the binary. Never extract paths from a downloaded archive.
     raw = file_bytes(path, MAX_SOURCE)
@@ -127,6 +127,8 @@ def check_source(path, decoder_digest, arch, source=ROOT, *, include_members=Fal
         | {'apks.lock': files['tools/decoder/apks.lock']}, arch)
     verify.check_native_inputs(files['native-inputs'], files['ffmpeg-link.map'], arch, source)
     digest = hashlib.sha256(raw).hexdigest()
+    if include_contents:
+        return digest, files
     if include_members:
         return digest, {name: hashlib.sha256(data).hexdigest() for name, data in sorted(files.items())}
     return digest
