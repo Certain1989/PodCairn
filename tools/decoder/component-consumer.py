@@ -76,16 +76,17 @@ def load_component_module():
     return module
 
 
-def stage(package, arch, manifest_sha256, output, lock_path=DEFAULT_LOCK):
+def stage(package, arch, manifest_sha256, output, lock_path=DEFAULT_LOCK, *, require_admitted=True):
     component = load_component_module()
     manifest = component.verify_package(package, arch, require_fresh=False)
     manifest_bytes = (package / "component.json").read_bytes()
     require(hashlib.sha256(manifest_bytes).hexdigest() == manifest_sha256,
             "component manifest does not match the admitted pin")
-    pin = pin_for(lock_path, arch)
-    require(component.identity_digests(manifest["recipe"], manifest["qualification_policy"]) ==
-            {name: pin[name] for name in ("recipe_sha256", "qualification_policy_sha256")},
-            "component recipe or qualification policy differs from its admitted pin")
+    if require_admitted:
+        pin = pin_for(lock_path, arch)
+        require(component.identity_digests(manifest["recipe"], manifest["qualification_policy"]) ==
+                {name: pin[name] for name in ("recipe_sha256", "qualification_policy_sha256")},
+                "component recipe or qualification policy differs from its admitted pin")
     require(not output.exists() and not output.is_symlink(), "component stage output already exists")
     output.mkdir(mode=0o755, parents=False)
     try:
@@ -200,7 +201,8 @@ def image_layer(image_tar, arch, image_id, output):
                         reader.close()
 
 
-def unpack_and_stage(rootfs_tar, arch, manifest_sha256, output, package_output=None, lock_path=DEFAULT_LOCK):
+def unpack_and_stage(rootfs_tar, arch, manifest_sha256, output, package_output=None, lock_path=DEFAULT_LOCK,
+                     *, require_admitted=True):
     component = load_component_module()
     require(rootfs_tar.is_file() and not rootfs_tar.is_symlink()
             and rootfs_tar.stat().st_size <= component.MAX_TOTAL * 2,
@@ -251,7 +253,8 @@ def unpack_and_stage(rootfs_tar, arch, manifest_sha256, output, package_output=N
                 with target.open("xb") as output_file:
                     output_file.write(data)
                 target.chmod(member.mode & 0o777)
-        stage(package, arch, manifest_sha256, output, lock_path=lock_path)
+        stage(package, arch, manifest_sha256, output, lock_path=lock_path,
+              require_admitted=require_admitted)
         if package_output is not None:
             shutil.copytree(package, package_output, symlinks=False)
     finally:
@@ -282,6 +285,12 @@ def main():
     image.add_argument("--manifest-sha256", required=True)
     image.add_argument("--package-output", type=Path)
     image.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
+    local_image = subs.add_parser("verify-rootfs")
+    local_image.add_argument("rootfs_tar", type=Path)
+    local_image.add_argument("output", type=Path)
+    local_image.add_argument("--arch", choices=sorted(ARCHES), required=True)
+    local_image.add_argument("--manifest-sha256", required=True)
+    local_image.add_argument("--package-output", type=Path)
     args = parser.parse_args()
     try:
         if args.command == "resolve":
@@ -292,11 +301,16 @@ def main():
             require(re.fullmatch(r"[a-f0-9]{64}", args.manifest_sha256) is not None,
                     "invalid component manifest digest")
             stage(args.package, args.arch, args.manifest_sha256, args.output, args.lock)
-        else:
+        elif args.command == "stage-rootfs":
             require(re.fullmatch(r"[a-f0-9]{64}", args.manifest_sha256) is not None,
                     "invalid component manifest digest")
             unpack_and_stage(args.rootfs_tar, args.arch, args.manifest_sha256, args.output,
                              package_output=args.package_output, lock_path=args.lock)
+        else:
+            require(re.fullmatch(r"[a-f0-9]{64}", args.manifest_sha256) is not None,
+                    "invalid component manifest digest")
+            unpack_and_stage(args.rootfs_tar, args.arch, args.manifest_sha256, args.output,
+                             package_output=args.package_output, require_admitted=False)
     except (OSError, ValueError, EOFError, tarfile.TarError) as error:
         raise SystemExit("decoder component consumer failed: " + str(error)) from None
 

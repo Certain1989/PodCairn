@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import tarfile
 import unittest
@@ -114,6 +115,9 @@ class ComponentConsumerTests(unittest.TestCase):
         self.assertIn("DECODER_COMPONENT_IMAGE=$image", app_builder)
         self.assertIn("tools/decoder/build.sh", component_builder)
         self.assertIn("COPY . /", component_image)
+        image_verifier = (HERE / "verify-component-image.sh").read_text()
+        self.assertIn("component-consumer.py verify-rootfs", image_verifier)
+        self.assertNotIn("component-consumer.py stage-rootfs", image_verifier)
 
     def test_application_builder_rejects_unadmitted_lock_before_image_tools(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -194,6 +198,51 @@ class ComponentConsumerTests(unittest.TestCase):
                              (package / "component.json").read_bytes())
             self.assertEqual({p.relative_to(verified_package).as_posix() for p in verified_package.rglob("*") if p.is_file()},
                              set(json.loads((package / "component.json").read_text())["files"]) | {"component.json"})
+
+    def test_local_image_readback_verifies_without_production_admission(self):
+        helper = fixture_module.ComponentTests()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "package"
+            package.mkdir()
+            native, evidence = helper.package(package)
+            helper.seal(package, native, evidence)
+            manifest_sha = hashlib.sha256((package / "component.json").read_bytes()).hexdigest()
+            rootfs = root / "component-rootfs.tar"
+            with tarfile.open(rootfs, "w:") as archive:
+                for path in sorted(package.rglob("*")):
+                    archive.add(path, arcname=path.relative_to(package).as_posix(), recursive=False)
+            verifier = SimpleNamespace(
+                MAX_TOTAL=fixture_module.component.MAX_TOTAL,
+                MAX_FILE=fixture_module.component.MAX_FILE,
+                safe_path=fixture_module.component.safe_path,
+                verify_package=lambda p, a, **_kw: helper.check(p),
+                identity_digests=fixture_module.component.identity_digests,
+            )
+            local_output = root / "local-context"
+            with mock.patch.object(consumer, "load_component_module", return_value=verifier):
+                consumer.unpack_and_stage(rootfs, "amd64", manifest_sha, local_output,
+                                          require_admitted=False)
+            self.assertEqual((local_output / "podcairn-ffmpeg").read_bytes(),
+                             (package / "podcairn-ffmpeg").read_bytes())
+            self.assertEqual((local_output / "component.json").read_bytes(),
+                             (package / "component.json").read_bytes())
+            self.assertEqual((local_output / "notices/CREDITS").read_bytes(), b"synthetic notice: CREDITS")
+            admitted_output = root / "admitted-context"
+            with mock.patch.object(consumer, "load_component_module", return_value=verifier), \
+                 self.assertRaisesRegex(ValueError, "repository is not owner-admitted"):
+                consumer.unpack_and_stage(rootfs, "amd64", manifest_sha, admitted_output)
+            self.assertFalse(admitted_output.exists())
+
+    def test_verify_rootfs_cli_selects_local_verification_only(self):
+        args = ["component-consumer.py", "verify-rootfs", "/tmp/image-layer.tar", "/tmp/staged",
+                "--arch", "amd64", "--manifest-sha256", "a" * 64]
+        with mock.patch.object(sys, "argv", args), \
+             mock.patch.object(consumer, "unpack_and_stage") as unpack:
+            consumer.main()
+        self.assertEqual(unpack.call_args.args,
+                         (Path("/tmp/image-layer.tar"), "amd64", "a" * 64, Path("/tmp/staged")))
+        self.assertIs(unpack.call_args.kwargs["require_admitted"], False)
 
     def saved_image(self, path, layer, *, arch="amd64", compressed=False,
                     wrong_config=False, wrong_blob=False, wrong_diff=False,

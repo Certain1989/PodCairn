@@ -48,7 +48,7 @@ docker image save --platform "linux/$platform" "$image_id" > "$tmp/component-ima
 python3 -B tools/decoder/component-consumer.py extract-image-layer \
   "$tmp/component-image.tar" "$tmp/component-rootfs.tar" --arch "$arch" --image-id "$image_id"
 manifest_sha=$(sha256sum "$package/component.json" | cut -d ' ' -f1)
-python3 -B tools/decoder/component-consumer.py stage-rootfs "$tmp/component-rootfs.tar" "$tmp/staged" \
+python3 -B tools/decoder/component-consumer.py verify-rootfs "$tmp/component-rootfs.tar" "$tmp/staged" \
   --arch "$arch" --manifest-sha256 "$manifest_sha"
 cmp "$package/podcairn-ffmpeg" "$tmp/staged/podcairn-ffmpeg"
 diff -r --no-dereference "$package/notices" "$tmp/staged/notices"
