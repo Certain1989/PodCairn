@@ -35,7 +35,7 @@ class SourceCollection(unittest.TestCase):
         self.recipe = self.make_recipe()
         self.data['APKBUILD'] = self.recipe
         self.component = dict(version='1-r0', commit='a' * 40, recipe_sha256=hashlib.sha256(self.recipe).hexdigest(),
-                              archive='synthetic.tar.gz', url='https://example.invalid/synthetic.tar.gz',
+                              archive='synthetic.tar.gz', urls=('https://example.invalid/synthetic.tar.gz',),
                               root='synthetic-1', notices=('COPYRIGHT',), entries=2)
 
     def make_recipe(self):
@@ -102,6 +102,63 @@ class SourceCollection(unittest.TestCase):
         self.assertIn("HTTP 404", out.getvalue())
         self.assertNotIn("synthetic private diagnostic", out.getvalue())
         self.assertNotIn("example.invalid", out.getvalue())
+
+    def test_musl_uses_alpine_source_cache_after_upstream_failure(self):
+        self.assertEqual(source.COMPONENTS['musl']['urls'], (
+            'https://musl.libc.org/releases/musl-1.2.6.tar.gz',
+            'https://distfiles.alpinelinux.org/distfiles/v3.24/musl-1.2.6.tar.gz',
+        ))
+
+        path = self.root / 'musl-1.2.6.tar.gz'
+        expected = b'authenticated pinned source bytes'
+        digest = hashlib.sha512(expected).hexdigest()
+        urls = source.COMPONENTS['musl']['urls']
+        calls = []
+
+        def download(url, dest, algorithm, pinned, limit):
+            calls.append(url)
+            self.assertEqual(algorithm, 'sha512')
+            self.assertEqual(pinned, digest)
+            if url == urls[0]:
+                raise urllib.error.URLError(OSError(source.errno.ENETUNREACH, 'upstream unavailable'))
+            self.assertFalse(dest.exists())
+            dest.write_bytes(expected)
+            self.assertLessEqual(len(expected), limit)
+            return len(expected)
+
+        with patch.object(source.time, 'sleep'):
+            self.assertEqual(source.retrieve(urls, path, 'sha512', digest, 100, download), len(expected))
+        self.assertEqual(calls, [urls[0], urls[0], urls[1]])
+        self.assertEqual(path.read_bytes(), expected)
+
+    def test_missing_and_corrupt_source_fallback_fail_closed(self):
+        path = self.root / 'source.tar.gz'
+        urls = ('https://example.invalid/primary', 'https://example.invalid/mirror')
+        digest = hashlib.sha512(b'expected').hexdigest()
+        calls = []
+
+        def missing(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            raise urllib.error.HTTPError(url, 404, 'missing', {}, None)
+
+        with self.assertRaisesRegex(ValueError, 'all pinned source endpoints failed'):
+            source.retrieve(urls, path, 'sha512', digest, 100, missing)
+        self.assertEqual(calls, list(urls))
+        self.assertFalse(path.exists())
+
+        calls.clear()
+
+        def corrupt(url, dest, algorithm, expected, limit):
+            calls.append(url)
+            dest.write_bytes(b'wrong bytes')
+            if hashlib.new(algorithm, dest.read_bytes()).hexdigest() != expected:
+                raise ValueError('source hash mismatch')
+            return dest.stat().st_size
+
+        with self.assertRaisesRegex(ValueError, 'all pinned source endpoints failed'):
+            source.retrieve(urls, path, 'sha512', digest, 100, corrupt)
+        self.assertEqual(calls, list(urls))
+        self.assertFalse(path.exists())
 
     def test_existing_file_not_removed_by_retry(self):
         path = self.root / "existing"

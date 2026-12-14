@@ -125,7 +125,20 @@ and any digest mismatch, stop immediately. The caller still verifies the
 complete lock and Alpine package signatures before its network-disabled
 installation. Each package set also has 2 GiB and 30 minute aggregate limits.
 This improves retrieval diagnostics and resilience; it does not yet make the
-inputs durable or remove upstream mirrors from the normal build path.
+inputs available offline or remove upstream mirrors from the normal build path.
+
+The source-availability job verifies Alpine source recipes at their pinned
+commit and SHA-256, then verifies every archive and patch against that recipe's
+SHA-512 manifest. Musl 1.2.6 is fetched first from its upstream release site and
+then from Alpine's v3.24 distfiles mirror; either copy must match the same
+recipe-pinned SHA-512 before it can enter the source bundle. The retry path
+uses the same bounded downloader and fails closed if both sources are missing
+or neither supplies the pinned bytes. The exact Go/Alpine builder image and
+BuildKit image are separately pinned by OCI digest, while module checksums and
+the builder and decoder APK locks remain the sources of truth for their inputs.
+Expiring CI artifacts are qualification evidence; recovery uses these
+authenticated source and registry paths without relying on a developer
+workstation cache.
 
 Example on each native build runner (no emulation or untrusted package fallback):
 

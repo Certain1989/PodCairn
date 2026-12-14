@@ -23,13 +23,18 @@ COMPONENTS = {
     "musl": {
         "version": "1.2.6-r3", "commit": "8f79d39391b46d6dbf1800fb68b8212a21d5ee2e",
         "recipe_sha256": "22c5adb3f3b68ab84e5ff7d20df68447063d1ecb5c7b39afd5a04a1dfd444a35",
-        "archive": "musl-1.2.6.tar.gz", "url": "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
+        "archive": "musl-1.2.6.tar.gz", "urls": (
+            "https://musl.libc.org/releases/musl-1.2.6.tar.gz",
+            "https://distfiles.alpinelinux.org/distfiles/v3.24/musl-1.2.6.tar.gz",
+        ),
         "root": "musl-1.2.6", "notices": ("COPYRIGHT",), "entries": 12,
     },
     "gcc": {
         "version": "15.2.0-r5", "commit": "423a8ad043d07f2c7546c8ec3e2b0384cda360ae",
         "recipe_sha256": "71d831dbef88c2b0ff7b36b7422e878a07751419583a44b06cda2e561cdb82d4",
-        "archive": "gcc-15.2.0.tar.xz", "url": "https://gcc.gnu.org/pub/gcc/releases/gcc-15.2.0/gcc-15.2.0.tar.xz",
+        "archive": "gcc-15.2.0.tar.xz", "urls": (
+            "https://gcc.gnu.org/pub/gcc/releases/gcc-15.2.0/gcc-15.2.0.tar.xz",
+        ),
         "root": "gcc-15.2.0", "notices": ("COPYING", "COPYING3", "COPYING.LIB", "COPYING3.LIB", "COPYING.RUNTIME"),
         "entries": 45,
     },
@@ -193,7 +198,7 @@ def collect(destination, download=fetch, components=COMPONENTS):
             for filename, digest in checksums.items():
                 print(f"Checking {name}/{filename}", flush=True)
                 upstream = filename == component["archive"]
-                urls = (component["url"],) if upstream else tuple(base + filename for base in bases)
+                urls = component["urls"] if upstream else tuple(base + filename for base in bases)
                 total += retrieve(urls, directory / filename, "sha512", digest,
                                   ARCHIVE_LIMIT if upstream else PATCH_LIMIT, download)
                 require(total <= TOTAL_LIMIT, "combined source size exceeds limit")
