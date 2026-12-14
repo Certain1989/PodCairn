@@ -300,10 +300,16 @@ Until they are made, the production pin lock stays empty and the workflow
 reports only pre-admission component/candidate checks, not admitted-component
 application qualification. Synthetic routing and app-image merge fixtures
 exercise the admitted path without inventing production digests. Protected
-release preparation requires the admitted application job family, validates the
-exact component packages and source artifacts again, and rejects component
-reconstruction receipts older than 31 days. Current advisory and scanner
-freshness checks remain separate and mandatory.
+release preparation requires the admitted application job family and validates
+the exact component packages and source artifacts again. The admitted package's
+successful native producer is the initial reconstruction evidence. A later
+successful monthly or owner requested native reconstruction may renew that
+evidence when its recipe, policy, source bytes, decoder bytes and current
+advisory findings still match the admitted component. The matching run must be
+within 31 days; the original package receipt remains unchanged. If no later
+matching run exists, the package's own reconstruction and advisory evidence
+must still be current. Current advisory and scanner freshness checks remain
+separate and mandatory.
 
 A protected component refresh must first complete fresh native
 builds, the decoder format and confinement matrix, SBOM and security review,

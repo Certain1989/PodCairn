@@ -14,6 +14,8 @@ import tempfile
 import tarfile
 import textwrap
 import unittest
+from datetime import datetime, timezone
+from functools import partial
 from unittest.mock import patch
 import zipfile
 
@@ -120,6 +122,43 @@ class Admission(unittest.TestCase):
             with self.assertRaises(p.PreflightError):
                 p.validate_jobs({"jobs": entries, "total_count": len(entries)}, REV, "123", "1", RUN)
 
+    def test_original_pr_native_producer_uses_its_own_strict_route(self):
+        record = dict(RUN, event="pull_request", head_branch="codex/synthetic-producer")
+        jobs = [dict(job, conclusion="skipped", status="completed") if job["name"] == "deep" else job
+                for job in jobs_fixture()]
+
+        # A PR is accepted only as the immutable component's producer evidence.
+        p.validate_component_producer(record, {"jobs": jobs, "total_count": len(jobs)}, REV, "123", "1")
+
+        # Main-only release and general full/deep validation keep their strict event boundary.
+        with self.assertRaises(p.PreflightError):
+            p.validate_run(record, REV, "123", "1")
+        with self.assertRaises(p.PreflightError):
+            p.validate_jobs({"jobs": jobs, "total_count": len(jobs)}, REV, "123", "1", record, release=True)
+
+        for invalid_record in (
+                dict(record, head_repository={"id": 999}),
+                dict(record, path=".github/workflows/other.yaml"),
+                dict(record, head_sha="0" * 40),
+                dict(record, run_attempt=2),
+                dict(record, status="in_progress", conclusion=None)):
+            with self.subTest(run=invalid_record), self.assertRaises(p.PreflightError):
+                p.validate_component_producer(invalid_record, {"jobs": jobs, "total_count": len(jobs)},
+                                              REV, "123", "1")
+
+        for invalid_jobs in (
+                [dict(job, conclusion="success", status="completed") if job["name"] == "deep" else job
+                 for job in jobs],
+                [dict(job, conclusion="success", status="completed") if job["name"] in p.APPLICATION_JOBS else job
+                 for job in jobs],
+                [dict(job, conclusion="failure", status="completed") if job["name"] in p.NATIVE_JOBS else job
+                 for job in jobs],
+                [job for job in jobs if job["name"] != "source-check"]):
+            with self.subTest(jobs=invalid_jobs), self.assertRaises(p.PreflightError):
+                p.validate_component_producer(record,
+                                              {"jobs": invalid_jobs, "total_count": len(invalid_jobs)},
+                                              REV, "123", "1")
+
     def test_component_identity_is_stable_across_pin_and_squash_revisions(self):
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
@@ -166,7 +205,8 @@ class Admission(unittest.TestCase):
             "a" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40, "f" * 40)
         producer = {"amd64": {"revision": producer_sha, "run": "100", "attempt": "1"},
                     "arm64": {"revision": producer_sha, "run": "100", "attempt": "1"}}
-        producer_run = dict(RUN, id=100, run_attempt=1, run_number=10, head_sha=producer_sha)
+        producer_run = dict(RUN, id=100, run_attempt=1, run_number=10, head_sha=producer_sha,
+                            event="pull_request", head_branch="codex/synthetic-native-producer")
         producer_records = [producer_run]
         def producer_record(path):
             self.assertEqual(path, "actions/runs/100/attempts/1")
@@ -182,6 +222,8 @@ class Admission(unittest.TestCase):
             for job in jobs_fixture():
                 row = dict(job, run_id=record["id"], run_attempt=record["run_attempt"],
                            head_sha=record["head_sha"])
+                if record["event"] == "pull_request" and row["name"] == "deep":
+                    row.update(status="completed", conclusion="skipped")
                 jobs.append(row)
             return {"jobs": jobs, "total_count": len(jobs)}
         def check(rows, identities):
@@ -338,10 +380,14 @@ class Admission(unittest.TestCase):
                 (package / "component.json").write_bytes(manifest_raw)
                 (package / "qualification/native.json").write_text(json.dumps(producer))
                 (package / "corresponding-source/runtime/native-advisories.json").write_text(
-                    json.dumps({"retrieved": "2026-12-14T10:00:00Z"}))
+                    json.dumps({"retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}))
                 qualifications[arch] = producer
             sources = work / "sources"
             sources.mkdir()
+            runtime = sources / "runtime"
+            runtime.mkdir()
+            (runtime / "native-advisories.json").write_text(
+                json.dumps({"retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}))
             binding = {"revision": REV, "run": "123", "attempt": "1", "index": INDEX,
                        "archive_sha256": ARCHIVE, "component_qualification": qualifications}
             (sources / "native-source-binding.json").write_text(json.dumps(binding))
@@ -351,7 +397,7 @@ class Admission(unittest.TestCase):
                          "identity_digests": lambda *_args: dict(zip(("recipe_sha256", "qualification_policy_sha256"), identity))}
             consumer = {"pin_for": lambda _lock, arch: pins[arch]}
             route = {"LOCK": lock_path}
-            freshness = {"require_current_reconstruction": lambda stamp: self.assertEqual(stamp, "2026-12-14T10:00:00Z")}
+            freshness = runpy.run_path(str(HERE / "release-sources.py"))
             modules = {"qualification-route.py": route, "component.py": component,
                        "component-consumer.py": consumer, "release-sources.py": freshness}
             calls = []
@@ -361,6 +407,33 @@ class Admission(unittest.TestCase):
                 p.require_prepared_component_reconstruction(
                     work, REV, "123", "1", INDEX, ARCHIVE, latest=latest)
                 self.assertEqual(calls, [(identity, qualifications)])
+
+                # Exercise the protected recheck entry point through the real producer
+                # and reconstruction validators with only Actions API boundaries synthetic.
+                producer_run = dict(RUN, id=100, run_attempt=1, run_number=10,
+                                    head_sha=producer["revision"], event="pull_request",
+                                    head_branch="codex/synthetic-native-producer")
+                producer_jobs = [dict(job, run_id=100, run_attempt=1, head_sha=producer["revision"])
+                                 for job in jobs_fixture()]
+                producer_jobs = [dict(job, status="completed", conclusion="skipped")
+                                 if job["name"] == "deep" else job for job in producer_jobs]
+
+                def action_runs(path, _field):
+                    return {"total_count": 0, "workflow_runs": []}
+
+                def action_jobs(path, _field):
+                    if "/100/" in path:
+                        return {"total_count": len(producer_jobs), "jobs": producer_jobs}
+                    raise AssertionError(path)
+
+                actual_latest = partial(
+                    p.require_latest_component_reconstruction,
+                    get_runs=action_runs, get_jobs=action_jobs,
+                    get_run=lambda _path: producer_run,
+                    identity_at=lambda _revision: identity)
+                self.assertIsNone(p.require_prepared_component_reconstruction(
+                    work, REV, "123", "1", INDEX, ARCHIVE, latest=actual_latest))
+
                 with self.assertRaisesRegex(p.PreflightError, "does not match the candidate"):
                     p.require_prepared_component_reconstruction(
                         work, "f" * 40, "123", "1", INDEX, ARCHIVE, latest=latest)

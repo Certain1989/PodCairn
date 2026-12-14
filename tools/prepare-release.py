@@ -172,6 +172,33 @@ def validate_jobs(payload, revision, run, attempt, record, *, release=False):
     fresh_successes(jobs, required, timestamp(record.get("run_started_at")), timestamp(record.get("updated_at")))
 
 
+def validate_component_producer(record, payload, revision, run, attempt):
+    """Validate the native producer route independently from application release evidence."""
+    if record.get("event") == "pull_request":
+        require(record.get("id") == int(run) and record.get("run_attempt") == int(attempt)
+                and record.get("head_sha") == revision
+                and record.get("repository", {}).get("id") == REPO_ID
+                and record.get("head_repository", {}).get("id") == REPO_ID
+                and record.get("path") == WORKFLOW
+                and isinstance(record.get("head_branch"), str)
+                and 0 < len(record["head_branch"]) <= 255
+                and record.get("status") == "completed" and record.get("conclusion") == "success",
+                "unqualified component pull request producer run")
+    else:
+        validate_run(record, revision, run, attempt)
+
+    jobs = job_inventory(payload, revision, run, attempt)
+    required = qualification_job_set(jobs)
+    require(required == CORE_JOBS | NATIVE_JOBS,
+            "component producer must complete the native construction family")
+    if record.get("event") == "pull_request":
+        require(jobs["deep"].get("status") == "completed" and jobs["deep"].get("conclusion") == "skipped",
+                "component pull request producer must skip deep application qualification")
+        required = required - {"deep"}
+    fresh_successes(jobs, required, timestamp(record.get("run_started_at")), timestamp(record.get("updated_at")))
+    return jobs
+
+
 def component_identity_at_revision(revision, *, source=SOURCE_ROOT, recipe_files=None,
                                    qualification_files=None, media_directory="pkg/podcairn/testdata/media",
                                    episode_path="pkg/podcairn/testdata/episode.mp3"):
@@ -394,9 +421,8 @@ def require_latest_component_reconstruction(admitted_identity, component_qualifi
                     "component producer dispatch was not owner initiated")
         producer_jobs_payload = get_jobs(
             f"actions/runs/{producer['run']}/attempts/{producer['attempt']}/jobs?per_page=100", "jobs")
-        validate_jobs(producer_jobs_payload, producer["revision"], producer["run"],
-                      producer["attempt"], record)
-        producer_jobs = {job["name"]: job for job in producer_jobs_payload["jobs"]}
+        producer_jobs = validate_component_producer(record, producer_jobs_payload,
+                                                    producer["revision"], producer["run"], producer["attempt"])
         require(all(producer_jobs[name].get("conclusion") == "success" for name in NATIVE_JOBS),
                 "admitted component producer attempt did not qualify both native architectures")
         producer_positions.append((record["run_number"], record["run_attempt"]))
