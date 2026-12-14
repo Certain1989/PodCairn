@@ -118,8 +118,9 @@ def ffmpeg_review_matches(version, ids, download=source.fetch):
                 member = tar.getmember('ffmpeg-' + version + '/' + path)
                 require(member.isfile() and 0 < member.size <= 1024 * 1024, 'invalid reviewed FFmpeg source member')
                 with tar.extractfile(member) as stream:
-                    require(hashlib.sha256(stream.read()).hexdigest() == digest,
-                            'FFmpeg reviewed fix source mismatch')
+                    actual = hashlib.sha256(stream.read()).hexdigest()
+                    require(actual == digest,
+                            'FFmpeg reviewed fix source mismatch: ' + Path(path).name + ' sha256=' + actual)
     return matches
 
 

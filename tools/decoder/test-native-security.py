@@ -46,6 +46,9 @@ class NativeSecurity(unittest.TestCase):
         self.assertEqual(security.diagnostic_detail(ValueError('https://host.invalid/private/path')),
                          'details withheld')
         self.assertEqual(security.diagnostic_detail(ValueError('x' * 161)), 'details withheld')
+        self.assertEqual(security.diagnostic_detail(ValueError(
+            'FFmpeg reviewed fix source mismatch: vf_hflip.c sha256=' + 'a' * 64)),
+            'FFmpeg reviewed fix source mismatch: vf_hflip.c sha256=' + 'a' * 64)
 
     def test_verified_downstream_fix(self):
         result = self.query()['components']['musl']
