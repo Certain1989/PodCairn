@@ -68,6 +68,13 @@ def require(ok, message):
         raise ComponentValidationError(message)
 
 
+def safe_validation_reason(error):
+    message = str(error)
+    if len(message) <= 160 and re.fullmatch(r"[A-Za-z][A-Za-z0-9 ,.():'-]*", message):
+        return message
+    return type(error).__name__
+
+
 def canonical(value):
     return json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode("ascii")
 
@@ -395,7 +402,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except ComponentValidationError as error:
-        raise SystemExit(f"decoder component validation failed: {error}") from None
-    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError, tarfile.TarError, subprocess.SubprocessError) as error:
+    except ValueError as error:
+        raise SystemExit(f"decoder component validation failed: {safe_validation_reason(error)}") from None
+    except (OSError, KeyError, TypeError, tarfile.TarError, subprocess.SubprocessError) as error:
         raise SystemExit(f"decoder component verification failed ({type(error).__name__})") from None

@@ -18,6 +18,9 @@ class ComponentTests(unittest.TestCase):
         with self.assertRaisesRegex(component.ComponentValidationError,
                                     "manifest mode or type mismatch"):
             component.require(False, "manifest mode or type mismatch")
+        self.assertEqual(component.safe_validation_reason(ValueError("manifest mode or type mismatch")),
+                         "manifest mode or type mismatch")
+        self.assertEqual(component.safe_validation_reason(ValueError("bad input /private/path")), "ValueError")
 
     def test_fixture_generator_is_a_pinned_qualification_input(self):
         self.assertIn("tools/decoder/container-fixtures.py", component.QUALIFICATION_FILES)
