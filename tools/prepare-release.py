@@ -313,6 +313,51 @@ def require_latest_component_reconstruction(admitted_identity, component_qualifi
     return None
 
 
+def require_prepared_component_reconstruction(work, revision, run, attempt, index, archive,
+                                              *, latest=require_latest_component_reconstruction):
+    """Revalidate admitted component identity and freshness on protected recheck."""
+    work = Path(work)
+    binding_path = work / "sources/native-source-binding.json"
+    require(binding_path.is_file() and not binding_path.is_symlink(),
+            "prepared release component binding is missing")
+    binding = json.loads(binding_path.read_text(encoding="utf-8"))
+    require(type(binding) is dict and
+            all(binding.get(key) == value for key, value in
+                (("revision", revision), ("run", run), ("attempt", attempt),
+                 ("index", index), ("archive_sha256", archive))),
+            "prepared release component binding does not match the candidate")
+    route = runpy.run_path(str(Path(__file__).with_name("decoder") / "qualification-route.py"))
+    component = runpy.run_path(str(Path(__file__).with_name("decoder") / "component.py"))
+    consumer = runpy.run_path(str(Path(__file__).with_name("decoder") / "component-consumer.py"))
+    source_tools = runpy.run_path(str(Path(__file__).with_name("release-sources.py")))
+    lock = route["LOCK"]
+    lock_data = json.loads(lock.read_text(encoding="utf-8"))
+    identities = {(pin["recipe_sha256"], pin["qualification_policy_sha256"])
+                  for pin in lock_data["components"].values()}
+    require(len(identities) == 1, "admitted platform pins do not share one component recipe/policy identity")
+    admitted_identity = next(iter(identities))
+    qualification = {}
+    for arch in ("amd64", "arm64"):
+        package = work / "components" / arch
+        manifest = component["verify_package"](package, arch, require_fresh=False)
+        pin = consumer["pin_for"](lock, arch)
+        manifest_raw = (package / "component.json").read_bytes()
+        require(hashlib.sha256(manifest_raw).hexdigest() == pin["manifest_sha256"]
+                and component["identity_digests"](manifest["recipe"], manifest["qualification_policy"])
+                == {key: pin[key] for key in ("recipe_sha256", "qualification_policy_sha256")},
+                "prepared component differs from its admitted recipe/policy pin")
+        producer = json.loads((package / "qualification/native.json").read_text(encoding="utf-8"))
+        qualification[arch] = {key: producer[key] for key in
+                               ("revision", "run", "attempt", "builder_fingerprint", "index")}
+        require(binding.get("component_qualification", {}).get(arch) == qualification[arch],
+                "prepared component producer differs from its release binding")
+        advisories = json.loads((package / "corresponding-source/runtime/native-advisories.json").read_text(encoding="utf-8"))
+        source_tools["require_current_reconstruction"](advisories.get("retrieved"))
+    require(binding.get("component_qualification") == qualification,
+            "prepared release component producer inventory is incomplete")
+    return latest(admitted_identity, qualification)
+
+
 def qualification_job_set(jobs):
     def complete(name, conclusion):
         job = jobs.get(name, {})
@@ -441,6 +486,7 @@ def main(args):
     require(not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"]).strip(),
             "release checkout is not clean")
     if mode.endswith("recheck"):
+        require_prepared_component_reconstruction(work, revision, run, attempt, index, archive)
         return
     notes = Path(f"docs/releases/{tag}.md")
     require(notes.is_file() and not notes.is_symlink() and 0 < notes.stat().st_size <= 65536, "missing versioned release notes")
@@ -497,13 +543,7 @@ def main(args):
         require((sources / f"ffmpeg-{arch}-source.tar.gz").read_bytes() == (components / arch / "ffmpeg-source.tar.gz").read_bytes(),
                 "admitted component and source artifact differ")
     subprocess.run([sys.executable, "-B", "tools/release-sources.py", "bind-admitted-release", str(work), str(components), revision, run, attempt, index, archive], check=True)
-    binding = json.loads((work / "sources" / "native-source-binding.json").read_text())
-    admitted_lock = json.loads(route["LOCK"].read_text(encoding="utf-8"))
-    pin_identities = {(pin["recipe_sha256"], pin["qualification_policy_sha256"])
-                      for pin in admitted_lock["components"].values()}
-    require(len(pin_identities) == 1,
-            "admitted platform pins do not share one component recipe/policy identity")
-    require_latest_component_reconstruction(next(iter(pin_identities)), binding["component_qualification"])
+    require_prepared_component_reconstruction(work, revision, run, attempt, index, archive)
     print("Exact approved validation artifact, scan receipts, SBOMs and corresponding sources verified")
 
 

@@ -214,6 +214,58 @@ class Admission(unittest.TestCase):
         success = monthly(14, squash_sha)
         self.assertEqual(check([success], {squash_sha: component_identity}), success)
 
+    def test_prepared_recheck_revalidates_candidate_binding_and_admitted_producers(self):
+        identity = ("1" * 64, "2" * 64)
+        producer = {"revision": "a" * 40, "run": "100", "attempt": "1",
+                    "builder_fingerprint": "builder", "index": INDEX}
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            qualifications = {}
+            component_data = {"recipe": {}, "qualification_policy": {}}
+            manifest_raw = b"synthetic pinned manifest"
+            manifest_hash = hashlib.sha256(manifest_raw).hexdigest()
+            pins = {arch: {"manifest_sha256": manifest_hash,
+                           "recipe_sha256": identity[0], "qualification_policy_sha256": identity[1]}
+                    for arch in ("amd64", "arm64")}
+            for arch in pins:
+                package = work / "components" / arch
+                (package / "qualification").mkdir(parents=True)
+                (package / "corresponding-source/runtime").mkdir(parents=True)
+                (package / "component.json").write_bytes(manifest_raw)
+                (package / "qualification/native.json").write_text(json.dumps(producer))
+                (package / "corresponding-source/runtime/native-advisories.json").write_text(
+                    json.dumps({"retrieved": "2026-12-14T10:00:00Z"}))
+                qualifications[arch] = producer
+            sources = work / "sources"
+            sources.mkdir()
+            binding = {"revision": REV, "run": "123", "attempt": "1", "index": INDEX,
+                       "archive_sha256": ARCHIVE, "component_qualification": qualifications}
+            (sources / "native-source-binding.json").write_text(json.dumps(binding))
+            lock_path = work / "components.lock.json"
+            lock_path.write_text(json.dumps({"components": pins}))
+            component = {"verify_package": lambda *_args, **_kwargs: component_data,
+                         "identity_digests": lambda *_args: dict(zip(("recipe_sha256", "qualification_policy_sha256"), identity))}
+            consumer = {"pin_for": lambda _lock, arch: pins[arch]}
+            route = {"LOCK": lock_path}
+            freshness = {"require_current_reconstruction": lambda stamp: self.assertEqual(stamp, "2026-12-14T10:00:00Z")}
+            modules = {"qualification-route.py": route, "component.py": component,
+                       "component-consumer.py": consumer, "release-sources.py": freshness}
+            calls = []
+            def latest(found_identity, found_producers):
+                calls.append((found_identity, found_producers))
+            with patch.object(p.runpy, "run_path", side_effect=lambda path: modules[Path(path).name]):
+                p.require_prepared_component_reconstruction(
+                    work, REV, "123", "1", INDEX, ARCHIVE, latest=latest)
+                self.assertEqual(calls, [(identity, qualifications)])
+                with self.assertRaisesRegex(p.PreflightError, "does not match the candidate"):
+                    p.require_prepared_component_reconstruction(
+                        work, "f" * 40, "123", "1", INDEX, ARCHIVE, latest=latest)
+                changed = dict(binding, component_qualification={"amd64": producer, "arm64": dict(producer, run="101")})
+                (sources / "native-source-binding.json").write_text(json.dumps(changed))
+                with self.assertRaisesRegex(p.PreflightError, "producer differs"):
+                    p.require_prepared_component_reconstruction(
+                        work, REV, "123", "1", INDEX, ARCHIVE, latest=latest)
+
     def test_component_identity_at_current_revision_matches_pinned_identity_algorithm(self):
         current = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE.parent, text=True).strip()
         component_path = HERE / "decoder" / "component.py"
