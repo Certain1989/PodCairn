@@ -263,6 +263,13 @@ filesystem, deep, candidate-image, scanner and smoke gates still apply. The test
 decoder is installed only after its component manifest and executable bytes
 match the admitted per-platform lock.
 
+Release preflight checks the latest applicable monthly scheduled reconstruction
+and each later owner requested `component_refresh: true` dispatch for the same
+recipe and qualification policy identity. Failed, pending or incomplete
+applicable attempts block preflight. The embedded advisory receipt also keeps
+its independent 31 day freshness limit; a successful reconstruction does not
+extend that receipt's age.
+
 The owner-controlled admission sequence is:
 
 1. Complete both native builds and candidate app-image qualification on the

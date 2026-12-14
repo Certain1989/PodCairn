@@ -2,6 +2,7 @@ name: Validate
 run-name: >-
   Validate ${{ github.event_name == 'schedule' &&
     (github.event.schedule == '17 5 * * 1' && 'weekly security' || 'monthly component reconstruction') ||
+    (github.event_name == 'workflow_dispatch' && inputs.component_refresh && 'owner requested component reconstruction') ||
     github.event_name }}
 
 on:

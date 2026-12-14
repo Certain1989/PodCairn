@@ -19,6 +19,14 @@ class ComponentTests(unittest.TestCase):
         self.assertIn("tools/decoder/application-image-smoke.sh", component.QUALIFICATION_FILES)
         self.assertIn("tools/decoder/test-application-image-smoke.py", component.QUALIFICATION_FILES)
         self.assertIn("tools/decoder/test-build-application.py", component.QUALIFICATION_FILES)
+        self.assertIn("tools/maintenance-report.py", component.QUALIFICATION_FILES)
+        for name in ("tools/builder_pins.py", "tools/race-shard.py", "tools/race-weights.tsv",
+                     "tools/install-skopeo.sh", "tools/oci-transport.sh", "tools/publish-oci.sh",
+                     "tools/compare-layout.py", "tools/release-sbom.py",
+                     "tools/decoder/test-qualification-route.py", "tools/test-build-context.py",
+                     "tools/test-release-sbom.py", "tools/test-publish-oci.py",
+                     "tools/test-maintenance.py", "tools/test-race-shard.py"):
+            self.assertIn(name, component.QUALIFICATION_FILES)
         before = component.qualification_identity()
         read_regular = component.read_regular
 
@@ -26,6 +34,21 @@ class ComponentTests(unittest.TestCase):
             data = read_regular(path, limit)
             if path == component.ROOT / "tools/decoder/container-fixtures.py":
                 return data + b"# changed generator\n"
+            return data
+
+        with mock.patch.object(component, "read_regular", side_effect=changed):
+            after = component.qualification_identity()
+        self.assertNotEqual(component.identity_digests(qualification=before),
+                            component.identity_digests(qualification=after))
+
+    def test_transitive_advisory_dependency_invalidates_policy_identity(self):
+        before = component.qualification_identity()
+        read_regular = component.read_regular
+
+        def changed(path, limit=component.MAX_FILE):
+            data = read_regular(path, limit)
+            if path == component.ROOT / "tools/builder_pins.py":
+                return data + b"# changed transitive advisory helper\n"
             return data
 
         with mock.patch.object(component, "read_regular", side_effect=changed):
@@ -138,6 +161,8 @@ class ComponentTests(unittest.TestCase):
             native, evidence = self.package(root)
             manifest = self.seal(root, native, evidence)
             for name in (".github/workflows/validate.yaml", "tools/decoder/test-native-security.py",
+                         "tools/test-build-context.py", "tools/maintenance-report.py",
+                         "tools/builder_pins.py", "tools/race-shard.py", "tools/oci-transport.sh",
                          "tools/decoder/test-native-evidence.py", "tools/decoder/descriptor-test.c",
                          "tools/dependency-probe/probe_test.go"):
                 self.assertIn(name, manifest["qualification_policy"])
@@ -179,6 +204,34 @@ class ComponentTests(unittest.TestCase):
             (root / "component.json").chmod(0o444)
             with self.assertRaisesRegex(ValueError, "SBOM semantics"):
                 self.check(root)
+
+    def test_strict_handoff_and_platform_receipt_validation_is_reused(self):
+        for field, value, message in (("index", "sha256:bad", "invalid producer index"),
+                                      ("builder_fingerprint", "bad", "invalid producer digest")):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                native, evidence = self.package(root)
+                native[field] = value
+                evidence["producer"] = native
+                evidence["sbom"] = component.load_module(
+                    "decoder_native_evidence", component.HERE / "native-evidence.py").sbom(
+                        native, evidence["runtime_source"])
+                with mock.patch.object(component, "source_id", return_value={"source_sha256": native["source_sha256"], "decoder_sha256": native["decoder_sha256"]}), \
+                     mock.patch.object(component, "verify_static_elf"), \
+                     mock.patch.object(component, "verify_runtime_source", return_value=evidence["runtime_source"]), \
+                     mock.patch.object(component, "verify_notices"):
+                    with self.assertRaisesRegex(ValueError, message):
+                        component.make_manifest(root, "amd64", native, evidence)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            native, evidence = self.package(root)
+            evidence["platform"]["config"] = "sha256:bad"
+            with mock.patch.object(component, "source_id", return_value={"source_sha256": native["source_sha256"], "decoder_sha256": native["decoder_sha256"]}), \
+                 mock.patch.object(component, "verify_static_elf"), \
+                 mock.patch.object(component, "verify_runtime_source", return_value=evidence["runtime_source"]), \
+                 mock.patch.object(component, "verify_notices"):
+                with self.assertRaisesRegex(ValueError, "platform digest is malformed"):
+                    component.make_manifest(root, "amd64", native, evidence)
 
     def test_native_evidence_must_bind_platform_to_producer_decoder(self):
         with tempfile.TemporaryDirectory() as temp:

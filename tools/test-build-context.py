@@ -89,6 +89,23 @@ class Context(unittest.TestCase):
             collected.update(command.split())
         self.assertTrue({"tools/patch-builder.sh", "tools/builder-apks.lock", "tools/builder-fingerprint.sh"} <= collected)
         self.assertFalse(collected - staged, f"recipe inputs absent from decoder stage: {sorted(collected - staged)}")
+        verify = __import__("runpy").run_path(str(ROOT / "tools/decoder/verify-artifacts.py"))
+        component = __import__("runpy").run_path(str(ROOT / "tools/decoder/component.py"))
+        expected = set(verify["RECIPE"])
+        docker_copy = {PurePosixPath(source).name for line in stage.splitlines()
+                       if line.startswith("COPY ") for source in line.split()[1:-1]}
+        self.assertTrue(expected <= docker_copy,
+                        f"decoder source recipe is absent from Docker COPY inputs: {sorted(expected - docker_copy)}")
+        exported = {name for name in collected if name.startswith("tools/decoder/")} | {
+            "tools/decoder/build.sh", "tools/decoder/ffmpeg.patch", "tools/decoder/sandbox.h"}
+        self.assertEqual(exported, {"tools/decoder/" + name for name in expected},
+                         "decoder source archive collection differs from verified recipe")
+        self.assertEqual({name for name in collected if name.startswith("tools/") and
+                          not name.startswith("tools/decoder/")}, set(verify["BUILDER_RECIPE"]),
+                         "builder source archive collection differs from verified recipe")
+        self.assertIn("LICENSE", component["RECIPE_FILES"])
+        self.assertIn(".dockerignore", component["RECIPE_FILES"])
+        self.assertIn("tools/test-build-context.py", component["QUALIFICATION_FILES"])
 
     def test_tracked_embeds(self):
         records = subprocess.check_output(["git", "ls-files", "-s", "-z"], cwd=ROOT).decode().split("\0")

@@ -20,7 +20,7 @@ MAX_FILE = 512 * 1024 * 1024
 MAX_TOTAL = 768 * 1024 * 1024
 MANIFEST = "component.json"
 RECIPE_FILES = (
-    "tools/decoder/Dockerfile.component", "tools/patch-builder.sh", "tools/builder-apks.lock",
+    ".dockerignore", "LICENSE", "tools/decoder/Dockerfile.component", "tools/patch-builder.sh", "tools/builder-apks.lock",
     "tools/builder-fingerprint.sh", "tools/decoder/build.sh", "tools/decoder/component.py",
     "tools/decoder/Dockerfile.component-image", "tools/decoder/build-component-image.sh",
     "tools/decoder/verify-component-image.sh",
@@ -33,7 +33,8 @@ QUALIFICATION_FILES = (
     ".github/workflows/validate.yaml",
     "tools/decoder/qualification-route.py", "tools/decoder/qualify-native.sh",
     "tools/decoder/native-evidence.py", "tools/decoder/native-handoff.py",
-    "tools/decoder/native-security.py", "tools/decoder/native-source.py",
+    "tools/decoder/native-security.py", "tools/maintenance-report.py", "tools/builder_pins.py",
+    "tools/decoder/native-source.py",
     "tools/decoder/verify-artifacts.py", "tools/inspect-oci.py",
     "tools/decoder/component-consumer.py", "tools/decoder/application-handoff.py",
     "tools/decoder/build-application.sh", "tools/release-sources.py", "tools/prepare-release.py",
@@ -50,6 +51,11 @@ QUALIFICATION_FILES = (
     "tools/decoder/container-fixtures.py", "tools/decoder/application-image-smoke.sh",
     "tools/decoder/test-application-image-smoke.py", "tools/decoder/test-build-application.py",
     "tools/test-inspect-oci.py", "tools/test-release-sources.py", "tools/test-release-ci.py",
+    "tools/race-shard.py", "tools/race-weights.tsv", "tools/test-race-shard.py",
+    "tools/install-skopeo.sh", "tools/oci-transport.sh", "tools/publish-oci.sh",
+    "tools/compare-layout.py", "tools/release-sbom.py", "tools/decoder/test-qualification-route.py",
+    "tools/test-build-context.py", "tools/test-release-sbom.py", "tools/test-publish-oci.py",
+    "tools/test-maintenance.py",
 )
 
 
@@ -208,6 +214,8 @@ def make_manifest(root, arch, native, native_evidence, require_fresh=True):
     decoder = read_regular(root / "podcairn-ffmpeg")
     verify_static_elf(decoder, arch)
     source = source_id(root / "ffmpeg-source.tar.gz", arch, native)
+    handoff = load_module("decoder_native_handoff", HERE / "native-handoff.py")
+    handoff.check_receipt(native, arch, native["revision"], native["run"], native["attempt"])
     verify = load_module("decoder_verify_artifacts", HERE / "verify-artifacts.py")
     runtime_source = verify_runtime_source(root / "corresponding-source/runtime", native,
                                           require_fresh=require_fresh)
@@ -223,6 +231,17 @@ def make_manifest(root, arch, native, native_evidence, require_fresh=True):
     require(native["arch"] == arch and native["decoder_sha256"] == sha(decoder)
             and native["source_sha256"] == source["source_sha256"], "native receipt mismatch")
     evidence = load_module("decoder_native_evidence", HERE / "native-evidence.py")
+    require(all(type(native_evidence["platform"].get(key)) is str and
+                re.fullmatch(r"sha256:[a-f0-9]{64}", native_evidence["platform"][key])
+                for key in ("manifest", "config")),
+            "native platform digest is malformed")
+    evidence.check_platform_record(native_evidence, {
+        "architecture": arch, "revision": native["revision"], "run_id": native["run"],
+        "run_attempt": native["attempt"], "decoder_sha256": native["decoder_sha256"],
+        "native_builder": native["builder_fingerprint"],
+        "manifest": native_evidence["platform"].get("manifest"),
+        "runtime_config": native_evidence["platform"].get("config"),
+    })
     expected_sbom = evidence.sbom(native, runtime_source)
     require(native_evidence.get("sbom") == expected_sbom and
             read_json(root / "sbom.json") == expected_sbom,
@@ -295,6 +314,15 @@ def create(args):
     evidence = read_json(args.native_evidence)
     require_current_source(native)
     require(native["arch"] == args.arch, "native producer architecture mismatch")
+    native_evidence = load_module("decoder_native_evidence", HERE / "native-evidence.py")
+    origin = subprocess.check_output(
+        ["git", "remote", "get-url", "origin"], cwd=ROOT, text=True
+    ).strip().removesuffix(".git")
+    inspected = native_evidence.platform_identity(
+        native_dir, evidence["runtime_source"], args.arch, native["revision"], native["run"],
+        native["attempt"], origin)
+    require(inspected == evidence,
+            "native evidence does not match the independently inspected producer OCI")
     args.output.mkdir(mode=0o755, parents=False)
     try:
         shutil.copyfile(native_dir / "podcairn-ffmpeg", args.output / "podcairn-ffmpeg")

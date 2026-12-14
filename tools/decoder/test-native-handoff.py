@@ -141,6 +141,20 @@ class Handoff(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'incomplete decoder source package'):
             handoff.check_source(missing, self.receipts['amd64']['decoder_sha256'], 'amd64', self.source)
 
+    def test_corresponding_source_requires_both_docker_build_canaries(self):
+        for required in ('sandbox-test.c', 'descriptor-test.c'):
+            self.assertIn(required, handoff.verify.RECIPE)
+            source = self.native / 'amd64/ffmpeg-source.tar.gz'
+            missing = self.root / ('missing-' + required + '.tar.gz')
+            with handoff.tarfile.open(source, 'r:gz') as original, \
+                 handoff.tarfile.open(missing, 'w:gz', format=handoff.tarfile.USTAR_FORMAT) as rewritten:
+                for member in original:
+                    if member.name == 'tools/decoder/' + required:
+                        continue
+                    rewritten.addfile(member, io.BytesIO(original.extractfile(member).read()))
+            with self.subTest(required=required), self.assertRaisesRegex(ValueError, 'incomplete decoder source package'):
+                handoff.check_source(missing, self.receipts['amd64']['decoder_sha256'], 'amd64', self.source)
+
     def test_extra_file(self):
         (self.native / 'arm64/extra').write_text('synthetic')
         with self.assertRaisesRegex(ValueError, 'inventory'):

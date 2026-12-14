@@ -278,26 +278,45 @@ def require_latest_component_reconstruction(admitted_identity, component_qualifi
             require(record.get("actor", {}).get("login") == "Certain1989"
                     and record.get("triggering_actor", {}).get("login") == "Certain1989",
                     "component producer dispatch was not owner initiated")
+        producer_jobs_payload = get_jobs(
+            f"actions/runs/{producer['run']}/attempts/{producer['attempt']}/jobs?per_page=100", "jobs")
+        validate_jobs(producer_jobs_payload, producer["revision"], producer["run"],
+                      producer["attempt"], record)
+        producer_jobs = {job["name"]: job for job in producer_jobs_payload["jobs"]}
+        require(all(producer_jobs[name].get("conclusion") == "success" for name in NATIVE_JOBS),
+                "admitted component producer attempt did not qualify both native architectures")
         producer_positions.append((record["run_number"], record["run_attempt"]))
     boundary = max(producer_positions)
 
-    runs = get_runs("actions/workflows/validate.yaml/runs?event=schedule&per_page=100", "workflow_runs")
-    monthly = [record for record in runs["workflow_runs"]
-               if record.get("display_title") == "Validate monthly component reconstruction"]
-    monthly.sort(key=lambda record: (record.get("run_number", 0), record.get("run_attempt", 0)), reverse=True)
-    for record in monthly:
+    scheduled = get_runs("actions/workflows/validate.yaml/runs?event=schedule&per_page=100", "workflow_runs")
+    dispatched = get_runs("actions/workflows/validate.yaml/runs?event=workflow_dispatch&per_page=100", "workflow_runs")
+    reconstructions = [
+        (record, "schedule")
+        for record in scheduled["workflow_runs"]
+        if record.get("display_title") == "Validate monthly component reconstruction"
+    ] + [
+        (record, "workflow_dispatch")
+        for record in dispatched["workflow_runs"]
+        if record.get("display_title") == "Validate owner requested component reconstruction"
+    ]
+    reconstructions.sort(key=lambda item: (item[0].get("run_number", 0), item[0].get("run_attempt", 0)), reverse=True)
+    for record, event in reconstructions:
         number, attempt = record.get("run_number"), record.get("run_attempt")
         require(type(number) is int and number > 0 and type(attempt) is int and attempt > 0,
                 "monthly reconstruction has unresolved run ordering")
         if (number, attempt) < boundary:
             continue  # Superseded by the admitted package's later verified producer.
-        require(record.get("path") == WORKFLOW and record.get("event") == "schedule"
+        require(record.get("path") == WORKFLOW and record.get("event") == event
                 and record.get("head_branch") == "main"
                 and record.get("repository", {}).get("id") == REPO_ID
                 and record.get("head_repository", {}).get("id") == REPO_ID
                 and re.fullmatch(r"[a-f0-9]{40}", record.get("head_sha", ""))
                 and type(record.get("id")) is int and record["id"] > 0,
-                "monthly component reconstruction has an unexpected or unresolved origin")
+                "component reconstruction has an unexpected or unresolved origin")
+        if event == "workflow_dispatch":
+            require(record.get("actor", {}).get("login") == "Certain1989"
+                    and record.get("triggering_actor", {}).get("login") == "Certain1989",
+                    "component reconstruction dispatch was not owner initiated")
         revision = record["head_sha"]
         if identity_for(revision) != admitted_identity:
             continue

@@ -187,8 +187,9 @@ class Admission(unittest.TestCase):
         def check(rows, identities):
             revision_identities = {producer_sha: component_identity, **identities}
             return p.require_latest_component_reconstruction(
-                component_identity, producer, lambda *_args: runs(rows),
-                lambda _path, _field: jobs_for(rows[0]), producer_record,
+                component_identity, producer,
+                lambda path, _field: runs(rows if "event=schedule" in path else []),
+                lambda path, _field: jobs_for(producer_records[0] if "/100/" in path else rows[0]), producer_record,
                 lambda revision: revision_identities[revision])
 
         # A first admitted package supplies a fresh native reconstruction before any monthly schedule.
@@ -219,6 +220,31 @@ class Admission(unittest.TestCase):
         # A successful latest applicable refresh with both native jobs complete is accepted.
         success = monthly(15, main_sha)
         self.assertEqual(check([success], {main_sha: component_identity}), success)
+
+    def test_owner_requested_component_refresh_fails_closed_like_monthly_run(self):
+        identity = ("1" * 64, "2" * 64)
+        revision = "a" * 40
+        producer = {arch: {"revision": revision, "run": "100", "attempt": "1"}
+                    for arch in ("amd64", "arm64")}
+        producer_record = dict(RUN, id=100, run_attempt=1, run_number=10, head_sha=revision)
+        records = {100: producer_record}
+        def get_run(path):
+            return records[int(path.split("/")[2])]
+        dispatch = dict(RUN, id=200, run_attempt=1, run_number=11, head_sha=revision,
+                        event="workflow_dispatch", display_title="Validate owner requested component reconstruction",
+                        actor={"login": "Certain1989"}, triggering_actor={"login": "Certain1989"},
+                        status="in_progress", conclusion=None)
+        def get_runs(path, _field):
+            return {"workflow_runs": [dispatch] if "event=workflow_dispatch" in path else []}
+        def jobs(path, _field):
+            if "/100/" in path:
+                rows = [dict(job, run_id=100, run_attempt=1, head_sha=revision)
+                        for job in jobs_fixture()]
+                return {"jobs": rows, "total_count": len(rows)}
+            return {"jobs": [], "total_count": 0}
+        with self.assertRaisesRegex(p.PreflightError, "unqualified validation run"):
+            p.require_latest_component_reconstruction(identity, producer, get_runs, jobs, get_run,
+                                                       lambda _revision: identity)
 
     def test_prepared_recheck_revalidates_candidate_binding_and_admitted_producers(self):
         identity = ("1" * 64, "2" * 64)
