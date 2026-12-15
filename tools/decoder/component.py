@@ -30,33 +30,23 @@ RECIPE_FILES = (
     "tools/decoder/native-inputs.lock", "tools/decoder/native-notices.lock",
 )
 QUALIFICATION_FILES = (
-    ".github/workflows/validate.yaml",
     "tools/decoder/qualification-route.py", "tools/decoder/qualify-native.sh",
     "tools/decoder/native-evidence.py", "tools/decoder/native-handoff.py",
     "tools/decoder/native-security.py", "tools/maintenance-report.py", "tools/builder_pins.py",
-    "tools/decoder/native-source.py",
-    "tools/decoder/verify-artifacts.py", "tools/inspect-oci.py",
-    "tools/decoder/component-consumer.py", "tools/decoder/application-handoff.py",
-    "tools/decoder/build-application.sh", "tools/release-sources.py", "tools/prepare-release.py",
-    "tools/qualification-mode.py", "tools/test-qualification-mode.py",
-    "tools/decoder/descriptor-test.c", "tools/decoder/sandbox-test.c",
-    "tools/dependency-probe/probe_test.go", "tools/go-vulndb.py", "tools/test-go-vulndb.py",
-    "tools/install-media-packages.sh",
-    "tools/decoder/test-decoder.py", "tools/decoder/test-fetch-apk.py",
+    "tools/decoder/native-source.py", "tools/decoder/prepare-admitted-source.py",
+    "tools/decoder/fetch-component-package.sh", "tools/decoder/verify-artifacts.py",
+    "tools/inspect-oci.py", "tools/decoder/component-consumer.py",
+    "tools/release-sources.py", "tools/decoder/test-decoder.py",
     "tools/decoder/test-fetch-source.py", "tools/decoder/test-lock.py",
     "tools/decoder/test-native-artifacts.py", "tools/decoder/test-native-evidence.py",
     "tools/decoder/test-native-handoff.py", "tools/decoder/test-native-security.py",
     "tools/decoder/test-native-source.py", "tools/decoder/test-component.py",
-    "tools/decoder/test-component-consumer.py", "tools/decoder/test-application-handoff.py",
-    "tools/decoder/container-fixtures.py", "tools/decoder/application-image-smoke.sh",
-    "tools/decoder/test-application-image-smoke.py", "tools/decoder/test-build-application.py",
-    "tools/test-inspect-oci.py", "tools/test-release-sources.py", "tools/test-release-ci.py",
-    "tools/race-shard.py", "tools/race-weights.tsv", "tools/test-race-shard.py",
-    "tools/install-skopeo.sh", "tools/oci-transport.sh", "tools/publish-oci.sh",
-    "tools/compare-layout.py", "tools/release-sbom.py", "tools/decoder/test-qualification-route.py",
-    "tools/test-build-context.py", "tools/test-release-sbom.py", "tools/test-publish-oci.py",
-    "tools/test-maintenance.py",
+    "tools/decoder/test-component-consumer.py",
 )
+WORKFLOW_PATH = ".github/workflows/validate.yaml"
+WORKFLOW_IDENTITY_PATH = WORKFLOW_PATH + "#native-qualification-projection"
+WORKFLOW_IDENTITY_TOP_LEVEL = ("on", "permissions", "defaults", "env")
+WORKFLOW_IDENTITY_JOBS = ("classify", "source-security", "qualification")
 
 
 class ComponentValidationError(ValueError):
@@ -143,6 +133,56 @@ def recipe_identity():
     return {path: sha(read_regular(ROOT / path)) for path in RECIPE_FILES}
 
 
+def native_workflow_projection(data):
+    """Keep the native producer's actual workflow contract, excluding app-only jobs."""
+    require(type(data) is bytes and data and not data.startswith(b"\xef\xbb\xbf"),
+            "invalid native workflow source")
+    lines = data.decode("utf-8", "strict").splitlines(keepends=True)
+
+    def block(start, indent):
+        result = []
+        for offset, line in enumerate(lines[start:]):
+            if offset and line.strip() and len(line) - len(line.lstrip(" ")) <= indent:
+                break
+            result.append(line)
+        return "".join(result).encode("utf-8")
+
+    top = {}
+    for index, line in enumerate(lines):
+        match = re.fullmatch(r"([A-Za-z][A-Za-z0-9_-]*):\n?", line.rstrip("\n"))
+        if match and match[1] in WORKFLOW_IDENTITY_TOP_LEVEL:
+            require(match[1] not in top, "duplicate native workflow top-level section")
+            top[match[1]] = block(index, 0)
+        if line.rstrip("\n") == "jobs:":
+            jobs_start = index + 1
+            break
+    else:
+        raise ValueError("native workflow jobs section is missing")
+    jobs = {}
+    index = jobs_start
+    while index < len(lines):
+        match = re.fullmatch(r"  ([A-Za-z][A-Za-z0-9_-]*):\n?", lines[index].rstrip("\n"))
+        if not match:
+            index += 1
+            continue
+        name = match[1]
+        end = index + 1
+        while end < len(lines):
+            if re.fullmatch(r"  [A-Za-z][A-Za-z0-9_-]*:\n?", lines[end].rstrip("\n")):
+                break
+            end += 1
+        if name in WORKFLOW_IDENTITY_JOBS:
+            require(name not in jobs, "duplicate native workflow job")
+            jobs[name] = "".join(lines[index:end]).encode("utf-8")
+        index = end
+    require(set(jobs) == set(WORKFLOW_IDENTITY_JOBS), "native workflow contract is incomplete")
+    projection = {"top_level/" + name: hashlib.sha256(top[name]).hexdigest()
+                  for name in WORKFLOW_IDENTITY_TOP_LEVEL if name in top}
+    projection.update({"jobs/" + name: hashlib.sha256(jobs[name]).hexdigest()
+                       for name in WORKFLOW_IDENTITY_JOBS})
+    return canonical(projection)
+
+
 def qualification_identity():
     files = set(QUALIFICATION_FILES)
     media = ROOT / "pkg/podcairn/testdata/media"
@@ -151,8 +191,9 @@ def qualification_identity():
         require(not path.is_symlink(), "decoder qualification media fixtures contain a link")
         if path.is_file():
             files.add(path.relative_to(ROOT).as_posix())
-    files.add("pkg/podcairn/testdata/episode.mp3")
-    return {path: sha(read_regular(ROOT / path)) for path in sorted(files)}
+    result = {path: sha(read_regular(ROOT / path)) for path in sorted(files)}
+    result[WORKFLOW_IDENTITY_PATH] = sha(native_workflow_projection(read_regular(ROOT / WORKFLOW_PATH)))
+    return result
 
 
 def identity_digests(recipe=None, qualification=None):

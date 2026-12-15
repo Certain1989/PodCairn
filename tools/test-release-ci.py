@@ -315,13 +315,18 @@ class Admission(unittest.TestCase):
         def run_path(path):
             name = Path(path).name
             if name == "native-evidence.py":
+                def platform_identity(directory, _source_record, arch, *_args, source_dir=None):
+                    self.assertIsNotNone(source_dir)
+                    self.assertEqual(source_dir.name, "source")
+                    self.assertTrue((source_dir / "native-advisories.json").is_file())
+                    return {"producer": {
+                            "decoder_sha256": changed["decoder"] or "f" * 64,
+                            "builder_fingerprint": "6" * 64, "source_sha256": "7" * 64}}
                 return {"check_source": lambda *_a, **_kw: {"revision": revision, "run": "88", "attempt": "1",
                                                                "runtime_source_sha256": "d" * 64,
                                                                "advisories_sha256": "e" * 64},
                         "read_json": lambda *_a: {"retrieved": now, "components": {"ffmpeg": []}},
-                        "platform_identity": lambda _d, _s, arch, *_a: {"producer": {
-                            "decoder_sha256": changed["decoder"] or "f" * 64,
-                            "builder_fingerprint": "6" * 64, "source_sha256": "7" * 64}}}
+                        "platform_identity": platform_identity}
             if name == "release-sources.py":
                 return {"relevant_advisory_identity": lambda item: item["components"]}
             if name == "component.py":
@@ -401,12 +406,16 @@ class Admission(unittest.TestCase):
             modules = {"qualification-route.py": route, "component.py": component,
                        "component-consumer.py": consumer, "release-sources.py": freshness}
             calls = []
-            def latest(found_identity, found_producers):
+            binding_path = sources / "native-source-binding.json"
+            original_binding = binding_path.read_bytes()
+            def latest(found_identity, found_producers, *, proof_context):
                 calls.append((found_identity, found_producers))
+                proof_context["verified"] = {"attempt": "2", "equivalent": True}
             with patch.object(p.runpy, "run_path", side_effect=lambda path: modules[Path(path).name]):
                 p.require_prepared_component_reconstruction(
                     work, REV, "123", "1", INDEX, ARCHIVE, latest=latest)
                 self.assertEqual(calls, [(identity, qualifications)])
+                self.assertEqual(binding_path.read_bytes(), original_binding)
 
                 # Exercise the protected recheck entry point through the real producer
                 # and reconstruction validators with only Actions API boundaries synthetic.
@@ -448,7 +457,7 @@ class Admission(unittest.TestCase):
         component_path = HERE / "decoder" / "component.py"
         component = runpy.run_path(str(component_path))
         paths = sorted(set(component["RECIPE_FILES"]) | set(component["QUALIFICATION_FILES"]) |
-                       {"pkg/podcairn/testdata/media", "pkg/podcairn/testdata/episode.mp3"})
+                       {component["WORKFLOW_PATH"], "pkg/podcairn/testdata/media"})
         snapshot = subprocess.check_output(["git", "archive", "--format=tar", current, "--", *paths],
                                            cwd=HERE.parent)
         with tempfile.TemporaryDirectory() as td, tarfile.open(fileobj=io.BytesIO(snapshot)) as archive:
@@ -467,7 +476,7 @@ class Admission(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
             def commit(message):
-                subprocess.run(["git", "add", "recipe.txt", "policy.py", "media", "episode.mp3", "application.go"],
+                subprocess.run(["git", "add", "-A"],
                                cwd=repo, check=True, stdout=subprocess.DEVNULL)
                 subprocess.run(["git", "-c", "user.name=synthetic", "-c", "user.email=synthetic@example.invalid",
                                 "commit", "-qm", message], cwd=repo, check=True)
@@ -477,17 +486,42 @@ class Admission(unittest.TestCase):
             write("media/fixture.bin", b"media-v1")
             write("episode.mp3", b"episode-v1")
             write("application.go", b"app-v1")
+            write("go.mod", b"module example.invalid/app\n")
+            write("race-weights.tsv", b"app race weights\n")
+            write("VERSION", b"1.0.0\n")
+            write("THIRD_PARTY_NOTICES.md", b"application notices\n")
+            workflow = ("on:\n  push:\n    branches: [main]\n"
+                        "permissions:\n  contents: read\n"
+                        "jobs:\n  classify:\n    runs-on: ubuntu-latest\n"
+                        "  source-security:\n    runs-on: ubuntu-latest\n"
+                        "  qualification:\n    runs-on: ubuntu-latest\n"
+                        "  application-qualification:\n    runs-on: ubuntu-latest\n"
+                        "  candidate:\n    runs-on: ubuntu-latest\n")
+            write(".github/workflows/validate.yaml", workflow.encode())
             first = commit("synthetic baseline")
             args = dict(source=repo, recipe_files=("recipe.txt",), qualification_files=("policy.py",),
-                        media_directory="media", episode_path="episode.mp3")
+                        media_directory="media")
             first_identity = p.component_identity_at_revision(first, **args)
             write("policy.py", b"policy-v2")
             second = commit("synthetic policy update")
             second_identity = p.component_identity_at_revision(second, **args)
             self.assertNotEqual(first_identity, second_identity)
             write("application.go", b"app-v2")
+            write("go.mod", b"module example.invalid/app\nrequire example.invalid/lib v1.2.0\n")
+            write("race-weights.tsv", b"changed app race weights\n")
+            write("VERSION", b"1.1.0\n")
+            write("THIRD_PARTY_NOTICES.md", b"changed application notices\n")
+            write(".github/workflows/validate.yaml", (workflow + "  app-release:\n    runs-on: ubuntu-latest\n").encode())
             third = commit("synthetic app-only update")
             self.assertEqual(second_identity, p.component_identity_at_revision(third, **args))
+            write("recipe.txt", b"recipe-v2")
+            recipe_revision = commit("synthetic native recipe update")
+            self.assertNotEqual(second_identity, p.component_identity_at_revision(recipe_revision, **args))
+            write(".github/workflows/validate.yaml", workflow.replace("  source-security:\n    runs-on: ubuntu-latest",
+                                                                        "  source-security:\n    timeout-minutes: 30\n    runs-on: ubuntu-latest").encode())
+            workflow_revision = commit("synthetic native workflow update")
+            self.assertNotEqual(p.component_identity_at_revision(recipe_revision, **args),
+                                p.component_identity_at_revision(workflow_revision, **args))
 
     def test_job_level_matrix_skip_inventory(self):
         for route, inactive, marker in (

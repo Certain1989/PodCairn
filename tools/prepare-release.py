@@ -201,7 +201,7 @@ def validate_component_producer(record, payload, revision, run, attempt):
 
 def component_identity_at_revision(revision, *, source=SOURCE_ROOT, recipe_files=None,
                                    qualification_files=None, media_directory="pkg/podcairn/testdata/media",
-                                   episode_path="pkg/podcairn/testdata/episode.mp3"):
+                                   episode_path=None):
     """Read exact recipe/policy bytes from a trusted Git revision, including older main heads."""
     require(re.fullmatch(r"[a-f0-9]{40}", revision or "") is not None,
             "invalid component identity source revision")
@@ -210,8 +210,13 @@ def component_identity_at_revision(revision, *, source=SOURCE_ROOT, recipe_files
         recipe_files = component["RECIPE_FILES"]
         qualification_files = component["QUALIFICATION_FILES"]
     recipe_paths = set(recipe_files)
-    policy_paths = set(qualification_files) | {episode_path}
-    pathspecs = sorted(recipe_paths | policy_paths | {media_directory})
+    policy_paths = set(qualification_files)
+    if episode_path is not None:
+        policy_paths.add(episode_path)
+    component_module = runpy.run_path(str(Path(__file__).with_name("decoder") / "component.py"))
+    workflow_path = component_module["WORKFLOW_PATH"]
+    workflow_identity_path = component_module["WORKFLOW_IDENTITY_PATH"]
+    pathspecs = sorted(recipe_paths | policy_paths | {media_directory, workflow_path})
 
     def git(*args, **kwargs):
         return subprocess.check_output(["git", *args], cwd=source, timeout=60, **kwargs)
@@ -234,7 +239,8 @@ def component_identity_at_revision(revision, *, source=SOURCE_ROOT, recipe_files
         metadata, raw_path = row.split(b"\t", 1)
         mode, kind, oid = metadata.split()
         path = raw_path.decode("utf-8", "strict")
-        require(path in recipe_paths or path in policy_paths or path.startswith(media_prefix),
+        require(path in recipe_paths or path in policy_paths or path == workflow_path
+                or path.startswith(media_prefix),
                 "unexpected path in component identity source")
         require(mode in (b"100644", b"100755") and kind == b"blob",
                 "component identity source contains a nonregular input")
@@ -244,6 +250,7 @@ def component_identity_at_revision(revision, *, source=SOURCE_ROOT, recipe_files
     require(len(raw) <= IDENTITY_REVISION_FILES_LIMIT,
             "component identity source exceeds the bounded input size")
     digests_by_oid = {}
+    content_by_oid = {}
     offset = 0
     for oid in requested:
         end_header = raw.find(b"\n", offset)
@@ -256,13 +263,21 @@ def component_identity_at_revision(revision, *, source=SOURCE_ROOT, recipe_files
                 "component identity file exceeds the bounded input size")
         start, end = end_header + 1, end_header + 1 + size
         require(end < len(raw) and raw[end:end + 1] == b"\n", "truncated component identity blob")
-        digests_by_oid[oid] = hashlib.sha256(raw[start:end]).hexdigest()
+        content = raw[start:end]
+        digests_by_oid[oid] = hashlib.sha256(content).hexdigest()
+        content_by_oid[oid] = content
         offset = end + 1
     recipe = {path: digests_by_oid[blob_ids[path]] if path in blob_ids else None
               for path in sorted(recipe_paths)}
     qualification = {path: digests_by_oid[blob_ids[path]] if path in blob_ids else None
-                     for path in sorted(policy_paths | {path for path in blob_ids if path.startswith(media_prefix)})}
-    component = runpy.run_path(str(Path(__file__).with_name("decoder") / "component.py"))
+                     for path in sorted(policy_paths | {path for path in blob_ids
+                                                        if path.startswith(media_prefix) and path != workflow_path})}
+    if workflow_path in blob_ids:
+        projection = component_module["native_workflow_projection"](content_by_oid[blob_ids[workflow_path]])
+        qualification[workflow_identity_path] = hashlib.sha256(projection).hexdigest()
+    else:
+        qualification[workflow_identity_path] = None
+    component = component_module
     digests = component["identity_digests"](recipe=recipe, qualification=qualification)
     return digests["recipe_sha256"], digests["qualification_policy_sha256"]
 
@@ -332,7 +347,8 @@ def verify_reconstruction_artifacts(record, proof_context):
                 ("native.json", 4096), ("platform.oci.tar", 64 * 1024 * 1024),
                 ("ffmpeg-source.tar.gz", 32 * 1024 * 1024))})
             evidence = native_module["platform_identity"](
-                arch_dir, source_record, arch, revision, run, attempt, f"https://github.com/{REPO}")
+                arch_dir, source_record, arch, revision, run, attempt,
+                f"https://github.com/{REPO}", source_dir=source_dir)
             admitted = proof_context["packages"][arch]
             manifest = component["verify_package"](admitted, arch, require_fresh=False)
             pin = consumer["pin_for"](consumer["DEFAULT_LOCK"], arch)
@@ -518,22 +534,14 @@ def require_prepared_component_reconstruction(work, revision, run, attempt, inde
         advisory_stamps.append(advisories.get("retrieved"))
     require(binding.get("component_qualification") == qualification,
             "prepared release component producer inventory is incomplete")
-    if latest is require_latest_component_reconstruction:
-        current_advisories = json.loads((work / "sources/runtime/native-advisories.json").read_text(encoding="utf-8"))
-        proof_context = {"packages": {arch: work / "components" / arch for arch in ("amd64", "arm64")},
-                         "current_advisories": current_advisories, "identity": admitted_identity}
-        result = latest(admitted_identity, qualification, proof_context=proof_context)
-        if proof_context.get("verified") is not None:
-            binding["reconstruction"] = proof_context["verified"]
-            binding_path.write_text(json.dumps(binding, sort_keys=True, separators=(",", ":")) + "\n",
-                                    encoding="utf-8")
-        else:
-            for stamp in advisory_stamps:
-                source_tools["require_current_reconstruction"](stamp)
-        return result
-    for stamp in advisory_stamps:
-        source_tools["require_current_reconstruction"](stamp)
-    return latest(admitted_identity, qualification)
+    current_advisories = json.loads((work / "sources/runtime/native-advisories.json").read_text(encoding="utf-8"))
+    proof_context = {"packages": {arch: work / "components" / arch for arch in ("amd64", "arm64")},
+                     "current_advisories": current_advisories, "identity": admitted_identity}
+    result = latest(admitted_identity, qualification, proof_context=proof_context)
+    if proof_context.get("verified") is None:
+        for stamp in advisory_stamps:
+            source_tools["require_current_reconstruction"](stamp)
+    return result
 
 
 def qualification_job_set(jobs):

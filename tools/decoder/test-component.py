@@ -69,28 +69,19 @@ class ComponentTests(unittest.TestCase):
                 producer, evidence["runtime_source"], "amd64", native["revision"], "123", "1",
                 "https://github.com/Certain1989/PodCairn", source_dir=runtime)
 
-    def test_fixture_generator_is_a_pinned_qualification_input(self):
-        self.assertIn("tools/decoder/container-fixtures.py", component.QUALIFICATION_FILES)
-        self.assertIn("tools/decoder/application-image-smoke.sh", component.QUALIFICATION_FILES)
-        self.assertIn("tools/decoder/test-application-image-smoke.py", component.QUALIFICATION_FILES)
-        self.assertIn("tools/decoder/test-build-application.py", component.QUALIFICATION_FILES)
+    def test_native_qualification_inputs_exclude_application_only_checks(self):
         self.assertIn("tools/maintenance-report.py", component.QUALIFICATION_FILES)
-        for name in ("tools/builder_pins.py", "tools/race-shard.py", "tools/race-weights.tsv",
-                     "tools/install-skopeo.sh", "tools/oci-transport.sh", "tools/publish-oci.sh",
-                     "tools/compare-layout.py", "tools/release-sbom.py",
-                     "tools/decoder/test-qualification-route.py", "tools/test-build-context.py",
-                     "tools/test-release-sbom.py", "tools/test-publish-oci.py",
-                     "tools/test-maintenance.py", "tools/test-race-shard.py"):
+        for name in ("tools/decoder/test-native-security.py", "tools/decoder/test-native-evidence.py",
+                     "tools/decoder/test-native-handoff.py", "tools/decoder/test-native-source.py"):
             self.assertIn(name, component.QUALIFICATION_FILES)
+        for name in ("tools/decoder/container-fixtures.py", "tools/race-weights.tsv",
+                     "tools/publish-oci.sh", "tools/decoder/application-image-smoke.sh"):
+            self.assertNotIn(name, component.QUALIFICATION_FILES)
         before = component.qualification_identity()
         read_regular = component.read_regular
-
         def changed(path, limit=component.MAX_FILE):
             data = read_regular(path, limit)
-            if path == component.ROOT / "tools/decoder/container-fixtures.py":
-                return data + b"# changed generator\n"
-            return data
-
+            return data + b"# changed native validator\n" if path == component.ROOT / "tools/decoder/native-security.py" else data
         with mock.patch.object(component, "read_regular", side_effect=changed):
             after = component.qualification_identity()
         self.assertNotEqual(component.identity_digests(qualification=before),
@@ -170,7 +161,9 @@ class ComponentTests(unittest.TestCase):
              mock.patch.object(component, "source_id", return_value={"source_sha256": native["source_sha256"], "decoder_sha256": native["decoder_sha256"]}), \
              mock.patch.object(component, "source_revision", return_value=native["revision"]), \
              mock.patch.object(component, "recipe_identity", return_value={name: "e" * 64 for name in component.RECIPE_FILES}), \
-             mock.patch.object(component, "qualification_identity", return_value={name: "f" * 64 for name in component.QUALIFICATION_FILES}), \
+             mock.patch.object(component, "qualification_identity", return_value={
+                 **{name: "f" * 64 for name in component.QUALIFICATION_FILES},
+                 component.WORKFLOW_IDENTITY_PATH: "f" * 64}), \
              mock.patch.object(component, "verify_runtime_source", return_value=evidence["runtime_source"]), \
              mock.patch.object(component, "verify_notices"), \
              mock.patch.object(component, "verify_static_elf"):
@@ -194,7 +187,9 @@ class ComponentTests(unittest.TestCase):
                 "decoder_sha256": native["decoder_sha256"]}), \
              mock.patch.object(component, "source_revision", return_value=current_revision or native["revision"]), \
              mock.patch.object(component, "recipe_identity", return_value={name: recipe_hash * 64 for name in component.RECIPE_FILES}), \
-             mock.patch.object(component, "qualification_identity", return_value={name: "f" * 64 for name in component.QUALIFICATION_FILES}), \
+             mock.patch.object(component, "qualification_identity", return_value={
+                 **{name: "f" * 64 for name in component.QUALIFICATION_FILES},
+                 component.WORKFLOW_IDENTITY_PATH: "f" * 64}), \
              mock.patch.object(component, "verify_runtime_source", return_value=json.loads((root / "qualification/native-evidence.json").read_text())["runtime_source"]), \
              mock.patch.object(component, "verify_notices"), \
              mock.patch.object(component, "verify_static_elf"):
@@ -238,20 +233,15 @@ class ComponentTests(unittest.TestCase):
             root = Path(temp)
             native, evidence = self.package(root)
             manifest = self.seal(root, native, evidence)
-            for name in (".github/workflows/validate.yaml", "tools/decoder/test-native-security.py",
-                         "tools/test-build-context.py", "tools/maintenance-report.py",
-                         "tools/builder_pins.py", "tools/race-shard.py", "tools/race-weights.tsv",
-                         "tools/test-race-shard.py", "tools/install-skopeo.sh", "tools/oci-transport.sh",
-                         "tools/publish-oci.sh", "tools/compare-layout.py", "tools/release-sbom.py",
-                         "tools/decoder/test-native-evidence.py", "tools/test-release-sbom.py",
-                         "tools/test-publish-oci.py", "tools/decoder/descriptor-test.c",
-                         "tools/dependency-probe/probe_test.go"):
+            for name in (component.WORKFLOW_IDENTITY_PATH, "tools/decoder/test-native-security.py",
+                         "tools/maintenance-report.py", "tools/builder_pins.py",
+                         "tools/decoder/test-native-evidence.py", "tools/decoder/test-native-source.py"):
                 self.assertIn(name, manifest["qualification_policy"])
 
     def test_media_fixtures_are_part_of_qualification_identity(self):
         identity = component.qualification_identity()
         self.assertIn("pkg/podcairn/testdata/media/aac.m4a", identity)
-        self.assertIn("pkg/podcairn/testdata/episode.mp3", identity)
+        self.assertNotIn("pkg/podcairn/testdata/episode.mp3", identity)
 
     def test_changed_qualification_policy_invalidates_admission(self):
         with tempfile.TemporaryDirectory() as temp:

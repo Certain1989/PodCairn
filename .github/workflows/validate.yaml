@@ -103,6 +103,9 @@ jobs:
   application-qualification:
     needs: [classify, source-security]
     if: needs.classify.outputs.mode == 'full' && needs.classify.outputs.qualification-path == 'application' && needs.source-security.result == 'success'
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -193,6 +196,29 @@ jobs:
           GOPROXY=off python3 -B tools/go-vulndb.py scan "$RUNNER_TEMP/go-db" "$GOBIN/govulncheck" -test ./tools/dependency-probe
           GOPROXY=off python3 -B tools/go-vulndb.py scan "$RUNNER_TEMP/go-db" "$GOBIN/govulncheck" -mode=binary "$RUNNER_TEMP/probe.test"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: admitted-source-upload
+        with:
+          name: native-ffmpeg-source-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/decoder-component/ffmpeg-source.tar.gz
+          if-no-files-found: error
+          retention-days: 10
+          compression-level: 0
+      - name: Require exact source visibility, readback and retention before binaries
+        env:
+          ARCH: ${{ matrix.arch }}
+          SOURCE_ARTIFACT_ID: ${{ steps.admitted-source-upload.outputs.artifact-id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B tools/release-sources.py ci-retention "$ARCH" "$SOURCE_ARTIFACT_ID"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.admitted-source-upload.outputs.artifact-id }}
+          path: ${{ runner.temp }}/admitted-source-readback
+          digest-mismatch: error
+      - name: Compare retained source bytes before uploading app artifacts
+        run: cmp "$RUNNER_TEMP/admitted-source-readback/ffmpeg-source.tar.gz" "$RUNNER_TEMP/decoder-component/ffmpeg-source.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: application-oci-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/application-qualified/
@@ -203,13 +229,6 @@ jobs:
         with:
           name: application-component-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/application-component.tar
-          if-no-files-found: error
-          retention-days: 10
-          compression-level: 0
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-ffmpeg-source-${{ matrix.arch }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/decoder-component/ffmpeg-source.tar.gz
           if-no-files-found: error
           retention-days: 10
           compression-level: 0
@@ -245,6 +264,8 @@ jobs:
         run: |
           git rev-parse HEAD
           test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          python3 -B tools/test-toolchain-pins.py
+          python3 -B tools/check-toolchain-pins.py
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             test "$GITHUB_REPOSITORY" = Certain1989/PodCairn
             test "$GITHUB_REF" = refs/heads/main
@@ -323,17 +344,14 @@ jobs:
           export BROWSER_BIN="$(command -v google-chrome || command -v chromium)"
           "$BROWSER_BIN" --version
           node --version
+          python3 -B tools/test-browser-test-inventory.py
+          python3 -B tools/browser-test-inventory.py > "$RUNNER_TEMP/browser-inventory.tsv"
           # Run every required browser family even if another fails; insist
           # on actual test start and terminal success, not an empty selector.
           failed=0
-          for name in TestRealBrowserForms TestRealBrowserRSSManagement TestRealBrowserOIDC TestRealBrowserBackup TestRealBrowserDirectory TestRealBrowserThemeAndScope TestRealBrowserTrustedNetwork TestRealBrowserReconciliation TestRealBrowserNotifications TestRealBrowserSettings; do
-            limit=120s
-            if [[ "$name" == TestRealBrowserOIDC ]]; then limit=90s; fi
-            if [[ "$name" == TestRealBrowserBackup || "$name" == TestRealBrowserTrustedNetwork ]]; then limit=65s; fi
-            if [[ "$name" == TestRealBrowserNotifications ]]; then limit=75s; fi
-            if [[ "$name" == TestRealBrowserSettings ]]; then limit=90s; fi
-            if [[ "$name" == TestRealBrowserDirectory ]]; then limit=55s; fi
-            if [[ "$name" == TestRealBrowserThemeAndScope ]]; then limit=90s; fi
+          while IFS=$'\t' read -r name seconds; do
+            test -n "$name" && [[ "$seconds" =~ ^[1-9][0-9]{0,2}$ ]]
+            limit="${seconds}s"
             log="$RUNNER_TEMP/browser-$name.jsonl"
             if GOPROXY=off go test -json -tags=browser -run "^$name$" -count=1 -timeout="$limit" ./pkg/podcairn | tee "$log"; then
               if ! python3 -B - "$name" "$log" <<'PY'
@@ -346,7 +364,7 @@ jobs:
             else
               failed=1
             fi
-          done
+          done < "$RUNNER_TEMP/browser-inventory.tsv"
           exit "$failed"
   # A slow test-only package mirror must not prevent source security evidence.
   source-security:
@@ -405,19 +423,32 @@ jobs:
       - name: Verify pinned native runtime source availability
         if: ${{ !cancelled() && steps.source-verified.outcome == 'success' }}
         timeout-minutes: 10
+        env:
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          QUALIFICATION_PATH: ${{ needs.classify.outputs.qualification-path }}
         run: |
           set -euo pipefail
-          python3 -B tools/decoder/test-fetch-apk.py
           python3 -B tools/decoder/test-native-source.py
           work=$(mktemp -d "$RUNNER_TEMP/native-source.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
           mkdir "$RUNNER_TEMP/native-source-evidence"
           evidence="$RUNNER_TEMP/native-source-evidence"
-          python3 -B tools/decoder/native-source.py "$work/material" --bundle "$evidence/native-runtime-source.tar"
           python3 -B tools/decoder/test-native-security.py
           python3 -B tools/decoder/test-native-evidence.py
-          python3 -B tools/decoder/native-security.py "$work/material" "$evidence/native-advisories.json"
-          python3 -B tools/decoder/native-evidence.py record-source "$evidence"
+          if [[ "$QUALIFICATION_PATH" == application ]]; then
+            packages="$work/admitted-components"
+            mkdir "$packages"
+            for arch in amd64 arm64; do
+              bash tools/decoder/fetch-component-package.sh "$arch" "$packages/$arch"
+            done
+            python3 -B tools/decoder/prepare-admitted-source.py "$packages" "$evidence" \
+              "$EXPECTED_REVISION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+          else
+            python3 -B tools/decoder/test-fetch-apk.py
+            python3 -B tools/decoder/native-source.py "$work/material" --bundle "$evidence/native-runtime-source.tar"
+            python3 -B tools/decoder/native-security.py "$work/material" "$evidence/native-advisories.json"
+            python3 -B tools/decoder/native-evidence.py record-source "$evidence"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-source-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_attempt }}
@@ -875,7 +906,6 @@ jobs:
               python3 -B tools/decoder/component.py verify-consumed "$package" --arch "$arch"
               echo "$manifest_sha  $package/component.json" | sha256sum -c -
               cp "$package/qualification/native-evidence.json" "$material/sboms/$arch-native-evidence.json"
-              cp "$package/ffmpeg-source.tar.gz" "$material/sources/ffmpeg-$arch-source.tar.gz"
             done
             origin=$(git remote get-url origin)
             python3 -B tools/decoder/application-handoff.py merge "$RUNNER_TEMP/application" \

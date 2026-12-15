@@ -104,7 +104,9 @@ class SourceRelease(unittest.TestCase):
             package = components / arch
             (package / 'qualification').mkdir(parents=True)
             (package / 'corresponding-source/runtime').mkdir(parents=True)
-            (package / 'ffmpeg-source.tar.gz').write_bytes(('ffmpeg ' + arch).encode())
+            source_package = package / 'ffmpeg-source.tar.gz'
+            source_package.write_bytes(('ffmpeg ' + arch).encode())
+            source_package.chmod(0o444)
             runtime = package / 'corresponding-source/runtime/native-runtime-source.tar'
             runtime.write_bytes(b'current runtime source')
             (package / 'corresponding-source/runtime/native-source-record.json').write_text(json.dumps(prior_source_record) + '\n')
@@ -137,25 +139,57 @@ class SourceRelease(unittest.TestCase):
         s.importlib.util.spec_from_file_location = lambda *_args, **_kwargs: fake_spec
         try:
             (self.sources / s.BINDING).unlink()
+            for arch in s.native.handoff.ARCHES:
+                (self.sources / f'ffmpeg-{arch}-source.tar.gz').unlink()
             self.common['runtime_source_sha256'] = hashlib.sha256(b'current runtime source').hexdigest()
-            with patch.object(s.native.handoff.consumer, 'pin_for',
-                              side_effect=lambda _lock, arch: {'manifest_sha256': expected[arch][1], **identities}), \
-                 patch.object(s.native, 'read_json',
-                              side_effect=lambda path: (expected['amd64'][2] if 'amd64' in str(path) else expected['arm64'][2])
-                              if str(path).endswith('qualification/native.json') else
-                              component_advisories if '/corresponding-source/' in str(path) else current_advisories), \
-                 patch.object(s.native.handoff, 'check_source',
-                              side_effect=lambda path, _decoder, _arch: hashlib.sha256(path.read_bytes()).hexdigest()), \
-                 patch.object(s.native, 'check_source',
-                              side_effect=lambda path, revision, run, attempt, **_kw:
-                              prior_source_record if '/corresponding-source/' in str(path) else dict(self.common)), \
-                 patch.object(s, 'digest', side_effect=lambda path, cap: {'size': path.stat().st_size, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}):
-                s.bind_admitted(self.work, components, self.revision, '123', '1', 'sha256:'+'5'*64, '6'*64)
+            def bind_admitted():
+                with patch.object(s.native.handoff.consumer, 'pin_for',
+                                  side_effect=lambda _lock, arch: {'manifest_sha256': expected[arch][1], **identities}), \
+                     patch.object(s.native, 'read_json',
+                                  side_effect=lambda path: (expected['amd64'][2] if 'amd64' in str(path) else expected['arm64'][2])
+                                  if str(path).endswith('qualification/native.json') else
+                                  prior_source_record if str(path).endswith('native-source-record.json') else
+                                  component_advisories if '/corresponding-source/' in str(path) else current_advisories), \
+                     patch.object(s.native.handoff, 'check_source',
+                                  side_effect=lambda path, _decoder, _arch: hashlib.sha256(path.read_bytes()).hexdigest()), \
+                     patch.object(s.native, 'check_source',
+                                  side_effect=lambda path, revision, run, attempt, **_kw:
+                                  prior_source_record if '/corresponding-source/' in str(path) else dict(self.common)), \
+                     patch.object(s, 'digest', side_effect=lambda path, cap: {'size': path.stat().st_size, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}):
+                    s.bind_admitted(self.work, components, self.revision, '123', '1', 'sha256:'+'5'*64, '6'*64)
+
+            bind_admitted()
+            for arch in s.native.handoff.ARCHES:
+                destination = self.sources / f'ffmpeg-{arch}-source.tar.gz'
+                self.assertEqual(destination.read_bytes(), (expected[arch][0] / 'ffmpeg-source.tar.gz').read_bytes())
+            binding = json.loads((self.sources / s.BINDING).read_text())
+            self.assertEqual(binding['decoder_sha256'], {'amd64': 'sha256:'+'3'*64, 'arm64': 'sha256:'+'3'*64})
+            self.assertEqual(binding['component_qualification']['amd64']['run'], '456')
+            (self.sources / s.BINDING).unlink()
+            bind_admitted()  # Exact existing outputs are verified and retained.
+            (self.sources / 'ffmpeg-amd64-source.tar.gz').write_bytes(b'mismatched pre-existing source')
+            (self.sources / s.BINDING).unlink()
+            with self.assertRaisesRegex(s.SourceVerificationError, 'existing component source destination differs'):
+                bind_admitted()
         finally:
             s.importlib.util.spec_from_file_location = original_spec
-        binding = json.loads((self.sources / s.BINDING).read_text())
-        self.assertEqual(binding['decoder_sha256'], {'amd64': 'sha256:'+'3'*64, 'arm64': 'sha256:'+'3'*64})
-        self.assertEqual(binding['component_qualification']['amd64']['run'], '456')
+
+    def test_component_source_staging_is_no_clobber_and_verifies_existing_file(self):
+        source = self.work / 'immutable-source.tar.gz'
+        source.write_bytes(b'verified source bytes')
+        source.chmod(0o444)
+        destination = self.sources / 'staged-source.tar.gz'
+        s.stage_component_source(source, destination, 1024)
+        self.assertEqual(destination.read_bytes(), source.read_bytes())
+        s.stage_component_source(source, destination, 1024)
+        self.assertNotEqual(destination.stat().st_mode & 0o222, 0)
+        destination.write_bytes(b'wrong source')
+        with self.assertRaisesRegex(s.SourceVerificationError, 'differs from admitted package'):
+            s.stage_component_source(source, destination, 1024)
+        destination.unlink()
+        destination.symlink_to(source)
+        with self.assertRaisesRegex(s.SourceVerificationError, 'not a regular file'):
+            s.stage_component_source(source, destination, 1024)
 
     def open(self, url):
         if url == f'https://api.github.com/repos/{s.REPO}/releases/tags/{self.tag}':

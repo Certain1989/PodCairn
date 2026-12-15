@@ -141,7 +141,7 @@ def reviewed_hflip_source(source_bytes):
     return source_bytes.replace(HFLIP_OLD_LINE, HFLIP_NEW_LINE, 1)
 
 
-def ffmpeg_review_matches(version, ids, download=source.fetch):
+def ffmpeg_review_matches(version, ids, download=source.fetch, archive=None):
     review = FFMPEG_REVIEW
     matches = set(ids) & set(review['advisories'])
     relevant = matches | (set(ids) & set(FFMPEG_EXCLUSIONS))
@@ -153,10 +153,13 @@ def ffmpeg_review_matches(version, ids, download=source.fetch):
         return set()
     # Recheck the exact upstream archive and reviewed source member. Native
     # build admission additionally verifies the release signature and recipe.
-    with tempfile.TemporaryDirectory(prefix='ffmpeg-advisory-') as tmp:
-        archive = Path(tmp) / name
+    temporary = None
+    if archive is None:
+        temporary = tempfile.TemporaryDirectory(prefix='ffmpeg-advisory-')
+        archive = Path(temporary.name) / name
         download('https://ffmpeg.org/releases/' + name, archive, 'sha256',
                  review['source_sha256'], verify.MAX_FILE)
+    try:
         require(verify.sha(verify.regular(archive)) == review['source_sha256'], 'FFmpeg reviewed source hash mismatch')
         with tarfile.open(archive, 'r:xz') as tar:
             path, digest = ('libavformat/iamf_parse.c', review['fixed_source_sha256'])
@@ -173,6 +176,9 @@ def ffmpeg_review_matches(version, ids, download=source.fetch):
                 patched = reviewed_hflip_source(stream.read())
                 require(hashlib.sha256(patched).hexdigest() == review['hflip_fixed_source_sha256'],
                         'FFmpeg reviewed fix source mismatch: vf_hflip.c')
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
     return matches
 
 
@@ -299,7 +305,7 @@ def identities():
 
 
 def query(directory, nvd=maintenance.nvd_matches, fetch_bytes=maintenance.fetch_bytes, components=None,
-          ffmpeg_review=ffmpeg_review_matches, reviewed_record_fetch=None):
+          ffmpeg_review=ffmpeg_review_matches, reviewed_record_fetch=None, ffmpeg_archive=None):
     components = identities() if components is None else components
     print('Retrieving pinned Alpine v3.24 security inventory', flush=True)
     raw = fetch_bytes(SECDB)
@@ -320,7 +326,9 @@ def query(directory, nvd=maintenance.nvd_matches, fetch_bytes=maintenance.fetch_
             # don't implement a second package-manager version comparator.
             fixed = {ident for _, ident in pinned & current}
             vendor_only = {ident for _, ident in current - pinned}
-        upstream_fixed = ffmpeg_review(version, ids) if origin == 'ffmpeg' else set()
+        upstream_fixed = (ffmpeg_review(version, ids, archive=ffmpeg_archive)
+                          if origin == 'ffmpeg' and ffmpeg_archive is not None
+                          else ffmpeg_review(version, ids) if origin == 'ffmpeg' else set())
         require(upstream_fixed <= set(ids), 'invalid reviewed advisory inventory')
         patch_matches = (verify.SOURCE.get('ffmpeg-9.1.tar.xz') == FFMPEG_REVIEW['source_sha256']
                          and verify.sha((HERE / 'ffmpeg.patch').read_bytes()) == FFMPEG_REVIEW['patch_sha256'])
@@ -350,9 +358,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
     parser.add_argument('receipt', type=Path)
+    parser.add_argument('--ffmpeg-source', type=Path,
+                        help='verified original source archive from an admitted component package')
     args = parser.parse_args()
     try:
-        result = query(args.source)
+        result = query(args.source, ffmpeg_archive=args.ffmpeg_source)
         with args.receipt.open('x') as out:
             json.dump(result, out, sort_keys=True, indent=2)
             out.write('\n')

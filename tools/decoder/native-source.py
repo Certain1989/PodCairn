@@ -350,18 +350,60 @@ def pack_bundle(directory, bundle, components=COMPONENTS, pins=None):
         raise
 
 
+def materialize_bundle(bundle, destination, components=COMPONENTS, pins=None):
+    """Expand a checked immutable source bundle into a fresh scan workspace."""
+    require(not destination.exists() and not destination.is_symlink()
+            and destination.parent.is_dir(), "native source workspace must be new")
+    bundle_digest = check_bundle(bundle, components, pins)
+    destination.mkdir(mode=0o700)
+    created = []
+    try:
+        with tarfile.open(bundle, mode="r:") as archive:
+            expected_members = {member.name: member for member in archive}
+            require(len(expected_members) <= 128 and all(member.isfile() for member in expected_members.values()),
+                    "invalid native source workspace inventory")
+            def read(name, limit):
+                member = expected_members.get(name)
+                require(member is not None and 0 < member.size <= limit,
+                        "invalid native source workspace member")
+                with archive.extractfile(member) as stream:
+                    return stream.read(limit + 1)
+            expected = material_inventory(read, components, pins)
+            require(set(expected_members) == set(expected), "native source workspace inventory mismatch")
+            for name in sorted(expected):
+                member = expected_members[name]
+                target = destination.joinpath(*member.name.split("/"))
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with archive.extractfile(member) as source_file, target.open("xb") as output:
+                    shutil.copyfileobj(source_file, output, 1024 * 1024)
+                target.chmod(0o600)
+                created.append(target)
+    except BaseException:
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        shutil.rmtree(destination)
+        raise
+    return bundle_digest
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--check-bundle", action="store_true")
+    parser.add_argument("--materialize", type=Path,
+                        help="expand a checked bundle into a new workspace instead of fetching upstream")
     args = parser.parse_args()
     try:
         check_lock()
         if args.check_bundle:
-            require(args.bundle is None, "unexpected bundle output")
+            require(args.bundle is None and args.materialize is None, "unexpected bundle output")
             print("Verified native source bundle sha256=" + check_bundle(args.destination))
+        elif args.materialize is not None:
+            require(args.bundle is None, "unexpected bundle output")
+            print("Verified native source bundle sha256=" + materialize_bundle(args.destination, args.materialize))
         else:
+            require(args.materialize is None, "unexpected materialization destination")
             collect(args.destination)
             verify_notice_material(args.destination)
             if args.bundle is not None:

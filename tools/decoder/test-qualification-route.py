@@ -83,7 +83,8 @@ class RouteTests(unittest.TestCase):
         scripts.mkdir(parents=True)
         source_component = route_module.load_component()
         for name in set(source_component.RECIPE_FILES) | set(source_component.QUALIFICATION_FILES) | {
-                "tools/decoder/qualification-route.py", "tools/decoder/component-consumer.py", "tools/decoder/component.py"}:
+                source_component.WORKFLOW_PATH, "tools/decoder/qualification-route.py",
+                "tools/decoder/component-consumer.py", "tools/decoder/component.py"}:
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(HERE.parents[1] / name, target)

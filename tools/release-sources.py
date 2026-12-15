@@ -13,6 +13,7 @@ import subprocess
 import time
 import urllib.request
 import shutil
+import stat
 import tarfile
 import zlib
 
@@ -41,6 +42,42 @@ def digest(path, cap):
             'invalid release source asset')
     with path.open('rb') as raw:
         return {'size': path.stat().st_size, 'sha256': hashlib.file_digest(raw, 'sha256').hexdigest()}
+
+
+def stage_component_source(source, destination, cap):
+    """Install the verified package source once, or verify an existing copy."""
+    source_identity = digest(source, cap)
+    try:
+        info = destination.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is not None:
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                'existing component source destination is not a regular file')
+        require(digest(destination, cap) == source_identity,
+                'existing component source destination differs from admitted package')
+        return
+
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(destination, flags, 0o666)
+    except FileExistsError:
+        # Another legitimate producer may have completed the same no-clobber
+        # handoff. Re-read it through the same strict existing-file path.
+        return stage_component_source(source, destination, cap)
+    try:
+        with os.fdopen(fd, 'wb') as output, source.open('rb') as input_file:
+            shutil.copyfileobj(input_file, output, 1024 * 1024)
+            output.flush()
+        require(digest(destination, cap) == source_identity,
+                'staged component source differs from admitted package')
+    except BaseException:
+        try:
+            if destination.is_file() and not destination.is_symlink():
+                destination.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def bind(work, revision, run, attempt, index, archive):
@@ -149,7 +186,7 @@ def bind_admitted(work, components, revision, run, attempt, index, archive, *, r
                 'current runtime source or advisory findings differ from admitted component evidence')
         name = f'ffmpeg-{arch}-source.tar.gz'
         path = sources / name
-        shutil.copyfile(package / 'ffmpeg-source.tar.gz', path)
+        stage_component_source(package / 'ffmpeg-source.tar.gz', path, LIMITS[name])
         assets[name] = digest(path, LIMITS[name])
         decoders[arch] = 'sha256:' + decoder
         qualifications[arch] = {key: producer[key] for key in ('revision', 'run', 'attempt', 'builder_fingerprint', 'index')}

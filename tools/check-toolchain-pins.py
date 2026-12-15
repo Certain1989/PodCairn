@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Check shared native/application toolchain and scanner pins without network access."""
+from pathlib import Path
+import re
+import sys
+
+FILES = (
+    "Dockerfile", "tools/decoder/Dockerfile.component", "tools/patch-builder.sh",
+    "tools/decoder/fetch-apk.sh", "tools/builder-apks.lock", ".github/workflows/validate.yaml",
+    ".github/workflows/maintenance.yaml", "tools/decoder/qualify-native.sh",
+    "tools/decoder/build-application.sh", "tools/decoder/build-component-image.sh",
+    "tools/oci-transport.sh", "tools/go-vulndb.py", "tools/release-scan-evidence.py",
+)
+BUILDKIT_PATHS = (".github/workflows/validate.yaml", "tools/decoder/qualify-native.sh",
+                  "tools/decoder/build-application.sh", "tools/decoder/build-component-image.sh")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def values(pattern, text, label):
+    found = re.findall(pattern, text, re.M)
+    require(found, "missing " + label + " pin")
+    return found
+
+
+def check(sources):
+    require(set(sources) == set(FILES), "toolchain pin source inventory mismatch")
+    bases = []
+    for path in ("Dockerfile", "tools/decoder/Dockerfile.component"):
+        bases.append(values(r"^FROM(?: --platform=\S+)? golang:(\d+\.\d+\.\d+-alpine\d+\.\d+)@(sha256:[a-f0-9]{64})\s+AS builder-base$",
+                            sources[path], "Go builder base"))
+    require(bases[0] == bases[1] and len(bases[0]) == 1,
+            "application and native Go builder base pins diverge")
+    go_tag, go_digest = bases[0][0]
+    go_version, alpine_branch = re.fullmatch(r"(\d+\.\d+\.\d+)-alpine(\d+\.\d+)", go_tag).groups()
+    workflow_versions = values(r"^\s*go-version: '([0-9]+\.[0-9]+\.[0-9]+)'$",
+                                sources[".github/workflows/validate.yaml"], "validation Go")
+    maintenance_versions = values(r"^\s*go-version: '([0-9]+\.[0-9]+\.[0-9]+)'$",
+                                   sources[".github/workflows/maintenance.yaml"], "maintenance Go")
+    builder_versions = values(r'go env GOVERSION\)"\s*=\s*go([0-9]+\.[0-9]+\.[0-9]+)',
+                              sources["tools/patch-builder.sh"], "builder Go")
+    require(set(workflow_versions + maintenance_versions + builder_versions) == {go_version},
+            "Go workflow, builder and shared base versions diverge")
+
+    branch = values(r"^version=v([0-9]+\.[0-9]+)$", sources["tools/decoder/fetch-apk.sh"], "Alpine APK branch")
+    overlay_branch = values(r"^test .*?/etc/alpine-release\)\"? = ([0-9]+\.[0-9]+)$",
+                            sources["tools/patch-builder.sh"], "builder Alpine branch")
+    require(set(branch + overlay_branch) == {alpine_branch},
+            "Go builder base and Alpine overlay branches diverge")
+
+    buildkit = {}
+    for path in BUILDKIT_PATHS:
+        refs = values(r"moby/buildkit:(v[0-9]+\.[0-9]+\.[0-9]+)@(sha256:[a-f0-9]{64})",
+                      sources[path], "BuildKit")
+        buildkit[path] = set(refs)
+    require(all(len(refs) == 1 for refs in buildkit.values())
+            and len(set.union(*buildkit.values())) == 1,
+            "BuildKit tag and digest consumers diverge")
+
+    go_scanners = values(r"govulncheck@(v[0-9]+\.[0-9]+\.[0-9]+)",
+                         sources[".github/workflows/validate.yaml"], "govulncheck")
+    go_receipt = values(r'^SCANNER = "(v[0-9]+\.[0-9]+\.[0-9]+)"$',
+                        sources["tools/go-vulndb.py"], "Go scanner receipt")
+    release_go_receipt = values(r'go_scanner.*?== "(v[0-9]+\.[0-9]+\.[0-9]+)"',
+                                sources["tools/release-scan-evidence.py"], "release Go scanner receipt")
+    require(set(go_scanners + go_receipt + release_go_receipt) == {go_scanners[0]},
+            "govulncheck and receipt versions diverge")
+    trivy_versions = values(r"trivy/releases/download/(v[0-9]+\.[0-9]+\.[0-9]+)/",
+                            sources[".github/workflows/validate.yaml"], "Trivy")
+    release_trivy_receipt = values(r'image_scanner.*== "(v[0-9]+\.[0-9]+\.[0-9]+)"',
+                                   sources["tools/release-scan-evidence.py"], "release Trivy receipt")
+    require(set(trivy_versions + release_trivy_receipt) == {trivy_versions[0]},
+            "Trivy and receipt versions diverge")
+    return {"go": go_version, "go_base": go_tag + "@" + go_digest,
+            "alpine": alpine_branch, "buildkit": next(iter(set.union(*buildkit.values()))),
+            "govulncheck": go_scanners[0], "trivy": trivy_versions[0]}
+
+
+def check_tree(root=Path(__file__).resolve().parents[1]):
+    result = check({path: (root / path).read_text(encoding="utf-8") for path in FILES})
+    print("Shared Go, Alpine, BuildKit and scanner pins agree: "
+          + ", ".join(f"{key}={value}" for key, value in result.items()))
+    return result
+
+
+if __name__ == "__main__":
+    try:
+        check_tree(Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1])
+    except (OSError, ValueError, AttributeError) as error:
+        print("Toolchain pin consistency failed: " + str(error), file=sys.stderr)
+        raise SystemExit(1) from None

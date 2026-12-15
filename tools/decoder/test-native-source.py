@@ -308,6 +308,17 @@ class SourceCollection(unittest.TestCase):
         other = self.root / 'other.tar'
         self.assertEqual(source.pack_bundle(self.dest, other, components, pins), source.check_bundle(bundle, components, pins))
 
+    def test_verified_bundle_materializes_only_into_a_new_source_workspace(self):
+        bundle, components, pins = self.bundle()
+        workspace = self.root / 'scan-material'
+        digest = source.materialize_bundle(bundle, workspace, components, pins)
+        self.assertEqual(digest, source.check_bundle(bundle, components, pins))
+        self.assertEqual((workspace / 'synthetic/APKBUILD').read_bytes(), self.recipe)
+        self.assertEqual((workspace / 'synthetic/synthetic.tar.gz').read_bytes(), self.data['synthetic.tar.gz'])
+        self.assertEqual((workspace / 'source-inventory.json').is_file(), True)
+        with self.assertRaisesRegex(ValueError, 'must be new'):
+            source.materialize_bundle(bundle, workspace, components, pins)
+
     def test_source_bundle_modified_member(self):
         bundle, components, pins = self.bundle()
         with tarfile.open(bundle) as archive:
