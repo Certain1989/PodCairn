@@ -562,10 +562,11 @@ class Admission(unittest.TestCase):
         jobs = []
         for i, original in enumerate(sorted(p.ALL_JOBS)):
             name = "classify-security" if original == "classify" else original
-            weekly_skip = (original in p.APPLICATION_JOBS or original in p.NATIVE_JOBS
+            weekly_skip = (original in p.APPLICATION_JOBS
                            or original in p.RACE_JOBS or original in {"source-check", "race-compile",
                            "filesystem (ext4)", "filesystem (xfs)", "deep"})
-            success = original in {"classify", "source-security", "candidate"} or original.startswith("image-smoke ")
+            success = (original in {"classify", "source-security", "candidate"}
+                       or original in p.NATIVE_JOBS or original.startswith("image-smoke "))
             status = "in_progress" if original == "check" else "completed"
             conclusion = None if original == "check" else "skipped" if weekly_skip else "success" if success else "skipped"
             jobs.append({"name": name, "id": i + 1, "run_id": 123, "run_attempt": 1, "head_sha": REV,
@@ -575,19 +576,24 @@ class Admission(unittest.TestCase):
         record = dict(RUN, event="schedule", status="in_progress", conclusion=None)
         payload = {"jobs": jobs, "total_count": len(jobs)}
         p.validate_weekly_active_attempt(record, payload, REV, "123", "1", p.REPO_ID)
+        app_jobs = [dict(job, status="completed", conclusion=("success" if job["name"] in p.APPLICATION_JOBS
+                                                                 else "skipped"))
+                    if job["name"] in p.APPLICATION_JOBS | p.NATIVE_JOBS else job for job in jobs]
+        p.validate_weekly_active_attempt(record, {"jobs": app_jobs, "total_count": len(app_jobs)},
+                                         REV, "123", "1", p.REPO_ID)
         collapsed = [job for job in jobs if not job["name"].startswith("race (")
                     and job["name"] not in p.NATIVE_JOBS | p.APPLICATION_JOBS
                     and job["name"] not in {"filesystem (ext4)", "filesystem (xfs)"}]
         template = dict(jobs[0], status="completed", conclusion="skipped")
         collapsed.extend([dict(template, id=1001, name="race"), dict(template, id=1002, name="filesystem"),
-                          dict(template, id=1003, name="qualification"),
+                          dict(template, id=1003, name="qualification", conclusion="success"),
                           dict(template, id=1004, name="application-qualification")])
         collapsed_payload = {"jobs": collapsed, "total_count": len(collapsed)}
         p.validate_weekly_active_attempt(record, collapsed_payload, REV, "123", "1", p.REPO_ID)
         for name, changes in (("source-security", {"started_at": "2025-12-31T23:59:00Z"}),
                               ("candidate", {"run_attempt": 2}),
                               ("candidate", {"conclusion": "skipped"}),
-                              ("qualification (ubuntu-24.04, amd64)", {"conclusion": "success"})):
+                              ("qualification (ubuntu-24.04, amd64)", {"conclusion": "skipped"})):
             changed = [dict(job, **changes) if job["name"] == name else job for job in jobs]
             with self.subTest(name=name, changes=changes), self.assertRaises(p.PreflightError):
                 p.validate_weekly_active_attempt(record, {"jobs": changed, "total_count": len(changed)},

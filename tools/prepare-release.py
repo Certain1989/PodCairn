@@ -590,6 +590,22 @@ def validate_weekly_active_attempt(record, payload, revision, run, attempt, repo
     skipped = (CORE_JOBS - {"classify", "check", "source-security", "candidate", "deep", "race",
                             *RACE_JOBS, "filesystem (ext4)", "filesystem (xfs)",
                             *(f"image-smoke {platform}" for platform in PLATFORMS)})
+    # Weekly qualification selects exactly one construction family. Both the
+    # pre-admission/native route and the admitted/application route run the
+    # two architecture producers; only the non-selected family is skipped.
+    family_members = (("qualification", NATIVE_JOBS),
+                      ("application-qualification", APPLICATION_JOBS))
+    selected = []
+    for marker, members in family_members:
+        names = members if marker not in jobs else {marker}
+        states = {(jobs[name].get("status"), jobs[name].get("conclusion")) for name in names}
+        if states == {("completed", "success")}:
+            selected.append((marker, names, members))
+        elif states != {("completed", "skipped")}:
+            raise PreflightError("weekly construction family is incomplete: " + marker)
+    require(len(selected) == 1, "weekly attempt must complete exactly one construction family")
+    selected_marker, selected_jobs, selected_members = selected[0]
+    successful |= selected_jobs
     for name in successful:
         require(jobs[name].get("status") == "completed" and jobs[name].get("conclusion") == "success",
                 "weekly required job is not successful: " + name)
@@ -607,6 +623,8 @@ def validate_weekly_active_attempt(record, payload, revision, run, attempt, repo
             "weekly deep qualification must be skipped")
     for family, marker, members in (("qualification", "qualification", NATIVE_JOBS),
                                     ("application-qualification", "application-qualification", APPLICATION_JOBS)):
+        if family == selected_marker:
+            continue
         if marker in jobs:
             require(not (members & jobs.keys()) and jobs[marker].get("status") == "completed"
                     and jobs[marker].get("conclusion") == "skipped", "unexpected weekly qualification family")
