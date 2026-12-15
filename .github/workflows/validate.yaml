@@ -265,7 +265,7 @@ jobs:
           python3 -B tools/decoder/test-native-source.py
           work=$(mktemp -d "$RUNNER_TEMP/native-source.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
-          mkdir -p "$RUNNER_TEMP/native-source-evidence/runtime" "$RUNNER_TEMP/native-source-evidence/ffmpeg-inputs"
+          mkdir -p "$RUNNER_TEMP/native-source-evidence/runtime"
           evidence="$RUNNER_TEMP/native-source-evidence"
           python3 -B tools/decoder/test-native-security.py
           python3 -B tools/decoder/test-native-evidence.py
