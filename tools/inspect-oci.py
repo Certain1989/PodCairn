@@ -31,7 +31,7 @@ HISTORY = [
     "COPY /tmp/podcairn-runtime-passwd /etc/passwd # buildkit",
     "COPY /podcairn /podcairn # buildkit",
     "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/ # buildkit",
-    "COPY /podcairn-ffmpeg /podcairn-ffmpeg # buildkit",
+    "COPY --chmod=0555 /podcairn-ffmpeg /podcairn-ffmpeg # buildkit",
     "COPY /notices/ /licenses/ffmpeg/ # buildkit",
     "USER nobody",
     "ENV CONFIG_DIR=/config MEDIA_DIR=/media",

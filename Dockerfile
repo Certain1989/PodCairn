@@ -32,7 +32,7 @@ FROM ${DECODER_IMAGE} AS decoder-runtime
 
 # The service image is built natively on each target; no host decoder fallback.
 FROM runtime-base AS runtime
-COPY --from=decoder-runtime /podcairn-ffmpeg /podcairn-ffmpeg
+COPY --chmod=0555 --from=decoder-runtime /podcairn-ffmpeg /podcairn-ffmpeg
 COPY --from=decoder-runtime /notices/ /licenses/ffmpeg/
 USER nobody
 ENV CONFIG_DIR=/config MEDIA_DIR=/media

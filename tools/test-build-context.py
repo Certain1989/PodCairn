@@ -63,7 +63,8 @@ class Context(unittest.TestCase):
                                  "COPY main.go ./", "COPY pkg/podcairn/*.go pkg/podcairn/VERSION ./pkg/podcairn/",
                                  "COPY pkg/podcairn/catalogue_v*.sql ./pkg/podcairn/",
                                  "COPY pkg/podcairn/static/ ./pkg/podcairn/static/", "COPY pkg/podcairn/templates/ ./pkg/podcairn/templates/",
-                                 "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/"])
+                                 "COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/",
+                                 "COPY --chmod=0555 --from=decoder-runtime /podcairn-ffmpeg /podcairn-ffmpeg"])
         self.assertIn("FROM builder-base AS decoder-builder", native_dockerfile)
         self.assertIn("RUN --network=none sh tools/decoder/build.sh", native_dockerfile)
         self.assertIn("FROM scratch AS decoder-artifacts", native_dockerfile)
