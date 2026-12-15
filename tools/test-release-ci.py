@@ -253,6 +253,7 @@ class Admission(unittest.TestCase):
         dockerfile = (HERE / 'decoder/Dockerfile.native').read_text()
         self.assertIn('COPY --from=ffmpeg-source /ffmpeg-9.1.tar.xz', dockerfile)
         self.assertIn('COPY --from=ffmpeg-source /native-notices/', dockerfile)
+        self.assertIn('chmod 0444 /decoder/notices/*', dockerfile)
         self.assertNotIn('RUN sh fetch-source.sh', dockerfile)
 
     def test_media_package_provisioning(self):
