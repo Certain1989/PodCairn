@@ -225,49 +225,6 @@ class Handoff(unittest.TestCase):
             handoff.install_test(directory, self.root / 'wrong', REV, '123', '1')
         self.assertFalse((self.root / 'wrong').exists())
 
-    def test_pinned_component_test_install_requires_manifest_digest_and_bytes(self):
-        directory = self.root / 'component-test-decoder'
-        directory.mkdir()
-        (directory / 'notices').mkdir()
-        notice = directory / 'notices/FFmpeg.txt'
-        notice.write_bytes(b'synthetic notice')
-        data = bytearray(120)
-        data[:7] = b'\x7fELF\x02\x01\x01'
-        struct.pack_into('<HH', data, 16, 2, 62)
-        struct.pack_into('<Q', data, 32, 64)
-        struct.pack_into('<HH', data, 54, 56, 1)
-        struct.pack_into('<I', data, 64, 1)
-        executable = directory / 'podcairn-ffmpeg'
-        executable.write_bytes(data)
-        manifest = {'schema': 'org.podcairn.decoder-component', 'schema_version': 2,
-                    'component': {'architecture': 'amd64'},
-                    'files': {'podcairn-ffmpeg': {'sha256': hashlib.sha256(data).hexdigest(),
-                                                   'size': len(data), 'mode': '0555'},
-                              'notices/FFmpeg.txt': {'sha256': hashlib.sha256(b'synthetic notice').hexdigest(),
-                                                     'size': len(b'synthetic notice'), 'mode': '0444'}},
-                    'notices': ['notices/FFmpeg.txt']}
-        raw = handoff.consumer.canonical(manifest) + b'\n'
-        (directory / 'component.json').write_bytes(raw)
-        lock = self.root / 'components.lock.json'
-        value = {'schema': 'org.podcairn.decoder-component-pins', 'schema_version': 2,
-                 'repository': 'ghcr.io/certain1989/decoder-components',
-                 'components': {'amd64': {'digest': 'sha256:' + 'a' * 64,
-                                          'manifest_sha256': hashlib.sha256(raw).hexdigest(),
-                                          'recipe_sha256': 'd' * 64, 'qualification_policy_sha256': 'e' * 64},
-                                'arm64': {'digest': 'sha256:' + 'b' * 64,
-                                          'manifest_sha256': 'c' * 64, 'recipe_sha256': 'd' * 64,
-                                          'qualification_policy_sha256': 'e' * 64}}}
-        lock.write_bytes(handoff.consumer.canonical(value) + b'\n')
-        target = self.root / 'pinned-decoder'
-        with patch.object(handoff.verify, 'static_elf'):
-            handoff.install_pinned_test(directory, target, lock=lock)
-        self.assertEqual(target.read_bytes(), data)
-        self.assertEqual(target.stat().st_mode & 0o777, 0o500)
-        manifest['files']['podcairn-ffmpeg']['sha256'] = 'd' * 64
-        (directory / 'component.json').write_bytes(handoff.consumer.canonical(manifest) + b'\n')
-        with self.assertRaisesRegex(ValueError, 'differs from admitted pin'):
-            handoff.install_pinned_test(directory, self.root / 'rejected-decoder', lock=lock)
-
     def test_native_archive_not_release_candidate(self):
         with self.assertRaisesRegex(ValueError, 'inventory'):
             handoff.oci.inspect(self.native / 'amd64/platform.oci.tar', self.receipts['amd64']['index'], REV,

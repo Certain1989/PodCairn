@@ -36,4 +36,4 @@ tools/**
 !tools/decoder/native-notices.lock
 !tools/decoder/native-inputs.lock
 !tools/decoder/native-inputs.sh
-!tools/decoder/Dockerfile.component
+!tools/decoder/Dockerfile.native

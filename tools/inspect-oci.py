@@ -140,7 +140,7 @@ def provenance_difference(actual, expected, path="statement"):
     return None
 
 
-def provenance(stmt, subject, arch, revision, origin, decoder_component="decoder-component"):
+def provenance(stmt, subject, arch, revision, origin):
     # Exact schema of the pinned BuildKit minimal provenance, not a denylist.
     meta = stmt["predicate"]["runDetails"]["metadata"]
     invocation = meta["invocationId"]
@@ -184,53 +184,33 @@ def provenance(stmt, subject, arch, revision, origin, decoder_component="decoder
             },
         },
     }
-    if decoder_component == "decoder-component":
-        # The named local context is an additional material in pre-admission
-        # builds. BuildKit sorts local source names. The verified native
-        # handoff independently binds its bytes to the distributed decoder.
-        request = expected["predicate"]["buildDefinition"]["externalParameters"]["request"]
-        request["locals"] = [{"name": name} for name in ("context", "decoder-component", "dockerfile")]
-        # Buildx forwards the named context and a frontend capability.
-        # It may append an eight-byte hexadecimal node ID to the basename
-        # cache hint (Buildx 0.39.1). This is not a material identity.
-        # Accept only that bounded format, not arbitrary paths or options.
-        actual = stmt["predicate"]["buildDefinition"]["externalParameters"]["request"]
-        forwarding = {"context:decoder-component": "local:decoder-component",
-                      "frontend.caps": "moby.buildkit.frontend.contexts+forward"}
-        for actual_request, expected_request in ((actual, request),
-                (actual.get("root", {}).get("request", {}), request["root"]["request"])):
-            args = actual_request.get("args", {})
-            require(type(args) is dict, "unexpected provenance request arguments")
-            for key, value in forwarding.items():
-                if key in args:
-                    expected_request.setdefault("args", {})[key] = value
-            cache_key = "sharedkey:localdir:decoder-component"
-            if cache_key in args:
-                value = args[cache_key]
-                require(isinstance(value, str) and re.fullmatch(
-                    r"decoder-component(?::[0-9a-f]{16})?", value),
-                    "unexpected provenance metadata: invalid decoder context cache key")
-                expected_request.setdefault("args", {})[cache_key] = value
-    else:
-        repository, digest = decoder_component.split("@", 1)
-        require(re.fullmatch(r"ghcr\.io/[a-z0-9._/-]+", repository)
-                and re.fullmatch(r"sha256:[a-f0-9]{64}", digest), "invalid admitted provenance identity")
-        definition = expected["predicate"]["buildDefinition"]
-        component = {"uri": "pkg:docker/" + repository + "?digest=" + digest + "&platform=linux%2F" + arch,
-                     "digest": {"sha256": digest[7:]}}
-        dependencies = definition["resolvedDependencies"]
-        # Ordering is not a material identity; no unknown dependency is accepted.
-        dependencies.append(component)
-        actual = stmt["predicate"]["buildDefinition"]["resolvedDependencies"]
-        if actual == list(reversed(dependencies)):
-            dependencies.reverse()
+    # The named local context carries the verified same-run native decoder.
+    request = expected["predicate"]["buildDefinition"]["externalParameters"]["request"]
+    request["locals"] = [{"name": name} for name in ("context", "dockerfile", "native-decoder")]
+    actual = stmt["predicate"]["buildDefinition"]["externalParameters"]["request"]
+    forwarding = {"context:native-decoder": "local:native-decoder",
+                  "frontend.caps": "moby.buildkit.frontend.contexts+forward"}
+    for actual_request, expected_request in ((actual, request),
+            (actual.get("root", {}).get("request", {}), request["root"]["request"])):
+        args = actual_request.get("args", {})
+        require(type(args) is dict, "unexpected provenance request arguments")
+        for key, value in forwarding.items():
+            if key in args:
+                expected_request.setdefault("args", {})[key] = value
+        cache_key = "sharedkey:localdir:native-decoder"
+        if cache_key in args:
+            value = args[cache_key]
+            require(isinstance(value, str) and re.fullmatch(
+                r"native-decoder(?::[0-9a-f]{16})?", value),
+                "unexpected provenance metadata: invalid native decoder context cache key")
+            expected_request.setdefault("args", {})[cache_key] = value
     # Canonical JSON equality distinguishes bools from integers.
     if json.dumps(stmt, sort_keys=True) != json.dumps(expected, sort_keys=True):
         raise ValueError("unexpected provenance metadata: " +
                          (provenance_difference(stmt, expected) or "canonical encoding"))
 
 
-def runtime_config(config, arch, revision, version, decoder_component):
+def runtime_config(config, arch, revision, version, decoder_source):
     keys(config, "architecture os config created history rootfs")
     require(config["architecture"] == arch and config["os"] == "linux",
             "image config platform mismatch")
@@ -242,7 +222,7 @@ def runtime_config(config, arch, revision, version, decoder_component):
         "Entrypoint": ["/podcairn"], "WorkingDir": "/",
         "Labels": {"org.opencontainers.image.revision": revision,
                    "org.opencontainers.image.version": version,
-                   "org.podcairn.decoder-component": decoder_component},
+                   "org.podcairn.decoder-source": decoder_source},
     }, "unexpected runtime configuration")
     keys(config["rootfs"], "type diff_ids")
     require(config["rootfs"]["type"] == "layers"
@@ -312,7 +292,7 @@ def put(tar, name, data):
 
 
 def inspect(archive, expected, revision, source, arch=None, output=None, *, origin, native=None,
-            evidence=None, layout=None, decoder_component="decoder-component", component_lock=None):
+            evidence=None, layout=None):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", expected), "invalid index digest")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid source revision")
     version = (source / "pkg/podcairn/VERSION").read_text(encoding="ascii")
@@ -369,22 +349,9 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
     index_shape(index)
     platforms = {native} if native else {"amd64", "arm64"}
     require(platforms <= {"amd64", "arm64"}, "unexpected native platform")
-    expected_components = {}
-    if decoder_component == "decoder-component":
-        require(native is not None or len(platforms) == 2,
-                "local component context is not valid for a single-platform candidate")
-        expected_components = {component_arch: "decoder-component" for component_arch in platforms}
-    elif decoder_component == "admitted":
-        consumer_spec = importlib.util.spec_from_file_location(
-            "decoder_component_consumer", Path(__file__).with_name("decoder") / "component-consumer.py")
-        consumer = importlib.util.module_from_spec(consumer_spec)
-        consumer_spec.loader.exec_module(consumer)
-        lock_path = component_lock or consumer.DEFAULT_LOCK
-        for component_arch in platforms:
-            expected_components[component_arch] = consumer.pin_for(
-                lock_path, component_arch)["image"]
-    else:
-        raise ValueError("unsupported decoder component selector")
+    require(native is not None or len(platforms) == 2,
+            "single-platform image is valid only for native qualification")
+    expected_decoder_sources = {platform_arch: "same-run-native" for platform_arch in platforms}
     require(len(index["manifests"]) == 2 * len(platforms), "unexpected image and attestation inventory")
     if "blobs/sha256/" + expected[7:] in entries:
         require(entries["blobs/sha256/" + expected[7:]] == raw, "duplicate index mismatch")
@@ -411,7 +378,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         descriptor(manifest["config"], CONFIG)
         config_raw = blob(manifest["config"])
         config = decode(config_raw)
-        runtime_config(config, a, revision, version, expected_components[a])
+        runtime_config(config, a, revision, version, expected_decoder_sources[a])
         subjects[desc["digest"]] = (a, {k: desc[k] for k in ("mediaType", "digest", "size")})
         layers = []
         files = {}
@@ -484,7 +451,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
         descriptor(layer, "application/vnd.in-toto+json", "annotations")
         require(layer["annotations"] == {"in-toto.io/predicate-type": PREDICATE},
                 "unexpected provenance annotation")
-        provenance(decode(blob(layer)), subject, subject_arch, revision, origin, expected_components[subject_arch])
+        provenance(decode(blob(layer)), subject, subject_arch, revision, origin)
         attestations[subject] = True
     require(set(attestations) == {v[0] for v in images.values()}, "missing provenance")
     require(seen == {n for n in entries if n.startswith("blobs/")}, "unreferenced OCI blobs")
@@ -506,7 +473,7 @@ def inspect(archive, expected, revision, source, arch=None, output=None, *, orig
     return images
 
 
-def materialize_layout(archive, expected, revision, source, target, *, origin, decoder_component="decoder-component", component_lock=None):
+def materialize_layout(archive, expected, revision, source, target, *, origin):
     """Write verified OCI wrapper bytes, without applying archive ownership.
 
     This is not rootfs extraction: every path is the strict inspector's fixed
@@ -514,8 +481,7 @@ def materialize_layout(archive, expected, revision, source, target, *, origin, d
     A fresh private directory avoids Skopeo's archive unpack/chown behavior.
     """
     layout = {}
-    inspect(archive, expected, revision, source, origin=origin, layout=layout,
-            decoder_component=decoder_component, component_lock=component_lock)
+    inspect(archive, expected, revision, source, origin=origin, layout=layout)
     target.mkdir(mode=0o700)
     (target / "blobs").mkdir(mode=0o700)
     (target / "blobs/sha256").mkdir(mode=0o700)
@@ -533,7 +499,6 @@ def main():
     p.add_argument("revision")
     p.add_argument("--source", type=Path, default=Path("."))
     p.add_argument("--origin", required=True)
-    p.add_argument("--decoder-component", default="decoder-component")
     p.add_argument("--arch", choices=["amd64", "arm64"])
     p.add_argument("--native", choices=["amd64", "arm64"], help="verify a single native producer archive, not a release candidate")
     p.add_argument("--docker-tar", type=Path)
@@ -545,10 +510,10 @@ def main():
     require(not a.native or not a.arch or a.native == a.arch, "native load architecture mismatch")
     if a.layout_directory is not None:
         require(not a.native and not a.arch and not a.docker_tar, "layout materialization requires a complete candidate")
-        materialize_layout(a.archive, a.index_digest, a.revision, a.source, a.layout_directory, origin=a.origin, decoder_component=a.decoder_component)
+        materialize_layout(a.archive, a.index_digest, a.revision, a.source, a.layout_directory, origin=a.origin)
     else:
         inspect(a.archive, a.index_digest, a.revision, a.source, a.arch, a.docker_tar,
-                origin=a.origin, native=a.native, decoder_component=a.decoder_component)
+                origin=a.origin, native=a.native)
 
 
 if __name__ == "__main__":

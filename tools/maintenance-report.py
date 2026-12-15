@@ -371,7 +371,7 @@ def main(probe, output=None):
         ("Oat", lambda: pinned(r"MIT, v(\d+\.\d+\.\d+)", Path("THIRD_PARTY_NOTICES.md").read_text()), lambda: version(fetch("https://registry.npmjs.org/@knadh%2foat/latest")["version"])),
         ("BuildKit", lambda: pinned(r"moby/buildkit:(v\d+\.\d+\.\d+)@", "\n".join([
             validate, *(Path("tools/decoder", script).read_text() for script in
-                        ("qualify-native.sh", "build-application.sh", "build-component-image.sh"))])), lambda: release("moby/buildkit")),
+                        ("qualify-native.sh", "build-local.sh"))])), lambda: release("moby/buildkit")),
         ("Trivy", lambda: pinned(r"trivy/releases/download/(v\d+\.\d+\.\d+)/", validate), lambda: release("aquasecurity/trivy")),
         ("govulncheck", lambda: pinned(r"govulncheck@(v\d+\.\d+\.\d+)", validate), lambda: version(fetch("https://proxy.golang.org/golang.org/x/vuln/@latest")["Version"])),
         ("Skopeo", transport, lambda: release("containers/skopeo"))]

@@ -32,7 +32,7 @@ cannot authorize a release. The mandatory `source-security` job runs independent
 media-dependent `source-check` job; full qualification requires both.
 For native FFmpeg, a source-only advisory record may be explicitly pending
 while both exact native producers collect configuration, linker and binary
-evidence. The aggregate, component and release gates require a final record for
+evidence. The aggregate and release gates require a final record for
 each architecture; missing producers, unresolved matches or incomplete evidence
 remain failures.
 Test-only signed Ubuntu package retrieval has bounded retries and a separate
@@ -69,7 +69,7 @@ qualification, weekly security qualification, advisory triage and incomplete
 monitoring. Unknown advisory results never close a prior finding; newer completed
 evidence must concern the same check. No logs are copied into issues. Dependabot proposal volume is capped per ecosystem.
 
-### Candidate admission
+### Candidate qualification
 
 A dependency update is not accepted until the complete candidate passes its
 required checks. Do not automatically merge or float dependency versions.

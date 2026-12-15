@@ -359,7 +359,7 @@ if __name__ == '__main__':
     parser.add_argument('source', type=Path)
     parser.add_argument('receipt', type=Path)
     parser.add_argument('--ffmpeg-source', type=Path,
-                        help='verified original source archive from an admitted component package')
+                        help='verified pinned FFmpeg source archive used by the same-run native build')
     args = parser.parse_args()
     try:
         result = query(args.source, ffmpeg_archive=args.ffmpeg_source)

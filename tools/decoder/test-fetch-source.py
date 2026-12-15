@@ -18,7 +18,13 @@ class Acquisition(unittest.TestCase):
             root = Path(tmp)
             scripts = root / "scripts"
             scripts.mkdir()
-            shutil.copyfile(ROOT / "fetch-source.sh", scripts / "fetch-source.sh")
+            source_digest = hashlib.sha256(b"synthetic source\n").hexdigest()
+            fetch_script = (ROOT / "fetch-source.sh").read_text()
+            for pinned in ("1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
+                           "8c0bf6017492434e11766c6cc841b30e4a6b31e896eaf813de0acd05757fd50e",
+                           "397b3becedcd5a98769967ff1ff8501ddc89f8368b8f766e4701377d7dbaabe5"):
+                fetch_script = fetch_script.replace(pinned, source_digest)
+            (scripts / "fetch-source.sh").write_text(fetch_script)
             notice = b"synthetic notice\n"
             digest = hashlib.sha256(notice).hexdigest()
             (scripts / "native-notices.lock").write_text(f"{digest} musl COPYRIGHT {'a' * 40}\n")

@@ -300,19 +300,17 @@ management operation; repeat operations to process larger selections.
 ## Docker
 
 Build from the selected source checkout on the matching native Linux
-amd64 or arm64 target; the decoder build is native, not a cross-compiled or
-emulated build. The bare Dockerfile has no decoder fallback. Build through the
-verified application helper, which requires an owner-admitted immutable
-component pin and checks that the loaded image contains the pinned decoder:
+amd64 or arm64 target; the decoder build is native, not cross-compiled or
+emulated. The local task fetches and verifies the pinned signed FFmpeg inputs,
+then builds and qualifies the decoder and application image together:
 
 ```bash
 task docker:build
 image="podcairn:local-$(git rev-parse HEAD)"
 ```
 
-If component pins are empty, use the staged component procedure in the
-[decoder build guide](../../tools/decoder/README.md#local-and-staged-builds).
-Do not pass a mutable tag or a host FFmpeg executable. Use the supplied non-root UID,
+The task refuses to overwrite an existing local image tag. It does not publish
+the native decoder build artifact or use a host FFmpeg executable. Use the supplied non-root UID,
 read-only root filesystem, dropped capabilities and no-new-privileges.
 For explicitly mounted empty directories owned by the service UID:
 

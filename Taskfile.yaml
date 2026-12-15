@@ -44,7 +44,7 @@ tasks:
       - go build -o {{.BINARY}} .
 
   docker:build:
-    desc: Build and verify a local image using the admitted native decoder component
+    desc: Build and qualify a local image from pinned FFmpeg source on a native host
     cmds:
       - |
         case "$(uname -m)" in
@@ -52,7 +52,7 @@ tasks:
           aarch64) arch=arm64 ;;
           *) echo "native amd64 or arm64 builder required" >&2; exit 1 ;;
         esac
-        tools/decoder/build-application.sh "$arch" --load "" "" "{{.LOCAL_TAG}}"
+        tools/decoder/build-local.sh "{{.LOCAL_TAG}}"
 
   docker:init:
     desc: Explicitly initialize a fresh, empty local development archive (headless)

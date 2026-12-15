@@ -17,7 +17,7 @@ SOURCE = {
     "ffmpeg-9.1.tar.xz.asc": "8c0bf6017492434e11766c6cc841b30e4a6b31e896eaf813de0acd05757fd50e",
     "ffmpeg-devel.asc": "397b3becedcd5a98769967ff1ff8501ddc89f8368b8f766e4701377d7dbaabe5",
 }
-RECIPE = ("Dockerfile.component", "apks.lock", "lock.awk", "provision.sh", "fetch-apk.sh", "fetch-source.sh", "build.sh", "ffmpeg.patch", "sandbox.h", "sandbox-test.c", "descriptor-test.c", "native-notices.lock", "native-inputs.lock", "native-inputs.sh")
+RECIPE = ("Dockerfile.native", "apks.lock", "lock.awk", "provision.sh", "fetch-apk.sh", "fetch-source.sh", "build.sh", "ffmpeg.patch", "sandbox.h", "sandbox-test.c", "descriptor-test.c", "native-notices.lock", "native-inputs.lock", "native-inputs.sh")
 BUILDER_RECIPE = ("tools/patch-builder.sh", "tools/builder-apks.lock", "tools/builder-fingerprint.sh")
 NOTICES = ("COPYING.LGPLv2.1", "COPYING.LGPLv3", "LICENSE.md", "CREDITS", "PodCairn-MIT")
 

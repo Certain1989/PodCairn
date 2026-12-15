@@ -38,7 +38,7 @@ def encoded(obj):
     return json.dumps(obj, separators=(",", ":")).encode()
 
 
-def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False, decoder_component="decoder-component", component_material=None, history_command=None, context_options=None, extra_local=None):
+def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, ci_metadata=False, extra_subject=False, bad_mode=False, extra_config=False, malformed=False, extra_annotation=False, duplicate_member=False, concatenated=False, platforms=("amd64", "arm64"), missing_decoder=False, wrong_decoder=False, decoder_source="same-run-native", history_command=None, context_options=None, extra_local=None):
     blobs = {}
 
     def put(data, media):
@@ -101,7 +101,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                        "WorkingDir": "/", "ExposedPorts": {"8080/tcp": {}},
                        "Labels": {"org.opencontainers.image.revision": REV,
                                   "org.opencontainers.image.version": "1.2.3",
-                                  "org.podcairn.decoder-component": decoder_component}},
+                                  "org.podcairn.decoder-source": decoder_source}},
             "history": [{"created": STAMP, "created_by": command,
                          "comment": "buildkit.dockerfile.v0",
                          **({"empty_layer": True} if i >= 6 else {})}
@@ -131,7 +131,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                             "uri": "pkg:docker/golang@1.27.5-alpine3.24?digest=sha256:" + oci.BASE + "&platform=linux%2F" + arch,
                             "digest": {"sha256": oci.BASE}}],
                         "externalParameters": {"configSource": {"path": "Dockerfile"},
-                            "request": {"frontend": "dockerfile.v0", "locals": [{"name": "context"}, {"name": "dockerfile"}],
+                            "request": {"frontend": "dockerfile.v0", "locals": [{"name": "context"}, {"name": "dockerfile"}, {"name": "native-decoder"}],
                                         "root": {"configSource": {"path": "Dockerfile"},
                                                  "request": {"args": {"vcs:" + k: v for k, v in vcs.items()}}},
                                         "compatibilityVersion": 30}},
@@ -143,21 +143,14 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
                         "buildkit_completeness": {"request": False, "resolvedDependencies": False}}}},
             }
             request = stmt_obj["predicate"]["buildDefinition"]["externalParameters"]["request"]
-            if decoder_component == "decoder-component":
-                request["locals"].insert(1, {"name": "decoder-component"})
-                request["root"]["request"]["args"].update({
-                    "context:decoder-component": "local:decoder-component",
-                    "sharedkey:localdir:decoder-component": "decoder-component",
-                    "frontend.caps": "moby.buildkit.frontend.contexts+forward"})
+            request["root"]["request"]["args"].update({
+                "context:native-decoder": "local:native-decoder",
+                "sharedkey:localdir:native-decoder": "native-decoder",
+                "frontend.caps": "moby.buildkit.frontend.contexts+forward"})
             if context_options is not None:
                 request["root"]["request"]["args"].update(context_options)
             if extra_local is not None:
                 request["locals"].append({"name": extra_local})
-            if decoder_component != "decoder-component":
-                repo, component_digest = (component_material or decoder_component).split("@", 1)
-                stmt_obj["predicate"]["buildDefinition"]["resolvedDependencies"].append({
-                    "uri": "pkg:docker/" + repo + "?digest=" + component_digest + "&platform=linux%2F" + arch,
-                    "digest": {"sha256": component_digest[7:]}})
             if ci_metadata:
                 stmt_obj["predicate"]["buildDefinition"]["internalParameters"]["eventPayload"] = "synthetic"
             if malformed:
@@ -224,22 +217,22 @@ class Inspection(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"history\[5\]\.created_by"):
             oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
-    def test_buildx_node_scoped_decoder_cache_key(self):
+    def test_buildx_node_scoped_native_decoder_cache_key(self):
         # Buildx 0.39.1 appends a random eight-byte hexadecimal node ID.
-        # It is a cache hint, not a component identity or source digest.
+        # It is a cache hint, not a source digest.
         for suffix in ("", ":0123456789abcdef", ":fedcba9876543210"):
             with self.subTest(suffix=suffix):
                 index = archive(self.path, self.root, context_options={
-                    "sharedkey:localdir:decoder-component": "decoder-component" + suffix})
+                    "sharedkey:localdir:native-decoder": "native-decoder" + suffix})
                 oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
     def test_context_metadata_rejects_unexpected_values_and_materials(self):
-        for options in ({"context:decoder-component": "local:other"},
-                        {"sharedkey:localdir:decoder-component": "/synthetic/private"},
-                        {"sharedkey:localdir:decoder-component": "decoder-component:1234"},
-                        {"sharedkey:localdir:decoder-component": "decoder-component:0123456789abcdef/other"},
-                        {"sharedkey:localdir:decoder-component": "other:0123456789abcdef"},
-                        {"sharedkey:localdir:decoder-component": 1},
+        for options in ({"context:native-decoder": "local:other"},
+                        {"sharedkey:localdir:native-decoder": "/synthetic/private"},
+                        {"sharedkey:localdir:native-decoder": "native-decoder:1234"},
+                        {"sharedkey:localdir:native-decoder": "native-decoder:0123456789abcdef/other"},
+                        {"sharedkey:localdir:native-decoder": "other:0123456789abcdef"},
+                        {"sharedkey:localdir:native-decoder": 1},
                         {"frontend.caps": "unrecognized"}, {"unknown": "synthetic"}):
             with self.subTest(options=options):
                 index = archive(self.path, self.root, context_options=options)
@@ -296,52 +289,10 @@ class Inspection(unittest.TestCase):
         with self.assertRaises(ValueError):
             oci.inspect(self.path, "sha256:" + "0" * 64, REV, self.root, origin=ORIGIN)
 
-    def test_final_image_component_reference_must_match_local_qualification(self):
-        index = archive(self.path, self.root, decoder_component="ghcr.io/example/component@sha256:" + "a" * 64)
+    def test_final_image_native_source_label_is_fixed(self):
+        index = archive(self.path, self.root, decoder_source="unexpected")
         with self.assertRaisesRegex(ValueError, "unexpected runtime configuration"):
             oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
-
-    def test_admitted_layout_verifies_material_and_preserves_bytes(self):
-        repo = "ghcr.io/example/component"
-        image = repo + "@sha256:" + "a" * 64
-        lock = self.root / "pins.json"
-        value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 2,
-                 "repository": repo, "components": {arch: {"digest": "sha256:" + "a" * 64,
-                 "manifest_sha256": "b" * 64, "recipe_sha256": "c" * 64,
-                 "qualification_policy_sha256": "d" * 64} for arch in ("amd64", "arm64")}}
-        lock.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
-        index = archive(self.path, self.root, decoder_component=image)
-        target = self.root / "admitted-layout"
-        oci.materialize_layout(self.path, index, REV, self.root, target, origin=ORIGIN,
-                               decoder_component="admitted", component_lock=lock)
-        with tarfile.open(self.path) as tar:
-            expected = {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
-        self.assertEqual({p.relative_to(target).as_posix(): p.read_bytes() for p in target.rglob("*") if p.is_file()}, expected)
-        index = archive(self.path, self.root, decoder_component=image,
-                        component_material=repo + "@sha256:" + "f" * 64)
-        with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
-            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN,
-                        decoder_component="admitted", component_lock=lock)
-
-    def test_admitted_component_rejects_local_cache_hint(self):
-        repo = "ghcr.io/example/component"
-        image = repo + "@sha256:" + "a" * 64
-        lock = self.root / "pins.json"
-        value = {"schema": "org.podcairn.decoder-component-pins", "schema_version": 2,
-                 "repository": repo, "components": {arch: {"digest": "sha256:" + "a" * 64,
-                 "manifest_sha256": "b" * 64, "recipe_sha256": "c" * 64,
-                 "qualification_policy_sha256": "d" * 64} for arch in ("amd64", "arm64")}}
-        lock.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
-        index = archive(self.path, self.root, decoder_component=image, context_options={
-            "sharedkey:localdir:decoder-component": "decoder-component:0123456789abcdef"})
-        with self.assertRaisesRegex(ValueError, "unexpected provenance metadata"):
-            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN,
-                        decoder_component="admitted", component_lock=lock)
-
-    def test_digest_inspection_fails_closed_until_pins_are_admitted(self):
-        index = archive(self.path, self.root)
-        with self.assertRaisesRegex(ValueError, "component repository is not owner-admitted"):
-            oci.inspect(self.path, index, REV, self.root, origin=ORIGIN, decoder_component="admitted")
 
     def test_extra_runtime_file(self):
         index = archive(self.path, self.root, extra=True)

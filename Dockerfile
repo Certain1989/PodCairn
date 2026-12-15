@@ -1,6 +1,6 @@
 # Compile on the build platform, targeting the requested runtime platform.
 # Global ARG is required for FROM substitution; scratch fails closed on missing decoder.
-ARG DECODER_COMPONENT_IMAGE=scratch
+ARG DECODER_IMAGE=scratch
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS builder-base
 COPY tools/patch-builder.sh tools/builder-apks.lock tools/builder-fingerprint.sh /tmp/
 COPY tools/decoder/fetch-apk.sh /tmp/decoder/fetch-apk.sh
@@ -27,10 +27,8 @@ COPY --from=builder /tmp/podcairn-runtime-passwd /etc/passwd
 COPY --from=builder /podcairn /podcairn
 COPY LICENSE THIRD_PARTY_NOTICES.md /licenses/
 
-# A missing component input falls back to scratch, so runtime COPY fails closed.
-# Normal app builds pass a digest-pinned image; qualification may override this
-# name with the verified local named context `decoder-component`.
-FROM ${DECODER_COMPONENT_IMAGE} AS decoder-runtime
+# A missing native decoder context falls back to scratch, so runtime COPY fails closed.
+FROM ${DECODER_IMAGE} AS decoder-runtime
 
 # The service image is built natively on each target; no host decoder fallback.
 FROM runtime-base AS runtime

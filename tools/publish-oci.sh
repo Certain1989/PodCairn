@@ -3,9 +3,9 @@
 set -euo pipefail
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 source "$(dirname "${BASH_SOURCE[0]}")/oci-transport.sh"
-[[ $# == 5 || $# == 6 ]] || fail "usage: $0 verify|verify-admitted|verify-published|publish ARCHIVE SHA256 INDEX REVISION [VERSION_TAG]"
+[[ $# == 5 || $# == 6 ]] || fail "usage: $0 verify|verify-published|publish ARCHIVE SHA256 INDEX REVISION [VERSION_TAG]"
 mode=$1
-[[ $mode == verify || $mode == verify-admitted || $mode == verify-published || $mode == publish ]] || fail "invalid mode"
+[[ $mode == verify || $mode == verify-published || $mode == publish ]] || fail "invalid mode"
 archive=$(realpath -- "$2")
 checksum=$3
 index=$4
@@ -22,12 +22,10 @@ trap 'rm -rf -- "$work"' EXIT
 # Snapshot before checking. Do not reopen the caller's mutable pathname.
 cp -- "$archive" "$work/input.tar"
 [[ $(sha256sum "$work/input.tar" | cut -d ' ' -f1) == "$checksum" ]] || fail "archive checksum mismatch"
-component=admitted
-if [[ $mode == verify ]]; then component=decoder-component; fi
-python3 -B tools/inspect-oci.py "$work/input.tar" "$index" "$revision" --decoder-component "$component" --origin "$origin" | tee "$work/inspection.txt"
+python3 -B tools/inspect-oci.py "$work/input.tar" "$index" "$revision" --origin "$origin" | tee "$work/inspection.txt"
 require_skopeo
-verify_local_transfer "$work/input.tar" "$index" "$work" "$revision" "$origin" "$component"
-if [[ $mode == verify || $mode == verify-admitted ]]; then
+verify_local_transfer "$work/input.tar" "$index" "$work" "$revision" "$origin"
+if [[ $mode == verify ]]; then
     [[ $# == 5 ]] || fail "verify does not take a tag"
     echo "Local transfer verified; no registry write"
     exit 0

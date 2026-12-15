@@ -18,17 +18,17 @@ class ToolchainPins(unittest.TestCase):
     def test_current_and_coherently_updated_pins_pass(self):
         self.assertEqual(pins.check(self.sources)["go"], "1.27.5")
         updated = dict(self.sources)
-        for path in ("Dockerfile", "tools/decoder/Dockerfile.component",
+        for path in ("Dockerfile", "tools/decoder/Dockerfile.native",
                      "tools/patch-builder.sh", ".github/workflows/validate.yaml",
                      ".github/workflows/maintenance.yaml"):
             updated[path] = updated[path].replace("1.27.5", "1.27.6")
         old_digest = "b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968"
-        for path in ("Dockerfile", "tools/decoder/Dockerfile.component"):
+        for path in ("Dockerfile", "tools/decoder/Dockerfile.native"):
             updated[path] = updated[path].replace(old_digest, "a" * 64)
         self.assertEqual(pins.check(updated)["go"], "1.27.6")
 
     def test_same_tag_different_digest_and_missed_shared_base_fail(self):
-        native = "tools/decoder/Dockerfile.component"
+        native = "tools/decoder/Dockerfile.native"
         updated = dict(self.sources)
         updated[native] = updated[native].replace("b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968", "a" * 64)
         with self.assertRaisesRegex(ValueError, "base pins diverge"):
@@ -41,7 +41,7 @@ class ToolchainPins(unittest.TestCase):
 
     def test_buildkit_consumers_and_scanner_receipts_fail_on_drift(self):
         updated = dict(self.sources)
-        path = "tools/decoder/build-application.sh"
+        path = "tools/decoder/qualify-native.sh"
         updated[path] = updated[path].replace("baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c", "b" * 64)
         with self.assertRaisesRegex(ValueError, "BuildKit tag and digest"):
             pins.check(updated)

@@ -354,6 +354,7 @@ def materialize_bundle(bundle, destination, components=COMPONENTS, pins=None):
     """Expand a checked immutable source bundle into a fresh scan workspace."""
     require(not destination.exists() and not destination.is_symlink()
             and destination.parent.is_dir(), "native source workspace must be new")
+    pins = notice_pins() if pins is None else pins
     bundle_digest = check_bundle(bundle, components, pins)
     destination.mkdir(mode=0o700)
     created = []

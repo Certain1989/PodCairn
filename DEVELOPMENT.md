@@ -124,7 +124,7 @@ The deep archive-scale job runs on integrated main and applicable full dispatche
 not ordinary PRs. Local checks and a compile-only browser check do not replace
 these gates. Validate uses a conservative exact-tree documentation-only route
 for narrowly allowlisted documentation changes, including structural guide and
-screenshot edits; see [the qualification policy](docs/maintenance.md#candidate-admission)
+screenshot edits; see [the qualification policy](docs/maintenance.md#candidate-qualification)
 for the precise path/type boundary. All other changes use the existing application
 checks. Documentation acceptance does not qualify an application
 revision for release. Old-head evidence does not establish exact new-head

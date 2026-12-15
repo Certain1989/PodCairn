@@ -12,8 +12,6 @@ import sys
 import subprocess
 import time
 import urllib.request
-import shutil
-import stat
 import tarfile
 import zlib
 
@@ -44,42 +42,6 @@ def digest(path, cap):
         return {'size': path.stat().st_size, 'sha256': hashlib.file_digest(raw, 'sha256').hexdigest()}
 
 
-def stage_component_source(source, destination, cap):
-    """Install the verified package source once, or verify an existing copy."""
-    source_identity = digest(source, cap)
-    try:
-        info = destination.lstat()
-    except FileNotFoundError:
-        info = None
-    if info is not None:
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
-                'existing component source destination is not a regular file')
-        require(digest(destination, cap) == source_identity,
-                'existing component source destination differs from admitted package')
-        return
-
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
-    try:
-        fd = os.open(destination, flags, 0o666)
-    except FileExistsError:
-        # Another legitimate producer may have completed the same no-clobber
-        # handoff. Re-read it through the same strict existing-file path.
-        return stage_component_source(source, destination, cap)
-    try:
-        with os.fdopen(fd, 'wb') as output, source.open('rb') as input_file:
-            shutil.copyfileobj(input_file, output, 1024 * 1024)
-            output.flush()
-        require(digest(destination, cap) == source_identity,
-                'staged component source differs from admitted package')
-    except BaseException:
-        try:
-            if destination.is_file() and not destination.is_symlink():
-                destination.unlink()
-        except OSError:
-            pass
-        raise
-
-
 def bind(work, revision, run, attempt, index, archive):
     native.handoff.context(revision, run, attempt)
     require(re.fullmatch(r'sha256:[a-f0-9]{64}', index) and re.fullmatch(r'[a-f0-9]{64}', archive),
@@ -104,96 +66,33 @@ def bind(work, revision, run, attempt, index, archive):
     print('Both decoder digests bound to exact corresponding-source release assets')
 
 
-def require_current_reconstruction(stamp, now=None):
-    # The receipt is generated in the same native qualification attempt.
-    # Current advisory checks are separate; require monthly reconstruction evidence.
-    require(type(stamp) is str and re.fullmatch(r'20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z', stamp),
-            'invalid component reconstruction timestamp')
-    age = (now or dt.datetime.now(dt.timezone.utc)) - dt.datetime.fromisoformat(stamp)
-    require(dt.timedelta(0) <= age <= dt.timedelta(days=31), 'stale component reconstruction evidence')
-
-
-def relevant_advisory_identity(item):
-    require(type(item) is dict and set(item) == {'state', 'retrieved', 'alpine_source', 'alpine_sha256', 'components'}
-            and item['state'] in {'pending', 'final'} and type(item['components']) is dict
-            and type(item['alpine_source']) is str
-            and re.fullmatch(r'[a-f0-9]{64}', item['alpine_sha256']),
-            'invalid current native advisory evidence')
-    components = {name: dict(row) for name, row in item['components'].items()}
-    ffmpeg = components.get('ffmpeg')
-    require(type(ffmpeg) is dict and type(ffmpeg.get('upstream_matches')) is list,
-            'incomplete FFmpeg advisory identity')
-    # Older immutable packages predate the material hashes. Their exact prior
-    # applicability is recoverable only when the current record matches every
-    # reviewed identity and the package carries the complete reviewed ID set.
-    identities = ffmpeg.get('reviewed_record_sha256')
-    if identities is None:
-        require(ffmpeg['upstream_matches'] == sorted(native.security.FFMPEG_REVIEWED_RECORD_SHA256),
-                'historical FFmpeg advisory inventory cannot be bound to reviewed records')
-        ffmpeg['reviewed_record_sha256'] = native.security.FFMPEG_REVIEWED_RECORD_SHA256.copy()
-    else:
-        require(identities == native.security.FFMPEG_REVIEWED_RECORD_SHA256,
-                'FFmpeg reviewed advisory material differs from approved records')
-    # Retrieval time and whole Alpine snapshot hash establish provenance but
-    # are not component-applicability identity.
-    return {'state': item['state'], 'alpine_source': item['alpine_source'], 'components': components}
-
-
-def bind_admitted(work, components, revision, run, attempt, index, archive, *, release=False):
-    """Bind an app-only candidate to fresh runtime sources and admitted components."""
-    native.handoff.context(revision, run, attempt)
-    require(re.fullmatch(r'sha256:[a-f0-9]{64}', index) and re.fullmatch(r'[a-f0-9]{64}', archive),
-            'invalid release source candidate identity')
-    consumer = native.handoff.consumer
-    component = importlib.util.spec_from_file_location('decoder_component', HERE / 'decoder/component.py')
-    component_module = importlib.util.module_from_spec(component)
-    component.loader.exec_module(component_module)
+def verify_binding(work, revision, run, attempt, index, archive):
+    """Revalidate the same source and candidate identities before each release phase."""
+    work = Path(work)
     sources = work / 'sources'
-    common = native.check_source(sources / 'runtime', revision, run, attempt)
-    assets = {name: digest(sources / 'runtime' / name, LIMITS[name]) for name in native.SOURCE_FILES}
-    decoders = {}
-    qualifications = {}
+    raw = native.handoff.file_bytes(sources / BINDING, native.JSON_LIMIT)
+    value = native.handoff.oci.decode(raw)
+    native.handoff.context(revision, run, attempt)
+    require(native.handoff.canonical(value) + b'\n' == raw
+            and value.get('revision') == revision and value.get('run') == run
+            and value.get('attempt') == attempt and value.get('index') == index
+            and value.get('archive_sha256') == archive,
+            'release source binding identity changed')
+    native.check_source(sources / 'runtime', revision, run, attempt)
     for arch in native.handoff.ARCHES:
-        package = components / arch
-        manifest = component_module.verify_package(package, arch, require_fresh=False)
-        pin = consumer.pin_for(consumer.DEFAULT_LOCK, arch)
-        manifest_raw = (package / 'component.json').read_bytes()
-        require(hashlib.sha256(manifest_raw).hexdigest() == pin['manifest_sha256'],
-                'component package differs from admitted manifest pin')
-        require(component_module.identity_digests(manifest['recipe'], manifest['qualification_policy'])
-                == {key: pin[key] for key in ('recipe_sha256', 'qualification_policy_sha256')},
-                'component recipe or qualification policy differs from its admitted pin')
-        producer = native.read_json(package / 'qualification/native.json')
-        decoder = manifest['executable']['sha256']
-        source_hash = native.handoff.check_source(package / 'ffmpeg-source.tar.gz', decoder, arch)
-        require(source_hash == manifest['source']['source_package_sha256'],
-                'component corresponding source differs from its manifest')
-        # Current native source/security qualification must cover the runtime
-        # inputs bound into the admitted component package.
-        embedded_sources = package / 'corresponding-source/runtime'
-        embedded_record = native.check_source(
-            embedded_sources, manifest['qualification']['revision'],
-            manifest['qualification']['run'], manifest['qualification']['attempt'], require_fresh=False)
-        current_advisories = native.read_json(sources / 'runtime/native-advisories.json')
-        component_advisories = native.read_json(embedded_sources / 'native-advisories.json')
-        # A current app run has a different attempt and retrieval timestamp.
-        # Compare stable source identity and advisory findings while preserving
-        # each independently verified receipt and its original provenance.
-        require(embedded_record['runtime_source_sha256']
-                == manifest['qualification']['runtime_source_sha256']
-                == common['runtime_source_sha256']
-                and relevant_advisory_identity(component_advisories) == relevant_advisory_identity(current_advisories),
-                'current runtime source or advisory findings differ from admitted component evidence')
-        name = f'ffmpeg-{arch}-source.tar.gz'
-        path = sources / name
-        stage_component_source(package / 'ffmpeg-source.tar.gz', path, LIMITS[name])
-        assets[name] = digest(path, LIMITS[name])
-        decoders[arch] = 'sha256:' + decoder
-        qualifications[arch] = {key: producer[key] for key in ('revision', 'run', 'attempt', 'builder_fingerprint', 'index')}
-    result = dict(revision=revision, run=run, attempt=attempt, index=index, archive_sha256=archive,
-                  decoder_sha256=decoders, component_qualification=qualifications, assets=assets)
-    native.write_json(sources / BINDING, result)
-    print('Admitted component source and runtime source bound to exact app candidate')
+        evidence = native.read_json(work / 'sboms' / f'{arch}-native-evidence.json')
+        decoder = evidence['producer']['decoder_sha256']
+        require(native.handoff.check_source(sources / f'ffmpeg-{arch}-source.tar.gz', decoder, arch)
+                == evidence['producer']['source_sha256'], 'FFmpeg source differs from native producer receipt')
+    expected_assets = {name: digest(sources / 'runtime' / name, LIMITS[name]) for name in native.SOURCE_FILES}
+    expected_assets.update({f'ffmpeg-{arch}-source.tar.gz': digest(
+        sources / f'ffmpeg-{arch}-source.tar.gz', LIMITS[f'ffmpeg-{arch}-source.tar.gz'])
+        for arch in native.handoff.ARCHES})
+    expected_decoders = {arch: native.read_json(work / 'sboms' / f'{arch}-native-evidence.json')
+                         ['producer']['decoder_sha256'] for arch in native.handoff.ARCHES}
+    require(value.get('assets') == expected_assets and value.get('decoder_sha256') == expected_decoders,
+            'release source assets or decoder identities changed')
+    print('Exact runtime and FFmpeg source binding revalidated')
 
 
 class SourceArtifactPending(SourceVerificationError):
@@ -323,8 +222,8 @@ if __name__ == '__main__':
         mode, *args = sys.argv[1:]
         if mode == 'bind':
             bind(Path(args[0]), *args[1:])
-        elif mode in ('bind-admitted', 'bind-admitted-release'):
-            bind_admitted(Path(args[0]), Path(args[1]), *args[2:], release=mode == 'bind-admitted-release')
+        elif mode == 'verify-binding':
+            verify_binding(Path(args[0]), *args[1:])
         elif mode == 'ci-retention':
             ci_retention(*args)
         elif mode == 'public':

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Bind verified native components, source and advisory evidence to actual CLI bytes.
+"""Bind verified native source and advisory evidence to actual CLI bytes.
 
 The qualified Actions artifact is the trust origin, not these JSON records.
 This supplement preserves the scanner's original CycloneDX output separately.

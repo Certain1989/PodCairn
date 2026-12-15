@@ -65,6 +65,22 @@ class SourceCollection(unittest.TestCase):
         self.assertEqual((self.dest / 'synthetic/notices/COPYRIGHT').read_bytes(), b'synthetic copyright notice\n')
         self.assertTrue((self.dest / 'source-inventory.json').is_file())
 
+    def test_materialize_bundle_resolves_default_notice_pins(self):
+        self.collect()
+        bundle = self.root / 'bundle.tar'
+        components = {'synthetic': self.component}
+        pins = {'synthetic-COPYRIGHT': hashlib.sha256(
+            b'synthetic copyright notice\n').hexdigest()}
+        source.pack_bundle(self.dest, bundle, components, pins)
+        workspace = self.root / 'scan-material'
+        with patch.object(source, 'notice_pins', return_value=pins) as resolve:
+            digest = source.materialize_bundle(bundle, workspace, components)
+        resolve.assert_called_once_with()
+        self.assertEqual(digest, source.check_bundle(bundle, components, pins))
+        self.assertEqual((workspace / 'synthetic/APKBUILD').read_bytes(), self.recipe)
+        self.assertEqual((workspace / 'synthetic/notices/COPYRIGHT').read_bytes(),
+                         b'synthetic copyright notice\n')
+
     def test_wrong_recipe_and_cleanup(self):
         self.data['APKBUILD'] += b'changed'
         with self.assertRaisesRegex(ValueError, 'all pinned source endpoints failed'):

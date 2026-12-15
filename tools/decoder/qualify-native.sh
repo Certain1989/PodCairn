@@ -11,8 +11,12 @@ cd "$root"
 command -v docker >/dev/null
 command -v python3 >/dev/null
 command -v ffmpeg >/dev/null
-[[ $# == 1 && "$1" = /* && ! -e "$1" ]]
+[[ $# == 2 && "$1" = /* && ! -e "$1" && "$2" = /* && -d "$2" && ! -L "$2" ]]
 output=$1
+source_input=$2
+for name in ffmpeg-9.1.tar.xz ffmpeg-9.1.tar.xz.asc ffmpeg-devel.asc; do
+    [[ -f "$source_input/$name" && ! -L "$source_input/$name" ]]
+done
 revision=$(git rev-parse HEAD)
 version=$(cat pkg/podcairn/VERSION)
 origin=$(git remote get-url origin)
@@ -28,7 +32,7 @@ image_created=0
 cid=''
 cleanup() {
     if [[ -n "$cid" ]]; then docker rm -f "$cid" >/dev/null || true; fi
-    if [[ "$image_created" == 1 ]]; then docker image rm "$tag" >/dev/null || true; fi
+    if [[ "$image_created" == 1 && "${PODCAIRN_KEEP_IMAGE:-0}" != 1 ]]; then docker image rm "$tag" >/dev/null || true; fi
     if [[ "$builder_created" == 1 ]]; then docker buildx rm "$name" >/dev/null || true; fi
     rm -rf -- "$work"
 }
@@ -41,27 +45,22 @@ builder_created=1
 common=(--builder "$name" --platform "linux/$arch" --progress=plain)
 # Isolated build environment, no credentials or private runtime inputs.
 build() { env -i PATH="$PATH" HOME="$HOME" BUILDX_GIT_CHECK_DIRTY=1 docker buildx build "${common[@]}" "$@"; }
-build --file tools/decoder/Dockerfile.component --provenance=false --target decoder-artifacts --output "type=local,dest=$work/export" . 2>&1 | tee "$work/export-build.log"
+build --file tools/decoder/Dockerfile.native --build-context "ffmpeg-source=$source_input" --provenance=false --target decoder-artifacts --output "type=local,dest=$work/export" . 2>&1 | tee "$work/export-build.log"
 python3 -B tools/decoder/verify-artifacts.py "$work/export" "$arch"
 fingerprint=$(awk '$1 ~ /^#[0-9]+$/ && $3 == "PODCAIRN_BUILDER_FINGERPRINT" && NF == 5 {print $4 " " $5}' "$work/export-build.log" | sort -u)
 case "$arch" in
     amd64) [[ "$fingerprint" =~ ^x86_64\ [a-f0-9]{64}$ ]];;
     arm64) [[ "$fingerprint" =~ ^aarch64\ [a-f0-9]{64}$ ]];;
 esac
-# Prepare the already verified native output as a local named context for
-# app-image qualification. The runtime Dockerfile never invokes the compiler.
-mkdir -p "$work/decoder-component/notices"
-install -m 0555 "$work/export/podcairn-ffmpeg" "$work/decoder-component/podcairn-ffmpeg"
-cp -R --no-preserve=mode,ownership "$work/export/notices/." "$work/decoder-component/notices/"
-find "$work/decoder-component/notices" -type f -exec chmod 0444 {} +
-find "$work/decoder-component" -type d -exec chmod 0755 {} +
+# The already verified native export is the direct local named context for the
+# app image. The runtime Dockerfile never invokes the compiler.
 mkdir "$work/native"
 # The final Dockerfile stage is runtime. Use the same implicit target as
 # release builds, so provenance does not acquire an extra target argument.
-build --build-arg DECODER_COMPONENT_IMAGE=decoder-component --build-context "decoder-component=$work/decoder-component" \
+build --build-arg DECODER_IMAGE=native-decoder --build-context "native-decoder=$work/export" \
     --provenance=mode=min --tag "$tag" \
     --label "org.opencontainers.image.revision=$revision" --label "org.opencontainers.image.version=$version" \
-    --label org.podcairn.decoder-component=decoder-component \
+    --label org.podcairn.decoder-source=same-run-native \
     --output "type=oci,dest=$work/native/platform.oci.tar,compression=gzip" \
     --metadata-file "$work/build-metadata.json" .
 index=$(jq -er '."containerimage.digest"' "$work/build-metadata.json")
@@ -132,18 +131,14 @@ check = runpy.run_path("tools/race-shard.py")["check_events"]
 check((json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()),
       expected=["TestRSSSemanticFixtureDelivery", "TestRestoreForwardBaseline"])
 PYTEST
-# Print only hashes and locked component identities, not raw linker-map paths.
+# Print only hashes and locked native identities, not raw linker-map paths.
 sha256sum "$work/export/podcairn-ffmpeg" | awk '{print "decoder-sha256=" $1}'
 # Only after every qualification step succeeds, record the exact same image,
 # source and decoder. No registry publication occurs here.
 python3 -B tools/decoder/native-handoff.py record "$work/native" "$work/export" \
     --arch "$arch" --index "$index" --fingerprint "${fingerprint#* }"
 mkdir "$output"
-mkdir "$output/native" "$output/test-decoder" "$output/component-input"
+mkdir "$output/native" "$output/test-decoder"
 cp "$work/native/"* "$output/native/"
 cp "$work/native/native.json" "$output/test-decoder/"
 install -m 0555 "$work/export/podcairn-ffmpeg" "$output/test-decoder/podcairn-ffmpeg"
-install -m 0555 "$work/export/podcairn-ffmpeg" "$output/component-input/podcairn-ffmpeg"
-install -m 0644 "$work/native/ffmpeg-source.tar.gz" "$output/component-input/ffmpeg-source.tar.gz"
-install -m 0644 "$work/native/native.json" "$output/component-input/native.json"
-cp -R --no-preserve=mode,ownership "$work/export/notices" "$output/component-input/notices"

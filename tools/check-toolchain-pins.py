@@ -6,14 +6,13 @@ import re
 import sys
 
 FILES = (
-    "Dockerfile", "tools/decoder/Dockerfile.component", "tools/patch-builder.sh",
+    "Dockerfile", "tools/decoder/Dockerfile.native", "tools/patch-builder.sh",
     "tools/decoder/fetch-apk.sh", "tools/builder-apks.lock", ".github/workflows/validate.yaml",
     ".github/workflows/maintenance.yaml", "tools/decoder/qualify-native.sh",
-    "tools/decoder/build-application.sh", "tools/decoder/build-component-image.sh",
+    "tools/decoder/build-local.sh",
     "tools/oci-transport.sh", "tools/go-vulndb.py", "tools/release-scan-evidence.py",
 )
-BUILDKIT_PATHS = (".github/workflows/validate.yaml", "tools/decoder/qualify-native.sh",
-                  "tools/decoder/build-application.sh", "tools/decoder/build-component-image.sh")
+BUILDKIT_PATHS = (".github/workflows/validate.yaml", "tools/decoder/qualify-native.sh")
 
 
 def require(ok, message):
@@ -30,7 +29,7 @@ def values(pattern, text, label):
 def check(sources):
     require(set(sources) == set(FILES), "toolchain pin source inventory mismatch")
     bases = []
-    for path in ("Dockerfile", "tools/decoder/Dockerfile.component"):
+    for path in ("Dockerfile", "tools/decoder/Dockerfile.native"):
         bases.append(values(r"^FROM(?: --platform=\S+)? golang:(\d+\.\d+\.\d+-alpine\d+\.\d+)@(sha256:[a-f0-9]{64})\s+AS builder-base$",
                             sources[path], "Go builder base"))
     require(bases[0] == bases[1] and len(bases[0]) == 1,

@@ -14,7 +14,7 @@ CLASSIFIER_SOURCE = CLASSIFIER.read_text()
 CHECKER_SOURCE = CLASSIFIER.with_name("check-documentation.py").read_text()
 WORKFLOW = (CLASSIFIER.parent.parent / ".github/workflows/validate.yaml").read_text()
 CLASSIFY_SCRIPT = textwrap.dedent(WORKFLOW.split("      - name: Determine exact revision qualification\n", 1)[1]
-                                  .split("  application-qualification:\n", 1)[0].split("        run: |\n", 1)[1]
+                                  .split("  source-check:\n", 1)[0].split("        run: |\n", 1)[1]
                                   .split('        if [[ "$mode" == full ]]; then', 1)[0])
 
 

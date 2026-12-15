@@ -35,7 +35,6 @@ if tool == "python3":
     if args[0:2] == ["-B", "tools/inspect-oci.py"]:
         assert Path(args[2]).read_bytes() == b"synthetic archive"
         assert args[-2:] == ["--origin", "https://github.com/Certain1989/PodCairn"]
-        assert args[args.index("--decoder-component") + 1] == "admitted"
         if "--layout-directory" in args:
             d = Path(args[args.index("--layout-directory")+1])
             d.mkdir()

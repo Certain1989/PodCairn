@@ -37,6 +37,10 @@ fetch() (
 fetch ffmpeg-9.1.tar.xz https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
 fetch ffmpeg-9.1.tar.xz.asc https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz.asc
 fetch ffmpeg-devel.asc https://ffmpeg.org/ffmpeg-devel.asc
+printf '%s  %s\n' \
+  1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 ffmpeg-9.1.tar.xz \
+  8c0bf6017492434e11766c6cc841b30e4a6b31e896eaf813de0acd05757fd50e ffmpeg-9.1.tar.xz.asc \
+  397b3becedcd5a98769967ff1ff8501ddc89f8368b8f766e4701377d7dbaabe5 ffmpeg-devel.asc | sha256sum -c -
 # Exact runtime notices are small, pinned release-revision bytes. The native
 # source-availability job independently verifies these against the upstream
 # tar archives selected by the signed Alpine package source recipes.

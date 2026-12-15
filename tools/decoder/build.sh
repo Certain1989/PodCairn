@@ -70,7 +70,7 @@ echo "Compiling FFmpeg with ${BUILD_JOBS:-2} jobs"
 make -j"${BUILD_JOBS:-2}" ffmpeg
 echo "FFmpeg compilation complete; checking executable and collecting corresponding source"
 # Keep the actual linker map and toolchain identity, not merely a list of
-# requested dependencies. This is input to the native component/SBOM review.
+# requested dependencies. This is input to the native link-input/SBOM review.
 test -s ffmpeg-link.map
 readelf -W -h -l -d ffmpeg > "$out/elf-inventory"
 if grep -E 'INTERP|\(NEEDED\)' "$out/elf-inventory"; then

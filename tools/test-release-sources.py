@@ -2,13 +2,10 @@
 # SPDX-License-Identifier: MIT
 """Synthetic source admission and anonymous-download controls."""
 import datetime as dt
-import hashlib
 import importlib.util
-import importlib.machinery
 import io
 import json
 from pathlib import Path
-from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -55,141 +52,14 @@ class SourceRelease(unittest.TestCase):
         with patch.object(s.native, 'check_source', return_value=self.common), patch.object(s.native.handoff, 'check_source', side_effect=lambda path, digest, arch: s.digest(path, s.native.handoff.MAX_SOURCE)['sha256']):
             s.bind(self.work, self.revision, '123', '1', 'sha256:'+'5'*64, '6'*64)
 
-    def test_monthly_reconstruction_freshness(self):
-        now = dt.datetime(2026, 12, 13, 12, tzinfo=dt.timezone.utc)
-        stamp = lambda days: (now - dt.timedelta(days=days)).isoformat().replace('+00:00', 'Z')
-        s.require_current_reconstruction(stamp(31), now)
-        for value in (stamp(32), stamp(-1), 'invalid'):
-            with self.assertRaises(ValueError):
-                s.require_current_reconstruction(value, now)
-
-    def test_unrelated_advisory_snapshot_update_preserves_findings_but_relevant_change_does_not(self):
-        records = s.native.security.FFMPEG_REVIEWED_RECORD_SHA256.copy()
-        ffmpeg = {'upstream_matches': sorted(records), 'reviewed_record_sha256': records,
-                  'upstream_fixed_matches': ['CVE-2026-151033'], 'excluded_pending': sorted(
-                      set(records) - {'CVE-2025-25468', 'CVE-2025-25469', 'CVE-2026-151033'}),
-                  'unresolved': []}
-        prior = {'state': 'pending', 'retrieved': '2026-12-01T10:00:00Z', 'alpine_source': 'synthetic',
-                 'alpine_sha256': 'a' * 64, 'components': {'ffmpeg': ffmpeg}}
-        refreshed = dict(prior, retrieved='2026-12-13T10:00:00Z', alpine_sha256='b' * 64)
-        self.assertEqual(s.relevant_advisory_identity(prior), s.relevant_advisory_identity(refreshed))
-        changed = json.loads(json.dumps(refreshed))
-        changed['components']['ffmpeg']['reviewed_record_sha256']['CVE-2026-151019'] = '0' * 64
-        with self.assertRaisesRegex(s.SourceVerificationError, 'differs from approved records'):
-            s.relevant_advisory_identity(changed)
-        pending = json.loads(json.dumps(refreshed))
-        pending['state'] = 'final'
-        self.assertNotEqual(s.relevant_advisory_identity(prior), s.relevant_advisory_identity(pending))
-
-    def test_admitted_component_source_binding_accepts_prior_native_receipt(self):
-        components = self.work / 'components'
-        components.mkdir()
-        expected = {}
-        (self.runtime / 'native-runtime-source.tar').write_bytes(b'current runtime source')
-        prior_source_record = dict(self.common, revision='2' * 40, run='456', attempt='2',
-                                   runtime_source_sha256=hashlib.sha256(b'current runtime source').hexdigest(),
-                                   advisories_sha256='c' * 64)
-        records = s.native.security.FFMPEG_REVIEWED_RECORD_SHA256.copy()
-        ffmpeg = {'upstream_matches': sorted(records), 'reviewed_record_sha256': records,
-                  'upstream_fixed_matches': ['CVE-2026-151033'], 'excluded_pending': sorted(
-                      set(records) - {'CVE-2025-25468', 'CVE-2025-25469', 'CVE-2026-151033'}),
-                  'unresolved': []}
-        current_advisories = {'state': 'pending', 'retrieved': '2026-12-13T10:00:00Z', 'alpine_source': 'synthetic',
-                              'alpine_sha256': 'd' * 64, 'components': {'ffmpeg': ffmpeg}}
-        legacy_ffmpeg = {key: value for key, value in ffmpeg.items() if key != 'reviewed_record_sha256'}
-        component_advisories = {'state': 'pending', 'retrieved': '2026-12-01T10:00:00Z',
-                                'alpine_source': 'synthetic', 'alpine_sha256': 'e' * 64,
-                                'components': {'ffmpeg': legacy_ffmpeg}}
-        for arch in s.native.handoff.ARCHES:
-            package = components / arch
-            (package / 'qualification').mkdir(parents=True)
-            (package / 'corresponding-source/runtime').mkdir(parents=True)
-            source_package = package / 'ffmpeg-source.tar.gz'
-            source_package.write_bytes(('ffmpeg ' + arch).encode())
-            source_package.chmod(0o444)
-            runtime = package / 'corresponding-source/runtime/native-runtime-source.tar'
-            runtime.write_bytes(b'current runtime source')
-            (package / 'corresponding-source/runtime/native-source-record.json').write_text(json.dumps(prior_source_record) + '\n')
-            (package / 'corresponding-source/runtime/native-advisories.json').write_text(json.dumps(component_advisories) + '\n')
-            manifest = package / 'component.json'
-            manifest.write_bytes(b'{"synthetic":true}\n')
-            producer = {'revision': '2' * 40, 'run': '456', 'attempt': '2', 'builder_fingerprint': '4' * 64,
-                        'index': 'sha256:' + '7' * 64}
-            (package / 'qualification/native.json').write_text('{}\n')
-            manifest_hash = hashlib.sha256(manifest.read_bytes()).hexdigest()
-            expected[arch] = (package, manifest_hash, producer)
-        recipe = {'synthetic-recipe': 'a' * 64}
-        policy = {'synthetic-policy': 'b' * 64}
-        identities = s.native.handoff.consumer.load_component_module().identity_digests(recipe, policy)
-        verified = {arch: {"source": {"source_package_sha256": hashlib.sha256((package / 'ffmpeg-source.tar.gz').read_bytes()).hexdigest()},
-                           "qualification": {"runtime_source_sha256": hashlib.sha256((package / 'corresponding-source/runtime/native-runtime-source.tar').read_bytes()).hexdigest(),
-                                            "revision": '2' * 40, "run": '456', "attempt": '2'},
-                           "executable": {"sha256": '3' * 64}, "recipe": recipe,
-                           "qualification_policy": policy}
-                    for arch, (package, _, _) in expected.items()}
-        fake_component = SimpleNamespace(verify_package=lambda package, arch, **_kw: verified[arch],
-                                          identity_digests=s.native.handoff.consumer.load_component_module().identity_digests)
-        class FakeLoader:
-            def create_module(self, spec):
-                return None
-            def exec_module(self, module):
-                module.__dict__.update(fake_component.__dict__)
-        fake_spec = importlib.machinery.ModuleSpec('synthetic_component', FakeLoader())
-        original_spec = s.importlib.util.spec_from_file_location
-        s.importlib.util.spec_from_file_location = lambda *_args, **_kwargs: fake_spec
-        try:
-            (self.sources / s.BINDING).unlink()
-            for arch in s.native.handoff.ARCHES:
-                (self.sources / f'ffmpeg-{arch}-source.tar.gz').unlink()
-            self.common['runtime_source_sha256'] = hashlib.sha256(b'current runtime source').hexdigest()
-            def bind_admitted():
-                with patch.object(s.native.handoff.consumer, 'pin_for',
-                                  side_effect=lambda _lock, arch: {'manifest_sha256': expected[arch][1], **identities}), \
-                     patch.object(s.native, 'read_json',
-                                  side_effect=lambda path: (expected['amd64'][2] if 'amd64' in str(path) else expected['arm64'][2])
-                                  if str(path).endswith('qualification/native.json') else
-                                  prior_source_record if str(path).endswith('native-source-record.json') else
-                                  component_advisories if '/corresponding-source/' in str(path) else current_advisories), \
-                     patch.object(s.native.handoff, 'check_source',
-                                  side_effect=lambda path, _decoder, _arch: hashlib.sha256(path.read_bytes()).hexdigest()), \
-                     patch.object(s.native, 'check_source',
-                                  side_effect=lambda path, revision, run, attempt, **_kw:
-                                  prior_source_record if '/corresponding-source/' in str(path) else dict(self.common)), \
-                     patch.object(s, 'digest', side_effect=lambda path, cap: {'size': path.stat().st_size, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}):
-                    s.bind_admitted(self.work, components, self.revision, '123', '1', 'sha256:'+'5'*64, '6'*64)
-
-            bind_admitted()
-            for arch in s.native.handoff.ARCHES:
-                destination = self.sources / f'ffmpeg-{arch}-source.tar.gz'
-                self.assertEqual(destination.read_bytes(), (expected[arch][0] / 'ffmpeg-source.tar.gz').read_bytes())
-            binding = json.loads((self.sources / s.BINDING).read_text())
-            self.assertEqual(binding['decoder_sha256'], {'amd64': 'sha256:'+'3'*64, 'arm64': 'sha256:'+'3'*64})
-            self.assertEqual(binding['component_qualification']['amd64']['run'], '456')
-            (self.sources / s.BINDING).unlink()
-            bind_admitted()  # Exact existing outputs are verified and retained.
-            (self.sources / 'ffmpeg-amd64-source.tar.gz').write_bytes(b'mismatched pre-existing source')
-            (self.sources / s.BINDING).unlink()
-            with self.assertRaisesRegex(s.SourceVerificationError, 'existing component source destination differs'):
-                bind_admitted()
-        finally:
-            s.importlib.util.spec_from_file_location = original_spec
-
-    def test_component_source_staging_is_no_clobber_and_verifies_existing_file(self):
-        source = self.work / 'immutable-source.tar.gz'
-        source.write_bytes(b'verified source bytes')
-        source.chmod(0o444)
-        destination = self.sources / 'staged-source.tar.gz'
-        s.stage_component_source(source, destination, 1024)
-        self.assertEqual(destination.read_bytes(), source.read_bytes())
-        s.stage_component_source(source, destination, 1024)
-        self.assertNotEqual(destination.stat().st_mode & 0o222, 0)
-        destination.write_bytes(b'wrong source')
-        with self.assertRaisesRegex(s.SourceVerificationError, 'differs from admitted package'):
-            s.stage_component_source(source, destination, 1024)
-        destination.unlink()
-        destination.symlink_to(source)
-        with self.assertRaisesRegex(s.SourceVerificationError, 'not a regular file'):
-            s.stage_component_source(source, destination, 1024)
+    def test_release_source_binding_rechecks_exact_candidate_and_bytes(self):
+        check_source = patch.object(s.native, 'check_source', return_value=self.common)
+        check_ffmpeg = patch.object(s.native.handoff, 'check_source',
+                                    side_effect=lambda path, _decoder, _arch: s.digest(path, s.native.handoff.MAX_SOURCE)['sha256'])
+        with check_source, check_ffmpeg:
+            s.verify_binding(self.work, self.revision, '123', '1', 'sha256:'+'5'*64, '6'*64)
+            with self.assertRaisesRegex(s.SourceVerificationError, 'binding identity changed'):
+                s.verify_binding(self.work, self.revision, '123', '2', 'sha256:'+'5'*64, '6'*64)
 
     def open(self, url):
         if url == f'https://api.github.com/repos/{s.REPO}/releases/tags/{self.tag}':
