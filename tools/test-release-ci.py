@@ -615,6 +615,16 @@ class Admission(unittest.TestCase):
                     if job["name"] in p.APPLICATION_JOBS | p.NATIVE_JOBS else job for job in jobs]
         p.validate_weekly_active_attempt(record, {"jobs": app_jobs, "total_count": len(app_jobs)},
                                          REV, "123", "1", p.REPO_ID)
+        native_and_app = [dict(job, conclusion="success") if job["name"] in p.NATIVE_JOBS | p.APPLICATION_JOBS else job
+                          for job in jobs]
+        app_failed = [dict(job, conclusion="failure") if job["name"] in p.APPLICATION_JOBS else job
+                      for job in app_jobs]
+        native_failed = [dict(job, conclusion="failure") if job["name"] in p.NATIVE_JOBS else job
+                         for job in jobs]
+        for invalid in (native_and_app, app_failed, native_failed):
+            with self.assertRaises(p.PreflightError):
+                p.validate_weekly_active_attempt(record, {"jobs": invalid, "total_count": len(invalid)},
+                                                 REV, "123", "1", p.REPO_ID)
         collapsed = [job for job in jobs if not job["name"].startswith("race (")
                     and job["name"] not in p.NATIVE_JOBS | p.APPLICATION_JOBS
                     and job["name"] not in {"filesystem (ext4)", "filesystem (xfs)"}]
@@ -724,6 +734,21 @@ class Admission(unittest.TestCase):
                                               {"__builtins__": {}}, {}),
                                          not cancelled and mode == "full" and classified == candidate == "success")
 
+    def test_admitted_source_precedes_every_application_binary_artifact(self):
+        workflow = (HERE.parent / p.WORKFLOW).read_text()
+        app = workflow.split("  application-qualification:\n", 1)[1].split("  source-check:\n", 1)[0]
+        positions = [app.index(token) for token in (
+            "id: admitted-source-upload", "release-sources.py ci-retention", "actions/download-artifact@",
+            "Compare retained source bytes", "name: application-oci-", "name: application-component-")]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("permissions:\n      actions: read\n      contents: read", app)
+        helper = (HERE / "decoder/fetch-component-package.sh").read_text()
+        for token in ("component-consumer.py resolve", "docker pull --platform",
+                      "docker image save --platform", "extract-image-layer", "stage-rootfs",
+                      "component.py verify-consumed"):
+            self.assertIn(token, helper)
+        self.assertNotIn("build-component-image.sh", helper)
+
     def test_application_route_qualifies_exact_runtime_and_native_probe_path(self):
         workflow = (HERE.parent / p.WORKFLOW).read_text()
         app = workflow.split("  application-qualification:\n", 1)[1].split("  source-check:\n", 1)[0]
@@ -756,6 +781,11 @@ class Admission(unittest.TestCase):
         self.assertIn("tools/check-go-scanner.py", security)
         self.assertIn("for arch in amd64 arm64", security)
         self.assertIn("go-vulndb.py scan", security)
+        self.assertIn('if [[ "$QUALIFICATION_PATH" == application ]]', security)
+        self.assertIn("fetch-component-package.sh", security)
+        self.assertIn("prepare-admitted-source.py", security)
+        self.assertNotIn('native-source.py "$work/material"',
+                         security.split('if [[ "$QUALIFICATION_PATH" == application ]]', 1)[1].split("else", 1)[0])
         self.assertIn("github.event_name != 'schedule' || github.event.schedule != '17 5 * * 1'", functional)
         for job in (functional, security):
             self.assertIn('test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"', job)

@@ -109,7 +109,7 @@ class Context(unittest.TestCase):
         self.assertIn("tools/decoder/descriptor-test.c", exported)
         self.assertIn("LICENSE", component["RECIPE_FILES"])
         self.assertIn(".dockerignore", component["RECIPE_FILES"])
-        self.assertIn("tools/test-build-context.py", component["QUALIFICATION_FILES"])
+        self.assertNotIn("tools/test-build-context.py", component["QUALIFICATION_FILES"])
 
     def test_tracked_embeds(self):
         records = subprocess.check_output(["git", "ls-files", "-s", "-z"], cwd=ROOT).decode().split("\0")
