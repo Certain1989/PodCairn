@@ -145,7 +145,7 @@ def archive(path, source, *, extra=False, bad_diff=False, no_provenance=False, c
             request = stmt_obj["predicate"]["buildDefinition"]["externalParameters"]["request"]
             request["root"]["request"]["args"].update({
                 "context:native-decoder": "local:native-decoder",
-                "sharedkey:localdir:native-decoder": "native-decoder",
+                "sharedkey:localdir:native-decoder": "export:0123456789abcdef",
                 "frontend.caps": "moby.buildkit.frontend.contexts+forward"})
             if context_options is not None:
                 request["root"]["request"]["args"].update(context_options)
@@ -218,18 +218,19 @@ class Inspection(unittest.TestCase):
             oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
     def test_buildx_node_scoped_native_decoder_cache_key(self):
-        # Buildx 0.39.1 appends a random eight-byte hexadecimal node ID.
+        # BuildKit's forwarded local context uses a short export identifier.
         # It is a cache hint, not a source digest.
-        for suffix in ("", ":0123456789abcdef", ":fedcba9876543210"):
-            with self.subTest(suffix=suffix):
+        for value in ("export:0123456789abcdef", "export:fedcba9876543210"):
+            with self.subTest(value=value):
                 index = archive(self.path, self.root, context_options={
-                    "sharedkey:localdir:native-decoder": "native-decoder" + suffix})
+                    "sharedkey:localdir:native-decoder": value})
                 oci.inspect(self.path, index, REV, self.root, origin=ORIGIN)
 
     def test_context_metadata_rejects_unexpected_values_and_materials(self):
         for options in ({"context:native-decoder": "local:other"},
                         {"sharedkey:localdir:native-decoder": "/synthetic/private"},
                         {"sharedkey:localdir:native-decoder": "native-decoder:1234"},
+                        {"sharedkey:localdir:native-decoder": "export:1234"},
                         {"sharedkey:localdir:native-decoder": "native-decoder:0123456789abcdef/other"},
                         {"sharedkey:localdir:native-decoder": "other:0123456789abcdef"},
                         {"sharedkey:localdir:native-decoder": 1},

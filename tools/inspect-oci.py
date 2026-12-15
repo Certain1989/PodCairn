@@ -201,7 +201,7 @@ def provenance(stmt, subject, arch, revision, origin):
         if cache_key in args:
             value = args[cache_key]
             require(isinstance(value, str) and re.fullmatch(
-                r"native-decoder(?::[0-9a-f]{16})?", value),
+                r"export:[0-9a-f]{16}", value),
                 f"unexpected provenance metadata: invalid native decoder context cache key {value!r}")
             expected_request.setdefault("args", {})[cache_key] = value
     # Canonical JSON equality distinguishes bools from integers.
