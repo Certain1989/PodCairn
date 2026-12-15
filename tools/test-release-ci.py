@@ -246,6 +246,8 @@ class Admission(unittest.TestCase):
         self.assertIn("--ffmpeg-source", security)
         self.assertIn('ffmpeg_source="$evidence/ffmpeg-inputs"', security)
         self.assertIn('native-source-evidence/runtime', security)
+        qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
+        self.assertIn('record-platform "$RUNNER_TEMP/native-source-evidence/runtime"', qualification)
         self.assertIn("retention-days: 35", security)
         qualification = workflow.split("  qualification:\n", 1)[1].split("\n  maintenance-incident:", 1)[0]
         self.assertLess(qualification.index("actions/download-artifact@"), qualification.index("qualify-native.sh"))
