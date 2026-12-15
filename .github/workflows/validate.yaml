@@ -1230,7 +1230,7 @@ jobs:
           cmp "$RUNNER_TEMP/native-ffmpeg-source-readback/ffmpeg-source.tar.gz" "$RUNNER_TEMP/native-qualified/native/ffmpeg-source.tar.gz"
           # Recheck source, advisory evidence, exact image and decoder before
           # admitting transient binary artifacts. No registry publication.
-          python3 -B tools/decoder/native-evidence.py record-platform "$RUNNER_TEMP/native-source-evidence" --native "$RUNNER_TEMP/native-qualified/native" --arch "$ARCH" --output "$RUNNER_TEMP/native-evidence-recheck.json"
+          python3 -B tools/decoder/native-evidence.py record-platform "$RUNNER_TEMP/native-source-evidence/runtime" --native "$RUNNER_TEMP/native-qualified/native" --arch "$ARCH" --output "$RUNNER_TEMP/native-evidence-recheck.json"
           cmp "$RUNNER_TEMP/native-evidence-recheck.json" "$RUNNER_TEMP/$ARCH-native-evidence.json"
           python3 -B tools/release-sources.py ci-retention "$ARCH" "$SOURCE_ARTIFACT_ID"
           if [[ "$ARCH" == amd64 ]]; then
