@@ -54,7 +54,7 @@ if [[ $phase == fetch ]]; then
     installed > "$work/evidence/before.tsv"
     roots=(ca-certificates)
     if [[ $role == native ]]; then
-        roots+=(gcc libc6-dev make binutils linux-libc-dev patch xz-utils gpg gpg-agent gnupg-utils)
+        roots+=(gcc libc6-dev make binutils linux-libc-dev patch xz-utils gpg gpg-agent gnupg-utils dpkg-dev bison gawk python3 texinfo)
         [[ $arch != amd64 ]] || roots+=(nasm)
     fi
     { cut -f1 "$work/evidence/before.tsv"; printf '%s\n' "${roots[@]}"; } | sort -u > "$work/requested"

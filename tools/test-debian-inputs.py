@@ -123,11 +123,11 @@ class Inputs(unittest.TestCase):
         here = Path(__file__).parent
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); tools = root / 'tools'; tools.mkdir()
-            for name in ('debian-inputs.py', 'debian-probe.sh', 'debian-provision.sh', 'debian-link-inputs.sh'):
+            for name in ('debian-inputs.py', 'debian-probe.sh', 'debian-provision.sh', 'debian-link-inputs.sh', 'debian-inventory.py', 'debian-source-material.sh'):
                 shutil.copyfile(here / name, tools / name)
             (root/'LICENSE').write_text('synthetic licence')
             decoder = tools/'decoder'; decoder.mkdir()
-            for name in ('build.sh', 'ffmpeg.patch', 'sandbox.h', 'sandbox-test.c', 'descriptor-test.c'):
+            for name in ('build.sh', 'ffmpeg.patch', 'sandbox.h', 'sandbox-test.c', 'descriptor-test.c', 'relink-glibc.sh', 'RECIPIENT-REBUILD.md'):
                 (decoder/name).write_text('synthetic input')
             source = root/'source'; source.mkdir()
             for name in ('ffmpeg-9.1.tar.xz', 'ffmpeg-9.1.tar.xz.asc', 'ffmpeg-devel.asc'):
@@ -165,6 +165,8 @@ if args[1] == 'build':
     assert 'COPY --from=builder /provision/evidence/ /evidence/' in recipe
     assert 'RUN --network=none sh tools/decoder/build.sh' in recipe and '/decoder --static-pie' in recipe
     assert 'RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh source native' in recipe
+    assert 'RUN --network=none bash tools/debian-source-material.sh' in recipe
+    assert 'RUN --network=none bash /decoder/corresponding-source/tools/decoder/relink-glibc.sh /decoder/corresponding-source /decoder/corresponding-source/debian/sources /relink' in recipe
     assert '--target' in args and args[args.index('--target')+1] == 'proof-export'
     assert '--push' not in args and '--load' not in args
     assert set(p.name for p in (pathlib.Path(args[-1])/'source').iterdir()) == {

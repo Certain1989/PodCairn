@@ -1104,7 +1104,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1168,9 +1168,9 @@ jobs:
           cmp go.mod "$RUNNER_TEMP/go.mod"
           cmp go.sum "$RUNNER_TEMP/go.sum"
       # Test the configured replacement on both native runners without admission.
-      - name: Prove authenticated Debian native static PIE decoder
+      - name: Prove authenticated Debian native static PIE decoder and recipient relink
         if: github.event_name == 'pull_request'
-        timeout-minutes: 42
+        timeout-minutes: 65
         env:
           ARCH: ${{ matrix.arch }}
         run: |

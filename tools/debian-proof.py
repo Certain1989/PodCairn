@@ -9,8 +9,10 @@ import posixpath
 import re
 import runpy
 import struct
+import tempfile
 
-VERIFY = runpy.run_path(str(Path(__file__).with_name('decoder') / 'verify-artifacts.py'))
+ROOT = Path(__file__).resolve().parent
+VERIFY = runpy.run_path(str(ROOT / 'decoder' / 'verify-artifacts.py'))
 require = VERIFY['require']
 regular = VERIFY['regular']
 
@@ -76,6 +78,11 @@ def linked_sources(rows, closure, linker_map, arch):
     return sorted(sources)
 
 
+def directory_entries(directory):
+    require(directory.is_dir() and not directory.is_symlink(), 'invalid material directory')
+    return {p.name for p in directory.iterdir()}
+
+
 def verify_sources(directory, closure, linked):
     expected = {}
     found = set()
@@ -85,7 +92,7 @@ def verify_sources(directory, closure, linked):
             for name, metadata in source['files'].items():
                 require(name not in expected or expected[name] == metadata, 'conflicting source file identity')
                 expected[name] = metadata
-    require(found == set(linked) and expected and set(p.name for p in directory.iterdir()) == set(expected), 'incomplete or unexpected corresponding source')
+    require(found == set(linked) and expected and directory_entries(directory) == set(expected), 'incomplete or unexpected corresponding source')
     for name, metadata in sorted(expected.items()):
         path = directory / name
         require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1 and
@@ -93,6 +100,77 @@ def verify_sources(directory, closure, linked):
         with path.open('rb') as data:
             require(hashlib.file_digest(data, 'sha256').hexdigest() == metadata['sha256'], 'source file digest mismatch')
         print('source-file:', name, metadata['sha256'])
+
+
+def verify_relink(export, closure, arch):
+    """Bind the actual modified libc and rebuilt ELF to the native proof."""
+    replacement = export / 'relink'
+    data = regular(replacement / 'podcairn-ffmpeg')
+    original = regular(export / 'podcairn-ffmpeg')
+    static_pie(data, arch)
+    marker = b'podcairn_recipient_libc_rebuild_v1'
+    offset = struct.unpack_from('<Q', data, 32)[0]
+    size, count = struct.unpack_from('<HH', data, 54)
+    headers = [struct.unpack_from('<IIQQQQQQ', data, offset + size * i) for i in range(count)]
+    require(any(h[0] == 1 and h[1] & 4 and marker in data[h[2]:h[2] + h[5]] for h in headers) and
+            marker not in original and data != original,
+            'recipient decoder does not contain the modified libc marker')
+    path = regular(replacement / 'libc-path').decode('ascii').strip()
+    require(re.fullmatch(r'/[A-Za-z0-9_./+-]+/replacement/libc\.a', path) and
+            posixpath.normpath(path) == path, 'invalid replacement libc path')
+    mapping = regular(replacement / 'ffmpeg-link.map').decode('ascii')
+    loaded = [line.split()[1] for line in mapping.splitlines()
+              if re.fullmatch(r'LOAD (?:\S*/)?libc\.a', line)]
+    require(loaded and set(loaded) == {path}, 'recipient link did not select only the replacement libc')
+    version = regular(replacement / 'glibc-version').decode('ascii').strip()
+    require(any(p['source'] == 'glibc' and p['source_version'] == version
+                for p in closure['packages']), 'recipient glibc version differs from the native builder')
+    digest = regular(replacement / 'libc-sha256').decode('ascii').strip()
+    archive = regular(replacement / 'libc.a')
+    require(archive.startswith(b'!<arch>\n') and marker in archive and VERIFY['sha'](archive) == digest,
+            'replacement libc archive identity mismatch')
+    require(marker in regular(replacement / 'libc-start.c'), 'modified source marker absent')
+    print('recipient-libc:', version, digest)
+    print('recipient-decoder:', VERIFY['sha'](data), 'bytes=' + str(len(data)))
+
+
+def verify_recipient_material(material, closure, rows, sources, arch):
+    debian = material / 'debian'
+    require(directory_entries(debian) == {'package-closure.json', 'linked-inputs.tsv', 'package-notices',
+            'licenses', 'snapshot.json', 'snapshot.sources', 'inrelease.sha256', 'keyring.sha256', 'sources'},
+            'unexpected recipient material inventory')
+    require(json.loads(regular(debian / 'package-closure.json')) == closure,
+            'recipient package closure differs from actual native builder')
+    require(regular(debian / 'linked-inputs.tsv').decode() == rows,
+            'recipient linked-input inventory differs from actual map')
+    expected_notices = {row.split('\t')[2].split(':')[0] + '.copyright' for row in rows.splitlines()}
+    notices = debian / 'package-notices'
+    require(directory_entries(notices) == expected_notices, 'missing or unexpected linked-package notices')
+    for name in sorted(expected_notices):
+        data = regular(notices / name)
+        print('package-notice:', name, VERIFY['sha'](data))
+    licenses = debian / 'licenses'
+    require(directory_entries(licenses) == {'GPL-2', 'GPL-3', 'LGPL-2.1', 'LGPL-3'},
+            'missing common license texts')
+    for path in sorted(licenses.iterdir()):
+        print('license-text:', path.name, VERIFY['sha'](regular(path)))
+    require(regular(debian / 'snapshot.json') == regular(ROOT / 'debian-inputs.json'),
+            'recipient frozen snapshot differs from checked source')
+    with tempfile.TemporaryDirectory() as work:
+        generated = Path(work) / 'inputs'
+        materialize = runpy.run_path(str(ROOT / 'debian-inputs.py'))['materialize']
+        materialize(ROOT / 'debian-inputs.json', arch, generated)
+        for name in ('snapshot.sources', 'inrelease.sha256', 'keyring.sha256'):
+            require(regular(debian / name) == regular(generated / name), 'recipient frozen input mismatch: ' + name)
+    for name in ('debian-inputs.py', 'debian-inventory.py', 'debian-provision.sh',
+                 'debian-link-inputs.sh', 'debian-source-material.sh'):
+        require(regular(material / 'tools' / name) == regular(ROOT / name),
+                'recipient acquisition recipe differs from checked source')
+    for name in ('build.sh', 'ffmpeg.patch', 'sandbox.h', 'relink-glibc.sh', 'RECIPIENT-REBUILD.md'):
+        require(regular(material / 'tools/decoder' / name) == regular(ROOT / 'decoder' / name),
+                'recipient decoder recipe differs from checked source')
+    require(regular(material / 'LICENSE') == regular(ROOT.parent / 'LICENSE'), 'recipient integration license mismatch')
+    verify_sources(debian / 'sources', closure, sources)
 
 
 def verify(export, closure, arch):
@@ -131,7 +209,7 @@ def verify(export, closure, arch):
             print('runtime-member-reference:', archive, member)
     for source, version in sources:
         print('linked source:', source, version)
-    verify_sources(export / 'sources', closure, sources)
+    verify_recipient_material(material, closure, rows, sources, arch)
     # Full maps remain local to the proof; do not admit these bytes as
     # distributed corresponding source or recipient relink material.
 
@@ -141,5 +219,9 @@ if __name__ == '__main__':
     parser.add_argument('export', type=Path)
     parser.add_argument('closure', type=Path)
     parser.add_argument('arch', choices=('amd64', 'arm64'))
+    parser.add_argument('--require-relink', action='store_true')
     args = parser.parse_args()
-    verify(args.export, json.loads(args.closure.read_text()), args.arch)
+    closure = json.loads(args.closure.read_text())
+    verify(args.export, closure, args.arch)
+    if args.require_relink:
+        verify_relink(args.export, closure, args.arch)

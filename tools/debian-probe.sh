@@ -32,7 +32,8 @@ python3 -B tools/debian-inputs.py materialize tools/debian-inputs.json "$arch" "
 cp tools/debian-provision.sh tools/debian-link-inputs.sh "$work/context/"
 mkdir -p "$work/context/proof/tools/decoder" "$work/context/source"
 cp LICENSE "$work/context/proof/"
-cp tools/decoder/build.sh tools/decoder/ffmpeg.patch tools/decoder/sandbox.h tools/decoder/sandbox-test.c tools/decoder/descriptor-test.c "$work/context/proof/tools/decoder/"
+cp tools/debian-inputs.json tools/debian-inputs.py tools/debian-inventory.py tools/debian-provision.sh tools/debian-link-inputs.sh tools/debian-source-material.sh "$work/context/proof/tools/"
+cp tools/decoder/build.sh tools/decoder/ffmpeg.patch tools/decoder/sandbox.h tools/decoder/sandbox-test.c tools/decoder/descriptor-test.c tools/decoder/relink-glibc.sh tools/decoder/RECIPIENT-REBUILD.md "$work/context/proof/tools/decoder/"
 for file in ffmpeg-9.1.tar.xz ffmpeg-9.1.tar.xz.asc ffmpeg-devel.asc; do
     [[ -f "$source/$file" && ! -L "$source/$file" ]]
     cp "$source/$file" "$work/context/source/"
@@ -72,14 +73,16 @@ RUN --network=none bash /debian-link-inputs.sh /decoder/build/ffmpeg-link.map /d
     cc -static-pie -Wl,-z,relro,-z,now -pthread -O2 -Wall -Wextra -o /decoder/sandbox-test tools/decoder/sandbox-test.c && \
     cc -static-pie -Wl,-z,relro,-z,now -O2 -Wall -Wextra -o /decoder/descriptor-test tools/decoder/descriptor-test.c
 RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh source native /inputs /provision
+RUN --network=none bash tools/debian-source-material.sh
+RUN --network=none bash /decoder/corresponding-source/tools/decoder/relink-glibc.sh /decoder/corresponding-source /decoder/corresponding-source/debian/sources /relink
 FROM scratch AS proof-export
 COPY --from=proof /decoder/podcairn-ffmpeg /podcairn-ffmpeg
 COPY --from=proof /decoder/sandbox-test /sandbox-test
 COPY --from=proof /decoder/descriptor-test /descriptor-test
 COPY --from=proof /decoder/linked-inputs.tsv /linked-inputs.tsv
 COPY --from=proof /decoder/corresponding-source/ /material/
-COPY --from=proof /provision/sources/ /sources/
 COPY --from=proof /provision/evidence/ /evidence/
+COPY --from=proof /relink/ /relink/
 FROM scratch AS closure
 COPY --from=builder /provision/evidence/ /evidence/
 DOCKER
@@ -89,7 +92,7 @@ DOCKER
     cat "$work/$role.json"
     printf 'END DEBIAN CLOSURE %s %s\n' "$arch" "$role"
 done
-python3 -B tools/debian-proof.py "$work/native" "$work/native.json" "$arch"
+python3 -B tools/debian-proof.py "$work/native" "$work/native.json" "$arch" --require-relink
 # Test exactly the exported binary in an otherwise empty, nonroot scratch
 # image. This is not the final service image; no application admission here.
 mkdir "$work/image"
@@ -110,4 +113,17 @@ cmp "$work/distributed-decoder" "$work/native/podcairn-ffmpeg"
 docker rm "$cid" >/dev/null
 cid=''
 bash tools/decoder/qualify-decoder.sh "$expected" "$work/native"
-printf 'Native %s Debian static PIE feasibility checks passed (not service-image admission)\n' "$arch"
+# Verify actual recipient-rebuilt bytes under the same runtime restrictions.
+# The original temporary image remains unchanged; bind only the replacement
+# executable into its fixed path, and use the exact descriptor launcher.
+install -m 0444 pkg/podcairn/testdata/episode.mp3 "$work/relink-fixture"
+install -m 0555 "$work/native/descriptor-test" "$work/relink-descriptor"
+install -m 0555 "$work/native/relink/podcairn-ffmpeg" "$work/relink-decoder"
+before=$(sha256sum "$work/relink-fixture")
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --mount "type=bind,src=$work/relink-fixture,dst=/fixture,readonly" \
+    --mount "type=bind,src=$work/relink-descriptor,dst=/native-test,readonly" \
+    --mount "type=bind,src=$work/relink-decoder,dst=/podcairn-ffmpeg,readonly" \
+    --entrypoint /native-test "$expected"
+[[ "$(sha256sum "$work/relink-fixture")" == "$before" ]]
+printf 'Native %s Debian static PIE and recipient relink checks passed (not service-image admission)\n' "$arch"

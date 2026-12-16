@@ -1,15 +1,24 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Native, offline, minimal standalone CLI. No PodCairn/FFmpeg linkage.
-# Usage: sh tools/decoder/build.sh SOURCE.tar.xz SOURCE.asc KEY.asc EMPTY-OUTPUT [--static-pie]
+# Usage: sh tools/decoder/build.sh SOURCE.tar.xz SOURCE.asc KEY.asc EMPTY-OUTPUT [--static-pie [REPLACEMENT-LIBC-DIR]]
 set -eu
 export LC_ALL=C
 umask 022
-[ "$#" = 4 ] || { [ "$#" = 5 ] && [ "$5" = --static-pie ]; } || { echo 'expected source, signature, key, new output directory and optional --static-pie' >&2; exit 1; }
+[ "$#" = 4 ] || { { [ "$#" = 5 ] || [ "$#" = 6 ]; } && [ "$5" = --static-pie ]; } || { echo 'expected source, signature, key, new output directory and optional static PIE/replacement libc directory' >&2; exit 1; }
 link_flags="-static -Wl,-Map=ffmpeg-link.map"
 static_pie=${5:-}
 if [ "$static_pie" = --static-pie ]; then
     link_flags="-static-pie -Wl,-z,relro,-z,now,-Map=ffmpeg-link.map"
+    if [ "$#" = 6 ]; then
+        # Explicit recipient rebuild only. Keep the compatible installed
+        # startup files and other runtime archives; replace libc.a itself.
+        replacement=$(realpath -e "$6")
+        case "$replacement" in /*) ;; *) exit 1;; esac
+        case "$replacement" in *[!A-Za-z0-9_./+-]*) exit 1;; esac
+        test -f "$replacement/libc.a" && test ! -L "$replacement/libc.a"
+        link_flags="$link_flags -L$replacement"
+    fi
 fi
 script=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 source=$(realpath "$1"); signature=$(realpath "$2"); key=$(realpath "$3")

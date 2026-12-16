@@ -4,6 +4,8 @@
 import contextlib
 import hashlib
 import io
+import json
+import shutil
 from pathlib import Path
 import runpy
 import struct
@@ -41,6 +43,41 @@ class StaticPIE(unittest.TestCase):
                      elf(62, load=4), elf(62, tags=((1, 1), (0x6ffffffb, 0x08000000), (0, 0)))):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 proof['static_pie'](data, 'amd64')
+
+
+class RecipientRelink(unittest.TestCase):
+    def test_actual_evidence_contract(self):
+        marker = b'podcairn_recipient_libc_rebuild_v1'
+        original = elf(62)
+        changed = bytearray(original + marker)
+        # Put the marker in the actual file-backed LOAD segment.
+        struct.pack_into('<QQ', changed, 64 + 32, len(changed), len(changed))
+        archive = b'!<arch>\n' + marker
+        path = '/tmp/fixture/replacement/libc.a'
+        version = '2.41-12+deb13u6'
+        closure = {'packages': [{'source': 'glibc', 'source_version': version}]}
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(tmp)
+            (root/'podcairn-ffmpeg').write_bytes(original)
+            replacement = root/'relink'; replacement.mkdir()
+            files = {'podcairn-ffmpeg': changed, 'libc.a': archive,
+                     'libc-path': path.encode(), 'libc-sha256': hashlib.sha256(archive).hexdigest().encode(),
+                     'glibc-version': version.encode(), 'libc-start.c': marker,
+                     'ffmpeg-link.map': ('LOAD '+path+'\n').encode()}
+            for name, data in files.items():
+                (replacement/name).write_bytes(data)
+            proof['verify_relink'](root, closure, 'amd64')
+            for name, data in (('podcairn-ffmpeg', original),
+                               ('podcairn-ffmpeg', original + marker),
+                               ('ffmpeg-link.map', ('LOAD '+path+'\nLOAD /usr/lib/libc.a\n').encode()),
+                               ('ffmpeg-link.map', ('LOAD '+path+'\nLOAD libc.a\n').encode()),
+                               ('libc.a', archive+b'changed'), ('libc-start.c', b'unchanged'),
+                               ('glibc-version', b'2.42')):
+                with self.subTest(name=name, data=data):
+                    (replacement/name).write_bytes(data)
+                    with self.assertRaises(ValueError):
+                        proof['verify_relink'](root, closure, 'amd64')
+                    (replacement/name).write_bytes(files[name])
 
 
 class LinkedSources(unittest.TestCase):
@@ -84,6 +121,51 @@ class LinkedSources(unittest.TestCase):
             path.unlink()
             with self.assertRaisesRegex(ValueError, 'incomplete'):
                 proof['verify_sources'](directory, self.closure, linked)
+
+
+    def test_recipient_material_matches_actual_build(self):
+        linked = [('glibc', '1'), ('gcc-14', '1')]
+        self.closure['sources'] = [{'name': name, 'version': version, 'files': {name+'.dsc': {
+            'bytes': len(name), 'sha256': hashlib.sha256(name.encode()).hexdigest()}}} for name, version in linked]
+        root = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            material = Path(tmp)/'material'; material.mkdir()
+            debian = material/'debian'; debian.mkdir()
+            (debian/'package-closure.json').write_text(json.dumps(self.closure))
+            (debian/'linked-inputs.tsv').write_text(self.rows)
+            sources = debian/'sources'; sources.mkdir()
+            for name, _ in linked:
+                (sources/(name+'.dsc')).write_text(name)
+            notices = debian/'package-notices'; notices.mkdir()
+            for name in ('libc6-dev', 'libgcc-14-dev'):
+                (notices/(name+'.copyright')).write_text('synthetic notice')
+            licenses = debian/'licenses'; licenses.mkdir()
+            for name in ('GPL-2', 'GPL-3', 'LGPL-2.1', 'LGPL-3'):
+                (licenses/name).write_text('synthetic license text')
+            shutil.copyfile(root/'debian-inputs.json', debian/'snapshot.json')
+            generated = Path(tmp)/'inputs'
+            runpy.run_path(str(root/'debian-inputs.py'))['materialize'](root/'debian-inputs.json', 'amd64', generated)
+            for name in ('snapshot.sources', 'inrelease.sha256', 'keyring.sha256'):
+                shutil.copyfile(generated/name, debian/name)
+            (material/'tools/decoder').mkdir(parents=True)
+            for name in ('debian-inputs.py', 'debian-inventory.py', 'debian-provision.sh',
+                         'debian-link-inputs.sh', 'debian-source-material.sh'):
+                shutil.copyfile(root/name, material/'tools'/name)
+            for name in ('build.sh', 'ffmpeg.patch', 'sandbox.h', 'relink-glibc.sh', 'RECIPIENT-REBUILD.md'):
+                shutil.copyfile(root/'decoder'/name, material/'tools/decoder'/name)
+            shutil.copyfile(root.parent/'LICENSE', material/'LICENSE')
+            def verify():
+                proof['verify_recipient_material'](material, self.closure, self.rows, linked, 'amd64')
+            verify()
+            for path in (debian/'snapshot.sources', debian/'package-closure.json',
+                         sources/'glibc.dsc', material/'tools/decoder/relink-glibc.sh'):
+                data = path.read_bytes(); path.write_bytes(data+b'changed')
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    verify()
+                path.write_bytes(data)
+            (notices/'libc6-dev.copyright').unlink()
+            with self.assertRaisesRegex(ValueError, 'notices'):
+                verify()
 
 
 if __name__ == '__main__':
