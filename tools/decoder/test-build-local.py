@@ -87,7 +87,7 @@ class LocalBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             scripts = root/'tools/decoder'; scripts.mkdir(parents=True)
-            for name in ('build-local.sh', 'qualify-native.sh'):
+            for name in ('build-local.sh', 'qualify-native.sh', 'qualify-decoder.sh'):
                 shutil.copyfile(HERE/name, scripts/name)
             (scripts/'fetch-source.sh').write_text('set -eu\nmkdir "$1"\nfor f in ffmpeg-9.1.tar.xz ffmpeg-9.1.tar.xz.asc ffmpeg-devel.asc; do touch "$1/$f"; done\n')
             pkg = root/'pkg/podcairn'; (pkg/'testdata').mkdir(parents=True)
@@ -110,6 +110,7 @@ class LocalBuild(unittest.TestCase):
             self.assertNotIn('podcairn:candidate', final['removed'])
             self.assertFalse(list(root.glob('podcairn-local.*')))
             self.assertFalse(list(root.glob('podcairn-native-decoder.*')))
+            self.assertFalse(list(root.glob('podcairn-decoder-tests.*')))
             return result, final
 
     def test_local_success_without_actions_identity(self):

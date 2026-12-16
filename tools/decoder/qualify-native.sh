@@ -101,54 +101,7 @@ cid=''
 # No production archive, config, network, elevated permissions or policy changes.
 opts=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges)
 [[ "$(docker run "${opts[@]}" "$expected" --version)" == "PodCairn $(cat pkg/podcairn/VERSION)" ]]
-install -m 0555 "$work/export/sandbox-test" "$work/canary"
-install -m 0555 "$work/export/descriptor-test" "$work/descriptor"
-fixture="$work/fixture"
-install -m 0444 pkg/podcairn/testdata/episode.mp3 "$fixture"
-mounts=(--mount "type=bind,src=$fixture,dst=/fixture,readonly")
-docker run "${opts[@]}" "${mounts[@]}" --mount "type=bind,src=$work/canary,dst=/native-test,readonly" --entrypoint /native-test "$expected" /fixture
-# Actual confined CLI, same byte sequence as the verified native export.
-decode() {
-    docker run "${opts[@]}" "${mounts[@]}" --mount "type=bind,src=$work/descriptor,dst=/native-test,readonly" --entrypoint /native-test "$expected"
-}
-# Test all checked-in positive audio fixtures; generate the negative AAC cases
-# from the independently generated tracked AAC fixtures using the independent host tool.
-python3 -B tools/decoder/container-fixtures.py "$work/fixtures"
-for path in "$work/fixtures"/positive/*; do
-    install -m 0444 "$path" "$fixture"
-    before=$(sha256sum "$fixture")
-    decode
-    [[ "$(sha256sum "$fixture")" == "$before" ]]
-done
-for path in "$work/fixtures"/negative/*; do
-    install -m 0444 "$path" "$fixture"
-    before=$(sha256sum "$fixture")
-    status=0
-    decode || status=$?
-    # Distinguish an actual parser/decoder rejection from container invocation
-    # failure, sandbox setup refusal, missing executable or a killed child.
-    [[ "$status" == 183 || "$status" == 234 || "$status" == 1 ]]
-    [[ "$(sha256sum "$fixture")" == "$before" ]]
-done
-printf 'Native %s runtime descriptor and confinement qualification passed\n' "$arch"
-# Independent host media matrix and actual static Go acquisition/repair tests
-# exercise the very same native decoder bytes; no test-only path in production.
-python3 -B tools/decoder/test-decoder.py "$work/export/podcairn-ffmpeg" pkg/podcairn/testdata/media
-PODCAIRN_TEST_DECODER="$work/export/podcairn-ffmpeg" PODCAIRN_REQUIRE_MEDIA_TOOLS=1 CGO_ENABLED=0 GOPROXY=off \
-    go test -count=1 -timeout=180s -run '^(TestConfinedDecoder.*|TestConfinedVorbisCodebookNative|TestDecoderAdmissionAndMissingExecutable|TestVariablePacketPublicationVariants)$' ./pkg/podcairn
-# Require the populated catalogue, native audio ingest, private RSS and
-# restoration lifecycle on each architecture, not just decoder admission.
-PODCAIRN_TEST_DECODER="$work/export/podcairn-ffmpeg" PODCAIRN_REQUIRE_MEDIA_TOOLS=1 CGO_ENABLED=0 GOPROXY=off \
-    go test -json -count=1 -timeout=90s -run '^(TestRSSSemanticFixtureDelivery|TestRestoreForwardBaseline)$' ./pkg/podcairn | tee "$work/lifecycle-tests.jsonl"
-python3 -B - "$work/lifecycle-tests.jsonl" <<'PYTEST'
-import json
-from pathlib import Path
-import runpy
-import sys
-check = runpy.run_path("tools/race-shard.py")["check_events"]
-check((json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()),
-      expected=["TestRSSSemanticFixtureDelivery", "TestRestoreForwardBaseline"])
-PYTEST
+bash tools/decoder/qualify-decoder.sh "$expected" "$work/export"
 # Print only hashes and locked native identities, not raw linker-map paths.
 sha256sum "$work/export/podcairn-ffmpeg" | awk '{print "decoder-sha256=" $1}'
 # Local outputs never contain a hosted producer receipt, even when called

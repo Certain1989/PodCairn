@@ -1,11 +1,16 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Native, offline, minimal standalone CLI. No PodCairn/FFmpeg linkage.
-# Usage: sh tools/decoder/build.sh SOURCE.tar.xz SOURCE.asc KEY.asc EMPTY-OUTPUT
+# Usage: sh tools/decoder/build.sh SOURCE.tar.xz SOURCE.asc KEY.asc EMPTY-OUTPUT [--static-pie]
 set -eu
 export LC_ALL=C
 umask 022
-[ "$#" = 4 ] || { echo 'expected source, signature, key and new output directory' >&2; exit 1; }
+[ "$#" = 4 ] || { [ "$#" = 5 ] && [ "$5" = --static-pie ]; } || { echo 'expected source, signature, key, new output directory and optional --static-pie' >&2; exit 1; }
+link_flags="-static -Wl,-Map=ffmpeg-link.map"
+static_pie=${5:-}
+if [ "$static_pie" = --static-pie ]; then
+    link_flags="-static-pie -Wl,-z,relro,-z,now,-Map=ffmpeg-link.map"
+fi
 script=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 source=$(realpath "$1"); signature=$(realpath "$2"); key=$(realpath "$3")
 mkdir "$4"; out=$(realpath "$4")
@@ -51,7 +56,10 @@ set -- --disable-autodetect --disable-everything --disable-network --disable-dev
   --enable-decoder=aac,aac_latm,ac3,eac3,alac,amrnb,amrwb,flac,mp1,mp1float,mp2,mp2float,mp3,mp3float,opus,vorbis,speex,tta,wavpack,wmav1,wmav2,wmapro,wmalossless,gsm,gsm_ms,adpcm_g722,adpcm_ima_wav,adpcm_ima_qt,adpcm_ms,pcm_alaw,pcm_mulaw,pcm_s8,pcm_u8,pcm_s16le,pcm_s16be,pcm_u16le,pcm_u16be,pcm_s24le,pcm_s24be,pcm_u24le,pcm_u24be,pcm_s32le,pcm_s32be,pcm_u32le,pcm_u32be,pcm_s64le,pcm_s64be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be \
   --enable-parser=aac,aac_latm,ac3,amr,flac,mpegaudio,opus,vorbis \
   --enable-filter=aresample --enable-muxer=null --enable-encoder=pcm_s16le \
-  --extra-ldflags="-static -Wl,-Map=ffmpeg-link.map"
+  --extra-ldflags="$link_flags"
+if [ "$static_pie" = --static-pie ]; then
+    set -- "$@" --cc=cc --ld=cc --enable-pic
+fi
 case "$(uname -m)" in
   x86_64) command -v nasm >/dev/null; nasm -v > "$out/nasm-version"; set -- "$@" --x86asmexe="$(command -v nasm)";;
   aarch64) ;;

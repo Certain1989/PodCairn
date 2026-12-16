@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Check native static-PIE proof outputs before restricted local execution."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import posixpath
+import re
+import runpy
+import struct
+
+VERIFY = runpy.run_path(str(Path(__file__).with_name('decoder') / 'verify-artifacts.py'))
+require = VERIFY['require']
+regular = VERIFY['regular']
+
+
+def static_pie(data, arch):
+    VERIFY['static_elf'](data, arch)
+    require(struct.unpack_from('<H', data, 16)[0] == 3, 'expected static PIE')
+    off = struct.unpack_from('<Q', data, 32)[0]
+    size, count = struct.unpack_from('<HH', data, 54)
+    headers = [struct.unpack_from('<IIQQQQQQ', data, off + size * i) for i in range(count)]
+    stack = [h for h in headers if h[0] == 0x6474e551]
+    relro = [h for h in headers if h[0] == 0x6474e552]
+    require(len(stack) == 1 and stack[0][1] == 6, 'missing or executable stack')
+    require(len(relro) == 1 and relro[0][6] > 0, 'missing RELRO')
+    require(any(h[0] == 2 for h in headers) and any(h[0] == 1 and h[1] & 1 for h in headers),
+            'missing PIE relocation table or executable load segment')
+    require(not any(h[0] == 1 and h[1] & 3 == 3 for h in headers), 'writable executable load segment')
+
+
+def linked_sources(rows, closure, linker_map, arch):
+    require(closure['architecture'] == arch and closure['role'] == 'native', 'incorrect builder closure')
+    packages = {(p['name'], p['architecture'], p['version'], p['source'], p['source_version'])
+                for p in closure['packages']}
+    names = set()
+    sources = set()
+    paths = set()
+    for row in rows.splitlines():
+        digest, path, package, architecture, version, source, source_version = row.split('\t')
+        name = Path(path).name
+        require(re.fullmatch(r'[0-9a-f]{64}', digest) and
+                re.fullmatch(r'/usr/lib/[A-Za-z0-9_+./-]+\.(a|o)', path) and posixpath.normpath(path) == path and
+                re.fullmatch(r'[A-Za-z0-9_+.-]+\.(a|o)', name) and name not in names and path not in paths,
+                'invalid or duplicate linked file identity')
+        package, sep, suffix = package.partition(':')
+        require((not sep or suffix == architecture) and (package, architecture, version, source, source_version) in packages,
+                'linked file owner not in authenticated closure')
+        names.add(name)
+        paths.add(path)
+        sources.add((source, source_version))
+    loaded_paths = set()
+    for line in linker_map.splitlines():
+        if line.startswith('LOAD '):
+            if arch == 'arm64' and line == 'LOAD linker stubs':
+                continue
+            fields = line.split()
+            require(len(fields) == 2, 'unexpected linker LOAD record')
+            if fields[1].startswith('/'):
+                path = posixpath.normpath(fields[1])
+                if path.startswith('/lib/'):
+                    path = '/usr' + path
+                loaded_paths.add(path)
+            else:
+                require(re.fullmatch(r'[A-Za-z0-9_+./-]+\.(?:a|o)', fields[1]) and
+                        '..' not in fields[1].split('/'), 'unexpected build-relative linker input')
+    require(paths == loaded_paths, 'absolute linker paths differ from installed file inventory')
+    observed = VERIFY['link_inventory'](linker_map)
+    require('libc.a' in names and 'rcrt1.o' in names and 'libgcc.a' in names,
+            'missing native static PIE inputs')
+    require(observed['loaded-archives'] == VERIFY['FFMPEG_ARCHIVES'] | {n for n in names if n.endswith('.a')} and
+            observed['startup-objects'] == {n for n in names if n.endswith('.o')} and
+            observed['referenced-archives'] <= observed['loaded-archives'], 'linked file inventory differs from linker map')
+    require({'glibc', 'gcc-14'} <= {name for name, _ in sources}, 'missing glibc or GCC source identity')
+    return sorted(sources)
+
+
+def verify_sources(directory, closure, linked):
+    expected = {}
+    found = set()
+    for source in closure['sources']:
+        if (source['name'], source['version']) in linked:
+            found.add((source['name'], source['version']))
+            for name, metadata in source['files'].items():
+                require(name not in expected or expected[name] == metadata, 'conflicting source file identity')
+                expected[name] = metadata
+    require(found == set(linked) and expected and set(p.name for p in directory.iterdir()) == set(expected), 'incomplete or unexpected corresponding source')
+    for name, metadata in sorted(expected.items()):
+        path = directory / name
+        require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1 and
+                path.stat().st_size == metadata['bytes'], 'source file size or type mismatch')
+        with path.open('rb') as data:
+            require(hashlib.file_digest(data, 'sha256').hexdigest() == metadata['sha256'], 'source file digest mismatch')
+        print('source-file:', name, metadata['sha256'])
+
+
+def verify(export, closure, arch):
+    for name in ('podcairn-ffmpeg', 'sandbox-test', 'descriptor-test'):
+        data = regular(export / name)
+        static_pie(data, arch)
+        print(name, 'sha256=' + VERIFY['sha'](data), 'bytes=' + str(len(data)))
+    material = export / 'material'
+    expected_binary = VERIFY['sha'](regular(export / 'podcairn-ffmpeg')) + '  podcairn-ffmpeg\n'
+    require(regular(material / 'binary-sha256').decode('ascii') == expected_binary, 'build material decoder digest mismatch')
+    for name, digest in VERIFY['SOURCE'].items():
+        require(VERIFY['sha'](regular(material / name)) == digest, 'build material source digest mismatch')
+    arguments = regular(material / 'configure-arguments').decode('ascii').splitlines()
+    require(all(flag in arguments for flag in ('--cc=cc', '--ld=cc', '--enable-pic', '--disable-iconv',
+            '--extra-ldflags=-static-pie -Wl,-z,relro,-z,now,-Map=ffmpeg-link.map')), 'static PIE configuration not recorded')
+    config = regular(material / 'config.h').decode('ascii')
+    components = regular(material / 'config_components.h').decode('ascii')
+    for flag in ('GPL', 'NONFREE', 'VERSION3', 'NETWORK', 'ICONV'):
+        require(re.findall(rf'^#define CONFIG_{flag} (\d+)$', config, re.M) == ['0'], 'unexpected configuration: ' + flag)
+    for kind, allowed in (('PROTOCOL', 'FD'), ('MUXER', 'NULL')):
+        require(re.findall(rf'^#define CONFIG_([A-Z0-9_]+)_{kind} 1$', components, re.M) == [allowed],
+                'unexpected decoder protocol or muxer')
+    require('License: LGPL version 2.1 or later' in regular(material / 'configure-summary').decode().splitlines(),
+            'unexpected decoder licence')
+    rows = regular(export / 'linked-inputs.tsv').decode()
+    linker_map = regular(material / 'ffmpeg-link.map').decode()
+    sources = linked_sources(rows, closure, linker_map, arch)
+    for row in rows.splitlines():
+        print('linked-file:', row)
+    # References include discarded sections; do not treat them as a count of
+    # retained objects. Report only public package/archive member names.
+    members = sorted(set(re.findall(r'([A-Za-z0-9._+-]+\.a)\(([A-Za-z0-9._+-]+\.o)\)', linker_map)))
+    print('archive-member-references:', len(members))
+    for archive, member in members:
+        if archive not in VERIFY['FFMPEG_ARCHIVES']:
+            print('runtime-member-reference:', archive, member)
+    for source, version in sources:
+        print('linked source:', source, version)
+    verify_sources(export / 'sources', closure, sources)
+    # Full maps remain local to the proof; do not admit these bytes as
+    # distributed corresponding source or recipient relink material.
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('export', type=Path)
+    parser.add_argument('closure', type=Path)
+    parser.add_argument('arch', choices=('amd64', 'arm64'))
+    args = parser.parse_args()
+    verify(args.export, json.loads(args.closure.read_text()), args.arch)

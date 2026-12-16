@@ -123,8 +123,15 @@ class Inputs(unittest.TestCase):
         here = Path(__file__).parent
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); tools = root / 'tools'; tools.mkdir()
-            for name in ('debian-inputs.py', 'debian-probe.sh', 'debian-provision.sh'):
+            for name in ('debian-inputs.py', 'debian-probe.sh', 'debian-provision.sh', 'debian-link-inputs.sh'):
                 shutil.copyfile(here / name, tools / name)
+            (root/'LICENSE').write_text('synthetic licence')
+            decoder = tools/'decoder'; decoder.mkdir()
+            for name in ('build.sh', 'ffmpeg.patch', 'sandbox.h', 'sandbox-test.c', 'descriptor-test.c'):
+                (decoder/name).write_text('synthetic input')
+            source = root/'source'; source.mkdir()
+            for name in ('ffmpeg-9.1.tar.xz', 'ffmpeg-9.1.tar.xz.asc', 'ffmpeg-devel.asc'):
+                (source/name).write_text('synthetic input')
             lock = json.loads((here / 'debian-inputs.json').read_text())
             for suite, release in lock['releases'].items():
                 release['sha256'] = m.sha(suite.encode())
@@ -150,12 +157,18 @@ assert args[0] == 'buildx'
 if args[1] == 'build':
     assert args[args.index('--secret')+1] == 'id=snapshot-ca,src=/etc/ssl/certs/ca-certificates.crt'
     assert set(p.name for p in pathlib.Path(args[-1]).iterdir()) == {
-        'snapshot.sources', 'inrelease.sha256', 'keyring.sha256', 'native-base', 'go-base', 'debian-provision.sh'}
+        'snapshot.sources', 'inrelease.sha256', 'keyring.sha256', 'native-base', 'go-base', 'debian-provision.sh', 'debian-link-inputs.sh', 'proof', 'source'}
     recipe = sys.stdin.read()
     assert 'RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh fetch' in recipe
     assert 'RUN --network=none bash /debian-provision.sh install' in recipe
     assert 'COPY --from=ca' not in recipe and 'ca-certificates.crt' not in recipe
-    assert 'COPY --from=builder /provision/evidence/ /' in recipe
+    assert 'COPY --from=builder /provision/evidence/ /evidence/' in recipe
+    assert 'RUN --network=none sh tools/decoder/build.sh' in recipe and '/decoder --static-pie' in recipe
+    assert 'RUN --mount=type=secret,id=snapshot-ca,required=true,mode=0444 bash /debian-provision.sh source native' in recipe
+    assert '--target' in args and args[args.index('--target')+1] == 'proof-export'
+    assert '--push' not in args and '--load' not in args
+    assert set(p.name for p in (pathlib.Path(args[-1])/'source').iterdir()) == {
+        'ffmpeg-9.1.tar.xz', 'ffmpeg-9.1.tar.xz.asc', 'ffmpeg-devel.asc'}
     sys.exit(73) # refuse to fabricate any package or build evidence
 assert args[1] in ('create', 'rm')
 ''')
@@ -163,7 +176,7 @@ assert args[1] in ('create', 'rm')
                 tool.chmod(0o700)
             env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'], RUNNER_TEMP=str(root))
             def probe():
-                return subprocess.run(['bash', str(tools/'debian-probe.sh'), arch],
+                return subprocess.run(['bash', str(tools/'debian-probe.sh'), arch, str(source)],
                                       env=env, capture_output=True, timeout=15)
             (bin_dir/'tls-failure').touch()
             self.assertNotEqual(probe().returncode, 0)

@@ -5,7 +5,7 @@
 set -euo pipefail
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
 umask 022
-[[ $# == 4 && $1 =~ ^(fetch|install)$ && $2 =~ ^(native|go)$ && $3 == /inputs && $4 == /provision ]]
+[[ $# == 4 && $1 =~ ^(fetch|install|source)$ && $2 =~ ^(native|go)$ && $3 == /inputs && $4 == /provision ]]
 phase=$1 role=$2 inputs=$3 work=$4
 [[ $(id -u) == 0 ]]
 . /etc/os-release
@@ -29,18 +29,32 @@ installed() {
     dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\t${Architecture}\t${Version}\t${source:Package}\t${source:Version}\n' |
         awk -F '\t' 'NF!=6 || $1!="ii " {bad=1; next} {sub(/^[^\t]*\t/, ""); print} END {exit bad}' | sort
 }
-if [[ $phase == fetch ]]; then
-    # Use the runner's already qualified HTTPS trust for this acquisition only.
-    # The required ephemeral mount must be readable by the _apt user. Do not
-    # install its contents as a CA package or use it for the runtime trust store.
+# Use the runner's already qualified HTTPS trust for acquisition only.
+if [[ $phase != install ]]; then
     transport_ca=/run/secrets/snapshot-ca
     [[ -f $transport_ca && -s $transport_ca && $(stat -c %s "$transport_ca") -le 4194304 ]]
     options+=(-o "Acquire::https::CAInfo=$transport_ca")
+fi
+if [[ $phase == source ]]; then
+    [[ $role == native && $(cat "$work/role") == native && -s /decoder/linked-inputs.tsv ]]
+    check_release
+    mapfile -t requested < <(awk -F '\t' 'NF==7 {print $6 "=" $7}' /decoder/linked-inputs.tsv | sort -u)
+    ((${#requested[@]} > 0 && ${#requested[@]} <= 32))
+    if printf '%s\n' "${requested[@]}" | grep -Ev '^[a-z0-9][a-z0-9+.-]*=[0-9][0-9A-Za-z.+:~\-]*$'; then exit 1; fi
+    install -d -o _apt -g root -m 0755 "$work/sources"
+    cd "$work/sources"
+    apt --print-uris --download-only --only-source source "${requested[@]}" > "$work/source-plan"
+    awk '/^\047/ {if ($1 !~ /^\047https:\/\/snapshot.debian.org\/archive\// || $3 !~ /^[0-9]+$/) exit 1; bytes += $3} END {if (bytes <= 0 || bytes > 1073741824) exit 1}' "$work/source-plan"
+    apt --download-only --only-source source "${requested[@]}"
+    [[ $(du -sb "$work" | cut -f1) -le 2147483648 ]]
+    exit 0
+fi
+if [[ $phase == fetch ]]; then
     mkdir "$work"; mkdir "$work/lists" "$work/archives" "$work/evidence"
     installed > "$work/evidence/before.tsv"
     roots=(ca-certificates)
     if [[ $role == native ]]; then
-        roots+=(gcc libc6-dev make binutils musl-tools linux-libc-dev patch xz-utils gpg gpg-agent gnupg-utils)
+        roots+=(gcc libc6-dev make binutils linux-libc-dev patch xz-utils gpg gpg-agent gnupg-utils)
         [[ $arch != amd64 ]] || roots+=(nasm)
     fi
     { cut -f1 "$work/evidence/before.tsv"; printf '%s\n' "${roots[@]}"; } | sort -u > "$work/requested"

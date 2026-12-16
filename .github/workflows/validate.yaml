@@ -244,6 +244,7 @@ jobs:
         run: |
           python3 -B tools/test-debian-inputs.py
           python3 -B tools/test-debian-inventory.py
+          python3 -B tools/test-debian-proof.py
       - name: Scan production source on both target architectures with pinned Go scanner
         timeout-minutes: 14
         run: |
@@ -1103,7 +1104,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 67
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1166,14 +1167,15 @@ jobs:
           fi
           cmp go.mod "$RUNNER_TEMP/go.mod"
           cmp go.sum "$RUNNER_TEMP/go.sum"
-      # Provisional package discovery for the pinned replacement builders.
-      # No candidate binary is emitted by this step.
-      - name: Resolve authenticated Debian builder package and source closures
+      # Test the configured replacement on both native runners without admission.
+      - name: Prove authenticated Debian native static PIE decoder
         if: github.event_name == 'pull_request'
-        timeout-minutes: 22
+        timeout-minutes: 42
         env:
           ARCH: ${{ matrix.arch }}
-        run: bash tools/debian-probe.sh "$ARCH"
+        run: |
+          bash tools/install-media-packages.sh deep
+          bash tools/debian-probe.sh "$ARCH" "$RUNNER_TEMP/native-source-evidence/ffmpeg-inputs"
       - name: Qualify exact native confined decoder and service image
         timeout-minutes: 20
         run: |
@@ -1181,7 +1183,7 @@ jobs:
           python3 -B tools/decoder/test-lock.py
           python3 -B tools/decoder/test-fetch-source.py
           python3 -B tools/decoder/test-native-artifacts.py
-          bash tools/install-media-packages.sh deep
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then bash tools/install-media-packages.sh deep; fi
           bash tools/decoder/qualify-native.sh "$RUNNER_TEMP/native-qualified" \
             "$RUNNER_TEMP/native-source-evidence/ffmpeg-inputs"
       - name: Scan isolated dependency probes
