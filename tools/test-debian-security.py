@@ -127,6 +127,69 @@ class Assessment(unittest.TestCase):
             security['validate_tracker']({'glibc': {}, 'gcc-14': {}})
 
 
+class HistoricalVendorReview(unittest.TestCase):
+    def fixture(self):
+        source, version, ident = 'fixture', '1.0-1', 'CVE-2000-0001'
+        package = {'name': source, 'architecture': 'all', 'version': version,
+                   'source': source, 'source_version': version, 'sha256': 'a'*64, 'bytes': 1}
+        closure = {'architecture': 'amd64', 'role': 'native', 'packages': [package],
+                   'sources': [{'name': source, 'version': version, 'files': {
+                       'fixture.dsc': {'sha256': 'b'*64, 'bytes': 1}}}]}
+        old = {source: {ident: issue('resolved', '0', version=version)}}
+        old[source][ident]['description'] = 'Synthetic affected implementation'
+        receipt = {'url': security['URL'], 'suite': security['SUITE'], 'sha256': 'c'*64,
+                   'bytes': 1, 'retrieved': '2026-01-01T00:00:00Z'}
+        history = security['capture_vendor_history']([closure], old, receipt)
+        tracker = copy.deepcopy(old)
+        tracker[source][ident]['releases']['trixie']['repositories']['trixie'] = '1.0-2'
+        current = dict(receipt, sha256='d'*64, retrieved='2026-01-02T00:00:00Z')
+        return closure, history, tracker, current, source, version, ident
+
+    def test_exact_historical_observation_and_unrelated_change(self):
+        closure, history, tracker, current, source, version, ident = self.fixture()
+        groups = lambda c, t, f=[]: security['builder_advisory_union'](
+            security['assess'](json.dumps(c).encode(), t, current, c['architecture'], c['role']), f)
+        review = lambda c, h, t, f=[]: security['review_vendor_history'](h, c, t, current, groups(c, t, f))
+        original = copy.deepcopy((history, tracker))
+        result = review(closure, history, tracker)
+        self.assertEqual([(x['id'], x['status']) for x in result], [(ident, 'historical-vendor-not-affected')])
+        self.assertEqual((history, tracker), original)
+        # An unrelated installed source, role or repository refresh is not a
+        # change to this exact historical binary/source identity.
+        changed = copy.deepcopy(closure)
+        changed['role'] = 'go'
+        changed['packages'].append(dict(changed['packages'][0], name='other', source='other'))
+        changed['sources'].append(dict(changed['sources'][0], name='other'))
+        self.assertEqual(len(review(changed, history, tracker)), 1)
+        refreshed = security['capture_vendor_history']([changed], tracker, current, history)
+        self.assertEqual(refreshed, history)
+        self.assertEqual(len(review(changed, refreshed, tracker)), 1)
+        for update in ({'description': 'changed'}, {'debianbug': 123}):
+            changed = copy.deepcopy(tracker); changed[source][ident].update(update)
+            self.assertEqual(review(closure, history, changed), [])
+        for change in ({'status': 'open'}, {'fixed_version': '1.0-2'}, {'urgency': 'high'}):
+            changed = copy.deepcopy(tracker); changed[source][ident]['releases']['trixie'].update(change)
+            self.assertEqual(review(closure, history, changed), [])
+        changed = copy.deepcopy(closure); changed['packages'][0]['sha256'] = 'e'*64
+        self.assertEqual(review(changed, history, tracker), [])
+        changed = copy.deepcopy(closure); changed['sources'][0]['files']['fixture.dsc']['sha256'] = 'e'*64
+        self.assertEqual(review(changed, history, tracker), [])
+        finding = {'source': source, 'source_version': version, 'VulnerabilityID': ident,
+                   'PkgName': source, 'InstalledVersion': version, 'type': 'debian'}
+        self.assertEqual(review(closure, history, tracker, [finding]), [])
+        changed = copy.deepcopy(tracker); changed[source]['CVE-2000-0002'] = copy.deepcopy(changed[source][ident])
+        self.assertEqual([x['id'] for x in review(closure, history, changed)], [ident])
+        changed = copy.deepcopy(history); changed['observations'][0]['tracker']['retrieved'] = '2026-01-03T00:00:00Z'
+        with self.assertRaisesRegex(ValueError, 'historical tracker provenance'):
+            review(closure, changed, tracker)
+        changed = copy.deepcopy(history); changed['observations'][0]['repositories'] = {'trixie': '1.0-9'}
+        with self.assertRaisesRegex(ValueError, 'historical source observation'):
+            review(closure, changed, tracker)
+        changed = copy.deepcopy(history); changed['observations'].append(copy.deepcopy(changed['observations'][0]))
+        with self.assertRaisesRegex(ValueError, 'duplicate historical source observation'):
+            review(closure, changed, tracker)
+
+
 class LinkedReview(unittest.TestCase):
     def fixture(self):
         source, version, ident = 'glibc', '2.41-12+deb13u6', 'CVE-2000-0001'
@@ -302,7 +365,8 @@ class BuilderScan(unittest.TestCase):
                     {'name': 'fixture', 'architecture': 'all', 'version': '1:2.0~rc1-3+b1',
                      'source': 'fixture', 'source_version': '1:2.0~rc1-3', 'sha256': 'a'*64, 'bytes': 1}]
         closure = {'architecture': 'amd64', 'role': role, 'packages': packages,
-                   'sources': [{'name': x['source'], 'version': x['source_version']} for x in packages]}
+                   'sources': [{'name': x['source'], 'version': x['source_version'], 'files': {
+                       x['source'] + '.dsc': {'sha256': 'c'*64, 'bytes': 1}}} for x in packages]}
         raw = json.dumps(closure).encode()
         rows = [{'Name': 'libc6-dev', 'Arch': 'amd64', 'Version': '2.41', 'Release': '12+deb13u6',
                  'SrcName': 'glibc', 'SrcVersion': '2.41', 'SrcRelease': '12+deb13u6'},
@@ -377,7 +441,8 @@ class BuilderScan(unittest.TestCase):
                 'InstalledVersion': '1:2.0~rc1-3+b1', 'Severity': 'LOW', 'Status': 'affected'}
 
     def test_gate_requires_exact_clean_scans_and_linked_review(self):
-        with tempfile.TemporaryDirectory() as work:
+        with tempfile.TemporaryDirectory() as work, patch.dict(security['gate'].__globals__,
+                {'VENDOR_HISTORY': Path(work)/'history.json'}):
             directory = Path(work)
             tracker_dir = directory/'tracker'; tracker_dir.mkdir()
             tracker = {'glibc': {'CVE-2000-0001': issue('resolved', '2.41-12+deb13u2')},
@@ -393,9 +458,13 @@ class BuilderScan(unittest.TestCase):
             def evidence(record, finding=False):
                 for role in ('native', 'go'):
                     (directory/f'{role}-advisory-union.json').unlink(missing_ok=True)
+                    (directory/f'{role}-vendor-history-review.json').unlink(missing_ok=True)
                     raw, report, sbom, target, image, linked = self.fixture(role)
                     if finding and role == 'go':
-                        report['Results'][0]['Vulnerabilities'] = [self.finding()]
+                        item = self.finding()
+                        if type(finding) is str:
+                            item['VulnerabilityID'] = finding
+                        report['Results'][0]['Vulnerabilities'] = [item]
                     findings = security['check_builder_scan'](raw, report, sbom, 'amd64', role, target, image)
                     report, sbom = json.dumps(report).encode(), json.dumps(sbom).encode()
                     (directory/f'{role}-closure.json').write_bytes(raw)
@@ -425,6 +494,27 @@ class BuilderScan(unittest.TestCase):
                 self.assertEqual(len(union['groups']), 1)
                 self.assertEqual(union['groups'][0]['id'], 'CVE-2000-0005')
                 self.assertEqual(union['groups'][0]['findings'], [])
+            tracker['fixture']['CVE-2000-0005'] = issue('resolved', '0', version='1:2.0~rc1-3')
+            previous = write_tracker()
+            history = security['capture_vendor_history']([json.loads(self.fixture(role)[0])
+                for role in ('native', 'go')], tracker, previous)
+            (directory/'history.json').write_text(json.dumps(history))
+            tracker['fixture']['CVE-2000-0005']['releases']['trixie']['repositories']['trixie'] = '1:2.0~rc1-4'
+            evidence(write_tracker())
+            gate()
+            for role in ('native', 'go'):
+                union = json.loads((directory/f'{role}-advisory-union.json').read_text())
+                matched = json.loads((directory/f'{role}-vendor-history-review.json').read_text())['matched']
+                self.assertEqual(len(union['groups']), 1)
+                self.assertEqual([x['id'] for x in matched], ['CVE-2000-0005'])
+            evidence(write_tracker(), finding='CVE-2000-0005')
+            with self.assertRaisesRegex(ValueError, 'security review'):
+                gate()
+            tracker['fixture']['CVE-2000-0005']['description'] = 'changed affected scope'
+            evidence(write_tracker())
+            with self.assertRaisesRegex(ValueError, 'security review'):
+                gate()
+            (directory/'history.json').unlink()
             del tracker['fixture']
             evidence(write_tracker())
             (directory/'go.cdx.json').write_text('{}')

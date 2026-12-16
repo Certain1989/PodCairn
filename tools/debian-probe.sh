@@ -166,8 +166,16 @@ cp "$work/trivy-before.json" "$evidence/trivy-db.json"
 # this qualification tests the actual production Dockerfile's original CLI.
 # Require a fresh complete builder scan and linked-runtime review before any
 # new Debian runtime can be admitted. Keep all evidence even on refusal.
-python3 -B tools/debian-security.py gate "$evidence" "$work/tracker" "$arch" "$work/native/linked-inputs.tsv" \
+if ! python3 -B tools/debian-security.py gate "$evidence" "$work/tracker" "$arch" "$work/native/linked-inputs.tsv" \
     --native-export "$work/native" --runtime-filesystem "$work/runtime-filesystem.tar" \
-    --runtime-image "$expected" --application "$work/application"
+    --runtime-image "$expected" --application "$work/application"; then
+    # Collect affected-file evidence once for review after a rejected admission.
+    # This never changes the gate result and is not a construction dependency.
+    if [[ "$arch" == amd64 && -s "$evidence/native-advisory-union.json" ]]; then
+        python3 -B tools/debian-kernel-evidence.py "$evidence" "$work/tracker" "$work/kernel-advisories" ||
+            printf 'Kernel affected-file diagnostic unavailable; security admission remains refused\n' >&2
+    fi
+    exit 1
+fi
 [[ $scan_failed == 0 ]]
 printf 'Native %s Debian construction, builder scans and local service-image checks passed (not distribution admission)\n' "$arch"

@@ -246,6 +246,7 @@ jobs:
           python3 -B tools/test-debian-inventory.py
           python3 -B tools/test-debian-proof.py
           python3 -B tools/test-debian-security.py
+          python3 -B tools/test-debian-kernel-evidence.py
       - name: Scan production source on both target architectures with pinned Go scanner
         timeout-minutes: 14
         run: |

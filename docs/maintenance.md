@@ -51,6 +51,38 @@ its documented mirror. The receipt binds the database and metadata hashes before
 and after scanning, refresh and download timestamps, and both report hashes;
 its seven-day content age policy remains in effect.
 
+### Debian historical vendor observations
+
+The candidate Debian builder assessment retains the complete scanner and vendor
+advisory union. Debian's `fixed_version: "0"` is not a version-independent fix.
+When an authenticated pinned package version disappears from the current vendor
+repository listing, an unchanged prior vendor-not-affected observation can be
+reused only with matching exact source files and binary-package identities, a
+current complete tracker and scanner report, and the same individual advisory
+fingerprint. Changed or newly published records and every scanner contradiction
+remain unresolved; repository version drift alone does not invalidate unrelated
+observations. The original reports and separate matching receipts are retained.
+
+When refreshing pinned inputs, capture the observations from the freshly retrieved
+official tracker directory and verified native/Go closure JSONs for both target
+architectures, retaining unchanged exact-source observations from the previous
+receipt. For example, with the verified evidence at the indicated paths:
+
+```sh
+python3 -B tools/debian-security.py capture-vendor-history tracker/ candidate-history.json \
+    amd64-native-closure.json amd64-go-closure.json \
+    arm64-native-closure.json arm64-go-closure.json \
+    --retain tools/debian-vendor-history.json
+```
+
+Review and commit the generated `tools/debian-vendor-history.json` with the
+corresponding pin changes; keep the original tracker and closure evidence for
+review. The command produces a factual observation receipt, not a clean scan or
+qualification result. Never fill gaps from severity, package names, no-DSA flags
+or stale tracker snapshots. Source-only kernel advisories require independent
+implementation-to-installed-header evidence; the actual runner kernel is a
+separate security boundary.
+
 ### Dependency inventory and incident handling
 
 The weekly **Dependency maintenance inventory** workflow measures the embedded

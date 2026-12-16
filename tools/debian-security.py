@@ -26,6 +26,7 @@ URL = 'https://security-tracker.debian.org/tracker/data/json'
 SUITE = 'trixie'
 LIMIT = 256 * 1024 * 1024
 CLOSURE_LIMIT = 4 * 1024 * 1024
+VENDOR_HISTORY = Path(__file__).with_name('debian-vendor-history.json')
 NAME = re.compile(r'[a-z0-9][a-z0-9+.-]*\Z')
 VERSION = re.compile(r'[0-9][0-9A-Za-z.+:~\-]*\Z')
 ISSUE = re.compile(r'(?:CVE-\d{4}-\d{4,}|TEMP-\d+-[A-Fa-f0-9]+)\Z')
@@ -359,6 +360,155 @@ def builder_advisory_union(advisory, findings):
     return [groups[key] for key in sorted(groups)]
 
 
+# A historical vendor observation is not a fresh tracker or a scanner waiver.
+# Retain a version-specific observation only while the current advisory is
+# unchanged (apart from repository versions), and the actual authenticated
+# source and binary package identities still match. No cross-version reuse.
+def canonical_digest(value):
+    return sha(json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode())
+
+
+def history_fingerprint(item):
+    return canonical_digest({'advisory': {k: v for k, v in item.items() if k != 'releases'},
+        'release': {k: v for k, v in item['releases'][SUITE].items() if k != 'repositories'}})
+
+
+def source_material(closure, source, version):
+    selected = [row for row in closure['sources'] if (row['name'], row['version']) == (source, version)]
+    require(len(selected) == 1 and type(selected[0].get('files')) is dict and selected[0]['files'],
+            'missing historical source file identity')
+    for name, row in selected[0]['files'].items():
+        require(type(name) is str and name == PurePosixPath(name).name and
+                type(row) is dict and set(row) == {'sha256', 'bytes'} and
+                re.fullmatch(r'[a-f0-9]{64}', row['sha256']) and type(row['bytes']) is int and row['bytes'] > 0,
+                'invalid historical source file identity')
+    return canonical_digest(selected[0]['files'])
+
+
+def source_packages(closure, source, version):
+    return sorted(canonical_digest({k: p[k] for k in ('name', 'architecture', 'version', 'source',
+                  'source_version', 'sha256', 'bytes')}) for p in closure['packages']
+                  if (p['source'], p['source_version']) == (source, version))
+
+
+def historical_observations(history, record):
+    """Validate durable observations, including their separate retrieval receipts."""
+    digest = lambda x: type(x) is str and re.fullmatch(r'[0-9a-f]{64}', x)
+    require(type(history) is dict and set(history) == {'format', 'observations'} and
+            type(history['format']) is int and history['format'] == 1 and
+            type(history['observations']) is list and len(history['observations']) <= 2048,
+            'invalid historical vendor evidence schema')
+    observations = {}
+    for item in history['observations']:
+        require(type(item) is dict and set(item) == {'source', 'version', 'source_files_sha256',
+                'packages', 'repositories', 'records', 'tracker'} and
+                NAME.fullmatch(item['source']) and VERSION.fullmatch(item['version']) and
+                digest(item['source_files_sha256']) and type(item['packages']) is list and
+                0 < len(item['packages']) <= 2048 and all(digest(x) for x in item['packages']) and
+                len(set(item['packages'])) == len(item['packages']) and type(item['records']) is dict and
+                0 < len(item['records']) <= 100000 and type(item['repositories']) is dict and
+                item['repositories'] and all(type(v) is str and VERSION.fullmatch(v) for v in item['repositories'].values()) and
+                item['version'] in item['repositories'].values(), 'invalid historical source observation')
+        previous = item['tracker']
+        require(type(previous) is dict and set(previous) == {'url', 'suite', 'sha256', 'bytes', 'retrieved'} and
+                previous['url'] == URL and previous['suite'] == SUITE and digest(previous['sha256']) and
+                type(previous['bytes']) is int and 0 < previous['bytes'] <= LIMIT and
+                type(previous['retrieved']) is str and re.fullmatch(
+                    r'20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z', previous['retrieved']) and
+                dt.datetime.fromisoformat(previous['retrieved']) <= dt.datetime.fromisoformat(record['retrieved']),
+                'invalid historical tracker provenance')
+        key = (item['source'], item['version'])
+        require(key not in observations, 'duplicate historical source observation')
+        for ident, observed in item['records'].items():
+            require(ISSUE.fullmatch(ident) and digest(observed), 'invalid historical advisory observation')
+        observations[key] = item
+    return observations
+
+
+def history_source_matches(item, closure, source_keys):
+    key = (item['source'], item['version'])
+    if key not in source_keys or item['source_files_sha256'] != source_material(closure, *key):
+        return False
+    packages = source_packages(closure, *key)
+    return bool(packages) and set(packages) <= set(item['packages'])
+
+
+def historical_record_matches(item, ident, tracker):
+    observed = item['records'].get(ident)
+    current = tracker.get(item['source'], {}).get(ident, {})
+    suite = current.get('releases', {}).get(SUITE, {})
+    return bool(observed and suite.get('status') == 'resolved' and suite.get('fixed_version') == '0' and
+                history_fingerprint(current) == observed)
+
+
+def capture_vendor_history(closures, tracker, record, previous=None):
+    """Produce reviewable factual observations from verified exact closures.
+
+    Call with freshly retrieved official tracker data and the authenticated
+    package/source inventory. Retain still-valid observations for unchanged
+    sources when capturing other sources; prune obsolete or changed records.
+    The caller retains the original tracker and closure evidence. This
+    operation does not qualify a build or commit the resulting evidence.
+    """
+    observations = {}
+    sources_by_closure = [(closure, identities(closure, closure['architecture'], closure['role'])[1])
+                          for closure in closures]
+    for closure, sources in sources_by_closure:
+        for source, version in sorted(sources):
+            rows = [row for row in assess_source(tracker, source, version) if row['status'] == 'vendor-not-affected']
+            if not rows:
+                continue
+            key = (source, version)
+            material = source_material(closure, *key)
+            if key not in observations:
+                observations[key] = {'source': source, 'version': version, 'source_files_sha256': material,
+                    'packages': [], 'repositories': tracker[source][rows[0]['id']]['releases'][SUITE]['repositories'],
+                    'records': {}, 'tracker': record}
+            observation = observations[key]
+            require(observation['source_files_sha256'] == material,
+                    'historical source identity differs across closures')
+            observation['packages'] = sorted(set(observation['packages']) | set(source_packages(closure, *key)))
+            for row in rows:
+                item = tracker[source][row['id']]
+                require(observation['repositories'] == item['releases'][SUITE]['repositories'],
+                        'inconsistent historical source repository versions')
+                observation['records'][row['id']] = history_fingerprint(item)
+    if previous is not None:
+        for key, item in historical_observations(previous, record).items():
+            if key in observations or not any(history_source_matches(item, closure, sources)
+                                              for closure, sources in sources_by_closure):
+                continue
+            records = {ident: fingerprint for ident, fingerprint in item['records'].items()
+                       if historical_record_matches(item, ident, tracker)}
+            if records:
+                observations[key] = dict(item, records=records)
+    return {'format': 1, 'observations': [observations[k] for k in sorted(observations)]}
+
+
+def review_vendor_history(history, closure, tracker, record, groups):
+    """Resolve only unchanged, vendor-only observations at the exact old pin.
+
+    Current findings, new/changed advisories and scanner contradictions stay
+    unresolved. Unrelated repository version changes do not discard evidence.
+    """
+    _, source_keys = identities(closure, closure['architecture'], closure['role'])
+    observations = {key: item for key, item in historical_observations(history, record).items()
+                    if history_source_matches(item, closure, source_keys)}
+    matched = []
+    for group in groups:
+        vendor = group['vendor']
+        if group['findings'] or not vendor or vendor['reason'] != 'historical-not-affected-unproven':
+            continue
+        key = (group['source'], group['version'])
+        item = observations.get(key)
+        if item and historical_record_matches(item, group['id'], tracker):
+            matched.append({'source': key[0], 'version': key[1], 'id': group['id'],
+                            'status': 'historical-vendor-not-affected', 'fingerprint': item['records'][group['id']],
+                            'repositories': item['repositories'], 'historical_tracker': item['tracker'],
+                            'source_files_sha256': item['source_files_sha256']})
+    return matched
+
+
 # Review inputs for the exact distributed static executable. A reviewed code
 # absence is not a vendor fix and never resolves a builder finding. Refresh the
 # individual review whenever source, configuration, executable, linker map or
@@ -495,6 +645,7 @@ def gate(directory, tracker_directory, arch, linked_path, native_export=None,
         runtime = runtime_inventory(runtime_filesystem, runtime_image, application, native_export / 'podcairn-ffmpeg')
         require(runtime == decode(read(directory / 'runtime-files.json', CLOSURE_LIMIT)),
                 'runtime review inventory mismatch')
+    history = decode(read(VENDOR_HISTORY, 8 * 1024 * 1024)) if VENDOR_HISTORY.exists() else None
     builder_unresolved = 0
     unresolved = 0
     for role in ('native', 'go'):
@@ -521,7 +672,15 @@ def gate(directory, tracker_directory, arch, linked_path, native_export=None,
         print(f"Debian {arch} {role}: {len(scan['findings'])} exact scanner findings, "
               f"{vendor_only} vendor-only records, {len(grouped)} unresolved grouped identities "
               "(all findings retained)")
-        builder_unresolved += len(grouped)
+        historical = review_vendor_history(history, decode(closure), tracker, record, grouped) if history is not None else []
+        if history is not None:
+            with (directory / f'{role}-vendor-history-review.json').open('x') as out:
+                json.dump({'architecture': arch, 'role': role, 'tracker': record,
+                           'history_sha256': canonical_digest(history),
+                           'closure_sha256': sha(closure), 'matched': historical}, out, sort_keys=True)
+                out.write('\n')
+        print(f'Debian {arch} {role}: {len(historical)} unchanged exact historical vendor observations matched')
+        builder_unresolved += len(grouped) - len(historical)
         if role == 'native':
             linked_result = decode(read(directory / 'linked-advisories.json', LIMIT))
             require(linked_result == assess(closure, tracker, record, arch, role, linked), 'linked runtime advisory evidence mismatch')
@@ -733,6 +892,11 @@ def main():
     p.add_argument('decoder', type=Path)
     f = commands.add_parser('fetch')
     f.add_argument('destination', type=Path)
+    p = commands.add_parser('capture-vendor-history')
+    p.add_argument('tracker', type=Path)
+    p.add_argument('output', type=Path)
+    p.add_argument('closures', type=Path, nargs='+')
+    p.add_argument('--retain', type=Path)
     for command in ('report', 'require-clean'):
         p = commands.add_parser(command)
         p.add_argument('tracker', type=Path)
@@ -790,6 +954,14 @@ def main():
         fetch(args.destination)
         return
     tracker, record = load_tracker(args.tracker)
+    if args.operation == 'capture-vendor-history':
+        require(0 < len(args.closures) <= 16, 'invalid historical closure count')
+        previous = decode(read(args.retain, 8 * 1024 * 1024)) if args.retain is not None else None
+        history = capture_vendor_history([decode(read(p, CLOSURE_LIMIT)) for p in args.closures], tracker, record, previous)
+        with args.output.open('x') as out:
+            json.dump(history, out, sort_keys=True, indent=2)
+            out.write('\n')
+        return
     linked = read(args.linked, CLOSURE_LIMIT).decode('ascii') if args.linked else None
     result = assess(read(args.closure, CLOSURE_LIMIT), tracker, record, args.arch, args.role, linked)
     with args.output.open('x') as out:
