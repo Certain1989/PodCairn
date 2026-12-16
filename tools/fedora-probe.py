@@ -133,6 +133,14 @@ source_plan() {
          END {exit (bad || NR == 0 || bytes > 2147483648)}' "$1" | sort > planned-sources.tsv
     same planned-sources.tsv "$2"
 }
+source_receipt() {
+    # The SRPM header ARCH is the build architecture, not DNF's logical
+    # source architecture. Preserve it in the receipt, check SOURCEPACKAGE
+    # on the signed header, and compare the logical source NEVRA and size.
+    awk -F '\t' 'NF != 9 || $1 != $4 "-" $6 "-" $7 ".src.rpm" || $9 != "(none)" || $8 == "" {bad=1; next}
+         {print $4 "-" $5 ":" $6 "-" $7 ".src " $3}
+         END {exit (bad || NR == 0)}' "$1" | sort
+}
 keys=(--define '_keyring fs' --define '_keyringpath /probe/signing' --define '_pkgverify_level all')
 if [[ $phase == fetch ]]; then
     mkdir repos signing rpms
@@ -161,6 +169,15 @@ check_rpms() {
         printf '%s\t%s\t%s\t' "${rpmfile##*/}" "$(sha256sum "$rpmfile" | cut -d' ' -f1)" "$(stat -c %s "$rpmfile")"
         rpm -qp --qf "$format" "$rpmfile"
     done | sort > "$out"
+}
+check_source_rpms() {
+    local folder=$1 out=$2 rpmfile flag
+    check_rpms "$folder" "$out"
+    for rpmfile in "$folder"/*.rpm; do
+        flag=$(rpm -qp --qf '%{SOURCEPACKAGE}' "$rpmfile")
+        [[ $flag == 1 && $rpmfile == *.src.rpm ]]
+        printf '%s\t%s\n' "${rpmfile##*/}" "$flag"
+    done | sort > "${out%.tsv}-type.tsv"
 }
 if [[ $phase == fetch ]]; then
     inventory > before.tsv
@@ -209,10 +226,10 @@ else
     source_plan source-plan.txt expected-sources.tsv
     mapfile -t source_specs < <(cut -d ' ' -f1 source-plan.txt)
     dnf5 "${opts[@]}" --repo=fedora-source,updates-source download --destdir=/probe/sources --srpm "${source_specs[@]}"
-    check_rpms sources sources.tsv
+    check_source_rpms sources sources.tsv
     cut -f1 sources.tsv | sort > actual-sources.tsv
     same actual-sources.tsv expected-sources.tsv
-    awk -F '\t' '{print $4 "-" $5 ":" $6 "-" $7 "." $8 " " $3}' sources.tsv | sort > actual-source-plan.txt
+    source_receipt sources.tsv > actual-source-plan.txt
     same actual-source-plan.txt source-plan.txt
     mapfile -t historical < <(awk -F '\t' '$1 == "glibc" {print $1 "-" $2 ":" $3 "-" $4 "." $5}' before.tsv)
     ((${#historical[@]} == 1))
@@ -224,7 +241,7 @@ else
     historical_source=$(awk -F '\t' '$1 == "glibc" {print $6}' before.tsv)
     mkdir historical-source
     dnf5 "${opts[@]}" --repo=fedora-source download --destdir=/probe/historical-source --srpm "${historical_source%.rpm}"
-    check_rpms historical-source historical-source.tsv
+    check_source_rpms historical-source historical-source.tsv
     [[ $(cut -f1 historical-source.tsv) == "$historical_source" ]]
     find recovery-cache -type f -name repomd.xml -exec sha256sum {} + | sort > recovery-metadata.sha256
     [[ -s recovery-metadata.sha256 ]]
@@ -526,7 +543,7 @@ def probe(arch, evidence):
                     # No binary RPMs, image layers, SDK bytes or raw system
                     # configuration leave the ephemeral runner.
                     for filename in ('before.tsv', 'downloaded.tsv', 'installed.tsv', 'files.tsv', 'versions.txt',
-                                     'recovered.tsv', 'sources.tsv', 'historical.tsv', 'historical-source.tsv',
+                                     'recovered.tsv', 'sources.tsv', 'sources-type.tsv', 'historical.tsv', 'historical-source.tsv', 'historical-source-type.tsv',
                                      'repo-trust.txt', 'metadata.sha256', 'recovery-metadata.sha256', 'source-plan.txt', 'actual-source-plan.txt',
                                      'glibc-source-files.tsv', 'binutils-source-files.tsv'):
                         item = root / filename
@@ -586,6 +603,23 @@ class Controls(unittest.TestCase):
                 result = subprocess.run(['bash', '-c', script, 'test', str(plan), str(expected)],
                                         cwd=path, capture_output=True)
                 self.assertEqual(result.returncode == 0, ok, content)
+
+    def test_source_receipt(self):
+        helpers = RPM_PROBE.split('hash() {', 1)[1].split('keys=(', 1)[0]
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'receipt.tsv'
+            script = 'set -euo pipefail\nhash() {' + helpers + 'source_receipt "$1"\n'
+            valid = 'glibc-2.44-3.fc45.src.rpm\t' + 'a' * 64 + '\t22336143\tglibc\t0\t2.44\t3.fc45\ti686\t(none)\n'
+            for content, ok in ((valid, True), (valid.replace('i686', 'noarch'), True),
+                                (valid.replace('.src.rpm', '.i686.rpm'), False),
+                                (valid.replace('(none)', 'glibc-2.44-3.fc45.src.rpm'), False),
+                                (valid.replace('2.44-3.fc45.src.rpm', '2.44-2.fc45.src.rpm'), False),
+                                ('', False)):
+                path.write_text(content)
+                result = subprocess.run(['bash', '-c', script, 'test', str(path)], capture_output=True)
+                self.assertEqual(result.returncode == 0, ok)
+                if ok:
+                    self.assertEqual(result.stdout, b'glibc-0:2.44-3.fc45.src 22336143\n')
 
     def test_scanner_inventory_and_freshness(self):
         pkg = {'name': 'curl', 'type': 'rpm', 'metadataType': 'rpm-db-entry',
