@@ -120,6 +120,11 @@ if [[ $role == native ]]; then
 fi
 format='%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n'
 inventory() { rpm -qa --qf "$format" | awk -F '\t' '$1 != "gpg-pubkey"' | sort; }
+hash() { sha256sum | cut -d ' ' -f1; }
+same() {
+    local left right
+    left=$(hash < "$1") && right=$(hash < "$2") && [[ $left =~ ^[a-f0-9]{64}$ && $left == "$right" ]]
+}
 keys=(--define '_keyring fs' --define '_keyringpath /probe/signing' --define '_pkgverify_level all')
 if [[ $phase == fetch ]]; then
     mkdir repos signing rpms
@@ -166,7 +171,7 @@ if [[ $phase == fetch ]]; then
     rm bad.rpm
 elif [[ $phase == install ]]; then
     check_rpms rpms current.tsv
-    cmp downloaded.tsv current.tsv
+    same downloaded.tsv current.tsv
     rpmkeys --import /probe/key.asc
     dnf5 "${opts[@]}" --disable-repo='*' -y install /probe/rpms/*.rpm
     rpm -q "${roots[@]}"
@@ -186,20 +191,25 @@ else
     mapfile -t specs < <(awk -F '\t' '{print $1 "-" $2 ":" $3 "-" $4 "." $5}' installed.tsv)
     dnf5 "${opts[@]}" --repo=fedora,updates download --destdir=/probe/recovered "${specs[@]}"
     check_rpms recovered recovered.tsv
-    cut -f4- recovered.tsv | sort | cmp installed.tsv -
-    [[ -z $(comm -23 downloaded.tsv recovered.tsv) ]]
+    cut -f4- recovered.tsv | sort > recovered-inventory.tsv
+    same recovered-inventory.tsv installed.tsv
+    awk 'NR==FNR {want[$0]=1;next} {delete want[$0]} END {for(row in want) exit 1}' downloaded.tsv recovered.tsv
     # Every installed package's exact corresponding SRPM, including noarch.
     mapfile -t sources < <(cut -f6 installed.tsv | sort -u | sed 's/\.rpm$//')
     dnf5 "${opts[@]}" --repo=fedora-source,updates-source repoquery --available --arch=src --queryformat '%{full_nevra} %{downloadsize}' "${sources[@]}" | sort -u > source-plan.txt
     awk 'NF != 2 || $2 !~ /^[0-9]+$/ {bad=1} {bytes += $2} END {exit (bad || NR == 0 || bytes > 2147483648)}' source-plan.txt
     dnf5 "${opts[@]}" --repo=fedora-source,updates-source download --destdir=/probe/sources --arch=src "${sources[@]}"
     check_rpms sources sources.tsv
-    cut -f1 sources.tsv | sort | cmp - <(cut -f6 installed.tsv | sort -u)
+    cut -f1 sources.tsv | sort > actual-sources.tsv
+    cut -f6 installed.tsv | sort -u > expected-sources.tsv
+    same actual-sources.tsv expected-sources.tsv
     mapfile -t historical < <(awk -F '\t' '$1 == "glibc" {print $1 "-" $2 ":" $3 "-" $4 "." $5}' before.tsv)
     ((${#historical[@]} == 1))
     dnf5 "${opts[@]}" --repo=fedora download --destdir=/probe/historical "${historical[@]}"
     check_rpms historical historical.tsv
-    cut -f4- historical.tsv | cmp - <(awk -F '\t' '$1 == "glibc"' before.tsv)
+    cut -f4- historical.tsv > historical-inventory.tsv
+    awk -F '\t' '$1 == "glibc"' before.tsv > expected-historical.tsv
+    same historical-inventory.tsv expected-historical.tsv
     historical_source=$(awk -F '\t' '$1 == "glibc" {print $6}' before.tsv)
     mkdir historical-source
     dnf5 "${opts[@]}" --repo=fedora-source download --destdir=/probe/historical-source --arch=src "${historical_source%.rpm}"
@@ -266,7 +276,8 @@ def probe(arch, evidence):
             sdk = work / 'sdk'
             sdk.mkdir()
             run(['tar', '-xzf', str(work / 'go.tar.gz'), '-C', str(sdk)])
-            for role in ('go', 'native'):
+            failures = []
+            for role in ('native', 'go'):
                 root = work / role
                 root.mkdir()
                 shutil.copyfile(key, root / 'key.asc')
@@ -289,6 +300,11 @@ def probe(arch, evidence):
                                 subprocess.run(['docker', 'rm', '-f', cid], stdout=subprocess.DEVNULL,
                                                stderr=subprocess.DEVNULL, timeout=30)
                         (target / (phase + '-seconds.txt')).write_text(f'{time.monotonic()-mark:.2f}\n')
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                    failure = f'{role}/{phase}: {type(exc).__name__}'
+                    failures.append(failure)
+                    (target / 'failure.txt').write_text(failure + '\n')
+                    print(failure, file=sys.stderr, flush=True)
                 finally:
                     # No binary RPMs, image layers, SDK bytes or raw system
                     # configuration leave the ephemeral runner.
@@ -301,6 +317,7 @@ def probe(arch, evidence):
                             shutil.copyfile(item, target / filename)
                     # Container-created files are owned by root on the runner.
                     run(['sudo', 'chown', '-hR', str(work.stat().st_uid), str(root)])
+            require(not failures, '; '.join(failures))
         finally:
             result = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', tag],
                                     capture_output=True, text=True)
@@ -310,6 +327,22 @@ def probe(arch, evidence):
 
 
 class Controls(unittest.TestCase):
+    def test_exact_inventory_comparison(self):
+        helpers = RPM_PROBE.split('hash() {', 1)[1].split('keys=(', 1)[0]
+        with tempfile.TemporaryDirectory() as name:
+            left, right = Path(name) / 'left', Path(name) / 'right'
+            left.write_bytes(b'pkg\t1\n')
+            right.write_bytes(left.read_bytes())
+            script = "set -euo pipefail\nhash() {" + helpers + 'same "$1" "$2"\n'
+            def equal():
+                return subprocess.run(['bash', '-c', script, 'test', str(left), str(right)],
+                                      capture_output=True).returncode == 0
+            self.assertTrue(equal())
+            right.write_bytes(b'pkg\t1')
+            self.assertFalse(equal())
+            right.unlink()
+            self.assertFalse(equal())
+
     def test_signed_checksum(self):
         pin = 'a' * 64
         line = f'SHA256 (base.tar.xz) = {pin}\n'.encode()
