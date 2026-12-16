@@ -26,6 +26,28 @@ db_age = load("check-db-age")
 
 
 class Maintenance(unittest.TestCase):
+    def test_runner_apt_update_failure_stops_provisioning(self):
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            log = work / "sudo.log"
+            for name, body in {
+                "dpkg-query": "exit 1\n",
+                "sudo": 'printf "%s\\n" "$*" >> "$TEST_LOG"\nexit 42\n',
+                "apt-cache": "exit 99\n",
+            }.items():
+                path = work / name
+                path.write_text("#!/bin/sh\n" + body)
+                path.chmod(0o700)
+            result = subprocess.run(["bash", str(root / "tools/install-skopeo.sh")],
+                                    env=dict(os.environ, PATH=str(work) + os.pathsep + os.environ["PATH"],
+                                             TEST_LOG=str(log)), capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 42)
+            self.assertEqual(log.read_text().splitlines(),
+                             ["apt-get -o APT::Update::Error-Mode=any update -qq"])
+        workflow = (root / ".github/workflows/validate.yaml").read_text()
+        self.assertIn("sudo apt-get -o APT::Update::Error-Mode=any update -qq", workflow)
+
     def test_db_age(self):
         now = datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.timezone.utc)
         for age in (datetime.timedelta(0), datetime.timedelta(days=7)):

@@ -101,7 +101,9 @@ class Preparation(unittest.TestCase):
             path.write_text(REMOTE)
             path.chmod(0o700)
         self.env = dict(os.environ, PATH=str(self.bin)+os.pathsep+os.environ['PATH'],
-                        FIXTURE_REMOTE=str(self.remote), GITHUB_REPOSITORY=REPO,
+                        FIXTURE_REMOTE=str(self.remote), GITHUB_ACTIONS="true",
+                        GITHUB_WORKFLOW_REF=f"{REPO}/.github/workflows/release.yaml@refs/heads/main",
+                        GITHUB_WORKFLOW_SHA=REV, GITHUB_REPOSITORY=REPO,
                         GITHUB_REPOSITORY_ID='1476064868', GITHUB_REF='refs/heads/main',
                         GITHUB_SHA=REV, GITHUB_EVENT_NAME='workflow_dispatch',
                         GITHUB_ACTOR='Certain1989', GITHUB_TRIGGERING_ACTOR='Certain1989',

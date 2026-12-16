@@ -31,7 +31,9 @@ TAG = "v1.2.3"
 INDEX = "sha256:" + hashlib.sha256(b"synthetic index").hexdigest()
 ARCHIVE = "2" * 64
 ARGS = (TAG, REV, "123", "1", INDEX, ARCHIVE)
-CTX = {"GITHUB_REPOSITORY": p.REPO, "GITHUB_REPOSITORY_ID": str(p.REPO_ID),
+CTX = {"GITHUB_ACTIONS": "true",
+       "GITHUB_WORKFLOW_REF": f"{p.REPO}/.github/workflows/release.yaml@refs/heads/main",
+       "GITHUB_WORKFLOW_SHA": REV, "GITHUB_REPOSITORY": p.REPO, "GITHUB_REPOSITORY_ID": str(p.REPO_ID),
        "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": REV,
        "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_ACTOR": "Certain1989",
        "GITHUB_TRIGGERING_ACTOR": "Certain1989", "GITHUB_RUN_ATTEMPT": "1"}
@@ -72,12 +74,17 @@ class Admission(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(p.PreflightError):
                 p.context(dict(CTX, **{key: "wrong"}), REV)
 
-    def test_manual_context(self):
-        p.manual_context({}, {"login": "Certain1989", "id": 142095853})
-        for env, user in (({"GITHUB_ACTIONS": "true"}, {"login": "Certain1989", "id": 142095853}),
-                          ({}, {"login": "Certain1989", "id": 1}), ({}, {"login": "synthetic", "id": 142095853})):
-            with self.assertRaises(p.PreflightError):
-                p.manual_context(env, user)
+    def test_removed_local_publication_admission(self):
+        for mode in ("manual-prepare", "manual-recheck", "publish"):
+            with self.subTest(mode=mode), patch.object(p.subprocess, "check_output") as remote:
+                with self.assertRaisesRegex(p.PreflightError, "invalid operation"):
+                    p.main([mode, *ARGS, "unused"])
+                remote.assert_not_called()
+        for mode in ("prepare", "recheck"):
+            with self.subTest(mode=mode), patch.dict(p.os.environ, {}, clear=True), patch.object(p.subprocess, "check_output") as remote:
+                with self.assertRaisesRegex(p.PreflightError, "original owner dispatch"):
+                    p.main([mode, *ARGS, "unused"])
+                remote.assert_not_called()
 
     def test_refs(self):
         def obj(sha, typ="commit"):

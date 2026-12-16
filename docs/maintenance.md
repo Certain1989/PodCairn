@@ -135,21 +135,17 @@ both platform manifests and the public pull by digest before considering the
 release complete. Review and publish the source-bearing GitHub release before any registry transfer.
 Keep its corresponding-source assets available for as long as its image is distributed. No mutable `latest` alias is assumed.
 
-### Manual recovery publication
+### Read-only recovery
 
-The existing interactive `tools/publish-oci.sh` remains available for explicit
-owner-controlled recovery and manual release, as described in Development.
-Use a stable distribution Skopeo package at least 1.13.3. CI verifies the installed runner distribution package or resolves and installs
-the exact signed Ubuntu package candidate if absent, recording its version and
-executable hash. Each invocation must pass full local digest-preserving transfer, regardless
-of version. Manual publication requires the authenticated owner and exact successful canonical
-main run/attempt, retrieves the approved archive and receipts/SBOM bundles through
-the same preflight as Actions, and independently verifies anonymous registry
-access and every OCI blob. Do not run a manual publisher concurrently with an
-automated release.
-If a transfer partially succeeds or a tag is occupied, stop and verify the
-remote index and blobs with the read-only `verify-published` mode described in
-Development; do not delete, overwrite or blindly retry the tag.
+The local `tools/publish-oci.sh` supports only `verify` and `verify-published`.
+Use a stable distribution Skopeo package at least 1.13.3. CI verifies the
+installed runner distribution package or resolves and installs the exact signed
+Ubuntu package candidate if absent, recording its version and executable hash.
+Each invocation must pass full local digest-preserving transfer, regardless of
+version. If a transfer partially succeeds or a tag is occupied, stop and verify
+the remote index and blobs with read-only `verify-published` as described in
+Development. Do not delete, overwrite or blindly retry the tag. Registry writes
+are available only through the protected workflow below.
 
 ### Automated publication
 
@@ -167,9 +163,9 @@ draft GitHub release with the exact source assets, native source binding,
 SBOMs and scan receipts. It has no package-write permission. Review the draft
 and explicitly publish it without changing the source assets. Then separately
 authorize and dispatch `publish` with the same exact candidate inputs. The
-registry job has no release-write permission. Both the automated and manual
-publishers verify every source asset's actual anonymous download and checksum
-before any registry transfer. Neither publishes a GitHub release automatically.
+registry job has no release-write permission. It verifies every source asset's
+actual anonymous download and checksum before any registry transfer. The
+workflow does not publish a GitHub release automatically.
 The draft notes identify the approved image digest and explain that registry
 publication is separately authorized. Preserve the release and its source assets
 while distributing the image. Never substitute short-lived workflow artifacts

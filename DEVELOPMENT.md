@@ -199,54 +199,35 @@ notices, not data, configuration from an installation, or credentials.
 No registry login or package publication occurs in validation. Do not
 publish a candidate merely because an artifact exists.
 
-## Manual publication
+## Release verification and recovery
 
-For manual recovery, the maintainer reviews the exact
-OCI index and archive SHA-256, both native runtime checks, current scan
-results and outstanding findings, then separately authorizes the version
-and exact integrated commit. Rebuild/revalidate if the archive expired or
-the accepted source changed; a new digest needs new acceptance.
+For release acceptance, the maintainer reviews the exact OCI index and archive
+SHA-256, both native runtime checks, current scan results and outstanding
+findings, then separately authorizes the version and exact integrated commit.
+Revalidate if the archive expired or the accepted source changed; a new digest
+needs new acceptance.
 
 On a clean checkout of that exact revision, use stable Skopeo 1.13.3 or later from
-a trusted distribution (every executable must pass the full digest-preserving transfer) and run the nonpublishing full-layout copy check:
+a trusted distribution (every executable must pass the full digest-preserving
+transfer) and run the nonpublishing full-layout copy check:
 
 ```sh
 bash tools/publish-oci.sh verify /path/to/podcairn.oci.tar ARCHIVE_SHA256 INDEX_DIGEST REVISION
 ```
 
-Only the owner may then create the approved version tag and use the
-interactive `publish` mode with the same arguments plus that tag. First stage
-and explicitly publish the matching source-bearing GitHub release using the
-source-first procedure in Maintenance. The manual publisher refuses a registry
-write unless the exact corresponding-source assets are anonymously retrievable.
-The tag must match `pkg/podcairn/VERSION`; the registry tag omits the leading `v`.
-Provision a restricted, owner-readable-only registry auth file outside
-the checkout (package-write scope only; never in source or logs), and set
-`PODCAIRN_RELEASE_AUTHFILE` to its path. Publication checks the live main
-and version tag, refuses an existing registry version, preserves all OCI
-manifest digests and verifies the complete anonymous registry roundtrip. The operator must
-ensure there is only one publisher; a registry existence check is not an
-atomic tag reservation. No `latest` tag is written, and no publishing
-credential is available to validation jobs.
+The local helper has no registry-writing mode. Only the protected owner-dispatched
+workflow described in [Maintenance](docs/maintenance.md) stages corresponding
+source and publishes the approved image. It independently verifies anonymous
+source downloads, the exact approved canonical main run and attempt, archive,
+receipts and SBOMs, live main/tag, and tag absence before digest-preserving
+transfer. No `latest` tag is written. Do not retry an occupied tag or partial
+publication blindly; use read-only recovery below.
 
-The OCI build clears the surrounding CI environment before invoking
-Buildx. The inspector rejects embedded CI event metadata and validates
-the public source URL and exact VCS revision in the provenance.
-
-The publisher stages a private snapshot before validation and transfers only
-the verified local OCI layout. It rechecks live refs and tag absence after
-confirmation and locks the local checkout; use one authorized publisher
-across hosts. For publication, authenticate `gh` as the repository owner and set
-`PODCAIRN_RELEASE_RUN_ID` and `PODCAIRN_RELEASE_RUN_ATTEMPT` to the explicitly
-approved successful canonical main qualification. The publisher uses the same
-release preflight as Actions: it authenticates the run and job origins, downloads
-and verifies exact archive and receipt/SBOM artifact ZIPs, requires byte-identical
-local and canonical OCI archives, and rechecks the approved run and exact main/tag
-before transfer. It does not trust a manually copied receipt directory. Review
-source, builder and runtime reports. If evidence is stale, rerun qualification
-and obtain explicit approval for the resulting digest. The inspector accepts the exact pinned minimal provenance,
-descriptor/config/history and rootfs metadata shape; changes to the pinned
-builder or CA bundle require reviewing those expectations as well.
+The OCI build clears the surrounding CI environment before invoking Buildx.
+The inspector rejects embedded CI event metadata and validates the public source
+URL and exact VCS revision in the provenance. It checks the exact pinned minimal
+provenance, descriptor/config/history and rootfs metadata shape; changes to the
+pinned builder or CA bundle require reviewing those expectations as well.
 
 ### Builder security updates
 

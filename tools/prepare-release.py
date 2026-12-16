@@ -64,17 +64,15 @@ def release_version(tag, source=Path(".")):
 
 
 def context(env, revision):
-    require(env.get("GITHUB_REPOSITORY") == REPO and env.get("GITHUB_REPOSITORY_ID") == str(REPO_ID)
+    require(env.get("GITHUB_ACTIONS") == "true"
+            and env.get("GITHUB_WORKFLOW_REF") == f"{REPO}/.github/workflows/release.yaml@refs/heads/main"
+            and env.get("GITHUB_WORKFLOW_SHA") == revision
+            and env.get("GITHUB_REPOSITORY") == REPO and env.get("GITHUB_REPOSITORY_ID") == str(REPO_ID)
             and env.get("GITHUB_REF") == "refs/heads/main" and env.get("GITHUB_SHA") == revision
             and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and env.get("GITHUB_ACTOR") == "Certain1989"
             and env.get("GITHUB_TRIGGERING_ACTOR") == "Certain1989"
             and env.get("GITHUB_RUN_ATTEMPT") == "1", "release requires an original owner dispatch on exact main")
-
-
-def manual_context(env, identity):
-    require(env.get("GITHUB_ACTIONS") != "true" and identity.get("id") == 142095853
-            and identity.get("login") == "Certain1989", "manual publication requires the authenticated owner")
 
 
 def api(path, repo=REPO):
@@ -328,15 +326,9 @@ def verify_prepared(work, revision, run, attempt, index, archive):
 
 def main(args):
     mode, tag, revision, run, attempt, index, archive, work = args
-    require(mode in ("prepare", "recheck", "manual-prepare", "manual-recheck"), "invalid operation")
+    require(mode in ("prepare", "recheck"), "invalid operation")
     inputs(tag, revision, run, attempt, index, archive)
-    if mode.startswith("manual-"):
-        identity = json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com", "user"], timeout=30))
-        manual_context(os.environ, identity)
-        require(subprocess.check_output(["git", "remote", "get-url", "origin"], text=True).strip().removesuffix(".git")
-                == f"https://github.com/{REPO}", "manual publication requires canonical source origin")
-    else:
-        context(os.environ, revision)
+    context(os.environ, revision)
     release_version(tag)
     refs(tag, revision)
     validate_run(api(f"actions/runs/{run}"), revision, run, attempt)
@@ -346,7 +338,7 @@ def main(args):
             "checkout mismatch")
     require(not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"]).strip(),
             "release checkout is not clean")
-    if mode.endswith("recheck"):
+    if mode == "recheck":
         verify_prepared(work, revision, run, attempt, index, archive)
         return
     notes = Path(f"docs/releases/{tag}.md")

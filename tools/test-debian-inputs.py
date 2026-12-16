@@ -17,15 +17,23 @@ spec.loader.exec_module(m)
 class Inputs(unittest.TestCase):
     def test_select_exact_import(self):
         cutoff = m.stamp('20261215T235959Z')
-        listing = (b'<a href="/archive/debian/20261215T021504Z/">first</a>'
-                   b'<a href="../../20261215T190034Z/">last</a>'
-                   b'<a href="/archive/debian/20261216T014301Z/">future</a>')
-        self.assertEqual(m.resolve_import(listing, 'debian', cutoff), '20261215T190034Z')
-        for bad in (b'', b'<a href="../../20261210T235959Z/">old</a>',
-                    b'<a href="/archive/debian-security/20261215T190034Z/">wrong</a>',
-                    b'<a href="../../20261216T000000Z/">future</a>'):
+        def listing(archive, *values):
+            return json.dumps({'_comment': 'fixture', 'result': {archive: list(values)}}).encode()
+        self.assertEqual(m.resolve_import(listing('debian', '20261215T021504Z',
+                         '20261215T190034Z', '20261216T014301Z'), 'debian', cutoff), '20261215T190034Z')
+        for bad in (b'', listing('debian', '20261210T235959Z'),
+                    listing('debian-security', '20261215T190034Z'),
+                    listing('debian', '20261216T000000Z'), listing('debian', 123),
+                    listing('debian', '20261299T000000Z'), b'{"result":{"debian":"not a list"}}'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 m.resolve_import(bad, 'debian', cutoff)
+
+    def test_exact_timestamp_api(self):
+        self.assertEqual(m.timestamp_url('debian'), 'https://snapshot.debian.org/mr/timestamp/?archive=debian')
+        self.assertEqual(m.timestamp_url('debian-security'),
+                         'https://snapshot.debian.org/mr/timestamp/?archive=debian-security')
+        with self.assertRaises(ValueError):
+            m.timestamp_url('other')
 
     def index(self):
         return {'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.index.v1+json',

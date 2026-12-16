@@ -5,18 +5,17 @@ import argparse
 import datetime as dt
 import email.utils
 import hashlib
-from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
 import subprocess
 import tempfile
-from urllib.parse import urljoin, urlsplit
 
 ARCHES = ('amd64', 'arm64')
 IMAGES = ('docker.io/library/debian:trixie-slim', 'docker.io/library/golang:1.27.5-trixie')
 SUITES = {'trixie': 'debian', 'trixie-updates': 'debian', 'trixie-security': 'debian-security'}
 SNAPSHOT = 'https://snapshot.debian.org/archive/'
+TIMESTAMP_API = 'https://snapshot.debian.org/mr/timestamp/'
 STAMP = '%Y%m%dT%H%M%SZ'
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}\Z')
 
@@ -42,7 +41,8 @@ def run(*args, timeout=120):
 def fetch(url, dest, limit):
     # Only official, fixed HTTPS URLs. Bound individual transfers and redirects;
     # no fallback to another mirror, protocol or trust root.
-    require(url.startswith(SNAPSHOT), 'unexpected snapshot origin')
+    require(url.startswith(SNAPSHOT) or url in {timestamp_url(a) for a in SUITES.values()},
+            'unexpected snapshot origin')
     subprocess.run(['curl', '--disable', '--fail', '--silent', '--show-error', '--location',
                     '--proto', '=https', '--proto-redir', '=https', '--max-redirs', '4',
                     '--connect-timeout', '15', '--max-time', '60', '--max-filesize', str(limit),
@@ -51,25 +51,24 @@ def fetch(url, dest, limit):
     return dest.read_bytes()
 
 
-def resolve_import(html, archive, cutoff):
-    # A date requested in a snapshot URL is not itself an import identifier.
-    # Select a listed timestamp, never a guessed time or a silent fallback.
+def timestamp_url(archive):
+    require(archive in SUITES.values(), 'unexpected archive')
+    return TIMESTAMP_API + '?archive=' + archive
+
+
+def resolve_import(payload, archive, cutoff):
+    # The timestamp API lists actual imports. A requested date in an archive
+    # URL is not itself an import identifier and can silently resolve earlier.
+    listing = json.loads(payload)
+    require(isinstance(listing, dict) and isinstance(listing.get('result'), dict),
+            'invalid timestamp API response')
+    result = listing['result']
+    require(set(result) == {archive} and isinstance(result[archive], list),
+            'unexpected timestamp archive')
     candidates = set()
-    root = f'{SNAPSHOT}{archive}/{cutoff:%Y/%m}/'
-
-    class Links(HTMLParser):
-        def handle_starttag(self, tag, attrs):
-            if tag != 'a':
-                return
-            for key, value in attrs:
-                if key != 'href' or not value:
-                    continue
-                url = urlsplit(urljoin(root, value))
-                match = re.fullmatch(r'/archive/' + archive + r'/([0-9]{8}T[0-9]{6}Z)/?', url.path)
-                if url.scheme == 'https' and url.netloc == 'snapshot.debian.org' and match and not url.query and not url.fragment:
-                    candidates.add(stamp(match[1]))
-
-    Links().feed(html.decode('utf-8', errors='strict'))
+    for value in result[archive]:
+        require(isinstance(value, str), 'invalid timestamp entry')
+        candidates.add(stamp(value))
     eligible = [x for x in candidates if x <= cutoff]
     require(eligible, 'no listed snapshot import before cutoff')
     selected = max(eligible)
@@ -156,7 +155,7 @@ def resolve(cutoff, output):
         work = Path(temp)
         imports = {}
         for archive in sorted(set(SUITES.values())):
-            listing = fetch(f'{SNAPSHOT}{archive}/{cutoff:%Y/%m}/', work / archive, 2 * 1024 * 1024)
+            listing = fetch(timestamp_url(archive), work / archive, 4 * 1024 * 1024)
             imports[archive] = resolve_import(listing, archive, cutoff)
         images = {ref: image(ref) for ref in IMAGES}
         # Keyring provenance: the pinned native platform of the official
