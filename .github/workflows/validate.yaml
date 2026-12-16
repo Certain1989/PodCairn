@@ -659,17 +659,8 @@ jobs:
           mkdir "$material/sboms"
           for arch in amd64 arm64; do
             cp "$RUNNER_TEMP/native/$arch/ffmpeg-source.tar.gz" "$material/sources/ffmpeg-$arch-source.tar.gz"
-            python3 -B - "$arch" "$material/sources/ffmpeg-$arch-source.tar.gz" "$material/sources/ffmpeg-inputs" <<'PY'
-          import runpy, sys
-          handoff = runpy.run_path("tools/decoder/native-handoff.py")
-          arch, package, inputs = sys.argv[1:]
-          import json
-          receipt = json.loads(open(f"$RUNNER_TEMP/native/{arch}/native.json", "rb").read())
-          _, members = handoff["check_source"](package, receipt["decoder_sha256"], arch, include_contents=True)
-          for name in ("ffmpeg-9.1.tar.xz", "ffmpeg-9.1.tar.xz.asc", "ffmpeg-devel.asc"):
-              if members[name] != open(f"{inputs}/{name}", "rb").read():
-                  raise SystemExit("FFmpeg source package differs from reviewed source inputs")
-          PY
+            python3 -B tools/decoder/native-handoff.py verify-inputs "$RUNNER_TEMP/native/$arch" \
+              "$material/sources/ffmpeg-inputs" --arch "$arch"
             python3 -B tools/decoder/native-evidence.py record-platform "$material/sources/runtime" --native "$RUNNER_TEMP/native/$arch" --arch "$arch" --output "$material/sboms/$arch-native-evidence.json"
           done
           python3 -B tools/release-sources.py bind "$material" "$revision" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$index" "$archive"

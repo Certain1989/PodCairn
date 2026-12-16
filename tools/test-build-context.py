@@ -159,7 +159,8 @@ class Context(unittest.TestCase):
         self.assertLess(native.index("actions/download-artifact@"), native.index("qualify-native.sh"))
         self.assertIn("native-handoff.py merge", candidate)
         self.assertIn("release-sources.py bind", candidate)
-        self.assertIn("FFmpeg source package differs from reviewed source inputs", candidate)
+        self.assertIn("native-handoff.py verify-inputs", candidate)
+        self.assertIn('"$material/sources/ffmpeg-inputs" --arch "$arch"', candidate)
         self.assertIn("candidate-oci-${{ steps.build.outputs.revision }}", candidate)
         for obsolete in ("application-qualification:", "qualification-route.py", "component_refresh",
                          "application-handoff.py", "decoder-components-"):

@@ -133,6 +133,19 @@ def check_source(path, decoder_digest, arch, source=ROOT, *, include_members=Fal
     return digest
 
 
+def verify_source_inputs(directory, inputs, arch, revision, run, attempt, source=ROOT):
+    """Require the retained source package to contain the exact reviewed FFmpeg inputs."""
+    require(directory.is_dir() and not directory.is_symlink()
+            and inputs.is_dir() and not inputs.is_symlink(), 'invalid native source input directory')
+    item = receipt(directory, arch, revision, run, attempt)
+    _, members = check_source(directory / 'ffmpeg-source.tar.gz', item['decoder_sha256'], arch,
+                              source, include_contents=True)
+    for name in ('ffmpeg-9.1.tar.xz', 'ffmpeg-9.1.tar.xz.asc', 'ffmpeg-devel.asc'):
+        require(file_bytes(inputs / name, verify.MAX_FILE) == members[name],
+                'FFmpeg source package differs from reviewed source inputs')
+    print(f'Exact {arch} FFmpeg source package matches reviewed source inputs')
+
+
 def record(directory, export, arch, index, fingerprint, revision, run, attempt, origin, source=ROOT):
     context(revision, run, attempt)
     digest = verify.verify(export, arch, source)
@@ -217,7 +230,7 @@ def merge(directories, output, revision, run, attempt, origin, source=ROOT):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('record', 'install-test', 'merge'))
+    parser.add_argument('mode', choices=('record', 'install-test', 'merge', 'verify-inputs'))
     parser.add_argument('directory', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--arch', choices=ARCHES)
@@ -231,6 +244,9 @@ def main():
         record(args.directory, args.output, args.arch, args.index, args.fingerprint, revision, run, attempt, origin)
     elif args.mode == 'install-test':
         install_test(args.directory, args.output, revision, run, attempt)
+    elif args.mode == 'verify-inputs':
+        require(args.arch is not None, 'missing source architecture')
+        verify_source_inputs(args.directory, args.output, args.arch, revision, run, attempt)
     else:
         index, fingerprints = merge(args.directory, args.output, revision, run, attempt, origin)
         # Use fixed keys and validated values only, never raw build metadata.

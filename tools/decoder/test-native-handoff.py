@@ -204,6 +204,21 @@ class Handoff(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'source stream'):
             self.merge()
 
+    def test_source_package_matches_reviewed_ffmpeg_inputs(self):
+        directory = self.native / 'amd64'
+        inputs = self.root / 'ffmpeg-inputs'
+        inputs.mkdir()
+        _, members = handoff.check_source(directory / 'ffmpeg-source.tar.gz',
+                                          self.receipts['amd64']['decoder_sha256'],
+                                          'amd64', self.source, include_contents=True)
+        names = ('ffmpeg-9.1.tar.xz', 'ffmpeg-9.1.tar.xz.asc', 'ffmpeg-devel.asc')
+        for name in names:
+            (inputs / name).write_bytes(members[name])
+        handoff.verify_source_inputs(directory, inputs, 'amd64', REV, '123', '1', self.source)
+        (inputs / names[0]).write_bytes(b'substituted source')
+        with self.assertRaisesRegex(ValueError, 'reviewed source inputs'):
+            handoff.verify_source_inputs(directory, inputs, 'amd64', REV, '123', '1', self.source)
+
     def test_test_decoder_install_exact_bytes(self):
         directory = self.root / 'test-decoder'
         directory.mkdir()

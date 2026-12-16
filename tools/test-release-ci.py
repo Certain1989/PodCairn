@@ -212,7 +212,8 @@ class Admission(unittest.TestCase):
         self.assertIn("needs: [classify, qualification, source-security]", candidate)
         self.assertIn("native-handoff.py merge", candidate)
         self.assertIn("release-sources.py bind", candidate)
-        self.assertIn("FFmpeg source package differs from reviewed source inputs", candidate)
+        self.assertIn("native-handoff.py verify-inputs", candidate)
+        self.assertNotIn('"$RUNNER_TEMP/native/{arch}/native.json"', candidate)
         self.assertLess(candidate.index("release-sources.py ci-retention"), candidate.index("actions/upload-artifact@"))
 
     def test_image_smoke_after_alternative_routes(self):
